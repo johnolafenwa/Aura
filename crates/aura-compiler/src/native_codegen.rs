@@ -173,6 +173,11 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
     peeled_loops::peel_short_loops(&mut module);
     index_choices::forward(&mut module);
     caller_chains::delay_integer_captures(&mut module);
+    // These lends need the hosted runtime's boxes.
+    if crate::freestanding_mode::freestanding_check_target().is_none() {
+        nested_reads::borrow_nested_reads(&mut module);
+        inline_lends::lend_inline_objects(&mut module);
+    }
     Ok(module)
 }
 
@@ -553,6 +558,28 @@ struct PlainClassType {
 struct PlainClassField {
     name: String,
     ty: DirectType,
+}
+
+impl PlainClassType {
+    /// Whether this is the layout of a tuple of numbers: a record whose
+    /// fields are named by position (see `native_codegen_plain_tuples.rs`).
+    fn is_tuple(&self) -> bool {
+        self.class_name.starts_with('(')
+    }
+
+    /// The Aura type the record lays out.
+    fn ty(&self) -> Type {
+        if self.is_tuple() {
+            Type::Tuple(
+                self.fields
+                    .iter()
+                    .map(|field| direct_type_to_type(&field.ty))
+                    .collect(),
+            )
+        } else {
+            Type::named(&self.class_name)
+        }
+    }
 }
 
 impl DirectType {
@@ -2939,15 +2966,35 @@ impl<'a> NativeCodegen<'a> {
                 .chain(decoded_locals.keys()),
             &mut variable_index,
         ));
+        let callable_locals = function
+            .params
+            .iter()
+            .map(|param| (param.name.as_str(), &param.ty))
+            .chain(
+                function
+                    .local_types
+                    .iter()
+                    .map(|local| (local.name.as_str(), &local.ty)),
+            )
+            .filter(|(_, ty)| matches!(ty, Type::Function { .. } | Type::Closure { .. }))
+            .collect::<HashMap<_, _>>();
         let (native_loan_uses, element_lend_temps) = element_loans::native_element_loans(
             function,
             |instruction| {
+                let mut borrowed =
+                    crate::mir::ownership::callee_borrowed_operands(instruction, |name| {
+                        self.borrowing.get(name)
+                    });
                 if let Some(receiver) = self.dispatched_shared_receiver(instruction) {
-                    return vec![receiver];
+                    if !borrowed.iter().any(|known| std::ptr::eq(*known, receiver)) {
+                        borrowed.push(receiver);
+                    }
                 }
-                crate::mir::ownership::callee_borrowed_operands(instruction, |name| {
-                    self.borrowing.get(name)
-                })
+                borrowed.extend(element_loans::value_borrowed_operands(
+                    instruction,
+                    |name| callable_locals.get(name).copied(),
+                ));
+                borrowed
             },
             |method| match self.method_receivers.get(method).copied().flatten() {
                 Some(MirReceiverKind::Borrow) => true,
@@ -2997,6 +3044,7 @@ impl<'a> NativeCodegen<'a> {
                 && !lent_places.contains(place)
                 && !element_lend_temps.contains(place)
                 && !field_lend_temps.contains(place)
+                && !inline_lends::is_inline_lend_temp(place)
         };
         let borrowed_params = function
             .params
@@ -3113,7 +3161,9 @@ impl<'a> NativeCodegen<'a> {
                 || lent_element_reads.payloads.contains_key(local)
                 || element_lend_temps.contains(local)
                 || field_lend_temps.contains(local)
+                || inline_lends::is_inline_lend_temp(local)
         });
+        let viewed_elements = lent_element_reads.viewed.clone();
         let mut lent_elements = HashMap::new();
         let mut lent_names = lent_element_reads
             .lists
@@ -3739,6 +3789,15 @@ impl<'a> NativeCodegen<'a> {
             builder.def_var(variable, zero);
             (plan, variable)
         });
+        let mut inline_lend_boxes = HashMap::new();
+        for temps in inline_lends::inline_lend_groups(function) {
+            let variable = Var(variable_index as u32);
+            variable_index += 1;
+            builder.declare_var(variable, types::I64);
+            let zero = builder.iconst(types::I64, 0);
+            builder.def_var(variable, zero);
+            inline_lend_boxes.extend(temps.into_iter().map(|temp| (temp, variable)));
+        }
         let mut compiler = FunctionCompiler {
             debugged,
             dev: self.dev,
@@ -3851,6 +3910,7 @@ impl<'a> NativeCodegen<'a> {
             in_place_callees: HashMap::new(),
             lend_lookup: false,
             lent_elements,
+            viewed_elements,
             lent_payloads: lent_element_reads.payloads.into_keys().collect(),
             take_payload: false,
             shaped_lent_payloads: HashSet::new(),
@@ -3958,9 +4018,15 @@ impl<'a> NativeCodegen<'a> {
             list_snapshots,
             row_views,
             spare_lists,
+            inline_lend_boxes,
+            inline_lends: HashMap::new(),
             scalar_stacks: HashMap::new(),
             private_lists: HashMap::new(),
             private_rows: private_rows::Rows::default(),
+            scalar_tuples: scalar_tuples::ScalarTuples::default(),
+            entry_reads: entry_reads::EntryReads::default(),
+            cut_appends: HashMap::new(),
+            cut_append_arms: HashMap::new(),
             recursive_leaves: None,
             private_joins: HashMap::new(),
             has_map_joins: false,
@@ -4026,6 +4092,9 @@ impl<'a> NativeCodegen<'a> {
             // Local frame slots cannot cross tasks. No loop, safepoint
             // or value shared with another task is changed.
             compiler.plan_private_lists(function);
+            compiler.plan_scalar_tuples(function);
+            compiler.plan_entry_reads(function);
+            compiler.plan_cut_appends(function);
             compiler.plan_joins(function, &self.join_plan);
             if !self.safepoints_enabled {
                 compiler.plan_map_joins(function);
@@ -4042,6 +4111,7 @@ impl<'a> NativeCodegen<'a> {
                 || compiler.lent_elements.contains_key(local)
                 || compiler.element_lend_temps.contains(local)
                 || compiler.field_lend_temps.contains(local)
+                || compiler.inline_lend_boxes.contains_key(local)
                 || compiler.key_loops.contains_key(list)
                 // A walk of a dict's entries reads the element as a box,
                 // so no element words come from a list.
@@ -5626,6 +5696,12 @@ struct FunctionCompiler<'a> {
     /// their type, and the variable that holds the kept box or 0 (see
     /// `native_codegen_spare_lists`).
     spare_lists: Option<(spare_lists::SpareListPlan, Var)>,
+    /// The temporaries that lend an object held inline in another, each
+    /// with the variable that keeps its box between lends (see
+    /// `native_codegen_inline_lends`).
+    inline_lend_boxes: HashMap<String, Var>,
+    /// The inline lends in progress, by their temporaries.
+    inline_lends: HashMap<String, inline_lends::InlineLend>,
     /// Confined int64 stacks whose only mutations are push and pop.
     scalar_stacks: HashMap<String, stacks::Stack>,
     private_lists: HashMap<String, private_lists::Fixed>,
@@ -5636,6 +5712,12 @@ struct FunctionCompiler<'a> {
     /// portion of a record copy's use.
     sorted_walks: HashMap<String, Var>,
     private_rows: private_rows::Rows,
+    scalar_tuples: scalar_tuples::ScalarTuples,
+    entry_reads: entry_reads::EntryReads,
+    /// The appends one call checks and makes, by the `Result` each fills,
+    /// and the compiled ones by the payload their arm takes.
+    cut_appends: HashMap<String, cut_appends::CutAppend>,
+    cut_append_arms: HashMap<String, cut_appends::CutAppend>,
     recursive_leaves: Option<recursive_leaves::Plan>,
     /// Locally destructured optional pairs produced by split_once.
     split_pairs: HashMap<String, split_pairs::Pair>,
@@ -5725,6 +5807,9 @@ struct FunctionCompiler<'a> {
     /// the variable that is 1 while the box is lent and 0 while the local
     /// owns its box. See `elements::lent_element_reads`.
     lent_elements: HashMap<String, Var>,
+    /// The locals of `lent_elements` that never take a box of their own (see
+    /// `LentElements::viewed`).
+    viewed_elements: HashSet<String>,
     /// The locals of `lent_elements` that hold a lent payload, which take
     /// a reference to the box where a lent element copies it. See
     /// `elements::lent_payload_reads`.
@@ -7572,6 +7657,9 @@ impl<'a> FunctionCompiler<'a> {
                 self.deferred_element_retain = Some(place.clone());
                 return Ok(());
             }
+            if self.value_call_retains(place) {
+                return Ok(());
+            }
             if self.lent_places.contains(place.as_str()) {
                 let word = self.load_place(place)?.values[0];
                 self.retain_lent_word(word);
@@ -8148,6 +8236,12 @@ impl<'a> FunctionCompiler<'a> {
         if !self.private_rows.is_empty() && self.compile_private_row(instruction)? {
             return Ok(());
         }
+        if !self.scalar_tuples.is_empty() && self.compile_scalar_tuple(instruction)? {
+            return Ok(());
+        }
+        if !self.cut_append_arms.is_empty() && self.skip_cut_append(instruction)? {
+            return Ok(());
+        }
         if self.store_fixed_element_in_place(instruction)? {
             return Ok(());
         }
@@ -8301,7 +8395,8 @@ impl<'a> FunctionCompiler<'a> {
                 temp,
                 mutable,
             } => {
-                if !self.lend_class_field(place, temp, *mutable)?
+                if !self.lend_inline_object(place, temp, *mutable)?
+                    && !self.lend_class_field(place, temp, *mutable)?
                     && !self.lend_native_element(place, temp, *mutable)?
                 {
                     self.lent_temps.insert(temp.clone(), *mutable);
@@ -8313,7 +8408,8 @@ impl<'a> FunctionCompiler<'a> {
                 temp,
                 mutable,
             } => {
-                if !self.end_native_record_lend(place, temp, *mutable)?
+                if !self.end_inline_object_lend(place, temp, *mutable)?
+                    && !self.end_native_record_lend(place, temp, *mutable)?
                     && !self.end_class_field_lend(place, temp, *mutable)?
                 {
                     self.end_lend_on_runtime_path(place, temp, *mutable)?;
@@ -8534,6 +8630,7 @@ impl<'a> FunctionCompiler<'a> {
                     }
                 }
                 self.view_places.insert(loan.clone(), source);
+                self.begin_native_field_loan(loan, parent, projection)?;
             }
             Instruction::ReadLoan { target, loan } => {
                 self.mark_emptied_store_root(target);
@@ -8754,6 +8851,10 @@ impl<'a> FunctionCompiler<'a> {
                 } else if let Some(scalar) = self.compile_scalar_variant_payload(target, value)? {
                     self.store_place(target, scalar)?;
                 } else if let Some(found) = self.compile_fused_entry_probe(target, value)? {
+                    self.store_place(target, found)?;
+                } else if let Some(found) = self.compile_entry_read_test(target, value)? {
+                    self.store_place(target, found)?;
+                } else if let Some(found) = self.found_entry_word(target) {
                     self.store_place(target, found)?;
                 } else if let Some(appended) = self.compile_str_append(value)? {
                     self.store_place(target, appended)?;
@@ -9215,6 +9316,7 @@ impl<'a> FunctionCompiler<'a> {
         }
         self.release_boxed_copy_roots()?;
         self.release_spare_list();
+        self.release_inline_lend_boxes();
         self.release_made_str_slots();
         if let Some(framed) = self.deferred_frame {
             let pushed = self.builder.use_var(framed);
@@ -9754,6 +9856,9 @@ impl<'a> FunctionCompiler<'a> {
                 elements,
                 element_types,
             } => {
+                if let Some(tuple) = self.plain_tuple_literal(elements, element_types, target)? {
+                    return Ok(tuple);
+                }
                 let tuple_type = match target {
                     DirectType::Opaque(Type::Tuple(target_elements)) => {
                         Type::Tuple(target_elements.clone())
@@ -11478,6 +11583,13 @@ impl<'a> FunctionCompiler<'a> {
             );
             return Ok(self.owned_opaque_result(inst.results, Type::named("Unknown")));
         }
+        if left.ty == right.ty
+            && is_comparison_op(op)
+            && !matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
+            && matches!(&left.ty, DirectType::PlainClass(class) if class.is_tuple())
+        {
+            return self.compile_plain_tuple_order(op, &left, &right, span);
+        }
         if matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
             && left.ty == right.ty
             && left.ty.scalar_kind().is_none()
@@ -12356,7 +12468,21 @@ impl<'a> FunctionCompiler<'a> {
         for (argument, index) in args.iter().zip(&binding.source_slots) {
             let index = *index;
             let expected = &param_types[index];
-            let loaded_value = self.load_operand_for_target(&argument.value, expected)?;
+            // A followed loan passes the box its list keeps, which the
+            // callable takes its own reference to.
+            let passed = match &argument.value {
+                Operand::Place(place)
+                    if params[index].passing == ReceiverKind::Borrow
+                        && argument.writeback_place.is_none() =>
+                {
+                    self.pass_native_element(place)?
+                }
+                _ => None,
+            };
+            let loaded_value = match passed {
+                Some(passed) => passed,
+                None => self.load_operand_for_target(&argument.value, expected)?,
+            };
             let value = self.coerce_value(loaded_value, expected)?;
             let transferred = self.transfer_values(&value);
             supplied[index] = Some(transferred);
@@ -18721,7 +18847,13 @@ impl<'a> FunctionCompiler<'a> {
             }
             DirectType::PlainClass(ref class) => {
                 if let Some(record) = self.plain_record(&value.ty)? {
-                    return self.box_plain_record(&record, &value, &class.class_name);
+                    return self.box_plain_record(&record, &value, class);
+                }
+                if class.is_tuple() {
+                    return Err(format!(
+                        "direct backend has no layout for tuple `{}`",
+                        class.class_name
+                    ));
                 }
                 let (class_ptr, class_len) = self.string_constant(class.class_name.as_bytes())?;
                 let init = self.builder.call(
@@ -18820,18 +18952,31 @@ impl<'a> FunctionCompiler<'a> {
         tuple_type: Type,
     ) -> std::result::Result<ValueRef, String> {
         debug_assert_eq!(elements.len(), element_types.len());
-        let count = self.builder.iconst(types::I64, elements.len() as i64);
-        let buffer = if elements.is_empty() {
+        self.box_tuple(elements.len(), tuple_type, |compiler, index| {
+            let direct_type =
+                ensure_direct_type(&element_types[index], &compiler.classes, "tuple element")?;
+            let value = compiler.load_operand_for_target(&elements[index], &direct_type)?;
+            compiler.coerce_value(value, &direct_type)
+        })
+    }
+
+    /// Boxes a tuple of `arity` elements, each made by `element` in order.
+    fn box_tuple(
+        &mut self,
+        arity: usize,
+        tuple_type: Type,
+        mut element: impl FnMut(&mut Self, usize) -> std::result::Result<ValueRef, String>,
+    ) -> std::result::Result<ValueRef, String> {
+        let count = self.builder.iconst(types::I64, arity as i64);
+        let buffer = if arity == 0 {
             self.builder.iconst(types::I64, 0)
         } else {
             let buffer_inst = self
                 .builder
                 .call(self.runtime[RuntimeFn::ArgBufferNew], &[count]);
             let buffer = buffer_inst.results[0];
-            for (index, (element, element_type)) in elements.iter().zip(element_types).enumerate() {
-                let direct_type = ensure_direct_type(element_type, &self.classes, "tuple element")?;
-                let value = self.load_operand_for_target(element, &direct_type)?;
-                let value = self.coerce_value(value, &direct_type)?;
+            for index in 0..arity {
+                let value = element(self, index)?;
                 let value = self.ensure_opaque(value)?;
                 let transferred = self.transfer_owned_opaque_value(&value);
                 let index = self.builder.iconst(types::I64, index as i64);
@@ -18873,6 +19018,9 @@ impl<'a> FunctionCompiler<'a> {
             }
         }
         let tuple = self.load_operand(tuple)?;
+        if matches!(tuple.ty, DirectType::PlainClass(_)) {
+            return self.plain_tuple_element(tuple, index, element_type);
+        }
         let tuple = self.ensure_opaque(tuple)?;
         let index = self.builder.iconst(types::I64, index as i64);
         let inst = self.builder.call(
@@ -18901,6 +19049,9 @@ impl<'a> FunctionCompiler<'a> {
             return self.coerce_value(element, &direct_type);
         }
         let tuple = self.load_place(place)?;
+        if matches!(tuple.ty, DirectType::PlainClass(_)) {
+            return self.plain_tuple_element(tuple, index, element_type);
+        }
         let tuple = self.ensure_opaque(tuple)?;
         let index = self.builder.iconst(types::I64, index as i64);
         let inst = self.builder.call(
@@ -19207,6 +19358,9 @@ impl<'a> FunctionCompiler<'a> {
                     },
                 );
             }
+        }
+        if self.compile_cut_append(target)? {
+            return Ok(());
         }
         self.lookup_payload = Some(false);
         self.lend_lookup = self.lent_places.contains(target);
@@ -20096,7 +20250,14 @@ impl<'a> FunctionCompiler<'a> {
         for place in places {
             resolved.push(match place {
                 Some(place) => {
-                    let resolved = self.resolve_view_place(place)?;
+                    // The sinks of an object lent from a field follow the
+                    // field.
+                    let place = self
+                        .inline_lends
+                        .get(place)
+                        .map_or(place, |lend| &lend.place)
+                        .clone();
+                    let resolved = self.resolve_view_place(&place)?;
                     any |= resolved
                         .alternatives
                         .iter()
@@ -21581,46 +21742,21 @@ impl<'a> FunctionCompiler<'a> {
                     ),
                     other => (other.clone(), direct_type_to_type(other)),
                 };
-                if object.ty == DirectType::Scalar(ScalarKind::Int64)
-                    && matches!(
-                        op,
-                        ScalarOp::WrappingAdd
-                            | ScalarOp::WrappingSub
-                            | ScalarOp::WrappingMul
-                            | ScalarOp::SaturatingAdd
-                            | ScalarOp::SaturatingSub
-                            | ScalarOp::SaturatingMul
-                    )
+                if let Some(kind) = object
+                    .ty
+                    .scalar_kind()
+                    .filter(|kind| kind.integer_bits().is_some())
                 {
                     let rhs = self.load_operand_for_target(&argument.value, &target)?;
                     let rhs = self.coerce_value(rhs, &target)?.values[0];
-                    let lhs = object.values[0];
-                    let value = match op {
-                        ScalarOp::WrappingAdd => self.builder.iadd(lhs, rhs),
-                        ScalarOp::WrappingSub => self.builder.isub(lhs, rhs),
-                        ScalarOp::WrappingMul => self.builder.imul(lhs, rhs),
-                        _ => {
-                            let (result, overflow) = match op {
-                                ScalarOp::SaturatingAdd => self.builder.sadd_overflow(lhs, rhs),
-                                ScalarOp::SaturatingSub => self.builder.ssub_overflow(lhs, rhs),
-                                _ => self.builder.smul_overflow(lhs, rhs),
-                            };
-                            let sign = if op == ScalarOp::SaturatingMul {
-                                self.builder.bxor(lhs, rhs)
-                            } else {
-                                lhs
-                            };
-                            let negative = self.builder.icmp_imm(IntCC::SignedLessThan, sign, 0);
-                            let min = self.builder.iconst(types::I64, i64::MIN);
-                            let max = self.builder.iconst(types::I64, i64::MAX);
-                            let limit = self.builder.select(negative, min, max);
-                            self.builder.select(overflow, limit, result)
-                        }
-                    };
-                    return Ok(ValueRef {
-                        values: vec![value],
-                        ty: target,
-                    });
+                    if let Some(value) =
+                        self.compile_width_operation(kind, op, object.values[0], rhs)?
+                    {
+                        return Ok(ValueRef {
+                            values: vec![value],
+                            ty: target,
+                        });
+                    }
                 }
                 let left = self.ensure_opaque(object)?;
                 let right = self.load_operand_as_opaque_direct(&argument.value, &target)?;
@@ -27105,10 +27241,14 @@ fn direct_type_inner(
         Type::ReturnedView(_) => None,
         Type::Module(path) => Some(DirectType::Opaque(Type::Module(path.clone()))),
         Type::Tuple(elements) => {
+            let mut parts = Vec::with_capacity(elements.len());
             for element in elements {
-                direct_type_inner(element, classes, visiting)?;
+                parts.push(direct_type_inner(element, classes, visiting)?);
             }
-            Some(DirectType::Opaque(Type::Tuple(elements.clone())))
+            Some(
+                plain_tuples::plain_tuple(ty, parts)
+                    .unwrap_or_else(|| DirectType::Opaque(ty.clone())),
+            )
         }
         Type::Function { .. } | Type::Closure { .. } | Type::Callable(_) => {
             Some(DirectType::Callable(DirectCallableType::new(ty.clone())))
@@ -27586,6 +27726,9 @@ fn box_thunk_value(
             let inst = builder.call(box_unit, &[]);
             Ok(inst.results[0])
         }
+        DirectType::PlainClass(class) if class.is_tuple() => {
+            plain_tuples::box_thunk_tuple(codegen, builder, values, class)
+        }
         DirectType::PlainClass(class) => {
             let instance_empty = builder.import_function(codegen.runtime[RuntimeFn::InstanceEmpty]);
             let instance_set_field_owned =
@@ -27706,6 +27849,9 @@ fn unbox_thunk_value(
             Ok(inst.results)
         }
         DirectType::Scalar(ScalarKind::Unit) => Ok(vec![builder.iconst(types::I64, 0)]),
+        DirectType::PlainClass(class) if class.is_tuple() => {
+            plain_tuples::unbox_thunk_tuple(codegen, builder, raw, class)
+        }
         DirectType::PlainClass(class) => {
             let instance_get_field =
                 builder.import_function(codegen.runtime[RuntimeFn::InstanceGetField]);
@@ -28059,7 +28205,7 @@ fn direct_type_to_type(ty: &DirectType) -> Type {
         DirectType::Fixed(layout) => layout.ty.clone(),
         DirectType::Scalar(ScalarKind::Unit) => Type::Unit,
         DirectType::Scalar(kind) => Type::named(kind.type_name()),
-        DirectType::PlainClass(class) => Type::named(&class.class_name),
+        DirectType::PlainClass(class) => class.ty(),
         DirectType::Union(union) => union.union_type.clone(),
         DirectType::Callable(callable) => callable.signature.clone(),
         DirectType::Opaque(ty) => ty.clone(),
@@ -28177,10 +28323,20 @@ mod joins;
 
 #[path = "native_codegen_byte_search.rs"]
 mod byte_search;
+#[path = "native_codegen_cut_appends.rs"]
+mod cut_appends;
+#[path = "native_codegen_entry_reads.rs"]
+mod entry_reads;
+#[path = "native_codegen_inline_lends.rs"]
+mod inline_lends;
 #[path = "native_codegen_json_walks.rs"]
 mod json_walks;
 #[path = "native_codegen_modular.rs"]
 mod modular;
+#[path = "native_codegen_nested_reads.rs"]
+mod nested_reads;
+#[path = "native_codegen_plain_tuples.rs"]
+mod plain_tuples;
 #[path = "native_codegen_private_lists.rs"]
 mod private_lists;
 #[path = "native_codegen_private_rows.rs"]
@@ -28193,10 +28349,13 @@ mod recursive_leaves;
 mod replacements;
 #[path = "native_codegen_result_slots.rs"]
 mod result_slots;
+#[path = "native_codegen_scalar_tuples.rs"]
+mod scalar_tuples;
 #[path = "native_codegen_series.rs"]
 mod series;
 #[path = "native_codegen_sorted.rs"]
 mod sorted;
+
 #[path = "native_codegen_spare_lists.rs"]
 mod spare_lists;
 #[path = "native_codegen_split_loops.rs"]
@@ -28329,6 +28488,9 @@ mod frozen;
 
 #[path = "native_integer_bits.rs"]
 mod integer_bits;
+
+#[path = "native_codegen_width_ops.rs"]
+mod width_ops;
 
 #[path = "native_freestanding_i128.rs"]
 pub(crate) mod wide_numbers;

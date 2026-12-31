@@ -526,11 +526,16 @@ fn adr0038_direct_tuple_place_errors_reach_codegen_after_constructor_setup() {
         }],
     };
 
-    for (projection, expected) in [
-        ("not_an_index", "is not a fixed position"),
-        ("9", "has no element at index 9"),
+    // A tuple of numbers is a record, so its positions are fields. A tuple
+    // with a `str` is a box, read by position.
+    for (second, projection, expected) in [
+        ("bool", "not_an_index", "does not know field `not_an_index`"),
+        ("bool", "9", "does not know field `9`"),
+        ("str", "not_an_index", "is not a fixed position"),
+        ("str", "9", "has no element at index 9"),
     ] {
         let mut function = base.clone();
+        function.params[0].ty = Type::Tuple(vec![Type::named("int64"), Type::named(second)]);
         function.blocks[0].instructions = vec![Instruction::Assign {
             target: "result".to_string(),
             value: Rvalue::Use(Operand::Place(format!("pair.{projection}"))),
@@ -1170,7 +1175,7 @@ def main():
 }
 
 #[test]
-fn direct_fixed_width_integer_methods_relocate_to_the_width_arithmetic_kernel() {
+fn only_the_widest_integer_methods_call_the_width_arithmetic_kernel() {
     let source = r#"
 def main():
     signed: int32 = 2147483647
@@ -1191,15 +1196,29 @@ def main():
     print(signed.saturating_shr(signed_rhs))
 "#;
     let mir = lower_source_to_mir(source).expect("fixed-width methods should lower to MIR");
-    let object =
-        emit_host_object(&mir).expect("fixed-width methods should emit direct native code");
-    let referenced = object_referenced_symbols(&object);
-
-    assert!(
-        referenced
+    let kernel = |mir: &crate::mir::MirModule| {
+        let object =
+            emit_host_object(mir).expect("fixed-width methods should emit direct native code");
+        object_referenced_symbols(&object)
             .iter()
-            .any(|symbol| symbol.contains("aura_direct_integer_width_binary")),
-        "fixed-width methods should reference the typed width-arithmetic kernel: {referenced:?}"
+            .any(|symbol| symbol.contains("aura_direct_integer_width_binary"))
+    };
+    assert!(
+        !kernel(&mir),
+        "widths up to 64 bits should compute in generated code"
+    );
+    let wide = lower_source_to_mir(
+        "\
+def main():
+    left: uint128 = 7
+    right: uint128 = 9
+    print(left.wrapping_sub(right))
+",
+    )
+    .expect("a 128-bit method should lower to MIR");
+    assert!(
+        kernel(&wide),
+        "a 128-bit method should reference the width-arithmetic kernel"
     );
 }
 
@@ -15204,10 +15223,10 @@ def main():
         r#"
 class Spot:
     name: str
-    pos: (int64, int64)
+    pos: (int64, str)
 
 def spot(name: own str) -> Spot:
-    return Spot(name=name, pos=(4, 5))
+    return Spot(name=name, pos=(4, "n"))
 
 def main():
     print(spot("s"))
@@ -15293,11 +15312,11 @@ def main():
         r#"
 class Spot:
     name: str
-    pos: (int64, int64)
+    pos: (int64, str)
     tags: list[str]
 
 def spot(name: own str) -> Spot:
-    return Spot(name=name, pos=(1, 2), tags=[])
+    return Spot(name=name, pos=(1, "n"), tags=[])
 
 def main():
     print(spot("s").name)

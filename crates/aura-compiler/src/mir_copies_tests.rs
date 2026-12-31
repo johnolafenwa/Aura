@@ -323,3 +323,66 @@ def main():
     assert_eq!(members("shown"), 1);
     assert_eq!(members("deep"), 1);
 }
+
+#[test]
+fn a_viewed_key_is_copied_once_for_its_test_and_its_entry() {
+    use crate::mir::{Instruction, Operand};
+    let source = r#"
+def counted(rows: list[list[str]]) -> dict[str, int64]:
+    mut totals: dict[str, int64] = {}
+    for row in rows:
+        view name = row[0]
+        match mut totals.lookup(name):
+            case Lookup.Found(total):
+                total += 1
+            case Lookup.Missing:
+                totals[name.clone()] = 1
+    return totals
+
+def main():
+    print(f"{counted([["a"], ["b"], ["a"]])}")
+"#;
+    let module = crate::lower_source_to_mir(source).expect("the case lowers");
+    let function = module
+        .functions
+        .iter()
+        .find(|function| function.name == "counted")
+        .expect("the function lowers");
+    let text_copies = function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match instruction {
+            Instruction::ReadLoan { target, .. } => Some(target),
+            _ => None,
+        })
+        .filter(|target| {
+            function
+                .local_types
+                .iter()
+                .any(|local| local.name == **target && local.ty == text())
+        })
+        .collect::<Vec<_>>();
+    let [key] = &text_copies[..] else {
+        panic!("one copy of the key should be left: {text_copies:?}");
+    };
+    // The entry's loan reads that copy, and each side releases it.
+    let releases = function
+        .blocks
+        .iter()
+        .filter(|block| {
+            block.instructions.iter().any(
+                |instruction| matches!(instruction, Instruction::Release { place } if place == *key),
+            )
+        })
+        .count();
+    assert_eq!(releases, 2);
+    assert!(function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .any(|instruction| matches!(
+            instruction,
+            Instruction::BeginElementLoan { selector: Operand::Place(place), .. } if place == *key
+        )));
+}

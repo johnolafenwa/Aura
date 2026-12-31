@@ -112,6 +112,90 @@ def decode_field(field: list[uint8], line: int64, column: int64, quoted: bool, q
             return Result.Err(Error(kind=ErrorKind.InvalidUtf8, line=line, column=column))
 
 
+class Cursor:
+    """Where a scan stands: the offset of the next byte, and its line."""
+    at: int64
+    line: int64
+
+
+@trusted("`at` only grows and each read of `data` is behind a test against `size`; the byte after a field was tested when the field ended")
+def scan_record(data: list[uint8], delimiter: uint8, quote: uint8, cursor: mut Cursor, fields: mut list[str]) -> bool:
+    """Appends the fields of the record at `cursor` and moves past its line
+    ending. Returns false, with the cursor where it was, when the record is
+    malformed or too large or does not end inside `data`. `Reader.record`
+    then reads it a byte at a time and reports where it fails."""
+    requires 0 <= cursor.at and cursor.at <= len(data)
+    ensures 0 <= cursor.at and cursor.at <= len(data)
+    ensures cursor.line >= old(cursor.line)
+    ensures result or cursor.at == old(cursor.at)
+    size = data.len()
+    mut at = cursor.at
+    mut line = cursor.line
+    limit = max_record_bytes()
+    while at < size:
+        mut start = at
+        mut byte = data[at]
+        if byte == quote:
+            mut escaped = false
+            mut field = list[uint8]()
+            start += 1
+            at += 1
+            while true:
+                while at < size and data[at] != quote:
+                    if data[at] == 10:
+                        line += 1
+                    at += 1
+                if at + 1 >= size:
+                    return false
+                if data[at + 1] != quote:
+                    break
+                field.extend(data[start:at + 1])
+                escaped = true
+                at += 2
+                start = at
+            if escaped:
+                field.extend(data[start:at])
+                match own str.from_bytes(field):
+                    case Result.Ok(value):
+                        fields.append(value)
+                    case Result.Err(_):
+                        return false
+            else:
+                match own str.from_bytes(data[start:at]):
+                    case Result.Ok(value):
+                        fields.append(value)
+                    case Result.Err(_):
+                        return false
+            at += 1
+            byte = data[at]
+        else:
+            while byte != delimiter and byte != 10 and byte != 13:
+                at += 1
+                if byte == quote or at == size:
+                    return false
+                byte = data[at]
+            match own str.from_bytes(data[start:at]):
+                case Result.Ok(value):
+                    fields.append(value)
+                case Result.Err(_):
+                    return false
+        at += 1
+        if byte == delimiter:
+            continue
+        if byte == 13:
+            if at == size or data[at] != 10:
+                return false
+            at += 1
+        elif byte != 10:
+            return false
+        if at - cursor.at > limit:
+            return false
+        cursor.at = at
+        cursor.line = line + 1
+        return true
+    return false
+
+
 public class Reader:
     """Reads records from an owned filesystem handle in fixed-size chunks."""
     file: fs.File | None
@@ -151,6 +235,15 @@ public class Reader:
     def record(mut self) -> Result[list[str] | None, Error]:
         ensures self.line >= old(self.line)
         mut fields = list[str]()
+        mut cursor = Cursor(at=self.offset, line=self.line)
+        if scan_record(self.chunk, self.dialect.delimiter, self.dialect.quote, cursor, fields):
+            self.offset = cursor.at
+            self.line = cursor.line
+            self.column = 1
+            return Result.Ok(fields)
+        # The record crosses the end of the chunk, ends the input, or is
+        # malformed.
+        fields.clear()
         mut field = list[uint8]()
         mut field_line = self.line
         mut field_column = self.column
@@ -276,70 +369,21 @@ public def reader(file: own fs.File, dialect: Dialect | None = None) -> Result[R
     return Result.Ok(Reader(file=file, dialect=settings, chunk=list[uint8]()))
 
 
-def quoted_line(line: str, delimiter: str, quote: str) -> list[str] | None:
-    """Returns None when the record needs the multiline reader."""
-    ensures result is None or len(result) > 0
-    spans = line.split(quote)
-    if spans.len() % 2 == 0:
-        return None
-    mut fields = list[str]()
-    mut pieces = list[str]()
-    for index in range(spans.len()):
-        view span = spans[index]
-        if index % 2 == 1:
-            pieces.append(span.clone())
-            continue
-        last = index == spans.len() - 1
-        # An empty span between closing and opening quotes is an
-        # escaped quote. Join its two neighbors inside the same field.
-        if span == "" and not last:
-            continue
-        if index > 0:
-            fields.append(quote.join(pieces))
-            pieces.clear()
-        if span == "":
-            continue
-        if index > 0 and not span.starts_with(delimiter):
-            return None
-        if not last and not span.ends_with(delimiter):
-            return None
-        # At a quote boundary the empty split piece belongs to the
-        # quoted field. Keep all other empty fields.
-        plain = span.split(delimiter)
-        for part in range(plain.len()):
-            if (part > 0 or index == 0) and (part < plain.len() - 1 or last):
-                fields.append(plain[part].clone())
-    if fields.len() == 0:
-        return None
-    return fields
-
-
 public def parse(text: str, dialect: Dialect | None = None) -> Result[list[list[str]], Error]:
     """Reads every record from a UTF-8 string."""
     ensures valid_dialect(dialect) or result.is_err()
     settings = try check_dialect(dialect)
+    data = text.to_bytes()
     mut rows = list[list[str]]()
-    # A line without a quote is a whole record unless an earlier quoted
-    # field crossed a newline. Retry the original input on a partial or
-    # malformed quoted record so the reader reports physical positions.
-    if text.byte_len() <= max_record_bytes() and text.count("\r") == text.count("\r\n"):
-        quote = chr(settings.quote as int64)
-        delimiter = chr(settings.delimiter as int64)
-        mut complete = true
-        for line in text.lines():
-            if not line.contains(quote):
-                rows.append(line.split(delimiter))
-            else:
-                match own quoted_line(line, delimiter, quote):
-                    case list[str] as fields:
-                        rows.append(fields)
-                    case None:
-                        complete = false
-                        break
-        if complete:
-            return Result.Ok(rows)
-        rows.clear()
-    mut source = Reader(file=None, dialect=settings, chunk=text.to_bytes())
+    mut cursor = Cursor(at=0, line=1)
+    while true:
+        invariant 0 <= cursor.at and cursor.at <= len(data)
+        mut row = list[str]()
+        if not scan_record(data, settings.delimiter, settings.quote, cursor, row):
+            break
+        rows.append(row)
+    # A last record with no line ending, or one the reader reports.
+    mut source = Reader(file=None, dialect=settings, chunk=data, offset=cursor.at, line=cursor.line)
     while true:
         match own try source.read_row():
             case list[str] as row:

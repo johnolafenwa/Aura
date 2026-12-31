@@ -517,7 +517,7 @@ def main():
     names(xs)
 "#,
     );
-    assert_open(
+    assert_refuted_or_undecided(
         r#"
 def by_key(xs: list[int64]) -> bool:
     requires len(xs) > 1
@@ -528,7 +528,7 @@ def by_key(xs: list[int64]) -> bool:
 def main():
     print(by_key([3, 1, 2]))
 "#,
-        &["4 ensures unsupported"],
+        &["4 ensures failed"],
     );
 }
 

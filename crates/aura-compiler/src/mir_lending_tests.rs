@@ -114,12 +114,30 @@ class Store:
     def add_doc(mut self, doc: dict[str, json.Value]):
         keep(self.docs, doc)
 
+    def matching(self, holder: Holder) -> int64:
+        return count(self.holders, holder)
+
+    def add_holder(mut self, holder: own Holder):
+        put(self.holders, holder)
+
 def keep(docs: mut list[json.Value], doc: dict[str, json.Value]):
     docs.append(json.Value.Object(doc.copy()))
+
+def count(holders: list[Holder], holder: Holder) -> int64:
+    match holder:
+        case Holder.Empty:
+            return len(holders)
+        case _:
+            return 0
+
+def put(holders: mut list[Holder], holder: own Holder):
+    holders.append(holder)
 
 def main():
     mut s = Store()
     s.add(1)
+    s.add_holder(Holder.Empty)
+    print(s.matching(Holder.Empty))
     s.add_doc({})
     print(s.docs.len())
     print(s.trees.len())
@@ -252,12 +270,27 @@ fn a_recursive_enum_that_holds_no_instance_does_not_block_a_lend() {
     let module = lowered(RECURSIVE);
     checks(&module).expect("the lent module should check");
     // `json.Value` and `Tree` meet themselves, not an instance, so the
-    // field moves out for the call. A `Holder` can hold a `Store`.
+    // field moves out for the call.
     assert_eq!(
         lends(function(&module, "Store.add")),
-        ["mut self.docs", "mut self.trees"]
+        ["mut self.docs", "mut self.trees", "mut self.holders"]
     );
     assert_eq!(lends(function(&module, "Store.add_doc")), ["mut self.docs"]);
+}
+
+#[test]
+fn an_argument_that_may_hold_the_owner_blocks_only_a_lend_the_call_reads() {
+    let module = lowered(RECURSIVE);
+    // A `Holder` can hold a `Store`: the one that `self` is, when the call
+    // only borrows both, and never when it has `self` to itself.
+    assert_eq!(
+        lends(function(&module, "Store.matching")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        lends(function(&module, "Store.add_holder")),
+        ["mut self.holders"]
+    );
 }
 
 #[test]
@@ -312,7 +345,7 @@ fn the_interpreter_runs_lends() {
     for (source, expected) in [
         (STORE, "8\n6\n8\n4\n"),
         (REGISTRY, "2\n"),
-        (RECURSIVE, "2\n1\n1\n"),
+        (RECURSIVE, "2\n2\n1\n2\n"),
     ] {
         let module = lowered(source);
         let output = crate::mir_runtime::run(&module).expect("the lent module should run");

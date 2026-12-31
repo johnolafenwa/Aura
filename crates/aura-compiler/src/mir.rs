@@ -264,10 +264,45 @@ fn is_float_literal_expr(expr: &Expr) -> bool {
     }
 }
 
+/// Whether `expr` is arithmetic on numeric literals alone, such as
+/// `(1.0 - 0.75)`. In a context that gives it a type, the checker gives its
+/// literals that type.
+fn is_literal_arithmetic_expr(expr: &Expr) -> bool {
+    fn literals(expr: &Expr) -> bool {
+        is_integer_literal_expr(expr)
+            || is_float_literal_expr(expr)
+            || is_literal_arithmetic_expr(expr)
+    }
+    match &expr.kind {
+        ExprKind::Group(inner)
+        | ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => is_literal_arithmetic_expr(inner),
+        ExprKind::Binary {
+            op:
+                BinaryOp::Add
+                | BinaryOp::Sub
+                | BinaryOp::Mul
+                | BinaryOp::Div
+                | BinaryOp::FloorDiv
+                | BinaryOp::Mod,
+            left,
+            right,
+        } => literals(left) && literals(right),
+        _ => false,
+    }
+}
+
+fn is_numeric_type(ty: &Type) -> bool {
+    is_float_type(ty) || crate::sema::integer_type_bounds(ty).is_some()
+}
+
 fn sibling_literal_expected<'a>(expr: &Expr, sibling_ty: &'a Type) -> Option<&'a Type> {
     if (is_integer_literal_expr(expr)
         && (is_float_type(sibling_ty) || crate::sema::integer_type_bounds(sibling_ty).is_some()))
         || (is_float_literal_expr(expr) && is_float_type(sibling_ty))
+        || (is_literal_arithmetic_expr(expr) && is_numeric_type(sibling_ty))
     {
         Some(sibling_ty)
     } else {
@@ -463,6 +498,10 @@ fn adjusted_binary_operand_types(
         } else if is_integer_literal_expr(left_expr) || is_float_literal_expr(left_expr) {
             left_ty = right_ty.clone();
         } else if is_integer_literal_expr(right_expr) || is_float_literal_expr(right_expr) {
+            right_ty = left_ty.clone();
+        } else if is_literal_arithmetic_expr(left_expr) && is_numeric_type(&right_ty) {
+            left_ty = right_ty.clone();
+        } else if is_literal_arithmetic_expr(right_expr) && is_numeric_type(&left_ty) {
             right_ty = left_ty.clone();
         }
     }
@@ -6158,6 +6197,82 @@ fn callable_suffix_covers(marker_suffix: &str, expected: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('.'))
 }
 
+/// Names the elements of a container together in both maps, as
+/// [`container_mutation_callables`] names them, where the maps name
+/// different elements of it. A loop that grows a list written with its
+/// first elements reaches its header with each element named by its
+/// position on the way in, and with one name for them all on the way back.
+/// Two lists of different lengths meet the same way. The positions of a
+/// tuple are the same in both maps, so they keep their own names.
+fn name_elements_together(
+    left: &mut BTreeMap<String, ValidatedCallable>,
+    right: &mut BTreeMap<String, ValidatedCallable>,
+) {
+    // An outer container's name changes the names of the ones inside it,
+    // so each pass takes the outermost.
+    while let Some(container) = differing_container(left, right) {
+        for map in [&mut *left, &mut *right] {
+            let mut together = BTreeMap::<String, Vec<ValidatedCallable>>::new();
+            map.retain(|place, callable| {
+                let Some((_, rest)) = container_element_key_and_suffix(place, &container) else {
+                    return true;
+                };
+                together
+                    .entry(format!("{container}.{ANY_ELEMENT_PROJECTION}{rest}"))
+                    .or_default()
+                    .push(callable.clone());
+                false
+            });
+            map.extend(
+                together
+                    .into_iter()
+                    .map(|(place, callables)| (place, merge_validated_callables(callables.iter()))),
+            );
+        }
+    }
+}
+
+/// The outermost container both maps name elements of, but not the same
+/// elements.
+fn differing_container(
+    left: &BTreeMap<String, ValidatedCallable>,
+    right: &BTreeMap<String, ValidatedCallable>,
+) -> Option<String> {
+    let elements = |map: &BTreeMap<String, ValidatedCallable>| {
+        let mut elements = BTreeMap::<String, BTreeSet<String>>::new();
+        for place in map.keys() {
+            for (at, _) in place.match_indices('.') {
+                let key = place[at + 1..].split('.').next().unwrap_or_default();
+                if callable_segment_is_element_key(key) {
+                    elements
+                        .entry(place[..at].to_string())
+                        .or_default()
+                        .insert(key.to_string());
+                }
+            }
+        }
+        elements
+    };
+    let right = elements(right);
+    elements(left)
+        .into_iter()
+        .filter(|(container, keys)| right.get(container).is_some_and(|other| other != keys))
+        .map(|(container, _)| container)
+        .min_by_key(String::len)
+}
+
+/// The name a place written with fields and constant positions starts from.
+fn stable_place_root(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Name(name) => Some(name),
+        ExprKind::Group(inner) => stable_place_root(inner),
+        ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
+            stable_place_root(object)
+        }
+        _ => None,
+    }
+}
+
 /// Merges the callable identities of two control-flow predecessors. Equal
 /// identities survive; distinct identities merge by contract or poison; an
 /// identity present on only one side is poisoned unless the other side
@@ -6166,6 +6281,14 @@ fn merge_authoritative_callable_maps(
     left: &BTreeMap<String, ValidatedCallable>,
     right: &BTreeMap<String, ValidatedCallable>,
 ) -> BTreeMap<String, ValidatedCallable> {
+    let mut together;
+    let (left, right) = if left.keys().eq(right.keys()) {
+        (left, right)
+    } else {
+        together = (left.clone(), right.clone());
+        name_elements_together(&mut together.0, &mut together.1);
+        (&together.0, &together.1)
+    };
     let empties = |map: &BTreeMap<String, ValidatedCallable>| {
         map.iter()
             .filter(|(_, callable)| callable_container_is_empty_marker(callable))
@@ -6401,21 +6524,23 @@ fn container_mutation_callables(
     if incoming_is_neutral {
         incoming.clear();
     }
-    let suffixes = existing
-        .keys()
-        .chain(incoming.keys())
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    let mut replacements = Vec::new();
-    for rest in suffixes {
-        let callable = match (existing.get(&rest), incoming.get(&rest)) {
-            (Some(kept), Some(added)) => merge_validated_callables(kept.iter().chain(added)),
-            (Some(kept), None) if incoming.is_empty() => merge_validated_callables(kept.iter()),
-            (None, Some(added)) if existing.is_empty() => merge_validated_callables(added.iter()),
-            _ => unknown_validated_callable(),
-        };
-        replacements.push((format!(".{ANY_ELEMENT_PROJECTION}{rest}"), callable));
-    }
+    let merged = |elements: BTreeMap<String, Vec<ValidatedCallable>>| {
+        elements
+            .into_iter()
+            .map(|(rest, callables)| (rest, merge_validated_callables(callables.iter())))
+            .collect::<BTreeMap<_, _>>()
+    };
+    // The elements already there and the ones added meet as two ways into
+    // a block do.
+    let elements = match (merged(existing), merged(incoming)) {
+        (kept, added) if added.is_empty() => kept,
+        (kept, added) if kept.is_empty() => added,
+        (kept, added) => merge_authoritative_callable_maps(&kept, &added),
+    };
+    let mut replacements = elements
+        .into_iter()
+        .map(|(rest, callable)| (format!(".{ANY_ELEMENT_PROJECTION}{rest}"), callable))
+        .collect::<Vec<_>>();
     if replacements.is_empty() && receiver_known_empty && !inserts_operand {
         replacements.push((
             format!(".{ANY_ELEMENT_PROJECTION}"),
@@ -7052,9 +7177,10 @@ fn validate_new_loan_overlap(
 
 /// The overlap-rule footprint of an element or entry loan of `collection`: a
 /// literal selector names one slot as a bracketed segment no place can
-/// spell, a place selector names the whole collection.
-fn element_loan_footprint(collection: &str, selector: &Operand) -> String {
-    match selector {
+/// spell, and the loan's place inside that slot follows it, so two fields of
+/// one element are apart. A place selector names the whole collection.
+fn element_loan_footprint(collection: &str, selector: &Operand, projection: &str) -> String {
+    let slot = match selector {
         Operand::Int(value) => format!("{collection}.[sel:i:{value}]"),
         Operand::Bool(value) => format!("{collection}.[sel:b:{value}]"),
         Operand::String(value) => {
@@ -7064,7 +7190,12 @@ fn element_loan_footprint(collection: &str, selector: &Operand) -> String {
                 .collect::<String>();
             format!("{collection}.[sel:s:{hex}]")
         }
-        _ => collection.to_string(),
+        _ => return collection.to_string(),
+    };
+    if projection.is_empty() {
+        slot
+    } else {
+        format!("{slot}.{projection}")
     }
 }
 
@@ -8958,7 +9089,7 @@ fn validate_loan_instruction(
             // conflicts); its footprint for the overlap rule is the one
             // selected slot when the selector is a literal.
             let sources = vec![source.clone()];
-            let footprints = vec![element_loan_footprint(source, selector)];
+            let footprints = vec![element_loan_footprint(source, selector, projection)];
             let typed_sources =
                 with_element_step(validated_typed_sources(source, &state.loans), projection);
             context.validate_element_loan_type(function, loan, source, projection)?;
@@ -9043,7 +9174,7 @@ fn validate_loan_instruction(
                 .as_deref()
                 .unwrap_or(&parent_loan.sources)
                 .iter()
-                .map(|footprint| element_loan_footprint(footprint, selector))
+                .map(|footprint| element_loan_footprint(footprint, selector, projection))
                 .collect::<Vec<_>>();
             let expanded_path_bytes = sources.iter().map(String::len).sum::<usize>();
             budget.reserve(function, loan, expanded_path_bytes)?;
@@ -10847,6 +10978,15 @@ fn element_target_root(target: &Expr) -> Option<&str> {
             element_target_root(object)
         }
         _ => None,
+    }
+}
+
+/// How many elements the place `target` names selects on the way to it.
+fn element_target_selections(target: &Expr) -> usize {
+    match &target.kind {
+        ExprKind::Member { object, .. } => element_target_selections(object),
+        ExprKind::Index { object, .. } => 1 + element_target_selections(object),
+        _ => 0,
     }
 }
 
@@ -16626,6 +16766,10 @@ impl<'a> Lowerer<'a> {
             }
         }
 
+        if let Some(split) = self.split_nested_element_assign(assign) {
+            self.lower_assign(&split);
+            return;
+        }
         if let Some((collection, selector, projection, span, target_expr)) =
             self.element_assign_target(&assign.target, assign.span)
         {
@@ -17044,6 +17188,120 @@ impl<'a> Lowerer<'a> {
             span,
         };
         Some((collection, selector, projection, index_span, target_expr))
+    }
+
+    /// `a[i].b[j].f = v` where `v` reads `a`: the write goes through a loan
+    /// of `a[i].b` that a nested loan selects from, and `v` could not read
+    /// `a` while either lives. So the selectors, then the current value of a
+    /// compound assignment, then `v` are lowered here, in that order, and
+    /// the statement left to lower names what they gave. A target inside a
+    /// view, as `item.b[j].f` is for `item in mut a`, is one of these too.
+    /// `None` for any other assignment.
+    fn split_nested_element_assign(&mut self, assign: &AssignStmt) -> Option<AssignStmt> {
+        let AssignTarget::Member { object, field } = &assign.target else {
+            return None;
+        };
+        let root = element_target_root(object)?;
+        let selections = element_target_selections(object);
+        let in_view = self
+            .view_sources
+            .contains_key(&self.render_local_name(root));
+        if selections + usize::from(in_view) < 2
+            || selections == 0
+            || !crate::sema::expr_references_name(&assign.value, root)
+        {
+            return None;
+        }
+        let object = Box::new(self.hold_target_selectors(object));
+        let place = Expr {
+            kind: ExprKind::Member {
+                object: object.clone(),
+                field: field.clone(),
+            },
+            span: assign.span,
+        };
+        let ty = self.infer_expr_type(&place);
+        let hold = |lowerer: &mut Self, expr: &Expr, ty: Option<&Type>| {
+            let held = match ty.cloned() {
+                Some(ty) => lowerer.new_typed_temp(ty),
+                None => lowerer.new_temp(),
+            };
+            let lent = lowerer.contextual_element_loans.clone();
+            let value = lowerer.lower_expr_for_owned_value(expr, ty);
+            lowerer.emit(Instruction::Assign {
+                target: held.clone(),
+                value: Rvalue::Use(value),
+            });
+            // The value is held, so what it was read through can end.
+            lowerer.end_contextual_element_loans_since(&lent);
+            Expr {
+                kind: ExprKind::Name(held),
+                span: expr.span,
+            }
+        };
+        let value = match assign.op {
+            Some(op) => {
+                let current = hold(self, &place, ty.as_ref());
+                let value_ty = self.infer_expr_type(&assign.value);
+                let right = hold(self, &assign.value, value_ty.as_ref());
+                Expr {
+                    kind: ExprKind::Binary {
+                        op,
+                        left: Box::new(current),
+                        right: Box::new(right),
+                    },
+                    span: assign.span,
+                }
+            }
+            None => hold(self, &assign.value, ty.as_ref()),
+        };
+        Some(AssignStmt {
+            target: AssignTarget::Member {
+                object,
+                field: field.clone(),
+            },
+            op: None,
+            value,
+            ..assign.clone()
+        })
+    }
+
+    /// `target` with each scalar selector evaluated into a temporary.
+    fn hold_target_selectors(&mut self, target: &Expr) -> Expr {
+        let kind = match &target.kind {
+            ExprKind::Member { object, field } => ExprKind::Member {
+                object: Box::new(self.hold_target_selectors(object)),
+                field: field.clone(),
+            },
+            ExprKind::Index { object, index } => {
+                let object = Box::new(self.hold_target_selectors(object));
+                let ty = self.infer_expr_type(index);
+                let held = match (&index.kind, ty) {
+                    (ExprKind::Int(_) | ExprKind::String(_), _) | (_, None) => (**index).clone(),
+                    (_, Some(ty)) => {
+                        let held = self.new_typed_temp(ty.clone());
+                        let value = self.lower_expr_for_owned_value(index, Some(&ty));
+                        self.emit(Instruction::Assign {
+                            target: held.clone(),
+                            value: Rvalue::Use(value),
+                        });
+                        Expr {
+                            kind: ExprKind::Name(held),
+                            span: index.span,
+                        }
+                    }
+                };
+                ExprKind::Index {
+                    object,
+                    index: Box::new(held),
+                }
+            }
+            kind => kind.clone(),
+        };
+        Expr {
+            kind,
+            span: target.span,
+        }
     }
 
     /// Writes through a mutable element loan that lives for the statement:
@@ -21057,7 +21315,11 @@ impl<'a> Lowerer<'a> {
         } else if let Some(range_args) = counted_range_args(for_stmt, iterable_ty.as_ref()) {
             // A loop over a `range(...)` call counts on int64 locals; no Range
             // value is ever built.
+            // The endpoints are read once, so what they borrow, such as the
+            // list in `range(rows[0].cells.len())`, is free in the body.
+            self.loan_scopes.push(Vec::new());
             counted_range = Some(self.lower_counted_range_endpoints(range_args));
+            self.end_innermost_loan_scope();
             Operand::Unit
         } else if for_stmt.borrow_mode == Some(ReceiverKind::Value) {
             let source = self.lower_expr_for_owned_value(&for_stmt.iterable, iterable_ty.as_ref());
@@ -23506,16 +23768,19 @@ impl<'a> Lowerer<'a> {
                 .infer_expr_type(&argument.value)
                 .expect("checked sort comparator should have a function type");
             let callback = self.lower_expr_at_sequence_point(&argument.value, Some(&callback_ty));
-            self.vec_callback_target(&argument.value, callback)
+            let lent = callback_borrows_arguments(&callback_ty);
+            (self.vec_callback_target(&argument.value, callback), lent)
         });
         let callback = key.map(|argument| {
             let callback_ty = self
                 .infer_expr_type(&argument.value)
                 .expect("checked list.sort key should have a function type");
             let callback = self.lower_expr_at_sequence_point(&argument.value, Some(&callback_ty));
+            let lent = callback_borrows_arguments(&callback_ty);
             let key_ty = callback_result_type(callback_ty)
                 .expect("checked list.sort key should have a callable type");
-            (self.vec_callback_target(&argument.value, callback), key_ty)
+            let target = self.vec_callback_target(&argument.value, callback);
+            (target, lent, key_ty)
         });
         let reverse = reverse
             .map(|argument| {
@@ -23523,17 +23788,17 @@ impl<'a> Lowerer<'a> {
             })
             .unwrap_or(Operand::Bool(false));
         let source = Operand::Place(receiver_place.clone());
-        if let Some(comparator) = comparator {
+        if let Some((comparator, lent)) = comparator {
             self.lower_compared_vec_sort(
                 source,
                 &receiver_place,
                 &element_ty,
-                comparator,
+                (comparator, lent),
                 reverse,
                 span,
                 result,
             );
-        } else if let Some((callback, key_ty)) = callback {
+        } else if let Some((callback, lent, key_ty)) = callback {
             let keys = self.new_typed_temp(Type::Named("list".to_string(), vec![key_ty.clone()]));
             self.emit(Instruction::Assign {
                 target: keys.clone(),
@@ -23546,7 +23811,7 @@ impl<'a> Lowerer<'a> {
                 source.clone(),
                 &receiver_place,
                 &element_ty,
-                callback,
+                (callback, lent),
                 &keys,
                 &key_ty,
                 span,
@@ -24610,6 +24875,11 @@ impl<'a> Lowerer<'a> {
         let Operand::Function { name, .. } = &callback else {
             return CallTarget::Value(callback);
         };
+        // A lambda that captures nothing is a function of the module, so it
+        // is called by name too.
+        if matches!(expr.kind, ExprKind::Lambda { .. }) {
+            return CallTarget::Name(name.clone());
+        }
         match self.resolve_function_value_target(expr) {
             Some((runtime_name, function))
                 if runtime_name == *name
@@ -24617,8 +24887,9 @@ impl<'a> Lowerer<'a> {
                     && function.decl.view_return.is_none()
                     && matches!(
                         function.decl.params.as_slice(),
-                        [param] if param.mode == crate::ast::ParamMode::Default
-                            && !param.keyword_only
+                        params if params.iter().all(|param| {
+                            param.mode == crate::ast::ParamMode::Default && !param.keyword_only
+                        })
                     ) =>
             {
                 CallTarget::Name(runtime_name)
@@ -24633,13 +24904,12 @@ impl<'a> Lowerer<'a> {
         source: Operand,
         receiver_place: &str,
         element_ty: &Type,
-        callback: CallTarget,
+        (callback, lent): (CallTarget, bool),
         keys: &str,
         key_ty: &Type,
         span: Span,
     ) {
-        let root = receiver_place.split('.').next().unwrap_or(receiver_place);
-        if matches!(callback, CallTarget::Name(_)) && !self.view_sources.contains_key(root) {
+        if lent {
             self.lower_lent_vec_key_collection_loop(
                 source,
                 receiver_place,
@@ -24777,16 +25047,14 @@ impl<'a> Lowerer<'a> {
 
         self.switch_to(body);
         let element = self.new_typed_temp(element_ty.clone());
-        self.emit(Instruction::BeginElementLoan {
-            loan: element.clone(),
-            source: receiver_place.to_string(),
-            selector: Operand::Place(index.clone()),
-            projection: String::new(),
-            mutable: false,
+        self.emit_element_loan(
+            &element,
+            receiver_place,
+            Operand::Place(index.clone()),
+            String::new(),
+            false,
             span,
-            checked: true,
-            proved: false,
-        });
+        );
         let key = self.new_typed_temp(key_ty.clone());
         self.emit(Instruction::Assign {
             target: key.clone(),
@@ -25264,6 +25532,26 @@ impl<'a> Lowerer<'a> {
                 }
                 self.lower_expr(expr)
             }
+            // Arithmetic on literals takes the context's type literal by
+            // literal, as the checker typed it.
+            ExprKind::Binary { op, left, right }
+                if expected.is_some_and(is_numeric_type) && is_literal_arithmetic_expr(expr) =>
+            {
+                let left = self.lower_expr_with_expected(left, expected);
+                let right = self.lower_expr_with_expected(right, expected);
+                let temp = self.new_typed_temp(expected.expect("the guard checked it").clone());
+                self.emit(Instruction::Assign {
+                    target: temp.clone(),
+                    value: Rvalue::Binary {
+                        op: *op,
+                        left,
+                        right,
+                        span: expr.span,
+                        trap: ArithmeticTrap::None,
+                    },
+                });
+                Operand::Place(temp)
+            }
             // A float literal in a `float32` context is rounded where it is
             // written, so `aura run` stores the value native code stores.
             ExprKind::Float(value) if expected.is_some_and(is_float32_type) => {
@@ -25462,6 +25750,30 @@ impl<'a> Lowerer<'a> {
             value: Rvalue::Use(value),
         });
         Operand::Place(temp)
+    }
+
+    /// The callee `function`, which the last instruction may have read from
+    /// a field of a temporary, as `rules[i].price(1)` reads the `def` of an
+    /// element. The call then names the field where the temporary keeps it,
+    /// with no copy of the `def`.
+    fn callee_in_its_field(&mut self, function: Operand) -> Operand {
+        let instructions = &mut self.blocks[self.current_block].instructions;
+        let place = match (instructions.last(), &function) {
+            (
+                Some(Instruction::Assign {
+                    target,
+                    value:
+                        Rvalue::Member {
+                            object: Operand::Place(object),
+                            field,
+                        },
+                }),
+                Operand::Place(callee),
+            ) if target == callee => format!("{object}.{field}"),
+            _ => return function,
+        };
+        instructions.pop();
+        Operand::Place(place)
     }
 
     /// Lowers one of the public index-domain positions. The checker admits
@@ -26033,7 +26345,10 @@ impl<'a> Lowerer<'a> {
         } else {
             self.infer_expr_type(expr).or_else(|| expected.cloned())
         };
-        if self.is_non_owning_place_expr(expr) {
+        // The checker lets a non-Copy element be named only where its
+        // collection is borrowed, so the name reads the element and moves
+        // nothing.
+        if self.is_non_owning_place_expr(expr) || self.is_collection_element_expr(expr) {
             return self.lower_expr_at_sequence_point(expr, expected);
         }
         if let Some(read) = self.narrowed_read(expr) {
@@ -26825,7 +27140,10 @@ impl<'a> Lowerer<'a> {
             });
         }
 
+        // Only the arm that runs borrows its elements, so each arm ends its
+        // own loans once its value is stored.
         self.switch_to(then_block);
+        self.loan_scopes.push(Vec::new());
         let then_value = if arms_owned {
             self.lower_expr_for_owned_value(then_expr, Some(&result_ty))
         } else {
@@ -26835,9 +27153,11 @@ impl<'a> Lowerer<'a> {
             target: result.clone(),
             value: Rvalue::Use(then_value),
         });
+        self.end_innermost_loan_scope();
         self.terminate(Terminator::Goto(self.label(join_block)));
 
         self.switch_to(else_block);
+        self.loan_scopes.push(Vec::new());
         let else_value = if arms_owned {
             self.lower_expr_for_owned_value(else_expr, Some(&result_ty))
         } else {
@@ -26847,6 +27167,7 @@ impl<'a> Lowerer<'a> {
             target: result.clone(),
             value: Rvalue::Use(else_value),
         });
+        self.end_innermost_loan_scope();
         self.terminate(Terminator::Goto(self.label(join_block)));
 
         self.switch_to(join_block);
@@ -27695,14 +28016,17 @@ impl<'a> Lowerer<'a> {
             // checker inferred from this outer call.
             let hint = self.curried_callee_hint(callee, args, expected);
             let callee_ty = hint.clone().or_else(|| self.infer_expr_type(callee));
-            // A local `def` the arguments never name is called in place.
-            // A copy would retain a closure's shared environment for every
-            // call (ADR-0200).
+            // A `def` in a local, or in a field of one, that the arguments
+            // never name is called in place. A copy would retain a
+            // closure's shared environment for every call (ADR-0200). Any
+            // other callee is a temporary, which nothing else names.
             let call_in_place = matches!(callee_ty, Some(Type::Function { .. }))
-                && matches!(&callee.kind, ExprKind::Name(name)
-                if self.local_types.contains_key(&self.render_local_name(name))
-                    && !args.iter().any(|arg| {
-                        crate::sema::expr_references_name(&arg.value, name)
+                && (self.render_stable_place_expr_option(callee).is_none()
+                    || stable_place_root(callee).is_some_and(|name| {
+                        self.local_types.contains_key(&self.render_local_name(name))
+                            && !args
+                                .iter()
+                                .any(|arg| crate::sema::expr_references_name(&arg.value, name))
                     }));
             if let Some(params) = callee_ty.and_then(|ty| match ty {
                 Type::Function { params, .. } => Some(params),
@@ -27711,7 +28035,8 @@ impl<'a> Lowerer<'a> {
                 _ => None,
             }) {
                 let function = if call_in_place {
-                    self.lower_expr_with_expected(callee, hint.as_ref())
+                    let function = self.lower_expr_with_expected(callee, hint.as_ref());
+                    self.callee_in_its_field(function)
                 } else {
                     self.lower_expr_at_sequence_point(callee, hint.as_ref())
                 };
@@ -32766,6 +33091,18 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Whether `expr` is `object[index]` on a list or a dict.
+    fn is_collection_element_expr(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Group(inner) => self.is_collection_element_expr(inner),
+            ExprKind::Index { object, .. } => matches!(
+                self.infer_expr_type(object),
+                Some(Type::Named(name, _)) if matches!(name.as_str(), "list" | "dict")
+            ),
+            _ => false,
+        }
+    }
+
     fn render_addressable_place_expr_option(&self, expr: &Expr) -> Option<String> {
         match &expr.kind {
             ExprKind::Name(name)
@@ -32782,6 +33119,9 @@ impl<'a> Lowerer<'a> {
                 self.render_addressable_place_expr_option(object)
                     .map(|object| format!("{object}{narrowed}.{field}"))
             }
+            // An element of a list or dict is no field of it: it is read
+            // through the collection (ADR-0038).
+            ExprKind::Index { .. } if self.is_collection_element_expr(expr) => None,
             ExprKind::Index { object, index } => {
                 let ExprKind::Int(index) = index.kind else {
                     return None;
@@ -33914,6 +34254,18 @@ fn lower_callable_type_ref(
             return_type: *return_type,
         })),
         _ => Type::named("Unknown"),
+    }
+}
+
+/// Whether a callable of type `ty` only borrows each of its arguments, so a
+/// list may lend it elements in place instead of copying them out.
+fn callback_borrows_arguments(ty: &Type) -> bool {
+    let borrows = |param: &FunctionParamContract| param.passing == ReceiverKind::Borrow;
+    match ty {
+        Type::Function { params, .. } => params.iter().all(borrows),
+        Type::Closure { params, .. } => params.iter().all(borrows),
+        Type::Callable(callable) => callable.params.iter().all(borrows),
+        _ => false,
     }
 }
 

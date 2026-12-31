@@ -1,0 +1,169 @@
+# Calls on, and with, an object that an element of a list holds in a field.
+
+
+class Vec:
+    x: float64
+    y: float64
+
+    def add(mut self, by: float64):
+        self.x += by
+        self.y += by
+
+    def norm(self) -> float64:
+        return self.x * self.x + self.y * self.y
+
+    def reset(mut self) -> float64:
+        old = self.x
+        self = Vec(x=0.0, y=0.0)
+        return old
+
+    def add_checked(mut self, by: float64) -> Result[None, str]:
+        self.x += by
+        if by < 0.0:
+            return Result.Err("negative")
+        return Result.Ok(None)
+
+
+class Label:
+    text: str
+    uses: int64
+
+    def rename(mut self, text: str):
+        self.text = text.clone()
+        self.uses += 1
+
+    def size(self) -> int64:
+        return len(self.text) + self.uses
+
+
+class Body:
+    pos: Vec
+    vel: Vec
+    mass: float64
+
+
+class Item:
+    label: Label
+    pos: Vec
+    tags: list[str]
+
+
+class World:
+    bodies: list[Body]
+    items: list[Item]
+
+
+def push(v: mut Vec, by: float64):
+    v.x += by
+
+
+def push_both(a: mut Vec, b: mut Vec):
+    a.x += b.y
+    b.x += a.y
+
+
+def retitle(label: mut Label, text: str):
+    label.text = text.clone()
+    label.uses += 10
+
+
+def dot(a: Vec, b: Vec) -> float64:
+    return a.x * b.x + a.y * b.y
+
+
+def body(at: float64) -> Body:
+    return Body(pos=Vec(x=at, y=1.0), vel=Vec(x=2.0, y=at), mass=1.0)
+
+
+def item(name: str) -> Item:
+    return Item(label=Label(text=name.clone(), uses=0), pos=Vec(x=1.0, y=2.0), tags=[name.clone()])
+
+
+def show(name: str, bodies: list[Body]):
+    for body in bodies:
+        print(f"{name} {body.pos.x} {body.pos.y} {body.vel.x} {body.vel.y} {body.mass}")
+
+
+def step(bodies: mut list[Body], n: int64):
+    for i in range(n):
+        for body in mut bodies:
+            body.pos.add(1.0)
+            push(body.vel, body.mass)
+        bodies[i % 2].pos.add(0.5)
+        push(bodies[i % 2].vel, 0.25)
+
+
+def total(bodies: list[Body]) -> float64:
+    mut sum = 0.0
+    for body in bodies:
+        sum += body.pos.norm() + dot(body.pos, body.vel)
+    for i in range(len(bodies)):
+        sum += bodies[i].vel.norm() + dot(bodies[i].pos, bodies[i].pos)
+    return sum
+
+
+def label_items(items: mut list[Item]):
+    for item in mut items:
+        name = item.label.text + "!"
+        item.label.rename(name)
+        item.pos.add(1.0)
+        item.tags.append(item.label.text.clone())
+    for i in range(len(items)):
+        items[i].label.rename("n" + str(i))
+        title = items[i].label.text + "?"
+        retitle(items[i].label, title)
+
+
+def main():
+    mut bodies = [body(1.0), body(2.0)]
+    step(bodies, 3)
+    show("step", bodies)
+    print(total(bodies))
+
+    # Two lists that share their elements change apart.
+    mut other = bodies.copy()
+    other[0].pos.add(100.0)
+    push(other[1].vel, 100.0)
+    for body in mut other:
+        body.pos.add(1000.0)
+    show("other", other)
+    show("bodies", bodies)
+
+    # A method that replaces its receiver, and one that fails.
+    print(bodies[0].pos.reset())
+    for body in mut bodies:
+        print(body.vel.reset())
+    show("reset", bodies)
+    match bodies[1].pos.add_checked(-4.0):
+        case Err(text):
+            print(text)
+        case Ok(_):
+            print("ok")
+    show("checked", bodies)
+
+    # Two fields of one element in one call.
+    for body in mut bodies:
+        push_both(body.pos, body.vel)
+    push_both(bodies[1].pos, bodies[1].vel)
+    show("both", bodies)
+
+    # Objects that hold text.
+    mut items = [item("a"), item("b")]
+    kept = items.copy()
+    label_items(items)
+    for item in items:
+        print(f"{item.label.text} {item.label.uses} {item.label.size()} {item.pos.norm()} {item.tags[-1]}")
+    for item in kept:
+        print(f"{item.label.text} {item.label.uses} {item.label.size()} {item.pos.norm()} {item.tags[-1]}")
+
+    # Lists that an object holds.
+    mut world = World(bodies=[body(3.0)], items=[item("w")])
+    for i in range(3):
+        world.bodies[0].pos.add(1.0)
+        push(world.bodies[0].vel, 2.0)
+        world.items[0].label.rename("w" + str(i))
+        for body in mut world.bodies:
+            body.pos.add(0.5)
+    show("world", world.bodies)
+    print(world.items[0].label.size())
+    print(total(world.bodies))

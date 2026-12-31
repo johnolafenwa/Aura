@@ -2,6 +2,25 @@
 
 Last updated: 2026-12-31
 
+## Tuples, sorting and trait calls (in review)
+
+- Target: tuples of numbers cost the same as copy classes. Sorts, trait calls
+  on mixed lists and calls of stored functions use objects in place.
+- Done: ADR-0412 to ADR-0414, checkpoint 125, and the AU2999 failure for
+  lists of functions that grow.
+  [Work note](2026-12-31-tuples-sorting-trait-calls.md)
+- Remaining: CI on the PR, which lands after the 0.20 native performance work.
+
+## Objects inside objects (in review)
+
+- Target: calls, reads and writes on an object that another object or a list
+  holds cost the same as on a local.
+- Done: ADR-0395 to ADR-0398, checkpoint 119, inline lends, nested element
+  loans, `Array` fields, wrapping arithmetic at every width up to 64 bits, and
+  four programs `aura build` refused.
+  [Work note](2026-12-31-nested-objects.md)
+- Remaining: CI on the PR, which lands after the 0.20 native performance work.
+
 ## 0.20 Native Performance (complete)
 
 - Target: optimize ordinary Aura programs on `codex/0.20-optimization`
@@ -32,6 +51,15 @@ Last updated: 2026-12-31
   The branch excludes the build-specific dictionary prototype.
   The report records the scheduling effect and the remaining work
   needed for a portable dictionary implementation.
+
+## CSV parsing and dict updates (in review)
+
+- Target: remove the general causes that made `csv_report` and `hash_join`
+  about eleven times as slow as ordinary Rust.
+- Done: tuples in dicts updated in place, one probe per lookup, one-pass
+  `csv.parse`, and the `match mut d.lookup(row[1])` build failure. ADR-0390.
+  [Work note](2026-12-31-csv-and-dict-speed.md)
+- Remaining: CI. Then class values in dicts, tuple keys and `dict.get`.
 
 ## Loops with positions, JSON into classes, slices as arguments (in review)
 

@@ -7,6 +7,24 @@ in this file.
 
 ## Unreleased
 
+- Compiled programs use an object where another object holds it. Calls on an
+  object in a field, inserts into a dictionary field, and reads and writes
+  such as `contacts[c].points[k].x += 1` no longer copy. Loops over them
+  that took quadratic time take linear time.
+- Tuples of numbers and booleans are kept unboxed in lists, class fields,
+  parameters and returns, as copy classes are.
+- `sort` with `key=` or `compare=`, trait methods on a list of several classes,
+  and calls of a `def` kept in a class use each object where it lies, without a
+  copy.
+- A list of functions, or of objects that hold functions, can start with
+  elements and then grow in a loop. It failed to build with AU2999.
+- `wrapping_*` and `saturating_*` compute in generated code for every integer
+  type up to 64 bits.
+- `aura build` accepts four kinds of program that `aura check` accepted and
+  it refused: a conditional expression that clones a list element, a loop
+  whose body writes the list its `range` bound measures, an assignment to a
+  nested element that reads the same list, and literal arithmetic beside a
+  `float32`.
 - `aura build --dev` builds a program for quick rebuilds. It keeps compiled
   code in Aura's cache, so a build after an edit compiles only what changed:
   the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s
@@ -17,6 +35,13 @@ in this file.
 - The manual has a page on [what proofs trust](docs/manual/trust.md): every
   part a proof relies on, the known gaps, and each trusted function of the
   standard library with its reason.
+- Dictionaries that hold tuples of numbers are updated in place, a lookup
+  that is followed by a read of the entry searches once, and loops over
+  nested lists no longer copy rows they only read. `csv.parse` reads a
+  record in one pass. A CSV report runs in 415 ms against 1,036 ms, and a
+  join over two dictionaries in 656 ms against 3,648 ms.
+- `match mut table.lookup(row[1])` builds when `row` is a list inside another
+  list. It passed `aura check` and failed in `aura build` before.
 - Loops with `enumerate` and `zip` over lists and spans no longer box their
   elements. A step over `int64` elements takes about 1 ns against 290 ns.
 - Reading JSON into a class with a derived `json.Codec` takes one pass over

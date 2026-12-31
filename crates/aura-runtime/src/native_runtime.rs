@@ -4040,7 +4040,15 @@ fn list_view_of(value: &Value) -> (u32, usize, usize, u32, usize) {
         // An instance kept in its class's layout: generated code reads and
         // writes its fields at their offsets in the block.
         Value::Instance(instance) => match instance.fields.typed() {
-            Some(typed) => (typed.layout().access(), typed.data() as usize, 0, 0, 0),
+            // An instance that borrows its block shows where it keeps the
+            // block's address, so generated code can lend it another.
+            Some(typed) => (
+                typed.layout().access(),
+                typed.data() as usize,
+                typed.lent_block_slot(),
+                0,
+                0,
+            ),
             None => EMPTY_VALUE_VIEW,
         },
         // A variant kept in its enum's layout: generated code tests the
@@ -12983,6 +12991,49 @@ pub unsafe extern "C-unwind" fn aura_direct_vec_push_bytes_or(
     })
 }
 
+/// Appends the text of `data[start:end]` to the list of texts `vec` and
+/// returns 1, or returns 0, with the list as it was, for bytes that are not
+/// UTF-8. The slice is as [`aura_direct_str_from_byte_slice`] takes it.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_push_byte_slice(
+    vec: *mut OpaqueValue,
+    data: *mut OpaqueValue,
+    start: i64,
+    has_start: i64,
+    end: i64,
+    has_end: i64,
+    line: i64,
+    column: i64,
+) -> i64 {
+    let pushed = task_runtime_boundary(|| {
+        let text = with_vector(data, |vector| {
+            let ListElements::Uint8(bytes) = &vector.elements else {
+                return None;
+            };
+            let start = (has_start != 0).then_some(i128::from(start));
+            let end = (has_end != 0).then_some(i128::from(end));
+            let bounds = crate::runtime_value::normalize_slice_bounds(start, end, bytes.len());
+            let (start, end) = bounds.ok()?;
+            Some(crate::text::Text::from_utf8(&bytes[start..end]))
+        })?;
+        Some(text.map(|text| push_copied_text(vec, text)).is_some())
+    });
+    match pushed {
+        Some(pushed) => i64::from(pushed),
+        // Bytes in another form, or a slice that traps, take both steps.
+        None => {
+            let text = aura_direct_str_from_byte_slice(
+                data, start, has_start, end, has_end, line, column, 1,
+            );
+            if text.is_null() {
+                return 0;
+            }
+            aura_direct_vec_push_in_place(vec, text);
+            1
+        }
+    }
+}
+
 #[inline(always)]
 fn push_copied_text(vec: *mut OpaqueValue, text: crate::text::Text) {
     // SAFETY: generated code passes null or a live list.
@@ -18311,7 +18362,10 @@ pub extern "C-unwind" fn aura_direct_map_contains_key(
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_map_contains_int64(map: *mut OpaqueValue, key: i64) -> i64 {
     task_runtime_boundary(|| {
-        i64::from(with_map(map, |map| map.entries.position_i64(key).is_some()))
+        i64::from(with_map(map, |map| match map.entries.get_word_pair(key) {
+            Some(found) => found.is_some(),
+            None => map.entries.position_i64(key).is_some(),
+        }))
     })
 }
 
@@ -18326,7 +18380,10 @@ pub extern "C-unwind" fn aura_direct_map_contains_view(
 ) -> i64 {
     task_runtime_boundary(|| {
         let key = literal_str(key_ptr, key_len);
-        i64::from(with_map(map, |map| map.entries.position_str(key).is_some()))
+        i64::from(with_map(map, |map| match map.entries.get_text_word(key) {
+            Some(found) => found.is_some(),
+            None => map.entries.position_str(key).is_some(),
+        }))
     })
 }
 
@@ -19222,9 +19279,27 @@ fn direct_element_walk_mut<R>(
                 )));
             };
             let len = vector.elements.len();
-            let mut element = normalize_vec_index(index, len)
-                .and_then(|normalized| vector.elements.get_mut(normalized))
+            let position = normalize_vec_index(index, len)
+                .filter(|position| *position < len)
                 .ok_or(DirectElementPathError::OutOfBounds { index, len })?;
+            // A list that keeps its elements unboxed keeps doing so: the
+            // element is edited as a value and stored back. Moving the list
+            // to values here would send every later element loan through
+            // the runtime.
+            if vector.elements.keeps_plain_elements() {
+                let mut element = vector
+                    .elements
+                    .get(position)
+                    .expect("the position is in range")
+                    .into_owned();
+                let result = direct_element_walk_mut(&mut element, rest, selectors, edit)?;
+                vector.elements.replace(position, element);
+                return Ok(result);
+            }
+            let mut element = vector
+                .elements
+                .get_mut(position)
+                .expect("the position is in range");
             direct_element_walk_mut(&mut element, rest, selectors, edit)
         }
         DirectElementPathStep::Key => {
@@ -19938,6 +20013,104 @@ pub unsafe extern "C-unwind" fn aura_direct_value_slot_set_int64(slot: *mut Valu
     }
     // SAFETY: the caller's contract.
     task_runtime_boundary(|| unsafe { *slot = Value::Int(IntegerValue::from_i64(value)) })
+}
+
+/// Element `index` of the tuple of scalars at a slot
+/// [`aura_direct_map_value_slot`] found, as generated code takes a scalar
+/// of `kind`.
+///
+/// # Safety
+///
+/// As for [`aura_direct_value_slot_int64`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_value_slot_tuple_word(
+    slot: *const Value,
+    index: usize,
+    kind: i64,
+) -> i64 {
+    // SAFETY: the caller's contract.
+    let value = unsafe { &*slot };
+    // A leaf, as an `int64` read of the slot itself is.
+    if kind == DirectScalarKind::Int64 as i64 {
+        if let Some(word) = tuple_int64(value, index) {
+            return word;
+        }
+    }
+    task_runtime_boundary(|| tuple_word(value, index, kind))
+}
+
+/// Stores the scalar of `kind` generated code passes as `bits` in element
+/// `index` of the tuple at a slot a mutable [`aura_direct_map_value_slot`]
+/// found.
+///
+/// # Safety
+///
+/// As for [`aura_direct_value_slot_int64`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_value_slot_set_tuple_word(
+    slot: *mut Value,
+    index: usize,
+    kind: i64,
+    bits: i64,
+) {
+    // SAFETY: the caller's contract.
+    let value = unsafe { &mut *slot };
+    if kind == DirectScalarKind::Int64 as i64 {
+        if let Value::Tuple(tuple) = &mut *value {
+            // An integer owns nothing, so writing over one drops nothing.
+            if let Some(Value::Int(integer)) = tuple.elements.get_mut(index) {
+                *integer = IntegerValue::from_i64(bits);
+                return;
+            }
+        }
+    }
+    task_runtime_boundary(|| {
+        let stored = DirectScalarKind::of_code(kind).value(bits);
+        match value {
+            Value::Tuple(tuple) if index < tuple.elements.len() => tuple.elements[index] = stored,
+            other => runtime_error(format!(
+                "expected a tuple with an element at index {index}, found `{}`",
+                value_type_name(other)
+            )),
+        }
+    })
+}
+
+/// Element `index` of the boxed tuple of scalars `tuple`, as generated code
+/// takes a scalar of `kind`, with no box of its own.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_tuple_word(
+    tuple: *mut OpaqueValue,
+    index: usize,
+    kind: i64,
+) -> i64 {
+    task_runtime_boundary(|| unsafe { with_value(tuple, |value| tuple_word(value, index, kind)) })
+}
+
+/// The `int64` at `index` of the tuple `value`, when it holds one there.
+#[inline(always)]
+fn tuple_int64(value: &Value, index: usize) -> Option<i64> {
+    let Value::Tuple(tuple) = value else {
+        return None;
+    };
+    let Value::Int(integer) = tuple.elements.get(index)? else {
+        return None;
+    };
+    match integer.representation() {
+        IntegerRepresentation::Signed(wide) => i64::try_from(wide).ok(),
+        IntegerRepresentation::Unsigned(wide) => i64::try_from(wide).ok(),
+    }
+}
+
+fn tuple_word(value: &Value, index: usize, kind: i64) -> i64 {
+    let kind = DirectScalarKind::of_code(kind);
+    match value {
+        Value::Tuple(tuple) if index < tuple.elements.len() => kind.bits(&tuple.elements[index]),
+        other => runtime_error(format!(
+            "expected a tuple with an element at index {index}, found `{}`",
+            value_type_name(other)
+        )),
+    }
 }
 
 #[cfg_attr(not(coverage), no_mangle)]
@@ -22111,7 +22284,12 @@ unsafe fn empty_list_field_box(
 /// code, which is never `None`.
 #[inline(always)]
 pub(crate) fn boxed_typed_instance(layout: &'static ClassLayout) -> *mut OpaqueValue {
-    let fields = TypedFields::new(layout);
+    boxed_typed_fields(layout, TypedFields::new(layout))
+}
+
+/// As [`boxed_typed_instance`], for the instance whose fields are `fields`.
+#[inline(always)]
+fn boxed_typed_fields(layout: &'static ClassLayout, fields: TypedFields) -> *mut OpaqueValue {
     let view = (layout.access(), 0, 0, 0, 0);
     debug_assert_ne!(view.0, DirectListAccess::None as u32);
     let tag = layout.type_tag();
@@ -22136,6 +22314,7 @@ pub(crate) fn boxed_typed_instance(layout: &'static ClassLayout) -> *mut OpaqueV
             unreachable!("the box holds the typed instance just written")
         };
         header.list_elements.set(fields.data() as usize);
+        header.list_len.set(fields.lent_block_slot());
         header
             .shape_tag
             .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
@@ -22912,6 +23091,104 @@ pub unsafe extern "C-unwind" fn aura_direct_instance_restore_field(
                 drop(boxed.value_mut());
             }
         }
+    })
+}
+
+/// A new box of the instance the class held inline at `block` is, which
+/// borrows its fields from there: a call takes the box as it takes any
+/// instance's, and reads and changes the fields where they lie.
+///
+/// The box's list view gives the block's address, as any instance's does,
+/// and its length word gives the address of the word where the box itself
+/// keeps that address. Once a lend ends with the box as it was, generated
+/// code may store another block of the class at both and lend it the same
+/// box. The box may outlive the block it last borrowed: nothing reads its
+/// fields then, and freeing it drops none of them.
+///
+/// # Safety
+///
+/// `cell` is one of the cells the program registered as a class layout, and
+/// `block` the bytes of a live instance of it held inline in an instance
+/// confined to this thread, which nothing else reaches before
+/// [`aura_direct_instance_end_inline`] or a lend that ended with the box as
+/// it was.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_instance_lend_inline(
+    cell: *const ClassLayoutCell,
+    block: *mut u8,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller's contract.
+        let layout =
+            unsafe { registered_class_layout(cell) }.unwrap_or_else(|error| runtime_error(error));
+        let Some(block) = NonNull::new(block) else {
+            runtime_error("direct runtime received a null field value");
+        };
+        // SAFETY: the caller's contract.
+        let fields = unsafe { TypedFields::lent(layout, block) };
+        boxed_typed_fields(layout, fields)
+    })
+}
+
+/// Ends a lend [`aura_direct_instance_lend_inline`] began after a call that
+/// did not leave its box as it was, and takes the caller's reference to
+/// `temp`. A box something else still holds gets a block of its own, with a
+/// copy of the fields. A box that no longer borrows `block` holds the
+/// field's new value, which moves there.
+///
+/// # Safety
+///
+/// As for [`aura_direct_instance_lend_inline`], with `temp` a live box the
+/// running task owns a reference to: the lent box, or the one the call put
+/// in its place.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_instance_end_inline(
+    cell: *const ClassLayoutCell,
+    block: *mut u8,
+    temp: *mut OpaqueValue,
+) {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller's contract.
+        let layout =
+            unsafe { registered_class_layout(cell) }.unwrap_or_else(|error| runtime_error(error));
+        // SAFETY: the caller owns a reference, so the box is live.
+        let Some(boxed) = (unsafe { temp.as_ref() }) else {
+            runtime_error("direct runtime received a null field value");
+        };
+        let shared = boxed.ref_count.load(Ordering::Acquire) > 1;
+        // SAFETY: the caller's reference keeps the box live, and only the
+        // block's own fields are reached.
+        let replaced = unsafe {
+            value_mut(temp, |value| {
+                if let Value::Instance(InstanceValue {
+                    fields: InstanceFields::Typed(fields),
+                    ..
+                }) = value
+                {
+                    if fields.is_lent() && fields.data() == block {
+                        if shared {
+                            let copy = fields.clone();
+                            *fields = copy;
+                        }
+                        return None;
+                    }
+                }
+                Some(if shared {
+                    value.clone()
+                } else {
+                    std::mem::replace(value, Value::Unit)
+                })
+            })
+        };
+        if let Some(value) = replaced {
+            // SAFETY: the caller's contract: the block is the holder's, and
+            // its fields are live or moved out.
+            if let Err(error) = unsafe { layout.replace_inline(block, value) } {
+                runtime_error(error);
+            }
+        }
+        // SAFETY: the caller hands its reference over.
+        unsafe { aura_direct_release_value(temp) };
     })
 }
 
