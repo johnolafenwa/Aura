@@ -311,8 +311,13 @@ impl Recorder {
                         confirmed: false,
                     },
                 );
+            } else if trace_level() > 0 {
+                eprintln!("aura tensor: a step is not kept: it uses up memory of its own");
             }
         } else {
+            if trace_level() > 0 {
+                eprintln!("aura tensor: a step is not kept: it ran in parts, whole={whole}");
+            }
             early(|| evaluate_together(&outputs))?;
         }
         for output in outputs.iter().take(reads) {
@@ -327,6 +332,15 @@ impl Recorder {
             if known.is_same_as(&record) {
                 known.confirmed = known.settle().is_ok();
                 return;
+            }
+            if trace_level() > 0 {
+                let other = known.sources.iter().zip(&record.sources);
+                let other = other.filter(|(left, right)| !left.is_same_as(right));
+                eprintln!(
+                    "aura tensor: a step differs from the last: plan={} leaves={}",
+                    known.plan != record.plan,
+                    other.count()
+                );
             }
         } else if self.records.len() >= MAX_RECORDS {
             self.records.clear();

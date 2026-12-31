@@ -1995,7 +1995,7 @@ fn place_as(device: TensorDevice, elements: ArrayValue, narrow: Option<Narrow>) 
     };
     let elements = tensor_kernels::round_narrow(&elements, narrow)?;
     #[cfg(target_os = "macos")]
-    if device == TensorDevice::Metal && !elements.is_empty() && metal_kernels() {
+    if device == TensorDevice::Metal && elements.len() > 1 && metal_kernels() {
         let buffer = tensor_metal::Buffer::from_narrow_array(&elements, narrow)?;
         return Ok(Value::Tensor(
             TensorValue::ready(
@@ -2047,8 +2047,10 @@ fn place_whole(device: TensorDevice, elements: ArrayValue) -> Result<Value> {
             Storage::Cuda(Arc::new(buffer)),
         )));
     }
+    // One number stays in host memory, as on CUDA, so that a step which
+    // makes it anew is seen to be the step before it.
     #[cfg(target_os = "macos")]
-    if device == TensorDevice::Metal && !elements.is_empty() {
+    if device == TensorDevice::Metal && elements.len() > 1 {
         let buffer = tensor_metal::Buffer::from_array(&elements)?;
         return Ok(Value::Tensor(TensorValue::ready(
             device,

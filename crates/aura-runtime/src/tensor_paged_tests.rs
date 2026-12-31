@@ -443,6 +443,9 @@ fn a_step_that_runs_again_writes_its_cache_in_place() {
             if !ran {
                 let (held, entries) = (take(BRAIN_DTYPE), take(BRAIN_DTYPE));
                 let table = take(ArrayDType::Int32 as i64);
+                // A number that each step makes anew.
+                let one = narrowed(&tensor(float32(&[1.0], &[1]), device), Narrow::Brain);
+                let entries = binary(&entries, &one, 2).unwrap();
                 let written = paged(&[&held, &entries, &table], 0, sizes).unwrap();
                 drop(held);
                 give(written);

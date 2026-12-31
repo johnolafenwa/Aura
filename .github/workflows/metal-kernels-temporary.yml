@@ -58,4 +58,4 @@ jobs:
           grep "metal kernels=" tokens.log | tail -3
           ./engine q4.gguf gpu speed=1x512 speed=8x256
           ./engine q4.gguf gpu speed=1x512 speed=8x256
-          AURA_TENSOR_TRACE=2 ./engine q4.gguf gpu speed=1x64 2>&1 | grep -v read | tail -12
+          AURA_TENSOR_TRACE=2 ./engine q4.gguf gpu speed=1x64 2>&1 | grep -v read > trace.log; grep -c . trace.log; grep "a step" trace.log | sort | uniq -c; tail -12 trace.log
