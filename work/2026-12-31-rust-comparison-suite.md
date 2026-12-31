@@ -25,3 +25,17 @@ def main():
 value`` (AU4001), and `aura build` says ``direct backend does not know field
 `1` on `list[str]` `` (AU2999). Naming the key first with `view key = r[1]`
 works, and `csv_report` does that. Not fixed here.
+
+## Where the Time Goes
+
+Single runs of cut-down copies, built with `--no-verify`:
+
+- `hash_join` takes 3,771 ms. With a plain `int64` as the dictionary's value
+  in place of an `(int64, int64)` tuple it takes 903 ms. Updating a tuple held
+  in a dictionary is the largest cost found.
+- With no second dictionary at all it still takes 739 ms, against 203 ms for
+  the whole of ordinary Rust.
+- `csv_report` takes 1,300 ms. Making the text takes 94 ms, and with
+  `csv.parse` added 1,020 ms, so the standard `csv` module is most of it.
+
+Fixing these is speed work, done elsewhere.

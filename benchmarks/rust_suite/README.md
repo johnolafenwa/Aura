@@ -79,3 +79,21 @@ nearest one that builds, say so in a comment, and report the defect.
 | --- | --- | --- |
 | `csv_report` | text | the `csv` crate, reusing one byte record |
 | `hash_join` | collections | `hashbrown` with its fast default hash |
+
+## First results
+
+Aura 0.19.0 loses both, measured on 31 December 2026 on one Intel Linux
+container with 11 runs each at the `medium` size. Times are medians in
+milliseconds.
+
+| Program | Aura | Ordinary Rust | Expert Rust | Aura / ordinary | Aura / expert |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `csv_report` | 1,272 | 120 | 83 | 10.64x | 15.25x |
+| `hash_join` | 3,663 | 203 | 90 | 18.08x | 40.94x |
+
+Aura's peak memory was 342 MiB against 20 MiB on `csv_report`, where
+`csv.parse` returns every row at once, and 58 MiB against 15 MiB on
+`hash_join`.
+
+The [work note](../../work/2026-12-31-rust-comparison-suite.md) says where the
+time goes. These programs stay as they are.
