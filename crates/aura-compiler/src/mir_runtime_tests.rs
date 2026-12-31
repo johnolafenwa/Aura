@@ -329,12 +329,15 @@ fn adr0038_runtime_loan_ledger_enforces_capability_and_parent_lifecycle() {
         .unwrap_err()
         .message
         .contains("move through active"));
-    env.begin_loan("child", "parent", false).unwrap();
+    env.begin_loan("child", "parent", true).unwrap();
     assert!(env
         .read_place("parent")
         .unwrap_err()
         .message
         .contains("suspended"));
+    env.end_loan("child").unwrap();
+    env.begin_loan("child", "parent", false).unwrap();
+    assert_eq!(env.read_place("parent").unwrap().render(), "1");
     assert!(env
         .write_place("parent", Value::Unit)
         .unwrap_err()
@@ -24533,7 +24536,9 @@ fn step8d_interpreter_rejects_a_runtime_op_without_a_receiver() {
 
 #[test]
 fn mir_runtime_private_sort_members_sort_in_place_and_check_their_arguments() {
-    use crate::runtime_ops::{PERMUTE_MEMBER, SORT_BY_KEYS_MEMBER, SORT_MEMBER};
+    use crate::runtime_ops::{
+        FIELD_ORDER_MEMBER, PERMUTE_MEMBER, SORT_BY_KEYS_MEMBER, SORT_MEMBER,
+    };
     let mut runtime = test_runtime();
     let mut env = Env::default();
     let list = |element: &str, values: Vec<Value>| {
@@ -24592,6 +24597,17 @@ fn mir_runtime_private_sort_members_sort_in_place_and_check_their_arguments() {
     let words = Some("words");
 
     call(SORT_MEMBER, words, vec![Operand::Bool(true)]).expect("sort in reverse");
+    // Texts have no fields to order by, and the fields are named by a `str`.
+    let fields = |value| vec![value, Operand::Bool(false)];
+    match call(
+        FIELD_ORDER_MEMBER,
+        words,
+        fields(Operand::String("i:rank".to_string())),
+    ) {
+        Ok(Value::Vec(order)) => assert_eq!(order.elements.len(), 0),
+        other => panic!("expected an empty order, found {other:?}"),
+    }
+    assert!(call(FIELD_ORDER_MEMBER, words, fields(Operand::Int(1))).is_err());
     // [c, b, a] by keys [2, 0, 1] is [b, a, c].
     call(
         SORT_BY_KEYS_MEMBER,

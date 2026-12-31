@@ -1,0 +1,20 @@
+4 3
+first one [4, 2, 6, 1, 2, 4, 3, 5, 3, 4] 1
+second one2 [1, 4] 0
+[4, 2, 6, 1, 2, 4, 3, 5, 3, 4]
+after new [6] 0
+none none
+-1 0
+local local [1, 2, 3, 4] 0
+item a [8, 5, 6, 7] 0
+item b [8, 5, 6, 7, 9] 0
+item none
+dropped guard0
+division by zero
+division by zero
+dropped guard1
+division by zero
+division by zero
+dropped guard2
+list index `9` is out of bounds for length `1`
+list index `9` is out of bounds for length `1`

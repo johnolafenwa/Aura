@@ -1,0 +1,70 @@
+import sync
+
+# A method that only reads its receiver is called on a field where the
+# object keeps it. The object may change between the calls, and what a method
+# makes from its receiver is a copy of its own.
+
+
+class Tag:
+    name: str
+    parts: list[str]
+
+    def itself(self) -> Tag:
+        return Tag(name=self.name.clone(), parts=self.parts + [])
+
+    def longer(self, more: str) -> Tag:
+        return Tag(name=self.name + more, parts=self.parts + [more.clone()])
+
+    def joined(self, others: list[str]) -> str:
+        return self.name + ":" + ",".join(self.parts + others)
+
+    def grow(self, words: mut list[str]) -> int64:
+        words.append(self.name.clone())
+        return words.len()
+
+
+class Item:
+    tag: Tag
+    count: int64
+
+    def rename(mut self) -> str:
+        before = self.tag.joined([])
+        self.tag = self.tag.longer("!")
+        return before + " " + self.tag.joined(["end"])
+
+
+class Box:
+    item: Item
+    seen: sync.AtomicInt
+
+
+def keep(kept: mut list[Tag], item: Item) -> None:
+    kept.append(item.tag.itself())
+
+
+def main():
+    mut item = Item(tag=Tag(name="a", parts=["p"]), count=1)
+    mut kept: list[Tag] = []
+    first = item.tag.itself()
+    keep(kept, item)
+    print(item.rename())
+    print(item.rename())
+    keep(kept, item)
+    item.tag.parts.append("q")
+    print(
+        f"{first.joined([])} {kept[0].joined([])} {kept[1].joined([])} {item.tag.joined([])}"
+    )
+    mut words: list[str] = []
+    print(f"{item.tag.grow(words)} {item.tag.grow(words)} {words}")
+    # The field a method reads is replaced by the method's result.
+    for _ in range(3):
+        item.tag = item.tag.longer("+")
+    print(item.tag.joined(["x"]))
+    mut box = Box(item=item, seen=sync.AtomicInt(5))
+    copied = Box(item=Item(tag=box.item.tag.itself(), count=2), seen=box.seen)
+    _ = box.seen.add(2)
+    box.item.tag = box.item.tag.itself()
+    box.item.tag.parts.clear()
+    print(
+        f"{copied.seen.load()} {copied.item.tag.joined([])} {box.item.tag.joined([])}"
+    )

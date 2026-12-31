@@ -263,3 +263,55 @@ fn a_delegated_method_is_lent_the_object_that_implements_it() {
     // An object of numbers is passed as its words.
     assert!(lends(&source, "Rule for Numbers.step").is_empty());
 }
+
+const OPTIONALS: &str = "\
+class Graph:
+    layers: list[int64]
+
+    def add(mut self, slot: int64):
+        self.layers.append(slot)
+
+    def size(self) -> int64:
+        return len(self.layers)
+
+class Holder:
+    graph: Graph | None
+    other: Graph | None
+    count: int64
+
+def fill(graph: mut Graph, slot: int64):
+    graph.layers.append(slot)
+
+def measure(graph: mut Graph, holder: Holder):
+    graph.layers.append(holder.count)
+
+";
+
+/// A call or an operation that changes the object in an optional gets the
+/// object itself, so its list keeps one holder and does not copy.
+#[test]
+fn an_object_in_an_optional_is_lent_to_what_changes_it() {
+    let test = "    if holder.graph is not None:\n        ";
+    for (parameter, body, count) in [
+        ("holder: mut Holder", format!("{test}holder.graph.add(1)"), 1),
+        ("holder: mut Holder", format!("{test}holder.graph.add(holder.count)"), 1),
+        ("holder: mut Holder", format!("{test}fill(holder.graph, 1)"), 1),
+        ("holder: mut Holder", format!("{test}holder.graph.layers.append(1)"), 2),
+        ("holder: mut Holder", format!("{test}holder.graph.layers[0] = 1"), 2),
+        (
+            "holder: mut Holder",
+            "    match mut holder.graph:\n        case Graph as graph:\n            graph.add(1)\n        case None:\n            pass".to_string(),
+            1,
+        ),
+        (
+            "holders: mut list[Holder]",
+            "    for holder in mut holders:\n        if holder.graph is not None:\n            holder.graph.add(1)".to_string(),
+            1,
+        ),
+    ] {
+        let source = format!("{OPTIONALS}def go({parameter}):\n{body}\n\ndef main():\n    print(1)\n");
+        let lent = lends(&source, "go");
+        assert_eq!(lent.len(), count, "{body}: {lent:?}");
+        assert!(lent.iter().all(|place| place.starts_with("mut ")), "{body}: {lent:?}");
+    }
+}

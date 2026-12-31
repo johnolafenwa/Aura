@@ -31,7 +31,7 @@ pub(super) fn check(path: &Path, source: &str) -> Result<Program> {
     if crate::current_build_config().freestanding {
         crate::check_path_with_source_without_lockfile_profile(path, source, true)
     } else {
-        crate::check_path_with_source_without_lockfile(path, source)
+        crate::check_editor_source(path, source)
     }
 }
 

@@ -184,11 +184,13 @@ impl ModuleLoader {
     ) -> BTreeMap<String, ImportedBinding> {
         let mut bindings = BTreeMap::new();
         let depth = self.stack.len();
+        let unread = self.unread_local_modules(module, path);
         for import in &module.imports {
             if let Err(error) =
                 self.resolve_import_set(std::slice::from_ref(import), path, &mut bindings)
             {
                 self.stack.truncate(depth);
+                let error = crate::explain_unread_modules(error, &unread);
                 self.reports().push(error, path, source);
                 match &import.kind {
                     ImportKind::Module { path, alias } => {

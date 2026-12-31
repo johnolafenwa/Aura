@@ -41,12 +41,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::classes::ClassRecord;
+use super::classes::{ClassRecord, SlotKind};
 use super::*;
 
 /// The start of the names of the temporaries [`lend_inline_objects`] makes.
 /// The lending pass numbers its own `%tN`.
 const TEMPORARY_PREFIX: &str = "%inline";
+/// The start of the names of the temporaries it makes for a collection in a
+/// lent object.
+const COLLECTION_PREFIX: &str = "%lent_in";
 
 /// The start of the names of the loans [`select_whole_elements`] begins.
 const ELEMENT_PREFIX: &str = "%element";
@@ -95,6 +98,7 @@ pub(super) type Slot = (String, String);
 /// The classes, functions and borrowed parameters a planned lend depends on.
 pub(super) struct Program<'m> {
     classes: HashMap<String, MirClass>,
+    enums: HashMap<&'m str, &'m crate::mir::MirEnum>,
     pub(super) functions: HashMap<&'m str, &'m MirFunction>,
     borrowing: std::collections::BTreeMap<String, crate::mir::ownership::BorrowingCallee>,
 }
@@ -106,6 +110,11 @@ impl<'m> Program<'m> {
                 .classes
                 .iter()
                 .map(|class| (class.name.clone(), class.clone()))
+                .collect(),
+            enums: module
+                .enums
+                .iter()
+                .map(|declared| (declared.name.as_str(), declared))
                 .collect(),
             functions: module
                 .functions
@@ -221,6 +230,18 @@ impl<'m> Program<'m> {
         .then_some(ty)
     }
 
+    /// The type of the object `place` names as the payload of an optional
+    /// or other union at the place around it, unless it is a Copy value.
+    fn union_object_type(&self, function: &MirFunction, place: &str) -> Option<Type> {
+        let (union, member) = union_payload_place(place)?;
+        let Type::Union(union) = self.place_type(function, union)? else {
+            return None;
+        };
+        let ty = union.members.get(member)?;
+        self.inline_class(ty)?;
+        Some(ty.clone())
+    }
+
     /// The type of the object `place` names when it lies inline in the
     /// instance at the place's root.
     fn inline_object_type(&self, function: &MirFunction, place: &str) -> Option<Type> {
@@ -236,6 +257,67 @@ impl<'m> Program<'m> {
         }
         self.inline_class(&ty)?;
         (!self.is_words(&ty)).then_some(ty)
+    }
+
+    /// Whether a `ty` value may lead to a `target` value: hold one, or keep
+    /// something whose contents its type does not say, as a closure does.
+    pub(super) fn may_reach(&self, ty: &Type, target: &Type) -> bool {
+        let mut seen = Vec::new();
+        let mut work = vec![ty.clone()];
+        while let Some(ty) = work.pop() {
+            if ty == *target {
+                return true;
+            }
+            if seen.contains(&ty) {
+                continue;
+            }
+            match &ty {
+                Type::Unit => {}
+                Type::Tuple(parts) => work.extend(parts.iter().cloned()),
+                Type::Union(union) => work.extend(union.members.iter().cloned()),
+                Type::Named(name, args) => {
+                    let declared = if let Some(class) = self.classes.get(name) {
+                        let fields = class.fields.iter().map(|field| &field.ty);
+                        Some((&class.type_params, fields.collect::<Vec<_>>()))
+                    } else {
+                        self.enums.get(name.as_str()).map(|declared| {
+                            let payloads = declared
+                                .variants
+                                .iter()
+                                .flat_map(|variant| &variant.payloads);
+                            (&declared.type_params, payloads.collect())
+                        })
+                    };
+                    match declared {
+                        Some((params, parts)) => {
+                            let arguments = params.iter().cloned().zip(args.iter().cloned());
+                            let arguments = arguments.collect();
+                            // A type that names itself with ever larger
+                            // arguments never ends.
+                            if seen.len() > 256 {
+                                return true;
+                            }
+                            work.extend(
+                                parts
+                                    .into_iter()
+                                    .map(|part| substitute_type(part, &arguments)),
+                            );
+                        }
+                        None if matches!(name.as_str(), "list" | "dict" | "set" | "Array") => {
+                            work.extend(args.iter().cloned());
+                        }
+                        None if matches!(
+                            direct_type(&ty, &self.classes),
+                            Some(DirectType::Scalar(_))
+                        ) || name == "str" => {}
+                        None => return true,
+                    }
+                }
+                _ => return true,
+            }
+            seen.push(ty);
+        }
+        false
     }
 
     /// Whether generated code keeps a `ty` value as the words of its
@@ -507,7 +589,10 @@ impl Planner<'_, '_> {
                 .into_iter()
                 .collect();
         };
-        let lends = self.plan_inline(function, views, target, &call);
+        let mut lends = self.plan_inline(function, views, target, &call);
+        if lends.is_empty() {
+            lends = self.plan_payloads(function, views, target, &call);
+        }
         if !lends.is_empty() {
             return lends;
         }
@@ -559,9 +644,15 @@ impl Planner<'_, '_> {
             _ => false,
         };
         let root = place.split('.').next().unwrap_or(place);
+        // Another field of the object that holds an optional one is a slot of
+        // its own, and a call that takes it reaches no other.
+        let payload = union_payload_place(place).map(|(union, _)| union);
         let away = |other: &str| {
             let named = other.split(['.', '[']).next().unwrap_or(other);
-            named != root && !views.contains_key(named)
+            match payload {
+                Some(union) => names_apart(other, union, views),
+                None => named != root && !views.contains_key(named),
+            }
         };
         let args_stay_away = args.iter().all(|arg| {
             arg.writeback_place.as_deref().is_none_or(away)
@@ -570,7 +661,7 @@ impl Planner<'_, '_> {
                         away(other)
                             && self
                                 .program
-                                .root_type(function, other)
+                                .place_type(function, other)
                                 .is_some_and(|ty| cannot_be_callable(&ty))
                     }
                     Operand::Function { .. } => false,
@@ -579,7 +670,7 @@ impl Planner<'_, '_> {
         });
         if !changed
             || written != place
-            || views.contains_key(root)
+            || !lends_from(views, root, payload.is_some())
             || !away(target)
             || !args_stay_away
         {
@@ -589,6 +680,7 @@ impl Planner<'_, '_> {
         let ty = self
             .program
             .held_object_type(function, place)
+            .or_else(|| self.program.union_object_type(function, place))
             .filter(|ty| !self.program.is_words(ty))?;
         Some(PlannedLend {
             slot: None,
@@ -596,6 +688,131 @@ impl Planner<'_, '_> {
             ty,
             mutable: true,
         })
+    }
+
+    /// The lends of the payloads of unions that `call` takes as `mut`
+    /// arguments, when it names nothing else of any of those unions.
+    fn plan_payloads(
+        &self,
+        function: &MirFunction,
+        views: &HashMap<&str, bool>,
+        target: &str,
+        call: &CallSlots<'_>,
+    ) -> Vec<PlannedLend> {
+        let Some(callee) = self.program.functions.get(call.function) else {
+            return Vec::new();
+        };
+        if call.args.len() != callee.params.len()
+            || !callee
+                .params
+                .iter()
+                .all(|param| cannot_be_callable(&param.ty))
+        {
+            return Vec::new();
+        }
+        let named = |operand: &Operand| match operand {
+            Operand::Place(place) | Operand::MovePlace(place) => Some(place.clone()),
+            _ => None,
+        };
+        let receiver = call.receiver.map(|(object, written)| {
+            let names = named(object).into_iter().chain(written.cloned());
+            names.collect::<Vec<_>>()
+        });
+        let args = call.args.iter().map(|arg| {
+            let names = named(&arg.value)
+                .into_iter()
+                .chain(arg.writeback_place.clone());
+            names.collect::<Vec<_>>()
+        });
+        let args = args.collect::<Vec<_>>();
+        let mut lends = Vec::new();
+        for (index, (arg, param)) in call.args.iter().zip(&callee.params).enumerate() {
+            let (Operand::Place(place), Some(written), MirReceiverKind::BorrowMut) =
+                (&arg.value, &arg.writeback_place, param.passing)
+            else {
+                continue;
+            };
+            let Some((union, _)) = union_payload_place(place) else {
+                continue;
+            };
+            let root = place.split('.').next().unwrap_or(place);
+            let others = args
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != index)
+                .flat_map(|(_, names)| names)
+                .chain(receiver.iter().flatten());
+            let apart = |other: &str| names_apart(other, union, views);
+            let Some(ty) = self
+                .program
+                .union_object_type(function, place)
+                .filter(|ty| !self.program.is_words(ty) && *ty == param.ty)
+            else {
+                continue;
+            };
+            if written == place
+                && lends_from(views, root, true)
+                && apart(target)
+                && others.map(String::as_str).all(apart)
+            {
+                lends.push(PlannedLend {
+                    slot: Some(index),
+                    place: place.clone(),
+                    ty,
+                    mutable: true,
+                });
+            }
+        }
+        lends
+    }
+
+    /// The runtime operation `instruction` when it changes a collection in
+    /// the payload of a union, `self.graph.layers.append(x)` for an optional
+    /// `graph`, with the lend of the payload and the collection's type.
+    fn plan_payload_collection(
+        &self,
+        function: &MirFunction,
+        views: &HashMap<&str, bool>,
+        instruction: &Instruction,
+    ) -> Option<(PlannedLend, String, Type)> {
+        let changed = super::nested_reads::operation(instruction)?;
+        if super::nested_reads::only_reads(changed.op) {
+            return None;
+        }
+        let place = changed.receiver;
+        let segments = place.split('.').collect::<Vec<_>>();
+        let at = segments
+            .iter()
+            .rposition(|segment| crate::mir::union_payload_projection_index(segment).is_some())?;
+        if at + 1 == segments.len() || place.contains('[') {
+            return None;
+        }
+        let payload = segments[..=at].join(".");
+        let path = segments[at + 1..].join(".");
+        let (union, _) = union_payload_place(&payload)?;
+        let object = self.program.union_object_type(function, &payload)?;
+        let ty = self.program.field_type(&object, &path)?;
+        let mut names = Vec::new();
+        crate::mir::instruction_place_mentions(instruction, &mut names);
+        if let Instruction::Assign { target, .. } = instruction {
+            names.push(target);
+        }
+        let lends = !self.program.is_words(&object)
+            && lends_from(views, segments[0], true)
+            && super::nested_reads::is_collection(&ty)
+            && names
+                .into_iter()
+                .all(|name| name == place || names_apart(name, union, views));
+        lends.then_some((
+            PlannedLend {
+                slot: None,
+                place: payload,
+                ty: object,
+                mutable: true,
+            },
+            path,
+            ty,
+        ))
     }
 
     /// The lends of objects held inline that `call` takes.
@@ -816,6 +1033,7 @@ fn lend_function(
     let views = loans(function);
     let mut locals = Vec::new();
     let mut blocks = Vec::with_capacity(function.blocks.len());
+    let viewed = viewed_objects(function, &views);
     for block in &function.blocks {
         let mut instructions = Vec::<Instruction>::with_capacity(block.instructions.len());
         let mut skipped = 0;
@@ -823,11 +1041,19 @@ fn lend_function(
             if position < skipped {
                 continue;
             }
+            let on_viewed = call_on_viewed(instruction, &viewed);
+            let instruction = on_viewed.as_ref().map_or(instruction, |(call, _)| call);
             if let Some((call, lend)) =
                 planner.lent_element_field(function, &views, &block.instructions[position..])
             {
                 skipped = position + 3;
                 push_lent_call(&mut instructions, &mut locals, call, vec![lend]);
+                continue;
+            }
+            if let Some((lend, path, ty)) =
+                planner.plan_payload_collection(function, &views, instruction)
+            {
+                push_lent_operation(&mut instructions, &mut locals, instruction, lend, &path, ty);
                 continue;
             }
             // A view the call returns may look into the object, past the
@@ -854,16 +1080,18 @@ fn lend_function(
                     .take_while(|earlier| matches!(earlier, Instruction::Retain { .. }))
                     .count();
                 let first = instructions.len() - retains;
-                let retained = instructions[first..].iter().position(
-                    |earlier| matches!(earlier, Instruction::Retain { place } if *place == lend.place),
-                );
+                let retained = instructions[first..].iter().position(|earlier| {
+                    matches!(earlier, Instruction::Retain { place }
+                        if *place == lend.place
+                            || on_viewed.as_ref().is_some_and(|(_, view)| place == view))
+                });
                 if let Some(index) = retained {
                     instructions.remove(first + index);
                 }
                 retained.is_some() || picks_implementation(instruction)
             });
             if lends.is_empty() {
-                instructions.push(instruction.clone());
+                instructions.push(block.instructions[position].clone());
                 continue;
             }
             push_lent_call(&mut instructions, &mut locals, instruction.clone(), lends);
@@ -903,6 +1131,102 @@ fn picks_implementation(instruction: &Instruction) -> bool {
             ..
         }
     )
+}
+
+/// Whether an object can be lent from a place that starts at `root`: a local,
+/// or for the payload of a union (`payload`) an element a loan selects.
+fn lends_from(views: &HashMap<&str, bool>, root: &str, payload: bool) -> bool {
+    match views.get(root) {
+        None => true,
+        Some(selects) => payload && *selects,
+    }
+}
+
+/// Whether `other` names a place no part of the union at `union` lies in,
+/// and no loan of an unknown place.
+fn names_apart(other: &str, union: &str, views: &HashMap<&str, bool>) -> bool {
+    let named = other.split(['.', '[']).next().unwrap_or(other);
+    let root = union.split('.').next().unwrap_or(union);
+    !other.contains('[')
+        && !crate::mir::mir_place_paths_overlap(other, union)
+        && (named == root || !views.contains_key(named))
+}
+
+fn root_of_view(place: &str) -> &str {
+    place.split(['.', '[']).next().unwrap_or(place)
+}
+
+/// The union at the start of `place`, and the member whose payload `place`
+/// names.
+fn union_payload_place(place: &str) -> Option<(&str, usize)> {
+    let (union, payload) = place.rsplit_once('.')?;
+    Some((union, crate::mir::union_payload_projection_index(payload)?))
+}
+
+/// The payload each loan of `function` that may change it borrows, as the
+/// one `match mut self.graph: case Graph as graph:` begins does. While such
+/// a loan lives, it is the only way to the payload.
+fn viewed_objects<'f>(
+    function: &'f MirFunction,
+    views: &HashMap<&str, bool>,
+) -> HashMap<&'f str, &'f str> {
+    let mut viewed = HashMap::new();
+    let mut again = HashSet::new();
+    for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
+        let (loan, source) = match instruction {
+            Instruction::BeginLoan {
+                loan,
+                source,
+                mutable: true,
+            } => (loan, source.as_str()),
+            Instruction::BeginLoan { loan, .. }
+            | Instruction::BeginElementLoan { loan, .. }
+            | Instruction::BeginReturnedLoan { loan, .. }
+            | Instruction::Reborrow { loan, .. }
+            | Instruction::ReborrowElement { loan, .. } => (loan, ""),
+            _ => continue,
+        };
+        if viewed.insert(loan.as_str(), source).is_some() {
+            again.insert(loan.as_str());
+        }
+    }
+    viewed.retain(|loan, source| {
+        !again.contains(loan)
+            && union_payload_place(source).is_some()
+            && !views.contains_key(source.split('.').next().unwrap_or(source))
+    });
+    viewed
+}
+
+/// The call `instruction` makes on a payload one of `viewed` borrows, as a
+/// call on the payload's place, and the loan.
+fn call_on_viewed(
+    instruction: &Instruction,
+    viewed: &HashMap<&str, &str>,
+) -> Option<(Instruction, String)> {
+    let Instruction::Assign {
+        value:
+            Rvalue::Call {
+                callee:
+                    CallTarget::Member {
+                        object: Operand::Place(object),
+                        ..
+                    },
+                ..
+            },
+        ..
+    } = instruction
+    else {
+        return None;
+    };
+    let source = viewed.get(object.as_str())?;
+    let view = object.clone();
+    let mut call = instruction.clone();
+    let Instruction::Assign { value, .. } = &mut call else {
+        return None;
+    };
+    replace_call_place(value, &view, source);
+    Some((call, view))
 }
 
 /// The loans of `function`, and whether each selects an element or a place
@@ -1177,6 +1501,64 @@ fn push_lent_call(
     }
     instructions.push(call);
     instructions.extend(ends.into_iter().rev());
+}
+
+/// Puts `operation`, which changes the collection at `path` in the object
+/// `lend` lends, between the lends of the object and of the collection in it.
+fn push_lent_operation(
+    instructions: &mut Vec<Instruction>,
+    locals: &mut Vec<crate::mir::MirLocalType>,
+    operation: &Instruction,
+    lend: PlannedLend,
+    path: &str,
+    ty: Type,
+) {
+    let object = format!("{TEMPORARY_PREFIX}{}", locals.len());
+    let collection = format!("{COLLECTION_PREFIX}{}", locals.len());
+    for (name, ty) in [(&object, lend.ty), (&collection, ty)] {
+        locals.push(crate::mir::MirLocalType {
+            name: name.clone(),
+            ty,
+        });
+    }
+    let mut operation = operation.clone();
+    if let Instruction::Assign {
+        value:
+            Rvalue::Call {
+                callee:
+                    CallTarget::Runtime {
+                        receiver,
+                        receiver_place,
+                        ..
+                    },
+                ..
+            },
+        ..
+    } = &mut operation
+    {
+        *receiver = Some(Operand::Place(collection.clone()));
+        *receiver_place = Some(collection.clone());
+    }
+    let lends = [
+        (lend.place, object.clone()),
+        (format!("{object}.{path}"), collection),
+    ];
+    instructions.extend(lends.iter().map(|(place, temp)| Instruction::Lend {
+        place: place.clone(),
+        temp: temp.clone(),
+        mutable: true,
+    }));
+    instructions.push(operation);
+    instructions.extend(
+        lends
+            .into_iter()
+            .rev()
+            .map(|(place, temp)| Instruction::EndLend {
+                place,
+                temp,
+                mutable: true,
+            }),
+    );
 }
 
 /// Makes `call` take the temporary `temp` where it took `lend`'s place.
@@ -1495,12 +1877,26 @@ impl FunctionCompiler<'_> {
         temp: &str,
         mutable: bool,
     ) -> std::result::Result<(), String> {
-        let root = place.split('.').next().unwrap_or(place);
-        if !mutable || self.view_places.contains_key(root) || !self.may_empty_place(place) {
+        // An element's payload is in the list the element's loan starts at.
+        let place_root = place.split('.').next().unwrap_or(place);
+        let root = match self.view_places.get(place_root) {
+            None => place_root.to_string(),
+            Some(view) => match view.alternatives.as_slice() {
+                [one] if union_payload_place(place).is_some() => {
+                    root_of_view(&one.place).to_string()
+                }
+                _ => return self.lend_object_copy(place, temp),
+            },
+        };
+        let root = root.as_str();
+        if !mutable
+            || self.view_places.contains_key(root)
+            || !self.may_empty_place(place_root, root)
+        {
             return self.lend_object_copy(place, temp);
         }
         let Some(index) = self.mutable_param_indices.get(root).copied() else {
-            return self.take_lent_place_into(place, temp);
+            return self.take_object_into(place, temp);
         };
         // The caller hands a sink over when a cleanup reads the object.
         let watched = self.current_mutable_sink(index);
@@ -1514,7 +1910,7 @@ impl FunctionCompiler<'_> {
             self.builder.switch_to_block(block);
             self.builder.seal_block(block);
             if takes {
-                self.take_lent_place_into(place, temp)?;
+                self.take_object_into(place, temp)?;
             } else {
                 self.lend_object_copy(place, temp)?;
             }
@@ -1527,11 +1923,92 @@ impl FunctionCompiler<'_> {
         Ok(())
     }
 
+    /// Moves the object at `place` out into `temp`. The payload of a union
+    /// goes with the union, which its end makes again.
+    fn take_object_into(&mut self, place: &str, temp: &str) -> std::result::Result<(), String> {
+        let Some((held, member)) = union_payload_place(place) else {
+            return self.take_lent_place_into(place, temp);
+        };
+        let union = match self.take_element_union(held)? {
+            Some(union) => union,
+            None if self
+                .view_places
+                .contains_key(held.split('.').next().unwrap_or(held)) =>
+            {
+                return self.lend_object_copy(place, temp);
+            }
+            None => self.take_place(held)?,
+        };
+        let DirectType::Union(ty) = union.ty.clone() else {
+            return Err(format!("direct backend lent the payload of `{held}`"));
+        };
+        let payload = self.union_member_from_words(&ty, member, &union.values)?;
+        self.clear_temporary_union_owned(&union);
+        self.mark_temporary_opaque_owned(&payload);
+        self.mark_emptied_store_root(temp);
+        self.store_root(temp, payload)
+    }
+
+    /// Moves the optional at `place`, a field of the element a followed loan
+    /// reaches, out of its slot, or copies it where the loan missed. `None`
+    /// when generated code does not reach such a slot.
+    fn take_element_union(&mut self, place: &str) -> std::result::Result<Option<ValueRef>, String> {
+        let Some((slot, ty)) = self.native_loan_projection(place)? else {
+            return Ok(None);
+        };
+        let SlotKind::Optional { none } = slot.kind else {
+            return Ok(None);
+        };
+        let slow_block = self.builder.create_block();
+        let own_block = self.builder.create_block();
+        let join_block = self.builder.create_block();
+        self.builder.append_block_param(join_block, types::I64);
+        self.builder.append_block_param(join_block, types::I64);
+        let object = self.native_loan_element(place, slow_block)?;
+        let fast_block = self.builder.create_block();
+        self.emit_class_check(object, slot.access, slow_block, fast_block);
+        self.builder.switch_to_block(fast_block);
+        self.builder.seal_block(fast_block);
+        let block = self.class_block(object);
+        let fields = MemFlags::trusted_in(AliasClass::ClassFields);
+        let boxed = self.builder.load(types::I64, fields, block, slot.offset);
+        self.builder.brif(boxed, own_block, &[], slow_block, &[]);
+        self.builder.switch_to_block(own_block);
+        self.builder.seal_block(own_block);
+        let null = self.builder.iconst(types::I64, 0);
+        self.builder.store(fields, null, block, slot.offset);
+        let owned = self
+            .builder
+            .call(self.runtime[RuntimeFn::InstanceOwnField], &[boxed])
+            .results[0];
+        let tag = self.builder.iconst(types::I64, 1 - none);
+        self.builder.jump(join_block, &[tag, owned]);
+
+        self.builder.switch_to_block(slow_block);
+        self.builder.seal_block(slow_block);
+        let caller_owned = self.layout_scratch.clone();
+        let copy = self.load_place(place)?;
+        let copy = self.owned_union_words(copy);
+        self.release_temporary_owned_since(&caller_owned);
+        self.builder.jump(join_block, &copy.values);
+        self.layout_scratch = caller_owned;
+
+        self.builder.switch_to_block(join_block);
+        self.builder.seal_block(join_block);
+        let value = ValueRef {
+            values: self.builder.block_params(join_block).to_vec(),
+            ty,
+        };
+        self.mark_temporary_union_owned(&value);
+        Ok(Some(value))
+    }
+
     /// Whether nothing reads the object that holds `place` after a failure
     /// while the place is empty: no cleanup of this function does, and no
     /// class with a drop hook can hold it.
-    fn may_empty_place(&self, place: &str) -> bool {
-        let root = place.split('.').next().unwrap_or(place);
+    /// `holder` is the local or loan of the object, and `root` the local it
+    /// lies in.
+    fn may_empty_place(&self, holder: &str, root: &str) -> bool {
         if self
             .cleanup_places
             .iter()
@@ -1549,7 +2026,8 @@ impl FunctionCompiler<'_> {
         if open.is_empty() {
             return true;
         }
-        let Some(DirectType::Opaque(Type::Named(holder, _))) = self.variable_types.get(root) else {
+        let Some(DirectType::Opaque(Type::Named(holder, _))) = self.variable_types.get(holder)
+        else {
             return false;
         };
         // An enum's payloads and a type argument may hold any class.
@@ -1613,7 +2091,20 @@ impl FunctionCompiler<'_> {
     ) -> std::result::Result<(), String> {
         if mutable {
             let value = self.take_place(temp)?;
-            self.store_place(place, value)
+            let Some((held, member)) = union_payload_place(place) else {
+                return self.store_place(place, value);
+            };
+            let ty @ DirectType::Union(union) = &self.type_of_place(held)? else {
+                return Err(format!("direct backend lent the payload of `{held}`"));
+            };
+            self.clear_temporary_opaque_owned(&value);
+            let words = self.union_words_from_member(union, member, value)?;
+            let whole = ValueRef {
+                values: words,
+                ty: ty.clone(),
+            };
+            self.mark_temporary_union_owned(&whole);
+            self.store_place(held, whole)
         } else {
             self.release_root(temp)
         }

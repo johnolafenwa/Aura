@@ -146,3 +146,93 @@ fn a_loan_with_a_cheaper_form_or_an_early_way_out_stays() {
         assert!(held_entry_loans(&rewritten(name)).is_empty(), "{name}");
     }
 }
+
+const SCANS: &str = "\
+class Entry:
+    name: str
+    expires: int64
+
+class Store:
+    entries: dict[str, list[Entry]]
+    limit: int64
+
+    def scan(self, key: str) -> int64:
+        mut total = 0
+        match self.entries.lookup(key):
+            case Lookup.Found(found):
+                for i in range(len(found)):
+                    if found[i].expires < self.limit:
+                        total += found[i].expires
+            case Lookup.Missing:
+                pass
+        return total
+
+    def weight(self, entry: Entry) -> int64:
+        return entry.expires + len(self.entries)
+
+    def weights(self, key: str) -> int64:
+        view found = self.entries[key]
+        return self.weight(found[0])
+
+    def grown(mut self, key: str) -> int64:
+        view mut found = self.entries[key]
+        found.append(Entry(name=\"n\", expires=1))
+        return found[0].expires
+
+def twice(left: dict[str, list[Entry]], right: dict[str, list[Entry]]) -> int64:
+    view found = left[\"a\"]
+    return found[0].expires + len(right)
+
+def after(left: dict[str, list[Entry]], right: dict[str, list[Entry]]) -> int64:
+    view found = left[\"a\"]
+    first = found[0].expires
+    return first + len(right)
+
+def names(table: dict[str, list[str]]) -> str:
+    view found = table[\"a\"]
+    return found[0] + found[1]
+
+def called(table: dict[str, list[Entry]], act: def() -> int64) -> int64:
+    view found = table[\"a\"]
+    return found[0].expires + act()
+
+def main():
+    store = Store(entries={}, limit=1)
+    print(store.scan(\"a\") + store.weights(\"a\"))
+    mut grown = Store(entries={}, limit=1)
+    print(grown.grown(\"a\"))
+    print(twice({}, {}) + after({}, {}) + called({}, lambda: 1))
+    print(names({}))
+";
+
+/// Whether `name` holds an entry, and how many copies of it `name` takes.
+fn held_and_copied(name: &str) -> (bool, usize) {
+    let instructions = super::super::nested_reads::tests::emitted(SCANS, name);
+    let held = instructions.iter().any(
+        |instruction| matches!(instruction, Instruction::Lend { temp, .. } if is_entry_local(temp)),
+    );
+    let copied = instructions
+        .iter()
+        .filter(
+            |instruction| matches!(instruction, Instruction::Retain { place } if is_entry_local(place)),
+        )
+        .count();
+    (held, copied)
+}
+
+#[test]
+fn a_read_of_a_held_list_names_it() {
+    assert_eq!(held_and_copied("Store.grown"), (true, 0));
+    assert_eq!(held_and_copied("Store.scan"), (true, 0));
+}
+
+#[test]
+fn a_shared_loan_is_held_only_where_nothing_else_may_reach_its_dict() {
+    // The call may read the dict through `self`, `right` may be the same
+    // dict as `left`, and a callable may lead anywhere.
+    for name in ["Store.weights", "twice", "called"] {
+        assert_eq!(held_and_copied(name), (false, 0), "{name}");
+    }
+    // A list of texts is read as fast from a copy.
+    assert_eq!(held_and_copied("names"), (false, 0));
+}

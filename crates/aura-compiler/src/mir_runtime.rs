@@ -20,6 +20,7 @@ use crate::integer::{
     IntegerKind, IntegerPowerError, IntegerRepresentation, IntegerShiftError, IntegerValue,
 };
 use crate::json_codec;
+use crate::list_field_sort;
 use crate::list_sort;
 use crate::mir::{
     CallTarget, CleanupAction, CleanupCallee, Instruction, ManagerExitResult, MethodDispatch,
@@ -30,8 +31,9 @@ use crate::mir::{
 use crate::randomness::{self, SecureRandomError};
 use crate::runtime_ops::{
     builtin_function_for_name, builtin_member_for_receiver, ArgDefault, FunctionOp, RuntimeOp,
-    StrOp, ASSIGN_MEMBER, ASSIGN_WORDS_MEMBER, INDEX_MEMBER, PERMUTE_MEMBER, SELECT_MEMBER,
-    SELECT_WORDS_MEMBER, SLICE_STEP_MEMBER, SORT_BY_KEYS_MEMBER, SORT_MEMBER, UPDATE_WORDS_MEMBER,
+    StrOp, ASSIGN_MEMBER, ASSIGN_WORDS_MEMBER, FIELD_ORDER_MEMBER, INDEX_MEMBER, PERMUTE_MEMBER,
+    SELECT_MEMBER, SELECT_WORDS_MEMBER, SLICE_STEP_MEMBER, SORT_BY_KEYS_MEMBER, SORT_MEMBER,
+    UPDATE_WORDS_MEMBER,
 };
 use crate::runtime_value::{
     append_string_checked, cast_numeric_value, catch_lightweight_task_failure,
@@ -1460,13 +1462,17 @@ impl Env {
     }
 
     /// Whether a child reborrow keeps `place`, a path through `loan`, from
-    /// being used: any but one that covers other places alone.
-    fn place_is_suspended(&self, loan: &str, place: &str) -> Result<bool> {
+    /// being used: any but one that covers other places alone, and any but a
+    /// shared one where `place` is read.
+    fn place_is_suspended(&self, loan: &str, place: &str, reads: bool) -> Result<bool> {
         if !self.loan_is_suspended(loan) {
             return Ok(false);
         }
         let place = self.resolve_loan_place(place)?;
         Ok(self.loans.values().any(|child| {
+            if reads && !child.mutable {
+                return false;
+            }
             let mut parent = child.parent.as_deref();
             while let Some(name) = parent {
                 if name == loan {
@@ -1635,7 +1641,7 @@ impl Env {
 
     fn read_place(&self, place: &str) -> Result<Value> {
         let original_root = place.split('.').next().unwrap_or_default();
-        if self.place_is_suspended(original_root, place)? {
+        if self.place_is_suspended(original_root, place, true)? {
             return Err(Diagnostic::new(format!(
                 "cannot read suspended MIR loan `{original_root}` while a child reborrow remains active"
             )));
@@ -1859,7 +1865,7 @@ impl Env {
                     "cannot write through shared MIR loan `{original_root}`"
                 )));
             }
-            if self.place_is_suspended(original_root, place)? {
+            if self.place_is_suspended(original_root, place, false)? {
                 return Err(Diagnostic::new(format!(
                     "cannot write suspended MIR loan `{original_root}` while a child reborrow remains active"
                 )));
@@ -9150,6 +9156,22 @@ impl MirRuntime {
                 };
                 env.write_place(place, Value::Vec(updated))?;
                 Ok(Value::Unit)
+            }
+            FIELD_ORDER_MEMBER => {
+                let values = evaluate_named_args(args, env)?;
+                let bound = bind_builtin_args(&["fields", "reverse"], values)?;
+                let Value::String(fields) = &bound[0].value else {
+                    return Err(Diagnostic::new("`__field_order` requires a `str`"));
+                };
+                let reverse = expect_bool_value(&bound[1].value, "sort reverse")?;
+                let order = list_field_sort::field_order(&vector.elements, fields, reverse);
+                Ok(Value::Vec(VecValue {
+                    element_type: aura_runtime::runtime_value::SharedType::named("int64"),
+                    elements: aura_runtime::list_elements::ListElements::Int64(
+                        order.unwrap_or_default().into(),
+                    ),
+                    str_view: Default::default(),
+                }))
             }
             SORT_MEMBER | SORT_BY_KEYS_MEMBER | PERMUTE_MEMBER => {
                 let values = evaluate_named_args(args, env)?;

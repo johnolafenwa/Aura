@@ -2930,6 +2930,54 @@ impl<'a> FunctionChecker<'a> {
         })
     }
 
+    /// Refuses a use of a mutable view while a view taken from it is live,
+    /// which suspends the parent whole (ADR-0038). Naming the child and what
+    /// to write instead comes before the general overlap rules, which would
+    /// name the parent.
+    fn reject_suspended_view(
+        &self,
+        through_view: Option<&str>,
+        span: crate::diag::Span,
+        locals: &HashMap<String, LocalBinding>,
+    ) -> Result<()> {
+        let Some(parent) = through_view else {
+            return Ok(());
+        };
+        if !locals
+            .get(parent)
+            .and_then(|binding| binding.view.as_ref())
+            .is_some_and(|view| view.kind == crate::ast::ViewKind::Mutable)
+        {
+            return Ok(());
+        }
+        let child = locals
+            .iter()
+            .filter(|(name, _)| {
+                name.as_str() != parent && self.view_descends_from(name, parent, locals)
+            })
+            .filter_map(|(name, binding)| {
+                let view = binding.view.iter().chain(&binding.closure_loans).next()?;
+                Some((name, view))
+            })
+            .min_by_key(|(name, _)| name.as_str());
+        let Some((child, view)) = child else {
+            return Ok(());
+        };
+        Err(Diagnostic::coded_at(
+            "AU3002",
+            span,
+            format!("cannot use view `{parent}` while `{child}`, taken from it, remains live"),
+        )
+        .with_secondary(view.created_at, format!("`{child}` starts here"))
+        .with_secondary(
+            view.last_use,
+            format!("last use of `{child}` keeps `{parent}` suspended"),
+        )
+        .with_help(format!(
+            "use `{parent}` before `{child}` starts, or take a view of each part you need from `{parent}` and use those"
+        )))
+    }
+
     pub(super) fn current_view_return(&self) -> Option<&crate::ast::ViewReturn> {
         if self.local_return_moves.is_some() {
             return None;
@@ -3069,6 +3117,7 @@ impl<'a> FunctionChecker<'a> {
     ) -> Result<()> {
         let place = self.canonicalize_view_place(place.clone(), locals);
         let lent = self.mutably_lent_place(&place, locals, span);
+        self.reject_suspended_view(through_view, span, locals)?;
         for (name, binding) in locals {
             for view in binding.view.iter().chain(&binding.closure_loans) {
                 if view.source.overlaps(&lent)
@@ -3244,6 +3293,7 @@ impl<'a> FunctionChecker<'a> {
     ) -> Result<()> {
         let place = self.canonicalize_view_place(place.clone(), locals);
         self.ensure_place_not_in_mutable_loop(&place, span, locals)?;
+        self.reject_suspended_view(through_view, span, locals)?;
         for (name, binding) in locals {
             for view in binding.view.iter().chain(&binding.closure_loans) {
                 if view.kind != crate::ast::ViewKind::Mutable

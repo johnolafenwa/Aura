@@ -6812,9 +6812,10 @@ fn validated_loan_is_suspended(loan: &str, state: &ValidatedLoans) -> bool {
 /// used. A mutable loan is suspended while a child is active, but for the
 /// places no child covers: `lend(view.items[0], view.count)` reads one field
 /// beside the other. Sources are compared, which a child extends from its
-/// parent's as `place` does.
+/// parent's as `place` does. A shared child lets its parent be read.
 fn validated_place_is_suspended(
     place: &str,
+    access: LoanPlaceAccess,
     state: &ValidatedLoans,
 ) -> std::result::Result<bool, String> {
     let root = place.split('.').next().unwrap_or_default();
@@ -6826,6 +6827,9 @@ fn validated_place_is_suspended(
     validated_loan_sources(place, state)?;
     let sources = validated_typed_sources(place, state);
     Ok(state.values().any(|child| {
+        if !child.mutable && matches!(access, LoanPlaceAccess::Read) {
+            return false;
+        }
         let mut parent = child.parent.as_deref();
         while let Some(name) = parent {
             if name == root {
@@ -7570,7 +7574,7 @@ fn validate_loan_place_access(
     validate_canonical_mir_place(function, place)?;
     let root = place.split('.').next().unwrap_or_default();
     if let Some(loan) = state.loans.get(root) {
-        if validated_place_is_suspended(place, &state.loans)? {
+        if validated_place_is_suspended(place, access, &state.loans)? {
             return Err(format!(
                 "invalid MIR in `{}` uses suspended parent loan `{root}`",
                 function.name
@@ -9775,7 +9779,7 @@ fn validate_loan_instruction(
                     function.name
                 ));
             }
-            if validated_loan_is_suspended(root, &state.loans) {
+            if validated_place_is_suspended(root, LoanPlaceAccess::Read, &state.loans)? {
                 return Err(format!(
                     "invalid MIR in `{}` reads suspended parent loan `{root}`",
                     function.name
@@ -9862,7 +9866,7 @@ fn validate_loan_instruction(
                     function.name
                 ));
             }
-            if validated_place_is_suspended(loan, &state.loans)? {
+            if validated_place_is_suspended(loan, LoanPlaceAccess::Mutate, &state.loans)? {
                 return Err(format!(
                     "invalid MIR in `{}` writes suspended parent loan `{root}`",
                     function.name
@@ -10512,6 +10516,10 @@ fn validate_function_loan_flow(
     incoming.insert(function.entry.clone(), entry_state);
     let mut pending = vec![function.entry.clone()];
     let mut budget = ValidatedLoanBudget::default();
+    // The ownership pass releases a value on the way out of a loop as if the
+    // fall-through edge of a complete match did not exist, so a proof about
+    // that value must not be joined through the edge either.
+    let untaken = ownership::untaken_edges(function, context);
     while let Some(label) = pending.pop() {
         let block = blocks[label.as_str()];
         let mut state = incoming[&label].clone();
@@ -10560,6 +10568,9 @@ fn validate_function_loan_flow(
             ));
         }
         for successor in mir_successors(&block.terminator) {
+            if untaken.contains(&(block.label.as_str(), successor)) {
+                continue;
+            }
             let mut successor_state = state.clone();
             if let Terminator::Branch {
                 condition: Operand::Place(condition),
@@ -14193,9 +14204,12 @@ impl<'a> Lowerer<'a> {
     }
 
     fn resolve_function_info(&self, name: &str) -> Option<&crate::sema::FunctionInfo> {
-        self.current_module_namespace()
-            .and_then(|namespace| namespace.all_functions.get(name))
-            .or_else(|| self.program.functions.get(name))
+        // An imported module's names are its own. The entry module may
+        // declare a function of the same name, such as `enumerate`.
+        match self.current_module_namespace() {
+            Some(namespace) => namespace.all_functions.get(name),
+            None => self.program.functions.get(name),
+        }
     }
 
     fn resolve_extern_function_info(&self, name: &str) -> Option<&crate::sema::ExternFunctionInfo> {
@@ -16479,6 +16493,9 @@ impl<'a> Lowerer<'a> {
         match &callee.kind {
             ExprKind::Name(name) => {
                 if self.local_types.contains_key(&self.render_local_name(name)) {
+                    return None;
+                }
+                if self.current_module_namespace().is_some() {
                     return None;
                 }
                 let function = self.program.functions.get(name)?;
@@ -21070,7 +21087,7 @@ impl<'a> Lowerer<'a> {
             "zip" => false,
             _ => return None,
         };
-        if self.program.functions.contains_key(name) {
+        if self.resolve_function_info(name).is_some() {
             return None;
         }
         // The checker allows `enumerate(xs, start)` and `start=` only.
@@ -21217,6 +21234,9 @@ impl<'a> Lowerer<'a> {
             _ => None,
         };
         let target_scope = self.fresh_scoped_binding_target_slots(&for_stmt.target, &tuple_ty);
+        // The iterables keep their elements, which the body only shares.
+        self.shared_value_locals
+            .extend(target_scope.values().cloned());
         let part_slot =
             |lowerer: &mut Self, part: usize, ty: &Type| match parts.map(|parts| &parts[part]) {
                 Some(BindingTarget::Name { name, .. }) => target_scope
@@ -21822,6 +21842,8 @@ impl<'a> Lowerer<'a> {
         let mut stepped_advance = None;
         // The block a counted range binds its target in.
         let mut stepped_next = dispatch_block;
+        let shares_elements = owned_iterable_place.is_none()
+            && matches!(&iterable_ty, Some(Type::Named(name, _)) if name == "list" || name == "set");
 
         match iterable_ty {
             _ if literal_values.is_some() => {
@@ -22433,6 +22455,16 @@ impl<'a> Lowerer<'a> {
             outer_loans: self.view_sources.keys().cloned().collect(),
         });
         self.switch_to(body_block);
+        let owned_targets = match &tuple_target_source {
+            Some((_, _, consume_non_copy)) => *consume_non_copy,
+            None => !shares_elements,
+        };
+        if !owned_targets {
+            // The collection keeps each element: in the body,
+            // `value = item.value` shares the field.
+            self.shared_value_locals
+                .extend(target_scope.values().cloned());
+        }
         self.scoped_names.push(target_scope);
         if let Some((source, source_ty, consume_non_copy)) = tuple_target_source {
             self.lower_scoped_binding_target_from_place(
@@ -27930,9 +27962,7 @@ impl<'a> Lowerer<'a> {
         let (base_callee, callable_type_args) = self.task_callable_specialization(callee);
         match &base_callee.kind {
             ExprKind::Name(function) => self
-                .program
-                .functions
-                .get(function)
+                .resolve_function_info(function)
                 .filter(|_| {
                     !self
                         .local_types
@@ -27949,7 +27979,7 @@ impl<'a> Lowerer<'a> {
                         &function_info.signature.param_passings,
                     );
                     TaskStartTarget {
-                        function_name: Some(function.clone()),
+                        function_name: Some(self.function_runtime_name(function, function_info)),
                         params: function_info.decl.params.clone(),
                         param_types: function_info.signature.params.clone(),
                         param_passings: function_info.signature.param_passings.clone(),
@@ -28072,9 +28102,10 @@ impl<'a> Lowerer<'a> {
                                 &function.signature.param_passings,
                             );
                             return Some(TaskStartTarget {
+                                // The module may import the function itself.
                                 function_name: Some(imported_module_function_name(
-                                    &module_path,
-                                    &function_name,
+                                    &function.module_name,
+                                    &function.decl.name,
                                 )),
                                 params: function.decl.params.clone(),
                                 param_types: function.signature.params.clone(),
@@ -28811,7 +28842,7 @@ impl<'a> Lowerer<'a> {
             // the language already has rather than to new runtime entry points.
             ExprKind::Name(name)
                 if (name == "len" || name == "str" || name == "eprint")
-                    && !self.program.functions.contains_key(name)
+                    && self.resolve_function_info(name).is_none()
                     && self.resolve_class_info(name).is_none() =>
             {
                 let argument = args
