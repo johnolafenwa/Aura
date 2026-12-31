@@ -24271,6 +24271,13 @@ impl<'a> Lowerer<'a> {
                     Some(Type::Named(name, args)) if name == "Array" && args.len() == 1 => {
                         self.lower_array_coordinate_expr(index)
                     }
+                    // The key takes the dictionary's type, so the numbers in
+                    // `table[(1, 2)]` do.
+                    Some(Type::Named(name, args)) if name == "dict" && args.len() == 2 => {
+                        let expected = (self.infer_expr_type(index).as_ref() != Some(&args[0]))
+                            .then_some(&args[0]);
+                        self.lower_expr_at_sequence_point(index, expected)
+                    }
                     _ => self.lower_expr_at_sequence_point(index, None),
                 };
                 let receiver_place = match &lowered_object {

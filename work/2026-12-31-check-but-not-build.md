@@ -122,7 +122,7 @@ worked. The others, with what they had in common:
   the same name. That stays, and the error for a name the standard module
   lacks now says that the file was not read.
 
-## Two More Random Programs, and Joined Text
+## Two More Random Programs, Joined Text, and Tuple Keys
 
 - `mix(item.by["b"], item.by["b"].twin())` in a `mut` loop over what holds
   `item`. The element's loan begins after the other arguments, but not where
@@ -136,6 +136,9 @@ worked. The others, with what they had in common:
   only joined. One shortcut keeps such a list as the text joined so far. The
   other appended to it as a list, and the program stopped with AU4001. The
   second now leaves lists of the first kind alone.
+- `table[(1, 2)]` read from a dictionary with the key `(uint64, int64)`. The
+  read made the key as `(int64, int64)`; writes and `get` did not. The key of a
+  read now takes the dictionary's type too.
 
 ## The Build That Did Not End
 
