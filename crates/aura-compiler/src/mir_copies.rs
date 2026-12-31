@@ -622,14 +622,34 @@ pub(crate) fn keep_tested_dict_keys(function: &mut MirFunction) {
         let (Some(found), Some(missing)) = (position(then_label), position(else_label)) else {
             continue;
         };
-        let [Instruction::ReadLoan {
-            target,
-            loan: again,
-        }, Instruction::BeginElementLoan {
-            selector: Operand::Place(selector),
-            source,
-            ..
-        }, ..] = function.blocks[found].instructions.as_slice()
+        // A debug build marks the source line of the arm.
+        let mut arm = function.blocks[found]
+            .instructions
+            .iter()
+            .enumerate()
+            .filter(|(_, instruction)| {
+                !matches!(
+                    instruction,
+                    Instruction::SourceLocation { .. } | Instruction::SourceName { .. }
+                )
+            });
+        let (
+            Some((
+                read,
+                Instruction::ReadLoan {
+                    target,
+                    loan: again,
+                },
+            )),
+            Some((
+                _,
+                Instruction::BeginElementLoan {
+                    selector: Operand::Place(selector),
+                    source,
+                    ..
+                },
+            )),
+        ) = (arm.next(), arm.next())
         else {
             continue;
         };
@@ -647,12 +667,12 @@ pub(crate) fn keep_tested_dict_keys(function: &mut MirFunction) {
             && !target.contains('.')
             && counts.get(target) == Some(&(1 + releases))
         {
-            kept.push((tested, found, missing, target.clone(), key.clone()));
+            kept.push((tested, (found, read), missing, target.clone(), key.clone()));
         }
     }
-    for (tested, found, missing, target, key) in kept {
+    for (tested, (found, read), missing, target, key) in kept {
         function.blocks[tested].instructions.pop();
-        function.blocks[found].instructions.remove(0);
+        function.blocks[found].instructions.remove(read);
         for block in &mut function.blocks {
             for instruction in &mut block.instructions {
                 match instruction {
