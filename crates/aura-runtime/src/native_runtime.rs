@@ -134,10 +134,14 @@ pub mod foreign_calls;
 mod frame_stack;
 #[path = "native_library.rs"]
 pub mod library;
+#[path = "native_nested_boxes.rs"]
+mod nested_boxes;
 #[path = "native_owned_values.rs"]
 mod owned_values;
 #[path = "native_str_views.rs"]
 pub mod str_views;
+#[path = "native_union_payloads.rs"]
+mod union_payloads;
 // Generated code reaches typed layouts through plain layouts (step 2c of
 // the typed-layout work); the rest of the converters only tests use until
 // values with handles live in layouts.
@@ -173,6 +177,7 @@ use frame_stack::{
 };
 use owned_values::DirectOwnedValues;
 pub use owned_values::{direct_ownership_layout, DirectOwnershipLayout};
+pub use union_payloads::{aura_direct_union_payload_lend, UnionPayload};
 
 struct DirectCleanupRegistration {
     id: i64,
@@ -5376,7 +5381,7 @@ fn direct_json_into_exact_payload(
 fn direct_json_indent(value: &Value) -> std::result::Result<Option<i64>, Diagnostic> {
     let payload = match value {
         Value::Unit => return Ok(None),
-        Value::Union(union) => match &union.payload {
+        Value::Union(union) => match &*union.payload {
             Value::Unit => return Ok(None),
             payload => payload,
         },
@@ -6145,7 +6150,7 @@ fn expect_command_vec(value: &Value, label: &str) -> Vec<String> {
 fn expect_optional_string_value(value: &Value, label: &str) -> Option<String> {
     match value {
         Value::Unit => None,
-        Value::Union(union) => match &union.payload {
+        Value::Union(union) => match &*union.payload {
             Value::Unit => None,
             payload => Some(expect_string_value(payload, label)),
         },
@@ -21144,7 +21149,7 @@ pub extern "C-unwind" fn aura_direct_union_active_payload(
                     runtime_error("union member dispatch requires an active union");
                 };
                 if consume != 0 {
-                    std::mem::replace(&mut union.payload, Value::Unit)
+                    std::mem::replace(&mut *union.payload, Value::Unit)
                 } else {
                     try_clone_array_containing_value(&union.payload)
                         .unwrap_or_else(|error| runtime_error(error.message))
@@ -21301,7 +21306,7 @@ pub extern "C-unwind" fn aura_direct_union_take_payload(
                 let Value::Union(union) = std::mem::replace(value, Value::Unit) else {
                     unreachable!()
                 };
-                union.payload
+                union.payload.into_value()
             })
         };
         boxed_value(payload)
@@ -21354,9 +21359,25 @@ pub extern "C-unwind" fn aura_direct_union_payload_take(
             .as_ref()
             .is_some_and(|held| held.ref_count.load(Ordering::Acquire) > 1);
         if !shared {
+            // A payload in a box of its own moves out with it.
+            let boxed = value_mut(value, |held| match held {
+                Value::Union(union)
+                    if union.member_index == member_index
+                        && matches!(union.payload, UnionPayload::Boxed(_)) =>
+                {
+                    let payload =
+                        mem::replace(&mut union.payload, UnionPayload::Plain(Value::Unit));
+                    payload.into_owned_box().ok()
+                }
+                _ => None,
+            });
+            if let Some(boxed) = boxed {
+                aura_direct_release_value(value);
+                return boxed;
+            }
             let unwrapped = value_mut(value, |held| match held {
                 Value::Union(union) if union.member_index == member_index => {
-                    *held = mem::replace(&mut union.payload, Value::Unit);
+                    *held = mem::replace(&mut *union.payload, Value::Unit);
                     // The union's tag does not name the payload.
                     *(*value).runtime_type_name.get() = None;
                     (*value)
@@ -21465,7 +21486,8 @@ pub extern "C-unwind" fn aura_direct_union_inject(
         }
         // Immediate owned calls pass a registered handle. Unlike an argument
         // buffer, this boundary has not already detached its registration.
-        let payload = unsafe { consume_owned_value(payload) };
+        // SAFETY: the caller hands the payload over.
+        let payload = unsafe { UnionPayload::adopt(payload) };
         let injected =
             crate::union_runtime::inject_shared_union_member(&tag.parsed, member_index, payload)
                 .unwrap_or_else(|message| runtime_error(message));
@@ -21494,7 +21516,7 @@ pub unsafe extern "C-unwind" fn aura_direct_union_inject_cell(
         let tag = unsafe { union_injection_tag(cell, type_ptr, type_len, member_index) };
         // Immediate owned calls pass a registered handle, as for
         // `aura_direct_union_inject`.
-        let payload = unsafe { consume_owned_value(payload) };
+        let payload = unsafe { UnionPayload::adopt(payload) };
         inject_with_tag(tag, member_index, payload)
     })
 }
@@ -21553,7 +21575,11 @@ unsafe fn union_injection_tag<'a>(
 
 /// The box of `payload` injected as member `member_index` of the union
 /// `tag` names.
-fn inject_with_tag(tag: &RuntimeTypeTag, member_index: usize, payload: Value) -> *mut OpaqueValue {
+fn inject_with_tag(
+    tag: &RuntimeTypeTag,
+    member_index: usize,
+    payload: impl Into<UnionPayload>,
+) -> *mut OpaqueValue {
     let injected =
         crate::union_runtime::inject_shared_union_member(&tag.parsed, member_index, payload)
             .unwrap_or_else(|message| runtime_error(message));
@@ -23276,7 +23302,7 @@ fn set_direct_instance_field_owned(
                 );
             }
             if rest.is_empty() {
-                union.payload = new_value;
+                union.payload = new_value.into();
                 Ok(())
             } else {
                 set_direct_instance_field_owned(&mut union.payload, rest, full_path, new_value)

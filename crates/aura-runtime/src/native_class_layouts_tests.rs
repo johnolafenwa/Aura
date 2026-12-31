@@ -371,7 +371,7 @@ fn a_typed_instance_box_is_the_box_the_general_path_makes() {
 }
 
 #[test]
-fn only_classes_without_parameters_or_recursion_keep_their_fields_in_place() {
+fn only_classes_of_one_concrete_type_keep_their_fields_in_place() {
     let env = LayoutEnv {
         classes: [
             (
@@ -402,8 +402,11 @@ fn only_classes_without_parameters_or_recursion_keep_their_fields_in_place() {
     };
     let cases = [
         (
-            Type::Named("PlaceGeneric".to_string(), vec![Type::named("int64")]),
-            "generic class",
+            Type::Named(
+                "PlaceGeneric".to_string(),
+                vec![Type::TypeParam("T".to_string())],
+            ),
+            "not a class laid out in place",
         ),
         (Type::named("PlaceNode"), "recursive class"),
         (Type::named("int64"), "is not a class"),
@@ -1762,4 +1765,70 @@ fn small_instance_blocks_follow_the_value_without_growing_its_box() {
             unsafe { release_untracked_value(moved) };
         }
     });
+}
+
+/// A chain of `depth` instances of a class that holds the next one in a box.
+fn chain(layout: &'static ClassLayout, depth: i64) -> Value {
+    let mut value = Value::Unit;
+    for index in 0..depth {
+        let fields = BTreeMap::from([
+            ("next".to_string(), value),
+            ("index".to_string(), int64(index)),
+        ]);
+        let typed = TypedFields::from_map(layout, fields).expect("every field fits");
+        value = instance("DeepLink", InstanceFields::Typed(typed));
+    }
+    value
+}
+
+#[test]
+fn deep_instances_copy_and_drop_without_recursion() {
+    let env = LayoutEnv {
+        classes: [(
+            "DeepLink".to_string(),
+            ClassDefinition {
+                type_params: Vec::new(),
+                fields: vec![
+                    ("next".to_string(), Type::named("DeepAny")),
+                    ("index".to_string(), Type::named("int64")),
+                ],
+            },
+        )]
+        .into(),
+        enums: Default::default(),
+    };
+    let descriptor = encode_descriptor(&Type::named("DeepLink"), &env).expect("a layout");
+    let layout = register_class_layout(&descriptor, FIRST_TEST_ACCESS + 0x7000)
+        .expect("a box field may hold anything");
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            const DEPTH: i64 = 100_000;
+            let original = chain(layout, DEPTH);
+            let copy = original.clone();
+            drop(original);
+            // The copy is whole at every level, with boxes of its own.
+            let mut levels = 0;
+            let mut at = &copy;
+            while let Value::Instance(link) = at {
+                levels += 1;
+                let typed = link.fields.typed().expect("a typed link");
+                assert_eq!(
+                    typed.get("index").as_deref(),
+                    Some(&int64(DEPTH - levels)),
+                    "level {levels}"
+                );
+                at = match typed.get("next") {
+                    Some(Cow::Borrowed(next)) => next,
+                    _ => panic!("the next link lies in a box"),
+                };
+            }
+            assert_eq!(levels, DEPTH);
+            drop(copy);
+            // The thread's lists are empty again, so another walk starts new.
+            drop(chain(layout, 40).clone());
+        })
+        .expect("the thread starts")
+        .join()
+        .expect("neither walk overflows the stack");
 }

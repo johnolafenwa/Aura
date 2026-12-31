@@ -95,9 +95,13 @@ mod tests {
         ))
         .unwrap();
         let records = super::plain::PlainRecords::new(&module);
-        assert!(records.class_layout(&crate::types::Type::named("Ticket")).is_none());
+        assert!(records
+            .class_layout(&crate::sema::Type::named("Ticket"))
+            .is_none());
         for class in ["Envelope", "Wrapper"] {
-            let (layouts, root) = records.class_layout(&crate::types::Type::named(class)).unwrap();
+            let (layouts, root) = records
+                .class_layout(&crate::sema::Type::named(class))
+                .unwrap();
             let LayoutKind::Struct { fields, .. } = &layouts.get(root).kind else {
                 panic!("expected record")
             };

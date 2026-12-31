@@ -2624,10 +2624,8 @@ impl FunctionCompiler<'_> {
 
         self.builder.switch_to_block(fast_block);
         self.builder.seal_block(fast_block);
-        self.builder.call(
-            self.runtime[RuntimeFn::InstancePutField],
-            &[address, boxed],
-        );
+        self.builder
+            .call(self.runtime[RuntimeFn::InstancePutField], &[address, boxed]);
         self.builder.jump(join_block, &[]);
 
         self.builder.switch_to_block(slow_block);

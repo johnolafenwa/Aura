@@ -14949,6 +14949,7 @@ def main():
         work,
         |_| Vec::new(),
         |method| keepers.contains(method),
+        |_| false,
     );
     // Every loan here is of a whole element, used by one method call or
     // by a read and a write of a field by name.
@@ -14968,7 +14969,8 @@ def main():
     assert_eq!(lend_temps.len(), 4);
     // No method keeps its receiver: the loans are still followed, and the
     // emitter lends a record's words only.
-    let (strict, _) = super::element_loans::native_element_loans(work, |_| Vec::new(), |_| false, |_| false);
+    let (strict, _) =
+        super::element_loans::native_element_loans(work, |_| Vec::new(), |_| false, |_| false);
     assert_eq!(strict.len(), uses.len());
     emit_host_object(&mir).expect("element call source should emit directly");
 }
@@ -17820,7 +17822,7 @@ def main():
     let mir = lower_source_to_mir(source).expect("class layout source should lower");
     let records = super::plain::PlainRecords::new(&mir);
     let (table, root) = records
-        .class_layout("Condition")
+        .class_layout(&Type::named("Condition"))
         .expect("the class is kept in place");
     let LayoutKind::Struct { fields, .. } = &table.get(root).kind else {
         panic!("a class lays out as a struct");
@@ -17838,7 +17840,7 @@ def main():
     assert!(matches!(kinds[4], ("at", LayoutKind::Struct { .. })));
     // A Copy class keeps its own layout.
     let (table, root) = records
-        .class_layout("Pair")
+        .class_layout(&Type::named("Pair"))
         .expect("the Copy class is kept in place");
     let LayoutKind::Struct { fields, .. } = &table.get(root).kind else {
         panic!("a class lays out as a struct");
@@ -18226,8 +18228,12 @@ fn direct_element_views_and_field_lists_read_in_place() {
             .iter()
             .find(|function| function.name == name)
             .expect("the function should lower");
-        let (uses, _) =
-            super::element_loans::native_element_loans(function, |_| Vec::new(), |_| true, |_| false);
+        let (uses, _) = super::element_loans::native_element_loans(
+            function,
+            |_| Vec::new(),
+            |_| true,
+            |_| false,
+        );
         uses.len()
     };
     // A read-only view of a class element whose fields are read, lent, and
@@ -19398,12 +19404,14 @@ def main():
         total,
         |instruction| dispatched(instruction).into_iter().collect(),
         |_| true,
+        |_| false,
     );
     assert_eq!(lent.len(), 1);
     // A call the analysis is not told borrows its receiver is still a
     // method call on the loan: the loan is followed, and the emitter takes
     // the element out for a method that does not hand its box back.
-    let (unlent, _) = super::element_loans::native_element_loans(total, |_| Vec::new(), |_| true);
+    let (unlent, _) =
+        super::element_loans::native_element_loans(total, |_| Vec::new(), |_| true, |_| false);
     assert_eq!(unlent.len(), 1);
 
     emit_host_object(&mir).expect("the trait object loop should compile directly");
@@ -23689,5 +23697,87 @@ def main():
         sentinel.replace("data[i] != 47", "data[i] != data[start]"),
     ] {
         assert!(!uses_byte_search(&changed), "{changed}");
+    }
+}
+
+/// Whether function `name` of the program `source`, emitted without
+/// optimization, calls the runtime's `callee`.
+fn calls_runtime(source: &str, name: &str, callee: &str) -> bool {
+    let mir = lower_source_to_mir(source).expect("the program lowers");
+    let object = emit_unoptimized_object(&mir).expect("the program emits");
+    object_function_referenced_symbols(&object, name)
+        .iter()
+        .any(|symbol| symbol.ends_with(callee))
+}
+
+#[test]
+fn a_union_in_a_field_is_read_in_the_box_that_holds_it() {
+    let source = include_str!("../tests/fixtures/run-pass/union_payloads_in_place.au");
+    for name in ["aura_fn_find", "aura_fn_total"] {
+        assert!(
+            calls_runtime(source, name, "aura_direct_union_payload_lend"),
+            "{name}"
+        );
+    }
+    // A program that holds no union in a field borrows none.
+    assert!(!calls_runtime(
+        source,
+        "aura_fn_leaf",
+        "aura_direct_union_payload_lend"
+    ));
+}
+
+#[test]
+fn a_matched_payload_changed_in_place_shares_its_box() {
+    let source = include_str!("../tests/fixtures/run-pass/match_mut_payload_in_place.au");
+    assert!(calls_runtime(
+        source,
+        "aura_fn_push",
+        "aura_direct_share_payload"
+    ));
+    assert!(!calls_runtime(
+        source,
+        "aura_fn_size",
+        "aura_direct_share_payload"
+    ));
+}
+
+#[test]
+fn a_field_beside_an_argument_that_may_reach_its_owner_is_copied() {
+    let source = |changed: &str| {
+        format!(
+            "class Shelf:\n    items: list[int64]\n    count: int64\n\
+             \n\
+             def add(items: list[int64], log: mut {changed}) -> int64:\n    return items.len()\n\
+             \n\
+             def fill(shelf: Shelf, log: mut {changed}) -> int64:\n    return add(shelf.items, log)\n\
+             \n\
+             def main():\n    print(\"ready\")\n"
+        )
+    };
+    // A list of numbers leads back to no shelf, so the call reads the
+    // field's own box. A shelf could be the field's owner.
+    let copies = |changed: &str| {
+        calls_runtime(
+            &source(changed),
+            "aura_fn_fill",
+            "aura_direct_instance_copy_field",
+        )
+    };
+    assert!(!copies("list[int64]"));
+    assert!(copies("Shelf"));
+    assert!(copies("list[Shelf]"));
+}
+
+#[test]
+fn classes_that_hold_themselves_or_are_generic_emit() {
+    for source in [
+        include_str!("../tests/fixtures/run-pass/recursive_class_depth.au"),
+        include_str!("../tests/fixtures/run-pass/generic_and_initialized_classes.au"),
+        include_str!("../tests/fixtures/run-pass/borrowed_elements_across_calls.au"),
+        include_str!("../tests/fixtures/run-pass/enum_named_like_module_class.au"),
+    ] {
+        let mir = lower_source_to_mir(source).expect("the program lowers");
+        emit_unoptimized_object(&mir).expect("the program emits");
     }
 }

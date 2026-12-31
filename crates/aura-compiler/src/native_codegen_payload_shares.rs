@@ -191,8 +191,12 @@ fn unseen_until_written(
             match instruction {
                 Instruction::Assign {
                     target,
-                    value: Rvalue::VariantPayload { scrutinee, .. },
-                } if matches!(scrutinee, Operand::Place(place) if place == read.scrutinee) => {
+                    value:
+                        Rvalue::VariantPayload {
+                            scrutinee: Operand::Place(place),
+                            ..
+                        },
+                } if place == read.scrutinee => {
                     if overlaps(target) {
                         return false;
                     }
@@ -204,6 +208,9 @@ fn unseen_until_written(
                         return false;
                     }
                 }
+                // The write back of a parameter or local lets go of the old
+                // variant first, with the variant built again already.
+                Instruction::Release { place } if place == read.scrutinee => continue,
                 Instruction::WriteLoan { loan, .. } if loan == read.scrutinee => {
                     let named = mentions.iter().filter(|mention| overlaps(mention)).count();
                     if named > 1 {

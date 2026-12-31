@@ -5245,3 +5245,27 @@ fn diagnostic_package_read_failures_and_missing_exports_do_not_hide_other_errors
     fs::write(manifest, "[package").unwrap();
     assert!(super::source_warnings(&entry, source).is_empty());
 }
+
+#[test]
+fn a_match_on_a_mut_parameter_may_write_back_only_what_it_took_out() {
+    let program = |arm: &str| {
+        format!(
+            "enum Shelf:\n    Numbers(items: list[int64])\n    Empty\n\
+             \n\
+             def push(target: mut Shelf, other: Shelf):\n    match {arm}\n\
+             \n\
+             def main():\n    print(\"ready\")\n"
+        )
+    };
+    // The variant is built again from the list that came out of `target`.
+    let own = program(
+        "mut target:\n        case Shelf.Numbers(items):\n            items.append(1)\n        case Shelf.Empty:\n            pass",
+    );
+    crate::lower_source_to_mir(&own).expect("the parameter keeps its own list");
+    // A list of a borrowed parameter would be held twice.
+    let foreign = program(
+        "other:\n        case Shelf.Numbers(items):\n            target = Shelf.Numbers(items=items)\n        case Shelf.Empty:\n            pass",
+    );
+    let error = crate::lower_source_to_mir(&foreign).expect_err("the list is borrowed");
+    assert_eq!(error.code, "AU3002");
+}

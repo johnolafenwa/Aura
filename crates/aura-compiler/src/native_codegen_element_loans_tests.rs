@@ -263,6 +263,7 @@ fn block_params_read_only_scalar_fields() {
             _ => Vec::new(),
         },
         |_| true,
+        |_| false,
     );
     let mut passed = block_passed_loans(main, &uses, &params)
         .into_values()
@@ -308,6 +309,7 @@ fn box_lending_loans_lend_whole_elements_of_local_lists() {
                 _ => Vec::new(),
             },
             |_| true,
+            |_| false,
         );
         box_lending_loans(function, &uses, |_, _| boxed).len()
     };

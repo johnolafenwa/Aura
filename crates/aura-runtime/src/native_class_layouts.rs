@@ -39,6 +39,7 @@ use std::sync::{OnceLock, RwLock};
 use aura_core::layout::{LayoutId, LayoutKind, LayoutTable};
 use aura_core::types::Type;
 
+use super::nested_boxes::release_nested_box;
 use super::typed_layout::{self, FieldOps, TypedLayout};
 use super::ElementBox;
 use crate::runtime_value::Value;
@@ -323,7 +324,7 @@ impl ClassLayout {
             return Err(format!("`{}` is not a class laid out in place", root.ty));
         };
         let generic = matches!(&root.ty, Type::Named(_, args) if !args.is_empty());
-        // A deep recursive value is never copied or freed by recursion.
+        // A recursive value is held in a box, never in a block of its own.
         if table.holds_block(layout.root()) {
             return Err(format!(
                 "recursive class `{}` keeps its fields in a map",
@@ -350,8 +351,8 @@ impl ClassLayout {
         let drops_boxes_only = only_boxes(table, layout.root());
         let inline = layout.size() <= std::mem::size_of::<InlineFields>()
             && layout.align() <= std::mem::align_of::<InlineFields>();
-        let in_list = !generic
-            && fits_list(table, layout.root()) && layout.align() <= 8 && layout.size() > 0;
+        let in_list =
+            !generic && fits_list(table, layout.root()) && layout.align() <= 8 && layout.size() > 0;
         let type_tag =
             super::shared_runtime_type_tag(super::canonical_runtime_type_name(&root.ty).as_bytes());
         let class_name = class_name.clone();
@@ -965,7 +966,8 @@ impl Drop for TypedFields {
                 // The same releases the layout's drop makes, without
                 // walking its table.
                 for offset in &self.layout.boxes {
-                    drop(field_box_mut(self.data().add(*offset)).take());
+                    let slot = self.data().add(*offset).cast::<*mut super::OpaqueValue>();
+                    release_nested_box(slot.read());
                 }
             } else {
                 (self.layout.ops.drop)(self.layout.table(), self.layout.layout.root(), self.data());

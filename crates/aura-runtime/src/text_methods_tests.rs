@@ -153,7 +153,7 @@ fn chars_lists_each_scalar() {
 #[test]
 fn split_once_finds_one_byte_and_longer_separators_alike() {
     let split = |text: &str, separator: &str| match super::split_once(text, separator, false) {
-        Ok(Value::Union(union)) => match union.payload {
+        Ok(Value::Union(union)) => match union.payload.into_value() {
             Value::Unit => None,
             pair => Some(pair.render()),
         },

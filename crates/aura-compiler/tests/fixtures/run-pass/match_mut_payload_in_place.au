@@ -1,0 +1,129 @@
+# A `match mut` arm changes a payload where the variant keeps it when nothing
+# else can see the change, and works on a copy otherwise: an arm that reads
+# the scrutinee sees the old value until the arm ends.
+enum Value:
+    Int(value: int64)
+    Array(items: list[Value])
+    Table(rows: dict[str, int64], notes: list[str])
+
+
+enum Shelf:
+    Numbers(items: list[int64])
+    Empty
+
+
+class Box:
+    shelf: Shelf
+
+
+def size(shelf: Shelf) -> int64:
+    match shelf:
+        case Shelf.Numbers(items):
+            return items.len()
+        case Shelf.Empty:
+            return 0
+
+
+def total(value: Value) -> int64:
+    match value:
+        case Value.Int(number):
+            return number
+        case Value.Array(items):
+            mut sum = 0
+            for item in items:
+                sum += total(item)
+            return sum
+        case Value.Table(rows, notes):
+            mut sum = notes.len()
+            for key in rows.keys():
+                sum += rows[key]
+            return sum
+
+
+def push(shelf: mut Shelf, value: int64):
+    match mut shelf:
+        case Shelf.Numbers(items):
+            items.append(value)
+        case Shelf.Empty:
+            shelf = Shelf.Numbers(items=[value])
+
+
+def store(target: mut Value, path: list[int64], depth: int64, value: int64) -> Result[None, str]:
+    if depth == path.len():
+        target = Value.Int(value=value)
+        return Result.Ok(None)
+    match mut target:
+        case Value.Array(items):
+            if path[depth] >= items.len():
+                return Result.Err(f"no element {path[depth]}")
+            try store(items[path[depth]], path, depth + 1, value)
+            return Result.Ok(None)
+        case _:
+            return Result.Err("not an array")
+
+
+def grow_until(shelf: mut Shelf, limit: int64) -> int64:
+    match mut shelf:
+        case Shelf.Numbers(items):
+            while true:
+                next = items.len()
+                items.append(next)
+                if items.len() >= limit:
+                    return items.len()
+        case Shelf.Empty:
+            return -1
+
+
+def show(result: Result[None, str]):
+    match result:
+        case Result.Ok(_):
+            print("stored")
+        case Result.Err(message):
+            print(message)
+
+
+def main():
+    mut shelf = Shelf.Numbers(items=[1])
+    match mut shelf:
+        case Shelf.Numbers(items):
+            items.append(2)
+            print(size(shelf))
+            items.append(3)
+        case Shelf.Empty:
+            pass
+    print(size(shelf))
+    push(shelf, 4)
+    print(size(shelf))
+    print(grow_until(shelf, 9))
+    print(size(shelf))
+
+    mut empty = Shelf.Empty
+    push(empty, 1)
+    push(empty, 2)
+    print(size(empty))
+
+    mut held = Box(shelf=Shelf.Numbers(items=[]))
+    for i in range(5):
+        push(held.shelf, i)
+    match mut held.shelf:
+        case Shelf.Numbers(items):
+            items.reverse()
+            print(items[0])
+        case Shelf.Empty:
+            pass
+    print(size(held.shelf))
+
+    mut tree = Value.Array(items=[Value.Int(value=1), Value.Array(items=[Value.Int(value=2), Value.Int(value=3)])])
+    show(store(tree, [1, 0], 0, 20))
+    show(store(tree, [1, 5], 0, 7))
+    show(store(tree, [0, 0], 0, 7))
+    print(total(tree))
+
+    mut table = Value.Table(rows={"a": 1}, notes=["x"])
+    match mut table:
+        case Value.Table(rows, notes):
+            rows["b"] = 5
+            notes.append("y")
+        case _:
+            pass
+    print(total(table))

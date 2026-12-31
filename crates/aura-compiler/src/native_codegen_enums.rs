@@ -886,8 +886,7 @@ impl FunctionCompiler<'_> {
                         .builder
                         .call(self.runtime[RuntimeFn::OwnLentPayload], &[boxed, object]);
                     vec![taken.results[0]]
-                } else if std::mem::take(&mut self.share_payload)
-                    && *declared != Type::named("str")
+                } else if std::mem::take(&mut self.share_payload) && *declared != Type::named("str")
                 {
                     let shared = self
                         .builder

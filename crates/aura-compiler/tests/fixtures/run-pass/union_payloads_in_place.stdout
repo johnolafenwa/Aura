@@ -1,0 +1,10 @@
+n0-0 n7-7 n19-19 missing 190
+node 1 n1-1 1 3
+list 3 7 0
+text words 5
+number 42 0
+none 0
+n4-4 n50-50 60 node 3 n3-3 1
+text changed
+160 [n60-, extra]
+n60-160 160

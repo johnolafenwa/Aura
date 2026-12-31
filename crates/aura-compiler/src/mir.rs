@@ -9869,6 +9869,21 @@ fn validate_loan_instruction(
                 state.derived_value_origins.insert(target.clone(), origins);
             }
             for (origin_target, origins) in borrowed_value_origins {
+                // A `match mut` on a `mut` parameter rebuilds the variant
+                // from payloads borrowed out of that parameter. Storing it
+                // back exposes nothing beyond the parameter itself, as for
+                // the write through a loan above.
+                let restores_parameter = matches!(value, Rvalue::Use(_))
+                    && function.params.iter().any(|param| {
+                        param.name == origin_target && param.passing == MirReceiverKind::BorrowMut
+                    })
+                    && !origins.is_empty()
+                    && origins
+                        .iter()
+                        .all(|origin| mir_place_paths_overlap(origin, &origin_target));
+                if restores_parameter {
+                    continue;
+                }
                 state.borrowed_value_origins.insert(origin_target, origins);
             }
             for task_target in task_borrowed_closure_targets {
@@ -11389,9 +11404,18 @@ fn lower_unresolved_functions<'a>(
             copy,
         });
     }
+    // A builtin module's class goes by its short name, such as `Node` of
+    // `tensor`. A class or an enum of the program takes that name first.
     let mut seen_class_names = classes
         .iter()
         .map(|class| class.name.clone())
+        .chain(
+            program
+                .enums
+                .values()
+                .filter(|enum_info| enum_info.module_name == program.module_name)
+                .map(|enum_info| enum_info.decl.name.clone()),
+        )
         .collect::<BTreeSet<_>>();
     push_imported_module_classes(
         program,
@@ -14822,7 +14846,27 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Whether the module at hand declares an enum called `name` itself. A
+    /// name of its own comes before a class an imported module declares.
+    fn declares_enum(&self, name: &str) -> bool {
+        match self.current_module_namespace() {
+            Some(namespace) => namespace.all_enums.contains_key(name),
+            None => self.program.enums.contains_key(name),
+        }
+    }
+
+    /// [`Self::declares_enum`] for a class.
+    fn declares_class(&self, name: &str) -> bool {
+        match self.current_module_namespace() {
+            Some(namespace) => namespace.all_classes.contains_key(name),
+            None => self.program.classes.contains_key(name),
+        }
+    }
+
     fn find_imported_class_info(&self, name: &str) -> Option<&crate::sema::ClassInfo> {
+        if self.declares_enum(name) {
+            return None;
+        }
         let modules = self
             .current_module_namespace()
             .map(|namespace| &namespace.imported_modules)
@@ -14838,6 +14882,9 @@ impl<'a> Lowerer<'a> {
     }
 
     fn find_imported_enum_info(&self, name: &str) -> Option<&crate::sema::EnumInfo> {
+        if self.declares_class(name) {
+            return None;
+        }
         let modules = self
             .current_module_namespace()
             .map(|namespace| &namespace.imported_modules)
@@ -30476,8 +30523,7 @@ impl<'a> Lowerer<'a> {
         before: &BTreeSet<String>,
         ty: &Type,
     ) -> Operand {
-        if self.match_writeback_stack.is_empty()
-            || self.contextual_element_loans.is_subset(before)
+        if self.match_writeback_stack.is_empty() || self.contextual_element_loans.is_subset(before)
         {
             return value;
         }

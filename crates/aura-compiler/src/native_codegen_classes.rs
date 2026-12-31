@@ -77,9 +77,8 @@ pub(super) struct FieldLend {
 
 impl PlainRecords {
     /// The record of the class type `ty`, made on first use. Each concrete
-    /// use of a generic class has a record of its own. A recursive class,
-    /// and a type that names a type parameter, keeps its fields in a map
-    /// and has none.
+    /// use of a generic class has a record of its own. A type that names a
+    /// type parameter keeps its fields in a map and has none.
     pub(super) fn class_record(
         &mut self,
         ty: &Type,
@@ -136,18 +135,17 @@ impl PlainRecords {
         {
             return None;
         }
-        let mut builder = LayoutBuilder::new(&self.env);
-        let root = builder.layout(ty).ok()?;
-        let table = builder.into_table();
-        let in_place = matches!(
-            table.get(root).kind,
-            LayoutKind::Struct { class: Some(_), .. }
-        ) && !table.holds_block(root);
-        if !in_place {
-            return None;
-        }
+        let in_place = |table: &LayoutTable, root: LayoutId| {
+            matches!(
+                table.get(root).kind,
+                LayoutKind::Struct { class: Some(_), .. }
+            ) && !table.holds_block(root)
+        };
         if self.copy_classes.contains(class_name) {
-            return Some((table, root));
+            let mut builder = LayoutBuilder::new(&self.env);
+            let root = builder.layout(ty).ok()?;
+            let table = builder.into_table();
+            return in_place(&table, root).then_some((table, root));
         }
         // An enum or union field lies in a box of its own, which a read
         // copies as generated code holds it, instead of a value built from
@@ -156,7 +154,8 @@ impl PlainRecords {
         let root = builder
             .boxed_class_layout(ty, |field| self.field_lies_inline(field))
             .ok()??;
-        Some((builder.into_table(), root))
+        let table = builder.into_table();
+        in_place(&table, root).then_some((table, root))
     }
 
     /// Whether a list may keep the instances of `class_name` in place, one
@@ -173,7 +172,8 @@ impl PlainRecords {
 
     /// Whether a field of type `ty` of a class that is not Copy lies in the
     /// instance's block in its own layout rather than in a box. A class
-    /// field stays inline, where generated code reads its scalars.
+    /// field stays inline, where generated code reads its scalars, unless
+    /// it leads back to itself: a recursive value is always in a box.
     fn field_lies_inline(&self, ty: &Type) -> bool {
         if !self.owner_types.is_empty() && super::class_drop::can_hold_owner(ty, &self.owner_types)
         {
@@ -181,9 +181,25 @@ impl PlainRecords {
         }
         match ty {
             Type::Union(_) => false,
-            Type::Named(name, _) => !self.env.enums.contains_key(name),
+            Type::Named(name, _) => {
+                if self.env.classes.contains_key(name) {
+                    !self.holds_block(ty)
+                } else {
+                    !self.env.enums.contains_key(name)
+                }
+            }
+            Type::Tuple(_) => !self.holds_block(ty),
             _ => true,
         }
+    }
+
+    /// Whether the layout of `ty` keeps part of a value behind a pointer to
+    /// a block, as the layout of a recursive type does.
+    fn holds_block(&self, ty: &Type) -> bool {
+        let mut builder = LayoutBuilder::new(&self.env);
+        builder
+            .layout(ty)
+            .is_ok_and(|root| builder.into_table().holds_block(root))
     }
 }
 
@@ -988,6 +1004,306 @@ impl FunctionCompiler<'_> {
         loaded
     }
 
+    /// The words of the union field `place` for a read that ends with the
+    /// statement: a payload in a box is the field's own, where it lies, and
+    /// not a copy of everything it holds. The copies the slow paths make,
+    /// or null, are released with the statement's temporaries. `None` when
+    /// the field lies in no box or a member needs a value of its own.
+    pub(super) fn lend_union_field(
+        &mut self,
+        place: &str,
+        union: &DirectUnionType,
+    ) -> std::result::Result<Option<ValueRef>, String> {
+        let lends = |member: &DirectType| matches!(member, DirectType::Opaque(_));
+        if !union.members.iter().any(|member| lends(&member.ty))
+            || !union
+                .members
+                .iter()
+                .all(|member| lends(&member.ty) || matches!(member.ty, DirectType::Scalar(_)))
+            || self.type_of_place(place).ok() != Some(DirectType::Union(union.clone()))
+        {
+            return Ok(None);
+        }
+        let Some(handle) = self.lend_union_box(place, union)? else {
+            return Ok(None);
+        };
+        let null = self.builder.iconst(types::I64, 0);
+        let payload_copy = self.declare_word_var();
+        self.builder.def_var(payload_copy, null);
+        let tag = self
+            .builder
+            .call(self.runtime[RuntimeFn::UnionTag], &[handle])
+            .results[0];
+        let mut probe = vec![tag];
+        probe.resize(union.payload_words + 1, null);
+        let result_ty = DirectType::Union(union.clone());
+        let lent = self.switch_on_union_tag(union, &probe, &result_ty, |codegen, index, _| {
+            let member_ty = union.member(index)?.clone();
+            let index_value = codegen.builder.iconst(types::I64, index as i64);
+            let member = match &member_ty {
+                DirectType::Scalar(ScalarKind::Unit) => ValueRef {
+                    values: vec![null; member_ty.abi_types().len()],
+                    ty: member_ty,
+                },
+                DirectType::Opaque(_) => ValueRef {
+                    values: vec![codegen.lend_union_payload(handle, index_value, payload_copy)],
+                    ty: member_ty,
+                },
+                _ => {
+                    let copy = codegen.builder.call(
+                        codegen.runtime[RuntimeFn::UnionPayloadCopy],
+                        &[handle, index_value],
+                    );
+                    let payload =
+                        codegen.owned_opaque_result(copy.results, direct_type_to_type(&member_ty));
+                    codegen.coerce_value(payload, &member_ty)?
+                }
+            };
+            let words = codegen.union_words_from_member(union, index, member)?;
+            Ok(ValueRef {
+                values: words,
+                ty: DirectType::Union(union.clone()),
+            })
+        })?;
+        let copy = self.builder.use_var(payload_copy);
+        self.layout_scratch.opaque.insert(copy);
+        Ok(Some(lent))
+    }
+
+    /// The static place `place` names through any views, the box of the
+    /// instance that holds its field, and the slot of that field, when the
+    /// class keeps the field in a box. The instance is a local, or the
+    /// payload of a local union, as in a match on `Node | None`.
+    fn boxed_field_object(
+        &mut self,
+        place: &str,
+    ) -> std::result::Result<Option<(String, Val, ClassSlot)>, String> {
+        let resolved = self.resolve_view_place(place)?;
+        let [alternative] = resolved.alternatives.as_slice() else {
+            return Ok(None);
+        };
+        if !alternative.conditions.is_empty() || !alternative.elements.is_empty() {
+            return Ok(None);
+        }
+        let held = alternative.place.clone();
+        if let Some((root, slot)) = self.boxed_class_place(&held)? {
+            let object = self.load_root(&root)?.values[0];
+            return Ok(Some((held, object, slot)));
+        }
+        let mut segments = held.split('.');
+        let (Some(root), Some(member)) = (segments.next(), segments.next()) else {
+            return Ok(None);
+        };
+        let path = segments.collect::<Vec<_>>();
+        let Some(DirectType::Union(union)) = self.variable_types.get(root).cloned() else {
+            return Ok(None);
+        };
+        let member = crate::mir::union_payload_projection_index(member)
+            .and_then(|index| union.members.get(index));
+        let Some(member) = member.filter(|_| !path.is_empty()) else {
+            return Ok(None);
+        };
+        let slot = self.class_slot(&member.ty, &path, &DirectType::Opaque(Type::Unit))?;
+        let Some((_, slot)) = slot.filter(|(_, slot)| matches!(slot.kind, SlotKind::Handle)) else {
+            return Ok(None);
+        };
+        // The payload words follow the tag; an instance is one box.
+        let object = self.load_root(root)?.values[1];
+        Ok(Some((held, object, slot)))
+    }
+
+    /// The box of the union field `place` where its instance keeps it, for a
+    /// read that ends with the statement. `None` when the field lies in no
+    /// box.
+    fn lend_union_box(
+        &mut self,
+        place: &str,
+        union: &DirectUnionType,
+    ) -> std::result::Result<Option<Val>, String> {
+        let Some((held, object, slot)) = self.boxed_field_object(place)? else {
+            return Ok(None);
+        };
+        let null = self.builder.iconst(types::I64, 0);
+        let field_copy = self.declare_word_var();
+        self.builder.def_var(field_copy, null);
+        let copies = std::mem::replace(&mut self.field_read_copies, vec![field_copy]);
+        let count = std::mem::take(&mut self.field_read_count);
+        let borrowing = std::mem::replace(&mut self.borrow_field_reads, true);
+        let boxed_ty = DirectType::Opaque(union.union_type.clone());
+        let slow_block = self.builder.create_block();
+        let boxed = self.load_class_slot(
+            &held,
+            object,
+            slow_block,
+            &slot,
+            boxed_ty,
+            SlowFieldRead::Place,
+        );
+        self.borrow_field_reads = borrowing;
+        self.field_read_count = count;
+        self.field_read_copies = copies;
+        let handle = boxed?.values[0];
+        let copy = self.builder.use_var(field_copy);
+        self.layout_scratch.opaque.insert(copy);
+        Ok(Some(handle))
+    }
+
+    /// The tag of the union field `place`, read where its instance keeps the
+    /// union. `None` when the field lies in no box.
+    pub(super) fn union_field_tag(
+        &mut self,
+        place: &str,
+    ) -> std::result::Result<Option<Val>, String> {
+        let Ok(DirectType::Union(union)) = self.type_of_place(place) else {
+            return Ok(None);
+        };
+        let Some(handle) = self.lend_union_box(place, &union)? else {
+            return Ok(None);
+        };
+        let call = self
+            .builder
+            .call(self.runtime[RuntimeFn::UnionTag], &[handle]);
+        Ok(Some(call.results[0]))
+    }
+
+    /// Reads `field.__union_payload_N`, or a field of that payload, where a
+    /// union held in a field of an instance keeps its payload. Any other
+    /// instance or union takes the runtime read. `None` when generated code
+    /// cannot reach the place this way.
+    fn load_field_payload_place(
+        &mut self,
+        place: &str,
+    ) -> std::result::Result<Option<ValueRef>, String> {
+        let segments = place.split('.').collect::<Vec<_>>();
+        let payload = segments
+            .iter()
+            .rposition(|segment| crate::mir::union_payload_projection_index(segment).is_some());
+        let Some(at) = payload.filter(|at| *at >= 2) else {
+            return Ok(None);
+        };
+        let index = crate::mir::union_payload_projection_index(segments[at]).expect("found above");
+        let field = segments[..at].join(".");
+        let Ok(DirectType::Union(union)) = self.type_of_place(&field) else {
+            return Ok(None);
+        };
+        let Some(DirectType::Opaque(member_ty)) =
+            union.members.get(index).map(|member| member.ty.clone())
+        else {
+            return Ok(None);
+        };
+        let member_ty = DirectType::Opaque(member_ty);
+        let Ok(ty) = self.type_of_place(place) else {
+            return Ok(None);
+        };
+        let path = &segments[at + 1..];
+        let inner = if path.is_empty() {
+            None
+        } else {
+            match self.class_slot(&member_ty, path, &ty)? {
+                Some((_, slot)) => Some(slot),
+                None => return Ok(None),
+            }
+        };
+        let Some((_, object, slot)) = self.boxed_field_object(&field)? else {
+            return Ok(None);
+        };
+
+        let slow_block = self.builder.create_block();
+        let kept_block = self.builder.create_block();
+        self.emit_class_check(object, slot.access, slow_block, kept_block);
+        self.builder.switch_to_block(kept_block);
+        self.builder.seal_block(kept_block);
+        let block = self.class_block(object);
+        let fields = MemFlags::trusted_in(AliasClass::ClassFields);
+        let handle = self.builder.load(types::I64, fields, block, slot.offset);
+        let index = self.builder.iconst(types::I64, index as i64);
+        // A moved-out field is null, which lends nothing either.
+        let lent = self
+            .builder
+            .call(self.runtime[RuntimeFn::UnionPayloadLend], &[handle, index])
+            .results[0];
+        let lent_block = self.builder.create_block();
+        self.builder.brif(lent, lent_block, &[], slow_block, &[]);
+        self.builder.switch_to_block(lent_block);
+        self.builder.seal_block(lent_block);
+        if let Some(inner) = inner {
+            return self
+                .load_class_slot(place, lent, slow_block, &inner, ty, SlowFieldRead::Place)
+                .map(Some);
+        }
+
+        // The payload itself: its own box for a borrowed read, or a copy.
+        let borrowed = self.next_field_read_copy();
+        let join_block = self.builder.create_block();
+        self.builder.append_block_param(join_block, types::I64);
+        self.builder.append_block_param(join_block, types::I64);
+        let null = self.builder.iconst(types::I64, 0);
+        if borrowed.is_some() {
+            self.builder.jump(join_block, &[lent, null]);
+        } else {
+            let copy = self
+                .builder
+                .call(self.runtime[RuntimeFn::InstanceCopyField], &[lent])
+                .results[0];
+            self.builder.jump(join_block, &[copy, null]);
+        }
+        self.builder.switch_to_block(slow_block);
+        self.builder.seal_block(slow_block);
+        let caller_owned = self.layout_scratch.clone();
+        let loaded = self.load_static_place_slowly(place)?;
+        let mut boxed = self.coerce_value(loaded, &ty)?.values[0];
+        let loaded = ValueRef {
+            values: vec![boxed],
+            ty: ty.clone(),
+        };
+        if !self.temporary_owns_opaque(&loaded) {
+            boxed = self.retain_opaque_handle(boxed);
+        }
+        self.clear_temporary_opaque_owned(&loaded);
+        self.release_temporary_owned_since(&caller_owned);
+        self.builder.jump(join_block, &[boxed, boxed]);
+        self.layout_scratch = caller_owned;
+        self.builder.switch_to_block(join_block);
+        self.builder.seal_block(join_block);
+        let [value, copy] = self.builder.block_params(join_block)[..] else {
+            return Err("a payload read passes two words".to_string());
+        };
+        let value = ValueRef {
+            values: vec![value],
+            ty,
+        };
+        match borrowed {
+            Some(held) => self.builder.def_var(held, copy),
+            None => self.mark_temporary_opaque_owned(&value),
+        }
+        Ok(Some(value))
+    }
+
+    /// The box of the active payload of the boxed union `handle` where it
+    /// lies, or a copy of it, which `copy` then also holds.
+    fn lend_union_payload(&mut self, handle: Val, index: Val, copy: Var) -> Val {
+        let copy_block = self.builder.create_block();
+        let join_block = self.builder.create_block();
+        self.builder.append_block_param(join_block, types::I64);
+        let lent = self
+            .builder
+            .call(self.runtime[RuntimeFn::UnionPayloadLend], &[handle, index])
+            .results[0];
+        self.builder
+            .brif(lent, join_block, &[lent], copy_block, &[]);
+        self.builder.switch_to_block(copy_block);
+        self.builder.seal_block(copy_block);
+        let copied = self
+            .builder
+            .call(self.runtime[RuntimeFn::UnionPayloadCopy], &[handle, index])
+            .results[0];
+        self.builder.def_var(copy, copied);
+        self.builder.jump(join_block, &[copied]);
+        self.builder.switch_to_block(join_block);
+        self.builder.seal_block(join_block);
+        self.builder.block_params(join_block)[0]
+    }
+
     /// Reads `field` of the instance box `object` a `Member` rvalue reads,
     /// where the class's layout keeps it, with the runtime read as before
     /// for an instance out of its layout or a null box. `None` when
@@ -1260,7 +1576,7 @@ impl FunctionCompiler<'_> {
             return Ok(None);
         }
         let Some(DirectType::Union(union)) = self.variable_types.get(root).cloned() else {
-            return Ok(None);
+            return self.load_field_payload_place(place);
         };
         let Some(member_ty) = crate::mir::union_payload_projection_index(member)
             .and_then(|index| union.members.get(index))

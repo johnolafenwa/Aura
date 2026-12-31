@@ -2041,6 +2041,24 @@ impl<'a> NativeCodegen<'a> {
             .then_some(method)
     }
 
+    /// The operands the call `instruction` makes borrows where they lie:
+    /// `receiver`, and the arguments its callee keeps with the caller.
+    fn call_borrows<'i>(
+        &self,
+        instruction: &'i Instruction,
+        receiver: Option<&'i Operand>,
+    ) -> Vec<&'i Operand> {
+        let mut borrowed = crate::mir::ownership::callee_borrowed_operands(instruction, |name| {
+            self.borrowing.get(name)
+        });
+        if let Some(receiver) = receiver {
+            if !borrowed.iter().any(|kept| std::ptr::eq(*kept, receiver)) {
+                borrowed.push(receiver);
+            }
+        }
+        borrowed
+    }
+
     /// The receiver of a call of a method of the receiver's own type that
     /// only reads its receiver: the call may lend a list element's box as
     /// the receiver.
@@ -2848,14 +2866,7 @@ impl<'a> NativeCodegen<'a> {
             },
             // A local the MIR does not release holds a boxed Copy value.
             |place| !explicit_locals.tracked.contains(place),
-            |instruction| {
-                if let Some(receiver) = self.shared_method_receiver(instruction) {
-                    return vec![receiver];
-                }
-                crate::mir::ownership::callee_borrowed_operands(instruction, |name| {
-                    self.borrowing.get(name)
-                })
-            },
+            |instruction| self.call_borrows(instruction, self.shared_method_receiver(instruction)),
         );
         // `str` locals that hold a list element as words (see
         // `str_slots::element_slots`), each with its `ptr` and `len`.
@@ -2867,12 +2878,7 @@ impl<'a> NativeCodegen<'a> {
                 function,
                 |place| explicit_locals.tracked.contains(place),
                 |instruction| {
-                    if let Some(receiver) = self.shared_method_receiver(instruction) {
-                        return vec![receiver];
-                    }
-                    crate::mir::ownership::callee_borrowed_operands(instruction, |name| {
-                        self.borrowing.get(name)
-                    })
+                    self.call_borrows(instruction, self.shared_method_receiver(instruction))
                 },
                 &self.result_slot_plan.views,
             ),
@@ -2942,12 +2948,7 @@ impl<'a> NativeCodegen<'a> {
         let (native_loan_uses, element_lend_temps) = element_loans::native_element_loans(
             function,
             |instruction| {
-                if let Some(receiver) = self.dispatched_shared_receiver(instruction) {
-                    return vec![receiver];
-                }
-                crate::mir::ownership::callee_borrowed_operands(instruction, |name| {
-                    self.borrowing.get(name)
-                })
+                self.call_borrows(instruction, self.dispatched_shared_receiver(instruction))
             },
             |method| match self.method_receivers.get(method).copied().flatten() {
                 Some(MirReceiverKind::Borrow) => true,
@@ -8589,9 +8590,7 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
             Instruction::WriteLoan { loan, value } => {
-                if !self.write_native_loan(loan, value)?
-                    && !self.write_native_slot(loan, value)?
-                {
+                if !self.write_native_loan(loan, value)? && !self.write_native_slot(loan, value)? {
                     let target_ty = self.type_of_place(loan)?;
                     let compiled = self.compile_rvalue_for_target(value, &target_ty)?;
                     let coerced = self.coerce_value(compiled, &target_ty)?;
@@ -9320,6 +9319,11 @@ impl<'a> FunctionCompiler<'a> {
         operand: &Operand,
         expected: &DirectType,
     ) -> std::result::Result<ValueRef, String> {
+        if let (Operand::Place(place), DirectType::Union(union)) = (operand, expected) {
+            if let Some(lent) = self.lend_union_field(place, union)? {
+                return Ok(lent);
+            }
+        }
         let (loaded, copy) = self.load_borrowed_field(operand, expected)?;
         self.layout_scratch.opaque.insert(copy);
         Ok(loaded)
@@ -9815,6 +9819,15 @@ impl<'a> FunctionCompiler<'a> {
                 member_index,
             } => {
                 self.require_union_plan(union_type)?;
+                if let Some(tag) = self.union_field_tag(place)? {
+                    let matched = self
+                        .builder
+                        .icmp_imm(IntCC::Equal, tag, *member_index as i64);
+                    return Ok(ValueRef {
+                        values: vec![self.builder.uextend(types::I64, matched)],
+                        ty: DirectType::Scalar(ScalarKind::Bool),
+                    });
+                }
                 let value = self.load_operand(&Operand::Place(place.clone()))?;
                 if let DirectType::Union(_) = &value.ty {
                     let matched =
@@ -13197,7 +13210,7 @@ impl<'a> FunctionCompiler<'a> {
             .unwrap_or_default();
         // The shared validator binds one argument to each parameter.
         debug_assert_eq!(args.len(), expected.len(), "arguments of `{name}`");
-        let reads_arguments_only = reads_arguments_only(args, &kept, &expected);
+        let leaves_fields = self.leaves_field_arguments(args, &kept, &expected);
         let view_twin = self.view_twin_call(name, args, !type_args.is_empty());
         let mut view_words = Vec::new();
         let mut view_copies = Vec::new();
@@ -13238,7 +13251,7 @@ impl<'a> FunctionCompiler<'a> {
                     self.mark_shaped_place(place, &taken);
                     taken
                 }
-                Operand::Place(place) if reads_arguments_only && place.contains('.') => {
+                Operand::Place(place) if leaves_fields && place.contains('.') => {
                     self.load_borrowed_field_argument(&argument.value, &semantic_expected)?
                 }
                 Operand::String(text)
@@ -14212,6 +14225,10 @@ impl<'a> FunctionCompiler<'a> {
             {
                 self.take_lent_place(place)?
             }
+            (Operand::Place(place), callee) if self.reads_viewed_receiver(place, callee, args) => {
+                let ty = self.type_of_place(place)?;
+                self.load_borrowed_field_argument(object, &ty)?
+            }
             (object, _) => self.load_operand(object)?,
         };
         let receiver_place = receiver_place.filter(|place| {
@@ -14221,6 +14238,53 @@ impl<'a> FunctionCompiler<'a> {
         let result = self.compile_member_callee_on_receiver(object, callee, receiver_place, args);
         self.field_box_receiver = outer;
         result
+    }
+
+    /// Whether a call only reads its receiver `place`, a view of a field or
+    /// of the payload of a union, and is passed nothing it could change the
+    /// field's owner through. The receiver's box may then be read where the
+    /// owner keeps it.
+    fn reads_viewed_receiver(
+        &self,
+        place: &str,
+        callee: MemberCallee<'_>,
+        args: &[MirArg],
+    ) -> bool {
+        if !self
+            .view_places
+            .contains_key(place.split('.').next().unwrap_or(place))
+            || !matches!(self.type_of_place(place), Ok(DirectType::Opaque(_)))
+        {
+            return false;
+        }
+        match callee {
+            MemberCallee::Runtime(RuntimeOp::List(
+                ListOp::Len
+                | ListOp::IsEmpty
+                | ListOp::IndexScalar(_)
+                | ListOp::IndexScalarUnchecked(_),
+            )) => true,
+            MemberCallee::Method { dispatch, .. } => {
+                self.dispatch_receiver(dispatch) == Some(MirReceiverKind::Borrow)
+                    && args.iter().all(|argument| {
+                        argument.writeback_place.is_none()
+                            && match &argument.value {
+                                Operand::Place(place) => {
+                                    self.type_of_place(place).is_ok_and(|ty| {
+                                        holds_only_data(
+                                            &direct_type_to_type(&ty),
+                                            &self.enums,
+                                            &mut Vec::new(),
+                                        )
+                                    })
+                                }
+                                Operand::MovePlace(_) => false,
+                                _ => true,
+                            }
+                    })
+            }
+            _ => false,
+        }
     }
 
     /// Compiles a method call whose receiver is a followed loan of a box
@@ -20773,6 +20837,27 @@ impl<'a> FunctionCompiler<'a> {
         self.builder.block_params(done)
     }
 
+    /// Whether a call leaves the box of a field it is passed as it is, so
+    /// the callee may borrow the box where the instance keeps it. Every
+    /// argument the callee may change has a type that reaches no instance
+    /// and no callable, so changing it cannot reach the field's owner, and
+    /// the call only borrows the others (see [`reads_arguments_only`]).
+    fn leaves_field_arguments(
+        &self,
+        args: &[MirArg],
+        kept: &[MirReceiverKind],
+        expected: &[DirectType],
+    ) -> bool {
+        args.iter().enumerate().all(|(index, argument)| {
+            match (&argument.writeback_place, expected.get(index)) {
+                (Some(_), Some(ty)) => {
+                    holds_only_data(&direct_type_to_type(ty), &self.enums, &mut Vec::new())
+                }
+                _ => reads_argument_only(argument, kept.get(index), expected.get(index)),
+            }
+        })
+    }
+
     /// A local receiver holding only scalars, text and lists of those
     /// values has no way back to the distinct instance owning `place`.
     /// The only argument must itself be borrowed and contain no object
@@ -20890,6 +20975,12 @@ impl<'a> FunctionCompiler<'a> {
                 *slot = Some(place.to_string());
             }
         }
+        // A method that only borrows its receiver changes nothing through it.
+        let leaves_fields = kept.as_ref().is_some_and(|callee| {
+            callee.receiver == Some(MirReceiverKind::Borrow)
+                && expected.len() == args.len() + 1
+                && self.leaves_field_arguments(args, &callee.params, &expected[1..])
+        });
         let view_twin = self.view_twin_call(function, args, false);
         let mut view_words = Vec::new();
         let mut view_copies = Vec::new();
@@ -20925,11 +21016,16 @@ impl<'a> FunctionCompiler<'a> {
                 }
                 Operand::Place(place)
                     if borrowed
-                        && args.len() == 1
-                        && expected.len() == 2
-                        && self.independent_field_argument(receiver_place, place, &expected[1]) =>
+                        && ((leaves_fields && place.contains('.'))
+                            || (args.len() == 1
+                                && expected.len() == 2
+                                && self.independent_field_argument(
+                                    receiver_place,
+                                    place,
+                                    &expected[1],
+                                ))) =>
                 {
-                    self.load_borrowed_field_argument(&argument.value, &expected[1])?
+                    self.load_borrowed_field_argument(&argument.value, &expected[index + 1])?
                 }
                 operand => match expected.get(index + 1) {
                     Some(expected_ty) => self.load_operand_for_target(operand, expected_ty)?,
@@ -25462,13 +25558,74 @@ fn reads_arguments_only(
     expected: &[DirectType],
 ) -> bool {
     args.iter().enumerate().all(|(index, argument)| {
-        (kept.get(index) == Some(&MirReceiverKind::Borrow)
-            || matches!(expected.get(index), Some(DirectType::Scalar(_))))
-            && argument.writeback_place.is_none()
-            && expected
-                .get(index)
-                .is_some_and(|ty| cannot_be_callable(&direct_type_to_type(ty)))
+        reads_argument_only(argument, kept.get(index), expected.get(index))
     })
+}
+
+/// [`reads_arguments_only`] for one argument.
+fn reads_argument_only(
+    argument: &MirArg,
+    kept: Option<&MirReceiverKind>,
+    expected: Option<&DirectType>,
+) -> bool {
+    (kept == Some(&MirReceiverKind::Borrow) || matches!(expected, Some(DirectType::Scalar(_))))
+        && argument.writeback_place.is_none()
+        && expected.is_some_and(|ty| cannot_be_callable(&direct_type_to_type(ty)))
+}
+
+/// Whether a value of `ty` is numbers, text, and collections, tuples,
+/// unions, and enums of them, with no class instance, callable, runtime
+/// handle, or type parameter anywhere in it. `expanding` holds the enums
+/// around `ty`: a recursive enum adds nothing its outer use does not check.
+fn holds_only_data(ty: &Type, enums: &HashMap<String, MirEnum>, expanding: &mut Vec<Type>) -> bool {
+    match ty {
+        Type::Unit => true,
+        Type::Tuple(items) => items
+            .iter()
+            .all(|item| holds_only_data(item, enums, expanding)),
+        Type::Union(union) => union
+            .members
+            .iter()
+            .all(|member| holds_only_data(member, enums, expanding)),
+        Type::Named(name, args) => {
+            if !args
+                .iter()
+                .all(|arg| holds_only_data(arg, enums, expanding))
+            {
+                return false;
+            }
+            if matches!(name.as_str(), "str" | "list" | "dict" | "set")
+                || ScalarKind::of_name(name).is_some()
+                || expanding.contains(ty)
+            {
+                return true;
+            }
+            let Some(declared) = enums.get(name) else {
+                return false;
+            };
+            // Arguments that keep growing never meet themselves.
+            if expanding.len() > 32 {
+                return false;
+            }
+            let substitutions = declared
+                .type_params
+                .iter()
+                .cloned()
+                .zip(args.iter().cloned())
+                .collect::<HashMap<_, _>>();
+            expanding.push(ty.clone());
+            let data = declared
+                .variants
+                .iter()
+                .flat_map(|variant| &variant.payloads)
+                .all(|payload| {
+                    holds_only_data(&substitute_type(payload, &substitutions), enums, expanding)
+                });
+            expanding.pop();
+            data
+        }
+        _ => false,
+    }
 }
 
 fn cannot_be_callable(ty: &Type) -> bool {

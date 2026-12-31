@@ -117,7 +117,7 @@ fn adr0061_element_place_segments_round_trip_keys_and_refuse_invalid_encodings()
         Value::Union(Box::new(crate::runtime_value::UnionValue {
             union_type: Type::named("str").into(),
             member_index: 1,
-            payload: Value::String("x".to_string().into()),
+            payload: Value::String("x".to_string().into()).into(),
         })),
         Value::Instance(InstanceValue {
             class_name: aura_runtime::runtime_value::RuntimeName::from("Point".to_string()),
@@ -3333,7 +3333,7 @@ fn mir_runtime_ffi_commits_handle_writeback_before_flag_validation_trap() {
         Value::Union(Box::new(crate::runtime_value::UnionValue {
             union_type: nullable_token.clone().into(),
             member_index: token_index,
-            payload: Value::FfiHandle(old_handle),
+            payload: Value::FfiHandle(old_handle).into(),
         })),
     );
 
@@ -3399,7 +3399,7 @@ fn mir_runtime_ffi_commits_handle_writeback_before_flag_validation_trap() {
     // so dropping `env` does not double-free `old_ptr`.
     let updated = env.read_place("slot").expect("slot remains live");
     match updated {
-        Value::Union(union) => match &union.payload {
+        Value::Union(union) => match &*union.payload {
             Value::FfiHandle(handle) => assert_eq!(handle.as_ptr(), new_ptr),
             other => panic!("expected updated FfiHandle, got {other:?}"),
         },
@@ -5057,7 +5057,7 @@ fn enum_payloads(value: Value, enum_name: &str, variant_name: &str) -> Vec<Value
 /// The payload of a `T | None` union value, `None` when the value is absent.
 fn optional_payload(value: Value) -> Option<Value> {
     match value {
-        Value::Union(union) => match union.payload {
+        Value::Union(union) => match union.payload.into_value() {
             Value::Unit => None,
             payload => Some(payload),
         },
@@ -21714,7 +21714,7 @@ fn union_payload_projections_check_the_active_member_and_symbolic_layouts() {
     let value = crate::runtime_value::UnionValue {
         union_type: Type::Union(Box::new(concrete)).into(),
         member_index: int_index,
-        payload: Value::Int(IntegerValue::from_i64(1)),
+        payload: Value::Int(IntegerValue::from_i64(1)).into(),
     };
     super::check_union_projection(&value, &format!("__union_payload_{int_index}"))
         .expect("the active member projection is accepted");
@@ -21739,7 +21739,7 @@ fn union_payload_projections_check_the_active_member_and_symbolic_layouts() {
         }))
         .into(),
         member_index: 0,
-        payload: Value::Int(IntegerValue::from_i64(1)),
+        payload: Value::Int(IntegerValue::from_i64(1)).into(),
     };
     super::check_union_projection(&symbolic, "__union_payload_1")
         .expect("generic frames keep their symbolic layout until retagged");
@@ -22228,7 +22228,7 @@ fn ffi_conversions_reject_union_params_and_decode_nullable_results() {
     let none =
         super::runtime_value_from_ffi(FfiValue::Unit, &Type::Union(Box::new(nullable.clone())))
             .expect("a null handle result becomes the None member");
-    assert!(matches!(none, Value::Union(union) if union.payload == Value::Unit));
+    assert!(matches!(none, Value::Union(union) if *union.payload == Value::Unit));
 
     let mut marker = 0u8;
     let handle = OpaqueHandle::new(&mut marker as *mut u8 as *mut c_void).expect("non-null");
@@ -22240,7 +22240,7 @@ fn ffi_conversions_reject_union_params_and_decode_nullable_results() {
     assert!(matches!(
         some,
         Value::Union(union)
-            if matches!(&union.payload, Value::FfiHandle(handle) if handle.type_name() == "Handle")
+            if matches!(&*union.payload, Value::FfiHandle(handle) if handle.type_name() == "Handle")
     ));
 
     let no_unit = coverage_union(vec![Type::named("Handle"), Type::named("int64")]);
@@ -22369,7 +22369,7 @@ fn ffi_conversions_cover_c_text_out_parameters_and_nullable_arguments() {
             .expect("a nullable cstr result is the str member");
     assert!(matches!(
         member,
-        Value::Union(union) if union.payload == Value::String("name".to_string().into())
+        Value::Union(union) if *union.payload == Value::String("name".to_string().into())
     ));
     assert_eq!(text_union.members.len(), 2);
     let error =
@@ -22624,7 +22624,7 @@ fn ffi_out_parameters_write_the_scalar_and_handle_back_to_their_places() {
     assert!(matches!(
         env.read_place("slot").expect("slot is defined"),
         Value::Union(union)
-            if matches!(&union.payload, Value::FfiHandle(handle) if handle.type_name() == "Handle")
+            if matches!(&*union.payload, Value::FfiHandle(handle) if handle.type_name() == "Handle")
     ));
 
     // The handle the place now holds crosses back, and the function clears it.
@@ -22638,7 +22638,7 @@ fn ffi_out_parameters_write_the_scalar_and_handle_back_to_their_places() {
     assert_eq!(cleared, Value::String(String::new().into()));
     assert!(matches!(
         env.read_place("slot").expect("slot is defined"),
-        Value::Union(union) if union.payload == Value::Unit
+        Value::Union(union) if *union.payload == Value::Unit
     ));
 
     // A slot the dispatch fills with another type is refused at writeback.
@@ -22981,7 +22981,7 @@ fn union_rvalues_reject_non_union_types_and_missing_layout_plans() {
         Value::Union(Box::new(crate::runtime_value::UnionValue {
             union_type: union_type.clone().into(),
             member_index: int_index,
-            payload: Value::Int(IntegerValue::from_i64(1)),
+            payload: Value::Int(IntegerValue::from_i64(1)).into(),
         })),
     );
     let cases = vec![
