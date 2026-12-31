@@ -114,8 +114,15 @@ impl Partition {
             .functions
             .iter()
             .zip(&weights)
-            .map(|(decl, weight)| {
+            .zip(&reached)
+            .map(|((decl, weight), reached)| {
                 decl.body.as_ref()?;
+                // The passes would only drop it again, after the first of
+                // them had worked on it. The class methods and thunks of an
+                // imported module can outweigh the program many times.
+                if !reached && object.optimizes() {
+                    return None;
+                }
                 // A function belongs to the unit its first instruction
                 // falls in.
                 let unit = (start * units / total).min(units - 1);
@@ -327,8 +334,10 @@ fn called_functions(body: &super::FunctionIr) -> BTreeSet<usize> {
 }
 
 /// Which functions of `object` a program can reach: every function or
-/// data object the linker sees, and whatever a reached function calls or
-/// takes the address of, or a reached data object holds the address of.
+/// data object the linker sees, every function that states machine
+/// attributes, which hardware or a linker script may enter, and whatever a
+/// reached function calls or takes the address of, or a reached data object
+/// holds the address of.
 fn reached_functions(object: &LlvmModule) -> Vec<bool> {
     reached_from(object, |_| false).0
 }
@@ -344,7 +353,7 @@ pub(super) fn reached_from(
     let mut functions = object
         .functions
         .iter()
-        .map(|decl| decl.linkage != Linkage::Local)
+        .map(|decl| decl.linkage != Linkage::Local || decl.machine.is_some())
         .collect::<Vec<_>>();
     let mut data = object
         .data
