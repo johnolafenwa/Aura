@@ -2791,7 +2791,13 @@ impl<'a> Exec<'a> {
             _ => {}
         }
         let pcs: Vec<String> = states.iter().map(|state| state.pc.clone()).collect();
-        let pc = match rejoined(&pcs) {
+        // Only a branch on a float is written as the condition before it: a
+        // name for the condition gives the solver less to read.
+        let before = rejoined(&pcs).filter(|before| {
+            let conditions: Vec<&str> = pcs.iter().map(String::as_str).collect();
+            self.defined_with(&[before], &[]) && !self.defined_with(&conditions, &[])
+        });
+        let pc = match before {
             Some(before) => before,
             None => self.define("Bool", "pc", format!("(or {})", pcs.join(" "))),
         };
