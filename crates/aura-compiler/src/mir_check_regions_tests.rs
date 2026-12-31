@@ -368,6 +368,33 @@ def main():
 }
 
 #[test]
+fn a_condition_that_borrows_an_element_is_left_out_with_its_loan() {
+    let source = r#"
+class Item:
+    name: str
+    price: int64
+
+def cheap(items: list[Item], at: int64) -> int64:
+    requires 0 <= at and at < len(items)
+    requires items[at].price >= 0 and len(items[at].name) > 0
+    ensures result >= 0 and len(items[at].name) > 0
+    assert len(items[at].name) > 0
+    return items[at].price
+
+def main():
+    items = [Item(name="a", price=3), Item(name="b", price=4)]
+    print(cheap(items, 1))
+"#;
+    let Some(module) = removed(source) else {
+        return;
+    };
+    let code = code(&module, "cheap");
+    for gone in ["Len", "AssertFail", "Branch", "\"name\""] {
+        assert!(!code.contains(gone), "{gone}: {code}");
+    }
+}
+
+#[test]
 fn a_loop_invariant_over_every_element_is_left_out() {
     let source = r#"
 def zeros(n: int64) -> list[int64]:
