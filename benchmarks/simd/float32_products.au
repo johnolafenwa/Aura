@@ -1,0 +1,27 @@
+"""`float32` matrix products of the shapes a language model uses: square
+ones, a wide layer over a batch of tokens, and one token at a time."""
+import sys
+
+
+def product(rows: int, inner: int, columns: int, reps: int) -> None:
+    left = Array[float32].from_list([(i % 97) as float32 * 0.01 for i in range(rows * inner)], [rows, inner])
+    right = Array[float32].from_list([(i % 89) as float32 * 0.01 for i in range(inner * columns)], [inner, columns])
+    mut acc = 0.0
+    start = sys.monotonic_time_ms()
+    for rep in range(reps):
+        out = left.matmul(right)
+        acc += out[rows - 1, columns - 1] as float64
+    elapsed = sys.monotonic_time_ms() - start
+    print(f"{rows}x{inner}x{columns} {reps} {elapsed} {acc}")
+
+
+def main() -> int32:
+    product(4, 4, 4, 500000)
+    product(64, 64, 64, 10000)
+    product(256, 256, 256, 500)
+    product(1024, 1024, 1024, 8)
+    product(128, 768, 3072, 40)
+    product(8, 2048, 2048, 100)
+    product(1, 4096, 4096, 100)
+    product(4096, 4096, 1, 50)
+    return 0

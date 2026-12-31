@@ -19,7 +19,11 @@ pub mod array_kernel_corpus;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod array_layout;
 #[cfg(not(target_arch = "wasm32"))]
+mod array_matmul;
+#[cfg(not(target_arch = "wasm32"))]
 mod array_members;
+#[cfg(not(target_arch = "wasm32"))]
+mod array_pool;
 #[cfg(not(target_arch = "wasm32"))]
 mod array_reduce;
 #[cfg(not(target_arch = "wasm32"))]

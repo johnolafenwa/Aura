@@ -1,6 +1,6 @@
 # ADR-0086: Arrays gain `dot`, `matmul`, and reductions in a fixed vectorized order
 
-- Status: Accepted
+- Status: Accepted; ADR-0370 changes the rounding of a `float32` `matmul`
 - Date: 2026-11-11
 - Builds on: ADR-0041 (numeric Arrays), ADR-0085 (kernel dispatch)
 - Amends: ADR-0041, which lists matrix multiplication as a non-goal and

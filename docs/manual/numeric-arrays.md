@@ -477,9 +477,14 @@ def main() -> int32:
 ```
 
 Each result element starts at zero and adds its `k` products in ascending
-order of the inner index, rounding each product before it is added. That is
-the order of the plain three-loop program, so `matmul` gives that program's
-bits. An integer `matmul` is checked and reports `AU4002`.
+order of the inner index, on every CPU and any number of threads.
+
+- A `float64` `matmul` rounds each product before it is added. That is what
+  the plain three-loop program does, so `matmul` gives that program's bits.
+- A `float32` `matmul` rounds each product and its addition once, together.
+  This is faster and loses less. The last digits can differ from a loop
+  written in Aura, and from Aura 0.19 and earlier.
+- An integer `matmul` is checked and reports `AU4002`.
 
 ```aura
 def main() -> int32:
@@ -494,13 +499,13 @@ def main() -> int32:
 `layers` holds three matrices and `inputs` holds one, so `outputs` has
 shape `[3, 2, 4]`. Each of the three products is the plain product above.
 
-A large float product of two matrices runs on several threads. Each thread
-computes whole rows of the result, and no element is shared, so the bits
-are the same on any number of threads. A product whose `n * k * m` is under
-about two million runs on the calling thread. `AURA_ARRAY_THREADS` sets the
-most threads one product may use. The default is the number of CPUs the
-process may run on, a product never uses more than 16, and
-`AURA_ARRAY_THREADS=1` keeps every product on the calling thread.
+A large float product runs on several threads. Each thread computes its own
+elements of the result, so the bits are the same on any number of threads.
+A `float32` product uses them from an `n * k * m` of about half a million,
+and a `float64` product of two matrices from about four million.
+`AURA_ARRAY_THREADS` sets the most threads one product may use. The default
+is the number of CPUs the process may run on, a product never uses more than
+16, and `AURA_ARRAY_THREADS=1` keeps every product on the calling thread.
 
 ## Ownership And Evaluation Order
 
@@ -748,17 +753,22 @@ registers. The first Array operation of a process asks the CPU which it has,
 so a program built for any x86-64 machine runs the wide copies where they
 exist. On arm64 there is one copy, which uses NEON.
 
-The copies give the same bits. No kernel uses fused multiply-add, and no
-kernel lets the register width decide the order of its floating-point
-operations.
+The copies give the same bits. No kernel lets the register width decide
+the order of its floating-point operations, and only the `float32` `matmul`
+uses fused multiply-add.
 
-With AVX2 a float `matmul` of two matrices copies a block of the right
+The `float32` `matmul` has copies for AVX-512, for AVX2 with FMA, and for
+NEON. An x86-64 CPU without FMA computes the same bits from `float64`
+operations, about ten times slower than before Aura 0.20.
+
+With AVX2 a `float64` `matmul` of two matrices copies a block of the right
 operand into a packed buffer and computes two rows by sixteen `float64`
 columns of the result at a time, which keeps the running sums in
 registers. The additions for each element stay in the same order.
 
 Set `AURA_ARRAY_KERNELS=baseline` to make a process use the baseline copies,
-to compare the two or to rule the wide ones out. `--target-cpu` in
+to compare the two or to rule the wide ones out.
+`AURA_ARRAY_KERNELS=avx2` rules out only the AVX-512 copies. `--target-cpu` in
 [CLI and Tooling](/manual/cli-and-tooling) is the matching choice for the
 program's own compiled code.
 

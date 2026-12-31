@@ -1,6 +1,14 @@
 # Task Board
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
+
+## Faster `float32` matrix products (in review)
+
+- Target: `Array[float32].matmul` level with the CPU library PyTorch uses,
+  for the 0.20 inference engine.
+- Done: kernels, threads, ADR-0370, ADR-0371, checkpoint 113, manual and
+  changelog. [Work note](2026-12-31-float32-products.md)
+- Remaining: CI on the PR.
 
 ## Release 0.19.0-preview (in progress)
 

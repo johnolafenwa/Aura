@@ -7,6 +7,13 @@ in this file.
 
 ## Unreleased
 
+- `Array[float32].matmul` is much faster, with AVX-512, AVX2 and NEON
+  kernels and threads that also share a single row. FASTER
+- **Changed:** a `float32` `matmul` now rounds each product and its addition
+  once, together. The last digits can differ from 0.19 and from a
+  hand-written loop. They are the same on every CPU and any number of
+  threads. `float64` products do not change. An x86-64 CPU without FMA
+  computes `float32` products about ten times slower than before.
 - `aura build --dev` builds a program for quick rebuilds. It keeps compiled
   code in Aura's cache, so a build after an edit compiles only what changed:
   the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s

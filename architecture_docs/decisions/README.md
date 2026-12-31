@@ -213,3 +213,5 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 330. [ADR-0330: Development builds keep the objects an edit does not change](0330-development-objects.md) — Accepted; `aura build --dev`, units by symbol hash, keys over a unit's whole module, constants named by content, lines relative to the frame descriptor
 331. [ADR-0331: Development builds share a linked runtime and prove in parallel](0331-shared-development-runtime.md) — Accepted; runtime linked once as a shared library in the cache on Linux and macOS, link after the proofs pass, unused entries removed after 30 days
 340. [ADR-0340: One public page lists what proofs trust](0340-trust-page.md) — Accepted; `docs/manual/trust.md`, its library list generated from `@trusted` markers and checked in CI
+370. [ADR-0370: A `float32` `matmul` rounds each step once](0370-fused-float32-matmul.md) — Accepted; fused multiply-add in inner order, same bits on every CPU, `float64` unchanged
+371. [ADR-0371: `float32` products run in packed tiles on threads that stay](0371-float32-matmul-kernels-and-threads.md) — Accepted; AVX-512, AVX2, NEON and SSE2 tiles, helper threads kept between products

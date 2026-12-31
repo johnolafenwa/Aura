@@ -26,6 +26,7 @@ use std::time::{Duration as StdDuration, Instant};
 
 use crate::array_elementwise;
 use crate::array_layout::{self, ArrayBuf, Strides};
+use crate::array_matmul::float32_matmul;
 use crate::array_simd;
 pub use crate::collection_index::{DictEntries, SetElements, SharedVec};
 pub use crate::list_elements::ListElements;
@@ -3244,7 +3245,9 @@ impl ArrayValue {
     /// operand is one row on the left or one column on the right. Leading
     /// dimensions are a batch: they broadcast against each other, and the
     /// result holds one product per batch position. Each result element
-    /// adds its products in ascending order of the inner index. An integer
+    /// adds its products in ascending order of the inner index. A `float64`
+    /// product is rounded before it is added, and a `float32` product and
+    /// its addition are rounded once together (ADR-0370). An integer
     /// product is checked and reports `AU4002`.
     pub fn matmul(&self, other: &Self) -> Result<Self> {
         if !self.dtype().is_numeric() {
@@ -3297,11 +3300,7 @@ impl ArrayValue {
             (ArrayStorage::Float32(left), ArrayStorage::Float32(right)) => {
                 let mut output = try_filled_array_storage(len, 0.0_f32, "array matmul result")?;
                 let _ = plan.each_product(left, right, &mut output, |left, right, output| {
-                    if matrix_vector {
-                        array_simd::float_matrix_vector(left, right, output, rows, inner);
-                    } else {
-                        array_simd::float_matmul(left, right, output, rows, inner, columns);
-                    }
+                    float32_matmul(left, right, output, rows, inner, columns);
                     Ok(())
                 });
                 ArrayStorage::Float32(output.into())
