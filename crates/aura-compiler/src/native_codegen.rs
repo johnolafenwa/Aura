@@ -5067,6 +5067,7 @@ fn function_op_arg_layout(op: FunctionOp, index: usize) -> FunctionOpArgLayout {
         {
             FunctionOpArgLayout::Int64
         }
+        FunctionOp::CapturedValue if index == 1 => FunctionOpArgLayout::Int64,
         FunctionOp::RngNew
         | FunctionOp::RandomSecureInt
         | FunctionOp::RandomSecureBytes
@@ -5121,6 +5122,7 @@ fn function_op_result_layout(op: FunctionOp) -> FunctionOpResultLayout {
         | FunctionOp::Ord => FunctionOpResultLayout::Scalar(ScalarKind::Int64),
         FunctionOp::FsExists => FunctionOpResultLayout::BoxedBool,
         FunctionOp::Chr => FunctionOpResultLayout::Boxed(Some(Type::named("str"))),
+        FunctionOp::CapturedValue => FunctionOpResultLayout::Boxed(Some(unknown())),
         FunctionOp::Abs
         | FunctionOp::Min
         | FunctionOp::Max

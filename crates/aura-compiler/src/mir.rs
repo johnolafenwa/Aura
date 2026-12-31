@@ -1,7 +1,10 @@
+mod array_maps;
 mod generator_reductions;
 mod module_state;
 mod regex_lengths;
 mod regex_offsets;
+mod returned_views;
+mod static_callables;
 #[path = "mir_shared.rs"]
 mod shared;
 use crate::ast::{
@@ -11466,6 +11469,9 @@ pub fn lower_with_proved_checks<E>(
     let removed = checks::remove_proved_checks(&mut module, &verified, &proved);
     regex_offsets::specialize(&mut module);
     regex_lengths::specialize(&mut module);
+    array_maps::expand(&mut module);
+    returned_views::expand(&mut module);
+    static_callables::specialize(&mut module);
     ownership::insert_ownership(&mut module);
     Ok((module, removed))
 }
@@ -11479,6 +11485,9 @@ fn make_explicit(program: &Program, mut module: MirModule) -> MirModule {
     methods::resolve_methods(&mut module);
     regex_offsets::specialize(&mut module);
     regex_lengths::specialize(&mut module);
+    array_maps::expand(&mut module);
+    returned_views::expand(&mut module);
+    static_callables::specialize(&mut module);
     ownership::insert_ownership(&mut module);
     module
 }
@@ -25058,6 +25067,7 @@ impl<'a> Lowerer<'a> {
                     .expect("checked Vec callback should have a function type");
                 let callback =
                     self.lower_expr_at_sequence_point(&callback_arg.value, Some(&callback_ty));
+                let lent = callback_borrows_arguments(&callback_ty);
                 let callback = self.vec_callback_target(&callback_arg.value, callback);
                 let output_ty = if member == BuiltinMember::VecMap {
                     let Type::Named(name, output_args) = self
@@ -25084,7 +25094,7 @@ impl<'a> Lowerer<'a> {
                 self.lower_vec_transform_loop(
                     source,
                     &element_ty,
-                    callback,
+                    (callback, lent),
                     VecTransformOutput {
                         place: result,
                         element_type: &output_ty,
@@ -25713,75 +25723,95 @@ impl<'a> Lowerer<'a> {
         self.switch_to(done);
     }
 
+    /// Calls `callback` with each element of the list `source` in order and
+    /// appends what it returns, or the elements it accepts, to `output`. The
+    /// list is lent to the whole call, so its length is read once and no read
+    /// of an element is checked. With `lent`, a callback that borrows its
+    /// parameter is lent the element where it lies, and a filter copies only
+    /// the elements it keeps.
     fn lower_vec_transform_loop(
         &mut self,
         source: Operand,
         element_ty: &Type,
-        callback: CallTarget,
+        (callback, lent): (CallTarget, bool),
         output: VecTransformOutput<'_>,
         filter: bool,
         span: Span,
     ) {
-        let index = self.new_typed_temp(Type::named("int64"));
-        let next = self.new_typed_temp(lookup_type(element_ty.clone()));
-        let element = self.new_typed_temp(element_ty.clone());
+        let int64 = Type::named("int64");
+        // The loan and the reads name the list by a place.
+        let list = match source {
+            Operand::Place(place) | Operand::MovePlace(place) => place,
+            source => {
+                let list =
+                    self.new_typed_temp(Type::Named("list".to_string(), vec![element_ty.clone()]));
+                self.emit(Instruction::Assign {
+                    target: list.clone(),
+                    value: Rvalue::Use(source),
+                });
+                list
+            }
+        };
+        let lent = lent && !type_is_copy_in_program(element_ty, self.program);
+        let length = self.new_typed_temp(int64.clone());
+        self.emit(Instruction::Assign {
+            target: length.clone(),
+            value: Rvalue::Call {
+                callee: CallTarget::Member {
+                    object: Operand::Place(list.clone()),
+                    field: "len".to_string(),
+                    receiver_place: Some(list.clone()),
+                    dispatch: None,
+                },
+                args: Vec::new(),
+                type_args: Default::default(),
+            },
+        });
+        let index = self.new_typed_temp(int64);
         self.emit(Instruction::Assign {
             target: index.clone(),
             value: Rvalue::Use(Operand::Int(0)),
         });
 
-        let dispatch = self.new_block(if filter {
-            "vec_filter_dispatch"
+        let names = if filter {
+            [
+                "vec_filter_dispatch",
+                "vec_filter_body",
+                "vec_filter_advance",
+                "vec_filter_done",
+            ]
         } else {
-            "vec_map_dispatch"
-        });
-        let body = self.new_block(if filter {
-            "vec_filter_body"
-        } else {
-            "vec_map_body"
-        });
-        let advance = self.new_block(if filter {
-            "vec_filter_advance"
-        } else {
-            "vec_map_advance"
-        });
-        let done = self.new_block(if filter {
-            "vec_filter_done"
-        } else {
-            "vec_map_done"
-        });
+            [
+                "vec_map_dispatch",
+                "vec_map_body",
+                "vec_map_advance",
+                "vec_map_done",
+            ]
+        };
+        let [dispatch, body, advance, done] = names.map(|name| self.new_block(name));
         self.terminate(Terminator::Goto(self.label(dispatch)));
 
         self.switch_to(dispatch);
-        self.emit_vec_optional_read(&next, source.clone(), &index);
-        self.terminate(Terminator::Match {
-            scrutinee: Operand::Place(next.clone()),
-            arms: vec![
-                MirMatchArm {
-                    enum_name: Some("Lookup".to_string()),
-                    variant_name: Some("Found".to_string()),
-                    wildcard: false,
-                    label: self.label(body),
-                },
-                MirMatchArm {
-                    enum_name: Some("Lookup".to_string()),
-                    variant_name: Some("Missing".to_string()),
-                    wildcard: false,
-                    label: self.label(done),
-                },
-            ],
-            otherwise: self.label(done),
-        });
-
-        self.switch_to(body);
-        self.emit(Instruction::Assign {
-            target: element.clone(),
-            value: Rvalue::VariantPayload {
-                scrutinee: Operand::MovePlace(next),
-                variant_name: "Found".to_string(),
-                index: 0,
-            },
-        });
+        self.emit_span_iteration_bound(&length, &index, body, done, span);
+        let element = self.new_typed_temp(element_ty.clone());
+        if lent {
+            if !self.view_sources.contains_key(list.split('.').next().unwrap_or(&list)) {
+                self.emit(Instruction::IndexInRange {
+                    list: list.clone(),
+                    index: index.clone(),
+                });
+            }
+            self.emit_element_loan(
+                &element,
+                &list,
+                Operand::Place(index.clone()),
+                String::new(),
+                false,
+                span,
+            );
+        } else {
+            self.emit_vec_covered_read(&element, &list, &index, span);
+        }
         let callback_result = self.new_typed_temp(if filter {
             Type::named("bool")
         } else {
@@ -25799,7 +25829,12 @@ impl<'a> Lowerer<'a> {
                 type_args: Default::default(),
             },
         });
-        if filter {
+        if lent {
+            self.emit(Instruction::EndLoan {
+                loan: element.clone(),
+            });
+        }
+        let appended = if filter {
             let keep = self.new_block("vec_filter_keep");
             self.terminate(Terminator::Branch {
                 condition: Operand::Place(callback_result),
@@ -25807,25 +25842,60 @@ impl<'a> Lowerer<'a> {
                 else_label: self.label(advance),
             });
             self.switch_to(keep);
-            self.emit_vec_push(
-                Operand::Place(output.place.to_string()),
-                output.place,
-                self.move_place_for_type(element, element_ty),
-            );
-            self.terminate(Terminator::Goto(self.label(advance)));
+            let kept = if lent {
+                let kept = self.new_typed_temp(element_ty.clone());
+                self.emit_vec_covered_read(&kept, &list, &index, span);
+                kept
+            } else {
+                element
+            };
+            self.move_place_for_type(kept, element_ty)
         } else {
-            self.emit_vec_push(
-                Operand::Place(output.place.to_string()),
-                output.place,
-                self.move_place_for_type(callback_result, output.element_type),
-            );
-            self.terminate(Terminator::Goto(self.label(advance)));
-        }
+            self.move_place_for_type(callback_result, output.element_type)
+        };
+        self.emit_vec_push(
+            Operand::Place(output.place.to_string()),
+            output.place,
+            appended,
+        );
+        self.terminate(Terminator::Goto(self.label(advance)));
 
         self.switch_to(advance);
         self.emit_vec_index_increment(&index, span);
         self.terminate(Terminator::Goto(self.label(dispatch)));
         self.switch_to(done);
+    }
+
+    /// Copies the element `index` of the list `list` into `target`. A bound
+    /// check before it covers the read, so the read makes none.
+    fn emit_vec_covered_read(&mut self, target: &str, list: &str, index: &str, span: Span) {
+        self.emit(Instruction::IndexInRange {
+            list: list.to_string(),
+            index: index.to_string(),
+        });
+        let mut args = vec![MirArg {
+            name: None,
+            value: Operand::Place(index.to_string()),
+            writeback_place: None,
+        }];
+        args.extend([span.line, span.column].map(|coordinate| MirArg {
+            name: None,
+            value: Operand::Int(coordinate as u128),
+            writeback_place: None,
+        }));
+        self.emit(Instruction::Assign {
+            target: target.to_string(),
+            value: Rvalue::Call {
+                callee: CallTarget::Member {
+                    object: Operand::Place(list.to_string()),
+                    field: INTERNAL_VEC_INDEX_FIELD.to_string(),
+                    receiver_place: Some(list.to_string()),
+                    dispatch: None,
+                },
+                args,
+                type_args: Default::default(),
+            },
+        });
     }
 
     fn emit_vec_optional_read(&mut self, target: &str, source: Operand, index: &str) {

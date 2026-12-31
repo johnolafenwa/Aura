@@ -971,6 +971,33 @@ pub struct ClosureEnvironment {
     pending: Mutex<Option<Arc<DirectCallable>>>,
 }
 
+/// The value captured at `path` inside the closure `callable`. Each ten bits
+/// of `path`, from the lowest, hold one position counted from one, so a
+/// closure captured by a closure is one position further. Compiled code reads
+/// a value out of the callable a module constant holds, once.
+pub fn captured_value(callable: &Value, path: i64) -> Result<Value> {
+    let missing = || {
+        Diagnostic::new(format!(
+            "expected a closure that captured a value at {path}, found {callable:?}"
+        ))
+    };
+    let mut rest = path;
+    let mut value = callable.clone();
+    while rest > 0 {
+        let index = (rest as usize % 1024).checked_sub(1).ok_or_else(missing)?;
+        rest /= 1024;
+        value = match &value {
+            Value::Function(function) => function
+                .closure_environment
+                .as_ref()
+                .and_then(|environment| environment.captured(index)),
+            _ => None,
+        }
+        .ok_or_else(missing)?;
+    }
+    Ok(value)
+}
+
 impl ClosureEnvironment {
     /// The number of captured values the environment was created with.
     pub fn capture_count(&self) -> usize {
@@ -996,6 +1023,17 @@ impl ClosureEnvironment {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
             .is_some_and(|captures| captures.iter().any(|capture| predicate(&capture.value)))
+    }
+
+    /// A new reference to the captured value at `index`.
+    pub fn captured(&self, index: usize) -> Option<Value> {
+        self.settle();
+        self.captures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()?
+            .get(index)
+            .map(|capture| capture.value.clone())
     }
 
     /// Consumes this environment when uniquely owned and returns its captured values.

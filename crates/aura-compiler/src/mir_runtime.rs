@@ -34,6 +34,7 @@ use crate::runtime_ops::{
     SELECT_WORDS_MEMBER, SLICE_STEP_MEMBER, SORT_BY_KEYS_MEMBER, SORT_MEMBER, UPDATE_WORDS_MEMBER,
 };
 use crate::runtime_value::{
+    captured_value,
     append_string_checked, cast_numeric_value, catch_lightweight_task_failure,
     claim_task_result_observations, clone_json_codec_source, concat_text_checked,
     decode_process_restart_policy, decode_process_stdio, divmod_numeric_values,
@@ -6019,6 +6020,18 @@ impl MirRuntime {
                 panic::panic_any(TaskCancelledSignal);
             }
             return Ok(Value::Unit);
+        }
+        if name == "callable::__aura_captured" {
+            let values = evaluate_named_args(args, env)?;
+            let bound = bind_builtin_args(&["callable", "path"], values)?;
+            let path = match &bound[1].value {
+                Value::Int(path) => match path.representation() {
+                    IntegerRepresentation::Unsigned(path) => i64::try_from(path).unwrap_or(0),
+                    IntegerRepresentation::Signed(_) => 0,
+                },
+                _ => 0,
+            };
+            return captured_value(&bound[0].value, path);
         }
         if name == "eprint" {
             let values = evaluate_named_args(args, env)?;

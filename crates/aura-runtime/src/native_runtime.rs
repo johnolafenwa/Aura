@@ -8037,6 +8037,20 @@ pub extern "C-unwind" fn aura_direct_closure_value_deferred(
     })
 }
 
+/// The value captured at `path` inside the closure `function` (see
+/// `captured_value`), as a new box.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_captured_value(
+    function: *mut OpaqueValue,
+    path: i64,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        let value =
+            unsafe { with_value(function, |value| crate::runtime_value::captured_value(value, path)) };
+        boxed_value(value.unwrap_or_else(|error| runtime_diagnostic_error(error)))
+    })
+}
+
 /// The address of the inline callable words inside the boxed function
 /// `function`, for a compiled caller whose contract has the key `abi_key`.
 /// It is 0 when the value holds none for that contract, and the caller

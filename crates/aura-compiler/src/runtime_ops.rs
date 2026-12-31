@@ -2646,6 +2646,7 @@ function_ops! {
         TimeParseRfc3339 => ("time::__aura_parse_rfc3339", TimeParseRfc3339),
         TimeParse => ("time::__aura_parse", TimeParse),
         TimeFailed => ("time::__aura_failed", TimeFailed),
+        CapturedValue => ("callable::__aura_captured", CapturedValue),
         TimeParsedSeconds => ("time::__aura_parsed_seconds", TimeParsedPart),
         TimeParsedNanos => ("time::__aura_parsed_nanos", TimeParsedPart),
         TimeParsedOffset => ("time::__aura_parsed_offset", TimeParsedPart),
@@ -2698,6 +2699,12 @@ function_ops! {
 }
 
 const QUEUE_PARAMS: &[CallableParam<'static>] = &[CallableParam::optional("capacity")];
+/// The closure and the path of the capture `CapturedValue` reads (see
+/// `captured_value`).
+const CAPTURED_PARAMS: &[CallableParam<'static>] = &[
+    CallableParam::required("callable"),
+    CallableParam::required("path"),
+];
 const TASKS_PARAMS: &[CallableParam<'static>] = &[CallableParam::required("tasks")];
 const TASKS_TIMEOUT_PARAMS: &[CallableParam<'static>] = &[
     CallableParam::required("tasks"),
@@ -2744,6 +2751,7 @@ impl FunctionOp {
             WaitAny | WaitAll => TASKS_PARAMS.to_vec(),
             WaitAnyTimeout | WaitAllTimeout => TASKS_TIMEOUT_PARAMS.to_vec(),
             TaskGroupNew | ListEmpty | DictEmpty | SetEmpty => Vec::new(),
+            CapturedValue => CAPTURED_PARAMS.to_vec(),
             RngNew => BuiltinClassConstructor::RandomRng.params().collect(),
             _ => {
                 if let Some(builtin) = BuiltinFunction::from_name(self.name()) {
@@ -2769,7 +2777,7 @@ impl FunctionOp {
         use FunctionOp::*;
         match self {
             QueueNew | WaitAny | WaitAll | WaitAnyTimeout | WaitAllTimeout | TaskGroupNew
-            | ListEmpty | DictEmpty | SetEmpty => {
+            | ListEmpty | DictEmpty | SetEmpty | CapturedValue => {
                 (index < self.params().len()).then_some(ReceiverKind::Borrow)
             }
             RngNew => BuiltinClassConstructor::RandomRng.argument_passing(index),
@@ -2898,7 +2906,9 @@ impl FunctionOp {
             Ord => Type::named("int64"),
             Chr => Type::named("str"),
             ArrayZeros | ArrayFull | ArrayFromList | ListWithCapacity | DictWithCapacity
-            | SetWithCapacity | ListEmpty | DictEmpty | SetEmpty | QueueNew => return None,
+            | SetWithCapacity | ListEmpty | DictEmpty | SetEmpty | QueueNew | CapturedValue => {
+                return None
+            }
             _ => self.module_metadata()?.return_type.clone(),
         })
     }

@@ -673,6 +673,7 @@ runtime_functions! {
     TimeParseRfc3339 => ("aura_direct_time_parse_rfc3339", [I64], Some(I64)),
     TimeParse => ("aura_direct_time_parse", [I64, I64], Some(I64)),
     TimeFailed => ("aura_direct_time_failed", [], Some(I64)),
+    CapturedValue => ("aura_direct_captured_value", [I64, I64], Some(I64)),
     TimeParsedPart => ("aura_direct_time_parsed_part", [I64], Some(I64)),
     TimeDurationSeconds => ("aura_direct_time_duration_seconds", [I64], Some(I64)),
     TimeDurationNanos => ("aura_direct_time_duration_nanos", [I64], Some(I64)),
