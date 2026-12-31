@@ -217,7 +217,7 @@ optional cookie jar. `Response.get_all` returns repeated fields in order.
 | `accept` | `accept(timeout: Duration = ...) -> Result[net.WebSocket, io.Error]` | Waits for the next WebSocket connection. |
 | `local_addr` | `local_addr() -> Result[str, io.Error]` | Returns the bound local address. |
 
-`net.WebSocketListener` has no `close()` member in Aura 0.18. Dropping its value releases it. You cannot use it as a user-defined `with` resource yet. This is a known limitation of the resource API.
+`net.WebSocketListener` has no `close()` member in Aura 0.19. Dropping its value releases it. You cannot use it as a user-defined `with` resource yet. This is a known limitation of the resource API.
 
 `net.WebSocket`:
 

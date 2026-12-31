@@ -115,6 +115,8 @@ and the divisor is never zero. When a check cannot be proved, the report
 gives the input that breaks it. [Contracts and proofs](/book/ch11-04-contracts-and-proofs)
 in the book teaches this step by step, and
 [Verification](/manual/verification) lists what the verifier models.
+[What Proofs Trust](/manual/trust) lists what a proof relies on and where it
+stops.
 
 ## Built For Agents And ML Infrastructure
 
@@ -144,13 +146,13 @@ Aura aims to become a general-purpose systems language that can build every
 type of software. The intended scope spans applications, services, databases,
 language runtimes, embedded software, operating systems, and device drivers.
 
-Aura 0.18 lays the foundation: static typing, deterministic ownership, native
+Aura 0.19 lays the foundation: static typing, deterministic ownership, native
 compilation, structured concurrency, typed failure, contracts with a
 verifier, packages, and integrated tooling. It also has the first low-level pieces: freestanding compilation
-with no runtime, memory access at an address, a C foreign function interface,
-and builds for other Linux machines. Later releases will add heap values in
-freestanding code, inline assembly, portable layout controls, and
-specialized runtime profiles.
+with no runtime, a heap and inline assembly in freestanding code, memory
+access at an address, a C foreign function interface with control over
+struct layout, and builds for other Linux machines and WebAssembly. Later
+releases will add specialized runtime profiles.
 
 <AgentDocs />
 

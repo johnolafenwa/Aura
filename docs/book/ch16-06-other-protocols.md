@@ -163,7 +163,7 @@ verifier can't bound `handled`, and `serve` is marked `@trusted` with the
 reason it can't overflow.
 
 One line of `serve` breaks our pattern. The listener is bound to a plain
-name, not with `with`. In Aura 0.18 a `net.WebSocketListener` has no
+name, not with `with`. In Aura 0.19 a `net.WebSocketListener` has no
 `close()` method, so it cannot be a `with` resource. It is released when
 its binding goes out of scope at the end of `serve`. The Manual lists this
 among the known gaps of the preview, along with one that matters more:

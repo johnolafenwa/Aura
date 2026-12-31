@@ -24,7 +24,7 @@ The installer uses `curl`, `tar`, and `shasum`, which macOS already includes:
 curl --proto '=https' --tlsv1.2 -fsSL https://johnolafenwa.github.io/Aura/install.sh | sh
 ```
 
-The script downloads the matching `v0.18.0-preview` archive. It checks the
+The script downloads the matching `v0.19.0-preview` archive. It checks the
 archive against the release's `SHA256SUMS` file before it copies anything
 into the installation prefix.
 
@@ -52,7 +52,7 @@ aura --version
 The command path ends in `.local/bin/aura`. The version begins with:
 
 ```text
-aura 0.18.0-preview
+aura 0.19.0-preview
 ```
 
 ## 5. Run A Program
@@ -120,7 +120,6 @@ The last line of the report says that every check is proved. See
 
 ## Install With Homebrew Instead
 
-A Homebrew formula is built but not published yet. Once it is,
 `brew install johnolafenwa/aura/aura` installs the same files under the
 Homebrew prefix. See
 [Install with a package manager](/install/package-managers#homebrew).

@@ -66,18 +66,31 @@ pub(super) fn verify_or_exit(
     format: DiagnosticFormat,
     no_verify: bool,
 ) -> Option<Passed> {
+    verify(entry, format, no_verify).unwrap_or_else(|Stopped| std::process::exit(1))
+}
+
+/// Verification stopped the command, and has printed why.
+#[derive(Debug)]
+pub(super) struct Stopped;
+
+/// [`verify_or_exit`], for a command with work to finish before it exits.
+pub(super) fn verify(
+    entry: &Entry<'_>,
+    format: DiagnosticFormat,
+    no_verify: bool,
+) -> Result<Option<Passed>, Stopped> {
     let warn = |diagnostic: Diagnostic| warn(format, diagnostic);
     if no_verify {
         warn(Diagnostic::coded(
             "AU5153",
             "verification skipped: `--no-verify` was given",
         ));
-        return None;
+        return Ok(None);
     }
-    let setting = Setting::for_path(Path::new(entry.path)).unwrap_or_else(|error| {
+    let setting = Setting::for_path(Path::new(entry.path)).map_err(|error| {
         super::emit_diagnostic(format, entry.path, entry.source, &error);
-        std::process::exit(1);
-    });
+        Stopped
+    })?;
     if setting.level == Level::Off {
         let manifest = setting
             .manifest
@@ -87,7 +100,7 @@ pub(super) fn verify_or_exit(
             "AU5153",
             format!("verification skipped: `[verify] level = \"off\"`{manifest}"),
         ));
-        return None;
+        return Ok(None);
     }
     let options = Options {
         cache_dir: super::verify_cache_root(),
@@ -153,13 +166,13 @@ pub(super) fn verify_or_exit(
             // itself.
             Err(error) if !matches!(error.code.as_ref(), "AU4035" | "AU5103") => {
                 if seen.is_empty() {
-                    return None;
+                    return Ok(None);
                 }
                 continue;
             }
             Err(error) => {
                 super::emit_diagnostic(format, &display, &source, &error);
-                std::process::exit(1);
+                return Err(Stopped);
             }
         };
         if report.solver_missing && !solver_warned {
@@ -192,7 +205,7 @@ pub(super) fn verify_or_exit(
         }
     }
     if stopped.is_empty() {
-        return Some(passed);
+        return Ok(Some(passed));
     }
     let mut functions = Vec::new();
     let mut lints = 0;
@@ -227,7 +240,7 @@ pub(super) fn verify_or_exit(
             );
         }
     }
-    std::process::exit(1);
+    Err(Stopped)
 }
 
 /// Prints `diagnostic` as a warning: one line and its notes.

@@ -25,13 +25,14 @@ dependency to declare: `import bytes` works in any file. All of these
 modules behave the same under `aura run` and in a built binary, and the
 linker leaves out of a binary the library code its program never calls.
 They are also deliberately small. Where a module leaves something out, such as named
-time zones or a hash other than SHA-256, we will say so, because knowing the
-edge of a library saves an afternoon of looking for a function that is not
-there.
+time zones or a hash other than SHA-256, we will say so and name the module
+that has it, because knowing the edge of a library saves an afternoon of
+looking for a function that is not there.
 
-They share one more edge. `aura verify` does not read library code, so a
-decoded byte list, a parsed instant, a pattern match, or a random number is
-a value it knows nothing about beyond its type. `courier` is nearly all
+They share one more edge. `aura verify` learns about a library result only
+what the function's [contract](/manual/library-contracts) states, so the
+content of a decoded byte list or of a pattern match is a value it knows
+nothing about beyond its type. `courier` is nearly all
 library calls, with very little arithmetic of its own, so this chapter adds
 no contracts to it. When your own code computes with what a library
 returned, use the pattern from the

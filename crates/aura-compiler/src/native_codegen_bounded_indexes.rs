@@ -47,12 +47,13 @@
 //! When a guard fails, the loop runs as it always has, and an index out of
 //! range stops the program at the access that reaches it.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use super::list_snapshots::ListSnapshotRegion;
 use super::range_loops::{
-    assigned, changes, escapes, int_constant, length_of, terminator_changes, RangeBound,
-    RangeGuard, MAX_CHAIN,
+    assigned, changed_roots, changes, escapes, int_constant, length_of, terminator_changes,
+    RangeBound, RangeGuard, MAX_CHAIN,
 };
 use crate::ast::BinaryOp;
 use crate::mir::{
@@ -68,51 +69,116 @@ const SHORT_BITS: u8 = 40;
 /// The most bits a value may take for a sum or product to be exact.
 const MAX_BITS: u8 = 62;
 
-/// The guards a fact depends on.
-type Guards = BTreeSet<RangeGuard>;
+/// The guards a fact depends on, as sorted numbers (see [`Names`]). Facts
+/// share their guards, so copying what is known from block to block copies
+/// no guard.
+type Guards = Rc<[u32]>;
 
 /// What is known of one local at one point.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct Fact {
     /// Set when the local is at least zero.
     least: Option<Guards>,
-    /// Each bound the local is below.
-    below: BTreeMap<String, Guards>,
+    /// Each bound the local is below, in the order of the bounds.
+    below: Vec<(u32, Guards)>,
     /// Set when the local is below two to the power of the count.
     bits: Option<(u8, Guards)>,
+}
+
+fn no_guards() -> Guards {
+    Rc::from([])
+}
+
+/// The guards of `left` and `right` together.
+fn union(left: &Guards, right: &Guards) -> Guards {
+    if Rc::ptr_eq(left, right) || right.is_empty() || left == right {
+        return left.clone();
+    }
+    if left.is_empty() {
+        return right.clone();
+    }
+    let mut all = left.iter().chain(right.iter()).copied().collect::<Vec<_>>();
+    all.sort_unstable();
+    all.dedup();
+    all.into()
+}
+
+/// The locals and bounds a proof follows, by number, and the number of each
+/// guard on them. A local's guards come first: at least zero, then below
+/// each bound. The guards that hold a bound short come last.
+struct Names<'f> {
+    locals: Vec<&'f str>,
+    numbers: HashMap<&'f str, u32>,
+    /// The bounds, sorted.
+    bounds: Vec<&'f str>,
+}
+
+impl<'f> Names<'f> {
+    fn number(&mut self, local: &'f str) -> u32 {
+        *self.numbers.entry(local).or_insert_with(|| {
+            self.locals.push(local);
+            self.locals.len() as u32 - 1
+        })
+    }
+
+    fn bound(&self, name: &str) -> u32 {
+        self.bounds.binary_search(&name).expect("a tested bound") as u32
+    }
+
+    fn at_least(&self, local: u32) -> u32 {
+        self.bounds.len() as u32 + local * (self.bounds.len() as u32 + 1)
+    }
+
+    fn below(&self, local: u32, bound: u32) -> u32 {
+        self.at_least(local) + 1 + bound
+    }
+
+    fn guard(&self, number: u32) -> RangeGuard {
+        let bounds = self.bounds.len() as u32;
+        let Some(number) = number.checked_sub(bounds) else {
+            return RangeGuard::Below {
+                place: self.bounds[number as usize].to_string(),
+                bound: RangeBound::Int((1 << SHORT_BITS) + 1),
+            };
+        };
+        let place = self.locals[(number / (bounds + 1)) as usize].to_string();
+        match number % (bounds + 1) {
+            0 => RangeGuard::AtLeast { place, least: 0 },
+            bound => RangeGuard::Below {
+                place,
+                bound: RangeBound::Place(self.bounds[bound as usize - 1].to_string()),
+            },
+        }
+    }
 }
 
 impl Fact {
     fn constant(value: i64) -> Self {
         let bits = (i64::BITS - value.leading_zeros()) as u8;
         Self {
-            least: Some(Guards::new()),
-            below: BTreeMap::new(),
-            bits: Some((bits, Guards::new())),
+            least: Some(no_guards()),
+            below: Vec::new(),
+            bits: Some((bits, no_guards())),
         }
     }
 
     /// The fewest bits the local is known to fit, from its own count or
-    /// from a bound it is below.
+    /// from a bound it is below. The guard that holds a bound short has the
+    /// bound's own number.
     fn short(&self) -> Option<(u8, Guards)> {
-        let bounded = self.below.iter().next().map(|(bound, guards)| {
-            let mut guards = guards.clone();
-            guards.insert(RangeGuard::Below {
-                place: bound.clone(),
-                bound: RangeBound::Int((1 << SHORT_BITS) + 1),
-            });
-            (SHORT_BITS, guards)
-        });
-        match (&self.bits, bounded) {
-            (Some((bits, _)), Some(bounded)) if *bits > SHORT_BITS => Some(bounded),
-            (Some(own), _) => Some(own.clone()),
-            (None, bounded) => bounded,
+        let bounded = || {
+            let (bound, guards) = self.below.first()?;
+            Some((SHORT_BITS, union(guards, &Rc::from([*bound]))))
+        };
+        match &self.bits {
+            Some((bits, _)) if *bits > SHORT_BITS => bounded().or_else(|| self.bits.clone()),
+            Some(own) => Some(own.clone()),
+            None => bounded(),
         }
     }
 
     /// What holds when either `self` or `other` does.
     fn either(&self, other: &Self) -> Self {
-        let union = |left: &Guards, right: &Guards| left.union(right).cloned().collect::<Guards>();
         Self {
             least: match (&self.least, &other.least) {
                 (Some(left), Some(right)) => Some(union(left, right)),
@@ -121,9 +187,7 @@ impl Fact {
             below: self
                 .below
                 .iter()
-                .filter_map(|(bound, left)| {
-                    Some((bound.clone(), union(left, other.below.get(bound)?)))
-                })
+                .filter_map(|(bound, left)| Some((*bound, union(left, other.under(*bound)?))))
                 .collect(),
             bits: match (self.short(), other.short()) {
                 (Some((left, from)), Some((right, also))) => {
@@ -134,12 +198,30 @@ impl Fact {
         }
     }
 
+    /// The guards under which the local is below `bound`.
+    fn under(&self, bound: u32) -> Option<&Guards> {
+        let at = self
+            .below
+            .binary_search_by_key(&bound, |(held, _)| *held)
+            .ok()?;
+        Some(&self.below[at].1)
+    }
+
+    /// Records that the local is below `bound` with no guard.
+    fn hold_below(&mut self, bound: u32) {
+        match self.below.binary_search_by_key(&bound, |(held, _)| *held) {
+            Ok(at) => self.below[at].1 = no_guards(),
+            Err(at) => self.below.insert(at, (bound, no_guards())),
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.least.is_none() && self.below.is_empty() && self.bits.is_none()
     }
 }
 
-type Known = BTreeMap<String, Fact>;
+/// What is known of each local, by its number.
+type Known = Vec<Option<Rc<Fact>>>;
 
 /// The accesses of one list in one loop that stay in range, and the sums
 /// that stay exact, while the guards hold.
@@ -211,78 +293,96 @@ fn index_operands<'f>(instruction: &'f Instruction, list: &str) -> Option<Vec<&'
     (receiver == list).then(|| args.iter().take(count).map(|arg| &arg.value).collect())
 }
 
-/// What is known of `operand` given `known`.
-fn operand_fact(known: &Known, operand: &Operand) -> Option<Fact> {
-    match operand {
-        Operand::Int(_) => int_constant(operand).map(Fact::constant),
-        _ => known.get(plain_local(operand)?).cloned(),
+/// An operand a fact comes from.
+#[derive(Clone, Copy)]
+enum Source {
+    Constant(i64),
+    Local(u32),
+}
+
+impl Source {
+    fn fact(self, known: &Known) -> Option<Rc<Fact>> {
+        match self {
+            Self::Constant(value) => Some(Rc::new(Fact::constant(value))),
+            Self::Local(local) => known[local as usize].clone(),
+        }
     }
+}
+
+/// What an instruction gives its target.
+enum Made {
+    Copy(Source),
+    Combined(BinaryOp, Source, Source),
+}
+
+/// What an instruction does to the facts: the locals it changes, and the
+/// local it gives a value the facts follow.
+struct Effect {
+    changed: Vec<u32>,
+    made: Option<(u32, Made)>,
 }
 
 /// The fact of a checked sum or product of `left` and `right`, both at
 /// least zero, with the guards that keep it exact when it is short enough.
 fn combined(op: BinaryOp, left: &Fact, right: &Fact) -> Option<(Fact, Option<Guards>)> {
-    let mut least = left.least.clone()?;
-    least.extend(right.least.clone()?);
+    let least = union(left.least.as_ref()?, right.least.as_ref()?);
     let bits = left.short().zip(right.short()).and_then(|(left, right)| {
         let bits = match op {
             BinaryOp::Add => left.0.max(right.0) + 1,
             _ => left.0 + right.0,
         };
-        let mut guards = left.1;
-        guards.extend(right.1);
-        (bits <= MAX_BITS).then_some((bits, guards))
+        (bits <= MAX_BITS).then(|| (bits, union(&left.1, &right.1)))
     });
-    let exact = bits.as_ref().map(|(_, guards)| {
-        let mut guards = guards.clone();
-        guards.extend(least.iter().cloned());
-        guards
-    });
+    let exact = bits.as_ref().map(|(_, guards)| union(guards, &least));
     Some((
         Fact {
             least: Some(least),
-            below: BTreeMap::new(),
+            below: Vec::new(),
             bits,
         },
         exact,
     ))
 }
 
-/// The fact instruction `value` gives its target, with the guards that
-/// make a checked sum or product exact.
-fn value_fact(known: &Known, value: &Rvalue) -> Option<(Fact, Option<Guards>)> {
-    match value {
-        Rvalue::Use(operand) => Some((operand_fact(known, operand)?, None)),
+/// The value `instruction` gives a local the facts follow.
+fn made(instruction: &Instruction, number: &impl Fn(&str) -> Option<u32>) -> Option<(u32, Made)> {
+    let (target, value) = assigned(instruction)?;
+    let source = |operand: &Operand| match operand {
+        Operand::Int(_) => int_constant(operand).map(Source::Constant),
+        _ => number(plain_local(operand)?).map(Source::Local),
+    };
+    let made = match value {
+        Rvalue::Use(operand) => Made::Copy(source(operand)?),
         Rvalue::Binary {
             op: op @ (BinaryOp::Add | BinaryOp::Mul),
             left,
             right,
             trap: ArithmeticTrap::Overflow | ArithmeticTrap::Proved,
             ..
-        } => combined(
-            *op,
-            &operand_fact(known, left)?,
-            &operand_fact(known, right)?,
-        ),
-        _ => None,
-    }
+        } => Made::Combined(*op, source(left)?, source(right)?),
+        _ => return None,
+    };
+    Some((number(target)?, made))
 }
 
-/// Applies instruction `position` of `block` to `known`, and returns the
-/// guards that make it exact when it is a sum or product that is.
-fn step(
-    known: &mut Known,
-    block: &BasicBlock,
-    position: usize,
-    usable: &impl Fn(&str) -> bool,
-) -> Option<Guards> {
-    let instruction = &block.instructions[position];
-    let made = assigned(instruction)
-        .filter(|(target, _)| usable(target))
-        .and_then(|(target, value)| Some((target, value_fact(known, value)?)));
-    known.retain(|place, _| !changes(instruction, place));
-    let (target, (fact, exact)) = made?;
-    known.insert(target.to_string(), fact);
+/// Applies `effect` to `known`, and returns the guards that make its
+/// instruction exact when it is a sum or product that is.
+fn step(known: &mut Known, effect: &Effect) -> Option<Guards> {
+    let made = effect.made.as_ref().and_then(|(target, made)| {
+        let (fact, exact) = match made {
+            Made::Copy(source) => (source.fact(known)?, None),
+            Made::Combined(op, left, right) => {
+                let (fact, exact) = combined(*op, &*left.fact(known)?, &*right.fact(known)?)?;
+                (Rc::new(fact), exact)
+            }
+        };
+        Some((*target, fact, exact))
+    });
+    for local in &effect.changed {
+        known[*local as usize] = None;
+    }
+    let (target, fact, exact) = made?;
+    known[target as usize] = Some(fact);
     exact
 }
 
@@ -412,13 +512,18 @@ pub(super) fn bounded_proof(
     if tests.is_empty() {
         return None;
     }
-    let bounds = tests
-        .iter()
-        .map(|test| test.bound.as_str())
-        .collect::<BTreeSet<_>>();
+    let mut names = Names {
+        locals: Vec::new(),
+        numbers: HashMap::new(),
+        bounds: tests
+            .iter()
+            .map(|test| test.bound.as_str())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+    };
     // Where the loop is entered, each local it reads is taken to hold
     // every fact, each under the guard that checks it there.
-    let mut at_entry = Known::new();
     for (_, value) in blocks
         .iter()
         .flat_map(|block| &block.instructions)
@@ -431,113 +536,137 @@ pub(super) fn bounded_proof(
             _ => Vec::new(),
         };
         for place in operands.into_iter().filter_map(plain_local) {
-            if !usable(place) || at_entry.contains_key(place) {
-                continue;
+            if usable(place) {
+                names.number(place);
             }
-            let below = bounds
-                .iter()
-                .filter(|bound| **bound != place)
-                .map(|bound| {
-                    let guard = RangeGuard::Below {
-                        place: place.to_string(),
-                        bound: RangeBound::Place(bound.to_string()),
-                    };
-                    (bound.to_string(), Guards::from([guard]))
-                })
-                .collect();
-            let least = RangeGuard::AtLeast {
-                place: place.to_string(),
-                least: 0,
-            };
-            at_entry.insert(
-                place.to_string(),
-                Fact {
-                    least: Some(Guards::from([least])),
-                    below,
-                    bits: None,
-                },
-            );
         }
     }
+    let mut at_entry = names
+        .locals
+        .iter()
+        .zip(0..)
+        .map(|(place, local)| {
+            let below = names
+                .bounds
+                .iter()
+                .zip(0..)
+                .filter(|(bound, _)| *bound != place)
+                .map(|(_, bound)| (bound, Guards::from([names.below(local, bound)])))
+                .collect();
+            Some(Rc::new(Fact {
+                least: Some(Guards::from([names.at_least(local)])),
+                below,
+                bits: None,
+            }))
+        })
+        .collect::<Known>();
+    // The other locals the loop gives values or tests hold nothing there.
+    for test in &tests {
+        names.number(&test.place);
+    }
+    for (target, _) in blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(assigned)
+    {
+        if usable(target) {
+            names.number(target);
+        }
+    }
+    at_entry.resize(names.locals.len(), None);
+    let number = |place: &str| names.numbers.get(place).copied();
+    let effects = blocks
+        .iter()
+        .map(|block| {
+            let effect = |instruction| Effect {
+                changed: changed_roots(instruction)
+                    .into_iter()
+                    .filter_map(number)
+                    .collect(),
+                made: made(instruction, &number),
+            };
+            block.instructions.iter().map(effect).collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
     // What is known on the edge from `block` to `next`, given what is
     // known at the end of `block`.
     let leave = |block: &BasicBlock, next: &str, mut known: Known| {
         for test in &tests {
             if test.block == block.label && test.then_label == next {
-                known
-                    .entry(test.place.clone())
-                    .or_default()
-                    .below
-                    .insert(test.bound.clone(), Guards::new());
+                let slot = &mut known[names.numbers[test.place.as_str()] as usize];
+                Rc::make_mut(slot.get_or_insert_default()).hold_below(names.bound(&test.bound));
             }
         }
         known
     };
-    let mut at_start = BTreeMap::<&str, Option<Known>>::new();
-    for block in &blocks {
-        let entered = region.entries.iter().any(|(_, to)| *to == block.label);
-        at_start.insert(block.label.as_str(), entered.then(|| at_entry.clone()));
-    }
-    let mut pending = blocks
+    let positions = blocks
         .iter()
-        .map(|block| block.label.as_str())
-        .collect::<Vec<_>>();
-    while let Some(label) = pending.pop() {
-        let Some(Some(start)) = at_start.get(label).cloned() else {
+        .enumerate()
+        .map(|(at, block)| (block.label.as_str(), at))
+        .collect::<HashMap<_, _>>();
+    let mut at_start = blocks
+        .iter()
+        .map(|block| {
+            let entered = region.entries.iter().any(|(_, to)| *to == block.label);
+            entered.then(|| at_entry.clone())
+        })
+        .collect::<Vec<Option<Known>>>();
+    let mut pending = (0..blocks.len()).collect::<Vec<_>>();
+    while let Some(at) = pending.pop() {
+        let Some(mut known) = at_start[at].clone() else {
             continue;
         };
-        let block = blocks
-            .iter()
-            .find(|block| block.label == label)
-            .expect("a pending block is in the loop");
-        let mut known = start;
-        for position in 0..block.instructions.len() {
-            step(&mut known, block, position, &usable);
+        for effect in &effects[at] {
+            step(&mut known, effect);
         }
-        for next in super::direct_terminator_successors(&block.terminator) {
-            let Some(slot) = at_start.get_mut(next) else {
+        for next in super::direct_terminator_successors(&blocks[at].terminator) {
+            let Some(&to) = positions.get(next) else {
                 continue;
             };
-            let arriving = leave(block, next, known.clone());
-            let merged = match slot.as_ref() {
+            let arriving = leave(blocks[at], next, known.clone());
+            let merged = match &at_start[to] {
                 None => arriving,
                 Some(existing) => existing
                     .iter()
-                    .filter_map(|(place, fact)| {
-                        let fact = fact.either(arriving.get(place)?);
-                        (!fact.is_empty()).then(|| (place.clone(), fact))
+                    .zip(&arriving)
+                    .map(|(held, arriving)| {
+                        let (held, arriving) = (held.as_ref()?, arriving.as_ref()?);
+                        let fact = held.either(arriving);
+                        if fact == **held {
+                            return Some(held.clone());
+                        }
+                        (!fact.is_empty()).then(|| Rc::new(fact))
                     })
                     .collect(),
             };
-            if slot.as_ref() != Some(&merged) {
-                *slot = Some(merged);
-                if !pending.contains(&next) {
-                    pending.push(next);
+            if at_start[to].as_ref() != Some(&merged) {
+                at_start[to] = Some(merged);
+                if !pending.contains(&to) {
+                    pending.push(to);
                 }
             }
         }
     }
 
-    let mut guards = Guards::new();
+    let mut guards = BTreeSet::new();
     let mut covered = HashSet::new();
     let mut sums = Vec::new();
-    for block in &blocks {
-        let Some(Some(start)) = at_start.get(block.label.as_str()) else {
+    for ((block, effects), start) in blocks.iter().zip(&effects).zip(at_start) {
+        let Some(mut known) = start else {
             continue;
         };
-        let mut known = start.clone();
         for (position, instruction) in block.instructions.iter().enumerate() {
             // The guards that hold every index of the access at least
             // zero and below a bound that is at most the length.
             let needed = index_operands(instruction, &region.list).and_then(|indexes| {
-                let mut needed = Guards::new();
+                let mut needed = BTreeSet::new();
                 for index in indexes {
-                    let fact = known.get(plain_local(index)?)?;
-                    let (bound, below) = fact.below.iter().next()?;
-                    needed.extend(fact.least.clone()?);
-                    needed.extend(below.iter().cloned());
+                    let fact = known[number(plain_local(index)?)? as usize].as_ref()?;
+                    let (bound, below) = fact.below.first()?;
+                    let least = fact.least.as_ref()?;
+                    needed.extend(least.iter().chain(&**below).map(|&held| names.guard(held)));
                     needed.insert(RangeGuard::Within {
-                        bound: RangeBound::Place(bound.clone()),
+                        bound: RangeBound::Place(names.bounds[*bound as usize].to_string()),
                         distance: 0,
                     });
                 }
@@ -547,8 +676,9 @@ pub(super) fn bounded_proof(
                 covered.insert((block.label.clone(), position));
                 guards.extend(needed);
             }
-            if let Some(needed) = step(&mut known, block, position, &usable) {
-                sums.push((needed, block.label.clone(), position));
+            if let Some(needed) = step(&mut known, &effects[position]) {
+                let needed = needed.iter().map(|&held| names.guard(held));
+                sums.push((needed.collect::<Vec<_>>(), block.label.clone(), position));
             }
         }
     }

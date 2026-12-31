@@ -47,7 +47,7 @@ verified as one more function, which reports show as `<module>`:
 | --- | --- | --- |
 | overflow | `a + b`, `-x`, `abs(x)`, `x as int32`, `f as int64`, `n as float64` | `AU4002` integer overflow or an inexact or out-of-range conversion |
 | overflow | `a << n`, `a >> n`, `a ** n`, `math.floor(x)`, `math.isqrt(n)` | `AU4002` a shift count outside the width, a left shift that loses bits, or a result outside the type; `AU4001` a negative exponent or an argument outside a `math` function's domain |
-| division by zero | `a // b`, `a % b`, `x / y` of floats | `AU4004` zero divisor |
+| division by zero | `a // b`, `a % b` of integers | `AU4004` zero divisor |
 | index in range | `xs[i]`, `xs[i] = v`, `xs.pop()` | `AU4003` index out of range |
 | inline array index | `row[i]` for `fixed[T, N]` | `AU4031` when the index lies outside `0 <= i < N` |
 | key present | `d[k]`, `s.remove(x)` | `AU4003` missing key, `AU4008` missing element |
@@ -1343,6 +1343,12 @@ It removes:
   `/`, and negation
 - `assert`s, and the `ensures`, loop `invariant`, and `decreases` checks
 
+Removing an `assert` or a clause removes the stop on failure, not the work of
+its condition. The program still computes a proved `forall`, class invariant,
+`old(...)` copy or `spec def` call unless LLVM finds that the result is unused
+and drops it. A `forall` over a list can cost as much as in a build that keeps
+the check, so avoid one in a function that runs in a hot loop.
+
 A check goes only when it is proved on every path that reaches it. A
 function's `requires` stays checked on entry, since a caller the verifier
 does not see may break it. `aura run`, `aura test` and `aura bench` keep
@@ -1352,10 +1358,10 @@ every check.
 | --- | --- |
 | `aura build`, also with `--lib` or `--target` | Those proved within a short limit. |
 | `aura build --keep-proved-checks` | None. |
-| `aura build --debug` | None. |
+| `aura build --dev` or `aura build --debug` | None. |
 | `aura build --no-verify`, or level `off` | None, since nothing was verified. |
 | `aura build --freestanding` | None, since no verification runs before it. |
-| Any of these but `--debug`, with `--remove-proved-checks` | Those proved within the limit of `aura verify`. |
+| Any of these but `--dev` and `--debug`, with `--remove-proved-checks` | Those proved within the limit of `aura verify`. |
 
 A plain build spends little time on a hard check. The solver gets about a
 second for each one, and after three checks of a function run out of time,
@@ -1371,7 +1377,8 @@ trusts: a wrong proof would turn a trap into an out-of-bounds read, a
 wrapped integer, or a broken contract.
 [Differential tests](#comparing-check-removal) compare builds with and
 without the checks. Pass `--keep-proved-checks` when a program should not
-rely on proofs at run time.
+rely on proofs at run time. [What Proofs Trust](/manual/trust) lists every
+trusted part and the known gaps.
 
 An assembly template can change registers and memory outside the verifier's
 model. When an entry file or an imported module contains `asm` or
