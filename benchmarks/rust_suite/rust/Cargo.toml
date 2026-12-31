@@ -6,6 +6,7 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
+axum = "=0.8.9"
 bumpalo = { version = "=3.20.4", features = ["allocator-api2", "collections"] }
 crc32fast = "=1.5.6"
 csv = "=1.4.0"
@@ -13,6 +14,15 @@ hashbrown = "=0.17.2"
 memchr = "=2.8.4"
 memmap2 = "=0.9.12"
 mimalloc = { version = "=3.7.3", default-features = false }
+petgraph = "=0.8.3"
+rapier2d = "=0.36.1"
+rayon = "=1.12.0"
+redb = "=5.0.1"
+rhai = { version = "=1.28.0", features = ["grain"] }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.158"
+tantivy = "=0.27.0"
+tokio = { version = "=1.55.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync"] }
 
 # Rust's normal release build, with the settings that make it fastest.
 # Overflow checks stay off, as they are by default.
@@ -52,6 +62,142 @@ path = "../programs/columnar_pipeline/ordinary/main.rs"
 [[bin]]
 name = "columnar_pipeline_expert"
 path = "../programs/columnar_pipeline/expert/main.rs"
+
+[[bin]]
+name = "fannkuch_redux_ordinary"
+path = "../programs/fannkuch_redux/ordinary.rs"
+
+[[bin]]
+name = "fannkuch_redux_expert"
+path = "../programs/fannkuch_redux/expert.rs"
+
+[[bin]]
+name = "spectral_norm_ordinary"
+path = "../programs/spectral_norm/ordinary.rs"
+
+[[bin]]
+name = "spectral_norm_expert"
+path = "../programs/spectral_norm/expert.rs"
+
+[[bin]]
+name = "mandelbrot_ordinary"
+path = "../programs/mandelbrot/ordinary.rs"
+
+[[bin]]
+name = "mandelbrot_expert"
+path = "../programs/mandelbrot/expert.rs"
+
+[[bin]]
+name = "k_nucleotide_ordinary"
+path = "../programs/k_nucleotide/ordinary.rs"
+
+[[bin]]
+name = "k_nucleotide_expert"
+path = "../programs/k_nucleotide/expert.rs"
+
+[[bin]]
+name = "rayon_sort_ordinary"
+path = "../programs/rayon_sort/ordinary.rs"
+
+[[bin]]
+name = "rayon_sort_expert"
+path = "../programs/rayon_sort/expert.rs"
+
+[[bin]]
+name = "rayon_life_ordinary"
+path = "../programs/rayon_life/ordinary.rs"
+
+[[bin]]
+name = "rayon_life_expert"
+path = "../programs/rayon_life/expert.rs"
+
+[[bin]]
+name = "rayon_nbody_ordinary"
+path = "../programs/rayon_nbody/ordinary.rs"
+
+[[bin]]
+name = "rayon_nbody_expert"
+path = "../programs/rayon_nbody/expert.rs"
+
+[[bin]]
+name = "petgraph_dijkstra_ordinary"
+path = "../programs/petgraph_dijkstra/ordinary.rs"
+
+[[bin]]
+name = "petgraph_dijkstra_expert"
+path = "../programs/petgraph_dijkstra/expert.rs"
+
+[[bin]]
+name = "petgraph_components_ordinary"
+path = "../programs/petgraph_components/ordinary.rs"
+
+[[bin]]
+name = "petgraph_components_expert"
+path = "../programs/petgraph_components/expert.rs"
+
+[[bin]]
+name = "tokio_tasks_ordinary"
+path = "../programs/tokio_tasks/ordinary.rs"
+
+[[bin]]
+name = "tokio_tasks_expert"
+path = "../programs/tokio_tasks/expert.rs"
+
+[[bin]]
+name = "tokio_channels_ordinary"
+path = "../programs/tokio_channels/ordinary.rs"
+
+[[bin]]
+name = "tokio_channels_expert"
+path = "../programs/tokio_channels/expert.rs"
+
+[[bin]]
+name = "tokio_echo_ordinary"
+path = "../programs/tokio_echo/ordinary.rs"
+
+[[bin]]
+name = "tokio_echo_expert"
+path = "../programs/tokio_echo/expert.rs"
+
+[[bin]]
+name = "axum_json_ordinary"
+path = "../programs/axum_json/ordinary.rs"
+
+[[bin]]
+name = "axum_json_expert"
+path = "../programs/axum_json/expert.rs"
+
+[[bin]]
+name = "redb_store_ordinary"
+path = "../programs/redb_store/ordinary.rs"
+
+[[bin]]
+name = "redb_store_expert"
+path = "../programs/redb_store/expert.rs"
+
+[[bin]]
+name = "tantivy_search_ordinary"
+path = "../programs/tantivy_search/ordinary.rs"
+
+[[bin]]
+name = "tantivy_search_expert"
+path = "../programs/tantivy_search/expert.rs"
+
+[[bin]]
+name = "rhai_script_ordinary"
+path = "../programs/rhai_script/ordinary.rs"
+
+[[bin]]
+name = "rhai_script_expert"
+path = "../programs/rhai_script/expert.rs"
+
+[[bin]]
+name = "rapier_pyramid_ordinary"
+path = "../programs/rapier_pyramid/ordinary.rs"
+
+[[bin]]
+name = "rapier_pyramid_expert"
+path = "../programs/rapier_pyramid/expert.rs"
 
 # Not a member of the Aura workspace.
 [workspace]

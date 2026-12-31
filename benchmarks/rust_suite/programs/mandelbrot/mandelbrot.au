@@ -1,0 +1,64 @@
+# Draws the Mandelbrot set as a one-bit picture (Benchmarks Game), one task for
+# each band of rows, and prints the points inside and a checksum of the picture.
+import sys
+
+STEPS = 49
+ROWS_PER_TASK = 16
+
+
+def inside(cr: float64, ci: float64) -> bool:
+    mut zr = cr
+    mut zi = ci
+    mut tr = zr * zr
+    mut ti = zi * zi
+    for _ in range(STEPS):
+        zi = (zr + zr) * zi + ci
+        zr = tr - ti + cr
+        tr = zr * zr
+        ti = zi * zi
+        if tr + ti > 4.0:
+            return false
+    return true
+
+
+def draw(size: int64, start: int64, end: int64) -> list[uint8]:
+    scale = 2.0 / (size as float64)
+    mut out: list[uint8] = []
+    for y in range(start, end):
+        ci = (y as float64) * scale - 1.0
+        for x in range(0, size, 8):
+            mut byte = 0
+            for bit in range(8):
+                byte = byte * 2
+                if inside(((x + bit) as float64) * scale - 1.5, ci):
+                    byte += 1
+            out.append(byte as uint8)
+    return out
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    size = to_int(sys.args()[0]) // 8 * 8
+    mut inside_points = 0
+    mut checksum = 0
+    with group = TaskGroup():
+        mut tasks: list[Task[list[uint8]]] = []
+        for start in range(0, size, ROWS_PER_TASK):
+            tasks.append(group.start(draw, size, start, min(size, start + ROWS_PER_TASK)))
+        match wait_all(tasks):
+            case WaitAll.Ready(bands):
+                for band in bands:
+                    for byte in band:
+                        inside_points += byte.count_ones() as int64
+                        checksum = (checksum * 31 + (byte as int64)) % 1000000007
+            case _:
+                assert false, "a band failed"
+    print(f"mandelbrot size={size} inside={inside_points} checksum={checksum}")

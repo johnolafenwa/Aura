@@ -1,0 +1,91 @@
+# Sorts a list of numbers on every core, the job of rayon's par_sort.
+#
+# Each task sorts one part, then tasks merge the parts in pairs.
+import sys
+
+PARTS = 4
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def sort_part(values: own list[int64]) -> list[int64]:
+    mut sorted_values = values
+    sorted_values.sort()
+    return sorted_values
+
+
+def merge(left: list[int64], right: list[int64]) -> list[int64]:
+    mut out = list[int64].with_capacity(left.len() + right.len())
+    mut i = 0
+    mut j = 0
+    while i < left.len() and j < right.len():
+        if right[j] < left[i]:
+            out.append(right[j])
+            j += 1
+        else:
+            out.append(left[i])
+            i += 1
+    for k in range(i, left.len()):
+        out.append(left[k])
+    for k in range(j, right.len()):
+        out.append(right[k])
+    return out
+
+
+@trusted("the part ranges cover the list; a failed task stops the program")
+def parallel_sort(values: list[int64]) -> list[int64]:
+    n = values.len()
+    mut parts: list[list[int64]] = []
+    with group = TaskGroup():
+        mut tasks: list[Task[list[int64]]] = []
+        for part in range(PARTS):
+            tasks.append(group.start(sort_part, values[n * part // PARTS : n * (part + 1) // PARTS]))
+        match own wait_all(tasks):
+            case WaitAll.Ready(sorted_parts):
+                parts = sorted_parts
+            case _:
+                assert false, "a part failed"
+    while parts.len() > 1:
+        with group = TaskGroup():
+            mut tasks: list[Task[list[int64]]] = []
+            while parts.len() > 1:
+                right = parts.pop()
+                left = parts.pop()
+                tasks.append(group.start(merge, left, right))
+            match own wait_all(tasks):
+                case WaitAll.Ready(merged):
+                    parts = merged
+                    parts.reverse()
+                case _:
+                    assert false, "a merge failed"
+    return parts.pop()
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = to_int(sys.args()[0])
+    mut rng = Rng(state=41)
+    mut values = list[int64].with_capacity(n)
+    for _ in range(n):
+        values.append(rng.next() * 1000003 % 1000000007)
+    values = parallel_sort(values)
+    mut checksum = 0
+    for value in values:
+        checksum = (checksum * 31 + value) % 1000000007
+    print(
+        f"rayon_sort n={n} least={values[0]} middle={values[n // 2]} greatest={values[n - 1]} checksum={checksum}"
+    )

@@ -1,0 +1,69 @@
+# The largest singular value of an infinite matrix, cut to n by n (Benchmarks
+# Game). Each matrix product splits its rows over the available cores.
+import sys
+
+PARTS = 4
+
+
+def cell(i: int64, j: int64) -> float64:
+    return ((i + j) * (i + j + 1) // 2 + i + 1) as float64
+
+
+def product_rows(v: Array[float64], start: int64, end: int64, flip: bool) -> list[float64]:
+    n = v.len()
+    mut out: list[float64] = []
+    for i in range(start, end):
+        mut sum = 0.0
+        if flip:
+            for j in range(n):
+                sum += v[j] / cell(j, i)
+        else:
+            for j in range(n):
+                sum += v[j] / cell(i, j)
+        out.append(sum)
+    return out
+
+
+@trusted("the row ranges cover 0 to n; their arithmetic is checked at run time")
+def product(v: Array[float64], flip: bool) -> Array[float64]:
+    n = v.len()
+    mut joined: list[float64] = []
+    with group = TaskGroup():
+        mut tasks: list[Task[list[float64]]] = []
+        for part in range(PARTS):
+            start = n * part // PARTS
+            end = n * (part + 1) // PARTS
+            tasks.append(group.start(product_rows, v.clone(), start, end, flip))
+        match own wait_all(tasks):
+            case WaitAll.Ready(parts):
+                for rows in own parts:
+                    joined.extend(rows)
+            case _:
+                assert false, "a product failed"
+    return Array[float64].from_list(joined, [n])
+
+
+def dot(a: Array[float64], b: Array[float64]) -> float64:
+    mut sum = 0.0
+    for i in range(a.len()):
+        sum += a[i] * b[i]
+    return sum
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+def main():
+    n = to_int(sys.args()[0])
+    mut u = Array[float64].full([n], 1.0)
+    mut v = Array[float64].zeros([n])
+    for _ in range(10):
+        v = product(product(u, false), true)
+        u = product(product(v, false), true)
+    norm = sqrt(dot(u, v) / dot(v, v))
+    print(f"spectral_norm n={n} norm={norm:.9f}")

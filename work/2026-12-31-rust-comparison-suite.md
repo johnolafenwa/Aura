@@ -1,7 +1,7 @@
 # Rust Comparison Suite
 
 Started `benchmarks/rust_suite`: the pass bar, `scripts/bench-rust-suite.py`,
-and two programs. The bar was committed before anything was timed.
+and 19 well-known programs. The bar was committed before anything was timed.
 
 ## Defects Found
 
@@ -38,4 +38,46 @@ Single runs of cut-down copies, built with `--no-verify`:
 - `csv_report` takes 1,300 ms. Making the text takes 94 ms, and with
   `csv.parse` added 1,020 ms, so the standard `csv` module is most of it.
 
+
+The 17 programs added next show more causes. The first three come from small
+probes, the others are not pinned down.
+
+- Matching an enum copies a list held inside it. 2,000 reads of one element
+  take 0.3 s from a list of 2,000 and 1.4 s from a list of 8,000. This hits
+  `rhai_script`.
+- Inserting into a dictionary of classes that is a class field copies the
+  dictionary. 2,000, 4,000 and 8,000 inserts take 0.33, 1.2 and 5.2 s.
+  `redb_store`, `tantivy_search` and `axum_json` have this shape.
+- A `Heap` of a class with a derived order takes 0.48 s for 8,000 pushes and
+  pops, against 9 ms for `Heap[int64]`. This hits `petgraph_dijkstra`.
+- `rapier_pyramid` updates a class that holds a list of copy classes.
+- `rayon_nbody` reads `Array` elements in its inner loop.
+
 Fixing these is speed work, done elsewhere.
+
+## Methods Compared
+
+Every program was read for whether Rust wins by a better method.
+
+- `rapier_pyramid`, `tantivy_search` and `redb_store` did use other methods.
+  Their ordinary Rust now does what the Aura version does. That Rust takes
+  297, 72 and 61 ms, so the method explains little of the gap.
+- `petgraph_dijkstra` keeps distances in a list in Aura and in a hash map in
+  petgraph, which favors Aura. Both use a binary heap.
+- `rhai_script` walks a tree on both sides. Aura turns names into slots first.
+- `axum_json` reads HTTP by hand in Aura, and hyper does more checks.
+
+## More Defects
+
+Each passes or gets past `aura check` and then fails or stalls in
+`aura build` 0.19.0. The programs use the nearest form that builds.
+
+- Passing an element of a list on as `mut` inside a `match` on a `mut` enum
+  fails with AU3002, "invalid MIR payload projection".
+- `for k in range(items[0].points.len())` with a write to
+  `items[0].points[k]` in the body fails with AU2999, "overlaps active shared
+  loan".
+- `(1.0 - 0.75) + x` with a float32 `x` fails with AU2002, "assigns untyped
+  local".
+- Build time doubles or more with each variant that holds `indirect` the enum
+  itself: 2.1, 3.9 and 10.3 s for 7, 8 and 9 variants.
