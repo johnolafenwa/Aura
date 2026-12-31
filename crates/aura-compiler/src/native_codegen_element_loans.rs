@@ -197,8 +197,11 @@ pub(super) fn native_element_loans<'f>(
                 }
                 _ => None,
             };
-            let passed = passed_loan(instruction, &borrowed, &sources)
-                .or_else(|| added_receiver_loan(instruction, &sources));
+            let several = passed_loans(instruction, &borrowed, &sources);
+            let passed = match several.as_slice() {
+                [] => added_receiver_loan(instruction, &sources),
+                [first, ..] => Some(*first),
+            };
             let reborrowed = match instruction {
                 Instruction::ReborrowElement { parent, .. } => Some(parent.as_str()),
                 Instruction::Reborrow { loan, parent, .. } if parents.contains_key(loan) => {
@@ -226,6 +229,7 @@ pub(super) fn native_element_loans<'f>(
                 _ => None,
             };
             let mut allowed_seen = false;
+            let mut others = several.into_iter().skip(1).collect::<Vec<_>>();
             for mention in mentions {
                 let loan = root(mention);
                 let Some((source, mutable)) = sources.get(loan) else {
@@ -292,6 +296,13 @@ pub(super) fn native_element_loans<'f>(
                         || called == Some(loan)
                         || (passed == Some(loan) && dispatches_on_loan(instruction, loan)))
                 {
+                    continue;
+                }
+                // The call's other loans, each named once.
+                if let Some(at) = others.iter().position(|other| *other == mention) {
+                    others.remove(at);
+                    lends.insert(loan.to_string());
+                    reads.insert(loan.to_string());
                     continue;
                 }
                 if allowed_seen || allowed != Some(mention) || mention != loan {
@@ -755,15 +766,16 @@ pub(super) fn block_passed_loans(
     fields
 }
 
-/// The loan `instruction` passes whole to a parameter a function borrows,
-/// when the call names nothing else the loan's list lies in: the callee
+/// The loans `instruction` passes whole to parameters a function borrows,
+/// when the call names nothing else a loan's list lies in: the callee
 /// reaches the list only through what it is passed, so it cannot change
-/// the list while it holds the element's box.
-fn passed_loan<'f>(
+/// the list while it holds the element's box. Two loans of one list, as in
+/// `earlier(rows[i], rows[j])`, are both read-only.
+fn passed_loans<'f>(
     instruction: &'f Instruction,
     borrowed: &impl Fn(&'f Instruction) -> Vec<&'f Operand>,
     sources: &HashMap<String, (String, bool)>,
-) -> Option<&'f str> {
+) -> Vec<&'f str> {
     let Instruction::Assign {
         target,
         value:
@@ -782,36 +794,34 @@ fn passed_loan<'f>(
             },
     } = instruction
     else {
-        return None;
+        return Vec::new();
     };
     // A method of the element's own type borrows the box of a read-only
     // loan only: a mutable loan's call is `called_on_loan`'s.
     let method = matches!(callee, CallTarget::Member { .. });
-    let mut passed = borrowed(instruction)
+    let passed = borrowed(instruction)
         .into_iter()
         .filter_map(|operand| match operand {
             Operand::Place(place) => sources
                 .get(place.as_str())
-                .map(|(source, _)| (place, source)),
+                .map(|(source, mutable)| (place.as_str(), source.as_str(), *mutable)),
             _ => None,
-        });
-    let (loan, source) = passed.next()?;
-    if passed.next().is_some() || root(target) == source {
-        return None;
-    }
-    if method
-        && sources
-            .get(loan.as_str())
-            .is_some_and(|(_, mutable)| *mutable)
-    {
-        return None;
-    }
+        })
+        .collect::<Vec<_>>();
     let mut mentions = Vec::new();
     instruction_place_mentions(instruction, &mut mentions);
-    mentions
-        .iter()
-        .all(|mention| root(mention) != source)
-        .then_some(loan.as_str())
+    let apart = |(index, &(loan, source, mutable)): (usize, &(&str, &str, bool))| {
+        root(target) != source
+            && !(method && mutable)
+            && mentions.iter().all(|mention| root(mention) != source)
+            && passed.iter().enumerate().all(|(other, &(name, from, changes))| {
+                other == index || name != loan && (from != source || !mutable && !changes)
+            })
+    };
+    if !passed.iter().enumerate().all(apart) {
+        return Vec::new();
+    }
+    passed.into_iter().map(|(loan, ..)| loan).collect()
 }
 
 /// Whether `instruction` calls a trait method on the loan `loan` through a
@@ -2044,7 +2054,7 @@ impl FunctionCompiler<'_> {
             DirectType::Opaque(Type::Named(name, _)) if pushes && name == "list" => {
                 LoanTarget::EntryList
             }
-            DirectType::Opaque(Type::Tuple(_)) if self.scalar_tuples.has_loan(loan) => {
+            DirectType::PlainClass(_) if self.scalar_tuples.has_loan(loan) => {
                 LoanTarget::Place(LoanPlace::MapTuple)
             }
             _ => return Ok(false),

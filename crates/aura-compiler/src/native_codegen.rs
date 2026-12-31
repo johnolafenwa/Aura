@@ -557,6 +557,28 @@ struct PlainClassField {
     ty: DirectType,
 }
 
+impl PlainClassType {
+    /// Whether this is the layout of a tuple of numbers: a record whose
+    /// fields are named by position (see `native_codegen_plain_tuples.rs`).
+    fn is_tuple(&self) -> bool {
+        self.class_name.starts_with('(')
+    }
+
+    /// The Aura type the record lays out.
+    fn ty(&self) -> Type {
+        if self.is_tuple() {
+            Type::Tuple(
+                self.fields
+                    .iter()
+                    .map(|field| direct_type_to_type(&field.ty))
+                    .collect(),
+            )
+        } else {
+            Type::named(&self.class_name)
+        }
+    }
+}
+
 impl DirectType {
     /// A number wraps one union field. Its tag and payload travel as the
     /// class's own words, so only its large member holds a reference.
@@ -9808,6 +9830,9 @@ impl<'a> FunctionCompiler<'a> {
                 elements,
                 element_types,
             } => {
+                if let Some(tuple) = self.plain_tuple_literal(elements, element_types, target)? {
+                    return Ok(tuple);
+                }
                 let tuple_type = match target {
                     DirectType::Opaque(Type::Tuple(target_elements)) => {
                         Type::Tuple(target_elements.clone())
@@ -11531,6 +11556,13 @@ impl<'a> FunctionCompiler<'a> {
                 ],
             );
             return Ok(self.owned_opaque_result(inst.results, Type::named("Unknown")));
+        }
+        if left.ty == right.ty
+            && is_comparison_op(op)
+            && !matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
+            && matches!(&left.ty, DirectType::PlainClass(class) if class.is_tuple())
+        {
+            return self.compile_plain_tuple_order(op, &left, &right, span);
         }
         if matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
             && left.ty == right.ty
@@ -18775,7 +18807,13 @@ impl<'a> FunctionCompiler<'a> {
             }
             DirectType::PlainClass(ref class) => {
                 if let Some(record) = self.plain_record(&value.ty)? {
-                    return self.box_plain_record(&record, &value, &class.class_name);
+                    return self.box_plain_record(&record, &value, class);
+                }
+                if class.is_tuple() {
+                    return Err(format!(
+                        "direct backend has no layout for tuple `{}`",
+                        class.class_name
+                    ));
                 }
                 let (class_ptr, class_len) = self.string_constant(class.class_name.as_bytes())?;
                 let init = self.builder.call(
@@ -18940,6 +18978,9 @@ impl<'a> FunctionCompiler<'a> {
             }
         }
         let tuple = self.load_operand(tuple)?;
+        if matches!(tuple.ty, DirectType::PlainClass(_)) {
+            return self.plain_tuple_element(tuple, index, element_type);
+        }
         let tuple = self.ensure_opaque(tuple)?;
         let index = self.builder.iconst(types::I64, index as i64);
         let inst = self.builder.call(
@@ -18968,6 +19009,9 @@ impl<'a> FunctionCompiler<'a> {
             return self.coerce_value(element, &direct_type);
         }
         let tuple = self.load_place(place)?;
+        if matches!(tuple.ty, DirectType::PlainClass(_)) {
+            return self.plain_tuple_element(tuple, index, element_type);
+        }
         let tuple = self.ensure_opaque(tuple)?;
         let index = self.builder.iconst(types::I64, index as i64);
         let inst = self.builder.call(
@@ -27094,10 +27138,14 @@ fn direct_type_inner(
         Type::ReturnedView(_) => None,
         Type::Module(path) => Some(DirectType::Opaque(Type::Module(path.clone()))),
         Type::Tuple(elements) => {
+            let mut parts = Vec::with_capacity(elements.len());
             for element in elements {
-                direct_type_inner(element, classes, visiting)?;
+                parts.push(direct_type_inner(element, classes, visiting)?);
             }
-            Some(DirectType::Opaque(Type::Tuple(elements.clone())))
+            Some(
+                plain_tuples::plain_tuple(ty, parts)
+                    .unwrap_or_else(|| DirectType::Opaque(ty.clone())),
+            )
         }
         Type::Function { .. } | Type::Closure { .. } | Type::Callable(_) => {
             Some(DirectType::Callable(DirectCallableType::new(ty.clone())))
@@ -27575,6 +27623,9 @@ fn box_thunk_value(
             let inst = builder.call(box_unit, &[]);
             Ok(inst.results[0])
         }
+        DirectType::PlainClass(class) if class.is_tuple() => {
+            plain_tuples::box_thunk_tuple(codegen, builder, values, class)
+        }
         DirectType::PlainClass(class) => {
             let instance_empty = builder.import_function(codegen.runtime[RuntimeFn::InstanceEmpty]);
             let instance_set_field_owned =
@@ -27695,6 +27746,9 @@ fn unbox_thunk_value(
             Ok(inst.results)
         }
         DirectType::Scalar(ScalarKind::Unit) => Ok(vec![builder.iconst(types::I64, 0)]),
+        DirectType::PlainClass(class) if class.is_tuple() => {
+            plain_tuples::unbox_thunk_tuple(codegen, builder, raw, class)
+        }
         DirectType::PlainClass(class) => {
             let instance_get_field =
                 builder.import_function(codegen.runtime[RuntimeFn::InstanceGetField]);
@@ -28048,7 +28102,7 @@ fn direct_type_to_type(ty: &DirectType) -> Type {
         DirectType::Fixed(layout) => layout.ty.clone(),
         DirectType::Scalar(ScalarKind::Unit) => Type::Unit,
         DirectType::Scalar(kind) => Type::named(kind.type_name()),
-        DirectType::PlainClass(class) => Type::named(&class.class_name),
+        DirectType::PlainClass(class) => class.ty(),
         DirectType::Union(union) => union.union_type.clone(),
         DirectType::Callable(callable) => callable.signature.clone(),
         DirectType::Opaque(ty) => ty.clone(),
@@ -28172,6 +28226,8 @@ mod cut_appends;
 mod entry_reads;
 #[path = "native_codegen_inline_lends.rs"]
 mod inline_lends;
+#[path = "native_codegen_plain_tuples.rs"]
+mod plain_tuples;
 #[path = "native_codegen_json_walks.rs"]
 mod json_walks;
 #[path = "native_codegen_modular.rs"]

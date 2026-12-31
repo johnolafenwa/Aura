@@ -23471,16 +23471,19 @@ impl<'a> Lowerer<'a> {
                 .infer_expr_type(&argument.value)
                 .expect("checked sort comparator should have a function type");
             let callback = self.lower_expr_at_sequence_point(&argument.value, Some(&callback_ty));
-            self.vec_callback_target(&argument.value, callback)
+            let lent = callback_borrows_arguments(&callback_ty);
+            (self.vec_callback_target(&argument.value, callback), lent)
         });
         let callback = key.map(|argument| {
             let callback_ty = self
                 .infer_expr_type(&argument.value)
                 .expect("checked list.sort key should have a function type");
             let callback = self.lower_expr_at_sequence_point(&argument.value, Some(&callback_ty));
+            let lent = callback_borrows_arguments(&callback_ty);
             let key_ty = callback_result_type(callback_ty)
                 .expect("checked list.sort key should have a callable type");
-            (self.vec_callback_target(&argument.value, callback), key_ty)
+            let target = self.vec_callback_target(&argument.value, callback);
+            (target, lent, key_ty)
         });
         let reverse = reverse
             .map(|argument| {
@@ -23488,17 +23491,17 @@ impl<'a> Lowerer<'a> {
             })
             .unwrap_or(Operand::Bool(false));
         let source = Operand::Place(receiver_place.clone());
-        if let Some(comparator) = comparator {
+        if let Some((comparator, lent)) = comparator {
             self.lower_compared_vec_sort(
                 source,
                 &receiver_place,
                 &element_ty,
-                comparator,
+                (comparator, lent),
                 reverse,
                 span,
                 result,
             );
-        } else if let Some((callback, key_ty)) = callback {
+        } else if let Some((callback, lent, key_ty)) = callback {
             let keys = self.new_typed_temp(Type::Named("list".to_string(), vec![key_ty.clone()]));
             self.emit(Instruction::Assign {
                 target: keys.clone(),
@@ -23511,7 +23514,7 @@ impl<'a> Lowerer<'a> {
                 source.clone(),
                 &receiver_place,
                 &element_ty,
-                callback,
+                (callback, lent),
                 &keys,
                 &key_ty,
                 span,
@@ -24575,6 +24578,11 @@ impl<'a> Lowerer<'a> {
         let Operand::Function { name, .. } = &callback else {
             return CallTarget::Value(callback);
         };
+        // A lambda that captures nothing is a function of the module, so it
+        // is called by name too.
+        if matches!(expr.kind, ExprKind::Lambda { .. }) {
+            return CallTarget::Name(name.clone());
+        }
         match self.resolve_function_value_target(expr) {
             Some((runtime_name, function))
                 if runtime_name == *name
@@ -24582,8 +24590,9 @@ impl<'a> Lowerer<'a> {
                     && function.decl.view_return.is_none()
                     && matches!(
                         function.decl.params.as_slice(),
-                        [param] if param.mode == crate::ast::ParamMode::Default
-                            && !param.keyword_only
+                        [params @ ..] if params.iter().all(|param| {
+                            param.mode == crate::ast::ParamMode::Default && !param.keyword_only
+                        })
                     ) =>
             {
                 CallTarget::Name(runtime_name)
@@ -24598,13 +24607,12 @@ impl<'a> Lowerer<'a> {
         source: Operand,
         receiver_place: &str,
         element_ty: &Type,
-        callback: CallTarget,
+        (callback, lent): (CallTarget, bool),
         keys: &str,
         key_ty: &Type,
         span: Span,
     ) {
-        let root = receiver_place.split('.').next().unwrap_or(receiver_place);
-        if matches!(callback, CallTarget::Name(_)) && !self.view_sources.contains_key(root) {
+        if lent {
             self.lower_lent_vec_key_collection_loop(
                 source,
                 receiver_place,
@@ -24742,16 +24750,14 @@ impl<'a> Lowerer<'a> {
 
         self.switch_to(body);
         let element = self.new_typed_temp(element_ty.clone());
-        self.emit(Instruction::BeginElementLoan {
-            loan: element.clone(),
-            source: receiver_place.to_string(),
-            selector: Operand::Place(index.clone()),
-            projection: String::new(),
-            mutable: false,
+        self.emit_element_loan(
+            &element,
+            receiver_place,
+            Operand::Place(index.clone()),
+            String::new(),
+            false,
             span,
-            checked: true,
-            proved: false,
-        });
+        );
         let key = self.new_typed_temp(key_ty.clone());
         self.emit(Instruction::Assign {
             target: key.clone(),
@@ -33923,6 +33929,18 @@ fn lower_callable_type_ref(
             return_type: *return_type,
         })),
         _ => Type::named("Unknown"),
+    }
+}
+
+/// Whether a callable of type `ty` only borrows each of its arguments, so a
+/// list may lend it elements in place instead of copying them out.
+fn callback_borrows_arguments(ty: &Type) -> bool {
+    let borrows = |param: &FunctionParamContract| param.passing == ReceiverKind::Borrow;
+    match ty {
+        Type::Function { params, .. } => params.iter().all(borrows),
+        Type::Closure { params, .. } => params.iter().all(borrows),
+        Type::Callable(callable) => callable.params.iter().all(borrows),
+        _ => false,
     }
 }
 

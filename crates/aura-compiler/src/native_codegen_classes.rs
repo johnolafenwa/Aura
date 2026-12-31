@@ -1682,6 +1682,10 @@ impl FunctionCompiler<'_> {
         let DirectType::PlainClass(class) = ty else {
             return Ok(None);
         };
+        // A boxed tuple holds its values one by one, not a block.
+        if class.is_tuple() {
+            return Ok(None);
+        }
         let Some(record) = self
             .plain_records
             .class_record(&class.class_name, self.builder.module())?

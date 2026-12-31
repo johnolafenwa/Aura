@@ -274,7 +274,7 @@ fn root(place: &str) -> &str {
 impl FunctionCompiler<'_> {
     /// Finds the scalar tuples of `function` and declares their variables.
     pub(super) fn plan_scalar_tuples(&mut self, function: &MirFunction) {
-        let kinds = function
+        let mut kinds = function
             .local_types
             .iter()
             .filter_map(|local| {
@@ -292,7 +292,7 @@ impl FunctionCompiler<'_> {
                     .collect::<Option<Vec<_>>>()?;
                 let holds = matches!(
                     self.variable_types.get(&local.name),
-                    Some(DirectType::Opaque(Type::Tuple(_)))
+                    Some(DirectType::PlainClass(_))
                 ) && !self.loan_locals.contains(&local.name)
                     && !self
                         .writeback_locals
@@ -306,6 +306,36 @@ impl FunctionCompiler<'_> {
             .collect::<HashMap<_, _>>();
         if kinds.is_empty() {
             return;
+        }
+        // A list keeps such a tuple in place, and its loans are followed as
+        // those of any plain record, so only a dict's entries are read here.
+        let list_loans = function
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .filter_map(|instruction| match instruction {
+                Instruction::BeginElementLoan { source, loan, .. } => {
+                    let dict = matches!(
+                        self.type_of_place(source),
+                        Ok(DirectType::Opaque(Type::Named(name, _))) if name == "dict"
+                    );
+                    (!dict).then_some(loan.as_str())
+                }
+                _ => None,
+            })
+            .collect::<HashSet<_>>();
+        for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
+            match instruction {
+                Instruction::ReadLoan { target, loan } if list_loans.contains(loan.as_str()) => {
+                    kinds.remove(target);
+                }
+                Instruction::WriteLoan { loan, value } if list_loans.contains(loan.as_str()) => {
+                    if let Some(source) = copied(value) {
+                        kinds.remove(source);
+                    }
+                }
+                _ => {}
+            }
         }
         let arities = kinds
             .iter()
