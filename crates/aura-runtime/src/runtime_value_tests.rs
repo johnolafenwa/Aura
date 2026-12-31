@@ -4228,6 +4228,37 @@ fn tcp_connect_to_a_literal_address_reports_refusal_from_the_reactor_wait() {
 }
 
 #[test]
+fn tcp_set_nodelay_changes_the_socket_and_leaves_the_default_alone() {
+    let timeout = StdDuration::from_secs(2);
+    let listener = TcpListenerValue::bind("127.0.0.1:0").expect("tcp bind should succeed");
+    let address = listener.local_addr().expect("listener address");
+    let client =
+        TcpStreamValue::connect(&address, Some(timeout), None).expect("tcp connect should succeed");
+    let served = listener
+        .accept(Some(timeout), None)
+        .expect("tcp accept should succeed");
+    let nodelay = |stream: &TcpStreamValue| {
+        lock_mutex(&stream.inner.stream)
+            .as_ref()
+            .expect("an open stream")
+            .nodelay()
+            .expect("the option can be read")
+    };
+    for stream in [&client, &served] {
+        assert!(!nodelay(stream));
+        stream.set_nodelay(true).expect("the option can be set");
+        assert!(nodelay(stream));
+        stream.set_nodelay(false).expect("the option can be unset");
+        assert!(!nodelay(stream));
+        stream.close();
+        assert_eq!(
+            stream.set_nodelay(true).unwrap_err().kind(),
+            super::closed_resource_error().kind()
+        );
+    }
+}
+
+#[test]
 fn tcp_stream_reads_serve_the_bytes_read_line_read_ahead_in_order() {
     let timeout = StdDuration::from_secs(2);
     let cancellation = CancellationContext::default();

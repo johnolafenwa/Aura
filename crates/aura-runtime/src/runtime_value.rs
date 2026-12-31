@@ -17719,6 +17719,15 @@ impl TcpStreamValue {
         };
         stream.shutdown(Shutdown::Both)
     }
+
+    /// Turns Nagle's algorithm off (`true`) or on (`false`).
+    pub fn set_nodelay(&self, enabled: bool) -> io::Result<()> {
+        let stream = lock_mutex(&self.inner.stream);
+        let Some(stream) = stream.as_ref() else {
+            return Err(closed_resource_error());
+        };
+        stream.set_nodelay(enabled)
+    }
 }
 
 impl UdpDatagramValue {

@@ -212,6 +212,7 @@ resource_ops! {
     TcpStreamPeerAddr => ("net.TcpStream", TcpStreamPeerAddr),
     TcpStreamShutdownRead => ("net.TcpStream", TcpStreamShutdownRead),
     TcpStreamShutdownWrite => ("net.TcpStream", TcpStreamShutdownWrite),
+    TcpStreamSetNodelay => ("net.TcpStream", TcpStreamSetNodelay),
     TcpStreamShutdownBoth => ("net.TcpStream", TcpStreamShutdownBoth),
     TcpStreamClose => ("net.TcpStream", TcpStreamClose),
     UdpSocketSendText => ("net.UdpSocket", UdpSocketSendText),
@@ -344,6 +345,7 @@ impl ResourceOp {
             | TcpStreamFlush
             | TcpStreamShutdownRead
             | TcpStreamShutdownWrite
+            | TcpStreamSetNodelay
             | TcpStreamShutdownBoth
             | UdpSocketSendText
             | UdpSocketSendBytes

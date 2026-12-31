@@ -29518,6 +29518,26 @@ pub extern "C-unwind" fn aura_direct_tcp_stream_shutdown_write(
 }
 
 #[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_tcp_stream_set_nodelay(
+    stream: *mut OpaqueValue,
+    enabled: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        let enabled = expect_bool_value(&unsafe { value_ref(enabled) }, "set_nodelay(...)");
+        match unsafe { value_ref(stream) } {
+            Value::TcpStream(stream) => match stream.set_nodelay(enabled) {
+                Ok(()) => boxed_value(result_ok(Value::Unit)),
+                Err(error) => boxed_value(result_err(io_error(error))),
+            },
+            other => runtime_error(format!(
+                "expected `net.TcpStream`, found `{}`",
+                value_type_name(other)
+            )),
+        }
+    })
+}
+
+#[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_tcp_stream_shutdown_both(
     stream: *mut OpaqueValue,
 ) -> *mut OpaqueValue {

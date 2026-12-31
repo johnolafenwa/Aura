@@ -34991,6 +34991,35 @@ def main():
 }
 
 #[test]
+fn tcp_set_nodelay_checks_its_argument_and_receiver() {
+    let program = |line: &str| {
+        format!(
+            "import io\nimport net\n\ndef run(stream: mut net.TcpStream, shared: net.TcpStream) -> Result[None, io.Error]:\n    {line}\n    return Result.Ok(None)\n"
+        )
+    };
+    for line in [
+        "try stream.set_nodelay(true)",
+        "try stream.set_nodelay(enabled=false)",
+    ] {
+        crate::check_source(&program(line)).expect("set_nodelay takes one bool");
+    }
+    for (line, message) in [
+        (
+            "try stream.set_nodelay(1)",
+            "`set_nodelay` expects `bool`, found",
+        ),
+        ("try stream.set_nodelay()", "enabled"),
+        (
+            "try shared.set_nodelay(true)",
+            "method `set_nodelay` requires a mutable receiver",
+        ),
+    ] {
+        let error = crate::check_source(&program(line)).expect_err(line);
+        assert!(error.message.contains(message), "{line}: {}", error.message);
+    }
+}
+
+#[test]
 fn file_seek_tell_and_truncate_check_their_arguments_and_receivers() {
     crate::check_source(
         r#"import fs

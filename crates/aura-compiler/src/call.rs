@@ -466,6 +466,8 @@ const FILE_SEEK_PARAMS: [BuiltinParam; 1] =
     [builtin_param!(required, "offset", ReceiverKind::Borrow)];
 const FILE_TRUNCATE_PARAMS: [BuiltinParam; 1] =
     [builtin_param!(required, "size", ReceiverKind::Borrow)];
+const SET_NODELAY_PARAMS: [BuiltinParam; 1] =
+    [builtin_param!(required, "enabled", ReceiverKind::Borrow)];
 const MAX_LINES_PARAMS: [BuiltinParam; 1] =
     [builtin_param!(required, "max_lines", ReceiverKind::Borrow)];
 const VALUE_TIMEOUT_PARAMS: [BuiltinParam; 2] = [
@@ -1432,6 +1434,7 @@ pub enum BuiltinMember {
     TcpStreamPeerAddr,
     TcpStreamShutdownRead,
     TcpStreamShutdownWrite,
+    TcpStreamSetNodelay,
     TcpStreamShutdownBoth,
     TcpStreamClose,
     UdpSocketSendText,
@@ -1836,6 +1839,7 @@ impl BuiltinMember {
             ("net.TcpStream", "peer_addr") => Some(Self::TcpStreamPeerAddr),
             ("net.TcpStream", "shutdown_read") => Some(Self::TcpStreamShutdownRead),
             ("net.TcpStream", "shutdown_write") => Some(Self::TcpStreamShutdownWrite),
+            ("net.TcpStream", "set_nodelay") => Some(Self::TcpStreamSetNodelay),
             ("net.TcpStream", "shutdown_both") => Some(Self::TcpStreamShutdownBoth),
             ("net.TcpStream", "close") => Some(Self::TcpStreamClose),
             ("net.UdpSocket", "send_text") => Some(Self::UdpSocketSendText),
@@ -2102,6 +2106,7 @@ impl BuiltinMember {
             Self::TcpStreamPeerAddr => "peer_addr",
             Self::TcpStreamShutdownRead => "shutdown_read",
             Self::TcpStreamShutdownWrite => "shutdown_write",
+            Self::TcpStreamSetNodelay => "set_nodelay",
             Self::TcpStreamShutdownBoth => "shutdown_both",
             Self::TcpStreamClose => "close",
             Self::UdpSocketSendText => "send_text",
@@ -2396,6 +2401,7 @@ impl BuiltinMember {
             Self::TcpStreamPeerAddr => "peer_addr() -> Result[str, io.Error]",
             Self::TcpStreamShutdownRead => "shutdown_read() -> Result[None, io.Error]",
             Self::TcpStreamShutdownWrite => "shutdown_write() -> Result[None, io.Error]",
+            Self::TcpStreamSetNodelay => "set_nodelay(enabled: bool) -> Result[None, io.Error]",
             Self::TcpStreamShutdownBoth => "shutdown_both() -> Result[None, io.Error]",
             Self::TcpStreamClose => "close() -> None",
             Self::UdpSocketSendText => "send_text(address: str, text: str, timeout: Duration = ...) -> Result[None, io.Error]",
@@ -2896,6 +2902,7 @@ impl BuiltinMember {
             Self::TcpStreamPeerAddr => "Returns the connected peer address for the TCP stream.",
             Self::TcpStreamShutdownRead => "Shuts down the read half of the TCP stream.",
             Self::TcpStreamShutdownWrite => "Shuts down the write half of the TCP stream.",
+            Self::TcpStreamSetNodelay => "Turns Nagle's algorithm off (`true`) or back on (`false`). While it is off, a small write is sent at once instead of waiting for the peer to acknowledge the write before it.",
             Self::TcpStreamShutdownBoth => "Shuts down both halves of the TCP stream.",
             Self::TcpStreamClose => "Closes the TCP stream handle.",
             Self::UdpSocketSendText => "Sends UTF-8 text to a UDP address.",
@@ -3327,6 +3334,9 @@ impl BuiltinMember {
             Self::FileTruncate => {
                 BuiltinCallShape::fixed(&FILE_TRUNCATE_PARAMS, CallConvention::PositionalOrNamed)
             }
+            Self::TcpStreamSetNodelay => {
+                BuiltinCallShape::fixed(&SET_NODELAY_PARAMS, CallConvention::PositionalOrNamed)
+            }
             Self::FileReadLines => {
                 BuiltinCallShape::fixed(&MAX_LINES_PARAMS, CallConvention::PositionalOrNamed)
             }
@@ -3513,6 +3523,7 @@ impl BuiltinMember {
                 | Self::TcpStreamFlush
                 | Self::TcpStreamShutdownRead
                 | Self::TcpStreamShutdownWrite
+                | Self::TcpStreamSetNodelay
                 | Self::TcpStreamShutdownBoth
                 | Self::TcpStreamClose
                 | Self::UdpSocketSendText

@@ -8137,6 +8137,7 @@ fn analysis_builtin_member_types_cover_io_network_and_process_surfaces() {
         "shutdown_read",
         "shutdown_write",
         "shutdown_both",
+        "set_nodelay",
     ] {
         assert_member_type("net.TcpStream", field, result(Type::Unit, io_error.clone()));
     }

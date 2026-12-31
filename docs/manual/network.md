@@ -92,7 +92,13 @@ If cancellation or expiry happens before the pool accepts the work, the work is 
 | `shutdown_read` | `shutdown_read() -> Result[None, io.Error]` | Shuts down the read half. |
 | `shutdown_write` | `shutdown_write() -> Result[None, io.Error]` | Shuts down the write half. |
 | `shutdown_both` | `shutdown_both() -> Result[None, io.Error]` | Shuts down both halves. |
+| `set_nodelay` | `set_nodelay(enabled: bool) -> Result[None, io.Error]` | `true` sends every write at once. `false`, the state of a new stream, lets the system hold a small write back until the peer has acknowledged the one before it (Nagle's algorithm). |
 | `close` | `close() -> None` | Closes the stream handle. |
+
+A request made of several small writes can wait about 40 ms for that
+acknowledgement. Call `set_nodelay(true)` on both sides of a connection that
+exchanges small messages, or put each message in one write. The HTTP client and
+server do this for their own connections.
 
 Example echo handler:
 

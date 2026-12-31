@@ -13982,6 +13982,9 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
             "tcp-shutdown-write-type" => {
                 super::aura_direct_tcp_stream_shutdown_write(bool_value(true));
             }
+            "tcp-nodelay-type" => {
+                super::aura_direct_tcp_stream_set_nodelay(bool_value(true), bool_value(true));
+            }
             "tcp-shutdown-both-type" => {
                 super::aura_direct_tcp_stream_shutdown_both(bool_value(true));
             }
@@ -15319,6 +15322,7 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
             "tcp-shutdown-write-type",
             "expected `net.TcpStream`, found `bool`",
         ),
+        ("tcp-nodelay-type", "expected `net.TcpStream`, found `bool`"),
         (
             "tcp-shutdown-both-type",
             "expected `net.TcpStream`, found `bool`",
@@ -25650,6 +25654,10 @@ fn direct_tcp_wrappers_cover_stream_reads_at_end_of_stream_and_closed_resources(
         "abc"
     );
     server.join().expect("tcp server thread should join");
+    expect_result_ok_unit(super::aura_direct_tcp_stream_set_nodelay(
+        client_ptr,
+        bool_value(true),
+    ));
     assert!(coverage_is_none(expect_result_ok_payload(
         super::aura_direct_tcp_stream_read_line(client_ptr, duration_value(5_000)),
     )));
@@ -25667,6 +25675,10 @@ fn direct_tcp_wrappers_cover_stream_reads_at_end_of_stream_and_closed_resources(
     )));
     expect_unit(super::aura_direct_tcp_stream_close(client_ptr));
     let timeout = || duration_value(1_000);
+    expect_result_err_payload(super::aura_direct_tcp_stream_set_nodelay(
+        client_ptr,
+        bool_value(true),
+    ));
     // A closed stream fails, and the failure word holds the `Result.Err`.
     assert!(
         super::aura_direct_tcp_stream_read_line_try(client_ptr, timeout(), &mut failure).is_null()
