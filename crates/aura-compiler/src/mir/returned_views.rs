@@ -96,7 +96,7 @@ fn callee_name(callee: &CallTarget) -> Option<&str> {
     }
 }
 
-fn split_place(place: &str) -> (&str, &str) {
+pub(super) fn split_place(place: &str) -> (&str, &str) {
     place.split_once('.').unwrap_or((place, ""))
 }
 
@@ -248,7 +248,7 @@ fn returned(function: &MirFunction, block: &BasicBlock, value: &Operand) -> Opti
     None
 }
 
-fn local_type<'f>(function: &'f MirFunction, place: &str) -> Option<&'f Type> {
+pub(super) fn local_type<'f>(function: &'f MirFunction, place: &str) -> Option<&'f Type> {
     function
         .local_types
         .iter()
@@ -460,7 +460,7 @@ fn reads_only(instruction: &Instruction, root: &str) -> bool {
 
 /// The type of the field `path` inside a value of type `ty`, when every
 /// class on the way has no type parameters.
-fn field_type(
+pub(super) fn field_type(
     ty: &Type,
     path: &str,
     fields: &BTreeMap<String, Vec<MirClassField>>,

@@ -1,0 +1,6 @@
+error[AU4003]: dict key `b` was not present
+ --> crates/aura-compiler/tests/fixtures/run-fail/dict_list_mut_loop_missing_key.au:2:28
+  |
+2 |     for value in mut table[key]:
+  |                            ^
+  = note: Aura call chain (innermost first): add at 1:1 -> main at 6:1

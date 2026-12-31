@@ -451,3 +451,7 @@ fn expand_in(function: &mut MirFunction, methods: &BTreeMap<String, Small>) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "small_methods_tests.rs"]
+mod tests;

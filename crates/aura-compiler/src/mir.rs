@@ -1,5 +1,6 @@
 mod array_maps;
 mod generator_reductions;
+mod loop_entry_loans;
 mod module_state;
 mod regex_lengths;
 mod regex_offsets;
@@ -11506,6 +11507,7 @@ pub fn lower_with_proved_checks<E>(
     regex_lengths::specialize(&mut module);
     array_maps::expand(&mut module);
     returned_views::expand(&mut module);
+    loop_entry_loans::hoist(&mut module);
     static_callables::specialize(&mut module);
     if !SOURCE_LOCATIONS.with(std::cell::Cell::get) && !KEEP_SMALL_CALLS.with(std::cell::Cell::get)
     {
@@ -11526,6 +11528,7 @@ fn make_explicit(program: &Program, mut module: MirModule) -> MirModule {
     regex_lengths::specialize(&mut module);
     array_maps::expand(&mut module);
     returned_views::expand(&mut module);
+    loop_entry_loans::hoist(&mut module);
     static_callables::specialize(&mut module);
     if !SOURCE_LOCATIONS.with(std::cell::Cell::get) && !KEEP_SMALL_CALLS.with(std::cell::Cell::get)
     {
