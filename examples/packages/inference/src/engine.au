@@ -2,8 +2,8 @@
 import model
 import tensor
 from model import Cache, Model
-from step import Limits, Runner, Sampling, Step
-from tensor import Device, Tensor
+from step import Limits, Runner, Sampling, Step, filled, get, within
+from tensor import Device, PageTable, Tensor
 
 
 public class Settings:
@@ -16,6 +16,141 @@ public class Settings:
     public wanted_sizes: list[int64]
     public row_count: int64
 
+    invariant 1 <= self.page_count and self.page_count <= 0x1000000
+    invariant 1 <= self.page_tokens and self.page_tokens <= 4096
+    invariant 1 <= self.longest_context and self.longest_context <= 0x1000000
+    invariant forall(size in self.token_sizes, 1 <= size and size <= 65536)
+    invariant forall(size in self.wanted_sizes, 1 <= size and size <= 65536)
+    invariant 1 <= self.row_count and self.row_count <= 4096
+
+
+class Inputs:
+    """The numbers of a step that go to the device beside its page table."""
+
+    # The ids that are known, one for each token, and where the id of each
+    # token is in the ids of the step before followed by `known`.
+    known: list[int64]
+    places: list[int64]
+    # The temperature and top-p of each wanted token, then its top-k, seed
+    # and position.
+    limits: list[float32]
+    choices: list[int64]
+
+
+def inputs_of(step: Step, most_wanted: int64) -> Inputs:
+    """Lists the numbers of `step` in the order the device reads them."""
+    requires len(step.tokens) <= 65536 and len(step.wanted) <= 65536
+    requires 1 <= most_wanted and most_wanted <= 65536
+    requires step.carried <= most_wanted
+    requires 1 <= step.vocabulary and step.vocabulary <= 0x1000000
+    ensures len(result.known) == len(step.tokens)
+    ensures len(result.places) == len(step.tokens)
+    ensures within(result.places, 0, most_wanted + len(step.tokens))
+    ensures within(result.known, 0, step.vocabulary)
+    ensures len(result.limits) == 2 * len(step.wanted)
+    ensures len(result.choices) == 3 * len(step.wanted)
+    reveal within
+    mut known = list[int64]()
+    mut places = list[int64]()
+    while len(known) < len(step.tokens):
+        invariant len(known) <= len(step.tokens) and len(places) == len(known)
+        invariant within(places, 0, most_wanted + len(step.tokens))
+        invariant within(known, 0, step.vocabulary)
+        at = len(known)
+        token = get(step.tokens, at, -step.carried, step.vocabulary)
+        if token < 0:
+            places.append(-1 - token)
+            known.append(0)
+        else:
+            places.append(most_wanted + at)
+            known.append(token)
+    mut limits = list[float32]()
+    mut choices = list[int64]()
+    mut at = 0
+    while at < len(step.wanted):
+        invariant 0 <= at and at <= len(step.wanted)
+        invariant len(limits) == 2 * at and len(choices) == 3 * at
+        place = get(step.wanted, at, 0, len(step.tokens))
+        view how = step.sampling[at]
+        limits.append(how.temperature)
+        limits.append(how.top_p)
+        choices.append(how.top_k)
+        choices.append(how.seed)
+        choices.append(step.positions[place])
+        at += 1
+    return Inputs(known=known, places=places, limits=limits, choices=choices)
+
+
+def spread(wanted: int64, size: int64) -> list[int64]:
+    """The places 0 to `wanted - 1`, then the last of them again, `size` in
+    all."""
+    requires 1 <= wanted and wanted <= size and size <= 65536
+    ensures len(result) == size
+    ensures forall(place in result, 0 <= place and place < wanted)
+    mut places = list[int64]()
+    while len(places) < size:
+        invariant len(places) <= size
+        invariant forall(place in places, 0 <= place and place < wanted)
+        at = len(places)
+        places.append(min(at, wanted - 1))
+    return places
+
+
+def filler(count: int64, wanted: int64, sizes: Limits) -> Step:
+    """A step of one shape that belongs to no text."""
+    requires 1 <= count and count <= 65536 and 1 <= wanted and wanted <= 65536
+    requires 1 <= sizes.row_count and sizes.row_count <= 4096
+    requires 1 <= sizes.pages_per_row and sizes.pages_per_row <= 4096
+    requires 1 <= sizes.vocabulary and 1 <= sizes.page_count
+    ensures len(result.tokens) == count and len(result.wanted) == wanted
+    reveal within
+    mut sampling = list[Sampling]()
+    while len(sampling) < wanted:
+        invariant len(sampling) <= wanted
+        sampling.append(Sampling(temperature=0.0, top_p=1.0, top_k=0, seed=0))
+    return Step(
+        tokens=filled(list[int64](), count, 0, 0, sizes.vocabulary),
+        rows=filled(list[int64](), count, -1, -1, sizes.row_count),
+        positions=filled(list[int64](), count, 0, 0, 16 * sizes.pages_per_row),
+        pages=filled(
+            list[int64](),
+            sizes.row_count * sizes.pages_per_row,
+            -1,
+            -1,
+            sizes.page_count,
+        ),
+        wanted=filled(list[int64](), wanted, 0, 0, count),
+        sampling=sampling,
+        vocabulary=sizes.vocabulary,
+        page_count=sizes.page_count,
+        row_count=sizes.row_count,
+        pages_per_row=sizes.pages_per_row,
+        carried=0,
+    )
+
+
+def copy_of(sizes: Limits) -> Limits:
+    ensures result.vocabulary == sizes.vocabulary and result.page_count == sizes.page_count and result.page_tokens == sizes.page_tokens
+    ensures result.row_count == sizes.row_count and result.pages_per_row == sizes.pages_per_row
+    return Limits(
+        vocabulary=sizes.vocabulary,
+        page_count=sizes.page_count,
+        page_tokens=sizes.page_tokens,
+        longest_context=sizes.longest_context,
+        ends=sizes.ends.copy(),
+        token_sizes=sizes.token_sizes.copy(),
+        wanted_sizes=sizes.wanted_sizes.copy(),
+        row_count=sizes.row_count,
+        pages_per_row=sizes.pages_per_row,
+    )
+
+
+def ids(values: list[int64], device: Device) -> Tensor[int64]:
+    return Tensor[int64].from_array(
+        Array[int64].from_list(values, [len(values)]),
+        device,
+    )
+
 
 public class Engine:
     """A model, its cache, and the steps that are running."""
@@ -24,7 +159,7 @@ public class Engine:
     cache: Cache
     sizes: Limits
     device: Device
-    # The ids of the newest step, always `most_wanted` of them, so that the
+    # The ids of the oldest step, always `most_wanted` of them, so that the
     # work of a step has one shape whatever step was before it.
     last: Tensor[int64]
     most_wanted: int64
@@ -34,34 +169,159 @@ public class Engine:
     # The kernels that were compiled before the first step.
     prepared: int64
 
+    invariant 0 <= self.prepared
+    invariant 1 <= self.most_wanted and self.most_wanted <= 65536
+    invariant 1 <= self.sizes.vocabulary and self.sizes.vocabulary <= 0x1000000
+    invariant 1 <= self.sizes.page_count and self.sizes.page_count <= 0x1000000 and 1 <= self.sizes.page_tokens
+    invariant 1 <= self.sizes.row_count and self.sizes.row_count <= 4096
+    invariant 1 <= self.sizes.pages_per_row and self.sizes.pages_per_row <= 4096
+    invariant len(self.running) == len(self.wanted)
+    invariant forall(count in self.wanted, 1 <= count and count <= self.most_wanted)
+
+    # The last `ensures` is a class invariant. It is written out for `begin`,
+    # which does not get the invariants from this call.
+    @allow("vacuous-ensures")
+    @trusted(
+        "the runtime checks the shape of every tensor. The verifier does not model `index_select`, or what the parts of a model hold"
+    )
+    def start(mut self, step: Step, inputs: Inputs, table: PageTable):
+        """Hands the work of a step to the device, and does not wait."""
+        requires 1 <= len(step.tokens) and 1 <= len(step.wanted)
+        requires len(step.wanted) <= self.most_wanted
+        ensures self.most_wanted == old(self.most_wanted)
+        ensures self.prepared == old(self.prepared)
+        ensures len(self.wanted) == len(old(self.wanted)) + 1
+        ensures len(self.running) == len(self.wanted)
+        ensures forall(count in self.wanted, 1 <= count and count <= self.most_wanted)
+        device = self.device
+        count = len(step.wanted)
+        tokens = tensor.cat(
+            [self.last.clone(), ids(inputs.known, device)]
+        ).index_select(0, ids(inputs.places, device))
+        hidden = model.hidden_rows(
+            self.model,
+            self.cache,
+            tokens,
+            ids(step.positions, device),
+            table,
+        )
+        picked = tensor.sample(
+            model.scores_of(
+                self.model,
+                hidden.index_select(0, ids(step.wanted, device)),
+            ),
+            Tensor[float32].from_array(
+                Array[float32].from_list(inputs.limits, [count, 2]),
+                device,
+            ),
+            Tensor[int64].from_array(
+                Array[int64].from_list(inputs.choices, [count, 3]),
+                device,
+            ),
+        )
+        self.last = picked.index_select(0, ids(spread(count, self.most_wanted), device))
+        tensor.start([self.last.clone()])
+        self.running.append(self.last.clone())
+        self.wanted.append(count)
+
+    @trusted(
+        "it runs `begin` and `finish` on steps whose sizes come from `self.sizes`; the verifier does not follow the parts of the engine through the two loops"
+    )
     def prepare(mut self) -> Result[None, str]:
-        """Runs one step of each shape, of filler tokens alone."""
-        page_places = self.sizes.row_count * self.sizes.pages_per_row
+        """Runs one step of each shape, of filler tokens alone, so that no
+        later step waits for a kernel."""
+        ensures match result:
+            case Ok(_): true
+            case Err(message): message != ""
         for count in self.sizes.token_sizes.copy():
             for wanted in self.sizes.wanted_sizes.copy():
-                if wanted <= count:
-                    try self.begin(
-                        Step(
-                            tokens=[0] * count,
-                            rows=[-1] * count,
-                            positions=[0] * count,
-                            pages=[-1] * page_places,
-                            wanted=[0] * wanted,
-                            sampling=[Sampling(temperature=0.0, top_p=1.0, top_k=0, seed=0) for _ in range(wanted)],
-                        )
-                    )
+                if 1 <= wanted and wanted <= count and count <= 65536:
+                    step = filler(count, wanted, self.sizes)
+                    try self.begin(step)
                     try self.finish()
         self.prepared = tensor.compiled_plans()
         return Result.Ok(None)
 
 
-public def make_engine(folder: str, settings: Settings, device: Device) -> Result[Engine, str]:
+impl Runner for Engine:
+    def limits(self) -> Limits:
+        ensures result.vocabulary == self.sizes.vocabulary and result.pages_per_row == self.sizes.pages_per_row
+        return copy_of(self.sizes)
+
+    def begin(mut self, step: Step) -> Result[None, str]:
+        ensures match result:
+            case Ok(_): len(self.wanted) >= 1
+            case Err(message): message != ""
+        count = len(step.tokens)
+        wanted = len(step.wanted)
+        if count < 1 or count > 65536 or wanted < 1 or wanted > self.most_wanted or count not in self.sizes.token_sizes or wanted not in self.sizes.wanted_sizes:
+            return Result.Err("a step needs one of the shapes the engine was made for")
+        if step.vocabulary != self.sizes.vocabulary or step.page_count != self.sizes.page_count or step.pages_per_row != self.sizes.pages_per_row or step.carried > self.most_wanted:
+            return Result.Err("a step needs the sizes the engine was made for")
+        if len(self.running) >= 2:
+            return Result.Err("two steps are running already")
+        match tensor.page_table(
+            step.rows,
+            step.positions,
+            step.pages,
+            self.sizes.pages_per_row,
+            self.sizes.page_tokens,
+            self.sizes.page_count,
+            self.device,
+        ):
+            case Result.Ok(table):
+                inputs = inputs_of(step, self.most_wanted)
+                self.start(step, inputs, table)
+                return Result.Ok(None)
+            case Result.Err(problem):
+                return Result.Err(problem.clone())
+
+    def finish(mut self) -> Result[list[int64], str]:
+        ensures match result:
+            case Ok(found): len(found) <= self.most_wanted
+            case Err(message): message != ""
+        if len(self.running) == 0:
+            return Result.Err("no step is running")
+        oldest = self.running.pop(0)
+        found = oldest.to_array()
+        wanted = self.wanted.pop(0)
+        if found.shape() != [self.most_wanted]:
+            return Result.Err("the device gave ids of another shape")
+        mut picked = list[int64]()
+        while len(picked) < wanted:
+            invariant len(picked) <= wanted and wanted <= self.most_wanted
+            invariant found.shape() == [self.most_wanted]
+            at = len(picked)
+            picked.append(found[at])
+        return Result.Ok(picked)
+
+    def compiles(self) -> int64:
+        return tensor.compiled_plans() - self.prepared
+
+
+@trusted(
+    "it puts the engine together from parts that were checked when they were made, with no step running; the verifier does not follow the parts of a model from one object into another"
+)
+public def make_engine(
+    folder: str,
+    settings: Settings,
+    device: Device,
+) -> Result[Engine, str]:
     """Loads the model in `folder` and compiles every shape of step it can
     be asked for."""
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
+    pages_per_row = (
+        settings.longest_context + settings.page_tokens - 1
+    ) // settings.page_tokens
+    if pages_per_row < 1 or pages_per_row > 4096:
+        return Result.Err("a text can have at most 4096 pages")
     tensor.set_grad_enabled(false)
     loaded = try model.load_model(folder, settings.longest_context, device)
     mut most_wanted = 1
     for size in settings.wanted_sizes:
+        invariant 1 <= most_wanted and most_wanted <= 65536
         most_wanted = max(most_wanted, size)
     sizes = Limits(
         vocabulary=loaded.config.vocabulary,
@@ -72,9 +332,14 @@ public def make_engine(folder: str, settings: Settings, device: Device) -> Resul
         token_sizes=settings.token_sizes.copy(),
         wanted_sizes=settings.wanted_sizes.copy(),
         row_count=settings.row_count,
-        pages_per_row=(settings.longest_context + settings.page_tokens - 1) // settings.page_tokens,
+        pages_per_row=pages_per_row,
     )
-    cache = model.make_cache(loaded.config, settings.page_count, settings.page_tokens, device)
+    cache = model.make_cache(
+        loaded.config,
+        settings.page_count,
+        settings.page_tokens,
+        device,
+    )
     mut engine = Engine(
         model=loaded,
         cache=cache,
@@ -88,78 +353,3 @@ public def make_engine(folder: str, settings: Settings, device: Device) -> Resul
     )
     try engine.prepare()
     return Result.Ok(engine)
-
-
-def ids(values: list[int64], device: Device) -> Tensor[int64]:
-    return Tensor[int64].from_array(Array[int64].from_list(values, [len(values)]), device)
-
-
-impl Runner for Engine:
-    def limits(self) -> Limits:
-        return Limits(
-            vocabulary=self.sizes.vocabulary,
-            page_count=self.sizes.page_count,
-            page_tokens=self.sizes.page_tokens,
-            longest_context=self.sizes.longest_context,
-            ends=self.sizes.ends.copy(),
-            token_sizes=self.sizes.token_sizes.copy(),
-            wanted_sizes=self.sizes.wanted_sizes.copy(),
-            row_count=self.sizes.row_count,
-            pages_per_row=self.sizes.pages_per_row,
-        )
-
-    def begin(mut self, step: Step) -> Result[None, str]:
-        count = len(step.tokens)
-        wanted = len(step.wanted)
-        if count not in self.sizes.token_sizes or wanted not in self.sizes.wanted_sizes or len(step.sampling) != wanted:
-            return Result.Err("a step needs one of the shapes the engine was made for")
-        if len(self.running) >= 2:
-            return Result.Err("two steps are running already")
-        table = try tensor.page_table(step.rows, step.positions, step.pages, self.sizes.pages_per_row, self.sizes.page_tokens, self.sizes.page_count, self.device)
-        # An id the step before picked is read from its result on the
-        # device: entry `j` of it, or past its end a known id.
-        mut places = list[int64]()
-        mut known = list[int64]()
-        for token in step.tokens:
-            if token >= self.sizes.vocabulary or token < 0 - self.most_wanted:
-                return Result.Err(f"the model has no token {token}")
-            places.append(-1 - token if token < 0 else self.most_wanted + len(known))
-            known.append(max(token, 0))
-        mut limits = list[float32]()
-        mut choices = list[int64]()
-        for at in range(wanted):
-            view how = step.sampling[at]
-            place = step.wanted[at]
-            if place < 0 or place >= count:
-                return Result.Err(f"the step has no token {place}")
-            limits.append(how.temperature)
-            limits.append(how.top_p)
-            choices.append(how.top_k)
-            choices.append(how.seed)
-            choices.append(step.positions[place])
-        tokens = tensor.cat([self.last.clone(), ids(known, self.device)]).index_select(0, ids(places, self.device))
-        hidden = model.hidden_rows(self.model, self.cache, tokens, ids(step.positions, self.device), table)
-        rows = hidden.index_select(0, ids(step.wanted, self.device))
-        picked = tensor.sample(
-            model.scores_of(self.model, rows),
-            Tensor[float32].from_array(Array[float32].from_list(limits, [wanted, 2]), self.device),
-            Tensor[int64].from_array(Array[int64].from_list(choices, [wanted, 3]), self.device),
-        )
-        spread = [min(at, wanted - 1) for at in range(self.most_wanted)]
-        self.last = picked.index_select(0, ids(spread, self.device))
-        # The cache is part of the work, so that what the step wrote does
-        # not wait for the next one.
-        tensor.start([self.last.clone()])
-        self.running.append(self.last.clone())
-        self.wanted.append(wanted)
-        return Result.Ok(None)
-
-    def finish(mut self) -> Result[list[int64], str]:
-        if len(self.running) == 0:
-            return Result.Err("no step is running")
-        found = self.running.pop(0).to_array()
-        wanted = self.wanted.pop(0)
-        return Result.Ok([found[at] for at in range(wanted)])
-
-    def compiles(self) -> int64:
-        return tensor.compiled_plans() - self.prepared

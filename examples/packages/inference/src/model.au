@@ -11,6 +11,9 @@ class Weight:
 
     matrix: Tensor[bfloat16]
 
+    @trusted(
+        "the runtime checks the shape of every tensor. The verifier does not model `matmul` of a transposed matrix"
+    )
     def apply(self, x: Tensor[bfloat16]) -> Tensor[bfloat16]:
         return x.matmul(self.matrix.transpose())
 
@@ -50,7 +53,18 @@ public class Cache:
     values: list[Tensor[bfloat16]]
 
 
-public def make_cache(config: Config, page_count: int64, page_tokens: int64, device: Device) -> Cache:
+@trusted(
+    "the runtime checks the shape of every tensor. The verifier does not model `expand`"
+)
+public def make_cache(
+    config: Config,
+    page_count: int64,
+    page_tokens: int64,
+    device: Device,
+) -> Cache:
+    """An empty cache of `page_count` pages for each layer."""
+    requires page_count >= 1 and page_tokens >= 1
+    ensures len(result.keys) == config.layers and len(result.values) == config.layers
     mut keys = list[Tensor[bfloat16]]()
     mut values = list[Tensor[bfloat16]]()
     shape = [page_count, config.cache_heads, page_tokens, config.head_width]
@@ -64,16 +78,36 @@ public def make_cache(config: Config, page_count: int64, page_tokens: int64, dev
     return Cache(keys=keys, values=values)
 
 
-def heads_of(x: Tensor[bfloat16], tokens: int64, heads: int64, width: int64, norm: Tensor[bfloat16] | None, epsilon: float64) -> Tensor[bfloat16]:
+@trusted(
+    "the runtime checks the shape of every tensor. The verifier does not model `reshape` with sizes that come from a file"
+)
+def heads_of(
+    x: Tensor[bfloat16],
+    tokens: int64,
+    heads: int64,
+    width: int64,
+    norm: Tensor[bfloat16] | None,
+    epsilon: float64,
+) -> Tensor[bfloat16]:
     split = x.reshape([tokens, heads, width])
     if norm is None:
         return split
     return tensor.rms_norm(split, norm, epsilon)
 
 
-public def hidden_rows(model: Model, cache: mut Cache, tokens: Tensor[int64], positions: Tensor[int64], table: PageTable) -> Tensor[bfloat16]:
+@trusted(
+    "the runtime checks the shape of every tensor. The verifier does not model what the parts of a model hold"
+)
+public def hidden_rows(
+    model: Model,
+    cache: mut Cache,
+    tokens: Tensor[int64],
+    positions: Tensor[int64],
+    table: PageTable,
+) -> Tensor[bfloat16]:
     """The last hidden row of each token of a step. The keys and values of
     the tokens are written to `cache`."""
+    ensures result.shape() == [tokens.len(), model.config.hidden]
     count = tokens.len()
     sizes = model.config
     epsilon = sizes.norm_epsilon
@@ -81,17 +115,44 @@ public def hidden_rows(model: Model, cache: mut Cache, tokens: Tensor[int64], po
     for at in range(len(model.layers)):
         view layer = model.layers[at]
         normed = tensor.rms_norm(hidden, layer.before_attention, epsilon)
-        query = heads_of(layer.query.apply(normed), count, sizes.heads, sizes.head_width, layer.query_norm, epsilon)
-        key = heads_of(layer.key.apply(normed), count, sizes.cache_heads, sizes.head_width, layer.key_norm, epsilon)
-        value = layer.value.apply(normed).reshape([count, sizes.cache_heads, sizes.head_width])
+        query = heads_of(
+            layer.query.apply(normed),
+            count,
+            sizes.heads,
+            sizes.head_width,
+            layer.query_norm,
+            epsilon,
+        )
+        key = heads_of(
+            layer.key.apply(normed),
+            count,
+            sizes.cache_heads,
+            sizes.head_width,
+            layer.key_norm,
+            epsilon,
+        )
+        value = layer.value.apply(normed).reshape(
+            [count, sizes.cache_heads, sizes.head_width]
+        )
         # The first cache of the lists is this layer's. It goes to their end
         # again, so after the last layer they are in order.
-        keys = tensor.write_pages(cache.keys.pop(0), model.turns.rotate(key, positions), table)
+        keys = tensor.write_pages(
+            cache.keys.pop(0),
+            model.turns.rotate(key, positions),
+            table,
+        )
         values = tensor.write_pages(cache.values.pop(0), value, table)
-        mixed = tensor.paged_attention(model.turns.rotate(query, positions), keys, values, table)
+        mixed = tensor.paged_attention(
+            model.turns.rotate(query, positions),
+            keys,
+            values,
+            table,
+        )
         cache.keys.append(keys)
         cache.values.append(values)
-        attended = hidden + layer.output.apply(mixed.reshape([count, sizes.heads * sizes.head_width]))
+        attended = hidden + layer.output.apply(
+            mixed.reshape([count, sizes.heads * sizes.head_width])
+        )
         inner = tensor.rms_norm(attended, layer.before_inner, epsilon)
         gate = layer.gate.apply(inner)
         opened = gate * gate.sigmoid() * layer.up.apply(inner)
@@ -99,8 +160,12 @@ public def hidden_rows(model: Model, cache: mut Cache, tokens: Tensor[int64], po
     return hidden
 
 
+@trusted(
+    "the runtime checks the shape of every tensor. The verifier does not model what the parts of a model hold"
+)
 public def scores_of(model: Model, hidden: Tensor[bfloat16]) -> Tensor[bfloat16]:
     """The score of every id of the vocabulary after each hidden row."""
+    ensures len(result.shape()) == len(hidden.shape())
     normed = tensor.rms_norm(hidden, model.final_norm, model.config.norm_epsilon)
     return model.scores.apply(normed)
 
@@ -114,6 +179,9 @@ class Files:
     device: Device
 
     def load(self, name: str) -> Result[Tensor[bfloat16], str]:
+        ensures match result:
+            case Ok(_): true
+            case Err(message): message != ""
         mut file = "model.safetensors"
         match self.places.get(name):
             case Lookup.Found(place):
@@ -123,9 +191,15 @@ class Files:
         return tensor.load_bfloat16(f"{self.folder}/{file}", name, self.device)
 
     def weight(self, name: str) -> Result[Weight, str]:
+        ensures match result:
+            case Ok(_): true
+            case Err(message): message != ""
         return Result.Ok(Weight(matrix=try self.load(name)))
 
     def layer(self, at: int64, scaled_heads: bool) -> Result[Layer, str]:
+        ensures match result:
+            case Ok(_): true
+            case Err(message): message != ""
         name = f"model.layers.{at}"
         mut query_norm: Tensor[bfloat16] | None = None
         mut key_norm: Tensor[bfloat16] | None = None
@@ -169,12 +243,22 @@ def places_of(folder: str) -> dict[str, str]:
     return places
 
 
-public def load_model(folder: str, longest_context: int64, device: Device) -> Result[Model, str]:
+public def load_model(
+    folder: str,
+    longest_context: int64,
+    device: Device,
+) -> Result[Model, str]:
     """The model whose files are in `folder`, for texts of up to
     `longest_context` tokens."""
+    requires 1 <= longest_context and longest_context <= 0x1000000
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
     sizes = try config.read_config(folder)
     if sizes.family != "qwen3" and sizes.family != "llama":
-        return Result.Err(f"the engine runs qwen3 and llama models, and this one is `{sizes.family}`")
+        return Result.Err(
+            f"the engine runs qwen3 and llama models, and this one is `{sizes.family}`"
+        )
     files = Files(folder=folder.clone(), places=places_of(folder), device=device)
     mut layers = list[Layer]()
     for at in range(sizes.layers):
@@ -185,4 +269,13 @@ public def load_model(folder: str, longest_context: int64, device: Device) -> Re
         scores = try files.weight("lm_head.weight")
     final_norm = try files.load("model.norm.weight")
     turns = tensor.rotary_table(config.rates(sizes), longest_context, device)
-    return Result.Ok(Model(config=sizes, embedding=embedding, layers=layers, final_norm=final_norm, scores=scores, turns=turns))
+    return Result.Ok(
+        Model(
+            config=sizes,
+            embedding=embedding,
+            layers=layers,
+            final_norm=final_norm,
+            scores=scores,
+            turns=turns,
+        )
+    )

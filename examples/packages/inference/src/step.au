@@ -43,6 +43,45 @@ public class Limits:
     public pages_per_row: int64
 
 
+public opaque spec def within(xs: list[int64], low: int64, high: int64) -> bool:
+    """Every number of the list is at least `low` and below `high`."""
+    return forall(k in range(len(xs)), low <= xs[k] and xs[k] < high)
+
+
+public def filled(xs: own list[int64], size: int64, value: int64, low: int64, high: int64) -> list[int64]:
+    """The list with `value` added until it has `size` numbers."""
+    requires len(xs) <= size and size <= 0x1000000
+    requires low <= value and value < high and within(xs, low, high)
+    ensures len(result) == size and within(result, low, high)
+    reveal within
+    ghost before = within(xs, low, high)
+    mut out = xs
+    while len(out) < size:
+        invariant len(out) <= size and forall(k in range(len(out)), low <= out[k] and out[k] < high)
+        decreases size - len(out)
+        out.append(value)
+    return out
+
+
+public def get(xs: list[int64], k: int64, low: int64, high: int64) -> int64:
+    """Number `k` of a list whose numbers are in range."""
+    requires 0 <= k and k < len(xs) and within(xs, low, high)
+    ensures low <= result and result < high and result == xs[k]
+    reveal within
+    ghost inside = within(xs, low, high)
+    return xs[k]
+
+
+public def put(xs: mut list[int64], k: int64, value: int64, low: int64, high: int64):
+    """Changes number `k` and keeps the list in range."""
+    requires 0 <= k and k < len(xs) and within(xs, low, high)
+    requires low <= value and value < high
+    ensures len(xs) == len(old(xs)) and within(xs, low, high)
+    reveal within
+    ghost inside = within(xs, low, high)
+    xs[k] = value
+
+
 public class Step:
     """One step. `tokens`, `rows` and `positions` have the same length, one of
     `Limits.token_sizes`."""
@@ -55,14 +94,30 @@ public class Step:
     public rows: list[int64]
     # The place of each token in its own request.
     public positions: list[int64]
-    # The cache pages of every row, one row after the other, or -1 past the
-    # end of a row.
+    # The cache pages of every row, one row of `pages_per_row` after the
+    # other, or -1 past the end of a row.
     public pages: list[int64]
     # The places in `tokens` whose next token is needed. Its length is one of
     # `Limits.wanted_sizes`, and extra entries are 0.
     public wanted: list[int64]
     # How to pick each wanted token.
     public sampling: list[Sampling]
+    # The numbers the invariants below speak of. A runner compares them with
+    # its own once, and then needs no check for each entry.
+    public vocabulary: int64
+    public page_count: int64
+    public row_count: int64
+    public pages_per_row: int64
+    # The length of `wanted` in the step before.
+    public carried: int64
+
+    invariant len(self.rows) == len(self.tokens) and len(self.positions) == len(self.tokens)
+    invariant len(self.sampling) == len(self.wanted)
+    invariant within(self.tokens, -self.carried, self.vocabulary)
+    invariant within(self.rows, -1, self.row_count)
+    invariant within(self.positions, 0, 16 * self.pages_per_row)
+    invariant within(self.pages, -1, self.page_count)
+    invariant within(self.wanted, 0, len(self.tokens))
 
 
 public trait Runner:

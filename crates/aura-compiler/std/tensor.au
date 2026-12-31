@@ -481,6 +481,8 @@ public class Parameter[T]:
         return Parameter[T](Tensor[T](node=tensor.__aura_share(self.slot)))
 
 
+# no-contract: it only starts pending device work; it returns nothing and changes no value a clause can read
+@allow("missing-contract")
 public def start[T](tensors: list[Tensor[T]]) -> None:
     """Starts the work the tensors wait on and goes on without waiting for
     it, so that a program can prepare its next work while a CUDA device
@@ -970,11 +972,13 @@ public class RotaryTable:
         return Tensor[T](node=tensor.__aura_pair_op(turned.node, x.node, 5, none))
 
 
+@trusted("the verifier does not model `**` on floats; a base above zero and an exponent from -1 to 0 give a finite number")
 public def rotary_rates(width: int64, base: float64) -> list[float64]:
     """The usual rates of rotary positions for vectors of `width`
     elements: element pair `i` turns `base ** (-2 * i / width)` radians for
     each position."""
     requires width >= 2 and width <= 65536 and width % 2 == 0
+    requires base >= 1.0
     ensures len(result) == width // 2
     mut rates = list[float64]()
     while len(rates) < width // 2:
@@ -984,11 +988,13 @@ public def rotary_rates(width: int64, base: float64) -> list[float64]:
     return rates
 
 
+@trusted("a position below 2^24 times a rate of at most a million is finite, as `math.cos` and `math.sin` ask; the solver does not decide products of floats in time")
 public def rotary_table(rates: list[float64], count: int64, device: Device) -> RotaryTable:
     """The angles at positions below `count`, for vectors of twice as many
     elements as there are `rates`. Element pair `i` turns `rates[i]`
     radians for each position."""
     requires len(rates) >= 1 and len(rates) <= 32768
+    requires forall(rate in rates, -1000000.0 <= rate and rate <= 1000000.0)
     requires count >= 1 and count <= 16777216
     half = len(rates)
     mut swapped = list[int64]()

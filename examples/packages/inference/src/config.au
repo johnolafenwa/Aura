@@ -29,6 +29,13 @@ public class Config:
     # The ids that end a text.
     public ends: list[int64]
 
+    invariant 1 <= self.vocabulary and self.vocabulary <= 0x1000000
+    invariant 1 <= self.hidden and self.hidden <= 0x1000000 and 1 <= self.inner and self.inner <= 0x1000000
+    invariant 1 <= self.layers and self.layers <= 0x1000000
+    invariant 1 <= self.cache_heads and self.cache_heads <= self.heads and self.heads <= 65536
+    invariant 2 <= self.head_width and self.head_width <= 65536 and self.head_width % 2 == 0
+    invariant self.rope_base >= 1.0
+
 
 public class Stretch:
     """The `rope_scaling` entry of a Llama 3.1 model. Slow rates are divided
@@ -39,8 +46,16 @@ public class Stretch:
     public high: float64
     public trained: float64
 
+    invariant 1.0 <= self.factor and self.factor <= 1000000.0
+    invariant 0.001 <= self.low and self.low < self.high and self.high <= 1000000.0
+    invariant 1.0 <= self.trained and self.trained <= 1000000000.0
+
 
 public def read_object(path: str) -> Result[dict[str, json.Value], str]:
+    """The members of the JSON object in the file at `path`."""
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
     match fs.read_to_string(path):
         case Result.Err(problem):
             return Result.Err(f"cannot read {path}: {problem}")
@@ -69,12 +84,18 @@ def integer_or(fields: dict[str, json.Value], name: str, otherwise: int64) -> in
 
 def size(fields: dict[str, json.Value], name: str) -> Result[int64, str]:
     """A size that the model cannot work without."""
+    ensures match result:
+        case Ok(value): 1 <= value and value <= 0x1000000
+        case Err(message): message != ""
     value = integer(fields, name)
     if value is None or value < 1 or value > 0x1000000:
         return Result.Err(f"config.json needs a size for `{name}`")
     return Result.Ok(value)
 
 
+@trusted(
+    "an integer past 2^53 loses digits as a float, which the check of that conversion reports; the settings read here are far smaller"
+)
 def number(fields: dict[str, json.Value], name: str, otherwise: float64) -> float64:
     match fields.get(name):
         case Lookup.Found(json.Value.Int(value)):
@@ -103,20 +124,39 @@ def integers(fields: dict[str, json.Value], name: str) -> list[int64]:
     return found
 
 
-def stretch_of(fields: dict[str, json.Value]) -> Stretch | None:
+def stretch_of(fields: dict[str, json.Value]) -> Result[Stretch | None, str]:
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
     for name in ["rope_scaling", "rope_parameters"]:
         match fields.get(name):
             case Lookup.Found(json.Value.Object(inner)):
                 if "low_freq_factor" in inner:
-                    return Stretch(
-                        factor=number(inner, "factor", 8.0),
-                        low=number(inner, "low_freq_factor", 1.0),
-                        high=number(inner, "high_freq_factor", 4.0),
-                        trained=number(inner, "original_max_position_embeddings", 8192.0),
+                    factor = number(inner, "factor", 8.0)
+                    low = number(inner, "low_freq_factor", 1.0)
+                    high = number(inner, "high_freq_factor", 4.0)
+                    trained = number(inner, "original_max_position_embeddings", 8192.0)
+                    if not (
+                        1.0 <= factor and factor <= 1000000.0 and 0.001 <= low and low < high and high <= 1000000.0 and 1.0 <= trained and trained <= 1000000000.0
+                    ):
+                        return Result.Err(
+                            f"config.json has a `{name}` the engine cannot use"
+                        )
+                    return Result.Ok(
+                        Stretch(factor=factor, low=low, high=high, trained=trained)
                     )
+                for key in ["rope_type", "type"]:
+                    match inner.get(key):
+                        case Lookup.Found(json.Value.String(kind)):
+                            if kind != "default":
+                                return Result.Err(
+                                    f"the engine cannot stretch positions the `{kind}` way"
+                                )
+                        case _:
+                            pass
             case _:
                 pass
-    return None
+    return Result.Ok(None)
 
 
 def rope_base_of(fields: dict[str, json.Value]) -> float64:
@@ -129,6 +169,9 @@ def rope_base_of(fields: dict[str, json.Value]) -> float64:
 
 public def read_config(folder: str) -> Result[Config, str]:
     """The sizes of the model whose files are in `folder`."""
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
     fields = try read_object(f"{folder}/config.json")
     mut family = ""
     match fields.get("model_type"):
@@ -138,6 +181,15 @@ public def read_config(folder: str) -> Result[Config, str]:
             pass
     hidden = try size(fields, "hidden_size")
     heads = try size(fields, "num_attention_heads")
+    cache_heads = integer_or(fields, "num_key_value_heads", heads)
+    head_width = integer_or(fields, "head_dim", hidden // heads)
+    if heads > 65536 or cache_heads < 1 or cache_heads > heads or heads % cache_heads != 0:
+        return Result.Err("config.json has heads that do not share out evenly")
+    if head_width < 2 or head_width > 65536 or head_width % 2 != 0:
+        return Result.Err("config.json needs heads of an even width")
+    rope_base = rope_base_of(fields)
+    if not (rope_base >= 1.0):
+        return Result.Err("config.json needs a `rope_theta` of at least 1")
     mut ends = integers(fields, "eos_token_id")
     match read_object(f"{folder}/generation_config.json"):
         case Result.Ok(more):
@@ -160,11 +212,11 @@ public def read_config(folder: str) -> Result[Config, str]:
             inner=try size(fields, "intermediate_size"),
             layers=try size(fields, "num_hidden_layers"),
             heads=heads,
-            cache_heads=integer_or(fields, "num_key_value_heads", heads),
-            head_width=integer_or(fields, "head_dim", hidden // heads),
+            cache_heads=cache_heads,
+            head_width=head_width,
             longest_context=try size(fields, "max_position_embeddings"),
-            rope_base=rope_base_of(fields),
-            stretch=stretch_of(fields),
+            rope_base=rope_base,
+            stretch=try stretch_of(fields),
             norm_epsilon=number(fields, "rms_norm_eps", 0.000001),
             tied=tied,
             ends=ends,
@@ -172,8 +224,13 @@ public def read_config(folder: str) -> Result[Config, str]:
     )
 
 
+@trusted(
+    "the rates are at most 1, and the stretched ones are between the rate and the rate over `factor`; the verifier does not model `**` and so knows no bound on a rate"
+)
 public def rates(config: Config) -> list[float64]:
     """How fast each pair of elements turns with the position."""
+    ensures len(result) == config.head_width // 2
+    ensures forall(rate in result, 0.0 <= rate and rate <= 1.0)
     plain = tensor.rotary_rates(config.head_width, config.rope_base)
     stretch = config.stretch
     if stretch is None:
