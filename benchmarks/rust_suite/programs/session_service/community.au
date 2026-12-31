@@ -1,0 +1,185 @@
+# Watches evaluate availability at read time. Reviews are retained even
+# after removal so a second submission cannot replace a moderated review.
+import faults
+import input
+from desk import Desk
+from faults import Fault
+from input import Form
+from records import Review
+from records import Watch
+
+
+def subscribe(store: mut Desk, form: Form) -> Result[str, Fault]:
+    user = try form.owner(store.users.len())
+    item = try form.row("item", store.items.len())
+    depot = try form.row("depot", 3)
+    quantity = try form.quantity()
+    for existing in store.watches:
+        if not existing.active or existing.user != user:
+            continue
+        if existing.item == item and existing.depot == depot:
+            return Result.Err(faults.conflict("duplicate"))
+    store.watches.append(
+        Watch(
+            user=user,
+            item=item,
+            depot=depot,
+            quantity=quantity,
+            active=true,
+        )
+    )
+    return Result.Ok(f"watch={store.watches.len()}")
+
+
+def unsubscribe(store: mut Desk, form: Form) -> Result[str, Fault]:
+    id = try form.row("watch", store.watches.len())
+    try form.authorize(store.watches[id - 1].user)
+    if not store.watches[id - 1].active:
+        return Result.Err(faults.conflict("state"))
+    store.watches[id - 1].active = false
+    return Result.Ok("ok")
+
+
+def subscriptions(
+    store: Desk,
+    form: Form,
+    only_ready: bool,
+) -> Result[str, Fault]:
+    user = try form.owner(store.users.len())
+    mut rows: list[str] = []
+    for i, watch in enumerate(store.watches):
+        if not watch.active or watch.user != user:
+            continue
+        view item = store.items[watch.item - 1]
+        ready = item.available(watch.depot, watch.quantity)
+        if not only_ready:
+            rows.append(watch.describe(i + 1, ready))
+        elif ready:
+            quantity = item.depots[watch.depot - 1].free
+            rows.append(watch.alert(i + 1, quantity))
+    return Result.Ok(input.rows(rows))
+
+
+def submit(store: mut Desk, form: Form) -> Result[str, Fault]:
+    rental = try form.row("rental", store.rentals.len())
+    user = store.rentals[rental - 1].user
+    item = store.rentals[rental - 1].item
+    try form.authorize(user)
+    if store.rentals[rental - 1].state != "returned":
+        return Result.Err(faults.conflict("state"))
+    score = try form.bounded("score", 1, 5)
+    for existing in store.reviews:
+        if existing.rental == rental:
+            return Result.Err(faults.conflict("duplicate"))
+    store.reviews.append(
+        Review(
+            user=user,
+            rental=rental,
+            item=item,
+            score=score,
+            note=form.word("note"),
+            active=true,
+        )
+    )
+    return Result.Ok(f"review={store.reviews.len()}")
+
+
+def review_index(store: Desk, form: Form) -> Result[int64, Fault]:
+    id = try form.row("review", store.reviews.len())
+    view review = store.reviews[id - 1]
+    try form.authorize(review.user)
+    if not review.active:
+        return Result.Err(faults.conflict("state"))
+    return Result.Ok(id - 1)
+
+
+def edit_review(store: mut Desk, form: Form) -> Result[str, Fault]:
+    index = try review_index(store, form)
+    score = try form.bounded("score", 1, 5)
+    store.reviews[index].score = score
+    store.reviews[index].note = form.word("note")
+    return Result.Ok("ok")
+
+
+def remove_review(store: mut Desk, form: Form) -> Result[str, Fault]:
+    index = try review_index(store, form)
+    store.reviews[index].active = false
+    return Result.Ok("ok")
+
+
+def reviews_for(store: Desk, form: Form) -> Result[str, Fault]:
+    id = try form.row("item", store.items.len())
+    mut rows: list[str] = []
+    for i, review in enumerate(store.reviews):
+        if review.active and review.item == id:
+            rows.append(review.describe(i + 1))
+    return Result.Ok(input.rows(rows))
+
+
+def ratings(store: Desk) -> str:
+    mut counts = [0 for _ in range(store.items.len())]
+    mut scores = [0 for _ in range(store.items.len())]
+    for review in store.reviews:
+        if review.active:
+            counts[review.item - 1] += 1
+            scores[review.item - 1] += review.score
+    mut rows: list[str] = []
+    for i, count in enumerate(counts):
+        if count > 0:
+            mean = scores[i] * 100 // count
+            rows.append(f"{i + 1}:{count}:{mean}")
+    return input.rows(rows)
+
+
+class Volume:
+    id: int64
+    quantity: int64
+    rent: int64
+
+
+def leaderboard(store: Desk, customers: bool) -> str:
+    size = store.users.len() if customers else store.items.len()
+    mut volumes: list[Volume] = []
+    for i in range(size):
+        volumes.append(Volume(id=i + 1, quantity=0, rent=0))
+    for rental in store.rentals:
+        if rental.state != "returned":
+            continue
+        id = rental.user if customers else rental.item
+        volumes[id - 1].quantity += rental.quantity
+        volumes[id - 1].rent += rental.rent
+    volumes.sort(key=lambda row: (-row.quantity, row.id))
+    mut rows: list[str] = []
+    for row in volumes:
+        if row.quantity == 0:
+            break
+        rows.append(f"{row.id}:{row.quantity}:{row.rent}")
+    return input.rows(rows)
+
+
+public def handle(store: mut Desk, path: str, form: Form) -> Result[str, Fault]:
+    match path:
+        case "/watch":
+            return subscribe(store, form)
+        case "/unwatch":
+            return unsubscribe(store, form)
+        case "/watches":
+            return subscriptions(store, form, false)
+        case "/alerts":
+            return subscriptions(store, form, true)
+        case "/review":
+            return submit(store, form)
+        case "/review/edit":
+            return edit_review(store, form)
+        case "/review/remove":
+            return remove_review(store, form)
+        case "/reviews":
+            return reviews_for(store, form)
+        case "/ratings":
+            return Result.Ok(ratings(store))
+        case "/popular":
+            return Result.Ok(leaderboard(store, false))
+        case "/customers":
+            return Result.Ok(leaderboard(store, true))
+        case _:
+            return Result.Err(faults.missing("route"))

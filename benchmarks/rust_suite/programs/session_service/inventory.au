@@ -1,0 +1,204 @@
+# Catalogue revisions cover prices and availability for future bookings.
+# Updating stock never changes a quote already captured in a rental.
+import faults
+import input
+import records
+from desk import Desk
+from faults import Fault
+from input import Form
+from records import Transfer
+
+
+def add_item(store: mut Desk, form: Form) -> Result[str, Fault]:
+    name = form.word("name")
+    rate = try form.bounded("rate", 1, 1000000)
+    bond = form.number("bond")
+    for item in store.items:
+        if item.name == name:
+            return Result.Err(faults.conflict("duplicate"))
+    store.items.append(records.new_item(name, rate, bond))
+    return Result.Ok(f"item={store.items.len()}")
+
+
+def set_price(store: mut Desk, form: Form) -> Result[str, Fault]:
+    id = try form.row("item", store.items.len())
+    i = id - 1
+    try form.revision(store.items[i].revision)
+    rate = try form.bounded("rate", 1, 1000000)
+    bond = form.number("bond")
+    store.items[i].rate = rate
+    store.items[i].bond = bond
+    store.items[i].revision += 1
+    return Result.Ok(f"rev={store.items[i].revision}")
+
+
+def set_active(store: mut Desk, form: Form) -> Result[str, Fault]:
+    id = try form.row("item", store.items.len())
+    i = id - 1
+    try form.revision(store.items[i].revision)
+    active = try form.switch_value("active")
+    store.items[i].active = active
+    store.items[i].revision += 1
+    return Result.Ok(f"rev={store.items[i].revision}")
+
+
+def catalogue(store: Desk) -> str:
+    mut rows: list[str] = []
+    for i, item in enumerate(store.items):
+        rows.append(item.describe(i + 1))
+    return input.rows(rows)
+
+
+def adjust(store: mut Desk, form: Form, add: bool) -> Result[str, Fault]:
+    item = try form.row("item", store.items.len())
+    depot = try form.row("depot", 3)
+    qty = try form.quantity()
+    i = item - 1
+    d = depot - 1
+    if add:
+        store.items[i].depots[d].free += qty
+        store.movement(item, depot, "add", qty)
+    else:
+        try store.require_stock(item, depot, qty)
+        store.items[i].depots[d].free -= qty
+        store.movement(item, depot, "take", qty)
+    free = store.items[i].depots[d].free
+    return Result.Ok(f"free={free}")
+
+
+def stock(store: Desk, form: Form) -> Result[str, Fault]:
+    id = try form.row("item", store.items.len())
+    mut rows: list[str] = []
+    for i, depot in enumerate(store.items[id - 1].depots):
+        rows.append(depot.describe(i + 1))
+    return Result.Ok(input.rows(rows))
+
+
+def at_depot(store: Desk, form: Form) -> Result[str, Fault]:
+    depot = try form.row("depot", 3)
+    mut rows: list[str] = []
+    for i, item in enumerate(store.items):
+        rows.append(item.depots[depot - 1].describe(i + 1))
+    return Result.Ok(input.rows(rows))
+
+
+def available(store: Desk, form: Form) -> Result[str, Fault]:
+    depot = try form.row("depot", 3)
+    mut rows: list[str] = []
+    for i, item in enumerate(store.items):
+        if item.available(depot, 1):
+            free = item.depots[depot - 1].free
+            rows.append(f"{i + 1}:{free}:{item.rate}")
+    return Result.Ok(input.rows(rows))
+
+
+def inventory_totals(store: Desk) -> str:
+    mut result = records.empty_stock()
+    for item in store.items:
+        for depot in item.depots:
+            result.include(depot)
+    return result.totals()
+
+
+def movements(store: Desk, form: Form) -> Result[str, Fault]:
+    id = try form.row("item", store.items.len())
+    mut rows: list[str] = []
+    for i, move in enumerate(store.movement_log):
+        if move.item == id:
+            rows.append(move.describe(i + 1))
+    return Result.Ok(input.rows(rows))
+
+
+def send_stock(store: mut Desk, form: Form) -> Result[str, Fault]:
+    item = try form.row("item", store.items.len())
+    source = try form.row("depot", 3)
+    destination = try form.row("to", 3)
+    if source == destination:
+        return Result.Err(faults.conflict("self"))
+    qty = try form.quantity()
+    try store.require_stock(item, source, qty)
+    store.items[item - 1].depots[source - 1].free -= qty
+    store.items[item - 1].depots[source - 1].transit += qty
+    store.transfers.append(
+        Transfer(
+            item=item,
+            source=source,
+            destination=destination,
+            quantity=qty,
+            state="sent",
+        )
+    )
+    store.movement(item, source, "send", qty)
+    return Result.Ok(f"transfer={store.transfers.len()}")
+
+
+def finish_transfer(
+    store: mut Desk,
+    form: Form,
+    recalled: bool,
+) -> Result[str, Fault]:
+    id = try form.row("transfer", store.transfers.len())
+    t = id - 1
+    if store.transfers[t].state != "sent":
+        return Result.Err(faults.conflict("state"))
+    item = store.transfers[t].item
+    source = store.transfers[t].source
+    qty = store.transfers[t].quantity
+    # Until this point transit belongs to the depot that sent the goods.
+    store.items[item - 1].depots[source - 1].transit -= qty
+    if recalled:
+        store.items[item - 1].depots[source - 1].free += qty
+        store.transfers[t].state = "recalled"
+        store.movement(item, source, "recall", qty)
+    else:
+        target = store.transfers[t].destination
+        store.items[item - 1].depots[target - 1].free += qty
+        store.transfers[t].state = "received"
+        store.movement(item, target, "receive", qty)
+    return Result.Ok("ok")
+
+
+def transfers(store: Desk) -> str:
+    mut rows: list[str] = []
+    for i, transfer in enumerate(store.transfers):
+        rows.append(transfer.describe(i + 1))
+    return input.rows(rows)
+
+
+public def handle(store: mut Desk, path: str, form: Form) -> Result[str, Fault]:
+    match path:
+        case "/item/add":
+            return add_item(store, form)
+        case "/item":
+            id = try form.row("item", store.items.len())
+            return Result.Ok(store.items[id - 1].describe(id))
+        case "/items":
+            return Result.Ok(catalogue(store))
+        case "/item/price":
+            return set_price(store, form)
+        case "/item/status":
+            return set_active(store, form)
+        case "/stock/add":
+            return adjust(store, form, true)
+        case "/stock/take":
+            return adjust(store, form, false)
+        case "/stock":
+            return stock(store, form)
+        case "/available":
+            return available(store, form)
+        case "/inventory":
+            return Result.Ok(inventory_totals(store))
+        case "/depot":
+            return at_depot(store, form)
+        case "/movements":
+            return movements(store, form)
+        case "/transfer":
+            return send_stock(store, form)
+        case "/receive":
+            return finish_transfer(store, form, false)
+        case "/recall":
+            return finish_transfer(store, form, true)
+        case "/transfers":
+            return Result.Ok(transfers(store))
+        case _:
+            return Result.Err(faults.missing("route"))

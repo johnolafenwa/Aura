@@ -1,0 +1,76 @@
+# Both the script driver and the fixed benchmark use the same HTTP client.
+import commands
+import fs
+import io
+import tally
+import net
+import time
+import wire
+from input import Reply
+from input import Request
+from tally import Summary
+
+
+public class Client:
+    public stream: net.TcpStream
+    public summary: Summary
+
+    public def close(mut self):
+        self.stream.close()
+
+    public def exchange(mut self, request: Request) -> Result[Reply, io.Error]:
+        started = time.monotonic()
+        reply = try wire.exchange(self.stream, request)
+        elapsed = ((time.monotonic() - started).to_ms() * 1000.0) as int64
+        try self.summary.record(reply, elapsed, reply.committed(request))
+        return Result.Ok(reply)
+
+    public def call(
+        mut self,
+        method: str,
+        path: str,
+        session: int64,
+        form: str,
+    ) -> Result[None, io.Error]:
+        cookie = "-" if session == 0 else f"{session}"
+        request = Request(
+            method=method.clone(),
+            path=path.clone(),
+            cookie=cookie,
+            body=form.clone(),
+        )
+        _ = try self.exchange(request)
+        return Result.Ok(None)
+
+    public def get(
+        mut self,
+        path: str,
+        session: int64,
+        form: str,
+    ) -> Result[None, io.Error]:
+        return self.call("GET", path, session, form)
+
+    public def post(
+        mut self,
+        path: str,
+        session: int64,
+        form: str,
+    ) -> Result[None, io.Error]:
+        return self.call("POST", path, session, form)
+
+    public def script(mut self, path: str) -> Result[None, io.Error]:
+        with file = try fs.open(path):
+            while true:
+                match own try file.read_line():
+                    case None:
+                        return Result.Ok(None)
+                    case str as line:
+                        if not commands.ignored(line):
+                            request = try commands.parse(line)
+                            reply = try self.exchange(request)
+                            print(reply.line())
+
+
+public def connect(address: str) -> Result[Client, io.Error]:
+    stream = try net.connect(address)
+    return Result.Ok(Client(stream=stream, summary=tally.initial()))

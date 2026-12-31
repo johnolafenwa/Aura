@@ -1,0 +1,156 @@
+# The desk is owned by the server worker. It never crosses a task boundary.
+import faults
+import records
+from faults import Fault
+from records import Entry
+from records import Item
+from records import Member
+from records import Movement
+from records import Promo
+from records import Rental
+from records import Review
+from records import Session
+from records import Ticket
+from records import Transfer
+from records import Watch
+
+
+public class Desk:
+    public day: int64
+    public users: list[Member]
+    public sessions: list[Session]
+    public ledger: list[Entry]
+    public items: list[Item]
+    public movement_log: list[Movement]
+    public transfers: list[Transfer]
+    public promotions: list[Promo]
+    public rentals: list[Rental]
+    public tickets: list[Ticket]
+    public watches: list[Watch]
+    public reviews: list[Review]
+
+    public def health(self) -> str:
+        counts = f"users={self.users.len()} items={self.items.len()}"
+        return f"day={self.day} {counts} rentals={self.rentals.len()}"
+
+    public def live(self, sid: int64) -> bool:
+        if sid < 1 or sid > self.sessions.len():
+            return false
+        return self.sessions[sid - 1].live(self.day)
+
+    public def identity(self, sid: int64) -> Result[int64, Fault]:
+        if not self.live(sid):
+            return Result.Err(faults.unauthenticated())
+        return Result.Ok(self.sessions[sid - 1].user)
+
+    public def name_taken(self, name: str, except_id: int64) -> bool:
+        for i, user in enumerate(self.users):
+            if i + 1 != except_id and user.name == name:
+                return true
+        return false
+
+    public def quantity_on_account(self, user: int64) -> int64:
+        mut total = 0
+        for rental in self.rentals:
+            if rental.user == user and rental.in_use():
+                total += rental.quantity
+        return total
+
+    public def post(mut self, user: int64, kind: str, change: int64):
+        """Post a signed amount and capture the balance after the entry."""
+        if change == 0:
+            return
+        self.users[user - 1].balance += change
+        balance = self.users[user - 1].balance
+        self.ledger.append(
+            Entry(
+                user=user,
+                day=self.day,
+                kind=kind.clone(),
+                amount=change,
+                after=balance,
+            )
+        )
+
+    public def debit(
+        mut self,
+        user: int64,
+        kind: str,
+        amount: int64,
+    ) -> Result[None, Fault]:
+        if amount > self.users[user - 1].balance:
+            return Result.Err(faults.conflict("funds"))
+        self.post(user, kind, -amount)
+        return Result.Ok(None)
+
+    public def balance_line(self, user: int64) -> str:
+        return f"balance={self.users[user - 1].balance}"
+
+    public def movement(
+        mut self,
+        item: int64,
+        depot: int64,
+        kind: str,
+        quantity: int64,
+    ):
+        if quantity == 0:
+            return
+        self.movement_log.append(
+            Movement(
+                item=item,
+                depot=depot,
+                day=self.day,
+                kind=kind.clone(),
+                quantity=quantity,
+            )
+        )
+
+    public def require_stock(
+        self,
+        item: int64,
+        depot: int64,
+        quantity: int64,
+    ) -> Result[None, Fault]:
+        if self.items[item - 1].depots[depot - 1].free < quantity:
+            return Result.Err(faults.conflict("stock"))
+        return Result.Ok(None)
+
+    public def open_ticket(
+        mut self,
+        item: int64,
+        depot: int64,
+        quantity: int64,
+        note: str,
+    ) -> int64:
+        self.tickets.append(
+            Ticket(
+                item=item,
+                depot=depot,
+                quantity=quantity,
+                note=note.clone(),
+                state="open",
+                revision=1,
+            )
+        )
+        return self.tickets.len()
+
+
+public def empty() -> Desk:
+    return Desk(
+        day=0,
+        users=[
+            records.new_member("admin"),
+            records.new_member("amy"),
+            records.new_member("ben"),
+        ],
+        sessions=[],
+        ledger=[],
+        items=[],
+        movement_log=[],
+        transfers=[],
+        promotions=[],
+        rentals=[],
+        tickets=[],
+        watches=[],
+        reviews=[],
+    )

@@ -1,0 +1,49 @@
+POST /login - user=1 -> 200 sid=1 until=7
+POST /login - user=2 -> 200 sid=2 until=7
+POST /credit 1 user=2&amount=300 -> 200 balance=300
+POST /pay 2 user=2&to=3&amount=100 -> 200 balance=200
+POST /withdraw 1 user=3&amount=10 -> 200 balance=90
+POST /credit 1 user=3&amount=30 -> 200 balance=120
+GET /schema 2 table=users -> 403 staff
+GET /schema 1 table=stock -> 200 item.depot.free.held.out.repair.transit.total
+GET /schema 1 table=fake -> 404 table
+GET /report 1 table=users&where=all&select=all&group=none&order=5.asc_4.desc&skip=1&take=2 -> 200 3:1:10:120:0;1:1:10:0:0
+GET /report 1 table=sessions&where=all&select=user.live.until&group=none&order=none&skip=0&take=100 -> 200 1:1:7;2:1:7
+GET /report 1 table=ledger&where=day.eq.0&select=user.sum-amount&group=user&order=2.desc&skip=0&take=2 -> 200 2:200;3:120
+GET /report 1 table=ledger&where=amount.le.0&select=id.amount&group=none&order=2.asc&skip=0&take=1 -> 200 2:-100
+GET /report 1 table=ledger&where=user.ne.2_id.ge.3&select=count.first-after.last-after&group=all&order=none&skip=0&take=1 -> 200 3:100:120
+GET /report 1 table=ledger&where=amount.lt.300&select=user.min-amount.max-amount&group=day.user&order=none&skip=0&take=2 -> 200 2:-100:-100;3:-10:100
+GET /report 1 table=ledger&where=day.gt.0&select=count&group=all&order=none&skip=0&take=10 -> 200 -
+GET /report 1 table=ledger&where=all&select=user.user&group=none&order=none&skip=100&take=1 -> 200 -
+GET /report 1 table=tickets&where=all&select=sum-qty&group=none&order=none&skip=0&take=1 -> 400 query
+GET /report 1 table=tickets&where=all&select=id&group=depot&order=none&skip=0&take=1 -> 400 query
+GET /report 1 table=tickets&where=all&select=depot&group=depot.depot&order=none&skip=0&take=1 -> 400 query
+GET /report 1 table=tickets&where=item.eq.01&select=id&group=none&order=none&skip=0&take=1 -> 400 query
+GET /report 1 table=tickets&where=all&select=junk&group=none&order=none&skip=0&take=1 -> 400 query
+GET /report 1 table=tickets&where=all&select=id&group=none&order=2.desc&skip=0&take=1 -> 400 query
+GET /report 1 table=tickets&where=all&select=all&group=none&order=1.asc&skip=0&take=0 -> 422 range
+
+POST /item/add 1 name=boat&rate=10&bond=40 -> 200 item=1
+POST /stock/add 1 item=1&depot=1&qty=10 -> 200 free=10
+POST /promo/add 1 code=bulk&percent=20&days=5&uses=2 -> 200 promo=1
+POST /book 2 user=2&item=1&depot=1&qty=1&days=1&promo=1 -> 200 rental=1 total=48
+POST /collect 1 rental=1&rev=1 -> 200 due=1
+POST /return 1 rental=1&rev=2&damaged=1&lost=0 -> 200 refund=20 fee=20
+POST /transfer 1 item=1&depot=1&to=3&qty=2 -> 200 transfer=1
+POST /review 2 rental=1&score=4&note=nice -> 200 review=1
+POST /watch 2 user=2&item=1&depot=1&qty=8 -> 200 watch=1
+GET /report 1 table=items&where=all&select=all&group=none&order=none&skip=0&take=1 -> 200 1:10:40:1:1
+GET /report 1 table=stock&where=all&select=all&group=none&order=7.desc&skip=0&take=3 -> 200 1:1:7:0:0:1:2:10;1:2:0:0:0:0:0:0;1:3:0:0:0:0:0:0
+GET /report 1 table=movements&where=all&select=id.day.item.depot.qty&group=none&order=1.asc&skip=0&take=1 -> 200 1:0:1:1:10
+GET /report 1 table=transfers&where=all&select=all&group=none&order=none&skip=0&take=1 -> 200 1:1:1:3:2:1
+GET /report 1 table=promos&where=all&select=all&group=none&order=none&skip=0&take=1 -> 200 1:20:5:1:0:1
+GET /report 1 table=rentals&where=all&select=all&group=none&order=none&skip=0&take=1 -> 200 1:2:1:1:1:3:8:40:1:3:10:1:20:0:48:28:0
+GET /report 1 table=tickets&where=all&select=all&group=none&order=none&skip=0&take=1 -> 200 1:1:1:1:1:1
+GET /report 1 table=watches&where=all&select=all&group=none&order=none&skip=0&take=1 -> 200 1:2:1:1:8:1:0
+GET /report 1 table=reviews&where=all&select=all&group=none&order=none&skip=0&take=1 -> 200 1:1:1:2:4:1
+
+GET /report 1 table=users&where=all&select=id.balance&group=none&order=2.desc&skip=0&take=3 -> 200 2:172;3:120;1:0
+GET /report 1 table=rentals&where=all&select=retained.paid&group=none&order=none&skip=0&take=1 -> 200 28:48
+GET /report 1 table=stock&where=item.eq.1&select=item.sum-total.sum-repair&group=item&order=none&skip=0&take=1 -> 200 1:10:1
+GET /reviews 2 item=1 -> 200 1:2:4:nice
+GET /audit 1 - -> 200 items=1 accounts=3 rentals=1 entries=7

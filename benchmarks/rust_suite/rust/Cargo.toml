@@ -807,5 +807,13 @@ path = "../programs/rill_compiler/ordinary.rs"
 name = "rill_compiler_expert"
 path = "../programs/rill_compiler/expert.rs"
 
+[[bin]]
+name = "session_service_ordinary"
+path = "../programs/session_service/ordinary.rs"
+
+[[bin]]
+name = "session_service_expert"
+path = "../programs/session_service/expert.rs"
+
 # Not a member of the Aura workspace.
 [workspace]

@@ -361,3 +361,18 @@ def main():
 | Program | Category | Aura | Ordinary Rust | Expert Rust | Runs | Check |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | `rill_compiler` | parsing | 332029.6 | 189.9 | 90.3 | 1 | Pass |
+
+### Session Service
+
+The service has 5,026 Aura lines and proved 21 of 21 contract checks.
+All three versions passed account, depot, rental, audit and reporting
+tests, including restart, torn tail repair, corruption rejection and
+three generated inputs. The ordinary service uses the same scans,
+grouping, ordering, request journal, flush and comparison of live and
+recovered data. Expert Rust maintains indexes for names, outstanding
+loans and prior reviews. It used more wall time than ordinary Rust
+in this sample. The medium input has 500 rounds.
+
+| Program | Category | Aura | Ordinary Rust | Expert Rust | Runs | Check |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `session_service` | concurrency | 4467.1 | 287.9 | 318.8 | 3 | Pass |

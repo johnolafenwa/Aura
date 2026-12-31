@@ -1,0 +1,162 @@
+# Store projected rows in arrival order. A group updates its original
+# position in the result set. Only an index array needs to move to
+# apply the final order by clause.
+import input
+from expressions import Expression
+from expressions import Grouping
+from expressions import SortKey
+
+
+public class Row:
+    public values: list[int64]
+
+    public def display(self) -> str:
+        mut fields: list[str] = []
+        for value in self.values:
+            fields.append(f"{value}")
+        return ":".join(fields)
+
+    public def accumulate(
+        mut self,
+        projection: list[Expression],
+        source: list[int64],
+    ):
+        for i, expression in enumerate(projection):
+            value = expression.step(self.values[i], source)
+            self.values[i] = value
+
+    public def before(
+        self,
+        other: Row,
+        keys: list[SortKey],
+    ) -> bool:
+        for key in keys:
+            left = self.values[key.column]
+            right = other.values[key.column]
+            if left != right:
+                return key.before(left, right)
+        return false
+
+
+def project(
+    projection: list[Expression],
+    source: list[int64],
+) -> Row:
+    mut values: list[int64] = []
+    for expression in projection:
+        values.append(expression.initial(source))
+    return Row(values=values)
+
+
+public class Rows:
+    public results: list[Row]
+    public groups: dict[str, int64]
+
+    public def add(
+        mut self,
+        grouping: Grouping,
+        projection: list[Expression],
+        source: list[int64],
+    ):
+        if not grouping.enabled:
+            self.results.append(project(projection, source))
+            return
+
+        key = grouping.key(source)
+        match self.groups.get(key):
+            case Lookup.Found(position):
+                self.results[position].accumulate(projection, source)
+            case Lookup.Missing:
+                self.groups[key] = self.results.len()
+                self.results.append(project(projection, source))
+
+    public def page(
+        self,
+        order: list[SortKey],
+        skip: int64,
+        take: int64,
+    ) -> str:
+        if skip >= self.results.len():
+            return "-"
+        limit = page_end(skip, take, self.results.len())
+        mut display: list[str] = []
+        if order.is_empty():
+            for i in range(skip, limit):
+                display.append(self.results[i].display())
+        else:
+            positions = ordered(self.results, order)
+            for i in range(skip, limit):
+                display.append(self.results[positions[i]].display())
+        return input.rows(display)
+
+
+public def empty() -> Rows:
+    return Rows(results=[], groups={})
+
+
+def page_end(skip: int64, take: int64, count: int64) -> int64:
+    ensures result <= count
+    if count - skip <= take:
+        return count
+    return skip + take
+
+
+class Runs:
+    # Each pair of consecutive runs covers [start, middle) and
+    # [middle, end). The latter can be empty at the tail.
+    start: int64
+    middle: int64
+    end: int64
+
+    def merge(
+        self,
+        rows: list[Row],
+        keys: list[SortKey],
+        source: list[int64],
+        target: mut list[int64],
+    ):
+        mut left = self.start
+        mut right = self.middle
+        while left < self.middle and right < self.end:
+            a = source[left]
+            b = source[right]
+            # Consume the left run first on ties to preserve arrival order.
+            if rows[b].before(rows[a], keys):
+                target.append(b)
+                right += 1
+            else:
+                target.append(a)
+                left += 1
+        for i in range(left, self.middle):
+            target.append(source[i])
+        for i in range(right, self.end):
+            target.append(source[i])
+
+
+def merge_pass(
+    rows: list[Row],
+    keys: list[SortKey],
+    source: list[int64],
+    width: int64,
+) -> list[int64]:
+    mut output: list[int64] = []
+    mut start = 0
+    while start < source.len():
+        middle = page_end(start, width, source.len())
+        end = page_end(middle, width, source.len())
+        runs = Runs(start=start, middle=middle, end=end)
+        runs.merge(rows, keys, source, output)
+        start = end
+    return output
+
+
+def ordered(
+    rows: list[Row],
+    keys: list[SortKey],
+) -> list[int64]:
+    mut indices: list[int64] = [i for i in range(rows.len())]
+    mut width = 1
+    while width < rows.len():
+        indices = merge_pass(rows, keys, indices, width)
+        width *= 2
+    return indices

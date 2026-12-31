@@ -1,0 +1,72 @@
+# A single task owns the listener, the journal and the live desk. Startup
+# errors share the rendezvous channel with the address so the client never
+# tries to dial a service that rejected its log.
+import fs
+import io
+import journal
+import net
+import service
+import wire
+from journal import Database
+from service import Router
+
+
+def serve_connection(
+    stream: mut net.TcpStream,
+    router: Router,
+    db: mut Database,
+    log: mut fs.File,
+) -> Result[None, io.Error]:
+    while true:
+        match own try wire.receive_request(stream):
+            case None:
+                return Result.Ok(None)
+            case wire.Envelope as message:
+                reply = try db.transact(router, log, message.request)
+                mut allowed = ""
+                if reply.status == 405:
+                    allowed = router.allowed(message.request.path)
+                try wire.send_reply(stream, message, reply, allowed)
+                if message.close:
+                    return Result.Ok(None)
+
+
+def accept(
+    ready: Queue[Result[str, io.Error]],
+    router: Router,
+    database: mut Database,
+    log: mut fs.File,
+) -> Result[None, io.Error]:
+    with listener = try net.listen("127.0.0.1:0"):
+        address = try listener.local_addr()
+        _ = ready.put(Result.Ok(address))
+        with stream = try listener.accept():
+            try serve_connection(stream, router, database, log)
+    return Result.Ok(None)
+
+
+def start(
+    ready: Queue[Result[str, io.Error]],
+    router: Router,
+    directory: str,
+) -> Result[Database, io.Error]:
+    mut database = try journal.load(directory, router)
+    with log = try fs.append(journal.path(directory)):
+        try accept(ready, router, database, log)
+        try log.flush()
+    return Result.Ok(database)
+
+
+public def serve(
+    ready: Queue[Result[str, io.Error]],
+    directory: str,
+) -> Result[int64, io.Error]:
+    router = service.router()
+    match own start(ready, router, directory):
+        case Result.Ok(commit):
+            return journal.verify(directory, router, commit)
+        case Result.Err(error):
+            # A later error may occur after the address has been sent.
+            # A second slot lets the task report it without blocking.
+            _ = ready.put(Result.Err(io.Error.Other(message="service failed")))
+            return Result.Err(error)

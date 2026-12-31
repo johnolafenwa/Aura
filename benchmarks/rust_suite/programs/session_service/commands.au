@@ -1,0 +1,70 @@
+# Line format used at the script boundary and in the event journal.
+# This checks framing only. Route and field errors must reach the server.
+import io
+from input import Request
+
+
+def bare_word(value: str) -> bool:
+    if value.byte_len() == 0:
+        return false
+    for byte in value.to_bytes():
+        if byte < 33 or byte > 126:
+            return false
+    return true
+
+
+def valid_path(path: str) -> bool:
+    if not path.starts_with("/"):
+        return false
+    if "?" in path or "#" in path:
+        return false
+    return bare_word(path)
+
+
+def valid_cookie(value: str) -> bool:
+    # The dash is the wire representation of a missing cookie. Invalid
+    # session numbers still reach the authentication check.
+    if not bare_word(value):
+        return false
+    return ";" not in value and "," not in value
+
+
+public def parse(line: str) -> Result[Request, io.Error]:
+    parts = line.split(" ")
+    if parts.len() != 4:
+        return Result.Err(io.Error.InvalidData)
+    if not bare_word(parts[0]) or not valid_path(parts[1]):
+        return Result.Err(io.Error.InvalidData)
+    if not valid_cookie(parts[2]) or not bare_word(parts[3]):
+        return Result.Err(io.Error.InvalidData)
+    return Result.Ok(
+        Request(
+            method=parts[0].clone(),
+            path=parts[1].clone(),
+            cookie=parts[2].clone(),
+            body=parts[3].clone(),
+        )
+    )
+
+
+public def ignored(line: str) -> bool:
+    return line.starts_with("#") or line.trim() == ""
+
+
+public class Event:
+    public request: Request
+    public expected: str
+
+
+public def decode_entry(line: str) -> Result[Event, io.Error]:
+    fields = line.split("\t")
+    if fields.len() != 2:
+        return Result.Err(io.Error.InvalidData)
+    request = try parse(fields[0])
+    if request.method != "POST":
+        return Result.Err(io.Error.InvalidData)
+    if not fields[1].starts_with("200 "):
+        return Result.Err(io.Error.InvalidData)
+    if fields[1].byte_len() == 4:
+        return Result.Err(io.Error.InvalidData)
+    return Result.Ok(Event(request=request, expected=fields[1].clone()))

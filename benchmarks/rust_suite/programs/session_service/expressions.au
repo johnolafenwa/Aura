@@ -1,0 +1,283 @@
+# Report expressions are short ASCII tokens. Compile the text into typed
+# operators once, even if the table is empty. A field number always
+# refers to the input schema until the ordering step.
+import input
+from catalogue import Schema
+from catalogue import invalid_query
+from faults import Fault
+
+
+public enum Comparison:
+    Equal
+    Unequal
+    Less
+    AtMost
+    Greater
+    AtLeast
+
+
+public class Predicate:
+    public column: int64
+    public operation: Comparison
+    public value: int64
+
+    public def accepts(self, row: list[int64]) -> bool:
+        actual = row[self.column]
+        match self.operation:
+            case Comparison.Equal:
+                return actual == self.value
+            case Comparison.Unequal:
+                return actual != self.value
+            case Comparison.Less:
+                return actual < self.value
+            case Comparison.AtMost:
+                return actual <= self.value
+            case Comparison.Greater:
+                return actual > self.value
+            case Comparison.AtLeast:
+                return actual >= self.value
+
+
+def comparison(text: str) -> Result[Comparison, Fault]:
+    match text:
+        case "eq":
+            return Result.Ok(Comparison.Equal)
+        case "ne":
+            return Result.Ok(Comparison.Unequal)
+        case "lt":
+            return Result.Ok(Comparison.Less)
+        case "le":
+            return Result.Ok(Comparison.AtMost)
+        case "gt":
+            return Result.Ok(Comparison.Greater)
+        case "ge":
+            return Result.Ok(Comparison.AtLeast)
+        case _:
+            return Result.Err(invalid_query())
+
+
+def condition(
+    text: str,
+    schema: Schema,
+) -> Result[Predicate, Fault]:
+    parts = text.split(".")
+    if parts.len() != 3:
+        return Result.Err(invalid_query())
+    column = try schema.index(parts[0])
+    operation = try comparison(parts[1])
+    value = input.decimal(parts[2])
+    if value < 0:
+        return Result.Err(invalid_query())
+    return Result.Ok(
+        Predicate(
+            column=column,
+            operation=operation,
+            value=value,
+        )
+    )
+
+
+public def filters(
+    text: str,
+    schema: Schema,
+) -> Result[list[Predicate], Fault]:
+    mut predicates: list[Predicate] = []
+    if text == "all":
+        return Result.Ok(predicates)
+    expressions = text.split("_")
+    if expressions.len() > 2:
+        return Result.Err(invalid_query())
+    for expression in expressions:
+        predicate = try condition(expression, schema)
+        predicates.append(predicate)
+    return Result.Ok(predicates)
+
+
+public class Grouping:
+    public enabled: bool
+    public columns: list[int64]
+
+    public def permits(self, column: int64) -> bool:
+        return not self.enabled or column in self.columns
+
+    public def key(self, row: list[int64]) -> str:
+        # Decimal fields cannot contain colons. The empty key denotes
+        # one global group. Input rows never contain nulls.
+        mut parts: list[str] = []
+        for column in self.columns:
+            value = row[column]
+            parts.append(f"{value}")
+        return ":".join(parts)
+
+
+public def grouping(
+    text: str,
+    schema: Schema,
+) -> Result[Grouping, Fault]:
+    if text == "none":
+        return Result.Ok(Grouping(enabled=false, columns=[]))
+    if text == "all":
+        return Result.Ok(Grouping(enabled=true, columns=[]))
+    mut columns: list[int64] = []
+    for name in text.split("."):
+        column = try schema.index(name)
+        if column in columns:
+            return Result.Err(invalid_query())
+        columns.append(column)
+    return Result.Ok(Grouping(enabled=true, columns=columns))
+
+
+public enum Operation:
+    Field
+    Count
+    Sum
+    Minimum
+    Maximum
+    First
+    Last
+
+
+def operation(text: str) -> Result[Operation, Fault]:
+    match text:
+        case "sum":
+            return Result.Ok(Operation.Sum)
+        case "min":
+            return Result.Ok(Operation.Minimum)
+        case "max":
+            return Result.Ok(Operation.Maximum)
+        case "first":
+            return Result.Ok(Operation.First)
+        case "last":
+            return Result.Ok(Operation.Last)
+        case _:
+            return Result.Err(invalid_query())
+
+
+def smaller(first: int64, second: int64) -> int64:
+    ensures result <= first and result <= second
+    ensures result == first or result == second
+    return first if first <= second else second
+
+
+def larger(first: int64, second: int64) -> int64:
+    ensures result >= first and result >= second
+    ensures result == first or result == second
+    return first if first >= second else second
+
+
+public class Expression:
+    public operation: Operation
+    public column: int64
+
+    public def initial(self, row: list[int64]) -> int64:
+        # Start with a real row. A zero seed would give the wrong
+        # maximum on a ledger containing only debits.
+        match self.operation:
+            case Operation.Count:
+                return 1
+            case _:
+                return row[self.column]
+
+    public def step(self, current: int64, row: list[int64]) -> int64:
+        match self.operation:
+            case Operation.Field:
+                return current
+            case Operation.Count:
+                return current + 1
+            case Operation.Sum:
+                return current + row[self.column]
+            case Operation.Minimum:
+                return smaller(current, row[self.column])
+            case Operation.Maximum:
+                return larger(current, row[self.column])
+            case Operation.First:
+                return current
+            case Operation.Last:
+                return row[self.column]
+
+
+def plain(column: int64) -> Expression:
+    return Expression(operation=Operation.Field, column=column)
+
+
+def expression(
+    text: str,
+    schema: Schema,
+    grouping: Grouping,
+) -> Result[Expression, Fault]:
+    if text == "count":
+        if not grouping.enabled:
+            return Result.Err(invalid_query())
+        return Result.Ok(Expression(operation=Operation.Count, column=-1))
+
+    parts = text.split("-")
+    if parts.len() == 1:
+        column = try schema.index(text)
+        if not grouping.permits(column):
+            return Result.Err(invalid_query())
+        return Result.Ok(plain(column))
+
+    if not grouping.enabled or parts.len() != 2:
+        return Result.Err(invalid_query())
+    kind = try operation(parts[0])
+    column = try schema.index(parts[1])
+    return Result.Ok(Expression(operation=kind, column=column))
+
+
+public def projection(
+    text: str,
+    schema: Schema,
+    grouping: Grouping,
+) -> Result[list[Expression], Fault]:
+    mut selected: list[Expression] = []
+    if text == "all":
+        if grouping.enabled:
+            return Result.Err(invalid_query())
+        for i in range(schema.fields.len()):
+            selected.append(plain(i))
+        return Result.Ok(selected)
+    for term in text.split("."):
+        selected.append(try expression(term, schema, grouping))
+    return Result.Ok(selected)
+
+
+public class SortKey:
+    public column: int64
+    public descending: bool
+
+    public def before(self, first: int64, second: int64) -> bool:
+        if self.descending:
+            return first > second
+        return first < second
+
+
+def sort_term(text: str, width: int64) -> Result[SortKey, Fault]:
+    parts = text.split(".")
+    if parts.len() != 2:
+        return Result.Err(invalid_query())
+    index = input.decimal(parts[0])
+    if index < 1 or index > width:
+        return Result.Err(invalid_query())
+    if parts[1] != "asc" and parts[1] != "desc":
+        return Result.Err(invalid_query())
+    return Result.Ok(
+        SortKey(
+            column=index - 1,
+            descending=parts[1] == "desc",
+        )
+    )
+
+
+public def ordering(
+    text: str,
+    width: int64,
+) -> Result[list[SortKey], Fault]:
+    mut order: list[SortKey] = []
+    if text == "none":
+        return Result.Ok(order)
+    terms = text.split("_")
+    if terms.len() > 2:
+        return Result.Err(invalid_query())
+    for term in terms:
+        order.append(try sort_term(term, width))
+    return Result.Ok(order)

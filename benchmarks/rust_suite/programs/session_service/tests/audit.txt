@@ -1,0 +1,28 @@
+POST /login - user=1 -> 200 sid=1 until=7
+POST /credit 1 user=3&amount=300 -> 200 balance=300
+POST /item/add 1 name=shovel&rate=1&bond=0 -> 200 item=1
+POST /stock/add 1 item=1&depot=1&qty=10 -> 200 free=10
+POST /transfer 1 item=1&depot=1&to=2&qty=2 -> 200 transfer=1
+POST /transfer 1 item=1&depot=1&to=2&qty=2 -> 200 transfer=2
+POST /transfer 1 item=1&depot=1&to=2&qty=2 -> 200 transfer=3
+POST /receive 1 transfer=3 -> 200 ok
+POST /recall 1 transfer=2 -> 200 ok
+POST /book 1 user=3&item=1&depot=1&qty=2&days=3&promo=0 -> 200 rental=1 total=6
+POST /book 1 user=3&item=1&depot=1&qty=2&days=3&promo=0 -> 200 rental=2 total=6
+POST /book 1 user=3&item=1&depot=1&qty=2&days=3&promo=0 -> 200 rental=3 total=6
+GET /audit 1 - -> 200 items=1 accounts=3 rentals=3 entries=4
+POST /collect 1 rental=2&rev=1 -> 200 due=3
+POST /cancel 1 rental=1&rev=1 -> 200 refund=6
+POST /extend 1 rental=2&rev=2&days=2 -> 200 due=5 charge=4
+POST /advance 1 days=4 -> 200 day=4
+POST /extend 1 rental=2&rev=3&days=1 -> 200 due=6 charge=2
+GET /audit 1 - -> 200 items=1 accounts=3 rentals=3 entries=7
+
+POST /return 1 rental=2&rev=4&damaged=1&lost=1 -> 200 refund=0 fee=0
+POST /repair/open 1 item=1&depot=1&qty=1&note=scheduled -> 200 ticket=2
+POST /repair/scrap 1 ticket=2&rev=1 -> 200 ok
+POST /receive 1 transfer=1 -> 200 ok
+GET /audit 1 - -> 200 items=1 accounts=3 rentals=3 entries=7
+POST /repair/fix 1 ticket=1&rev=1 -> 200 ok
+GET /inventory 1 - -> 200 free=6 held=2 out=0 repair=0 transit=0
+GET /audit 1 - -> 200 items=1 accounts=3 rentals=3 entries=7

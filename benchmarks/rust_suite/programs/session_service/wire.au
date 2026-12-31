@@ -1,0 +1,205 @@
+# Each connection carries complete request and response pairs. The session
+# cookie is supplied by the test client for the member making that call.
+import headers
+import io
+import net
+from input import Request
+from input import Reply
+
+
+class Target:
+    path: str
+    query: str
+
+
+def split_target(raw: str) -> Result[Target, io.Error]:
+    if not raw.starts_with("/") or "#" in raw:
+        return Result.Err(io.Error.InvalidData)
+    for byte in raw.to_bytes():
+        if byte <= 32 or byte > 126:
+            return Result.Err(io.Error.InvalidData)
+    match raw.find("?"):
+        case int64 as index:
+            path = raw[:index]
+            query = raw[index + 1:]
+            return Result.Ok(Target(path=path, query=query))
+        case None:
+            return Result.Ok(Target(path=raw.clone(), query=""))
+
+
+class RequestLine:
+    method: str
+    target: Target
+
+
+def parse_request_line(line: str) -> Result[RequestLine, io.Error]:
+    parts = line.split(" ")
+    if parts.len() != 3:
+        return Result.Err(io.Error.InvalidData)
+    if parts[2] != "HTTP/1.1" or not headers.token(parts[0]):
+        return Result.Err(io.Error.InvalidData)
+    target = try split_target(parts[1])
+    return Result.Ok(RequestLine(method=parts[0].clone(), target=target))
+
+
+def valid_host(host: str) -> bool:
+    parts = host.split(":")
+    if parts.is_empty() or parts.len() > 2:
+        return false
+    if parts[0] != "localhost" and parts[0] != "127.0.0.1":
+        return false
+    if parts.len() == 1:
+        return true
+    match headers.length(parts[1]):
+        case Result.Err(_):
+            return false
+        case Result.Ok(port):
+            return 1 <= port <= 65535
+
+
+def request_form(
+    stream: mut net.TcpStream,
+    start: RequestLine,
+    fields: headers.Headers,
+) -> Result[str, io.Error]:
+    if start.method == "GET":
+        if fields.size != 0:
+            return Result.Err(io.Error.InvalidData)
+        if start.target.query == "":
+            return Result.Ok("-")
+        return Result.Ok(start.target.query.clone())
+    if start.target.query != "":
+        return Result.Err(io.Error.InvalidData)
+    if fields.size == 0:
+        return Result.Ok("-")
+    if fields.media != "application/x-www-form-urlencoded":
+        return Result.Err(io.Error.InvalidData)
+    return headers.body(stream, fields.size)
+
+
+public class Envelope:
+    public request: Request
+    public close: bool
+
+
+public def receive_request(
+    stream: mut net.TcpStream,
+) -> Result[Envelope | None, io.Error]:
+    match own try stream.read_line():
+        case None:
+            return Result.Ok(None)
+        case str as line:
+            start = try parse_request_line(line)
+            fields = try headers.read(stream)
+            if not valid_host(fields.host):
+                return Result.Err(io.Error.InvalidData)
+            form = try request_form(stream, start, fields)
+            request = Request(
+                method=start.method,
+                path=start.target.path,
+                cookie=fields.session,
+                body=form,
+            )
+            return Result.Ok(Envelope(request=request, close=fields.close))
+
+
+def reason(code: int64) -> str:
+    match code:
+        case 200:
+            return "OK"
+        case 400:
+            return "Bad Request"
+        case 401:
+            return "Unauthorized"
+        case 403:
+            return "Forbidden"
+        case 404:
+            return "Not Found"
+        case 405:
+            return "Method Not Allowed"
+        case 409:
+            return "Conflict"
+        case 422:
+            return "Unprocessable Content"
+        case 500:
+            return "Internal Server Error"
+        case _:
+            return "Unknown"
+
+
+public def send_reply(
+    stream: mut net.TcpStream,
+    message: Envelope,
+    reply: Reply,
+    allowed: str,
+) -> Result[None, io.Error]:
+    mut lines: list[str] = [
+        f"HTTP/1.1 {reply.status} {reason(reply.status)}",
+        "Content-Type: text/plain",
+        f"Content-Length: {reply.body.byte_len()}",
+        "Cache-Control: no-store",
+    ]
+    if message.close:
+        lines.append("Connection: close")
+    if reply.status == 405:
+        lines.append("Allow: " + allowed)
+    if reply.status == 401:
+        lines.append("WWW-Authenticate: Session")
+    try stream.write_all("\r\n".join(lines) + "\r\n\r\n" + reply.body)
+    return Result.Ok(None)
+
+
+def encode_request(request: Request) -> str:
+    mut target = request.path.clone()
+    mut body = ""
+    if request.body != "-":
+        if request.method == "GET":
+            target += "?" + request.body
+        else:
+            body = request.body.clone()
+    mut fields: list[str] = [
+        f"{request.method} {target} HTTP/1.1",
+        "Host: localhost",
+        "Accept: text/plain",
+        f"Content-Length: {body.byte_len()}",
+    ]
+    if request.method != "GET":
+        fields.append("Content-Type: application/x-www-form-urlencoded")
+    if request.cookie != "-":
+        fields.append("Cookie: sid=" + request.cookie)
+    return "\r\n".join(fields) + "\r\n\r\n" + body
+
+
+def status_code(line: str) -> Result[int64, io.Error]:
+    parts = line.split(" ")
+    if parts.len() < 3 or parts[0] != "HTTP/1.1":
+        return Result.Err(io.Error.InvalidData)
+    if parts[1].byte_len() != 3:
+        return Result.Err(io.Error.InvalidData)
+    code = try headers.length(parts[1])
+    if code < 200 or code >= 600:
+        return Result.Err(io.Error.InvalidData)
+    return Result.Ok(code)
+
+
+def read_reply(stream: mut net.TcpStream) -> Result[Reply, io.Error]:
+    match own try stream.read_line():
+        case None:
+            return Result.Err(io.Error.UnexpectedEof)
+        case str as line:
+            code = try status_code(line)
+            fields = try headers.read(stream)
+            if fields.media != "text/plain" or fields.size == 0:
+                return Result.Err(io.Error.InvalidData)
+            body = try headers.body(stream, fields.size)
+            if "\n" in body or "\r" in body or "\t" in body:
+                return Result.Err(io.Error.InvalidData)
+            return Result.Ok(Reply(status=code, body=body))
+
+
+public def exchange(
+    stream: mut net.TcpStream,
+    request: Request,
+) -> Result[Reply, io.Error]:
+    try stream.write_all(encode_request(request))
+    return read_reply(stream)

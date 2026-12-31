@@ -1,0 +1,283 @@
+# Replaying every recorded reply does not detect a successful operation
+# that was never logged. Compare the final records as well. Diagnostics
+# identify the collection, row and field without printing stored values.
+import io
+from desk import Desk
+from records import Rental
+from records import Stock
+
+
+def mismatch(
+    collection: str,
+    index: int64,
+    field: str,
+) -> io.Error:
+    id = index + 1
+    return io.Error.Other(message=f"replay mismatch in {collection} {id} {field}")
+
+
+def compare_size(
+    collection: str,
+    live: int64,
+    recovered: int64,
+) -> Result[None, io.Error]:
+    if live == recovered:
+        return Result.Ok(None)
+    detail = f"expected {live}, recovered {recovered}"
+    return Result.Err(
+        io.Error.Other(message=f"replay count for {collection}: {detail}")
+    )
+
+
+def users(live: Desk, recovered: Desk) -> Result[None, io.Error]:
+    try compare_size("users", live.users.len(), recovered.users.len())
+    for i, member in enumerate(live.users):
+        view restored = recovered.users[i]
+        if member.name != restored.name:
+            return Result.Err(mismatch("user", i, "name"))
+        if member.enabled != restored.enabled:
+            return Result.Err(mismatch("user", i, "enabled"))
+        if member.limit != restored.limit:
+            return Result.Err(mismatch("user", i, "limit"))
+        if member.balance != restored.balance:
+            return Result.Err(mismatch("user", i, "balance"))
+        if member.points != restored.points:
+            return Result.Err(mismatch("user", i, "points"))
+    return Result.Ok(None)
+
+
+def sessions(live: Desk, recovered: Desk) -> Result[None, io.Error]:
+    try compare_size("sessions", live.sessions.len(), recovered.sessions.len())
+    for i, session in enumerate(live.sessions):
+        view restored = recovered.sessions[i]
+        if session.user != restored.user:
+            return Result.Err(mismatch("session", i, "user"))
+        if session.start != restored.start:
+            return Result.Err(mismatch("session", i, "start"))
+        if session.until != restored.until:
+            return Result.Err(mismatch("session", i, "until"))
+        if session.revoked != restored.revoked:
+            return Result.Err(mismatch("session", i, "revoked"))
+    return Result.Ok(None)
+
+
+def ledger(live: Desk, recovered: Desk) -> Result[None, io.Error]:
+    try compare_size("ledger", live.ledger.len(), recovered.ledger.len())
+    for i, entry in enumerate(live.ledger):
+        view restored = recovered.ledger[i]
+        if entry.user != restored.user:
+            return Result.Err(mismatch("ledger", i, "user"))
+        if entry.day != restored.day:
+            return Result.Err(mismatch("ledger", i, "day"))
+        if entry.kind != restored.kind:
+            return Result.Err(mismatch("ledger", i, "kind"))
+        if entry.amount != restored.amount:
+            return Result.Err(mismatch("ledger", i, "amount"))
+        if entry.after != restored.after:
+            return Result.Err(mismatch("ledger", i, "balance"))
+    return Result.Ok(None)
+
+
+def stock_difference(expected: Stock, restored: Stock) -> str:
+    if expected.free != restored.free:
+        return "free"
+    if expected.held != restored.held:
+        return "held"
+    if expected.checked_out != restored.checked_out:
+        return "out"
+    if expected.repair != restored.repair:
+        return "repair"
+    if expected.transit != restored.transit:
+        return "transit"
+    return ""
+
+
+def items(live: Desk, recovered: Desk) -> Result[None, io.Error]:
+    try compare_size("items", live.items.len(), recovered.items.len())
+    for i, item in enumerate(live.items):
+        view restored = recovered.items[i]
+        if item.name != restored.name:
+            return Result.Err(mismatch("item", i, "name"))
+        if item.rate != restored.rate:
+            return Result.Err(mismatch("item", i, "rate"))
+        if item.bond != restored.bond:
+            return Result.Err(mismatch("item", i, "bond"))
+        if item.active != restored.active:
+            return Result.Err(mismatch("item", i, "active"))
+        if item.revision != restored.revision:
+            return Result.Err(mismatch("item", i, "revision"))
+        if item.depots.len() != restored.depots.len():
+            return Result.Err(mismatch("item", i, "depot count"))
+        for d, stock in enumerate(item.depots):
+            field = stock_difference(stock, restored.depots[d])
+            if field != "":
+                return Result.Err(mismatch("item", i, f"depot {d + 1} {field}"))
+    return Result.Ok(None)
+
+
+def movements(live: Desk, recovered: Desk) -> Result[None, io.Error]:
+    try compare_size(
+        "movements",
+        live.movement_log.len(),
+        recovered.movement_log.len(),
+    )
+    for i, movement in enumerate(live.movement_log):
+        view restored = recovered.movement_log[i]
+        if movement.day != restored.day:
+            return Result.Err(mismatch("movement", i, "day"))
+        if movement.item != restored.item:
+            return Result.Err(mismatch("movement", i, "item"))
+        if movement.depot != restored.depot:
+            return Result.Err(mismatch("movement", i, "depot"))
+        if movement.kind != restored.kind:
+            return Result.Err(mismatch("movement", i, "kind"))
+        if movement.quantity != restored.quantity:
+            return Result.Err(mismatch("movement", i, "quantity"))
+    return Result.Ok(None)
+
+
+def transfers(live: Desk, recovered: Desk) -> Result[None, io.Error]:
+    try compare_size("transfers", live.transfers.len(), recovered.transfers.len())
+    for i, transfer in enumerate(live.transfers):
+        view restored = recovered.transfers[i]
+        if transfer.item != restored.item:
+            return Result.Err(mismatch("transfer", i, "item"))
+        if transfer.source != restored.source:
+            return Result.Err(mismatch("transfer", i, "source"))
+        if transfer.destination != restored.destination:
+            return Result.Err(mismatch("transfer", i, "destination"))
+        if transfer.quantity != restored.quantity:
+            return Result.Err(mismatch("transfer", i, "quantity"))
+        if transfer.state != restored.state:
+            return Result.Err(mismatch("transfer", i, "state"))
+    return Result.Ok(None)
+
+
+def promotions(live: Desk, recovered: Desk) -> Result[None, io.Error]:
+    try compare_size("promotions", live.promotions.len(), recovered.promotions.len())
+    for i, promotion in enumerate(live.promotions):
+        view restored = recovered.promotions[i]
+        if promotion.code != restored.code:
+            return Result.Err(mismatch("promotion", i, "code"))
+        if promotion.percent != restored.percent:
+            return Result.Err(mismatch("promotion", i, "percent"))
+        if promotion.until != restored.until:
+            return Result.Err(mismatch("promotion", i, "until"))
+        if promotion.remaining != restored.remaining:
+            return Result.Err(mismatch("promotion", i, "remaining"))
+        if promotion.stopped != restored.stopped:
+            return Result.Err(mismatch("promotion", i, "stopped"))
+    return Result.Ok(None)
+
+
+def rental_difference(expected: Rental, restored: Rental) -> str:
+    if expected.user != restored.user:
+        return "user"
+    if expected.item != restored.item:
+        return "item"
+    if expected.depot != restored.depot:
+        return "depot"
+    if expected.quantity != restored.quantity:
+        return "quantity"
+    if expected.state != restored.state:
+        return "state"
+    if expected.rate != restored.rate:
+        return "captured rate"
+    if expected.unit_bond != restored.unit_bond:
+        return "captured bond"
+    if expected.days != restored.days:
+        return "days"
+    if expected.rent != restored.rent:
+        return "rent"
+    if expected.bond != restored.bond:
+        return "bond"
+    if expected.due != restored.due:
+        return "due"
+    if expected.revision != restored.revision:
+        return "revision"
+    if expected.refund != restored.refund:
+        return "refund"
+    if expected.points != restored.points:
+        return "points"
+    return ""
+
+
+def rentals(live: Desk, recovered: Desk) -> Result[None, io.Error]:
+    try compare_size("rentals", live.rentals.len(), recovered.rentals.len())
+    for i, rental in enumerate(live.rentals):
+        field = rental_difference(rental, recovered.rentals[i])
+        if field != "":
+            return Result.Err(mismatch("rental", i, field))
+    return Result.Ok(None)
+
+
+def tickets(live: Desk, recovered: Desk) -> Result[None, io.Error]:
+    try compare_size("tickets", live.tickets.len(), recovered.tickets.len())
+    for i, ticket in enumerate(live.tickets):
+        view restored = recovered.tickets[i]
+        if ticket.item != restored.item:
+            return Result.Err(mismatch("ticket", i, "item"))
+        if ticket.depot != restored.depot:
+            return Result.Err(mismatch("ticket", i, "depot"))
+        if ticket.quantity != restored.quantity:
+            return Result.Err(mismatch("ticket", i, "quantity"))
+        if ticket.note != restored.note:
+            return Result.Err(mismatch("ticket", i, "note"))
+        if ticket.state != restored.state:
+            return Result.Err(mismatch("ticket", i, "state"))
+        if ticket.revision != restored.revision:
+            return Result.Err(mismatch("ticket", i, "revision"))
+    return Result.Ok(None)
+
+
+def watches(live: Desk, recovered: Desk) -> Result[None, io.Error]:
+    try compare_size("watches", live.watches.len(), recovered.watches.len())
+    for i, watch in enumerate(live.watches):
+        view restored = recovered.watches[i]
+        if watch.user != restored.user:
+            return Result.Err(mismatch("watch", i, "user"))
+        if watch.item != restored.item:
+            return Result.Err(mismatch("watch", i, "item"))
+        if watch.depot != restored.depot:
+            return Result.Err(mismatch("watch", i, "depot"))
+        if watch.quantity != restored.quantity:
+            return Result.Err(mismatch("watch", i, "quantity"))
+        if watch.active != restored.active:
+            return Result.Err(mismatch("watch", i, "active"))
+    return Result.Ok(None)
+
+
+def reviews(live: Desk, recovered: Desk) -> Result[None, io.Error]:
+    try compare_size("reviews", live.reviews.len(), recovered.reviews.len())
+    for i, review in enumerate(live.reviews):
+        view restored = recovered.reviews[i]
+        if review.rental != restored.rental:
+            return Result.Err(mismatch("review", i, "rental"))
+        if review.item != restored.item:
+            return Result.Err(mismatch("review", i, "item"))
+        if review.user != restored.user:
+            return Result.Err(mismatch("review", i, "user"))
+        if review.score != restored.score:
+            return Result.Err(mismatch("review", i, "score"))
+        if review.note != restored.note:
+            return Result.Err(mismatch("review", i, "note"))
+        if review.active != restored.active:
+            return Result.Err(mismatch("review", i, "active"))
+    return Result.Ok(None)
+
+
+public def compare(live: Desk, recovered: Desk) -> Result[None, io.Error]:
+    if live.day != recovered.day:
+        return Result.Err(io.Error.Other(message="replay changed logical day"))
+    try users(live, recovered)
+    try sessions(live, recovered)
+    try ledger(live, recovered)
+    try items(live, recovered)
+    try movements(live, recovered)
+    try transfers(live, recovered)
+    try promotions(live, recovered)
+    try rentals(live, recovered)
+    try tickets(live, recovered)
+    try watches(live, recovered)
+    try reviews(live, recovered)
+    return Result.Ok(None)

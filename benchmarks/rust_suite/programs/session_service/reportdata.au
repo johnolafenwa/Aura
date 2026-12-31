@@ -1,0 +1,275 @@
+# Translate the live desk into numeric rows. The query has no authority
+# to mutate a record. Derived fields use the same day as the transaction.
+import faults
+from catalogue import Source
+from desk import Desk
+from faults import Fault
+from records import flag
+
+
+def transfer_state(state: str) -> Result[int64, Fault]:
+    match state:
+        case "sent":
+            return Result.Ok(1)
+        case "received":
+            return Result.Ok(2)
+        case "recalled":
+            return Result.Ok(3)
+        case _:
+            return Result.Err(faults.invariant_error())
+
+
+def rental_state(state: str) -> Result[int64, Fault]:
+    match state:
+        case "held":
+            return Result.Ok(1)
+        case "out":
+            return Result.Ok(2)
+        case "returned":
+            return Result.Ok(3)
+        case "cancelled":
+            return Result.Ok(4)
+        case _:
+            return Result.Err(faults.invariant_error())
+
+
+def ticket_state(state: str) -> Result[int64, Fault]:
+    match state:
+        case "open":
+            return Result.Ok(1)
+        case "fixed":
+            return Result.Ok(2)
+        case "scrapped":
+            return Result.Ok(3)
+        case _:
+            return Result.Err(faults.invariant_error())
+
+
+def member_row(desk: Desk, position: int64) -> list[int64]:
+    view member = desk.users[position]
+    return [
+        position + 1,
+        flag(member.enabled),
+        member.limit,
+        member.balance,
+        member.points,
+    ]
+
+
+def session_row(desk: Desk, position: int64) -> list[int64]:
+    view session = desk.sessions[position]
+    return [
+        position + 1,
+        session.user,
+        session.start,
+        session.until,
+        flag(session.revoked),
+        flag(session.live(desk.day)),
+    ]
+
+
+def ledger_row(desk: Desk, position: int64) -> list[int64]:
+    view entry = desk.ledger[position]
+    return [
+        position + 1,
+        entry.user,
+        entry.day,
+        entry.amount,
+        entry.after,
+    ]
+
+
+def item_row(desk: Desk, position: int64) -> list[int64]:
+    view item = desk.items[position]
+    return [
+        position + 1,
+        item.rate,
+        item.bond,
+        flag(item.active),
+        item.revision,
+    ]
+
+
+def stock_row(desk: Desk, position: int64) -> list[int64]:
+    product = position // 3
+    site = position % 3
+    view stock = desk.items[product].depots[site]
+    onsite = stock.free + stock.held + stock.repair
+    remote = stock.checked_out + stock.transit
+    return [
+        product + 1,
+        site + 1,
+        stock.free,
+        stock.held,
+        stock.checked_out,
+        stock.repair,
+        stock.transit,
+        onsite + remote,
+    ]
+
+
+def movement_row(desk: Desk, position: int64) -> list[int64]:
+    view movement = desk.movement_log[position]
+    return [
+        position + 1,
+        movement.day,
+        movement.item,
+        movement.depot,
+        movement.quantity,
+    ]
+
+
+def transfer_row(desk: Desk, position: int64) -> Result[list[int64], Fault]:
+    view transfer = desk.transfers[position]
+    state = try transfer_state(transfer.state)
+    return Result.Ok(
+        [
+            position + 1,
+            transfer.item,
+            transfer.source,
+            transfer.destination,
+            transfer.quantity,
+            state,
+        ]
+    )
+
+
+def promotion_row(desk: Desk, position: int64) -> list[int64]:
+    view promotion = desk.promotions[position]
+    return [
+        position + 1,
+        promotion.percent,
+        promotion.until,
+        promotion.remaining,
+        flag(promotion.stopped),
+        flag(promotion.available(desk.day)),
+    ]
+
+
+def rental_row(desk: Desk, position: int64) -> Result[list[int64], Fault]:
+    view rental = desk.rentals[position]
+    state = try rental_state(rental.state)
+    paid = rental.rent + rental.bond
+    return Result.Ok(
+        [
+            position + 1,
+            rental.user,
+            rental.item,
+            rental.depot,
+            rental.quantity,
+            state,
+            rental.rent,
+            rental.bond,
+            rental.due,
+            rental.revision,
+            rental.rate,
+            rental.days,
+            rental.refund,
+            rental.points,
+            paid,
+            paid - rental.refund,
+            rental.late(desk.day),
+        ]
+    )
+
+
+def ticket_row(desk: Desk, position: int64) -> Result[list[int64], Fault]:
+    view ticket = desk.tickets[position]
+    state = try ticket_state(ticket.state)
+    return Result.Ok(
+        [
+            position + 1,
+            ticket.item,
+            ticket.depot,
+            ticket.quantity,
+            state,
+            ticket.revision,
+        ]
+    )
+
+
+def watch_row(desk: Desk, position: int64) -> list[int64]:
+    view watch = desk.watches[position]
+    view item = desk.items[watch.item - 1]
+    is_ready = watch.active and item.available(watch.depot, watch.quantity)
+    return [
+        position + 1,
+        watch.user,
+        watch.item,
+        watch.depot,
+        watch.quantity,
+        flag(watch.active),
+        flag(is_ready),
+    ]
+
+
+def review_row(desk: Desk, position: int64) -> list[int64]:
+    view review = desk.reviews[position]
+    return [
+        position + 1,
+        review.rental,
+        review.item,
+        review.user,
+        review.score,
+        flag(review.active),
+    ]
+
+
+public def count(desk: Desk, source: Source) -> int64:
+    match source:
+        case Source.Users:
+            return desk.users.len()
+        case Source.Sessions:
+            return desk.sessions.len()
+        case Source.Ledger:
+            return desk.ledger.len()
+        case Source.Items:
+            return desk.items.len()
+        case Source.Stock:
+            return desk.items.len() * 3
+        case Source.Movements:
+            return desk.movement_log.len()
+        case Source.Transfers:
+            return desk.transfers.len()
+        case Source.Promos:
+            return desk.promotions.len()
+        case Source.Rentals:
+            return desk.rentals.len()
+        case Source.Tickets:
+            return desk.tickets.len()
+        case Source.Watches:
+            return desk.watches.len()
+        case Source.Reviews:
+            return desk.reviews.len()
+
+
+public def read(
+    desk: Desk,
+    source: Source,
+    position: int64,
+) -> Result[list[int64], Fault]:
+    match source:
+        case Source.Users:
+            return Result.Ok(member_row(desk, position))
+        case Source.Sessions:
+            return Result.Ok(session_row(desk, position))
+        case Source.Ledger:
+            return Result.Ok(ledger_row(desk, position))
+        case Source.Items:
+            return Result.Ok(item_row(desk, position))
+        case Source.Stock:
+            return Result.Ok(stock_row(desk, position))
+        case Source.Movements:
+            return Result.Ok(movement_row(desk, position))
+        case Source.Transfers:
+            return transfer_row(desk, position)
+        case Source.Promos:
+            return Result.Ok(promotion_row(desk, position))
+        case Source.Rentals:
+            return rental_row(desk, position)
+        case Source.Tickets:
+            return ticket_row(desk, position)
+        case Source.Watches:
+            return Result.Ok(watch_row(desk, position))
+        case Source.Reviews:
+            return Result.Ok(review_row(desk, position))

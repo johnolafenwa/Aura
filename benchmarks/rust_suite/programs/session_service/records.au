@@ -1,0 +1,253 @@
+# The desk records. The ID of each object is its immutable position plus one.
+# Dates, quantities and prices use whole numbers.
+public def flag(enabled: bool) -> int64:
+    ensures 0 <= result <= 1
+    ensures (result == 1) == enabled
+    return 1 if enabled else 0
+
+
+public class Member:
+    public name: str
+    public enabled: bool
+    public limit: int64
+    public balance: int64
+    public points: int64
+
+    public def describe(self, id: int64) -> str:
+        active = flag(self.enabled)
+        return f"{id}:{self.name}:{active}:{self.limit}:{self.balance}:{self.points}"
+
+
+public def new_member(name: str) -> Member:
+    return Member(
+        name=name.clone(),
+        enabled=true,
+        limit=10,
+        balance=0,
+        points=0,
+    )
+
+
+public class Session:
+    public user: int64
+    public start: int64
+    public until: int64
+    public revoked: bool
+
+    public def live(self, day: int64) -> bool:
+        return not self.revoked and self.start <= day and day < self.until
+
+    public def describe(self, id: int64) -> str:
+        return f"{id}:{self.start}:{self.until}"
+
+    public def staff_view(self, id: int64) -> str:
+        return f"{id}:{self.user}:{self.start}:{self.until}"
+
+
+public class Entry:
+    public user: int64
+    public day: int64
+    public kind: str
+    public amount: int64
+    public after: int64
+
+    public def describe(self, id: int64) -> str:
+        return f"{id}:{self.day}:{self.kind}:{self.amount}:{self.after}"
+
+
+public class Stock:
+    public free: int64
+    public held: int64
+    public checked_out: int64
+    public repair: int64
+    public transit: int64
+
+    public def describe(self, id: int64) -> str:
+        return f"{id}:{self.free}:{self.held}:{self.checked_out}:{self.repair}:{self.transit}"
+
+    public def totals(self) -> str:
+        available = f"free={self.free} held={self.held} out={self.checked_out}"
+        return f"{available} repair={self.repair} transit={self.transit}"
+
+    public def include(mut self, other: Stock):
+        self.free += other.free
+        self.held += other.held
+        self.checked_out += other.checked_out
+        self.repair += other.repair
+        self.transit += other.transit
+
+    public def agrees(self, other: Stock) -> bool:
+        return (
+            self.free == other.free and self.held == other.held and self.checked_out == other.checked_out and self.repair == other.repair and self.transit == other.transit
+        )
+
+    public def valid(self) -> bool:
+        return (
+            self.free >= 0 and self.held >= 0 and self.checked_out >= 0 and self.repair >= 0 and self.transit >= 0
+        )
+
+
+public def empty_stock() -> Stock:
+    return Stock(
+        free=0,
+        held=0,
+        checked_out=0,
+        repair=0,
+        transit=0,
+    )
+
+
+public class Item:
+    public name: str
+    public rate: int64
+    public bond: int64
+    public active: bool
+    public revision: int64
+    public depots: list[Stock]
+
+    public def describe(self, id: int64) -> str:
+        active = flag(self.active)
+        return f"{id}:{self.name}:{self.rate}:{self.bond}:{active}:{self.revision}"
+
+    public def available(self, depot: int64, qty: int64) -> bool:
+        return self.active and self.depots[depot - 1].free >= qty
+
+
+public def new_item(name: str, rate: int64, bond: int64) -> Item:
+    return Item(
+        name=name.clone(),
+        rate=rate,
+        bond=bond,
+        active=true,
+        revision=1,
+        depots=[empty_stock(), empty_stock(), empty_stock()],
+    )
+
+
+public class Movement:
+    public day: int64
+    public item: int64
+    public depot: int64
+    public kind: str
+    public quantity: int64
+
+    public def describe(self, id: int64) -> str:
+        return f"{id}:{self.day}:{self.depot}:{self.kind}:{self.quantity}"
+
+
+public class Transfer:
+    public item: int64
+    public source: int64
+    public destination: int64
+    public quantity: int64
+    public state: str
+
+    public def describe(self, id: int64) -> str:
+        route = f"{self.source}:{self.destination}"
+        return f"{id}:{self.item}:{route}:{self.quantity}:{self.state}"
+
+
+public class Promo:
+    public code: str
+    public percent: int64
+    public until: int64
+    public remaining: int64
+    public stopped: bool
+
+    public def available(self, day: int64) -> bool:
+        return not self.stopped and self.remaining > 0 and day < self.until
+
+    public def describe(self, id: int64) -> str:
+        return f"{id}:{self.code}:{self.percent}:{self.until}:{self.remaining}"
+
+    public def staff_view(self, id: int64) -> str:
+        return self.describe(id) + f":{flag(self.stopped)}"
+
+
+public class Rental:
+    public user: int64
+    public item: int64
+    public depot: int64
+    public quantity: int64
+    public state: str
+    public rent: int64
+    public bond: int64
+    public due: int64
+    public revision: int64
+    public rate: int64
+    public unit_bond: int64
+    public days: int64
+    public refund: int64
+    public points: int64
+
+    public def describe(self, id: int64) -> str:
+        location = f"{id}:{self.user}:{self.item}:{self.depot}"
+        fees = f"{self.quantity}:{self.state}:{self.rent}:{self.bond}"
+        return f"{location}:{fees}:{self.due}:{self.revision}"
+
+    public def brief(self, id: int64) -> str:
+        return f"{id}:{self.item}:{self.quantity}:{self.state}:{self.revision}"
+
+    public def receipt(self) -> str:
+        paid = self.rent + self.bond
+        retained = paid - self.refund
+        return f"paid={paid} refund={self.refund} retained={retained} points={self.points}"
+
+    public def in_use(self) -> bool:
+        return self.state == "held" or self.state == "out"
+
+    public def late(self, day: int64) -> int64:
+        ensures result >= 0
+        if self.state != "out" or day <= self.due:
+            return 0
+        return day - self.due
+
+    public def late_fee(self, day: int64) -> int64:
+        # Once one unit's bond is exhausted, more days cannot raise
+        # the charge. Compare before multiplying by a long delinquency.
+        days = self.late(day)
+        if days > self.unit_bond // self.rate:
+            return self.bond
+        return days * self.quantity * self.rate
+
+
+public class Ticket:
+    public item: int64
+    public depot: int64
+    public quantity: int64
+    public note: str
+    public state: str
+    public revision: int64
+
+    public def describe(self, id: int64) -> str:
+        prefix = f"{id}:{self.item}:{self.depot}:{self.quantity}"
+        return f"{prefix}:{self.note}:{self.state}:{self.revision}"
+
+    public def brief(self, id: int64) -> str:
+        return f"{id}:{self.item}:{self.quantity}:{self.state}"
+
+
+public class Watch:
+    public user: int64
+    public item: int64
+    public depot: int64
+    public quantity: int64
+    public active: bool
+
+    public def describe(self, id: int64, ready: bool) -> str:
+        return f"{id}:{self.item}:{self.depot}:{self.quantity}:{flag(ready)}"
+
+    public def alert(self, id: int64, free: int64) -> str:
+        return f"{id}:{self.item}:{self.depot}:{free}"
+
+
+public class Review:
+    public rental: int64
+    public item: int64
+    public user: int64
+    public score: int64
+    public note: str
+    public active: bool
+
+    public def describe(self, id: int64) -> str:
+        return f"{id}:{self.user}:{self.score}:{self.note}"

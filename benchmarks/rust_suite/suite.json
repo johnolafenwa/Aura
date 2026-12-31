@@ -3219,6 +3219,43 @@
           "licence": "MIT"
         }
       }
+    },
+    "session_service": {
+      "tier": "application",
+      "category": "concurrency",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "8",
+          "{workdir}"
+        ],
+        "small": [
+          "40",
+          "{workdir}"
+        ],
+        "medium": [
+          "500",
+          "{workdir}"
+        ],
+        "large": [
+          "2500",
+          "{workdir}"
+        ]
+      },
+      "expected": "session_service requests=139 statuses=29895 bytes=2077 events=92 checksum=177461939",
+      "rust": {
+        "ordinary": {
+          "bin": "session_service_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "session_service_expert",
+          "source": "Written here from SPEC.md, indexed storage and buffered I/O",
+          "licence": "MIT"
+        }
+      }
     }
   }
 }

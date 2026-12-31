@@ -1,0 +1,342 @@
+# Check that the history could have produced the surviving records.
+# Openings have one-to-one IDs in creation order. Closures may occur in
+# any order, so match them as a multiset and track intermediate stocks.
+from desk import Desk
+from records import Entry
+from records import Movement
+from records import Rental
+from records import Ticket
+from records import Transfer
+
+
+class Events:
+    counts: dict[str, int64]
+    outstanding: int64
+
+    def expect(mut self, key: str):
+        mut count = 1
+        match self.counts.get(key):
+            case Lookup.Found(previous):
+                count += previous
+            case Lookup.Missing:
+                pass
+        self.counts[key.clone()] = count
+        self.outstanding += 1
+
+    def observe(mut self, key: str) -> bool:
+        match self.counts.get(key):
+            case Lookup.Missing:
+                return false
+            case Lookup.Found(previous):
+                if previous == 0:
+                    return false
+                self.counts[key.clone()] = previous - 1
+                self.outstanding -= 1
+                return true
+
+    def complete(self) -> bool:
+        return self.outstanding == 0
+
+
+def empty_events() -> Events:
+    return Events(counts={}, outstanding=0)
+
+
+def key(kind: str, item: int64, site: int64, qty: int64) -> str:
+    return f"{kind}:{item}:{site}:{qty}"
+
+
+def event(row: Movement) -> str:
+    return key(row.kind, row.item, row.depot, row.quantity)
+
+
+def matches_rental(row: Movement, rental: Rental) -> bool:
+    return (
+        row.item == rental.item and row.depot == rental.depot and row.quantity == rental.quantity
+    )
+
+
+def matches_ticket(row: Movement, ticket: Ticket) -> bool:
+    return (
+        row.item == ticket.item and row.depot == ticket.depot and row.quantity == ticket.quantity
+    )
+
+
+def matches_transfer(row: Movement, transfer: Transfer) -> bool:
+    return (
+        row.item == transfer.item and row.depot == transfer.source and row.quantity == transfer.quantity
+    )
+
+
+class Site:
+    # These counters reconstruct reservations, issues and the repair
+    # bench after each movement. Lost units leave circulation on return.
+    reserved: int64
+    issued: int64
+    broken: int64
+    completed: int64
+
+    def change(mut self, row: Movement) -> bool:
+        qty = row.quantity
+        match row.kind:
+            case "hold":
+                self.reserved += qty
+            case "cancel":
+                self.reserved -= qty
+            case "collect":
+                self.reserved -= qty
+                self.issued += qty
+            case "good" | "lost":
+                self.issued -= qty
+                self.completed += qty
+            case "damage":
+                self.issued -= qty
+                self.completed += qty
+                self.broken += qty
+            case "repair":
+                self.broken += qty
+            case "fix" | "scrap":
+                self.broken -= qty
+            case _:
+                pass
+        return self.reserved >= 0 and self.issued >= 0 and self.broken >= 0
+
+
+def new_site() -> Site:
+    return Site(
+        reserved=0,
+        issued=0,
+        broken=0,
+        completed=0,
+    )
+
+
+def index(item: int64, depot: int64) -> int64:
+    return 3 * (item - 1) + depot - 1
+
+
+class History:
+    sites: list[Site]
+    returns: list[int64]
+    shipments: list[int64]
+    opened: int64
+    sent: int64
+    held: int64
+    expected: Events
+
+    def reservation(mut self, store: Desk, movement: Movement) -> bool:
+        if self.held >= store.rentals.len():
+            return false
+        view rental = store.rentals[self.held]
+        if not matches_rental(movement, rental):
+            return false
+        self.held += 1
+        item = rental.item
+        depot = rental.depot
+        qty = rental.quantity
+        if rental.state == "cancelled":
+            self.expected.expect(key("cancel", item, depot, qty))
+        elif rental.state == "out" or rental.state == "returned":
+            self.expected.expect(key("collect", item, depot, qty))
+            if rental.state == "returned":
+                site = index(item, depot)
+                self.returns[site] += qty
+        return true
+
+    def repair(mut self, store: Desk, movement: Movement) -> bool:
+        if self.opened >= store.tickets.len():
+            return false
+        view ticket = store.tickets[self.opened]
+        if not matches_ticket(movement, ticket):
+            return false
+        self.opened += 1
+        if ticket.state == "fixed":
+            self.expected.expect(key("fix", ticket.item, ticket.depot, ticket.quantity))
+        elif ticket.state == "scrapped":
+            self.expected.expect(
+                key("scrap", ticket.item, ticket.depot, ticket.quantity)
+            )
+        return true
+
+    def dispatch(mut self, store: Desk, movement: Movement) -> bool:
+        if self.sent >= store.transfers.len():
+            return false
+        view transfer = store.transfers[self.sent]
+        if not matches_transfer(movement, transfer):
+            return false
+        self.sent += 1
+        item = transfer.item
+        qty = transfer.quantity
+        self.shipments[item - 1] += qty
+        if transfer.state == "received":
+            self.expected.expect(key("receive", item, transfer.destination, qty))
+        elif transfer.state == "recalled":
+            self.expected.expect(key("recall", item, transfer.source, qty))
+        return true
+
+    def apply(mut self, store: Desk, movement: Movement) -> bool:
+        site = index(movement.item, movement.depot)
+        if not self.sites[site].change(movement):
+            return false
+        match movement.kind:
+            case "hold":
+                return self.reservation(store, movement)
+            case "repair" | "damage":
+                return self.repair(store, movement)
+            case "send":
+                return self.dispatch(store, movement)
+            case "cancel" | "collect" | "fix" | "scrap":
+                return self.expected.observe(event(movement))
+            case "receive" | "recall":
+                item = movement.item - 1
+                self.shipments[item] -= movement.quantity
+                if self.shipments[item] < 0:
+                    return false
+                return self.expected.observe(event(movement))
+            case "add" | "take" | "good" | "lost":
+                return true
+            case _:
+                return false
+
+    def complete(self, store: Desk) -> bool:
+        if self.held != store.rentals.len():
+            return false
+        if self.opened != store.tickets.len():
+            return false
+        if self.sent != store.transfers.len():
+            return false
+        if not self.expected.complete():
+            return false
+        for i, item in enumerate(store.items):
+            mut shipping = 0
+            for d, actual in enumerate(item.depots):
+                site = index(i + 1, d + 1)
+                view recorded = self.sites[site]
+                if recorded.reserved != actual.held or recorded.issued != actual.checked_out:
+                    return false
+                if recorded.broken != actual.repair:
+                    return false
+                if recorded.completed != self.returns[site]:
+                    return false
+                shipping += actual.transit
+            if shipping != self.shipments[i]:
+                return false
+        return true
+
+
+def stock_history(store: Desk) -> bool:
+    count = store.items.len()
+    mut history = History(
+        sites=[new_site() for _ in range(count * 3)],
+        returns=[0 for _ in range(count * 3)],
+        shipments=[0 for _ in range(count)],
+        opened=0,
+        sent=0,
+        held=0,
+        expected=empty_events(),
+    )
+    for row in store.movement_log:
+        if not history.apply(store, row):
+            return false
+    return history.complete(store)
+
+
+def extensions(rental: Rental) -> int64:
+    # Collection and return each increment the revision once. Remaining
+    # changes after the initial booking are all extensions.
+    match rental.state:
+        case "returned":
+            return rental.revision - 3
+        case "out":
+            return rental.revision - 2
+        case _:
+            return 0
+
+
+def refund_key(kind: str, user: int64, amount: int64) -> str:
+    return f"{kind}:{user}:{amount}"
+
+
+class Charges:
+    bookings: int64
+    extension_count: list[int64]
+    extension_cost: list[int64]
+    refunds: Events
+
+    def book(mut self, store: Desk, entry: Entry) -> bool:
+        if self.bookings >= store.rentals.len():
+            return false
+        view rental = store.rentals[self.bookings]
+        if rental.user != entry.user:
+            return false
+        self.bookings += 1
+        first_rent = -entry.amount - rental.bond
+        if first_rent < 1 or first_rent > rental.rent:
+            return false
+        extra = rental.rent - first_rent
+        count = extensions(rental)
+        daily = rental.rate * rental.quantity
+        if extra % daily != 0:
+            return false
+        additional_days = extra // daily
+        if additional_days < count or additional_days > 30 * count:
+            return false
+        original_days = rental.days - additional_days
+        if original_days < 1 or original_days > 30:
+            return false
+        if first_rent > original_days * daily:
+            return false
+
+        user = rental.user - 1
+        self.extension_count[user] += count
+        self.extension_cost[user] += extra
+        if rental.refund > 0:
+            kind = "cancel" if rental.state == "cancelled" else "return"
+            self.refunds.expect(refund_key(kind, rental.user, rental.refund))
+        return true
+
+    def apply(mut self, store: Desk, entry: Entry) -> bool:
+        match entry.kind:
+            case "book":
+                return self.book(store, entry)
+            case "extend":
+                user = entry.user - 1
+                self.extension_count[user] -= 1
+                self.extension_cost[user] += entry.amount
+                return self.extension_count[user] >= 0 and self.extension_cost[
+                    user
+                ] >= 0
+            case "return" | "cancel":
+                return self.refunds.observe(
+                    refund_key(entry.kind, entry.user, entry.amount)
+                )
+            case _:
+                return true
+
+    def complete(self, store: Desk) -> bool:
+        if self.bookings != store.rentals.len() or not self.refunds.complete():
+            return false
+        for user in range(store.users.len()):
+            if self.extension_count[user] != 0:
+                return false
+            if self.extension_cost[user] != 0:
+                return false
+        return true
+
+
+def charge_history(store: Desk) -> bool:
+    mut charges = Charges(
+        bookings=0,
+        extension_count=[0 for _ in range(store.users.len())],
+        extension_cost=[0 for _ in range(store.users.len())],
+        refunds=empty_events(),
+    )
+    for entry in store.ledger:
+        if not charges.apply(store, entry):
+            return false
+    return charges.complete(store)
+
+
+public def consistent(store: Desk) -> bool:
+    # Call after validating all references, positive quantities and rates.
+    return stock_history(store) and charge_history(store)

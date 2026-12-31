@@ -1,0 +1,183 @@
+# Session IDs are handles into an append-only history. An expired handle
+# stays addressable for diagnostics but can no longer act as an identity.
+import faults
+import input
+from desk import Desk
+from faults import Fault
+from input import Form
+from records import Session
+from records import new_member
+
+
+def live_count(store: Desk, user: int64) -> int64:
+    mut count = 0
+    for session in store.sessions:
+        if session.user == user and session.live(store.day):
+            count += 1
+    return count
+
+
+def evict_oldest(store: mut Desk, user: int64):
+    # IDs increase in creation order, even within the same day.
+    for i in range(store.sessions.len()):
+        if store.sessions[i].user != user:
+            continue
+        if store.sessions[i].live(store.day):
+            store.sessions[i].revoked = true
+            return
+
+
+def revoke_user(store: mut Desk, user: int64) -> int64:
+    mut count = 0
+    for i in range(store.sessions.len()):
+        if store.sessions[i].user != user:
+            continue
+        if store.sessions[i].live(store.day):
+            store.sessions[i].revoked = true
+            count += 1
+    return count
+
+
+def issue(store: mut Desk, user: int64) -> str:
+    if live_count(store, user) >= 3:
+        evict_oldest(store, user)
+    until = store.day + 7
+    store.sessions.append(
+        Session(
+            user=user,
+            start=store.day,
+            until=until,
+            revoked=false,
+        )
+    )
+    return f"sid={store.sessions.len()} until={until}"
+
+
+def login(store: mut Desk, form: Form) -> Result[str, Fault]:
+    user = try form.row("user", store.users.len())
+    if not store.users[user - 1].enabled:
+        return Result.Err(faults.forbidden("disabled"))
+    return Result.Ok(issue(store, user))
+
+
+def refresh(store: mut Desk, form: Form) -> str:
+    store.sessions[form.session - 1].revoked = true
+    return issue(store, form.actor)
+
+
+def revoke(store: mut Desk, form: Form) -> Result[str, Fault]:
+    sid = try form.row("sid", store.sessions.len())
+    try form.authorize(store.sessions[sid - 1].user)
+    if not store.live(sid):
+        return Result.Err(faults.conflict("state"))
+    store.sessions[sid - 1].revoked = true
+    return Result.Ok("ok")
+
+
+def list_sessions(store: Desk, form: Form) -> Result[str, Fault]:
+    user = try form.owner(store.users.len())
+    mut output: list[str] = []
+    for i, session in enumerate(store.sessions):
+        if session.user == user and session.live(store.day):
+            output.append(session.describe(i + 1))
+    return Result.Ok(input.rows(output))
+
+
+def all_sessions(store: Desk) -> str:
+    mut output: list[str] = []
+    for i, session in enumerate(store.sessions):
+        if session.live(store.day):
+            output.append(session.staff_view(i + 1))
+    return input.rows(output)
+
+
+def who_am_i(store: Desk, form: Form) -> str:
+    view member = store.users[form.actor - 1]
+    until = store.sessions[form.session - 1].until
+    return f"user={form.actor} name={member.name} until={until}"
+
+
+def register_member(store: mut Desk, form: Form) -> Result[str, Fault]:
+    name = form.word("name")
+    if store.name_taken(name, 0):
+        return Result.Err(faults.conflict("duplicate"))
+    store.users.append(new_member(name))
+    return Result.Ok(f"user={store.users.len()}")
+
+
+def rename_member(store: mut Desk, form: Form) -> Result[str, Fault]:
+    user = try form.owner(store.users.len())
+    name = form.word("name")
+    if store.name_taken(name, user):
+        return Result.Err(faults.conflict("duplicate"))
+    store.users[user - 1].name = name
+    return Result.Ok("ok")
+
+
+def status(store: mut Desk, form: Form) -> Result[str, Fault]:
+    user = try form.row("user", store.users.len())
+    enabled = try form.switch_value("enabled")
+    if not enabled:
+        if user == 1:
+            return Result.Err(faults.conflict("admin"))
+        _ = revoke_user(store, user)
+    store.users[user - 1].enabled = enabled
+    return Result.Ok("ok")
+
+
+def set_limit(store: mut Desk, form: Form) -> Result[str, Fault]:
+    user = try form.row("user", store.users.len())
+    limit = try form.bounded("limit", 1, 100)
+    store.users[user - 1].limit = limit
+    return Result.Ok("ok")
+
+
+def directory(store: Desk) -> str:
+    mut output: list[str] = []
+    for i, member in enumerate(store.users):
+        output.append(member.describe(i + 1))
+    return input.rows(output)
+
+
+public def handle(store: mut Desk, path: str, form: Form) -> Result[str, Fault]:
+    match path:
+        case "/health":
+            return Result.Ok(store.health())
+        case "/login":
+            return login(store, form)
+        case "/me":
+            return Result.Ok(who_am_i(store, form))
+        case "/refresh":
+            return Result.Ok(refresh(store, form))
+        case "/logout":
+            store.sessions[form.session - 1].revoked = true
+            return Result.Ok("ok")
+        case "/sessions":
+            return list_sessions(store, form)
+        case "/revoke":
+            return revoke(store, form)
+        case "/logout-all":
+            user = try form.owner(store.users.len())
+            count = revoke_user(store, user)
+            return Result.Ok(f"revoked={count}")
+        case "/advance":
+            days = try form.days()
+            store.day += days
+            return Result.Ok(f"day={store.day}")
+        case "/sessions/all":
+            return Result.Ok(all_sessions(store))
+        case "/user/add":
+            return register_member(store, form)
+        case "/user":
+            user = try form.owner(store.users.len())
+            return Result.Ok(store.users[user - 1].describe(user))
+        case "/users":
+            return Result.Ok(directory(store))
+        case "/user/name":
+            return rename_member(store, form)
+        case "/user/status":
+            return status(store, form)
+        case "/user/limit":
+            return set_limit(store, form)
+        case _:
+            return Result.Err(faults.missing("route"))

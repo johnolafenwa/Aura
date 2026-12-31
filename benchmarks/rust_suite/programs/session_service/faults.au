@@ -1,0 +1,33 @@
+# Domain errors travel separately from I/O failures. Only the HTTP boundary
+# decides how to send one to a client.
+public class Fault:
+    public status: int64
+    public reason: str
+
+
+public def missing(field: str) -> Fault:
+    return Fault(status=404, reason=field.clone())
+
+
+public def conflict(reason: str) -> Fault:
+    return Fault(status=409, reason=reason.clone())
+
+
+public def forbidden(reason: str) -> Fault:
+    return Fault(status=403, reason=reason.clone())
+
+
+public def invalid() -> Fault:
+    return Fault(status=400, reason="form")
+
+
+public def outside() -> Fault:
+    return Fault(status=422, reason="range")
+
+
+public def unauthenticated() -> Fault:
+    return Fault(status=401, reason="session")
+
+
+public def invariant_error() -> Fault:
+    return Fault(status=500, reason="invariant")

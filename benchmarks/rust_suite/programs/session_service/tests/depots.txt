@@ -1,0 +1,37 @@
+POST /login - user=1 -> 200 sid=1 until=7
+POST /login - user=2 -> 200 sid=2 until=7
+POST /item/add 1 name=boat&rate=7&bond=15 -> 200 item=1
+POST /item/add 1 name=boat&rate=7&bond=15 -> 409 duplicate
+POST /item/price 1 item=1&rev=2&rate=10&bond=20 -> 409 stale
+POST /item/price 1 item=1&rev=1&rate=10&bond=20 -> 200 rev=2
+GET /item 2 item=1 -> 200 1:boat:10:20:1:2
+POST /watch 2 user=2&item=1&depot=2&qty=3 -> 200 watch=1
+POST /watch 2 user=2&item=1&depot=2&qty=9 -> 409 duplicate
+GET /alerts 2 user=2 -> 200 -
+POST /stock/add 1 item=1&depot=1&qty=12 -> 200 free=12
+POST /stock/take 1 item=1&depot=1&qty=2 -> 200 free=10
+POST /transfer 1 item=1&depot=1&qty=11&to=2 -> 409 stock
+POST /transfer 1 item=1&depot=1&qty=4&to=2 -> 200 transfer=1
+POST /transfer 1 item=1&depot=1&qty=3&to=3 -> 200 transfer=2
+GET /inventory 1 - -> 200 free=3 held=0 out=0 repair=0 transit=7
+POST /receive 1 transfer=1 -> 200 ok
+POST /recall 1 transfer=2 -> 200 ok
+POST /receive 1 transfer=2 -> 409 state
+GET /transfers 1 - -> 200 1:1:1:2:4:received;2:1:1:3:3:recalled
+GET /stock 2 item=1 -> 200 1:6:0:0:0:0;2:4:0:0:0:0;3:0:0:0:0:0
+GET /depot 1 depot=2 -> 200 1:4:0:0:0:0
+GET /available 2 depot=1 -> 200 1:6:10
+GET /alerts 2 user=2 -> 200 1:1:2:4
+
+GET /watches 2 user=2 -> 200 1:1:2:3:1
+POST /item/status 1 item=1&rev=2&active=0 -> 200 rev=3
+GET /items 2 - -> 200 1:boat:10:20:0:3
+GET /alerts 2 user=2 -> 200 -
+POST /unwatch 2 watch=1 -> 200 ok
+POST /repair/open 1 item=1&depot=1&qty=2&note=hull -> 200 ticket=1
+POST /repair/note 1 ticket=1&note=hole&rev=1 -> 200 rev=2
+GET /ticket 1 ticket=1 -> 200 1:1:1:2:hole:open:2
+POST /repair/scrap 1 ticket=1&rev=2 -> 200 ok
+GET /tickets 1 - -> 200 1:1:2:scrapped
+GET /movements 1 item=1 -> 200 1:0:1:add:12;2:0:1:take:2;3:0:1:send:4;4:0:1:send:3;5:0:2:receive:4;6:0:1:recall:3;7:0:1:repair:2;8:0:1:scrap:2
+GET /audit 1 - -> 200 items=1 accounts=3 rentals=0 entries=0
