@@ -7336,6 +7336,24 @@ fn validate_new_loan_overlap(
     Ok(())
 }
 
+/// The callable type `expected` with the type parameters only the function
+/// value itself decides: `result.map_err(message)` expects `def(E) -> F`,
+/// and `message` returning `str` makes `F` a `str`.
+fn resolved_by_function(expected: &Type, function: &Type) -> Type {
+    let mut open = BTreeSet::new();
+    collect_type_params_from_type(expected, &mut open);
+    let mut declared = BTreeSet::new();
+    collect_type_params_from_type(function, &mut declared);
+    let mut substitutions = HashMap::new();
+    if open.is_empty()
+        || !declared.is_empty()
+        || !crate::sema::type_pattern_matches(expected, function, &open, &mut substitutions)
+    {
+        return expected.clone();
+    }
+    substitute_type(expected, &substitutions)
+}
+
 /// The overlap-rule footprint of an element or entry loan of `collection`: a
 /// literal selector names one slot as a bracketed segment no place can
 /// spell, and the loan's place inside that slot follows it, so two fields of
@@ -15349,6 +15367,14 @@ impl<'a> Lowerer<'a> {
                 break;
             }
             self.needed_after_current_stmt.clear();
+            // When every arm of the statement left, nothing reaches the ones
+            // after it, and the checker recorded no types to lower them with.
+            if index + 1 < statements.len() && crate::sema::stmt_always_leaves(stmt) {
+                if !self.current_terminated() {
+                    self.terminate(Terminator::Unreachable);
+                }
+                break;
+            }
             loop {
                 let ending = self
                     .loan_scopes
@@ -18519,7 +18545,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn collect_contextual_return_view_projections(
-        &self,
+        &mut self,
         body: &[Stmt],
         origin: &str,
         aliases: &mut BTreeMap<String, Vec<String>>,
@@ -18545,6 +18571,11 @@ impl<'a> Lowerer<'a> {
                         selected.sort();
                         selected.dedup();
                         aliases.insert(view.name.clone(), selected);
+                    }
+                    // `return view values[best]` selects an element when
+                    // `values` is a list, so the view needs its type.
+                    if let Some(ty) = self.infer_expr_type(&view.source) {
+                        self.local_types.insert(view.name.clone(), ty);
                     }
                 }
                 Stmt::Return(return_stmt) if return_stmt.view.is_some() => {
@@ -23607,14 +23638,21 @@ impl<'a> Lowerer<'a> {
                 }
             }
             _ => {
-                let contextual_before = self.contextual_element_loans.clone();
+                self.loan_scopes.push(Vec::new());
                 let condition = self.lower_expr(condition);
                 // `if ready(rows[i]):` lends `rows[i]` to the call. The
                 // `bool` holds no view of it, so the loan ends here rather
                 // than with the statement, and the branch may write the
-                // element.
-                if !self.operand_is_view(&condition) {
-                    self.end_contextual_element_loans_since(&contextual_before);
+                // element. So does the loan that reads a proved optional in
+                // `leaf.opt is None or leaf.opt > 2`, which only one way
+                // into the branch takes.
+                if self.operand_is_view(&condition) {
+                    let taken = self.loan_scopes.pop().unwrap_or_default();
+                    if let Some(scope) = self.loan_scopes.last_mut() {
+                        scope.extend(taken);
+                    }
+                } else {
+                    self.end_innermost_loan_scope();
                 }
                 self.terminate(Terminator::Branch {
                     condition,
@@ -26112,7 +26150,7 @@ impl<'a> Lowerer<'a> {
             return value;
         }
         if let Some(expected @ Type::Function { .. }) = expected {
-            if let Some(Operand::Function { name, .. }) = self.lower_function_value(expr) {
+            if let Some(Operand::Function { name, signature }) = self.lower_function_value(expr) {
                 // Contextual typing is what gives a generic named function
                 // value its concrete callable type (for example, assigning
                 // `empty` to `def() -> Option[String]`). Preserve that exact
@@ -26120,7 +26158,7 @@ impl<'a> Lowerer<'a> {
                 // parameters on the runtime value.
                 return Operand::Function {
                     name,
-                    signature: Box::new(expected.clone()),
+                    signature: Box::new(resolved_by_function(expected, &signature)),
                 };
             }
         }
@@ -27806,29 +27844,35 @@ impl<'a> Lowerer<'a> {
         let rhs_block = self.new_block("logic_rhs");
         let short_block = self.new_block("logic_short");
         let join_block = self.new_block("logic_join");
-        let lent = self.contextual_element_loans.clone();
-        let left_value = self.lower_expr(left);
-        let left_value =
-            self.end_element_loans_before_writeback(left_value, &lent, &Type::named("bool"));
-        // A mutable match guard may perform a successful mutation in the
-        // left operand before the right operand traps. Publish that mutation
-        // before control advances so runtime failure cleanup observes the
-        // reconstructed scrutinee.
-        if !self.match_writeback_stack.is_empty() {
-            self.emit_active_match_writebacks();
-        }
-
         let (then_label, else_label) = match op {
             BinaryOp::And => (self.label(rhs_block), self.label(short_block)),
             BinaryOp::Or => (self.label(short_block), self.label(rhs_block)),
             _ => unreachable!("logical lowering only handles `and` / `or`"),
         };
 
-        self.terminate(Terminator::Branch {
-            condition: left_value,
-            then_label,
-            else_label,
-        });
+        if self.match_writeback_stack.is_empty() && Self::condition_has_none_test(left) {
+            // The right operand reads what the left one proved is not
+            // `None`, so the branch carries the proof, as in a condition.
+            self.lower_condition_branch(left, then_label, else_label);
+        } else {
+            let lent = self.contextual_element_loans.clone();
+            let left_value = self.lower_expr(left);
+            let left_value =
+                self.end_element_loans_before_writeback(left_value, &lent, &Type::named("bool"));
+            // A mutable match guard may perform a successful mutation in the
+            // left operand before the right operand traps. Publish that mutation
+            // before control advances so runtime failure cleanup observes the
+            // reconstructed scrutinee.
+            if !self.match_writeback_stack.is_empty() {
+                self.emit_active_match_writebacks();
+            }
+
+            self.terminate(Terminator::Branch {
+                condition: left_value,
+                then_label,
+                else_label,
+            });
+        }
 
         self.switch_to(short_block);
         self.emit(Instruction::Assign {
@@ -31746,6 +31790,82 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Ends the element loans a call about to change their collection would
+    /// find in its way: in `names[1].len() + longer(names)`, `names[1]` was
+    /// lent for `len` alone. A loan the call itself uses, or one taken
+    /// before a branch began, stays.
+    fn end_loans_before_mutating_call(&mut self, callee: &CallTarget, args: &[MirArg]) {
+        let receiver = match callee {
+            CallTarget::Member {
+                object,
+                field,
+                receiver_place: Some(place),
+                ..
+            } if self.member_call_mutates_receiver(object, None, field) => Some(place),
+            CallTarget::TraitMember {
+                object,
+                trait_name,
+                field,
+                receiver_place: Some(place),
+                ..
+            } if self.member_call_mutates_receiver(object, Some(trait_name), field) => Some(place),
+            _ => None,
+        };
+        let mutated = receiver
+            .into_iter()
+            .chain(args.iter().filter_map(|arg| arg.writeback_place.as_ref()))
+            .filter(|place| {
+                let root = place.split('.').next().unwrap_or_default();
+                !self.contextual_element_loans.contains(root)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if mutated.is_empty() {
+            return;
+        }
+        let object = match callee {
+            CallTarget::Member { object, .. } | CallTarget::TraitMember { object, .. } => {
+                Some(object)
+            }
+            _ => None,
+        };
+        let mut used = BTreeSet::new();
+        for operand in object
+            .into_iter()
+            .chain(args.iter().map(|argument| &argument.value))
+        {
+            if let Operand::Place(place) | Operand::MovePlace(place) = operand {
+                let root = place.split('.').next().unwrap_or(place);
+                used.insert(root.to_string());
+                used.extend(self.loan_ancestors(root));
+            }
+        }
+        let ending = self
+            .loan_scopes
+            .last()
+            .into_iter()
+            .flatten()
+            .filter(|loan| self.contextual_element_loans.contains(*loan) && !used.contains(*loan))
+            .filter(|loan| {
+                mutated.iter().any(|place| {
+                    let root = place.split('.').next().unwrap_or(place);
+                    (!self.view_sources.contains_key(root)
+                        || self.loan_ancestors(loan).iter().any(|held| held == root))
+                        && place_paths_overlap(
+                            &self.canonical_view_source(loan),
+                            &self.canonical_view_source(place),
+                        )
+                })
+            })
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        for loan in self.loans_children_first(&ending) {
+            if !self.loan_has_active_descendant(&loan) {
+                self.end_contextual_element_loan(loan);
+            }
+        }
+    }
+
     fn begin_element_loan_last(&mut self, loan: &str, operands: &BTreeSet<String>) {
         // The loan and the hidden loans it was taken through, innermost
         // first, with the instruction that begins each.
@@ -32115,6 +32235,109 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// The memory `loan` holds, spelled as the validator spells it.
+    fn loan_footprint(&self, loan: &str) -> Option<String> {
+        let begin = self
+            .blocks
+            .iter()
+            .rev()
+            .flat_map(|block| block.instructions.iter().rev())
+            .find(|instruction| match instruction {
+                Instruction::BeginLoan { loan: begun, .. }
+                | Instruction::BeginElementLoan { loan: begun, .. }
+                | Instruction::Reborrow { loan: begun, .. }
+                | Instruction::ReborrowElement { loan: begun, .. } => begun == loan,
+                _ => false,
+            })?;
+        let within = |parent: &String| self.loan_footprint(parent);
+        Some(match begin {
+            Instruction::BeginLoan { source, .. } => source.clone(),
+            Instruction::BeginElementLoan {
+                source,
+                selector,
+                projection,
+                ..
+            } => element_loan_footprint(source, selector, projection),
+            Instruction::ReborrowElement {
+                parent,
+                selector,
+                projection,
+                ..
+            } => element_loan_footprint(&within(parent)?, selector, projection),
+            Instruction::Reborrow {
+                parent, projection, ..
+            } if projection.is_empty() => within(parent)?,
+            Instruction::Reborrow {
+                parent, projection, ..
+            } => format!("{}.{projection}", within(parent)?),
+            _ => return None,
+        })
+    }
+
+    /// Ends the hidden loans an earlier operand left on `footprint` that
+    /// lending it now conflicts with: `rows[0].size() + push(rows[0].xs, 3)`
+    /// lends `rows[0]` for `size` alone. A `mut` loan nothing used yet
+    /// belongs to a call whose arguments are still being made, and stays.
+    fn end_finished_loans_over(&mut self, footprint: &str, parent: &str, mutable: bool) {
+        let Some(scope) = self.loan_scopes.last() else {
+            return;
+        };
+        let mut held = self.loan_ancestors(parent);
+        held.push(parent.to_string());
+        let ending = scope
+            .iter()
+            .filter(|loan| self.contextual_element_loans.contains(*loan) && !held.contains(*loan))
+            .filter(|loan| {
+                self.loan_footprint(loan)
+                    .is_some_and(|other| loan_footprints_overlap(&other, footprint))
+            })
+            .filter(|loan| self.loan_is_finished(loan, mutable))
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        for loan in self.loans_children_first(&ending) {
+            if !self.loan_has_active_descendant(&loan) {
+                self.end_contextual_element_loan(loan);
+            }
+        }
+    }
+
+    /// Whether a new loan of the same memory, `mut` or shared, can only
+    /// follow the last use of `loan`.
+    fn loan_is_finished(&self, loan: &str, mutable: bool) -> bool {
+        let mut used = false;
+        for instruction in self.blocks.iter().flat_map(|block| &block.instructions) {
+            match instruction {
+                Instruction::BeginElementLoan {
+                    loan: begun,
+                    mutable: held,
+                    ..
+                }
+                | Instruction::Reborrow {
+                    loan: begun,
+                    mutable: held,
+                    ..
+                }
+                | Instruction::ReborrowElement {
+                    loan: begun,
+                    mutable: held,
+                    ..
+                } if begun == loan => {
+                    if !held {
+                        return mutable;
+                    }
+                }
+                instruction => {
+                    let mut places = Vec::new();
+                    instruction_place_mentions(instruction, &mut places);
+                    used |= places
+                        .iter()
+                        .any(|place| place.split('.').next() == Some(loan));
+                }
+            }
+        }
+        used
+    }
+
     /// Lends the element or entry `expr` names through a hidden element loan
     /// that ends with the statement, and returns the loan's place. `None`
     /// when `expr` is not an element place.
@@ -32130,6 +32353,11 @@ impl<'a> Lowerer<'a> {
             .next()
             .unwrap_or(collection.as_str())
             .to_string();
+        let whole = self
+            .loan_footprint(&collection)
+            .unwrap_or_else(|| collection.clone());
+        let footprint = element_loan_footprint(&whole, &selector, &projection);
+        self.end_finished_loans_over(&footprint, &root, mutable);
         if self.view_sources.contains_key(&root) {
             self.emit(Instruction::ReborrowElement {
                 loan: loan.clone(),
@@ -32211,7 +32439,10 @@ impl<'a> Lowerer<'a> {
                 _ => return None,
             }
         } else {
-            self.render_place_expr_option(object)?
+            // A collection the checker proved is not `None` is the payload
+            // of its union.
+            let narrowed = self.narrowed_object_projection(object);
+            format!("{}{narrowed}", self.render_place_expr_option(object)?)
         };
         // A literal selector stays a literal operand so the validator can
         // prove two element loans of one collection disjoint, as the
@@ -34187,6 +34418,7 @@ impl<'a> Lowerer<'a> {
         {
             if !self.contextual_element_loans.is_empty() {
                 self.begin_lent_operands_last(callee, args);
+                self.end_loans_before_mutating_call(callee, args);
             }
         }
         let match_writeback_flag = self.match_writeback_flag_for_instruction(&instruction);

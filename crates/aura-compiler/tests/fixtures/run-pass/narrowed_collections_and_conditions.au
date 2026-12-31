@@ -1,0 +1,100 @@
+# A value a test proved is not `None` is used through a view, as a
+# collection whose element is lent, and on the right of `and` and `or`.
+class Tag:
+    text: str
+
+    def fits(self, other: str) -> bool:
+        return self.text == other
+
+
+class Rule:
+    pattern: Tag | None = None
+
+
+class Rules:
+    items: list[Rule]
+    one: Rule
+
+    def fits(self, at: int64, text: str) -> bool:
+        view rule = self.items[at]
+        return rule.pattern is not None and rule.pattern.fits(text)
+
+    def direct(self, text: str) -> bool:
+        return self.one.pattern is None or self.one.pattern.fits(text)
+
+
+class Row:
+    cells: list[str] | None
+    names: dict[str, list[int64]] | None
+
+
+def first(row: Row) -> str:
+    if row.cells is None:
+        return ""
+    return row.cells[0].clone()
+
+
+def through(rows: list[Row], at: int64) -> int64:
+    view row = rows[at]
+    if row.names is None:
+        return 0
+    return row.names["a"].len() + row.names["a"][0]
+
+
+def find(some: bool) -> dict[str, str] | None:
+    if some:
+        return {"a": "b"}
+    return None
+
+
+def same(a: Tag | None, b: Tag | None) -> bool:
+    return (a is not None and b is not None) and a.text == b.text
+
+
+class Kept:
+    n: int64
+    opt: int64 | None
+    s: str | None
+
+class Holder:
+    maybe: Kept | None
+
+def sorts(nodes: list[Holder]) -> int64:
+    match nodes[1].maybe:
+        case Kept as h:
+            if h.opt is None or h.opt > 2:
+                return 1
+            if h.s is None or h.s.len() > 2:
+                return 5
+            if h.s is None or h.s == "a":
+                return 6
+            return 2
+        case None:
+            return 3
+
+
+def main():
+    rules = Rules(items=[Rule(pattern=Tag(text="a")), Rule()], one=Rule())
+    print((rules.fits(0, "a"), rules.fits(1, "a"), rules.direct("q")))
+    record = find(true)
+    if record is None:
+        return
+    print(record["a"].clone())
+    print(record["a"].len())
+    view text = record["a"]
+    print(text)
+    rows = [Row(cells=["p"], names={"a": [4, 5]}), Row(cells=None, names=None)]
+    print((first(rows[0]), first(rows[1]), through(rows, 0), through(rows, 1)))
+    for row in rows:
+        if row.cells is not None and row.cells.len() > 0:
+            print(row.cells[0].len())
+    names: list[str] | None = ["x", "yy"]
+    at = 1
+    if names is not None and names[at].starts_with("y"):
+        print("yes")
+    print(names is not None and names[1].len() == 2)
+    print(names[0].len() if names is not None and names[0].len() > 0 else 0)
+    tag = Tag(text="a")
+    print((same(tag, tag), same(tag, None)))
+    holders = [Holder(maybe=None), Holder(maybe=Kept(n=1, opt=1, s="a"))]
+    print(sorts(holders))

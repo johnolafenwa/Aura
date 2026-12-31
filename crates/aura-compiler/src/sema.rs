@@ -1454,6 +1454,25 @@ fn block_contains_break(body: &[Stmt]) -> bool {
     })
 }
 
+/// Whether every path through `stmt` returns or leaves the enclosing loop.
+/// The arms of a checked `match` cover every value.
+pub(crate) fn stmt_always_leaves(stmt: &Stmt) -> bool {
+    let block_leaves = |body: &[Stmt]| body.iter().any(stmt_always_leaves);
+    match stmt {
+        Stmt::Return(_) | Stmt::Break(_) | Stmt::Continue(_) => true,
+        Stmt::If(if_stmt) => {
+            if_stmt.else_body.as_deref().is_some_and(block_leaves)
+                && if_stmt
+                    .branches
+                    .iter()
+                    .all(|branch| block_leaves(&branch.body))
+        }
+        Stmt::Match(match_stmt) => match_stmt.arms.iter().all(|arm| block_leaves(&arm.body)),
+        Stmt::With(with_stmt) => block_leaves(&with_stmt.body),
+        _ => false,
+    }
+}
+
 /// True when a loop's contract clauses read `name`.
 pub(crate) fn clauses_reference_name(clauses: &[crate::ast::ContractClause], name: &str) -> bool {
     clauses
@@ -1737,6 +1756,16 @@ struct LocalBinding {
 }
 
 impl LocalBinding {
+    /// Whether this is the module's own constant or state `name`, which
+    /// every function of the module can name.
+    fn is_module_binding(&self, name: &str) -> bool {
+        self.borrow_origin.as_deref().is_some_and(|origin| {
+            ["constant", "state"]
+                .iter()
+                .any(|kind| origin == format!("module {kind} `{name}`"))
+        })
+    }
+
     fn local_function(ty: Type) -> Self {
         Self {
             ty,
@@ -3862,6 +3891,23 @@ impl<'a> FunctionChecker<'a> {
             }
             _ => Ok((Vec::new(), Vec::new())),
         }
+    }
+
+    /// `locals` as the code that runs when `condition` is `outcome` sees them.
+    fn locals_after_test<'l>(
+        &self,
+        condition: &Expr,
+        outcome: bool,
+        locals: &'l HashMap<String, LocalBinding>,
+    ) -> Result<std::borrow::Cow<'l, HashMap<String, LocalBinding>>> {
+        let (when_true, when_false) = self.condition_narrowing(condition, locals)?;
+        let facts = if outcome { when_true } else { when_false };
+        if facts.is_empty() {
+            return Ok(std::borrow::Cow::Borrowed(locals));
+        }
+        let mut narrowed = locals.clone();
+        self.apply_narrowing(&facts, &mut narrowed);
+        Ok(std::borrow::Cow::Owned(narrowed))
     }
 
     /// Facts that hold when both alternatives are possible: only places
@@ -10349,7 +10395,7 @@ impl<'a> FunctionChecker<'a> {
                     let mut right_borrowed_places = Vec::new();
                     self.collect_expr_borrowed_places(
                         right,
-                        &borrow_locals,
+                        &*self.locals_after_test(left, *op == BinaryOp::And, &borrow_locals)?,
                         &mut right_borrowed_places,
                     )?;
                     let right_moved_places =

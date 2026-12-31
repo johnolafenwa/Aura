@@ -1,0 +1,29 @@
+# Statements nothing reaches, after an `if` or `match` whose arms all leave.
+class A:
+    xs: list[int64]
+def f(xs: list[A], c: bool) -> int64:
+    view a = xs[0]
+    if c:
+        return a.xs[0]
+    else:
+        return 2
+    print(sum([v % 7 for v in xs[0].xs]))
+    return a.xs[0]
+def g(xs: list[A], c: bool) -> int64:
+    for x in xs:
+        view a = xs[0]
+        match c:
+            case true:
+                continue
+            case false:
+                break
+        print(sum([v % 7 for v in a.xs]))
+    while true:
+        if c:
+            return 4
+        return 5
+    print(sum([v % 7 for v in xs[0].xs]))
+    return 1
+def main():
+    ys = [A(xs=[9])]
+    print((f(ys, true), f(ys, false), g(ys, true), g(ys, false)))
