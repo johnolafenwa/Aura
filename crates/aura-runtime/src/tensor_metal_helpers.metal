@@ -46,9 +46,22 @@ AURA_INLINE ulong aura_bits(long seed, ulong index) {
 AURA_INLINE float aura_unit_f(long seed, ulong index) {
     return (float)(uint)(aura_bits(seed, index) >> 40) * 5.9604644775390625e-8f;
 }
+// The cosine of an angle from 0 to 2 pi, within about one unit in the last
+// place of 1. Metal's own may be four away, which a normal then doubles.
+AURA_INLINE float aura_cos(float angle) {
+    const float quarters = floor(angle * 0.636619772367581f + 0.5f);
+    const float rest = fma(-quarters, -4.371139000186241e-8f, fma(-quarters, 1.5707963705062866f, angle));
+    const float s = rest * rest;
+    const float sine = fma(rest * s, fma(fma(-1.9515295891e-4f, s, 8.3321608736e-3f), s, -1.6666654611e-1f), rest);
+    const float cosine = fma(s * s, fma(fma(2.443315711809948e-5f, s, -1.388731625493765e-3f), s, 4.166664568298827e-2f),
+                             fma(-0.5f, s, 1.0f));
+    const int turn = (int)quarters & 3;
+    const float value = (turn & 1) ? sine : cosine;
+    return (turn == 1 || turn == 2) ? -value : value;
+}
 AURA_INLINE float aura_normal_f(long seed, ulong index) {
     const float first = aura_unit_f(seed, 2 * index), second = aura_unit_f(seed, 2 * index + 1);
-    return sqrt(-2.0f * log(1.0f - first)) * cos(6.283185307179586f * second);
+    return sqrt(-2.0f * log(1.0f - first)) * aura_cos(6.283185307179586f * second);
 }
 // The error function, within about one unit in the last place.
 AURA_INLINE float aura_erf(float x) {
