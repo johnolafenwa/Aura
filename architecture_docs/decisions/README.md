@@ -242,3 +242,4 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 419. [ADR-0419: A loop finds each row of a nested list once](0419-rows-found-once-before-a-loop.md) — Accepted; native code finds rows at indexes that a loop does not change
      before the loop, and runs a copy of the loop on them as flat lists when nothing shares them
 425. [ADR-0425: A Deque is two lists](0425-a-deque-is-two-lists.md) — Accepted; no store in the runtime, half of the queue moves in one step, equal queues have equal values wherever the halves meet
+426. [ADR-0426: Collections in objects are read and written where they lie](0426-collections-in-objects-are-read-where-they-lie.md) — Accepted; views hold the collection they view, element and entry reads are loans, an Array row write takes no second holder
