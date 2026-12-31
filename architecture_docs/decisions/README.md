@@ -245,3 +245,4 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
      before the loop, and runs a copy of the loop on them as flat lists when nothing shares them
 425. [ADR-0425: A Deque is two lists](0425-a-deque-is-two-lists.md) — Accepted; no store in the runtime, half of the queue moves in one step, equal queues have equal values wherever the halves meet
 426. [ADR-0426: Collections in objects are read and written where they lie](0426-collections-in-objects-are-read-where-they-lie.md) — Accepted; views hold the collection they view, element and entry reads are loans, an Array row write takes no second holder
+444. [ADR-0444: Calls known while compiling run by name](0444-calls-known-while-compiling-run-by-name.md) — Accepted; decorated functions, `Array.map`, returned views, one-line methods and loops over a dictionary's list are resolved in MIR
