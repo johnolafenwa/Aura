@@ -30675,6 +30675,8 @@ impl<'a> Lowerer<'a> {
                         .and_then(|position| class_args.get(position))
                     {
                         Some(element.clone())
+                    } else if builtin_member.takes_receiver_integer() {
+                        Some(receiver_type.clone())
                     } else {
                         // An argument whose own type is open, such as an
                         // empty literal, takes the parameter's type. So does
