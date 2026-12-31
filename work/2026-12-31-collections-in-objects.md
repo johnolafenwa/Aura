@@ -61,3 +61,30 @@ are missing. A shorter lookup path takes back part of it.
 - The first reads of a list of objects that hold text take 100 to 160 ns each.
 - Arithmetic on short Array rows takes 0.5 to 1 us for each row, in objects and
   in locals alike. Most of it is the call and the new Array.
+
+## Lists of objects in a dictionary's entry
+
+`match mut self.tenants.lookup(name)` followed by a scan of the list it finds
+was 85 times slower than Rust in a response cache of the second fresh check.
+Every use of the list walked to the entry again. ADR-0394 holds the entry's
+value in a local, which removed the walks, but each `entries[i].expires` still
+copied the whole object, because the read went through a counted copy of the
+local. Now:
+
+- a read of a held entry names the local itself (`read_in_place` in
+  `native_codegen_entry_boxes.rs`);
+- a loan that only reads its entry is held too when the entry is a list of
+  objects and nothing named while the loan lives may lead to the dictionary, by
+  its type. A dictionary that another thread may read gives a copy instead;
+- a `view mut` of a collection in a field reads it where the field keeps it.
+
+A copied view that a `try` left with an error was never freed. That is fixed.
+
+| Shape, 3 million reads of one field | Before | After |
+| --- | ---: | ---: |
+| `match mut self.items.lookup(k)` | not timed | 4 ms |
+| `match self.items.lookup(k)` | 491 ms | 3 ms |
+| `view mut entries = self.direct` | 916 ms | 7 ms |
+
+`semantic_response_cache` with 30,000 requests takes 0.11 s, from 3.0 s. Rust
+takes 0.034 s.

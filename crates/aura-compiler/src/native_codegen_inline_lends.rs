@@ -95,6 +95,7 @@ pub(super) type Slot = (String, String);
 /// The classes, functions and borrowed parameters a planned lend depends on.
 pub(super) struct Program<'m> {
     classes: HashMap<String, MirClass>,
+    enums: HashMap<&'m str, &'m crate::mir::MirEnum>,
     pub(super) functions: HashMap<&'m str, &'m MirFunction>,
     borrowing: std::collections::BTreeMap<String, crate::mir::ownership::BorrowingCallee>,
 }
@@ -106,6 +107,11 @@ impl<'m> Program<'m> {
                 .classes
                 .iter()
                 .map(|class| (class.name.clone(), class.clone()))
+                .collect(),
+            enums: module
+                .enums
+                .iter()
+                .map(|declared| (declared.name.as_str(), declared))
                 .collect(),
             functions: module
                 .functions
@@ -236,6 +242,67 @@ impl<'m> Program<'m> {
         }
         self.inline_class(&ty)?;
         (!self.is_words(&ty)).then_some(ty)
+    }
+
+    /// Whether a `ty` value may lead to a `target` value: hold one, or keep
+    /// something whose contents its type does not say, as a closure does.
+    pub(super) fn may_reach(&self, ty: &Type, target: &Type) -> bool {
+        let mut seen = Vec::new();
+        let mut work = vec![ty.clone()];
+        while let Some(ty) = work.pop() {
+            if ty == *target {
+                return true;
+            }
+            if seen.contains(&ty) {
+                continue;
+            }
+            match &ty {
+                Type::Unit => {}
+                Type::Tuple(parts) => work.extend(parts.iter().cloned()),
+                Type::Union(union) => work.extend(union.members.iter().cloned()),
+                Type::Named(name, args) => {
+                    let declared = if let Some(class) = self.classes.get(name) {
+                        let fields = class.fields.iter().map(|field| &field.ty);
+                        Some((&class.type_params, fields.collect::<Vec<_>>()))
+                    } else {
+                        self.enums.get(name.as_str()).map(|declared| {
+                            let payloads = declared
+                                .variants
+                                .iter()
+                                .flat_map(|variant| &variant.payloads);
+                            (&declared.type_params, payloads.collect())
+                        })
+                    };
+                    match declared {
+                        Some((params, parts)) => {
+                            let arguments = params.iter().cloned().zip(args.iter().cloned());
+                            let arguments = arguments.collect();
+                            // A type that names itself with ever larger
+                            // arguments never ends.
+                            if seen.len() > 256 {
+                                return true;
+                            }
+                            work.extend(
+                                parts
+                                    .into_iter()
+                                    .map(|part| substitute_type(part, &arguments)),
+                            );
+                        }
+                        None if matches!(name.as_str(), "list" | "dict" | "set" | "Array") => {
+                            work.extend(args.iter().cloned());
+                        }
+                        None if matches!(
+                            direct_type(&ty, &self.classes),
+                            Some(DirectType::Scalar(_))
+                        ) || name == "str" => {}
+                        None => return true,
+                    }
+                }
+                _ => return true,
+            }
+            seen.push(ty);
+        }
+        false
     }
 
     /// Whether generated code keeps a `ty` value as the words of its

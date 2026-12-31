@@ -616,10 +616,24 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
         let Instruction::ReadLoan { target, loan } = &instructions[index] else {
             return None;
         };
-        if super::view_locals::is_view_local(target) || !self.elements.contains_key(loan.as_str()) {
+        if super::view_locals::is_view_local(target) {
             return None;
         }
         let ty = self.program.root_type(self.function, target)?;
+        if !self.elements.contains_key(loan.as_str()) {
+            // A `view mut` of a collection in an object stands for its
+            // place, as in `held_operation`.
+            self.viewed.get(loan.as_str())?.as_ref()?;
+            let place = self.borrowed_place(loan)?;
+            if !is_collection(&ty)
+                || !place.contains('.')
+                || place.contains('[')
+                || self.views.contains(root(&place))
+            {
+                return None;
+            }
+            return self.collection_read(instructions, index + 1, target, &place, loan);
+        }
         // A loan that ends once it is read lives on to the operation.
         let ended = matches!(
             instructions.get(index + 1),
@@ -1054,7 +1068,7 @@ fn rename_parent(instruction: &mut Instruction, local: &str, loan: &str) {
 /// Whether `instruction` may run while an element of the list at `source` is
 /// borrowed: it calls no function, moves nothing, and names no place that
 /// overlaps the list.
-fn leaves_alone(instruction: &Instruction, source: &str) -> bool {
+pub(super) fn leaves_alone(instruction: &Instruction, source: &str) -> bool {
     let quiet = match instruction {
         Instruction::SourceLocation { .. }
         | Instruction::SourceName { .. }

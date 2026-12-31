@@ -494,6 +494,7 @@ runtime_functions! {
     MapProbeTextWord => ("aura_direct_map_probe_text_word", [I64, I64, I64, I64], Some(I64)),
     ValueSlotPushScalar => ("aura_direct_value_slot_push_scalar", [I64, I64, I64], None),
     EntryOpen => ("aura_direct_entry_open", [I64], Some(I64)),
+    EntryHoldCopy => ("aura_direct_entry_hold_copy", [I64], Some(I64)),
     EntryClose => ("aura_direct_entry_close", [I64], None),
     SetEmpty => ("aura_direct_set_empty", [], Some(I64)),
     SetLen => ("aura_direct_set_len", [I64], Some(I64)),

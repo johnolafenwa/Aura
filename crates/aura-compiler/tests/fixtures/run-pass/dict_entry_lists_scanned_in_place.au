@@ -1,0 +1,208 @@
+# Scans of a list of objects that a dictionary's entry holds, through a loan
+# that may change it, through ones that only read it, and through a view of a
+# field. The entry is out of the dictionary while a scan runs, so the last
+# parts name the dictionary in every other way a program can.
+
+
+class Entry:
+    vector: list[float32]
+    name: str
+    expires: int64
+    used: int64
+
+
+class Shelf:
+    title: str
+    entries: list[Entry]
+
+
+class Watcher:
+    label: str
+
+    def __drop__(mut self):
+        print(f"dropped {self.label}")
+
+
+class Cache:
+    threshold: float32
+    tenants: dict[str, list[Entry]]
+    direct: list[Entry]
+    hits: int64
+    misses: int64
+
+    def lookup(mut self, tenant: str, wanted: list[float32], now: int64) -> int64 | None:
+        mut best = -1
+        mut best_score = self.threshold
+        match mut self.tenants.lookup(tenant):
+            case Lookup.Found(entries):
+                mut i = 0
+                while i < len(entries):
+                    if entries[i].expires <= now:
+                        last = len(entries) - 1
+                        entries.swap(i, last)
+                        entries.pop()
+                        continue
+                    view stored = entries[i].vector
+                    score = dot(stored, wanted)
+                    if score > best_score:
+                        best = i
+                        best_score = score
+                    i += 1
+                if best >= 0:
+                    entries[best].used = now
+            case Lookup.Missing:
+                pass
+        if best < 0:
+            self.misses += 1
+            return None
+        self.hits += 1
+        return best
+
+    def newest(self, tenant: str) -> int64:
+        mut newest = -1
+        match self.tenants.lookup(tenant):
+            case Lookup.Found(entries):
+                for i in range(len(entries)):
+                    if entries[i].used > newest:
+                        newest = entries[i].used
+            case Lookup.Missing:
+                return -2
+        return newest
+
+    def names(self, tenant: str) -> str:
+        view entries = self.tenants[tenant]
+        mut names: list[str] = []
+        for i in range(len(entries)):
+            if entries[i].name.len() > 1 and len(entries[i].vector) > 0:
+                names.append(entries[i].name.clone())
+        return ",".join(names)
+
+    def weight(self, entry: Entry) -> int64:
+        # Reads the dictionary while its caller scans one of the entries.
+        mut total = entry.used
+        for name in self.tenants.keys():
+            total += len(self.tenants[name])
+        return total
+
+    def weights(self, tenant: str) -> int64:
+        view entries = self.tenants[tenant]
+        mut total = 0
+        for i in range(len(entries)):
+            total += self.weight(entries[i])
+        return total
+
+    def pairs(self, left: str, right: str) -> int64:
+        view first = self.tenants[left]
+        view second = self.tenants[right]
+        mut total = 0
+        for i in range(len(first)):
+            for j in range(len(second)):
+                total += first[i].expires * second[j].expires
+        return total
+
+    def scan_field(mut self) -> int64:
+        view mut entries = self.direct
+        mut total = 0
+        for i in range(len(entries)):
+            total += entries[i].expires + len(entries[i].vector)
+        entries[0].expires = total
+        entries.pop()
+        return total + entries[0].expires + len(entries)
+
+
+def dot(left: list[float32], right: list[float32]) -> float32:
+    mut total: float32 = 0.0
+    for a, b in zip(left, right):
+        total += a * b
+    return total
+
+
+def entry(name: str, x: float32, expires: int64) -> Entry:
+    return Entry(vector=[x, 1.0], name=name.clone(), expires=expires, used=0)
+
+
+def found(place: int64 | None) -> int64:
+    if place is None:
+        return -1
+    return place
+
+
+def same_twice(left: dict[str, list[Entry]], right: dict[str, list[Entry]]) -> int64:
+    view entries = left["a"]
+    mut total = 0
+    for i in range(len(entries)):
+        total += entries[i].expires * len(right["a"])
+    return total
+
+
+def shelves(rooms: dict[str, list[Shelf]], key: str) -> int64:
+    view found = rooms[key]
+    mut total = 0
+    for i in range(len(found)):
+        total += len(found[i].entries) * 10 + found[i].title.len()
+        for j in range(len(found[i].entries)):
+            total += found[i].entries[j].expires
+    return total
+
+
+def first_over(tenants: dict[str, list[Entry]], key: str, least: int64) -> int64:
+    view entries = tenants[key]
+    for i in range(len(entries)):
+        if entries[i].expires > least:
+            return entries[i].expires
+    return -1
+
+
+def fails(tenants: dict[str, list[Entry]], key: str) -> Result[int64, str]:
+    watcher = Watcher(label=f"scan of {key}")
+    view entries = tenants[key]
+    mut total = 0
+    for i in range(len(entries)):
+        total += try parse(entries[i].name)
+    return Result.Ok(total + watcher.label.len())
+
+
+def parse(text: str) -> Result[int64, str]:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err(f"not a number: {text}")
+
+
+def main():
+    mut cache = Cache(
+        threshold=0.5,
+        tenants={
+            "a": [entry("a0", 0.1, 100), entry("a1", 3.0, 5), entry("a2", 2.0, 100), entry("x", 0.2, 7)],
+            "b": [entry("b0", 1.0, 100)],
+            "empty": [],
+        },
+        direct=[entry("d0", 1.0, 3), entry("d1", 1.0, 4)],
+        hits=0,
+        misses=0,
+    )
+    kept = cache.tenants.copy()
+    print(found(cache.lookup("a", [1.0, 0.0], 6)))
+    print(found(cache.lookup("b", [0.1, 0.0], 9)))
+    print(found(cache.lookup("none", [1.0, 0.0], 9)))
+    print(found(cache.lookup("a", [1.0, 0.0], 50)))
+    print(f"hits={cache.hits} misses={cache.misses}")
+    print(f"newest {cache.newest("a")} {cache.newest("empty")} {cache.newest("none")}")
+    print(cache.names("a"))
+    print(f"weights {cache.weights("a")}")
+    print(f"pairs {cache.pairs("a", "a")} {cache.pairs("a", "b")}")
+    print(f"field {cache.scan_field()} {len(cache.direct)} {cache.direct[0].expires}")
+    print(f"same {same_twice(cache.tenants, cache.tenants)} {same_twice(kept, cache.tenants)}")
+    print(f"kept {len(kept["a"])} {kept["a"][1].name} {kept["a"][2].used}")
+    rooms = {"r": [Shelf(title="low", entries=[entry("s", 1.0, 1), entry("t", 1.0, 2)]), Shelf(title="high", entries=[])]}
+    print(f"shelves {shelves(rooms, "r")} {shelves(rooms, "r")}")
+    print(f"over {first_over(cache.tenants, "a", 90)} {first_over(cache.tenants, "a", 900)}")
+    numbers = {"n": [entry("12", 1.0, 1), entry("30", 1.0, 1), entry("x", 1.0, 1)], "m": [entry("4", 1.0, 1)]}
+    for key in ["m", "n"]:
+        match fails(numbers, key):
+            case Result.Ok(total):
+                print(f"total {total}")
+            case Result.Err(message):
+                print(message)
+        print(f"still {len(numbers[key])} {numbers[key][0].name}")

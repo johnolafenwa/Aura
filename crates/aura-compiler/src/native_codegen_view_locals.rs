@@ -395,7 +395,7 @@ impl FunctionCompiler<'_> {
             self.builder.jump(join_block, &[]);
             self.builder.switch_to_block(join_block);
             self.builder.seal_block(join_block);
-            self.view_local_copies.insert(target.to_string(), owned);
+            self.keep_view_copy(target, loan, owned);
             return Ok(true);
         }
         self.builder.jump(join_block, &[]);
@@ -406,8 +406,23 @@ impl FunctionCompiler<'_> {
         self.builder.jump(join_block, &[]);
         self.builder.switch_to_block(join_block);
         self.builder.seal_block(join_block);
-        self.view_local_copies.insert(target.to_string(), owned);
+        self.keep_view_copy(target, loan, owned);
         Ok(true)
+    }
+
+    fn keep_view_copy(&mut self, target: &str, loan: &str, owned: Var) {
+        self.view_local_copies.insert(target.to_string(), owned);
+        self.viewed_loan_copies.insert(loan.to_string(), owned);
+    }
+
+    /// Frees the copy the view local of `loan` holds, when a `try` leaves
+    /// with an error while the loan lives. Its `Release` stands on the
+    /// other paths.
+    pub(super) fn release_view_copy(&mut self, loan: &str) {
+        if let Some(&owned) = self.viewed_loan_copies.get(loan) {
+            let copy = self.builder.use_var(owned);
+            self.release_opaque_handle(copy);
+        }
     }
 
     /// Reads the loan as any read of it does, into a value of its own.

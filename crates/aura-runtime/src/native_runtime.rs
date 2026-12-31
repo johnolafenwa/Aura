@@ -20100,6 +20100,30 @@ unsafe fn open_entry(slot: *mut Value) -> *mut OpaqueValue {
     held
 }
 
+/// Takes `copy`, a copy of an entry's value, for a loan that reads an entry
+/// [`aura_direct_entry_open`] must leave in place, since another thread may
+/// read it too. [`aura_direct_entry_close`] frees it.
+///
+/// # Safety
+///
+/// `copy` is a box the caller gives its one reference to.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_entry_hold_copy(
+    copy: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        if let Some(stack) = current_direct_frame_stack() {
+            // SAFETY: the stack belongs to the running task.
+            unsafe {
+                (*stack.as_ptr())
+                    .owned_values
+                    .open_entry(copy, std::ptr::null_mut())
+            };
+        }
+        copy
+    })
+}
+
 /// Moves the value of the box `held`, which [`aura_direct_entry_open`]
 /// made, back into its entry, and frees the box.
 ///
@@ -20119,7 +20143,10 @@ pub unsafe extern "C-unwind" fn aura_direct_entry_close(held: *mut OpaqueValue) 
         };
         // SAFETY: the caller's contract. The entry holds `Unit`, so the
         // write drops nothing.
-        unsafe { slot.write(consume_owned_value(held)) };
+        let value = unsafe { consume_owned_value(held) };
+        if !slot.is_null() {
+            unsafe { slot.write(value) };
+        }
     })
 }
 
@@ -20136,7 +20163,9 @@ fn close_open_entries() {
     // loan, which the failure skipped, lets the dict change.
     unsafe {
         while let Some((held, slot)) = (*stack.as_ptr()).owned_values.close_last_entry() {
-            slot.write(take_owned_contents(held));
+            if !slot.is_null() {
+                slot.write(take_owned_contents(held));
+            }
         }
     }
 }

@@ -4048,6 +4048,7 @@ impl<'a> NativeCodegen<'a> {
             element_field_reads: elements::field_lends_only_read(function, &field_lend_temps),
             element_field_copies: HashMap::new(),
             view_local_copies: HashMap::new(),
+            viewed_loan_copies: HashMap::new(),
             entry_field_loans: HashMap::new(),
             field_lend_temps,
             field_lends: HashMap::new(),
@@ -6060,6 +6061,8 @@ struct FunctionCompiler<'a> {
     /// The copy each view local holds, or null where it holds the viewed
     /// place's own box. See `view_locals`.
     view_local_copies: HashMap<String, Var>,
+    /// The same copies by the loan whose view local holds them.
+    viewed_loan_copies: HashMap<String, Var>,
     /// The place in a followed loan of a dict entry's instance each reborrow
     /// of a field in a box names. See `element_loans::entry_field`.
     entry_field_loans: HashMap<String, String>,
@@ -8539,8 +8542,12 @@ impl<'a> FunctionCompiler<'a> {
                     self.release_root(place)?;
                 }
             }
-            Instruction::Lend { place, temp, .. } if entry_boxes::is_entry_local(temp) => {
-                self.open_entry(place, temp)?;
+            Instruction::Lend {
+                place,
+                temp,
+                mutable,
+            } if entry_boxes::is_entry_local(temp) => {
+                self.open_entry(place, temp, *mutable)?;
             }
             Instruction::EndLend { temp, .. } if entry_boxes::is_entry_local(temp) => {
                 self.close_entry(temp)?;
