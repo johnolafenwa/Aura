@@ -1,0 +1,164 @@
+# Administrative requests. Parsing never touches the broker. A trailing
+# argument or bad setting must not leave a partially created queue.
+import events
+import faults
+import patterns
+from engine import Broker
+from events import Attributes
+from faults import Fault
+from lifecycle import Settings
+from syntax import Reader
+
+
+public enum Management:
+    Declare(name: str, settings: Settings)
+    Configure(name: str, settings: Settings)
+    Remove(name: str)
+    Pause(name: str)
+    Resume(name: str)
+    ListQueues
+    Info(name: str)
+    Stats
+    Tick(delta: int64)
+
+
+public enum Routing:
+    Filter(name: str, tokens: list[str])
+    RemoveFilter(name: str)
+    ListFilters
+    Bind(name: str, pattern: str, selector: str)
+    Unbind(name: str, pattern: str, selector: str)
+    Bindings(name: str)
+    Preview(fields: Attributes)
+    Test(selector: str, fields: Attributes)
+    MatchTopic(pattern: str, topic: str)
+    Explain(name: str, fields: Attributes)
+
+
+def settings(reader: mut Reader) -> Result[Settings, Fault]:
+    capacity = try reader.bounded(1, 4096)
+    attempts = try reader.bounded(1, 32)
+    backoff = try reader.amount()
+    return Result.Ok(
+        Settings(
+            capacity=capacity,
+            attempts=attempts,
+            backoff=backoff,
+        )
+    )
+
+
+public def management(verb: str, reader: mut Reader) -> Result[Management, Fault]:
+    if verb == "QUEUE":
+        name = try reader.identifier()
+        rules = try settings(reader)
+        return Result.Ok(Management.Declare(name, rules))
+    if verb == "CONFIG":
+        name = try reader.identifier()
+        rules = try settings(reader)
+        return Result.Ok(Management.Configure(name, rules))
+    if verb == "REMOVE":
+        return Result.Ok(Management.Remove(try reader.identifier()))
+    if verb == "PAUSE":
+        return Result.Ok(Management.Pause(try reader.identifier()))
+    if verb == "RESUME":
+        return Result.Ok(Management.Resume(try reader.identifier()))
+    if verb == "QUEUES":
+        return Result.Ok(Management.ListQueues)
+    if verb == "INFO":
+        return Result.Ok(Management.Info(try reader.identifier()))
+    if verb == "STATS":
+        return Result.Ok(Management.Stats)
+    if verb == "TICK":
+        return Result.Ok(Management.Tick(try reader.amount()))
+    return Result.Err(Fault.Syntax)
+
+
+public def routing(verb: str, reader: mut Reader) -> Result[Routing, Fault]:
+    if verb == "FILTER":
+        name = try reader.identifier()
+        return Result.Ok(Routing.Filter(name, reader.tail()))
+    if verb == "UNFILTER":
+        return Result.Ok(Routing.RemoveFilter(try reader.identifier()))
+    if verb == "FILTERS":
+        return Result.Ok(Routing.ListFilters)
+    if verb == "BIND" or verb == "UNBIND":
+        name = try reader.identifier()
+        pattern = try reader.pattern()
+        selector = try reader.identifier()
+        if verb == "BIND":
+            return Result.Ok(Routing.Bind(name, pattern, selector))
+        return Result.Ok(Routing.Unbind(name, pattern, selector))
+    if verb == "BINDINGS":
+        return Result.Ok(Routing.Bindings(try reader.identifier()))
+    if verb == "ROUTE":
+        return Result.Ok(Routing.Preview(try events.read_attributes(reader)))
+    if verb == "TEST":
+        selector = try reader.identifier()
+        fields = try events.read_attributes(reader)
+        return Result.Ok(Routing.Test(selector, fields))
+    if verb == "MATCH":
+        pattern = try reader.pattern()
+        topic = try reader.topic()
+        return Result.Ok(Routing.MatchTopic(pattern, topic))
+    if verb == "WHY":
+        name = try reader.identifier()
+        fields = try events.read_attributes(reader)
+        return Result.Ok(Routing.Explain(name, fields))
+    return Result.Err(Fault.Syntax)
+
+
+public def apply_management(broker: mut Broker, command: Management) -> Result[str, Fault]:
+    match command:
+        case Management.Declare(name, rules):
+            return broker.declare(name, rules)
+        case Management.Configure(name, rules):
+            try broker.require_queue(name)
+            return broker.queues[name].configure(rules)
+        case Management.Remove(name):
+            return broker.remove(name)
+        case Management.Pause(name):
+            return broker.set_paused(name, true)
+        case Management.Resume(name):
+            return broker.set_paused(name, false)
+        case Management.ListQueues:
+            return Result.Ok(broker.names())
+        case Management.Info(name):
+            try broker.require_queue(name)
+            return Result.Ok(broker.queues[name].info(broker.now))
+        case Management.Stats:
+            return Result.Ok(broker.stats())
+        case Management.Tick(delta):
+            return Result.Ok(broker.tick(delta))
+
+
+public def apply_routing(broker: mut Broker, command: own Routing) -> Result[str, Fault]:
+    match own command:
+        case Routing.Filter(name, tokens):
+            return broker.selectors.create(name, tokens)
+        case Routing.RemoveFilter(name):
+            return broker.remove_filter(name)
+        case Routing.ListFilters:
+            return Result.Ok(broker.selectors.names())
+        case Routing.Bind(name, pattern, selector):
+            return broker.bind(name, pattern, selector)
+        case Routing.Unbind(name, pattern, selector):
+            try broker.require_queue(name)
+            return broker.queues[name].unbind(pattern, selector)
+        case Routing.Bindings(name):
+            try broker.require_queue(name)
+            return Result.Ok(broker.queues[name].describe_routes())
+        case Routing.Preview(fields):
+            event = events.preview(fields, broker.now)
+            return Result.Ok(broker.route(event))
+        case Routing.Test(selector, fields):
+            event = events.preview(fields, broker.now)
+            return broker.selectors.test(selector, event, broker.now)
+        case Routing.MatchTopic(pattern, topic):
+            compiled = try patterns.compile_pattern(pattern)
+            return Result.Ok(faults.flag(compiled.matches(topic)))
+        case Routing.Explain(name, fields):
+            try broker.require_queue(name)
+            event = events.preview(fields, broker.now)
+            reason = broker.queues[name].routes.explain(broker.selectors, event, broker.now)
+            return Result.Ok(reason)

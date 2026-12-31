@@ -1,0 +1,70 @@
+# The script interpreter and TCP service each own exactly one session.
+# Translate recoverable protocol errors to replies at the outer boundary.
+import engine
+import faults
+import journal
+import protocol
+from engine import Broker
+from faults import Fault
+from journal import History
+from protocol import Family
+from syntax import Reader
+
+
+public class Session:
+    state: Broker
+    history: History
+
+    def manage(mut self, verb: str, reader: mut Reader) -> Result[str, Fault]:
+        if verb == "BEGIN":
+            try reader.finish()
+            return self.history.begin()
+        if verb == "COMMIT":
+            try reader.finish()
+            return self.history.commit()
+        if verb == "ABORT":
+            try reader.finish()
+            self.state = try self.history.abort()
+            return faults.ok()
+        if verb == "SNAPS":
+            try reader.finish()
+            return self.history.list_snapshots()
+        name = try reader.identifier()
+        try reader.finish()
+        if verb == "SNAP":
+            return self.history.snapshot(name)
+        if verb == "RESTORE":
+            self.state = try self.history.restore(name)
+            return faults.ok()
+        if verb == "UNSNAP":
+            return self.history.forget(name)
+        return Result.Err(Fault.Syntax)
+
+    def execute(mut self, line: str) -> Result[str, Fault]:
+        mut request = try protocol.parse(line)
+        match request.family:
+            case Family.History:
+                return self.manage(request.verb, request.arguments)
+            case Family.Audit:
+                if not self.history.valid():
+                    return Result.Err(Fault.Inconsistent)
+            case _:
+                pass
+        reply = try protocol.apply(self.state, request)
+        if request.record:
+            self.history.append(line, reply)
+        return Result.Ok(reply)
+
+    public def handle(mut self, line: str) -> str:
+        match own self.execute(line):
+            case Result.Ok(reply):
+                return reply
+            case Result.Err(fault):
+                return faults.failure(fault)
+
+
+public def open_session() -> Session:
+    return Session(
+        state=engine.fresh(),
+        history=journal.empty(),
+    )

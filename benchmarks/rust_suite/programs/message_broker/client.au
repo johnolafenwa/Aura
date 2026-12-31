@@ -1,0 +1,228 @@
+# One publisher drives the logical clock. Every consumer settles its
+# batch before another client action can change the queue.
+import io
+import monitor
+import net
+import replies
+import scenario
+import transport
+from monitor import Monitor
+from replies import Delivery
+from replies import Totals
+from scenario import Action
+from scenario import Consumer
+from scenario import Order
+from scenario import Scenario
+from transport import Distribution
+from transport import Wire
+
+
+public class Summary:
+    public events: int64
+    public requests: int64
+    public accepted: int64
+    public delivered: int64
+    public acked: int64
+    public checksum: int64
+    public latency: Distribution
+
+    public def line(self) -> str:
+        volume = f"events={self.events} requests={self.requests}"
+        outcomes = f"accepted={self.accepted} deliveries={self.delivered}"
+        tail = f"acked={self.acked} checksum={self.checksum}"
+        return f"message_broker {volume} {outcomes} {tail}"
+
+    public def show(self):
+        print(self.line())
+        self.latency.show()
+
+
+class Client:
+    wire: Wire
+    observer: Monitor
+
+    def configure(
+        mut self,
+        stream: mut net.TcpStream,
+        config: Scenario,
+    ) -> Result[None, io.Error]:
+        for command in config.setup():
+            line = try self.wire.exchange(stream, command)
+            try replies.success(line)
+        return Result.Ok(None)
+
+    def tick(
+        mut self,
+        stream: mut net.TcpStream,
+        amount: int64,
+    ) -> Result[None, io.Error]:
+        line = try self.wire.exchange(stream, f"TICK {amount}")
+        clock = try replies.clock(line)
+        return self.observer.advance(amount, clock)
+
+    def publish(
+        mut self,
+        stream: mut net.TcpStream,
+        order: Order,
+        repeat: bool,
+    ) -> Result[None, io.Error]:
+        command = order.publish()
+        first = try self.wire.exchange(stream, command)
+        response = try replies.publication(first)
+        try self.observer.producers.observe(order, response)
+        if repeat:
+            second = try self.wire.exchange(stream, command)
+            retry = try replies.publication(second)
+            try self.observer.producers.repeated(order, response, retry)
+        return Result.Ok(None)
+
+    def settle(
+        mut self,
+        stream: mut net.TcpStream,
+        worker: Consumer,
+        delivery: Delivery,
+    ) -> Result[None, io.Error]:
+        receipt = delivery.receipt
+        match scenario.decide(receipt):
+            case Action.Abandon:
+                self.observer.consumers.abandon()
+            case Action.Accept:
+                command = worker.accept(receipt)
+                line = try self.wire.exchange(stream, command)
+                try replies.success(line)
+                self.observer.consumers.acknowledge()
+            case Action.Retry:
+                command = worker.fail(receipt)
+                line = try self.wire.exchange(stream, command)
+                try replies.success(line)
+                self.observer.consumers.retry()
+        return Result.Ok(None)
+
+    def poll(
+        mut self,
+        stream: mut net.TcpStream,
+        worker: Consumer,
+    ) -> Result[None, io.Error]:
+        command = worker.fetch()
+        line = try self.wire.exchange(stream, command)
+        items = try replies.deliveries(line)
+        latest = self.observer.producers.accepted
+        try self.observer.consumers.check_batch(worker, items, latest)
+        for delivery in items:
+            try self.settle(stream, worker, delivery)
+        return Result.Ok(None)
+
+    def replay(
+        mut self,
+        stream: mut net.TcpStream,
+        worker: Consumer,
+    ) -> Result[None, io.Error]:
+        line = try self.wire.exchange(stream, f"REPLAY {worker.queue}")
+        data = try replies.replay(line)
+        return self.observer.producers.replay(data, worker)
+
+    def report(
+        mut self,
+        stream: mut net.TcpStream,
+        worker: Consumer,
+    ) -> Result[None, io.Error]:
+        command = f"REPORT {worker.queue} ALL"
+        line = try self.wire.exchange(stream, command)
+        data = try replies.report(line)
+        return self.observer.check_report(worker, data)
+
+    def group_by_key(
+        mut self,
+        stream: mut net.TcpStream,
+        worker: Consumer,
+    ) -> Result[None, io.Error]:
+        command = f"GROUP {worker.queue} ALL key"
+        line = try self.wire.exchange(stream, command)
+        groups = try replies.groups(line)
+        return self.observer.check_groups(worker, groups)
+
+    def inspect(
+        mut self,
+        stream: mut net.TcpStream,
+        worker: Consumer,
+    ) -> Result[None, io.Error]:
+        line = try self.wire.exchange(stream, worker.info())
+        info = try replies.info(line)
+        return self.observer.inventory.inspect(worker, info)
+
+    def disconnect(
+        mut self,
+        stream: mut net.TcpStream,
+        worker: Consumer,
+    ) -> Result[None, io.Error]:
+        command = worker.disconnect()
+        line = try self.wire.exchange(stream, command)
+        released = try replies.released(line)
+        return self.observer.consumers.disconnect(released)
+
+    def reconcile(
+        mut self,
+        stream: mut net.TcpStream,
+        config: Scenario,
+        count: int64,
+    ) -> Result[Totals, io.Error]:
+        try self.tick(stream, 3)
+        try self.disconnect(stream, config.workers[0])
+        for worker in config.workers:
+            try self.inspect(stream, worker)
+        audit = try self.wire.exchange(stream, "AUDIT")
+        try replies.success(audit)
+        line = try self.wire.exchange(stream, "STATS")
+        totals = try replies.stats(line)
+        try self.observer.finish(totals, count, config.workers.len())
+        return Result.Ok(totals)
+
+    def process(
+        mut self,
+        stream: mut net.TcpStream,
+        config: Scenario,
+        count: int64,
+    ) -> Result[None, io.Error]:
+        mut publisher = scenario.seeded()
+        for i in range(count):
+            if i % 4 == 0:
+                try self.tick(stream, 1)
+            order = publisher.next_order()
+            try self.publish(stream, order, i % 19 == 0)
+            for worker in config.workers:
+                if worker.poll(i):
+                    try self.poll(stream, worker)
+            if i % 31 == 0:
+                try self.replay(stream, config.workers[0])
+            if i % 47 == 0:
+                try self.report(stream, config.workers[1])
+            if i % 59 == 0:
+                try self.group_by_key(stream, config.workers[2])
+        return Result.Ok(None)
+
+    def summary(mut self, events: int64, totals: Totals) -> Result[Summary, io.Error]:
+        latency = try self.wire.latency()
+        return Result.Ok(
+            Summary(
+                events=events,
+                requests=self.wire.requests(),
+                accepted=totals.accepted,
+                delivered=self.observer.consumers.delivered,
+                acked=totals.acked,
+                checksum=self.wire.digest(),
+                latency=latency,
+            )
+        )
+
+
+public def run(stream: mut net.TcpStream, count: int64) -> Result[Summary, io.Error]:
+    requires 1 <= count and count <= 1000000
+    config = scenario.orders()
+    mut client = Client(
+        wire=transport.open_wire(),
+        observer=monitor.observe(),
+    )
+    try client.configure(stream, config)
+    try client.process(stream, config, count)
+    stats = try client.reconcile(stream, config, count)
+    return client.summary(count, stats)

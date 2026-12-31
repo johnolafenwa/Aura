@@ -159,3 +159,106 @@ Server timings depend on task placement. These are public programs.
 | `sensor_ingest` | concurrency | 2620.3 | 5674.5 | 126.1 | 1 | Pass |
 | `subnet_report` | ffi | 3425.2 | 2290.7 | 287.9 | 1 | Pass |
 | `trace_fanout` | concurrency | 42918.4 | 91492.3 | 766.7 | 1 | Pass |
+
+## Application Checks
+
+Each application has a specification and a Python test driver. Different
+authors implemented Aura and Rust. The Rust author used the specification
+and fixtures without looking at Aura. The ordinary method was compared
+with the Aura code after implementation. The application tables give
+medium wall times in milliseconds, with one warm-up and the indicated
+number of measured runs. Each row uses the suite's rotating measure
+function and plain release binaries on a quiet machine. The Rust versions
+alone determine input sizes. These are local observations.
+
+The full test drivers ran on all three binaries, including the Cargo
+release versions. The suite's check mode verified the known result for
+each program. The medium answers matched too. Plain builds verified the
+explicit contracts. Implicit bounds and overflow checks remain at
+runtime where the verifier cannot infer the contents of parsed data,
+dictionary membership, queue limits, stack heights or accumulated totals.
+
+### Message broker
+
+The message broker keeps a branching command journal. RESTORE and ABORT
+replay a prefix in a fresh broker. A ledger reconciles accepted IDs,
+deliveries, counters and producer watermarks. Named snapshots can share
+a prefix. Removing snapshots or restoring branches reclaims unreachable
+records. The benchmark runs over one persistent loopback TCP connection.
+Script tests exercise filters, quotas, routing, retained events, leases,
+transfers, reports, transactions, branching snapshots and error handling.
+A separate Python model predicts the result for four seeded runs.
+The code, command traces and input generator are original MIT work.
+
+The audit used a nested view of the producer name during a chronological
+scan. Plain Aura 0.19 reported AU2999, inconsistent active loans. This
+smaller case reports AU2999 on the same pattern with the message
+"ends parent loan before its child". The expected result is true.
+The audit reads the fields before branching and clones the producer name.
+
+```text
+class Event:
+    producer: str
+    sequence: int64
+
+def valid(events: list[Event]) -> bool:
+    mut previous: dict[str, int64] = {}
+    for i in range(events.len()):
+        view event = events[i]
+        if event.sequence < 0:
+            return false
+        view producer = event.producer
+        if producer in previous:
+            if event.sequence <= previous[producer]:
+                return false
+        previous[producer.clone()] = event.sequence
+    return true
+
+def main():
+    print(valid([Event(producer="east", sequence=1)]))
+```
+
+UNFILTER, UNBIND and BINDINGS on existing queues triggered AU4001 at
+runtime, "a value was read after it moved out". The reduction below
+should print Result.Err(busy). Forwarding the check through a method
+on Box in the reduction and Mailbox in the application avoids the
+erroneous move. This leaves the same scan and matching policy in place.
+
+```text
+class Bindings:
+    entries: list[str]
+
+    def uses(self, selector: str) -> bool:
+        for entry in self.entries:
+            if entry == selector:
+                return true
+        return false
+
+class Box:
+    routes: Bindings
+
+class Broker:
+    queues: dict[str, Box]
+    selectors: dict[str, int64]
+
+    def remove_filter(mut self, selector: str) -> Result[str, str]:
+        for name in self.queues.keys():
+            if self.queues[name].routes.uses(selector):
+                return Result.Err("busy")
+        _ = self.selectors.remove(selector)
+        return Result.Ok("OK")
+
+def main():
+    mut broker = Broker(queues={"q": Box(routes=Bindings(entries=["urgent"]))},selectors={"urgent": 1})
+    print(broker.remove_filter("urgent"))
+```
+
+The final source has 5,045 Aura lines and proved 17 of 17 contract
+checks. Ordinary Rust matches the queue scans, delivery sort, filter
+evaluation, decoded replies and journal replay. Expert Rust also has
+direct checkpoints and partial delivery selection. All eight scripts
+and four generated cases passed. The medium input has 4,096 events.
+
+| Program | Category | Aura | Ordinary Rust | Expert Rust | Runs | Check |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `message_broker` | networking | 23304.3 | 802.6 | 657.0 | 3 | Pass |

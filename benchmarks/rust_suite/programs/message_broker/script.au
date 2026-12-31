@@ -1,0 +1,15 @@
+# File mode exercises the same protocol without a network connection.
+import fs
+import io
+import session
+import syntax
+
+
+public def execute(path: str) -> Result[None, io.Error]:
+    text = try fs.read_to_string(path)
+    mut broker = session.open_session()
+    for line in text.split("\n"):
+        if syntax.ignored(line):
+            continue
+        print(broker.handle(line))
+    return Result.Ok(None)

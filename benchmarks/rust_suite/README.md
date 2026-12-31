@@ -208,6 +208,7 @@ nearest one that builds, say so in a comment, and report the defect.
 | `packet_crc` | ffi | Written here, reused packet buffer and zlib |
 | `backup_filter` | ffi | Written here, match fixed backup policy on structured fields |
 | `subnet_report` | ffi | Written here, classify host fields before text formatting |
+| `message_broker` | networking | Written here from SPEC.md, partial delivery selection, direct checkpoints and buffered replies |
 
 ## First results
 

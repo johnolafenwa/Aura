@@ -1,0 +1,164 @@
+# Read-only queue reports. Filtering sees effective queue priority, not
+# the original priority that a producer can still replay from retention.
+import faults
+import ranking
+from faults import Fault
+from filters import Filters
+from lifecycle import Entry
+from lifecycle import State
+from mailbox import Mailbox
+from ranking import Order
+from ranking import Position
+
+
+public enum Dimension:
+    Topic
+    Key
+    Producer
+    StateName
+    Priority
+    Worker
+
+
+public def dimension(field: str) -> Result[Dimension, Fault]:
+    if field == "topic":
+        return Result.Ok(Dimension.Topic)
+    if field == "key":
+        return Result.Ok(Dimension.Key)
+    if field == "producer":
+        return Result.Ok(Dimension.Producer)
+    if field == "state":
+        return Result.Ok(Dimension.StateName)
+    if field == "priority":
+        return Result.Ok(Dimension.Priority)
+    if field == "worker":
+        return Result.Ok(Dimension.Worker)
+    return Result.Err(Fault.Syntax)
+
+
+def group_key(entry: Entry, field: Dimension, now: int64) -> str:
+    match field:
+        case Dimension.Topic:
+            return entry.event.attributes.topic.clone()
+        case Dimension.Key:
+            return entry.event.attributes.key.clone()
+        case Dimension.Producer:
+            return entry.event.attributes.producer.clone()
+        case Dimension.StateName:
+            return entry.status(now)
+        case Dimension.Priority:
+            return f"{entry.priority}"
+        case Dimension.Worker:
+            return entry.worker()
+
+
+copy class Aggregate:
+    count: int64
+    bytes: int64
+    priorities: int64
+
+    def include(mut self, entry: Entry):
+        self.count += 1
+        self.bytes += entry.event.attributes.body.byte_len()
+        self.priorities += entry.priority
+
+    def row(self, key: str) -> str:
+        return f"{key}:{self.count}:{self.bytes}:{self.priorities}"
+
+
+class Groups:
+    buckets: dict[str, Aggregate]
+
+    def add(mut self, key: own str, entry: Entry):
+        if not (key in self.buckets):
+            self.buckets[key.clone()] = Aggregate(count=0, bytes=0, priorities=0)
+        self.buckets[key].include(entry)
+
+    def format(self) -> str:
+        mut rows: list[str] = []
+        for key in sorted(self.buckets.keys()):
+            rows.append(self.buckets[key].row(key))
+        return "GROUP " + faults.listed(rows)
+
+
+class Summary:
+    ages: list[int64]
+    bytes: int64
+    attempts: int64
+
+    def add(mut self, entry: Entry, now: int64):
+        self.ages.append(entry.event.age(now))
+        self.bytes += entry.event.attributes.body.byte_len()
+        self.attempts += entry.attempts
+
+    def finish(mut self) -> str:
+        n = self.ages.len()
+        if n == 0:
+            return "REPORT 0 0 0 0 0 0 0"
+        self.ages.sort()
+        limits = f"{self.ages[0]} {self.ages[n - 1]}"
+        quantiles = f"{self.ages[n // 2]} {self.ages[n * 99 // 100]}"
+        return f"REPORT {n} {self.bytes} {limits} {quantiles} {self.attempts}"
+
+
+public def report(
+    queue: Mailbox,
+    filters: Filters,
+    selector: str,
+    now: int64,
+) -> Result[str, Fault]:
+    if not filters.has(selector):
+        return Result.Err(Fault.Missing)
+    mut summary = Summary(ages=[], bytes=0, attempts=0)
+    for entry in queue.entries:
+        if filters.accepts(selector, entry.event, entry.priority, now):
+            summary.add(entry, now)
+    return Result.Ok(summary.finish())
+
+
+public def group_by(
+    queue: Mailbox,
+    filters: Filters,
+    selector: str,
+    field: Dimension,
+    now: int64,
+) -> Result[str, Fault]:
+    if not filters.has(selector):
+        return Result.Err(Fault.Missing)
+    mut groups = Groups(buckets={})
+    for entry in queue.entries:
+        if filters.accepts(selector, entry.event, entry.priority, now):
+            key = group_key(entry, field, now)
+            groups.add(key, entry)
+    return Result.Ok(groups.format())
+
+
+public class Scan:
+    public state: State
+    public selector: str
+    public order: Order
+    public limit: int64
+
+    def eligible(self, entry: Entry, filters: Filters, now: int64) -> bool:
+        if not entry.visible(self.state, now):
+            return false
+        return filters.accepts(self.selector, entry.event, entry.priority, now)
+
+    def positions(self, queue: Mailbox, filters: Filters, now: int64) -> list[Position]:
+        mut result: list[Position] = []
+        for i in range(queue.entries.len()):
+            view entry = queue.entries[i]
+            if self.eligible(entry, filters, now):
+                result.append(ranking.position(entry, i, self.order))
+        result.sort(compare=ranking.compare)
+        return result
+
+    public def execute(self, queue: Mailbox, filters: Filters, now: int64) -> Result[str, Fault]:
+        if not filters.has(self.selector):
+            return Result.Err(Fault.Missing)
+        ordered = self.positions(queue, filters, now)
+        mut rows: list[str] = []
+        for i in range(min(self.limit, ordered.len())):
+            index = ordered[i].index
+            rows.append(queue.entries[index].row(now))
+        return Result.Ok("ROWS " + faults.listed(rows))

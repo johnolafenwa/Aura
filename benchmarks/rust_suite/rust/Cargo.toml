@@ -791,5 +791,13 @@ path = "../programs/subnet_report/ordinary.rs"
 name = "subnet_report_expert"
 path = "../programs/subnet_report/expert.rs"
 
+[[bin]]
+name = "message_broker_ordinary"
+path = "../programs/message_broker/ordinary.rs"
+
+[[bin]]
+name = "message_broker_expert"
+path = "../programs/message_broker/expert.rs"
+
 # Not a member of the Aura workspace.
 [workspace]

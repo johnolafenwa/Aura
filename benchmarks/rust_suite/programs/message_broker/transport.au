@@ -1,0 +1,107 @@
+# Every request and response consists of one complete line. The server
+# never sees the client's counters and the client only sees replies.
+import io
+import net
+import session
+import time
+
+
+public def serve(addresses: Queue[str]) -> Result[None, io.Error]:
+    mut connection = session.open_session()
+    match own net.listen("127.0.0.1:0"):
+        case Result.Err(error):
+            _ = addresses.put("")
+            return Result.Err(error)
+        case Result.Ok(listener):
+            with port = listener:
+                match own port.local_addr():
+                    case Result.Err(error):
+                        _ = addresses.put("")
+                        return Result.Err(error)
+                    case Result.Ok(address):
+                        _ = addresses.put(address)
+                with peer = try port.accept():
+                    while true:
+                        match own try peer.read_line():
+                            case str as line:
+                                answer = connection.handle(line)
+                                try peer.write_all(answer + "\n")
+                            case None:
+                                return Result.Ok(None)
+
+
+public def address(addresses: Queue[str]) -> Result[str, io.Error]:
+    match own addresses.get(timeout=5s):
+        case QueueReceive.Item(destination):
+            if destination == "":
+                return Result.Err(io.Error.Other(message="listener unavailable"))
+            return Result.Ok(destination)
+        case _:
+            return Result.Err(io.Error.TimedOut)
+
+
+def update_checksum(previous: int64, line: str) -> int64:
+    mut current = previous
+    for byte in line.to_bytes():
+        current = (current * 131 + (byte as int64)) % 1000000007
+    # read_line consumes the wire terminator.
+    return (current * 131 + 10) % 1000000007
+
+
+public copy class Distribution:
+    public p50: int64
+    public p99: int64
+    public maximum: int64
+
+    public def show(self):
+        eprint(f"latency_us p50={self.p50} p99={self.p99} max={self.maximum}")
+
+
+def percentiles(samples: mut list[int64]) -> Distribution:
+    requires samples.len() > 0
+    samples.sort()
+    size = samples.len()
+    return Distribution(
+        p50=samples[size // 2],
+        p99=samples[size * 99 // 100],
+        maximum=samples[size - 1],
+    )
+
+
+public class Wire:
+    samples: list[int64]
+    checksum: int64
+
+    public def requests(self) -> int64:
+        ensures result >= 0
+        return self.samples.len()
+
+    public def digest(self) -> int64:
+        return self.checksum
+
+    public def latency(mut self) -> Result[Distribution, io.Error]:
+        if self.samples.len() == 0:
+            return Result.Err(io.Error.InvalidData)
+        return Result.Ok(percentiles(self.samples))
+
+    public def exchange(
+        mut self,
+        stream: mut net.TcpStream,
+        command: str,
+    ) -> Result[str, io.Error]:
+        frame = command + "\n"
+        start = time.monotonic()
+        try stream.write_all(frame)
+        incoming = try stream.read_line()
+        elapsed = time.monotonic() - start
+        match own incoming:
+            case None:
+                return Result.Err(io.Error.UnexpectedEof)
+            case str as line:
+                self.samples.append((elapsed.to_ms() * 1000.0) as int64)
+                self.checksum = update_checksum(self.checksum, line)
+                return Result.Ok(line)
+
+
+public def open_wire() -> Wire:
+    return Wire(samples=[], checksum=0)

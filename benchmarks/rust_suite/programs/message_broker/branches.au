@@ -1,0 +1,140 @@
+# A command has one predecessor. Many branches may share that predecessor.
+# A deleted snapshot or a restore can leave a whole branch unreachable.
+# Find all live ancestors before assigning any new positions.
+from faults import Fault
+
+
+public class Record:
+    public parent: int64
+    public command: str
+    public reply: str
+
+    public def valid(self, position: int64) -> bool:
+        if self.parent >= position or self.parent < 0:
+            return false
+        return self.command != "" and self.reply != ""
+
+    def relocate(self, position: int64) -> Record:
+        return Record(
+            parent=position,
+            command=self.command.clone(),
+            reply=self.reply.clone(),
+        )
+
+
+class Reachable:
+    live: set[int64]
+
+    def visit(mut self, history: list[Record], position: int64) -> Result[None, Fault]:
+        # Zero is the empty prefix. Every branch ends there or at a
+        # previously traced prefix, which bounds this traversal by the
+        # number of records even when many names refer to the same state.
+        mut cursor = position
+        while cursor != 0:
+            if cursor < 0 or cursor > history.len():
+                return Result.Err(Fault.Inconsistent)
+            if cursor in self.live:
+                return Result.Ok(None)
+            if not history[cursor - 1].valid(cursor):
+                return Result.Err(Fault.Inconsistent)
+            self.live.add(cursor)
+            cursor = history[cursor - 1].parent
+        return Result.Ok(None)
+
+
+def trace(
+    history: list[Record],
+    current: int64,
+    names: dict[str, int64],
+) -> Result[Reachable, Fault]:
+    mut roots = Reachable(live=set[int64]())
+    try roots.visit(history, current)
+    for name in names.keys():
+        try roots.visit(history, names[name])
+    return Result.Ok(roots)
+
+
+class Relocations:
+    # The lookup table maps old positions to dense new positions. The
+    # empty prefix has no entry and always remains at position zero.
+    offsets: dict[int64, int64]
+
+    def assign(mut self, position: int64):
+        destination = self.offsets.len() + 1
+        self.offsets[position] = destination
+
+    def lookup(self, position: int64) -> Result[int64, Fault]:
+        if position == 0:
+            return Result.Ok(0)
+        if position in self.offsets:
+            return Result.Ok(self.offsets[position])
+        return Result.Err(Fault.Inconsistent)
+
+    def translate(
+        self,
+        names: dict[str, int64],
+    ) -> Result[dict[str, int64], Fault]:
+        mut translated: dict[str, int64] = {}
+        for name in names.keys():
+            position = try self.lookup(names[name])
+            translated[name.clone()] = position
+        return Result.Ok(translated)
+
+    def collect(
+        self,
+        records: list[Record],
+    ) -> Result[list[Record], Fault]:
+        mut kept: list[Record] = []
+        for index in range(records.len()):
+            position = index + 1
+            if not (position in self.offsets):
+                continue
+            parent = try self.lookup(records[index].parent)
+            if parent > kept.len():
+                return Result.Err(Fault.Inconsistent)
+            kept.append(records[index].relocate(parent))
+        return Result.Ok(kept)
+
+
+def identify(roots: Reachable, length: int64) -> Relocations:
+    mut map = Relocations(offsets={})
+    # Insertion order is a topological order because a record always
+    # points to an older one. Never number by snapshot name or set order.
+    for i in range(length):
+        if i + 1 in roots.live:
+            map.assign(i + 1)
+    return map
+
+
+public class Prefixes:
+    public tip: int64
+    public records: list[Record]
+    public names: dict[str, int64]
+
+
+public enum Collection:
+    Unchanged
+    Changed(replacement: Prefixes)
+
+
+public def collect(
+    history: list[Record],
+    current: int64,
+    names: dict[str, int64],
+) -> Result[Collection, Fault]:
+    roots = try trace(history, current, names)
+    if roots.live.len() == history.len():
+        return Result.Ok(Collection.Unchanged)
+    positions = identify(roots, history.len())
+    tip = try positions.lookup(current)
+    records = try positions.collect(history)
+    updated = try positions.translate(names)
+    return Result.Ok(
+        Collection.Changed(
+            Prefixes(
+                tip=tip,
+                records=records,
+                names=updated,
+            )
+        )
+    )

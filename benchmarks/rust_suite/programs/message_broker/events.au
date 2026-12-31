@@ -1,0 +1,142 @@
+# An accepted event is immutable. Fanout creates independent delivery records
+# and never changes the original times or priority kept for replay.
+from faults import Fault
+from syntax import Reader
+import syntax
+
+
+public class Attributes:
+    public producer: str
+    public topic: str
+    public key: str
+    public priority: int64
+    public body: str
+
+    public def duplicate(self) -> Attributes:
+        return Attributes(
+            producer=self.producer.clone(),
+            topic=self.topic.clone(),
+            key=self.key.clone(),
+            priority=self.priority,
+            body=self.body.clone(),
+        )
+
+    public def valid(self) -> bool:
+        if not syntax.name(self.producer) or not syntax.path(self.topic, false):
+            return false
+        if not syntax.name(self.key) or not syntax.name(self.body):
+            return false
+        return 0 <= self.priority <= 9
+
+
+public class Publication:
+    public attributes: Attributes
+    public sequence: int64
+    public delay: int64
+    public ttl: int64
+    public keep: bool
+
+
+public class Event:
+    public id: int64
+    public sequence: int64
+    public attributes: Attributes
+    public born: int64
+    public available: int64
+    public expires: int64
+
+    public def duplicate(self) -> Event:
+        return Event(
+            id=self.id,
+            sequence=self.sequence,
+            attributes=self.attributes.duplicate(),
+            born=self.born,
+            available=self.available,
+            expires=self.expires,
+        )
+
+    public def expired(self, now: int64) -> bool:
+        return self.expires != 0 and self.expires <= now
+
+    public def age(self, now: int64) -> int64:
+        return now - self.born
+
+    public def valid(self, now: int64, last_id: int64) -> bool:
+        if self.id < 1 or self.id > last_id or self.sequence <= 0:
+            return false
+        if self.born > now or self.born < 0:
+            return false
+        if self.available < self.born or self.expired(now):
+            return false
+        return self.attributes.valid()
+
+
+public def accept(post: Publication, id: int64, now: int64) -> Event:
+    mut expires = 0
+    if post.ttl > 0:
+        expires = now + post.ttl
+    return Event(
+        id=id,
+        sequence=post.sequence,
+        attributes=post.attributes.duplicate(),
+        born=now,
+        available=now + post.delay,
+        expires=expires,
+    )
+
+
+public def preview(fields: own Attributes, now: int64) -> Event:
+    """Synthetic input for TEST, ROUTE and WHY."""
+    return Event(
+        id=0,
+        sequence=0,
+        attributes=fields,
+        born=now,
+        available=now,
+        expires=0,
+    )
+
+
+public def read_attributes(input: mut Reader) -> Result[Attributes, Fault]:
+    producer = try input.identifier()
+    topic = try input.topic()
+    key = try input.identifier()
+    priority = try input.priority()
+    body = try input.identifier()
+    return Result.Ok(
+        Attributes(
+            producer=producer,
+            topic=topic,
+            key=key,
+            priority=priority,
+            body=body,
+        )
+    )
+
+
+public def read_publication(input: mut Reader) -> Result[Publication, Fault]:
+    producer = try input.identifier()
+    sequence = try input.positive()
+    topic = try input.topic()
+    key = try input.identifier()
+    priority = try input.priority()
+    delay = try input.amount()
+    ttl = try input.amount()
+    keep = try input.bit()
+    body = try input.identifier()
+    fields = Attributes(
+        producer=producer,
+        topic=topic,
+        key=key,
+        priority=priority,
+        body=body,
+    )
+    return Result.Ok(
+        Publication(
+            attributes=fields,
+            sequence=sequence,
+            delay=delay,
+            ttl=ttl,
+            keep=keep,
+        )
+    )

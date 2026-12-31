@@ -1,0 +1,199 @@
+# Benchmark configuration shared by the publisher, consumers and inspector.
+# The broker has no knowledge of this scenario.
+public class Consumer:
+    public queue: str
+    public worker: str
+    public capacity: int64
+    public attempts: int64
+    public backoff: int64
+    public pattern: str
+    public selector: str
+    public frequency: int64
+    public batch: int64
+    public lease: int64
+
+    public def declare(self) -> str:
+        return f"QUEUE {self.queue} {self.capacity} {self.attempts} {self.backoff}"
+
+    public def subscribe(self) -> str:
+        return f"BIND {self.queue} {self.pattern} {self.selector}"
+
+    public def poll(self, step: int64) -> bool:
+        return step % self.frequency == 0
+
+    public def fetch(self) -> str:
+        return f"FETCH {self.queue} {self.worker} {self.batch} {self.lease}"
+
+    public def accept(self, receipt: int64) -> str:
+        return f"ACK {self.queue} {self.worker} {receipt}"
+
+    public def fail(self, receipt: int64) -> str:
+        return f"NACK {self.queue} {self.worker} {receipt}"
+
+    public def info(self) -> str:
+        return f"INFO {self.queue}"
+
+    public def disconnect(self) -> str:
+        return f"DISCONNECT {self.worker}"
+
+
+def work() -> Consumer:
+    return Consumer(
+        queue="work",
+        worker="alice",
+        capacity=96,
+        attempts=3,
+        backoff=1,
+        pattern="orders.#",
+        selector="ALL",
+        frequency=2,
+        batch=2,
+        lease=3,
+    )
+
+
+def alerts() -> Consumer:
+    return Consumer(
+        queue="alerts",
+        worker="bob",
+        capacity=64,
+        attempts=2,
+        backoff=2,
+        pattern="orders.*.*",
+        selector="urgent",
+        frequency=3,
+        batch=2,
+        lease=4,
+    )
+
+
+def archive() -> Consumer:
+    return Consumer(
+        queue="archive",
+        worker="eve",
+        capacity=96,
+        attempts=2,
+        backoff=0,
+        pattern="orders.#",
+        selector="recent",
+        frequency=4,
+        batch=3,
+        lease=2,
+    )
+
+
+public class Scenario:
+    public workers: list[Consumer]
+
+    public def setup(self) -> list[str]:
+        mut lines: list[str] = []
+        for consumer in self.workers:
+            lines.append(consumer.declare())
+        lines.append("FILTER urgent priority >= 6 OR body PREFIX red")
+        lines.append("FILTER recent age < 6 AND NOT key = k0")
+        for consumer in self.workers:
+            lines.append(consumer.subscribe())
+        lines.append("QUOTA east 6 2")
+        lines.append("RULE west DENY orders.r0.#")
+        return lines
+
+    public def capacity(self) -> int64:
+        mut total = 0
+        for consumer in self.workers:
+            total += consumer.capacity
+        return total
+
+
+public def orders() -> Scenario:
+    return Scenario(workers=[work(), alerts(), archive()])
+
+
+public enum Action:
+    Accept
+    Retry
+    Abandon
+
+
+public def decide(receipt: int64) -> Action:
+    if receipt % 11 == 0:
+        return Action.Abandon
+    if receipt % 7 == 0:
+        return Action.Retry
+    return Action.Accept
+
+
+public class Order:
+    public source: str
+    public sequence: int64
+    public region: int64
+    public shard: int64
+    public key: str
+    public priority: int64
+    public delay: int64
+    public ttl: int64
+    public retain: bool
+    public body: str
+
+    public def topic(self) -> str:
+        return f"orders.r{self.region}.s{self.shard}"
+
+    public def publish(self) -> str:
+        path = self.topic()
+        header = f"PUB {self.source} {self.sequence} {path} {self.key}"
+        timing = f"{self.priority} {self.delay} {self.ttl}"
+        if self.retain:
+            return f"{header} {timing} 1 {self.body}"
+        return f"{header} {timing} 0 {self.body}"
+
+    public def prohibited(self) -> bool:
+        return self.source == "west" and self.region == 0
+
+    public def recipients(self) -> int64:
+        ensures result >= 1 and result <= 3
+        mut queues = 1
+        if self.priority >= 6 or self.body.starts_with("red"):
+            queues += 1
+        if self.key != "k0":
+            queues += 1
+        return queues
+
+
+def producer(sample: int64) -> str:
+    if sample % 2 == 0:
+        return "east"
+    return "west"
+
+
+def payload(sample: int64) -> str:
+    suffix = sample % 10000
+    if sample % 7 == 0:
+        return f"red{suffix}"
+    return f"blue{suffix}"
+
+
+public class Publisher:
+    state: int64
+    index: int64
+
+    public def next_order(mut self) -> Order:
+        self.state = self.state * 48271 % 2147483647
+        r = self.state
+        key = r // 48 % 8
+        keep = self.index % 5 == 0
+        self.index += 1
+        return Order(
+            source=producer(r),
+            sequence=self.index,
+            region=r // 2 % 6,
+            shard=r // 12 % 4,
+            key=f"k{key}",
+            priority=r // 384 % 10,
+            delay=r // 3840 % 4,
+            ttl=8 + r // 15360 % 20,
+            retain=keep,
+            body=payload(r),
+        )
+
+
+public def seeded() -> Publisher:
+    return Publisher(state=97, index=0)

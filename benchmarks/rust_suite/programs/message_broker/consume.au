@@ -1,0 +1,172 @@
+# Worker operations use receipts. Administrative operations on unleased
+# entries use IDs. Parse those namespaces independently.
+import lifecycle
+from engine import Broker
+from faults import Fault
+from lifecycle import State
+from syntax import Reader
+
+
+public enum Settlement:
+    Ack
+    Nack
+    Reject
+    Extend(delta: int64)
+    Through
+
+
+public class Receipt:
+    public queue: str
+    public worker: str
+    public number: int64
+
+
+public enum Worker:
+    Fetch(queue: str, worker: str, count: int64, lease: int64)
+    Settle(receipt: Receipt, action: Settlement)
+    Disconnect(worker: str)
+    Leases(worker: str)
+
+
+public enum Edit:
+    Inspect(queue: str, id: int64)
+    Retry(queue: str, id: int64, delay: int64)
+    Prioritize(queue: str, id: int64, priority: int64)
+    Cancel(queue: str, id: int64)
+    Purge(queue: str, state: State)
+    Move(source: str, target: str, id: int64)
+    CopyEntry(source: str, target: str, id: int64)
+
+
+def settlement(verb: str, reader: mut Reader) -> Result[Settlement, Fault]:
+    if verb == "ACK":
+        return Result.Ok(Settlement.Ack)
+    if verb == "NACK":
+        return Result.Ok(Settlement.Nack)
+    if verb == "REJECT":
+        return Result.Ok(Settlement.Reject)
+    if verb == "EXTEND":
+        delta = try reader.positive()
+        return Result.Ok(Settlement.Extend(delta))
+    if verb == "ACKTO":
+        return Result.Ok(Settlement.Through)
+    return Result.Err(Fault.Syntax)
+
+
+public def worker_command(verb: str, reader: mut Reader) -> Result[Worker, Fault]:
+    if verb == "DISCONNECT":
+        return Result.Ok(Worker.Disconnect(try reader.identifier()))
+    if verb == "LEASES":
+        return Result.Ok(Worker.Leases(try reader.identifier()))
+    queue = try reader.identifier()
+    name = try reader.identifier()
+    if verb == "FETCH":
+        count = try reader.positive()
+        lease = try reader.positive()
+        return Result.Ok(Worker.Fetch(queue, name, count, lease))
+    number = try reader.amount()
+    action = try settlement(verb, reader)
+    receipt = Receipt(queue=queue, worker=name, number=number)
+    return Result.Ok(Worker.Settle(receipt, action))
+
+
+public def edit_command(verb: str, reader: mut Reader) -> Result[Edit, Fault]:
+    queue = try reader.identifier()
+    if verb == "PURGE":
+        state = try lifecycle.state_named(try reader.word())
+        return Result.Ok(Edit.Purge(queue, state))
+    if verb == "MOVE" or verb == "COPY":
+        target = try reader.identifier()
+        id = try reader.amount()
+        if verb == "MOVE":
+            return Result.Ok(Edit.Move(queue, target, id))
+        return Result.Ok(Edit.CopyEntry(queue, target, id))
+    id = try reader.amount()
+    if verb == "INSPECT":
+        return Result.Ok(Edit.Inspect(queue, id))
+    if verb == "CANCEL":
+        return Result.Ok(Edit.Cancel(queue, id))
+    if verb == "RETRY":
+        return Result.Ok(Edit.Retry(queue, id, try reader.amount()))
+    if verb == "PRIORITY":
+        return Result.Ok(Edit.Prioritize(queue, id, try reader.priority()))
+    return Result.Err(Fault.Syntax)
+
+
+def settle(
+    broker: mut Broker,
+    receipt: Receipt,
+    action: Settlement,
+) -> Result[str, Fault]:
+    try broker.require_queue(receipt.queue)
+    match action:
+        case Settlement.Ack:
+            return broker.queues[receipt.queue].acknowledge(
+                receipt.worker,
+                receipt.number,
+                broker.totals,
+            )
+        case Settlement.Nack:
+            return broker.queues[receipt.queue].reject(
+                receipt.worker,
+                receipt.number,
+                false,
+                broker.now,
+                broker.totals,
+            )
+        case Settlement.Reject:
+            return broker.queues[receipt.queue].reject(
+                receipt.worker,
+                receipt.number,
+                true,
+                broker.now,
+                broker.totals,
+            )
+        case Settlement.Extend(delta):
+            return broker.queues[receipt.queue].extend(
+                receipt.worker,
+                receipt.number,
+                delta,
+            )
+        case Settlement.Through:
+            reply = broker.queues[receipt.queue].acknowledge_through(
+                receipt.worker,
+                receipt.number,
+                broker.totals,
+            )
+            return Result.Ok(reply)
+
+
+public def apply_worker(broker: mut Broker, request: Worker) -> Result[str, Fault]:
+    match request:
+        case Worker.Fetch(queue, worker, count, lease):
+            return broker.fetch(queue, worker, count, lease)
+        case Worker.Settle(receipt, action):
+            return settle(broker, receipt, action)
+        case Worker.Disconnect(worker):
+            return Result.Ok(broker.disconnect(worker))
+        case Worker.Leases(worker):
+            return Result.Ok(broker.leases(worker))
+
+
+public def apply_edit(broker: mut Broker, request: Edit) -> Result[str, Fault]:
+    match request:
+        case Edit.Inspect(queue, id):
+            try broker.require_queue(queue)
+            return broker.queues[queue].inspect(id, broker.now)
+        case Edit.Retry(queue, id, delay):
+            try broker.require_queue(queue)
+            return broker.queues[queue].retry(id, broker.now + delay, broker.totals)
+        case Edit.Prioritize(queue, id, priority):
+            try broker.require_queue(queue)
+            return broker.queues[queue].prioritize(id, priority)
+        case Edit.Cancel(queue, id):
+            try broker.require_queue(queue)
+            return broker.queues[queue].cancel(id, broker.totals)
+        case Edit.Purge(queue, state):
+            try broker.require_queue(queue)
+            return broker.queues[queue].purge(state, broker.now, broker.totals)
+        case Edit.Move(source, target, id):
+            return broker.transfer(source, target, id, true)
+        case Edit.CopyEntry(source, target, id):
+            return broker.transfer(source, target, id, false)

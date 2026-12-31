@@ -1,0 +1,93 @@
+# Bindings retain insertion order so the explanation corresponds exactly to
+# the list returned by BINDINGS. Multiple matches still give one delivery.
+import faults
+import patterns
+from events import Event
+from faults import Fault
+from filters import Filters
+from patterns import Pattern
+
+
+class Binding:
+    pattern: Pattern
+    selector: str
+
+    def name(self) -> str:
+        return self.pattern.text + ":" + self.selector
+
+    def same(self, pattern: str, selector: str) -> bool:
+        return self.pattern.text == pattern and self.selector == selector
+
+    def outcome(self, filters: Filters, event: Event, parts: list[str], now: int64) -> str:
+        if not self.pattern.accepts(parts):
+            return "P"
+        if not filters.accepts(self.selector, event, event.attributes.priority, now):
+            return "F"
+        return "Y"
+
+
+public class Bindings:
+    entries: list[Binding]
+
+    public def description(self) -> str:
+        mut names: list[str] = []
+        for entry in self.entries:
+            names.append(entry.name())
+        return "BINDINGS " + faults.listed(names)
+
+    public def uses(self, selector: str) -> bool:
+        for entry in self.entries:
+            if entry.selector == selector:
+                return true
+        return false
+
+    def position(self, text: str, selector: str) -> int64:
+        for i in range(self.entries.len()):
+            if self.entries[i].same(text, selector):
+                return i
+        return -1
+
+    public def add(mut self, filters: Filters, text: str, selector: str) -> Result[str, Fault]:
+        if not filters.has(selector):
+            return Result.Err(Fault.Missing)
+        if self.position(text, selector) >= 0:
+            return Result.Err(Fault.Exists)
+        pattern = try patterns.compile_pattern(text)
+        self.entries.append(Binding(pattern=pattern, selector=selector.clone()))
+        return faults.ok()
+
+    public def remove(mut self, text: str, selector: str) -> Result[str, Fault]:
+        at = self.position(text, selector)
+        if at < 0:
+            return Result.Err(Fault.Missing)
+        _ = self.entries.pop(at)
+        return faults.ok()
+
+    public def explain(self, filters: Filters, event: Event, now: int64) -> str:
+        parts = event.attributes.topic.split(".")
+        mut reasons: list[str] = []
+        for entry in self.entries:
+            reasons.append(entry.outcome(filters, event, parts, now))
+        return "WHY " + faults.listed(reasons)
+
+    public def matches(self, filters: Filters, event: Event, parts: list[str], now: int64) -> bool:
+        for entry in self.entries:
+            if entry.pattern.accepts(parts):
+                if filters.accepts(entry.selector, event, event.attributes.priority, now):
+                    return true
+        return false
+
+    public def valid(self, filters: Filters) -> bool:
+        mut seen: set[str] = set[str]()
+        for entry in self.entries:
+            if not entry.pattern.valid() or not filters.has(entry.selector):
+                return false
+            key = entry.name()
+            if key in seen:
+                return false
+            seen.add(key)
+        return true
+
+
+public def empty() -> Bindings:
+    return Bindings(entries=[])

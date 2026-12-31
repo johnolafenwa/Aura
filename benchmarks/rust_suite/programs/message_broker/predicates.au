@@ -1,0 +1,195 @@
+# Typed operands of the selector machine. Compile field names and constants
+# once, so the subscription path does no decimal parsing.
+import patterns
+import syntax
+from events import Event
+from faults import Fault
+
+
+public enum Numeric:
+    Identifier
+    Sequence
+    Priority
+    Age
+    Size
+
+
+public enum Textual:
+    Producer
+    Topic
+    Key
+    Body
+
+
+public enum Comparison:
+    Equal
+    Different
+    Smaller
+    Greater
+    AtMost
+    AtLeast
+
+
+public enum TextTest:
+    Compare(op: Comparison, value: str)
+    Prefix(value: str)
+    Suffix(value: str)
+    Contains(value: str)
+    Wildcard(pattern: list[uint8])
+
+
+public enum Predicate:
+    NumericMatch(field: Numeric, op: Comparison, number: int64)
+    TextMatch(field: Textual, test: TextTest)
+
+
+def numeric_field(name: str) -> Result[Numeric, Fault]:
+    if name == "id":
+        return Result.Ok(Numeric.Identifier)
+    if name == "seq":
+        return Result.Ok(Numeric.Sequence)
+    if name == "priority":
+        return Result.Ok(Numeric.Priority)
+    if name == "age":
+        return Result.Ok(Numeric.Age)
+    if name == "size":
+        return Result.Ok(Numeric.Size)
+    return Result.Err(Fault.Filter)
+
+
+def textual_field(name: str) -> Result[Textual, Fault]:
+    if name == "producer":
+        return Result.Ok(Textual.Producer)
+    if name == "topic":
+        return Result.Ok(Textual.Topic)
+    if name == "key":
+        return Result.Ok(Textual.Key)
+    if name == "body":
+        return Result.Ok(Textual.Body)
+    return Result.Err(Fault.Filter)
+
+
+def comparison(symbol: str) -> Result[Comparison, Fault]:
+    if symbol == "=":
+        return Result.Ok(Comparison.Equal)
+    if symbol == "!=":
+        return Result.Ok(Comparison.Different)
+    if symbol == "<":
+        return Result.Ok(Comparison.Smaller)
+    if symbol == ">":
+        return Result.Ok(Comparison.Greater)
+    if symbol == "<=":
+        return Result.Ok(Comparison.AtMost)
+    if symbol == ">=":
+        return Result.Ok(Comparison.AtLeast)
+    return Result.Err(Fault.Filter)
+
+
+def text_test(op: str, value: str) -> Result[TextTest, Fault]:
+    if not syntax.literal(value, op == "GLOB"):
+        return Result.Err(Fault.Filter)
+    if op == "PREFIX":
+        return Result.Ok(TextTest.Prefix(value.clone()))
+    if op == "SUFFIX":
+        return Result.Ok(TextTest.Suffix(value.clone()))
+    if op == "HAS":
+        return Result.Ok(TextTest.Contains(value.clone()))
+    if op == "GLOB":
+        return Result.Ok(TextTest.Wildcard(value.to_bytes()))
+    relation = try comparison(op)
+    return Result.Ok(TextTest.Compare(relation, value.clone()))
+
+
+public def compile_test(name: str, op: str, literal: str) -> Result[Predicate, Fault]:
+    match own numeric_field(name):
+        case Result.Ok(field):
+            relation = try comparison(op)
+            value = syntax.integer(literal)
+            if value < 0:
+                return Result.Err(Fault.Filter)
+            return Result.Ok(Predicate.NumericMatch(field, relation, value))
+        case Result.Err(_):
+            text = try textual_field(name)
+            test = try text_test(op, literal)
+            return Result.Ok(Predicate.TextMatch(text, test))
+
+
+def numeric_value(field: Numeric, event: Event, priority: int64, now: int64) -> int64:
+    match field:
+        case Numeric.Identifier:
+            return event.id
+        case Numeric.Sequence:
+            return event.sequence
+        case Numeric.Priority:
+            return priority
+        case Numeric.Age:
+            return event.age(now)
+        case Numeric.Size:
+            return event.attributes.body.byte_len()
+
+
+def compare_numbers(op: Comparison, left: int64, right: int64) -> bool:
+    match op:
+        case Comparison.Equal:
+            return left == right
+        case Comparison.Different:
+            return left != right
+        case Comparison.Smaller:
+            return left < right
+        case Comparison.Greater:
+            return left > right
+        case Comparison.AtMost:
+            return left <= right
+        case Comparison.AtLeast:
+            return left >= right
+
+
+def compare_words(op: Comparison, left: str, right: str) -> bool:
+    match op:
+        case Comparison.Equal:
+            return left == right
+        case Comparison.Different:
+            return left != right
+        case Comparison.Smaller:
+            return left < right
+        case Comparison.Greater:
+            return left > right
+        case Comparison.AtMost:
+            return left <= right
+        case Comparison.AtLeast:
+            return left >= right
+
+
+def test_word(test: TextTest, value: str) -> bool:
+    match test:
+        case TextTest.Compare(op, literal):
+            return compare_words(op, value, literal)
+        case TextTest.Prefix(prefix):
+            return value.starts_with(prefix)
+        case TextTest.Suffix(suffix):
+            return value.ends_with(suffix)
+        case TextTest.Contains(part):
+            return value.contains(part)
+        case TextTest.Wildcard(pattern):
+            return patterns.glob(pattern, value)
+
+
+def test_text(field: Textual, test: TextTest, event: Event) -> bool:
+    match field:
+        case Textual.Producer:
+            return test_word(test, event.attributes.producer)
+        case Textual.Topic:
+            return test_word(test, event.attributes.topic)
+        case Textual.Key:
+            return test_word(test, event.attributes.key)
+        case Textual.Body:
+            return test_word(test, event.attributes.body)
+
+
+public def evaluate(test: Predicate, event: Event, priority: int64, now: int64) -> bool:
+    match test:
+        case Predicate.NumericMatch(field, op, number):
+            value = numeric_value(field, event, priority, now)
+            return compare_numbers(op, value, number)
+        case Predicate.TextMatch(field, condition):
+            return test_text(field, condition, event)

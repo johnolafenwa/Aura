@@ -1,0 +1,126 @@
+# The parser hands a complete typed request to the appropriate service.
+# Separate read-only requests from mutations before appending to the log.
+import audit
+import consume
+import admin
+import publish
+import query
+import syntax
+from engine import Broker
+from faults import Fault
+from syntax import Reader
+
+
+public enum Family:
+    Administration
+    Bindings
+    Producer
+    Delivery
+    Edit
+    Report
+    Audit
+    History
+
+
+public class Request:
+    public family: Family
+    public verb: str
+    public record: bool
+    public arguments: Reader
+
+
+def family(verb: str) -> Result[Family, Fault]:
+    if verb == "PUB" or verb == "REPLAY":
+        return Result.Ok(Family.Producer)
+    if verb == "FETCH" or verb == "ACK" or verb == "NACK":
+        return Result.Ok(Family.Delivery)
+    if verb == "TICK":
+        return Result.Ok(Family.Administration)
+    if verb in ["QUEUE", "CONFIG", "REMOVE", "PAUSE", "RESUME"]:
+        return Result.Ok(Family.Administration)
+    if verb in ["QUEUES", "INFO", "STATS"]:
+        return Result.Ok(Family.Administration)
+    if verb in ["FILTER", "UNFILTER", "FILTERS", "BIND", "UNBIND", "BINDINGS"]:
+        return Result.Ok(Family.Bindings)
+    if verb in ["ROUTE", "TEST", "MATCH", "WHY"]:
+        return Result.Ok(Family.Bindings)
+    if verb in ["PRODUCER", "RULE", "RULES", "CLEAR", "QUOTA"]:
+        return Result.Ok(Family.Producer)
+    if verb in ["UNLIMIT", "BALANCE", "RETAINED", "FORGET"]:
+        return Result.Ok(Family.Producer)
+    if verb in ["REJECT", "EXTEND", "ACKTO", "DISCONNECT", "LEASES"]:
+        return Result.Ok(Family.Delivery)
+    if verb in ["INSPECT", "RETRY", "PRIORITY", "CANCEL", "PURGE", "MOVE", "COPY"]:
+        return Result.Ok(Family.Edit)
+    if verb in ["SCAN", "GROUP", "REPORT"]:
+        return Result.Ok(Family.Report)
+    if verb == "AUDIT":
+        return Result.Ok(Family.Audit)
+    if verb in ["SNAP", "RESTORE", "UNSNAP", "SNAPS", "BEGIN", "COMMIT", "ABORT"]:
+        return Result.Ok(Family.History)
+    return Result.Err(Fault.Syntax)
+
+
+def recordable(group: Family, verb: str) -> bool:
+    match group:
+        case Family.Administration:
+            return not (verb in ["INFO", "QUEUES", "STATS"])
+        case Family.Bindings:
+            return verb in ["BIND", "UNBIND", "FILTER", "UNFILTER"]
+        case Family.Producer:
+            return not (verb in ["PRODUCER", "BALANCE", "RETAINED", "RULES"])
+        case Family.Delivery:
+            return verb != "LEASES"
+        case Family.Edit:
+            return verb != "INSPECT"
+        case _:
+            return false
+
+
+public def parse(line: str) -> Result[Request, Fault]:
+    mut reader = syntax.read(line)
+    verb = try reader.word()
+    group = try family(verb)
+    record = recordable(group, verb)
+    return Result.Ok(
+        Request(
+            family=group,
+            verb=verb,
+            record=record,
+            arguments=reader,
+        )
+    )
+
+
+public def apply(broker: mut Broker, request: mut Request) -> Result[str, Fault]:
+    match request.family:
+        case Family.Administration:
+            command = try admin.management(request.verb, request.arguments)
+            try request.arguments.finish()
+            return admin.apply_management(broker, command)
+        case Family.Bindings:
+            command = try admin.routing(request.verb, request.arguments)
+            try request.arguments.finish()
+            return admin.apply_routing(broker, command)
+        case Family.Producer:
+            command = try publish.parse(request.verb, request.arguments)
+            try request.arguments.finish()
+            return publish.execute(broker, command)
+        case Family.Delivery:
+            command = try consume.worker_command(request.verb, request.arguments)
+            try request.arguments.finish()
+            return consume.apply_worker(broker, command)
+        case Family.Edit:
+            command = try consume.edit_command(request.verb, request.arguments)
+            try request.arguments.finish()
+            return consume.apply_edit(broker, command)
+        case Family.Report:
+            command = try query.parse(request.verb, request.arguments)
+            try request.arguments.finish()
+            return query.execute(broker, command)
+        case Family.Audit:
+            try request.arguments.finish()
+            return audit.check(broker)
+        case Family.History:
+            # Only the session can manage snapshots and transactions.
+            return Result.Err(Fault.Transaction)

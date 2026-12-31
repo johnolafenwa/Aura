@@ -1,0 +1,217 @@
+# Independently reconcile immutable event data, retained messages, worker
+# leases and counters. A MOVEd event may no longer match the target's
+# bindings, and old attempts may exceed a reconfigured queue's limit.
+import faults
+import lifecycle
+import syntax
+from engine import Broker
+from events import Event
+from faults import Fault
+from lifecycle import Entry
+from lifecycle import Inventory
+from mailbox import Mailbox
+
+
+def same_event(left: Event, right: Event) -> bool:
+    if left.id != right.id or left.sequence != right.sequence:
+        return false
+    if left.born != right.born or left.available != right.available:
+        return false
+    if left.expires != right.expires:
+        return false
+    view first = left.attributes
+    view second = right.attributes
+    if first.producer != second.producer:
+        return false
+    if first.topic != second.topic or first.key != second.key:
+        return false
+    if first.priority != second.priority:
+        return false
+    return first.body == second.body
+
+
+class Events:
+    """Each surviving copy of a published event has the same input data."""
+    examples: dict[int64, Event]
+
+    def register(mut self, event: Event) -> bool:
+        if event.id in self.examples:
+            return same_event(event, self.examples[event.id])
+        self.examples[event.id] = event.duplicate()
+        return true
+
+    def chronological(self) -> bool:
+        """A later publication cannot be born earlier. Sequences strictly
+        increase per producer even when some intermediate IDs disappeared."""
+        mut last = 0
+        mut sequences: dict[str, int64] = {}
+        for id in sorted(self.examples.keys()):
+            # Aura 0.19 reports AU2999 with an event view crossing
+            # these early returns. Read the fields before branching.
+            born = self.examples[id].born
+            sequence = self.examples[id].sequence
+            producer = self.examples[id].attributes.producer.clone()
+            if born < last:
+                return false
+            last = born
+            if producer in sequences:
+                if sequence <= sequences[producer]:
+                    return false
+            sequences[producer] = sequence
+        return true
+
+
+class Leases:
+    """A receipt identifies one delivery globally, not one per queue."""
+    issued: set[int64]
+    by_worker: dict[str, int64]
+
+    def register(mut self, entry: Entry) -> bool:
+        if not entry.leased():
+            return true
+        if entry.receipt in self.issued:
+            return false
+        self.issued.add(entry.receipt)
+        if entry.owner in self.by_worker:
+            self.by_worker[entry.owner] += 1
+        else:
+            self.by_worker[entry.owner.clone()] = 1
+        return true
+
+    def valid(self, active: int64) -> bool:
+        if self.issued.len() != active:
+            return false
+        mut total = 0
+        for worker in self.by_worker.keys():
+            if not syntax.name(worker) or self.by_worker[worker] < 1:
+                return false
+            total += self.by_worker[worker]
+        return total == active
+
+
+def classification(item: Entry, now: int64) -> bool:
+    """State selectors must partition the queue and agree with INSPECT."""
+    mut states: list[str] = []
+    if item.visible(lifecycle.State.Ready, now):
+        states.append("ready")
+    if item.visible(lifecycle.State.Waiting, now):
+        states.append("waiting")
+    if item.visible(lifecycle.State.Leased, now):
+        states.append("leased")
+    if item.visible(lifecycle.State.Dead, now):
+        states.append("dead")
+    if states.len() != 1:
+        return false
+    return states[0] == item.status(now)
+
+
+def same_inventory(actual: Inventory, observed: Inventory) -> bool:
+    if actual.ready != observed.ready:
+        return false
+    if actual.waiting != observed.waiting:
+        return false
+    if actual.leased != observed.leased:
+        return false
+    return actual.dead == observed.dead
+
+
+class Reconciliation:
+    events: Events
+    loans: Leases
+    entries: int64
+    leased: int64
+    dead: int64
+    attempts: int64
+
+    def check_entry(mut self, broker: Broker, item: Entry) -> bool:
+        if not item.valid(broker.now, broker.totals.accepted, broker.totals.delivered):
+            return false
+        if not broker.producers.covers(item.event):
+            return false
+        if not self.events.register(item.event):
+            return false
+        if not self.loans.register(item):
+            return false
+        if not classification(item, broker.now):
+            return false
+        self.attempts += item.attempts
+        return true
+
+    def check_queue(mut self, broker: Broker, queue: Mailbox) -> bool:
+        if not queue.rules.valid():
+            return false
+        if queue.entries.len() > queue.rules.capacity:
+            return false
+        if not queue.routes.valid(broker.selectors):
+            return false
+        mut ids: set[int64] = set[int64]()
+        mut counts = lifecycle.inventory()
+        for item in queue.entries:
+            if item.event.id in ids:
+                return false
+            ids.add(item.event.id)
+            if not self.check_entry(broker, item):
+                return false
+            if item.dead:
+                counts.dead += 1
+            elif item.receipt > 0:
+                counts.leased += 1
+            elif item.available <= broker.now:
+                counts.ready += 1
+            else:
+                counts.waiting += 1
+        if ids.len() != counts.count():
+            return false
+        if not same_inventory(counts, queue.inventory(broker.now)):
+            return false
+        self.entries += counts.count()
+        self.dead += counts.dead
+        self.leased += counts.leased
+        return true
+
+    def check_totals(self, broker: Broker) -> bool:
+        view totals = broker.totals
+        if totals.outstanding() != self.entries:
+            return false
+        if totals.pending_dead() != self.dead:
+            return false
+        if totals.active() != self.leased:
+            return false
+        if self.attempts > totals.delivered:
+            return false
+        return self.loans.valid(self.leased)
+
+    def walk(mut self, broker: Broker) -> bool:
+        if not broker.totals.valid():
+            return false
+        if not broker.producers.valid(broker.now, broker.totals.accepted):
+            return false
+        if not broker.selectors.valid():
+            return false
+        if not broker.retained.valid(broker.now, broker.totals.accepted, broker.producers):
+            return false
+        for topic in broker.retained.events.keys():
+            if not self.events.register(broker.retained.events[topic]):
+                return false
+        for name in broker.queues.keys():
+            if not syntax.name(name) or name != broker.queues[name].name:
+                return false
+            if not self.check_queue(broker, broker.queues[name]):
+                return false
+        if not self.events.chronological():
+            return false
+        return self.check_totals(broker)
+
+
+public def check(broker: Broker) -> Result[str, Fault]:
+    mut state = Reconciliation(
+        events=Events(examples={}),
+        loans=Leases(issued=set[int64](), by_worker={}),
+        entries=0,
+        leased=0,
+        dead=0,
+        attempts=0,
+    )
+    if state.walk(broker):
+        return faults.ok()
+    return Result.Err(Fault.Inconsistent)

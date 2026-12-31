@@ -1,0 +1,80 @@
+# Producer and retained-message operations share a command family. A
+# duplicate sequence succeeds with a distinct reply and consumes no quota.
+import events
+from engine import Broker
+from events import Publication
+from faults import Fault
+from syntax import Reader
+
+
+public enum Command:
+    Send(post: Publication)
+    ShowProducer(name: str)
+    Rule(name: str, allow: bool, pattern: str)
+    Rules(name: str)
+    Clear(name: str)
+    Quota(name: str, capacity: int64, refill: int64)
+    Unlimited(name: str)
+    Balance(name: str)
+    Retained(pattern: str)
+    Forget(pattern: str)
+    Replay(queue: str)
+
+
+public def parse(verb: str, reader: mut Reader) -> Result[Command, Fault]:
+    if verb == "PUB":
+        post = try events.read_publication(reader)
+        return Result.Ok(Command.Send(post))
+    if verb == "PRODUCER":
+        return Result.Ok(Command.ShowProducer(try reader.identifier()))
+    if verb == "RULE":
+        name = try reader.identifier()
+        allow = try reader.direction()
+        pattern = try reader.pattern()
+        return Result.Ok(Command.Rule(name, allow, pattern))
+    if verb == "RULES":
+        return Result.Ok(Command.Rules(try reader.identifier()))
+    if verb == "CLEAR":
+        return Result.Ok(Command.Clear(try reader.identifier()))
+    if verb == "QUOTA":
+        name = try reader.identifier()
+        capacity = try reader.positive()
+        refill = try reader.amount()
+        return Result.Ok(Command.Quota(name, capacity, refill))
+    if verb == "UNLIMIT":
+        return Result.Ok(Command.Unlimited(try reader.identifier()))
+    if verb == "BALANCE":
+        return Result.Ok(Command.Balance(try reader.identifier()))
+    if verb == "RETAINED":
+        return Result.Ok(Command.Retained(try reader.pattern()))
+    if verb == "FORGET":
+        return Result.Ok(Command.Forget(try reader.pattern()))
+    if verb == "REPLAY":
+        return Result.Ok(Command.Replay(try reader.identifier()))
+    return Result.Err(Fault.Syntax)
+
+
+public def execute(broker: mut Broker, command: Command) -> Result[str, Fault]:
+    match command:
+        case Command.Send(post):
+            return broker.publish(post)
+        case Command.ShowProducer(name):
+            return Result.Ok(broker.producers.watermark(name))
+        case Command.Rule(name, allow, pattern):
+            return broker.producers.add_rule(name, allow, pattern)
+        case Command.Rules(name):
+            return Result.Ok(broker.producers.show_rules(name))
+        case Command.Clear(name):
+            return broker.producers.clear_rules(name)
+        case Command.Quota(name, capacity, refill):
+            return broker.producers.set_limit(name, capacity, refill, broker.now)
+        case Command.Unlimited(name):
+            return broker.producers.remove_limit(name)
+        case Command.Balance(name):
+            return Result.Ok(broker.producers.show_balance(name, broker.now))
+        case Command.Retained(pattern):
+            return broker.retained.list_matching(pattern)
+        case Command.Forget(pattern):
+            return broker.retained.forget(pattern)
+        case Command.Replay(queue):
+            return broker.replay(queue)

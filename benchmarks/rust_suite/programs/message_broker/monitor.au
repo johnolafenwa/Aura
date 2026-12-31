@@ -1,0 +1,333 @@
+# End-to-end checks the client can make from the wire protocol alone.
+# Count a change only after the server acknowledges it. For example a
+# refused publish must not contribute to the expected number of copies.
+import io
+from replies import Aggregate
+from replies import Clock
+from replies import Delivery
+from replies import Info
+from replies import Publication
+from replies import Replay
+from replies import Report
+from replies import Totals
+from scenario import Consumer
+from scenario import Order
+
+
+def problem(detail: str) -> Result[None, io.Error]:
+    return Result.Err(io.Error.Other(message=detail.clone()))
+
+
+public class Ingress:
+    public accepted: int64
+    denied: int64
+    limited: int64
+    copies: int64
+    dropped: int64
+    retained: int64
+
+    public def observe(mut self, order: Order, response: Publication) -> Result[None, io.Error]:
+        match response:
+            case Publication.Duplicate(_, _):
+                return problem("new sequence treated as duplicate")
+            case Publication.Denied:
+                if not order.prohibited():
+                    return problem("unexpected policy denial")
+                self.denied += 1
+            case Publication.Limited:
+                if order.source != "east":
+                    return problem("producer without quota was throttled")
+                self.limited += 1
+            case Publication.Accepted(id, copies, skipped):
+                if order.prohibited():
+                    return problem("routing policy bypassed")
+                if id != self.accepted + 1:
+                    return problem("out-of-order publication id")
+                if copies + skipped != order.recipients():
+                    return problem("inconsistent recipient count")
+                self.accepted = id
+                self.copies += copies
+                self.dropped += skipped
+                if order.retain:
+                    self.retained += 1
+        return Result.Ok(None)
+
+    public def repeated(self, order: Order, first: Publication, second: Publication) -> Result[None, io.Error]:
+        # A refusal leaves the high water mark untouched, so a repeated
+        # refusal gives the same error rather than a duplicate response.
+        match second:
+            case Publication.Denied:
+                match first:
+                    case Publication.Denied:
+                        return Result.Ok(None)
+                    case _:
+                        return problem("policy changed during retry")
+            case Publication.Limited:
+                match first:
+                    case Publication.Limited:
+                        return Result.Ok(None)
+                    case _:
+                        return problem("inconsistent quota during retry")
+            case Publication.Duplicate(sequence, id):
+                match first:
+                    case Publication.Accepted(previous, _, _):
+                        if sequence != order.sequence:
+                            return problem("wrong sequence in duplicate response")
+                        if id != previous or id != self.accepted:
+                            return problem("publication id changed during retry")
+                        return Result.Ok(None)
+                    case _:
+                        return problem("rejected sequence advanced high water mark")
+            case Publication.Accepted(_, _, _):
+                return problem("retry inserted a new event")
+
+    public def replay(mut self, data: Replay, worker: Consumer) -> Result[None, io.Error]:
+        requested = data.sent + data.present + data.skipped
+        if requested > self.retained:
+            return problem("replaying more events than were retained")
+        if requested > 24:
+            return problem("more replays than distinct order topics")
+        if data.present + data.sent > worker.capacity:
+            return problem("replay exceeded capacity")
+        self.copies += data.sent
+        self.dropped += data.skipped
+        return Result.Ok(None)
+
+    def reconcile(self, count: int64, totals: Totals) -> Result[None, io.Error]:
+        if self.accepted + self.denied + self.limited != count:
+            return problem("unaccounted publication")
+        if self.accepted != totals.accepted:
+            return problem("accepted count differs from STATS")
+        if self.copies != totals.copies:
+            return problem("inserted copy count differs from STATS")
+        if self.dropped != totals.dropped:
+            return problem("dropped count differs from STATS")
+        if totals.retained > 24 or totals.retained > self.retained:
+            return problem("inconsistent number of retained events")
+        return Result.Ok(None)
+
+
+def ingress() -> Ingress:
+    return Ingress(
+        accepted=0,
+        denied=0,
+        limited=0,
+        copies=0,
+        dropped=0,
+        retained=0,
+    )
+
+
+def archive_key(key: str) -> bool:
+    return key in ["k1", "k2", "k3", "k4", "k5", "k6", "k7"]
+
+
+def valid_volume(count: int64, size: int64) -> bool:
+    # Red and blue have 3 and 4 bytes, and the decimal suffix has 1 to 4.
+    return count * 4 <= size and size <= count * 8
+
+
+public class Consumers:
+    public delivered: int64
+    acked: int64
+    retries: int64
+    abandoned: int64
+    timed_out: int64
+    released: int64
+
+    public def check_batch(
+        mut self,
+        worker: Consumer,
+        items: list[Delivery],
+        latest: int64,
+    ) -> Result[None, io.Error]:
+        if items.len() > worker.batch:
+            return problem("oversized batch")
+        mut seen: set[int64] = set[int64]()
+        for item in items:
+            if item.id in seen:
+                return problem("same event delivered twice in a batch")
+            seen.add(item.id)
+            if item.id > latest:
+                return problem("unknown event id")
+            if item.receipt != self.delivered + 1:
+                return problem("non-consecutive global receipt")
+            if item.attempt > worker.attempts:
+                return problem("delivery after final attempt")
+            if not item.topic.starts_with("orders.r"):
+                return problem("unexpected delivery topic")
+            if worker.queue == "archive" and not archive_key(item.key):
+                return problem("archive received excluded key")
+            if not valid_volume(1, item.body.len()):
+                return problem("invalid delivery body length")
+            self.delivered += 1
+        return Result.Ok(None)
+
+    public def acknowledge(mut self):
+        self.acked += 1
+
+    public def retry(mut self):
+        self.retries += 1
+
+    public def abandon(mut self):
+        self.abandoned += 1
+
+    public def disconnect(mut self, released: int64) -> Result[None, io.Error]:
+        self.released += released
+        if self.timed_out + self.released > self.abandoned:
+            return problem("disconnect released a settled receipt")
+        return Result.Ok(None)
+
+    def reconcile(self, totals: Totals, leased: int64) -> Result[None, io.Error]:
+        if self.delivered != totals.delivered:
+            return problem("delivery count differs from STATS")
+        if self.acked != totals.acked:
+            return problem("acknowledgement count differs from STATS")
+        if self.acked + self.retries + self.abandoned != self.delivered:
+            return problem("missing disposition for a delivery")
+        failed = self.retries + self.timed_out + self.released
+        if totals.buried > failed:
+            return problem("buried count exceeds failed deliveries")
+        # A lease on an expiring event silently disappears. The number
+        # of these losses cannot exceed total expired queue entries.
+        lost = self.abandoned - self.timed_out - self.released - leased
+        if lost < 0 or lost > totals.expired:
+            return problem("inconsistent number of expired leases")
+        return Result.Ok(None)
+
+
+def consumers() -> Consumers:
+    return Consumers(
+        delivered=0,
+        acked=0,
+        retries=0,
+        abandoned=0,
+        timed_out=0,
+        released=0,
+    )
+
+
+public class Checkpoint:
+    names: set[str]
+    entries: int64
+    leased: int64
+    dead: int64
+
+    public def inspect(mut self, worker: Consumer, info: Info) -> Result[None, io.Error]:
+        if info.queue in self.names:
+            return problem("duplicate queue info")
+        if info.queue != worker.queue or not info.running:
+            return problem("wrong queue name or status")
+        if info.capacity != worker.capacity or info.attempts != worker.attempts:
+            return problem("unexpected queue limits")
+        if info.backoff != worker.backoff:
+            return problem("unexpected retry backoff")
+        if info.size() > info.capacity:
+            return problem("queue capacity exceeded")
+        if worker.worker == "alice" and info.leased != 0:
+            return problem("disconnected worker retained a lease")
+        self.entries += info.size()
+        self.leased += info.leased
+        self.dead += info.dead
+        self.names.add(info.queue.clone())
+        return Result.Ok(None)
+
+    def reconcile(self, totals: Totals, queues: int64) -> Result[None, io.Error]:
+        if self.names.len() != queues:
+            return problem("incomplete queue inventory")
+        if self.entries + totals.expired + totals.acked != totals.copies:
+            return problem("queue entries do not balance")
+        if self.dead > totals.buried:
+            return problem("more dead entries than burials")
+        return Result.Ok(None)
+
+
+def checkpoint() -> Checkpoint:
+    return Checkpoint(
+        names=set[str](),
+        entries=0,
+        leased=0,
+        dead=0,
+    )
+
+
+public class Monitor:
+    public producers: Ingress
+    public consumers: Consumers
+    public inventory: Checkpoint
+    time: int64
+    expired: int64
+
+    public def advance(mut self, delta: int64, clock: Clock) -> Result[None, io.Error]:
+        if clock.time != self.time + delta:
+            return problem("unexpected clock movement")
+        self.time = clock.time
+        self.expired += clock.expired
+        if self.expired + self.consumers.acked > self.producers.copies:
+            return problem("expired more copies than outstanding")
+        self.consumers.timed_out += clock.timeouts
+        if self.consumers.timed_out > self.consumers.abandoned:
+            return problem("timeout for a settled delivery")
+        return Result.Ok(None)
+
+    def check_size(self, size: int64, capacity: int64) -> Result[None, io.Error]:
+        if size > capacity:
+            return problem("aggregate exceeds queue capacity")
+        outstanding = self.producers.copies - self.consumers.acked - self.expired
+        if size > outstanding:
+            return problem("aggregate exceeds outstanding copies")
+        return Result.Ok(None)
+
+    public def check_report(self, worker: Consumer, summary: Report) -> Result[None, io.Error]:
+        try self.check_size(summary.count, worker.capacity)
+        if not summary.ordered() or summary.oldest > self.time:
+            return problem("invalid age distribution")
+        if summary.count == 0:
+            if summary.median != 0 or summary.p99 != 0 or summary.youngest != 0:
+                return problem("empty age distribution has nonzero values")
+        if summary.count < 100 and summary.p99 != summary.oldest:
+            return problem("wrong p99 for small queue")
+        if not valid_volume(summary.count, summary.bytes):
+            return problem("body lengths do not match report")
+        if summary.attempts > worker.attempts * summary.count:
+            return problem("too many attempts in report")
+        return Result.Ok(None)
+
+    public def check_groups(
+        self,
+        worker: Consumer,
+        groups: list[Aggregate],
+    ) -> Result[None, io.Error]:
+        mut size = 0
+        mut previous = ""
+        for row in groups:
+            if not archive_key(row.name):
+                return problem("unknown archive group")
+            if row.name <= previous:
+                return problem("duplicate or unsorted key")
+            previous = row.name.clone()
+            if not valid_volume(row.count, row.bytes):
+                return problem("body lengths do not match group")
+            if row.priorities > row.count * 9:
+                return problem("impossible priority sum")
+            size += row.count
+        return self.check_size(size, worker.capacity)
+
+    public def finish(self, totals: Totals, count: int64, queues: int64) -> Result[None, io.Error]:
+        if totals.now != self.time:
+            return problem("final clock differs from STATS")
+        if totals.expired != self.expired:
+            return problem("expiration count differs from STATS")
+        try self.producers.reconcile(count, totals)
+        try self.consumers.reconcile(totals, self.inventory.leased)
+        return self.inventory.reconcile(totals, queues)
+
+
+public def observe() -> Monitor:
+    return Monitor(
+        producers=ingress(),
+        consumers=consumers(),
+        inventory=checkpoint(),
+        time=0,
+        expired=0,
+    )

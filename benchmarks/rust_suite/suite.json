@@ -3153,6 +3153,39 @@
           "licence": "MIT"
         }
       }
+    },
+    "message_broker": {
+      "tier": "application",
+      "category": "networking",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "128"
+        ],
+        "small": [
+          "512"
+        ],
+        "medium": [
+          "4096"
+        ],
+        "large": [
+          "16384"
+        ]
+      },
+      "expected": "message_broker events=128 requests=590 accepted=118 deliveries=281 acked=219 checksum=82223382",
+      "rust": {
+        "ordinary": {
+          "bin": "message_broker_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "message_broker_expert",
+          "source": "Written here from SPEC.md, partial delivery selection, direct checkpoints and buffered replies",
+          "licence": "MIT"
+        }
+      }
     }
   }
 }
