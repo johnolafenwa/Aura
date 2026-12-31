@@ -393,7 +393,18 @@ pub(super) fn native_element_loans<'f>(
                     ..
                 } if scrutinee == mention
             );
+            // A branch reads a field of the element, as an assignment does.
+            let tested =
+                mention != root(mention) && matches!(&block.terminator, Terminator::Branch { .. });
             match sources.get(root(mention)) {
+                Some((_, false)) if tested => {
+                    lends.insert(root(mention).to_string());
+                    reads.insert(root(mention).to_string());
+                }
+                Some((_, true)) if tested => {
+                    accesses.insert(root(mention).to_string());
+                    projects.insert(root(mention).to_string());
+                }
                 Some((_, false)) if matched && mention == root(mention) => {
                     lends.insert(mention.to_string());
                     reads.insert(mention.to_string());

@@ -150,6 +150,12 @@ public def __tuple_items(
             return Result.Err(error)
 
 
+# The document of `value`, whose type is `shape`, or `None` when a derived
+# encoder has to build it value by value.
+public def __encoded[T](value: T, shape: str) -> json.Value | None:
+    return json.__aura_encoded(value, shape)
+
+
 # The parts of a value that fits `shape`, or four empty lists. A derived
 # decoder pops them in the order it builds the value.
 public def __typed_parts(

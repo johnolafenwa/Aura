@@ -3461,6 +3461,18 @@ fn json_namespace() -> ModuleNamespace {
                 vec![type_ref("str", Vec::new()), json_value()],
             )),
         ),
+        // The document of a value a derived codec encodes (see
+        // `aura_runtime::json_typed_encode`).
+        generic_function_info(
+            "json",
+            "__aura_encoded",
+            vec!["T"],
+            vec![
+                borrow_param("value", type_ref("T", Vec::new())),
+                borrow_param("shape", type_ref("str", Vec::new())),
+            ],
+            option(json_value()),
+        ),
         // The parts of a value that fits the type a derived codec decodes
         // (see `aura_runtime::json_typed_parts`).
         function_info(
