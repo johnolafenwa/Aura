@@ -40,7 +40,9 @@ impl Session {
         let mut out = String::new();
         let mut lexer = Lexer::new(script);
         while let Some(tokens) = lexer.next_statement() {
-            let result = tokens.and_then(parse_statement).and_then(|s| self.run_statement(s));
+            let result = tokens
+                .and_then(parse_statement)
+                .and_then(|s| self.run_statement(s));
             match result {
                 Ok(output) => out.push_str(&output),
                 Err(error) => writeln!(out, "error: {error}").expect("a String takes any text"),
@@ -51,7 +53,11 @@ impl Session {
 
     fn run_statement(&mut self, statement: Statement) -> Result<String> {
         match statement {
-            Statement::Read { file, fields, table } => {
+            Statement::Read {
+                file,
+                fields,
+                table,
+            } => {
                 let schema = read_schema(&fields)?;
                 let required: Vec<bool> = fields.iter().map(|field| field.required).collect();
                 let text = fs::read_to_string(self.dir.join(file))?;
@@ -76,11 +82,18 @@ impl Session {
                     TableRef::Stored(stored) => {
                         let batch = stored_batch(stored)?;
                         let schema = stored.schema.clone();
-                        let table = Table { schema, columns: batch.columns, rows: batch.rows };
+                        let table = Table {
+                            schema,
+                            columns: batch.columns,
+                            rows: batch.rows,
+                        };
                         write_table(&table, &path, group_rows)?
                     }
                 };
-                Ok(format!("bytes={} groups={}\n", written.bytes, written.groups))
+                Ok(format!(
+                    "bytes={} groups={}\n",
+                    written.bytes, written.groups
+                ))
             }
             Statement::Open { file, table } => {
                 let stored = StoredTable::open(self.dir.join(file))?;
@@ -108,7 +121,11 @@ impl Session {
             }
             Statement::Stats(table) => Ok(stats(find_table(&self.tables, &table)?)),
             Statement::Counters => {
-                let Counters { groups_read, groups_skipped, chunks_read } = self.counters;
+                let Counters {
+                    groups_read,
+                    groups_skipped,
+                    chunks_read,
+                } = self.counters;
                 Ok(format!(
                     "groups_read={groups_read} groups_skipped={groups_skipped} \
                      chunks_read={chunks_read}\n"
@@ -128,7 +145,10 @@ fn rows_line(rows: usize) -> String {
 
 fn read_schema(fields: &[FieldDef]) -> Result<Schema> {
     let mut schema = Schema::with_capacity(fields.len());
-    for FieldDef { name, type_name, .. } in fields {
+    for FieldDef {
+        name, type_name, ..
+    } in fields
+    {
         let ty = match type_name.as_str() {
             "int" => Type::Int,
             "dec" => Type::Dec,
@@ -140,7 +160,10 @@ fn read_schema(fields: &[FieldDef]) -> Result<Schema> {
         if has_field(&schema, name) {
             return Err(Error::Duplicate);
         }
-        schema.push(Field { name: name.clone(), ty });
+        schema.push(Field {
+            name: name.clone(),
+            ty,
+        });
     }
     Ok(schema)
 }
@@ -164,7 +187,11 @@ fn stats(table: &TableRef) -> String {
                 codes.sort_unstable();
                 codes.dedup();
                 let codes: Vec<String> = codes.iter().map(u8::to_string).collect();
-                let encodings = if codes.is_empty() { "-".to_string() } else { codes.join(",") };
+                let encodings = if codes.is_empty() {
+                    "-".to_string()
+                } else {
+                    codes.join(",")
+                };
                 lines += &format!(
                     "{} {} nulls={nulls} stored={stored} raw={raw} encodings={encodings}\n",
                     field.name,

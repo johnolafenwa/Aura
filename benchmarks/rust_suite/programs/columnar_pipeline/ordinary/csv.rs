@@ -62,7 +62,13 @@ impl<'a> Records<'a> {
     /// quotes are right.
     fn field(&mut self) -> (RawField<'a>, bool) {
         if self.rest().first() != Some(&b'"') {
-            return (RawField { text: self.unquoted().into(), quoted: false }, true);
+            return (
+                RawField {
+                    text: self.unquoted().into(),
+                    quoted: false,
+                },
+                true,
+            );
         }
         self.pos += 1;
         let mut text = Cow::Borrowed("");
@@ -113,7 +119,11 @@ fn parse_dec(text: &str) -> Option<i64> {
     })?;
     let hundredths = fraction.parse::<i64>().ok()? * scale;
     let count = count.checked_mul(100)?.checked_sub(hundredths)?;
-    if digits.len() < text.len() { Some(count) } else { count.checked_neg() }
+    if digits.len() < text.len() {
+        Some(count)
+    } else {
+        count.checked_neg()
+    }
 }
 
 fn parse_field(field: &RawField, ty: Type) -> Option<Value> {
@@ -154,7 +164,14 @@ pub fn read_csv(text: &str, schema: Schema, required: &[bool]) -> (Table, usize)
             rejected += 1;
         }
     }
-    (Table { schema, columns: columns.into_iter().map(Rc::new).collect(), rows }, rejected)
+    (
+        Table {
+            schema,
+            columns: columns.into_iter().map(Rc::new).collect(),
+            rows,
+        },
+        rejected,
+    )
 }
 
 /// Parses the fields into `row`, and tells whether all fit.
@@ -193,7 +210,9 @@ pub fn write_csv(table: &Table, out: &mut String) {
             }
             match column.get(row) {
                 Value::Str(text) => write_text(&text, out),
-                value => write!(out, "{}", Text(field.ty, &value)).expect("a String takes any text"),
+                value => {
+                    write!(out, "{}", Text(field.ty, &value)).expect("a String takes any text")
+                }
             }
         }
         out.push('\n');

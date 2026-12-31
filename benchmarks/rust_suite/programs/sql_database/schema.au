@@ -88,7 +88,11 @@ def own_index_name(table: str, column: str) -> str:
     return f"{table}_{column}"
 
 
-def makes_index(definition: TableDefinition, column: int64, rowid_column: int64) -> bool:
+def makes_index(
+    definition: TableDefinition,
+    column: int64,
+    rowid_column: int64,
+) -> bool:
     """Whether the column's options need an index."""
     view options = definition.columns[column]
     return options.is_unique or (options.is_primary and column != rowid_column)
@@ -260,7 +264,9 @@ public def create_table(
     for i in range(len(definition.columns)):
         if makes_index(definition, i, table.rowid_column):
             name = own_index_name(definition.name, definition.columns[i].name)
-            table.indexes.append(try new_index(pager, definition.name, name, [i], true, ""))
+            table.indexes.append(
+                try new_index(pager, definition.name, name, [i], true, "")
+            )
     catalog.tables[definition.name.clone()] = table
     return Result.Ok(None)
 
@@ -286,7 +292,13 @@ def new_index(
         ),
     )
     return Result.Ok(
-        Index(name=name.clone(), columns=columns, is_unique=is_unique, root=root, entry=entry)
+        Index(
+            name=name.clone(),
+            columns=columns,
+            is_unique=is_unique,
+            root=root,
+            entry=entry,
+        )
     )
 
 

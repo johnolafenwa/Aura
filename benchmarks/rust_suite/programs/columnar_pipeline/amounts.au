@@ -111,7 +111,12 @@ public def digits_value(data: list[uint8], start: int64, end: int64) -> int128 |
     return value
 
 
-public def parse_amount(data: list[uint8], start: int64, end: int64, places: int64) -> int64 | None:
+public def parse_amount(
+    data: list[uint8],
+    start: int64,
+    end: int64,
+    places: int64,
+) -> int64 | None:
     """An optional `-`, digits, and when `places` is 2 an optional point with
     one or two digits. The result counts units of the last place."""
     requires 0 <= start and start <= end and end <= len(data)

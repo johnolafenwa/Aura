@@ -35,7 +35,10 @@ public class Counters:
 
 
 public def run(
-    pipeline: Pipeline, plan: Plan, catalog: Catalog, counters: mut Counters
+    pipeline: Pipeline,
+    plan: Plan,
+    catalog: Catalog,
+    counters: mut Counters,
 ) -> Result[Table, Fault]:
     """The rows that the pipeline gives."""
     mut table = try load_first(pipeline, catalog.sources[plan.source], counters)
@@ -48,7 +51,9 @@ public def run(
 
 
 def load_first(
-    pipeline: Pipeline, source: Source, counters: mut Counters
+    pipeline: Pipeline,
+    source: Source,
+    counters: mut Counters,
 ) -> Result[Table, Fault]:
     """The rows and columns of the source that the pipeline needs."""
     match source:
@@ -67,7 +72,10 @@ public def load_all(stored: Stored, counters: mut Counters) -> Result[Table, Fau
 
 
 def load(
-    stored: Stored, wanted: list[bool], needed: list[bool], counters: mut Counters
+    stored: Stored,
+    wanted: list[bool],
+    needed: list[bool],
+    counters: mut Counters,
 ) -> Result[Table, Fault]:
     """Reads some groups of some columns. The other columns stay empty."""
     mut columns = [empty_column(type) for type in stored.footer.types]
@@ -87,14 +95,19 @@ def load(
                 counters.chunks_read += 1
                 columns[k].append(part)
             rows += group.rows
-    return Result.Ok(Table(names=stored.footer.names.copy(), columns=columns, rows=rows))
+    return Result.Ok(
+        Table(names=stored.footer.names.copy(), columns=columns, rows=rows)
+    )
 
 
 # Steps.
 
 
 def run_step(
-    step: Step, table: own Table, catalog: Catalog, counters: mut Counters
+    step: Step,
+    table: own Table,
+    catalog: Catalog,
+    counters: mut Counters,
 ) -> Result[Table, Fault]:
     match step:
         case Step.Where(condition):
@@ -110,7 +123,9 @@ def run_step(
         case Step.Group(group):
             return run_group(group, table)
         case Step.Sort(keys):
-            return Result.Ok(table.take(sorting.sorted_rows(table.columns, keys, table.rows)))
+            return Result.Ok(
+                table.take(sorting.sorted_rows(table.columns, keys, table.rows))
+            )
         case Step.Limit(count, offset):
             start = min(offset, table.rows)
             end = start + min(count, table.rows - start)
@@ -141,7 +156,10 @@ def place_column(table: mut Table, name: str, position: int64, column: own Colum
         table.columns.append(column)
 
 
-def run_derive(definitions: list[Definition], source: own Table) -> Result[Table, Fault]:
+def run_derive(
+    definitions: list[Definition],
+    source: own Table,
+) -> Result[Table, Fault]:
     mut table = source
     all_rows = evaluate.all_rows(table.rows)
     for definition in definitions:
@@ -151,7 +169,10 @@ def run_derive(definitions: list[Definition], source: own Table) -> Result[Table
 
 
 def run_join(
-    step: JoinStep, left: Table, source: Source, counters: mut Counters
+    step: JoinStep,
+    left: Table,
+    source: Source,
+    counters: mut Counters,
 ) -> Result[Table, Fault]:
     match source:
         case Source.Memory(right):
@@ -162,7 +183,13 @@ def run_join(
 
 
 def join_tables(step: JoinStep, left: Table, right: Table) -> Table:
-    matches = joining.match_rows(step.kind, left, step.left_keys, right, step.right_keys)
+    matches = joining.match_rows(
+        step.kind,
+        left,
+        step.left_keys,
+        right,
+        step.right_keys,
+    )
     mut joined = left.take(matches.left)
     if step.kind == JoinKind.Inner or step.kind == JoinKind.Left:
         for i in range(len(step.kept)):
@@ -178,16 +205,24 @@ def run_group(step: GroupStep, table: Table) -> Result[Table, Fault]:
         columns.append(table.columns[key].take(found.firsts))
     for aggregate in step.aggregates:
         columns.append(try run_aggregate(aggregate, table, found))
-    return Result.Ok(Table(names=step.names.copy(), columns=columns, rows=found.count()))
+    return Result.Ok(
+        Table(names=step.names.copy(), columns=columns, rows=found.count())
+    )
 
 
 def run_aggregate(
-    aggregate: Aggregate, table: Table, found: groups.Groups
+    aggregate: Aggregate,
+    table: Table,
+    found: groups.Groups,
 ) -> Result[Column, Fault]:
     view operand = aggregate.operand
     if operand is None:
         return Result.Ok(aggregates.count_rows(found))
-    values = try evaluate.evaluate(operand, table.columns, evaluate.all_rows(table.rows))
+    values = try evaluate.evaluate(
+        operand,
+        table.columns,
+        evaluate.all_rows(table.rows),
+    )
     return aggregates.summarize(aggregate.summary, values, found)
 
 
@@ -202,7 +237,9 @@ def run_window(step: WindowStep, source: own Table) -> Result[Table, Fault]:
             found.append(windows.place_values(column.motion, frame))
         else:
             values = try evaluate.evaluate(operand, table.columns, all_rows)
-            found.append(try windows.move_values(column.motion, column.shift, values, frame))
+            found.append(
+                try windows.move_values(column.motion, column.shift, values, frame)
+            )
     mut i = 0
     for column in own found:
         place_column(table, step.columns[i].name, step.positions[i], column)
@@ -211,7 +248,9 @@ def run_window(step: WindowStep, source: own Table) -> Result[Table, Fault]:
 
 
 def run_union(
-    top: own Table, source: Source, counters: mut Counters
+    top: own Table,
+    source: Source,
+    counters: mut Counters,
 ) -> Result[Table, Fault]:
     match source:
         case Source.Memory(below):

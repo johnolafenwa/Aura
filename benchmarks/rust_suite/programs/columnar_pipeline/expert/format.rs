@@ -52,7 +52,8 @@ pub fn push_uint(out: &mut Vec<u8>, n: u64) {
     // SAFETY: there is room for 8 bytes, and all that count are written.
     unsafe {
         let end = out.as_mut_ptr().add(out.len());
-        end.cast::<u64>().write_unaligned(((digits | ZEROS) >> (8 * zeros)).to_le());
+        end.cast::<u64>()
+            .write_unaligned(((digits | ZEROS) >> (8 * zeros)).to_le());
         out.set_len(out.len() + 8 - zeros);
     }
 }
@@ -141,7 +142,11 @@ mod tests {
             out.clear();
             push_uint(&mut out, value);
             assert_eq!(out, value.to_string().as_bytes());
-            for float in [f64::from_bits(value), value as f64 / 1e6, (value >> 40) as f64 / 128.0] {
+            for float in [
+                f64::from_bits(value),
+                value as f64 / 1e6,
+                (value >> 40) as f64 / 128.0,
+            ] {
                 if float.is_finite() {
                     out.clear();
                     push_float(&mut out, float);
@@ -151,12 +156,25 @@ mod tests {
         };
         let mut power = 1u64;
         for _ in 0..20 {
-            [power - 1, power, power + 1].into_iter().for_each(&mut check);
+            [power - 1, power, power + 1]
+                .into_iter()
+                .for_each(&mut check);
             power = power.wrapping_mul(10);
         }
-        [0.0, -0.0, 5e-7, 1.5, 0.0078125, 0.0234375, -1e-9, 1e300, 4503599627370497.5, 5e-324]
-            .into_iter()
-            .for_each(|float: f64| check(float.to_bits()));
+        [
+            0.0,
+            -0.0,
+            5e-7,
+            1.5,
+            0.0078125,
+            0.0234375,
+            -1e-9,
+            1e300,
+            4503599627370497.5,
+            5e-324,
+        ]
+        .into_iter()
+        .for_each(|float: f64| check(float.to_bits()));
         for _ in 0..1_000_000 {
             state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
             check(state ^ state >> 31);

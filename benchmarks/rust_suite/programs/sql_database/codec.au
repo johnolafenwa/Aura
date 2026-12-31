@@ -54,10 +54,9 @@ public def get_u16(data: Span[uint8], at: int64) -> int64:
 public def get_u32(data: Span[uint8], at: int64) -> int64:
     ensures 0 <= result and result <= 4294967295
     return (
-        (data[at] as int64)
-        + (data[at + 1] as int64) * 256
-        + (data[at + 2] as int64) * 65536
-        + (data[at + 3] as int64) * 16777216
+        (data[at] as int64) + (data[at + 1] as int64) * 256 + (
+            data[at + 2] as int64
+        ) * 65536 + (data[at + 3] as int64) * 16777216
     )
 
 
@@ -125,7 +124,10 @@ def signed_bits(value: uint64) -> int64:
     return ((value - SIGN) as int64) - 9223372036854775807 - 1
 
 
-public def encode_row(row: list[Value], rowid_column: int64) -> Result[list[uint8], Fault]:
+public def encode_row(
+    row: list[Value],
+    rowid_column: int64,
+) -> Result[list[uint8], Fault]:
     """The stored form of a row. The rowid column is stored as NULL."""
     ensures match result:
         case Result.Ok(bytes): len(bytes) <= ROW_LIMIT
@@ -251,7 +253,12 @@ public def key_rowid(data: list[uint8], end: int64) -> int64:
     return signed_bits(value ^ SIGN)
 
 
-public def compare_bytes(left: list[uint8], left_start: int64, left_end: int64, right: list[uint8]) -> int64:
+public def compare_bytes(
+    left: list[uint8],
+    left_start: int64,
+    left_end: int64,
+    right: list[uint8],
+) -> int64:
     """The order of `left[left_start:left_end]` and `right`: -1, 0 or 1."""
     ensures -1 <= result and result <= 1
     size = left_end - left_start

@@ -99,7 +99,9 @@ class Parser:
             low = try self.sum()
             try self.input.expect(Kind.And)
             high = try self.sum()
-            return Result.Ok(Expr.Between(Interval(operand=operand, low=low, high=high)))
+            return Result.Ok(
+                Expr.Between(Interval(operand=operand, low=low, high=high))
+            )
         if self.input.accept(Kind.Like):
             pattern = try self.sum()
             return Result.Ok(Expr.Like(Pair(left=operand, right=pattern)))
@@ -108,7 +110,9 @@ class Parser:
         if self.input.peek() == Kind.Select:
             query = try self.nested_query()
             try self.input.expect(Kind.Close)
-            return Result.Ok(Expr.InQuery(QueryMembership(operand=operand, query=query)))
+            return Result.Ok(
+                Expr.InQuery(QueryMembership(operand=operand, query=query))
+            )
         items = try self.expressions()
         try self.input.expect(Kind.Close)
         return Result.Ok(Expr.InList(Membership(operand=operand, items=items)))
@@ -224,7 +228,9 @@ class Parser:
             arguments = try self.expressions()
         try self.input.expect(Kind.Close)
         return Result.Ok(
-            Expr.Call(Call(name=name, arguments=arguments, star=star, distinct=distinct))
+            Expr.Call(
+                Call(name=name, arguments=arguments, star=star, distinct=distinct)
+            )
         )
 
     def existence(mut self) -> Result[Expr, Fault]:
@@ -251,7 +257,9 @@ class Parser:
         if self.input.accept(Kind.Else):
             otherwise = try self.expression()
         try self.input.expect(Kind.EndWord)
-        return Result.Ok(Expr.Case(Cases(subject=subject, arms=arms, otherwise=otherwise)))
+        return Result.Ok(
+            Expr.Case(Cases(subject=subject, arms=arms, otherwise=otherwise))
+        )
 
     def column_type(mut self) -> Result[ColumnType, Fault]:
         name = try self.input.name()
@@ -300,7 +308,13 @@ class Parser:
             if self.input.accept(Kind.Offset):
                 offset = try self.expression()
         return Result.Ok(
-            Query(selects=selects, keeps_all=keeps_all, order=order, limit=limit, offset=offset)
+            Query(
+                selects=selects,
+                keeps_all=keeps_all,
+                order=order,
+                limit=limit,
+                offset=offset,
+            )
         )
 
     def select(mut self) -> Result[Select, Fault]:
@@ -370,7 +384,13 @@ class Parser:
             if alias == "":
                 return Result.Err(Fault.Syntax)
             return Result.Ok(
-                Source(table="", query=query, name=alias, is_left=is_left, condition=None)
+                Source(
+                    table="",
+                    query=query,
+                    name=alias,
+                    is_left=is_left,
+                    condition=None,
+                )
             )
         table = try self.input.name()
         mut name = try self.input.optional_alias()
@@ -424,7 +444,9 @@ class Parser:
         if self.input.peek() == Kind.Select:
             query = try self.query()
             return Result.Ok(
-                Statement.Insert(Insertion(table=table, columns=columns, rows=Rows.Queried(query)))
+                Statement.Insert(
+                    Insertion(table=table, columns=columns, rows=Rows.Queried(query))
+                )
             )
         try self.input.expect(Kind.Values)
         mut rows: list[list[Expr]] = []
@@ -435,7 +457,9 @@ class Parser:
             if not self.input.accept(Kind.Comma):
                 break
         return Result.Ok(
-            Statement.Insert(Insertion(table=table, columns=columns, rows=Rows.Listed(rows)))
+            Statement.Insert(
+                Insertion(table=table, columns=columns, rows=Rows.Listed(rows))
+            )
         )
 
     def optional_filter(mut self) -> Result[Expr | None, Fault]:
@@ -457,7 +481,9 @@ class Parser:
                 break
         filter = try self.optional_filter()
         return Result.Ok(
-            Statement.Update(Change(table=table, assignments=assignments, filter=filter))
+            Statement.Update(
+                Change(table=table, assignments=assignments, filter=filter)
+            )
         )
 
     def removal(mut self) -> Result[Statement, Fault]:
@@ -514,7 +540,9 @@ class Parser:
         try self.input.expect(Kind.Close)
         text = self.input.text_from(start)
         return Result.Ok(
-            Statement.CreateTable(TableDefinition(name=name, columns=columns, text=text))
+            Statement.CreateTable(
+                TableDefinition(name=name, columns=columns, text=text)
+            )
         )
 
     def column(mut self) -> Result[ColumnDefinition, Fault]:

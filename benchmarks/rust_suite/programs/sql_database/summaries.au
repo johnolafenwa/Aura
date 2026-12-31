@@ -63,9 +63,13 @@ public class Tally:
         match self.total:
             case Value.Int(number):
                 scaled = try numbers64.to_hundredths(number)
-                return Result.Ok(Value.Dec(try numbers64.rounded_quotient(scaled, self.count)))
+                return Result.Ok(
+                    Value.Dec(try numbers64.rounded_quotient(scaled, self.count))
+                )
             case Value.Dec(number):
-                return Result.Ok(Value.Dec(try numbers64.rounded_quotient(number, self.count)))
+                return Result.Ok(
+                    Value.Dec(try numbers64.rounded_quotient(number, self.count))
+                )
             case _:
                 return Result.Ok(Value.Null)
 

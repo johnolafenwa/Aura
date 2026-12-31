@@ -32,7 +32,10 @@ pub fn pick(columns: &[Column], rows: &Rc<Picked>) -> Vec<Column> {
     let mut composed: Vec<(*const Picked, Rc<Picked>)> = Vec::new();
     let mut pick_one = |column: &Column| {
         let Some(inner) = &column.picked else {
-            return Column { block: column.block.clone(), picked: Some(rows.clone()) };
+            return Column {
+                block: column.block.clone(),
+                picked: Some(rows.clone()),
+            };
         };
         let known = composed.iter().find(|(from, _)| *from == Rc::as_ptr(inner));
         let picked = known.map(|(_, picked)| picked.clone()).unwrap_or_else(|| {
@@ -40,25 +43,43 @@ pub fn pick(columns: &[Column], rows: &Rc<Picked>) -> Vec<Column> {
                 let number = |row: &u32| inner.rows.get(*row as usize).copied().unwrap_or(NO_ROW);
                 rows.rows.iter().map(number).collect()
             } else {
-                rows.rows.iter().map(|row| inner.rows[*row as usize]).collect()
+                rows.rows
+                    .iter()
+                    .map(|row| inner.rows[*row as usize])
+                    .collect()
             };
             let has_missing = inner.has_missing || rows.has_missing;
-            let picked = Rc::new(Picked { rows: numbers, has_missing });
+            let picked = Rc::new(Picked {
+                rows: numbers,
+                has_missing,
+            });
             composed.push((Rc::as_ptr(inner), picked.clone()));
             picked
         });
-        Column { block: column.block.clone(), picked: Some(picked) }
+        Column {
+            block: column.block.clone(),
+            picked: Some(picked),
+        }
     };
     columns
         .iter()
-        .map(|column| if column.is_unread() { column.clone() } else { pick_one(column) })
+        .map(|column| {
+            if column.is_unread() {
+                column.clone()
+            } else {
+                pick_one(column)
+            }
+        })
         .collect()
 }
 
 impl Batch {
     fn pick(&self, rows: Vec<u32>) -> Batch {
         let rows = Picked::new(rows);
-        Batch { columns: pick(&self.columns, &rows), rows: rows.rows.len() }
+        Batch {
+            columns: pick(&self.columns, &rows),
+            rows: rows.rows.len(),
+        }
     }
 
     fn set_column(&mut self, index: usize, column: Column) {
@@ -91,11 +112,18 @@ pub fn run(plan: Plan, counters: &mut Counters) -> Result<Table> {
     for step in &plan.steps {
         batch = run_step(step, batch, counters)?;
     }
-    Ok(Table { schema: plan.schema, columns: batch.columns, rows: batch.rows })
+    Ok(Table {
+        schema: plan.schema,
+        columns: batch.columns,
+        rows: batch.rows,
+    })
 }
 
 fn memory_batch(table: &Table) -> Batch {
-    Batch { columns: table.columns.clone(), rows: table.rows }
+    Batch {
+        columns: table.columns.clone(),
+        rows: table.rows,
+    }
 }
 
 /// The whole table of a `join` or a `union`. Only the columns that are `wanted`
@@ -106,7 +134,10 @@ fn load(table: &TableRef, wanted: &[bool], counters: &mut Counters) -> Result<Ba
         TableRef::Stored(table) => {
             counters.groups_read += table.groups.len() as u64;
             counters.chunks_read += (table.groups.len() * table.schema.len()) as u64;
-            Ok(Batch { columns: table.read_all_but_decode(wanted)?, rows: table.rows() })
+            Ok(Batch {
+                columns: table.read_all_but_decode(wanted)?,
+                rows: table.rows(),
+            })
         }
     }
 }
@@ -115,11 +146,20 @@ fn run_step(step: &Step, mut batch: Batch, counters: &mut Counters) -> Result<Ba
     match step {
         Step::Filter(condition) => {
             let kept = filter(condition, &batch.columns, batch.rows)?;
-            Ok(if kept.len() == batch.rows { batch } else { batch.pick(kept) })
+            Ok(if kept.len() == batch.rows {
+                batch
+            } else {
+                batch.pick(kept)
+            })
         }
         Step::Select(exprs) => {
-            let columns = exprs.iter().map(|expr| evaluate(expr, &batch.columns, batch.rows));
-            Ok(Batch { columns: columns.collect::<Result<_>>()?, rows: batch.rows })
+            let columns = exprs
+                .iter()
+                .map(|expr| evaluate(expr, &batch.columns, batch.rows));
+            Ok(Batch {
+                columns: columns.collect::<Result<_>>()?,
+                rows: batch.rows,
+            })
         }
         Step::Derive(items) => {
             for (index, expr) in items {
@@ -137,13 +177,20 @@ fn run_step(step: &Step, mut batch: Batch, counters: &mut Counters) -> Result<Ba
         }
         Step::Group { keys, aggregates } => {
             let groups = group(keys.iter().map(|&key| &batch.columns[key]), batch.rows);
-            let count = if keys.is_empty() { 1 } else { groups.first_rows.len() };
+            let count = if keys.is_empty() {
+                1
+            } else {
+                groups.first_rows.len()
+            };
             let keys: Vec<Column> = keys.iter().map(|&key| batch.columns[key].clone()).collect();
             let mut columns = pick(&keys, &Picked::new(groups.first_rows));
             for item in aggregates {
                 columns.push(aggregate(item, &batch.columns, &groups.of, count)?);
             }
-            Ok(Batch { columns, rows: count })
+            Ok(Batch {
+                columns,
+                rows: count,
+            })
         }
         Step::Sort { keys, limit } => {
             Ok(batch.pick(sort_rows(&batch.columns, batch.rows, None, keys, *limit)))
@@ -168,8 +215,13 @@ fn run_step(step: &Step, mut batch: Batch, counters: &mut Counters) -> Result<Ba
         Step::Union(table) => {
             let other = load(table, &vec![true; batch.columns.len()], counters)?;
             let pairs = batch.columns.iter().zip(&other.columns);
-            let columns = pairs.map(|(a, b)| append(a, batch.rows, b, other.rows)).collect();
-            Ok(Batch { columns, rows: batch.rows + other.rows })
+            let columns = pairs
+                .map(|(a, b)| append(a, batch.rows, b, other.rows))
+                .collect();
+            Ok(Batch {
+                columns,
+                rows: batch.rows + other.rows,
+            })
         }
     }
 }
@@ -183,7 +235,10 @@ fn append(first: &Column, first_rows: usize, second: &Column, second_rows: usize
     for (vector, rows) in &vectors {
         builder.push(vector, *rows);
     }
-    let owners = parts.iter().flat_map(|(column, _)| column.owners().iter().cloned()).collect();
+    let owners = parts
+        .iter()
+        .flat_map(|(column, _)| column.owners().iter().cloned())
+        .collect();
     // SAFETY: the texts come from the two columns.
     unsafe { builder.finish(owners) }
 }
@@ -216,7 +271,9 @@ fn run_join(join: &Join, left: &Batch, right: &Batch) -> Batch {
         let found = |code: u32| code != NO_ROW && starts[code as usize + 2] > 0;
         let rows = codes.left.iter().zip(0u32..);
         return left.pick(
-            rows.filter(|(code, _)| found(**code) == wanted).map(|(_, row)| row).collect(),
+            rows.filter(|(code, _)| found(**code) == wanted)
+                .map(|(_, row)| row)
+                .collect(),
         );
     }
 
@@ -272,20 +329,36 @@ fn run_join(join: &Join, left: &Batch, right: &Batch) -> Batch {
     }
 
     // When every row has one match, the left side stays as it is.
-    let same_left = left_rows.len() == left.rows && (is_unique || left_rows.is_sorted_by(|a, b| a < b));
+    let same_left =
+        left_rows.len() == left.rows && (is_unique || left_rows.is_sorted_by(|a, b| a < b));
     let rows = left_rows.len();
-    let mut columns =
-        if same_left { left.columns.clone() } else { pick(&left.columns, &Picked::new(left_rows)) };
-    let kept: Vec<Column> =
-        join.right_columns.iter().map(|&column| right.columns[column].clone()).collect();
-    columns.extend(pick(&kept, &Rc::new(Picked { rows: right_rows, has_missing })));
+    let mut columns = if same_left {
+        left.columns.clone()
+    } else {
+        pick(&left.columns, &Picked::new(left_rows))
+    };
+    let kept: Vec<Column> = join
+        .right_columns
+        .iter()
+        .map(|&column| right.columns[column].clone())
+        .collect();
+    columns.extend(pick(
+        &kept,
+        &Rc::new(Picked {
+            rows: right_rows,
+            has_missing,
+        }),
+    ));
     Batch { columns, rows }
 }
 
 /// Drops what a table that is kept does not need.
 pub fn compact(table: Table) -> Table {
     let rows = table.rows;
-    let columns = table.columns.into_iter().map(|column| column.compact(rows)).collect();
+    let columns = table
+        .columns
+        .into_iter()
+        .map(|column| column.compact(rows))
+        .collect();
     Table { columns, ..table }
 }
-

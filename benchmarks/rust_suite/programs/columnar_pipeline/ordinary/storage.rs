@@ -48,9 +48,16 @@ pub struct ChunkInfo {
 
 #[derive(Debug)]
 pub enum Range {
-    Int { min: i64, max: i64 },
+    Int {
+        min: i64,
+        max: i64,
+    },
     /// The first bytes of the texts, and whether the largest was cut.
-    Str { min: Vec<u8>, max: Vec<u8>, max_cut: bool },
+    Str {
+        min: Vec<u8>,
+        max: Vec<u8>,
+        max_cut: bool,
+    },
 }
 
 fn type_code(ty: Type) -> Result<u8> {
@@ -106,7 +113,10 @@ pub fn write_table(table: &Table, path: &Path, group_rows: usize) -> Result<Writ
     file.extend_from_slice(&crc32(&footer).to_le_bytes());
     file.extend_from_slice(END_MAGIC);
     write_file(path, &file)?;
-    Ok(Written { bytes: file.len(), groups })
+    Ok(Written {
+        bytes: file.len(),
+        groups,
+    })
 }
 
 /// Writes a file, and leaves none behind when that fails.
@@ -127,7 +137,10 @@ fn write_chunk(column: &Column, rows: Rows<usize>, file: &mut Vec<u8>) -> ChunkI
         Column::Int(values) => {
             let values = put_presence(&mut body, &values[rows.clone()]);
             if let (Some(min), Some(max)) = (values.iter().min(), values.iter().max()) {
-                range = Some(Range::Int { min: *min, max: *max });
+                range = Some(Range::Int {
+                    min: *min,
+                    max: *max,
+                });
                 encoding = encode_ints(&values, &mut body);
             }
             values.len()
@@ -147,7 +160,11 @@ fn write_chunk(column: &Column, rows: Rows<usize>, file: &mut Vec<u8>) -> ChunkI
             if let (Some(min), Some(max)) = (values.iter().min(), values.iter().max()) {
                 let cut = |text: &str| text.as_bytes()[..text.len().min(TEXT_LIMIT)].to_vec();
                 let max_cut = max.len() > TEXT_LIMIT;
-                range = Some(Range::Str { min: cut(min), max: cut(max), max_cut });
+                range = Some(Range::Str {
+                    min: cut(min),
+                    max: cut(max),
+                    max_cut,
+                });
                 encoding = encode_texts(&values, &mut body);
             }
             values.len()
@@ -215,7 +232,11 @@ fn read_at(file: &mut File, offset: u64, length: usize) -> Result<Vec<u8>> {
 }
 
 fn check(condition: bool) -> Result<()> {
-    if condition { Ok(()) } else { Err(Error::Corrupt) }
+    if condition {
+        Ok(())
+    } else {
+        Err(Error::Corrupt)
+    }
 }
 
 fn flag(byte: u8) -> Result<bool> {
@@ -247,7 +268,10 @@ impl StoredTable {
         let mut schema = Schema::new();
         for _ in 0..reader.u16()? {
             let name = std::str::from_utf8(reader.text()?).map_err(|_| Error::Corrupt)?;
-            schema.push(Field { name: name.to_string(), ty: type_from_code(reader.u8()?)? });
+            schema.push(Field {
+                name: name.to_string(),
+                ty: type_from_code(reader.u8()?)?,
+            });
         }
         let mut groups = Vec::new();
         for _ in 0..reader.u32()? {
@@ -262,7 +286,11 @@ impl StoredTable {
             groups.push(GroupInfo { rows, chunks });
         }
         check(reader.is_empty())?;
-        Ok(StoredTable { path, schema, groups })
+        Ok(StoredTable {
+            path,
+            schema,
+            groups,
+        })
     }
 
     pub fn rows(&self) -> usize {
@@ -279,7 +307,11 @@ impl StoredTable {
     ) -> Result<Vec<Column>> {
         let mut file = File::open(&self.path)?;
         let empty = |(field, needed): (&Field, &bool)| {
-            if *needed { Column::new(field.ty) } else { Column::Unread }
+            if *needed {
+                Column::new(field.ty)
+            } else {
+                Column::Unread
+            }
         };
         let mut columns: Vec<Column> = self.schema.iter().zip(needed).map(empty).collect();
         for group in groups {
@@ -313,9 +345,10 @@ fn read_chunk_info(reader: &mut ByteReader, ty: Type, rows: usize) -> Result<Chu
     check(chunk.nulls as usize <= rows)?;
     if rows > chunk.nulls as usize {
         chunk.range = match ty {
-            Type::Int | Type::Dec | Type::Date => {
-                Some(Range::Int { min: reader.i64()?, max: reader.i64()? })
-            }
+            Type::Int | Type::Dec | Type::Date => Some(Range::Int {
+                min: reader.i64()?,
+                max: reader.i64()?,
+            }),
             Type::Str => Some(Range::Str {
                 min: reader.text()?.to_vec(),
                 max: reader.text()?.to_vec(),
@@ -363,7 +396,9 @@ fn read_chunk(
             }
             Column::Bool(out) => {
                 check(chunk.encoding == BITS)?;
-                let values = unpack(&mut reader, count, 1)?.into_iter().map(|bit| bit == 1);
+                let values = unpack(&mut reader, count, 1)?
+                    .into_iter()
+                    .map(|bit| bit == 1);
                 add_values(out, values, presence);
             }
             Column::Str(out) => {
@@ -394,7 +429,11 @@ fn add_values<T>(
     match presence {
         None => out.extend(values.map(Some)),
         Some(present) => {
-            out.extend(present.into_iter().map(|bit| if bit == 1 { values.next() } else { None }));
+            out.extend(
+                present
+                    .into_iter()
+                    .map(|bit| if bit == 1 { values.next() } else { None }),
+            );
         }
     }
 }

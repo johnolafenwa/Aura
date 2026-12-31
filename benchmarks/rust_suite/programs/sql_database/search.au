@@ -210,7 +210,9 @@ public def rowids(
     far."""
     match source.access:
         case Access.RowidEqual(value):
-            return Result.Ok(rowids_equal(pager, table, try eval.evaluate(value, row, answers)))
+            return Result.Ok(
+                rowids_equal(pager, table, try eval.evaluate(value, row, answers))
+            )
         case Access.RowidRange(limits):
             edges = try edges_of(limits, ColumnType.Integer, row, answers)
             return Result.Ok(rowids_between(pager, table, edges))

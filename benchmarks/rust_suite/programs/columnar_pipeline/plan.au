@@ -92,7 +92,9 @@ def plan_stage(stage: Stage, shape: mut Shape, catalog: Catalog) -> Result[Step,
     """The step of a stage. `shape` becomes that of the stage's result."""
     match stage:
         case Stage.Where(condition):
-            return Result.Ok(Step.Where(try binder.bind_as(condition, Type.Bool, shape)))
+            return Result.Ok(
+                Step.Where(try binder.bind_as(condition, Type.Bool, shape))
+            )
         case Stage.Select(items):
             return plan_select(items, shape)
         case Stage.Derive(values):
@@ -215,5 +217,7 @@ def plan_window(windowing: Windowing, shape: mut Shape) -> Result[Step, Fault]:
     for column in columns:
         positions.append(shape.define(column.name, column.type))
     return Result.Ok(
-        Step.Window(WindowStep(by=by, order=order, columns=columns, positions=positions))
+        Step.Window(
+            WindowStep(by=by, order=order, columns=columns, positions=positions)
+        )
     )

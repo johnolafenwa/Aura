@@ -21,8 +21,17 @@ pub fn window_columns(
     let rows = partitions.of.len();
     let count = partitions.first_rows.len().max(1);
     let sorted = sort_rows(columns, rows, Some((&partitions.of, count)), order, None);
-    let window = Window { columns, partitions, count, order, sorted };
-    functions.iter().map(|(_, function)| window.run(function)).collect()
+    let window = Window {
+        columns,
+        partitions,
+        count,
+        order,
+        sorted,
+    };
+    functions
+        .iter()
+        .map(|(_, function)| window.run(function))
+        .collect()
 }
 
 struct Window<'a> {
@@ -39,7 +48,8 @@ impl Window<'_> {
     /// The rows of each partition in their order.
     fn each(&self) -> impl Iterator<Item = &[u32]> {
         let of = &self.partitions.of;
-        self.sorted.chunk_by(|a, b| of[*a as usize] == of[*b as usize])
+        self.sorted
+            .chunk_by(|a, b| of[*a as usize] == of[*b as usize])
     }
 
     fn run(&self, function: &WindowFunction) -> Result<Column> {
@@ -55,15 +65,21 @@ impl Window<'_> {
                 Ok(Column::new(Data::Int(numbers), None))
             }
             WindowFunction::Rank => {
-                let keys: Vec<Vector> =
-                    self.order.iter().map(|key| whole(&self.columns[key.column], rows)).collect();
+                let keys: Vec<Vector> = self
+                    .order
+                    .iter()
+                    .map(|key| whole(&self.columns[key.column], rows))
+                    .collect();
                 let mut ranks = vec![0; rows];
                 for partition in self.each() {
                     let mut rank = 1;
                     let mut before = partition[0] as usize;
                     for (number, row) in (1..).zip(partition) {
                         let row = *row as usize;
-                        if keys.iter().any(|key| compare_rows(key, before, row).is_ne()) {
+                        if keys
+                            .iter()
+                            .any(|key| compare_rows(key, before, row).is_ne())
+                        {
                             rank = number;
                         }
                         ranks[row] = rank;
@@ -77,7 +93,8 @@ impl Window<'_> {
                 let vector = whole(&values, rows);
                 match &vector.values {
                     Values::Float(values) => {
-                        let sums = self.running(&vector, |row| values.get(row), |a, b| finite(a + b));
+                        let sums =
+                            self.running(&vector, |row| values.get(row), |a, b| finite(a + b));
                         sums.map(|(sums, valid)| Column::new(Data::Float(sums), Some(valid)))
                     }
                     _ => {
@@ -95,13 +112,19 @@ impl Window<'_> {
                 for partition in self.each().filter(|partition| steps < partition.len()) {
                     let kept = partition.len() - steps;
                     let (earlier, later) = (&partition[..kept], &partition[steps..]);
-                    let (to, source) =
-                        if *distance < 0 { (later, earlier) } else { (earlier, later) };
+                    let (to, source) = if *distance < 0 {
+                        (later, earlier)
+                    } else {
+                        (earlier, later)
+                    };
                     for (row, other) in to.iter().zip(source) {
                         from[*row as usize] = *other;
                     }
                 }
-                let picked = Picked { rows: from, has_missing: true };
+                let picked = Picked {
+                    rows: from,
+                    has_missing: true,
+                };
                 Ok(pick(&[values], &picked.into()).remove(0))
             }
             WindowFunction::Total(sum) => {

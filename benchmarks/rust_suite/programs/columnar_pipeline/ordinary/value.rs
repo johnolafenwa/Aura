@@ -240,7 +240,9 @@ impl Column {
     /// Like `take`, with a null where there is no row.
     pub fn take_or_null(&self, rows: &[Option<usize>]) -> Column {
         fn pick<T: Clone>(values: &[Option<T>], rows: &[Option<usize>]) -> Vec<Option<T>> {
-            rows.iter().map(|row| row.and_then(|row| values[row].clone())).collect()
+            rows.iter()
+                .map(|row| row.and_then(|row| values[row].clone()))
+                .collect()
         }
         match self {
             Column::Int(v) => Column::Int(pick(v, rows)),

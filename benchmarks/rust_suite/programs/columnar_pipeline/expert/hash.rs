@@ -53,9 +53,13 @@ fn hash_text(text: &str) -> u64 {
         }
         // SAFETY: the length is right.
         4..8 => fold(unsafe { one_word(bytes) } ^ K1, seed),
-        0..4 => {
-            fold(bytes.iter().fold(0, |all, byte| all << 8 | u64::from(*byte)) ^ K1, seed)
-        }
+        0..4 => fold(
+            bytes
+                .iter()
+                .fold(0, |all, byte| all << 8 | u64::from(*byte))
+                ^ K1,
+            seed,
+        ),
         _ => {
             let (blocks, last) = bytes.split_at((length - 1) / 32 * 32);
             let blocks = blocks.chunks_exact(32).fold(seed, |hash, block| {
@@ -123,8 +127,15 @@ pub struct TextNumbers {
 
 impl TextNumbers {
     pub fn new() -> Self {
-        let empty = Slot { tag: 0, number: EMPTY };
-        TextNumbers { slots: vec![empty; FIRST_SIZE], entries: Vec::new(), spans: Vec::new() }
+        let empty = Slot {
+            tag: 0,
+            number: EMPTY,
+        };
+        TextNumbers {
+            slots: vec![empty; FIRST_SIZE],
+            entries: Vec::new(),
+            spans: Vec::new(),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -203,9 +214,10 @@ impl TextNumbers {
         for batch in texts.chunks(BATCH) {
             self.tag_batch(batch, &mut tags);
             found.extend(
-                batch.iter().zip(&tags).map(|(text, tag)| {
-                    self.slots[self.find(text, *tag)].number
-                }),
+                batch
+                    .iter()
+                    .zip(&tags)
+                    .map(|(text, tag)| self.slots[self.find(text, *tag)].number),
             );
         }
         found
@@ -236,7 +248,13 @@ impl TextNumbers {
 
     #[cold]
     fn grow(&mut self) {
-        let mut slots = vec![Slot { tag: 0, number: EMPTY }; self.slots.len() * 4];
+        let mut slots = vec![
+            Slot {
+                tag: 0,
+                number: EMPTY
+            };
+            self.slots.len() * 4
+        ];
         let mask = slots.len() - 1;
         for slot in self.slots.iter().filter(|slot| slot.number != EMPTY) {
             let mut at = slot.tag as usize & mask;
@@ -257,7 +275,10 @@ pub struct IntNumbers {
 
 impl IntNumbers {
     pub fn new() -> Self {
-        IntNumbers { slots: vec![(0, EMPTY); FIRST_SIZE], count: 0 }
+        IntNumbers {
+            slots: vec![(0, EMPTY); FIRST_SIZE],
+            count: 0,
+        }
     }
 
     pub fn count(&self) -> usize {

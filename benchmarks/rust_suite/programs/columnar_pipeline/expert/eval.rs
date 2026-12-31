@@ -13,9 +13,7 @@ use crate::error::{Error, Result};
 use crate::expr::{Expr, ExprKind, Function, Items, Value};
 use crate::format;
 use crate::simd::simd_fn;
-use crate::value::{
-    Arena, Column, ColumnBuilder, Data, Rows, Slice, Type, Values, Vector,
-};
+use crate::value::{Arena, Column, ColumnBuilder, Data, Rows, Slice, Type, Values, Vector};
 
 /// Small enough for the values of a few columns to stay in the first cache.
 pub const BLOCK_ROWS: usize = 2_048;
@@ -34,13 +32,18 @@ pub fn evaluate(expr: &Expr, columns: &[Column], rows: usize) -> Result<Column> 
         let builder = builder.get_or_insert_with(|| ColumnBuilder::new(&vector.values, rows));
         builder.push(vector, count);
     })?;
-    let Some(builder) = builder else { return Ok(empty_column(expr.ty)) };
+    let Some(builder) = builder else {
+        return Ok(empty_column(expr.ty));
+    };
 
     let mut owners = Vec::new();
     if expr.ty == Type::Str {
         let mut used = Vec::new();
         expr.columns(&mut used);
-        owners = used.iter().flat_map(|&index| columns[index].owners().iter().cloned()).collect();
+        owners = used
+            .iter()
+            .flat_map(|&index| columns[index].owners().iter().cloned())
+            .collect();
         owners.push(arena.clone());
     }
     // SAFETY: `eval` makes texts in the arena or takes them from the columns
@@ -70,17 +73,24 @@ fn evaluate_entries(expr: &Expr, columns: &[Column], rows: usize) -> Option<Colu
     if picked.has_missing || block.len() >= rows {
         return None;
     }
-    let entries = Column { block: block.clone(), picked: None };
+    let entries = Column {
+        block: block.clone(),
+        picked: None,
+    };
     // An entry that no row uses may fail. Then the rows decide.
     let result = evaluate(&expr.with_only_column(), &[entries], block.len()).ok()?;
-    Some(Column { block: result.block, picked: Some(picked.clone()) })
+    Some(Column {
+        block: result.block,
+        picked: Some(picked.clone()),
+    })
 }
 
 /// Whether an expression reads one column that has far fewer entries than rows.
 fn few_entries(expr: &Expr, columns: &[Column], rows: usize) -> bool {
     let mut used = Vec::new();
     expr.columns(&mut used);
-    used.iter().all(|&index| columns[index].block.len() < rows / 16)
+    used.iter()
+        .all(|&index| columns[index].block.len() < rows / 16)
 }
 
 /// Calls `each` with the values of each block of rows and its first row.
@@ -93,7 +103,11 @@ pub fn for_each_block<'a>(
 ) -> Result<()> {
     for start in (0..rows).step_by(BLOCK_ROWS) {
         let count = BLOCK_ROWS.min(rows - start);
-        let context = Context { columns, rows: Rows::Range { start, count }, arena };
+        let context = Context {
+            columns,
+            rows: Rows::Range { start, count },
+            arena,
+        };
         each(start, count, &context.eval(expr)?);
     }
     Ok(())
@@ -107,9 +121,8 @@ pub fn filter(condition: &Expr, columns: &[Column], rows: usize) -> Result<Vec<u
     // not settle, so it keeps its place. Others may go in any order, and they
     // only need the rows that are left: numbers first, for all rows of a
     // block, and texts for those that remain.
-    let keeps_place = |(index, part): (usize, &&Expr)| {
-        part.can_fail() && (index > 0 || part.uses_text())
-    };
+    let keeps_place =
+        |(index, part): (usize, &&Expr)| part.can_fail() && (index > 0 || part.uses_text());
     if parts.iter().enumerate().any(keeps_place) {
         parts = vec![condition];
     }
@@ -119,12 +132,19 @@ pub fn filter(condition: &Expr, columns: &[Column], rows: usize) -> Result<Vec<u
     for part in parts {
         if part.uses_text() {
             // Few of the rows may be left when this part runs.
-            let entries = few_entries(part, columns, rows).then(|| evaluate_entries(part, columns, rows));
+            let entries =
+                few_entries(part, columns, rows).then(|| evaluate_entries(part, columns, rows));
             match entries.flatten() {
                 Some(column) => {
                     let kind = ExprKind::Column(all_columns.len());
                     all_columns.push(column);
-                    costly.insert(0, Expr { ty: Type::Bool, kind });
+                    costly.insert(
+                        0,
+                        Expr {
+                            ty: Type::Bool,
+                            kind,
+                        },
+                    );
                 }
                 None => costly.push(part.clone()),
             }
@@ -140,7 +160,12 @@ pub fn filter(condition: &Expr, columns: &[Column], rows: usize) -> Result<Vec<u
         let block = Rows::Range { start, count };
         let mut mask: Option<Vec<u8>> = None;
         for part in &cheap {
-            let vector = Context { columns: &all_columns, rows: block, arena: &arena }.eval(part)?;
+            let vector = Context {
+                columns: &all_columns,
+                rows: block,
+                arena: &arena,
+            }
+            .eval(part)?;
             let truth = truth(&vector, count);
             mask = Some(match mask {
                 None => truth.into_vec(count),
@@ -153,7 +178,11 @@ pub fn filter(condition: &Expr, columns: &[Column], rows: usize) -> Result<Vec<u
             None => kept.extend(start as u32..(start + count) as u32),
         }
         for part in &costly {
-            let left = Context { columns: &all_columns, rows: Rows::These(&kept[from..]), arena: &arena };
+            let left = Context {
+                columns: &all_columns,
+                rows: Rows::These(&kept[from..]),
+                arena: &arena,
+            };
             let truth = truth(&left.eval(part)?, kept.len() - from);
             let mut to = from;
             for index in from..kept.len() {
@@ -282,7 +311,10 @@ fn checked<A: Copy, B: Copy, R>(
 }
 
 fn date_or_overflow((days, overflow): (i64, bool)) -> (i64, bool) {
-    (days, overflow | !(date::FIRST_DAY..=date::LAST_DAY).contains(&days))
+    (
+        days,
+        overflow | !(date::FIRST_DAY..=date::LAST_DAY).contains(&days),
+    )
 }
 
 /// The product of two `dec` counts, rounded half away from zero.
@@ -293,7 +325,10 @@ fn multiply_dec(a: i64, b: i64) -> (i64, bool) {
     if overflow | near_end {
         return multiply_dec_wide(a, b);
     }
-    ((product + (50 | product >> 63) - (product >> 63 & 49)) / 100, false)
+    (
+        (product + (50 | product >> 63) - (product >> 63 & 49)) / 100,
+        false,
+    )
 }
 
 #[cold]
@@ -329,7 +364,10 @@ fn constant<'a>(value: &Value, ty: Type, arena: &'a Arena) -> Vector<'a> {
         (Value::Null, Type::Float) => Values::Float(Slice::Same(0.0)),
         (Value::Null, Type::Str) => Values::Str(Slice::Same("")),
     };
-    Vector { values, valid: null.then_some(Slice::Same(0)) }
+    Vector {
+        values,
+        valid: null.then_some(Slice::Same(0)),
+    }
 }
 
 #[inline(always)]
@@ -381,9 +419,14 @@ fn choose_slice<'a, T: Copy>(mask: &[u8], a: &Slice<'a, T>, b: &Slice<'a, T>) ->
     Slice::Owned(match (a.as_slice(), b.as_slice()) {
         (Some(a), Some(b)) => {
             let sides = a.iter().zip(b);
-            mask.iter().zip(sides).map(|(m, (a, b))| if *m != 0 { *a } else { *b }).collect()
+            mask.iter()
+                .zip(sides)
+                .map(|(m, (a, b))| if *m != 0 { *a } else { *b })
+                .collect()
         }
-        _ => (0..mask.len()).map(|i| if mask[i] != 0 { a.get(i) } else { b.get(i) }).collect(),
+        _ => (0..mask.len())
+            .map(|i| if mask[i] != 0 { a.get(i) } else { b.get(i) })
+            .collect(),
     })
 }
 
@@ -397,7 +440,11 @@ fn choose<'a>(mask: &[u8], a: &Vector<'a>, b: &Vector<'a>) -> Vector<'a> {
     };
     let all = Slice::Same(1);
     let valid = (a.valid.is_some() || b.valid.is_some()).then(|| {
-        choose_slice(mask, a.valid.as_ref().unwrap_or(&all), b.valid.as_ref().unwrap_or(&all))
+        choose_slice(
+            mask,
+            a.valid.as_ref().unwrap_or(&all),
+            b.valid.as_ref().unwrap_or(&all),
+        )
     });
     Vector { values, valid }
 }
@@ -422,7 +469,10 @@ fn spread<'a>(vector: &Vector<'a>, positions: &[u32], count: usize) -> Vector<'a
         Values::Float(v) => Values::Float(spread_slice(v, positions, count, 0.0)),
         Values::Str(v) => Values::Str(spread_slice(v, positions, count, "")),
     };
-    let valid = vector.valid.as_ref().map(|valid| spread_slice(valid, positions, count, 0));
+    let valid = vector
+        .valid
+        .as_ref()
+        .map(|valid| spread_slice(valid, positions, count, 0));
     Vector { values, valid }
 }
 
@@ -436,7 +486,9 @@ fn substring(text: &str, start: i64, count: i64) -> &str {
     }
     let skip = |text: &str, chars: u64| {
         let nth = usize::try_from(chars).unwrap_or(usize::MAX);
-        text.char_indices().nth(nth).map_or(text.len(), |(at, _)| at)
+        text.char_indices()
+            .nth(nth)
+            .map_or(text.len(), |(at, _)| at)
     };
     let rest = &text[skip(text, start)..];
     &rest[..skip(rest, count)]
@@ -467,7 +519,11 @@ impl<'a> Context<'a, '_> {
     /// Evaluates for some positions of these rows only.
     fn eval_at(&self, expr: &Expr, positions: &[u32]) -> Result<Vector<'a>> {
         let rows = self.rows.at(positions);
-        let part = Context { columns: self.columns, rows: Rows::These(&rows), arena: self.arena };
+        let part = Context {
+            columns: self.columns,
+            rows: Rows::These(&rows),
+            arena: self.arena,
+        };
         Ok(spread(&part.eval(expr)?, positions, self.rows.count()))
     }
 
@@ -499,12 +555,18 @@ impl<'a> Context<'a, '_> {
                     )?),
                     _ => Values::Float(map(inner.floats(), |v| -v)),
                 };
-                Ok(Vector { values, valid: inner.valid })
+                Ok(Vector {
+                    values,
+                    valid: inner.valid,
+                })
             }
             ExprKind::Not(inner) => {
                 let inner = self.eval(inner)?;
                 let values = Values::Bool(map(inner.bools(), |v| v ^ 1));
-                Ok(Vector { values, valid: inner.valid })
+                Ok(Vector {
+                    values,
+                    valid: inner.valid,
+                })
             }
             ExprKind::And(left, right) => self.logic(left, right, 0),
             ExprKind::Or(left, right) => self.logic(left, right, 1),
@@ -512,34 +574,48 @@ impl<'a> Context<'a, '_> {
             ExprKind::Compare(op, left, right) => {
                 let (left, right) = (self.eval(left)?, self.eval(right)?);
                 let values = compare_values(*op, &left.values, &right.values);
-                Ok(Vector { values: Values::Bool(values), valid: both(left.valid, right.valid) })
+                Ok(Vector {
+                    values: Values::Bool(values),
+                    valid: both(left.valid, right.valid),
+                })
             }
             ExprKind::In(inner, items) => {
                 let inner = self.eval(inner)?;
                 let values = match items {
                     // A few comparisons without branches beat a search.
                     Items::Int(items) if items.len() <= 8 => map(inner.ints(), |v| {
-                        items.iter().fold(0, |found, item| found | u8::from(*item == v))
+                        items
+                            .iter()
+                            .fold(0, |found, item| found | u8::from(*item == v))
                     }),
                     Items::Int(items) => {
                         map(inner.ints(), |v| u8::from(items.binary_search(&v).is_ok()))
                     }
                     Items::Float(items) => map(inner.floats(), |v| u8::from(items.contains(&v))),
-                    Items::Bool { with_false, with_true } => map(inner.bools(), |v| {
+                    Items::Bool {
+                        with_false,
+                        with_true,
+                    } => map(inner.bools(), |v| {
                         u8::from(if v != 0 { *with_true } else { *with_false })
                     }),
                     Items::Str(items) => map(inner.texts(), |v| {
                         u8::from(items.binary_search_by(|item| (**item).cmp(v)).is_ok())
                     }),
                 };
-                Ok(Vector { values: Values::Bool(values), valid: inner.valid })
+                Ok(Vector {
+                    values: Values::Bool(values),
+                    valid: inner.valid,
+                })
             }
             ExprKind::Between(inner, low, high) => {
                 let (inner, low, high) = (self.eval(inner)?, self.eval(low)?, self.eval(high)?);
                 let above = compare_values(CompareOp::Ge, &inner.values, &low.values);
                 let below = compare_values(CompareOp::Le, &inner.values, &high.values);
                 let values = Values::Bool(zip(&above, &below, |a, b| a & b));
-                Ok(Vector { values, valid: both(both(inner.valid, low.valid), high.valid) })
+                Ok(Vector {
+                    values,
+                    valid: both(both(inner.valid, low.valid), high.valid),
+                })
             }
             ExprKind::IsNull(inner) => {
                 let values = match self.eval(inner)?.valid {
@@ -584,7 +660,10 @@ impl<'a> Context<'a, '_> {
             (Type::Int, _) => Values::Float(map(ints, |v| v as f64)),
             _ => Values::Float(map(ints, |v| v as f64 / 100.0)),
         };
-        Ok(Vector { values, valid: vector.valid })
+        Ok(Vector {
+            values,
+            valid: vector.valid,
+        })
     }
 
     /// `and` and `or` in three-valued logic. `deciding` is the value of either
@@ -638,13 +717,25 @@ impl<'a> Context<'a, '_> {
                 _ => return self.arithmetic_values(op, ty, left, right),
             };
             let (int, dec) = (self.eval(int)?, self.eval(dec)?);
-            let valid = both(int.valid.as_ref().map(copy_slice), dec.valid.as_ref().map(copy_slice));
+            let valid = both(
+                int.valid.as_ref().map(copy_slice),
+                dec.valid.as_ref().map(copy_slice),
+            );
             // The int alone must fit when the dec is null too.
             let values = checked(int.ints(), dec.ints(), &valid, count, multiply_int_dec)?;
             if dec.valid.is_some() {
-                checked(int.ints(), &Slice::Same(100i64), &int.valid, count, i64::overflowing_mul)?;
+                checked(
+                    int.ints(),
+                    &Slice::Same(100i64),
+                    &int.valid,
+                    count,
+                    i64::overflowing_mul,
+                )?;
             }
-            return Ok(Vector { values: Values::Int(values), valid });
+            return Ok(Vector {
+                values: Values::Int(values),
+                valid,
+            });
         }
         self.arithmetic_values(op, ty, left, right)
     }
@@ -661,12 +752,12 @@ impl<'a> Context<'a, '_> {
         let mut valid = both(left.valid, right.valid);
         let values = match (&left.values, &right.values) {
             (Values::Int(a), Values::Int(b)) => Values::Int(match (op, ty) {
-                (ArithOp::Add, Type::Date) => {
-                    checked(a, b, &valid, count, |a, b| date_or_overflow(a.overflowing_add(b)))?
-                }
-                (ArithOp::Sub, Type::Date) => {
-                    checked(a, b, &valid, count, |a, b| date_or_overflow(a.overflowing_sub(b)))?
-                }
+                (ArithOp::Add, Type::Date) => checked(a, b, &valid, count, |a, b| {
+                    date_or_overflow(a.overflowing_add(b))
+                })?,
+                (ArithOp::Sub, Type::Date) => checked(a, b, &valid, count, |a, b| {
+                    date_or_overflow(a.overflowing_sub(b))
+                })?,
                 (ArithOp::Add, _) => checked(a, b, &valid, count, i64::overflowing_add)?,
                 (ArithOp::Sub, _) => checked(a, b, &valid, count, i64::overflowing_sub)?,
                 (ArithOp::Mul, Type::Dec) => checked(a, b, &valid, count, multiply_dec)?,
@@ -704,14 +795,22 @@ impl<'a> Context<'a, '_> {
         let count = self.rows.count();
         let arena = self.arena;
         let first = self.eval(&arguments[0])?;
-        let second = arguments.get(1).map(|argument| self.eval(argument)).transpose()?;
-        let third = arguments.get(2).map(|argument| self.eval(argument)).transpose()?;
+        let second = arguments
+            .get(1)
+            .map(|argument| self.eval(argument))
+            .transpose()?;
+        let third = arguments
+            .get(2)
+            .map(|argument| self.eval(argument))
+            .transpose()?;
         let mut valid = first.valid.as_ref().map(copy_slice);
         for other in [&second, &third].into_iter().flatten() {
             valid = both(valid, other.valid.as_ref().map(copy_slice));
         }
         let other = |vector: &'_ Option<Vector<'a>>, index: usize| -> &'a str {
-            vector.as_ref().map_or("", |vector| vector.texts().get(index))
+            vector
+                .as_ref()
+                .map_or("", |vector| vector.texts().get(index))
         };
         let number = |vector: &Option<Vector<'a>>, index: usize| -> i64 {
             vector.as_ref().map_or(0, |vector| vector.ints().get(index))
@@ -739,7 +838,10 @@ impl<'a> Context<'a, '_> {
             Function::Substr => {
                 let texts = first.texts();
                 let bounds = [&second, &third].map(|bound| match bound {
-                    Some(Vector { values: Values::Int(Slice::Same(value)), .. }) => Some(*value),
+                    Some(Vector {
+                        values: Values::Int(Slice::Same(value)),
+                        ..
+                    }) => Some(*value),
                     _ => None,
                 });
                 if let [Some(start), Some(length)] = bounds {
@@ -769,12 +871,18 @@ impl<'a> Context<'a, '_> {
             }
             Function::StartsWith => Values::Bool(zip(
                 first.texts(),
-                second.as_ref().map(Vector::texts).unwrap_or(&Slice::Same("")),
+                second
+                    .as_ref()
+                    .map(Vector::texts)
+                    .unwrap_or(&Slice::Same("")),
                 |s, t| u8::from(s.starts_with(t)),
             )),
             Function::EndsWith => Values::Bool(zip(
                 first.texts(),
-                second.as_ref().map(Vector::texts).unwrap_or(&Slice::Same("")),
+                second
+                    .as_ref()
+                    .map(Vector::texts)
+                    .unwrap_or(&Slice::Same("")),
                 |s, t| u8::from(s.ends_with(t)),
             )),
             Function::Replace => {
@@ -792,13 +900,15 @@ impl<'a> Context<'a, '_> {
                     arena.ascii(format::FLOAT_LEN, |out| format::push_float(out, v))
                 }),
                 Values::Int(v) => match arguments[0].ty {
-                    Type::Dec => {
-                        map(v, |v| arena.ascii(format::DEC_LEN, |out| format::push_dec(out, v)))
-                    }
-                    Type::Date => {
-                        map(v, |v| arena.ascii(format::DATE_LEN, |out| format::push_date(out, v)))
-                    }
-                    _ => map(v, |v| arena.ascii(format::INT_LEN, |out| format::push_int(out, v))),
+                    Type::Dec => map(v, |v| {
+                        arena.ascii(format::DEC_LEN, |out| format::push_dec(out, v))
+                    }),
+                    Type::Date => map(v, |v| {
+                        arena.ascii(format::DATE_LEN, |out| format::push_date(out, v))
+                    }),
+                    _ => map(v, |v| {
+                        arena.ascii(format::INT_LEN, |out| format::push_int(out, v))
+                    }),
                 },
             }),
             Function::ToInt => Values::Int(match &first.values {
@@ -814,13 +924,11 @@ impl<'a> Context<'a, '_> {
                 _ => copy_slice(first.ints()),
             }),
             Function::Abs => match &first.values {
-                Values::Int(v) => Values::Int(checked(
-                    v,
-                    &Slice::Same(()),
-                    &valid,
-                    count,
-                    |v, ()| v.overflowing_abs(),
-                )?),
+                Values::Int(v) => {
+                    Values::Int(checked(v, &Slice::Same(()), &valid, count, |v, ()| {
+                        v.overflowing_abs()
+                    })?)
+                }
                 _ => Values::Float(map(first.floats(), f64::abs)),
             },
             Function::Sqrt => {
@@ -829,9 +937,14 @@ impl<'a> Context<'a, '_> {
                 Values::Float(map(values, |v| if v < 0.0 { 0.0 } else { v.sqrt() }))
             }
             Function::Least | Function::Greatest => {
-                let Some(second) = &second else { unreachable!("the call has two arguments") };
-                let op =
-                    if function == Function::Least { CompareOp::Lt } else { CompareOp::Gt };
+                let Some(second) = &second else {
+                    unreachable!("the call has two arguments")
+                };
+                let op = if function == Function::Least {
+                    CompareOp::Lt
+                } else {
+                    CompareOp::Gt
+                };
                 let replaces = compare_values(op, &second.values, &first.values);
                 let mask = replaces.into_vec(count);
                 let mut result = choose(&mask, second, &first);

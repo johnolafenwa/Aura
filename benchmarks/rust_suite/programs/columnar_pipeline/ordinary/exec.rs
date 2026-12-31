@@ -29,8 +29,15 @@ pub struct Batch {
 
 impl Batch {
     fn take(&self, rows: &[usize]) -> Batch {
-        let columns = self.columns.iter().map(|column| Rc::new(column.take(rows))).collect();
-        Batch { columns, rows: rows.len() }
+        let columns = self
+            .columns
+            .iter()
+            .map(|column| Rc::new(column.take(rows)))
+            .collect();
+        Batch {
+            columns,
+            rows: rows.len(),
+        }
     }
 
     fn set_column(&mut self, index: usize, column: Rc<Column>) {
@@ -75,7 +82,9 @@ fn sort_rows(order: &mut [usize], column: &Column, descending: bool) {
         Column::Bool(v) => sort(order, v, descending, Ord::cmp),
         Column::Str(v) => sort(order, v, descending, Ord::cmp),
         Column::Float(v) => {
-            sort(order, v, descending, |a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+            sort(order, v, descending, |a, b| {
+                a.partial_cmp(b).unwrap_or(Ordering::Equal)
+            });
         }
         Column::Unread => unreachable!("the plan reads every column that a stage uses"),
     }
@@ -96,17 +105,27 @@ pub fn run(plan: Plan, counters: &mut Counters) -> Result<Table> {
             }
             let rows = kept.iter().map(|group| group.rows).sum();
             let columns = table.read(kept, &plan.needed, || counters.chunks_read += 1)?;
-            Batch { columns: columns.into_iter().map(Rc::new).collect(), rows }
+            Batch {
+                columns: columns.into_iter().map(Rc::new).collect(),
+                rows,
+            }
         }
     };
     for step in &plan.steps {
         batch = run_step(step, batch, counters)?;
     }
-    Ok(Table { schema: plan.schema, columns: batch.columns, rows: batch.rows })
+    Ok(Table {
+        schema: plan.schema,
+        columns: batch.columns,
+        rows: batch.rows,
+    })
 }
 
 fn memory_batch(table: &Table) -> Batch {
-    Batch { columns: table.columns.clone(), rows: table.rows }
+    Batch {
+        columns: table.columns.clone(),
+        rows: table.rows,
+    }
 }
 
 /// The whole table of a `join` or a `union`.
@@ -123,7 +142,10 @@ fn load(table: &TableRef, counters: &mut Counters) -> Result<Batch> {
 
 pub fn stored_batch(table: &StoredTable) -> Result<Batch> {
     let columns = table.read_all()?.into_iter().map(Rc::new).collect();
-    Ok(Batch { columns, rows: table.rows() })
+    Ok(Batch {
+        columns,
+        rows: table.rows(),
+    })
 }
 
 fn run_step(step: &Step, mut batch: Batch, counters: &mut Counters) -> Result<Batch> {
@@ -131,13 +153,25 @@ fn run_step(step: &Step, mut batch: Batch, counters: &mut Counters) -> Result<Ba
         Step::Filter(condition) => {
             let passes = batch.evaluate(condition)?;
             let rows = passes.bools().iter().enumerate();
-            let kept: Vec<usize> =
-                rows.filter(|(_, passes)| **passes == Some(true)).map(|(row, _)| row).collect();
-            Ok(if kept.len() == batch.rows { batch } else { batch.take(&kept) })
+            let kept: Vec<usize> = rows
+                .filter(|(_, passes)| **passes == Some(true))
+                .map(|(row, _)| row)
+                .collect();
+            Ok(if kept.len() == batch.rows {
+                batch
+            } else {
+                batch.take(&kept)
+            })
         }
         Step::Select(exprs) => {
-            let columns = exprs.iter().map(|expr| batch.evaluate(expr)).collect::<Result<_>>()?;
-            Ok(Batch { columns, rows: batch.rows })
+            let columns = exprs
+                .iter()
+                .map(|expr| batch.evaluate(expr))
+                .collect::<Result<_>>()?;
+            Ok(Batch {
+                columns,
+                rows: batch.rows,
+            })
         }
         Step::Derive(items) => {
             for (index, expr) in items {
@@ -152,10 +186,17 @@ fn run_step(step: &Step, mut batch: Batch, counters: &mut Counters) -> Result<Ba
         }
         Step::Group { keys, aggregates } => {
             let groups = Groups::of_rows(&batch.columns, keys, batch.rows);
-            let keys = keys.iter().map(|&key| Ok(batch.columns[key].take(&groups.first_rows)));
-            let values = aggregates.iter().map(|item| aggregate(item, &batch, &groups));
+            let keys = keys
+                .iter()
+                .map(|&key| Ok(batch.columns[key].take(&groups.first_rows)));
+            let values = aggregates
+                .iter()
+                .map(|item| aggregate(item, &batch, &groups));
             let columns = keys.chain(values).map(|column| column.map(Rc::new));
-            Ok(Batch { columns: columns.collect::<Result<_>>()?, rows: groups.first_rows.len() })
+            Ok(Batch {
+                columns: columns.collect::<Result<_>>()?,
+                rows: groups.first_rows.len(),
+            })
         }
         Step::Sort(keys) => Ok(batch.take(&batch.sorted(keys))),
         Step::Limit { count, offset } => {
@@ -198,7 +239,9 @@ fn run_join(join: &Join, left: &Batch, right: &Batch) -> Batch {
         Groups::of_column(&both)
     };
     let keys = join.left_keys.iter().zip(&join.right_keys);
-    let groups = keys.map(both_keys).reduce(|groups, more| groups.combined(&more));
+    let groups = keys
+        .map(both_keys)
+        .reduce(|groups, more| groups.combined(&more));
     let groups = groups.expect("a join has at least one pair of keys");
     let (left_groups, right_groups) = groups.group_of.split_at(left.rows);
 
@@ -206,7 +249,11 @@ fn run_join(join: &Join, left: &Batch, right: &Batch) -> Batch {
     // null key matches nothing.
     let usable = without_nulls(right, &join.right_keys);
     let mut starts = vec![0; groups.first_rows.len() + 1];
-    for (&group, _) in right_groups.iter().zip(&usable).filter(|(_, usable)| **usable) {
+    for (&group, _) in right_groups
+        .iter()
+        .zip(&usable)
+        .filter(|(_, usable)| **usable)
+    {
         starts[group + 1] += 1;
     }
     for group in 1..starts.len() {
@@ -225,7 +272,11 @@ fn run_join(join: &Join, left: &Batch, right: &Batch) -> Batch {
     let mut left_rows = Vec::with_capacity(left.rows);
     let mut right_rows = Vec::with_capacity(left.rows);
     for (row, &group) in left_groups.iter().enumerate() {
-        let found = if usable[row] { &rows[starts[group]..starts[group + 1]] } else { &[] };
+        let found = if usable[row] {
+            &rows[starts[group]..starts[group + 1]]
+        } else {
+            &[]
+        };
         match join.kind {
             JoinKind::Semi | JoinKind::Anti => {
                 if found.is_empty() == (join.kind == JoinKind::Anti) {
@@ -245,7 +296,9 @@ fn run_join(join: &Join, left: &Batch, right: &Batch) -> Batch {
 
     let mut result = left.take(&left_rows);
     for &column in &join.right_columns {
-        result.columns.push(Rc::new(right.columns[column].take_or_null(&right_rows)));
+        result
+            .columns
+            .push(Rc::new(right.columns[column].take_or_null(&right_rows)));
     }
     result
 }

@@ -40,7 +40,12 @@ class Auditor:
         self.seen[number] = true
         return Result.Ok(None)
 
-    def walk_tree(mut self, pager: Pager, root: int64, is_table: bool) -> Result[int64, Fault]:
+    def walk_tree(
+        mut self,
+        pager: Pager,
+        root: int64,
+        is_table: bool,
+    ) -> Result[int64, Fault]:
         """Checks a tree and returns the number of its leaf cells."""
         self.leaves = []
         self.leaf_depth = -1

@@ -26,7 +26,11 @@ impl Frame {
         rows.sort_by_key(|&row| partitions.group_of[row]);
         let keys: Vec<usize> = order.iter().map(|key| key.column).collect();
         let ties = Groups::of_rows(&batch.columns, &keys, batch.rows);
-        Frame { partitions, order: rows, ties }
+        Frame {
+            partitions,
+            order: rows,
+            ties,
+        }
     }
 
     /// Whether a partition starts at a place of the order.
@@ -63,7 +67,11 @@ pub fn window_column(function: &WindowFunction, batch: &Batch, frame: &Frame) ->
             let mut results = vec![None; batch.rows];
             let mut number = 0;
             for (place, &row) in frame.order.iter().enumerate() {
-                number = if frame.starts_at(place) { 1 } else { number + 1 };
+                number = if frame.starts_at(place) {
+                    1
+                } else {
+                    number + 1
+                };
                 results[row] = Some(number);
             }
             Column::Int(results)
@@ -86,7 +94,9 @@ pub fn window_column(function: &WindowFunction, batch: &Batch, frame: &Frame) ->
             Column::Int(values) => Column::Int(
                 frame.running_sum(values, |a: i64, b| a.checked_add(b).ok_or(Error::Overflow))?,
             ),
-            Column::Float(values) => Column::Float(frame.running_sum(values, |a, b| finite(a + b))?),
+            Column::Float(values) => {
+                Column::Float(frame.running_sum(values, |a, b| finite(a + b))?)
+            }
             _ => unreachable!("only numbers are added"),
         },
         WindowFunction::Shift(argument, distance) => {
@@ -96,8 +106,9 @@ pub fn window_column(function: &WindowFunction, batch: &Batch, frame: &Frame) ->
                 let other = (place as i64).checked_add(*distance);
                 let other = other.and_then(|other| frame.order.get(usize::try_from(other).ok()?));
                 let partition = frame.partitions.group_of[row];
-                sources[row] =
-                    other.copied().filter(|&other| frame.partitions.group_of[other] == partition);
+                sources[row] = other
+                    .copied()
+                    .filter(|&other| frame.partitions.group_of[other] == partition);
             }
             values.take_or_null(&sources)
         }

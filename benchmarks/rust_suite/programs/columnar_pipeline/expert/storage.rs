@@ -8,7 +8,9 @@ use std::rc::Rc;
 use crate::bytes::{pack, packed_len, put_text, unpack_bits, ByteReader};
 use crate::compress::{compress, decompress};
 use crate::date;
-use crate::encoding::{decode_ints, decode_texts, encode_ints, encode_texts, BITS, DICTIONARY, PLAIN};
+use crate::encoding::{
+    decode_ints, decode_texts, encode_ints, encode_texts, BITS, DICTIONARY, PLAIN,
+};
 use crate::error::{Error, Result};
 use crate::value::{
     Block, Column, Data, Field, Picked, Rows, Schema, Slice, Table, Texts, Type, Values, NO_ROW,
@@ -52,9 +54,16 @@ pub struct ChunkInfo {
 
 #[derive(Debug)]
 pub enum Range {
-    Int { min: i64, max: i64 },
+    Int {
+        min: i64,
+        max: i64,
+    },
     /// The first bytes of the texts, and whether the largest was cut.
-    Str { min: Vec<u8>, max: Vec<u8>, max_cut: bool },
+    Str {
+        min: Vec<u8>,
+        max: Vec<u8>,
+        max_cut: bool,
+    },
 }
 
 fn type_code(ty: Type) -> Result<u8> {
@@ -95,7 +104,11 @@ pub fn write_table(table: &Table, path: &Path, group_rows: usize) -> Result<Writ
     let groups = table.rows.div_ceil(group_rows);
     footer.extend_from_slice(&(groups as u32).to_le_bytes());
 
-    let mut writer = Writer { file: MAGIC.to_vec(), body: Vec::new(), packed: Vec::new() };
+    let mut writer = Writer {
+        file: MAGIC.to_vec(),
+        body: Vec::new(),
+        packed: Vec::new(),
+    };
     for start in (0..table.rows).step_by(group_rows) {
         let count = group_rows.min(table.rows - start);
         footer.extend_from_slice(&(count as u32).to_le_bytes());
@@ -111,7 +124,10 @@ pub fn write_table(table: &Table, path: &Path, group_rows: usize) -> Result<Writ
     file.extend_from_slice(&crc32fast::hash(&footer).to_le_bytes());
     file.extend_from_slice(END_MAGIC);
     write_file(path, &file)?;
-    Ok(Written { bytes: file.len(), groups })
+    Ok(Written {
+        bytes: file.len(),
+        groups,
+    })
 }
 
 /// Writes a file, and leaves none behind when that fails.
@@ -205,9 +221,12 @@ fn present<'v, T: Copy>(
     let all = values.to_slice(count);
     match valid {
         None => all,
-        Some(valid) => {
-            all.iter().zip(valid).filter(|(_, valid)| **valid != 0).map(|(v, _)| *v).collect()
-        }
+        Some(valid) => all
+            .iter()
+            .zip(valid)
+            .filter(|(_, valid)| **valid != 0)
+            .map(|(v, _)| *v)
+            .collect(),
     }
 }
 
@@ -249,7 +268,11 @@ fn read_into(file: &mut File, offset: u64, length: usize, bytes: &mut Vec<u8>) -
 }
 
 fn check(condition: bool) -> Result<()> {
-    if condition { Ok(()) } else { Err(Error::Corrupt) }
+    if condition {
+        Ok(())
+    } else {
+        Err(Error::Corrupt)
+    }
 }
 
 fn flag(byte: u8) -> Result<bool> {
@@ -281,7 +304,10 @@ impl StoredTable {
         let mut schema = Schema::new();
         for _ in 0..reader.u16()? {
             let name = std::str::from_utf8(reader.text()?).map_err(|_| Error::Corrupt)?;
-            schema.push(Field { name: name.to_string(), ty: type_from_code(reader.u8()?)? });
+            schema.push(Field {
+                name: name.to_string(),
+                ty: type_from_code(reader.u8()?)?,
+            });
         }
         let mut groups = Vec::new();
         for _ in 0..reader.u32()? {
@@ -296,7 +322,11 @@ impl StoredTable {
             groups.push(GroupInfo { rows, chunks });
         }
         check(reader.is_empty())?;
-        Ok(StoredTable { path, schema, groups })
+        Ok(StoredTable {
+            path,
+            schema,
+            groups,
+        })
     }
 
     pub fn rows(&self) -> usize {
@@ -322,13 +352,21 @@ impl StoredTable {
             for (column, chunk) in columns.iter_mut().zip(&group.chunks) {
                 if let Some(column) = column {
                     on_chunk();
-                    read_into(&mut file, chunk.offset, chunk.stored_len as usize, &mut stored)?;
+                    read_into(
+                        &mut file,
+                        chunk.offset,
+                        chunk.stored_len as usize,
+                        &mut stored,
+                    )?;
                     column.add(&mut stored, chunk, group.rows)?;
                 }
             }
         }
         let unread = || Column::new(Data::Unread, None);
-        Ok(columns.into_iter().map(|c| c.map_or_else(unread, ColumnReader::finish)).collect())
+        Ok(columns
+            .into_iter()
+            .map(|c| c.map_or_else(unread, ColumnReader::finish))
+            .collect())
     }
 
     pub fn read_all(&self) -> Result<Vec<Column>> {
@@ -343,9 +381,18 @@ impl StoredTable {
         let mut file = File::open(&self.path)?;
         let mut stored = Vec::new();
         for group in groups {
-            let unwanted = group.chunks.iter().zip(wanted).filter(|(_, wanted)| !**wanted);
+            let unwanted = group
+                .chunks
+                .iter()
+                .zip(wanted)
+                .filter(|(_, wanted)| !**wanted);
             for (chunk, _) in unwanted {
-                read_into(&mut file, chunk.offset, chunk.stored_len as usize, &mut stored)?;
+                read_into(
+                    &mut file,
+                    chunk.offset,
+                    chunk.stored_len as usize,
+                    &mut stored,
+                )?;
                 check(crc32fast::hash(&stored) == chunk.crc)?;
             }
         }
@@ -367,9 +414,10 @@ fn read_chunk_info(reader: &mut ByteReader, ty: Type, rows: usize) -> Result<Chu
     check(chunk.nulls as usize <= rows)?;
     if rows > chunk.nulls as usize {
         chunk.range = match ty {
-            Type::Int | Type::Dec | Type::Date => {
-                Some(Range::Int { min: reader.i64()?, max: reader.i64()? })
-            }
+            Type::Int | Type::Dec | Type::Date => Some(Range::Int {
+                min: reader.i64()?,
+                max: reader.i64()?,
+            }),
             Type::Str => Some(Range::Str {
                 min: reader.text()?.to_vec(),
                 max: reader.text()?.to_vec(),
@@ -396,7 +444,10 @@ enum ReaderValues {
     Int(Vec<i64>),
     Bool(Vec<u8>),
     /// Without row numbers, every row has its own text.
-    Str { texts: Texts, picked: Option<Picked> },
+    Str {
+        texts: Texts,
+        picked: Option<Picked>,
+    },
 }
 
 impl ColumnReader {
@@ -406,10 +457,19 @@ impl ColumnReader {
         let capacity = rows.min(MAX_RESERVED) + 8;
         let values = match ty {
             Type::Bool => ReaderValues::Bool(Vec::with_capacity(capacity)),
-            Type::Str => ReaderValues::Str { texts: Texts::default(), picked: None },
+            Type::Str => ReaderValues::Str {
+                texts: Texts::default(),
+                picked: None,
+            },
             _ => ReaderValues::Int(Vec::with_capacity(capacity)),
         };
-        ColumnReader { values, valid: Vec::new(), rows: 0, capacity, ty }
+        ColumnReader {
+            values,
+            valid: Vec::new(),
+            rows: 0,
+            capacity,
+            ty,
+        }
     }
 
     /// Checks one chunk and adds its rows. This may keep the stored bytes and
@@ -455,11 +515,16 @@ impl ColumnReader {
                     picked.get_or_insert_with(|| {
                         let mut rows: Vec<u32> = Vec::with_capacity(self.capacity);
                         rows.extend(0..self.rows as u32);
-                        Picked { rows, has_missing: false }
+                        Picked {
+                            rows,
+                            has_missing: false,
+                        }
                     });
                 }
                 let mut unused = Vec::new();
-                let entries = picked.as_mut().map_or(&mut unused, |picked| &mut picked.rows);
+                let entries = picked
+                    .as_mut()
+                    .map_or(&mut unused, |picked| &mut picked.rows);
                 if count > 0 {
                     texts.add(body, |body, texts| {
                         let mut reader = ByteReader::new(&body[start..]);
@@ -496,8 +561,14 @@ impl ColumnReader {
             ReaderValues::Int(values) => Data::Int(values),
             ReaderValues::Bool(values) => Data::Bool(values),
             ReaderValues::Str { texts, picked } => {
-                let block = Rc::new(Block { data: Data::Str(texts), valid: None });
-                return Column { block, picked: picked.map(Rc::new) };
+                let block = Rc::new(Block {
+                    data: Data::Str(texts),
+                    valid: None,
+                });
+                return Column {
+                    block,
+                    picked: picked.map(Rc::new),
+                };
             }
         };
         Column::new(data, (!self.valid.is_empty()).then_some(self.valid))

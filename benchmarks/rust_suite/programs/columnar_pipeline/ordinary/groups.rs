@@ -16,12 +16,18 @@ pub struct Groups {
 impl Groups {
     /// One group with every row. It is there without rows too.
     fn single(rows: usize) -> Groups {
-        Groups { group_of: vec![0; rows], first_rows: vec![0] }
+        Groups {
+            group_of: vec![0; rows],
+            first_rows: vec![0],
+        }
     }
 
     fn of_keys<K: Hash + Eq>(keys: impl Iterator<Item = K>) -> Groups {
         let mut numbers = HashMap::new();
-        let mut groups = Groups { group_of: Vec::new(), first_rows: Vec::new() };
+        let mut groups = Groups {
+            group_of: Vec::new(),
+            first_rows: Vec::new(),
+        };
         for (row, key) in keys.enumerate() {
             let number = *numbers.entry(key).or_insert_with(|| {
                 groups.first_rows.push(row);

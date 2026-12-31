@@ -200,7 +200,10 @@ public def append_text(data: mut list[uint8], value: str):
 
 
 public def decode(
-    cursor: mut Cursor, code: int64, type: Type, count: int64
+    cursor: mut Cursor,
+    code: int64,
+    type: Type,
+    count: int64,
 ) -> Result[Cells, Fault]:
     """Reads `count` values of a column's type, which end the chunk."""
     requires count >= 0
@@ -222,7 +225,10 @@ def empty_of(type: Type) -> Cells:
 
 
 def decode_values(
-    cursor: mut Cursor, code: int64, type: Type, count: int64
+    cursor: mut Cursor,
+    code: int64,
+    type: Type,
+    count: int64,
 ) -> Result[Cells, Fault]:
     requires count > 0
     match type:
@@ -248,7 +254,11 @@ def decode_values(
             return Result.Ok(Cells.Whole(values))
 
 
-def decode_whole(cursor: mut Cursor, code: int64, count: int64) -> Result[list[int64], Fault]:
+def decode_whole(
+    cursor: mut Cursor,
+    code: int64,
+    count: int64,
+) -> Result[list[int64], Fault]:
     requires count > 0
     mut found = list[int64].with_capacity(count)
     if code == PLAIN:

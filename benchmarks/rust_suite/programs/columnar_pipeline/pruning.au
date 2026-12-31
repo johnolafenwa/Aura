@@ -80,7 +80,10 @@ def collect(expression: Expr, footer: Footer, found: mut list[Condition]):
 
 
 def collect_comparison(
-    relation: Relation, sides: Pair, footer: Footer, found: mut list[Condition]
+    relation: Relation,
+    sides: Pair,
+    footer: Footer,
+    found: mut list[Condition],
 ):
     """`name op literal`, or the same the other way around."""
     if relation == Relation.Unequal:
@@ -176,7 +179,9 @@ def rules_out(limits: Limits, test: Test) -> bool:
             return none_related(limits, relation, value)
         case Test.Between(low, high):
             return none_related(limits, Relation.GreaterEqual, low) or none_related(
-                limits, Relation.LessEqual, high
+                limits,
+                Relation.LessEqual,
+                high,
             )
         case Test.In(values):
             for value in values:
@@ -206,19 +211,40 @@ def none_related(limits: Limits, relation: Relation, value: Cell) -> bool:
                         above = above and not starts_with(bytes, high)
                         at_least = above
                     below = is_before(bytes, low)
-                    return none_in_order(relation, below, not is_before(low, bytes), above, at_least)
+                    return none_in_order(
+                        relation,
+                        below,
+                        not is_before(low, bytes),
+                        above,
+                        at_least,
+                    )
                 case _:
                     return false
         case Limits.None:
             return true
 
 
-def none_related_whole(low: int64, high: int64, relation: Relation, value: int64) -> bool:
-    return none_in_order(relation, value < low, value <= low, value > high, value >= high)
+def none_related_whole(
+    low: int64,
+    high: int64,
+    relation: Relation,
+    value: int64,
+) -> bool:
+    return none_in_order(
+        relation,
+        value < low,
+        value <= low,
+        value > high,
+        value >= high,
+    )
 
 
 def none_in_order(
-    relation: Relation, below: bool, at_most: bool, above: bool, at_least: bool
+    relation: Relation,
+    below: bool,
+    at_most: bool,
+    above: bool,
+    at_least: bool,
 ) -> bool:
     """Whether no value can have the relation, from where the other side
     stands: `below` or `at_most` the low limit, `above` or `at_least` the high
@@ -243,7 +269,7 @@ def is_before(left: list[uint8], right: list[uint8]) -> bool:
 
 
 def starts_with(text: list[uint8], start: list[uint8]) -> bool:
-    return len(text) >= len(start) and text[0 : len(start)] == start
+    return len(text) >= len(start) and text[0:len(start)] == start
 
 
 # Columns.

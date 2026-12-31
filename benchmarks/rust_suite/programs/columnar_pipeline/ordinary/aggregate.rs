@@ -32,7 +32,9 @@ pub fn aggregate(item: &Aggregate, batch: &Batch, groups: &Groups) -> Result<Col
         AggregateFunction::Sum => sum(&values, groups)?,
         AggregateFunction::Avg => average(&values, argument.ty, groups)?,
         AggregateFunction::Min => values.take_or_null(&best_rows(&values, groups, is_less)),
-        AggregateFunction::Max => values.take_or_null(&best_rows(&values, groups, |v, a, b| is_less(v, b, a))),
+        AggregateFunction::Max => {
+            values.take_or_null(&best_rows(&values, groups, |v, a, b| is_less(v, b, a)))
+        }
         AggregateFunction::First => values.take_or_null(&end_rows(&values, groups, true)),
         AggregateFunction::Last => values.take_or_null(&end_rows(&values, groups, false)),
     })
@@ -96,7 +98,10 @@ fn average(values: &Column, ty: Type, groups: &Groups) -> Result<Column> {
     let totals: Vec<f64> = match values {
         Column::Int(values) => {
             let scale = if ty == Type::Dec { 100.0 } else { 1.0 };
-            int_totals(values, groups).into_iter().map(|total| total as f64 / scale).collect()
+            int_totals(values, groups)
+                .into_iter()
+                .map(|total| total as f64 / scale)
+                .collect()
         }
         Column::Float(values) => float_totals(values, groups),
         _ => unreachable!("only numbers are added"),
@@ -105,7 +110,13 @@ fn average(values: &Column, ty: Type, groups: &Groups) -> Result<Column> {
         0 => Ok(None),
         count => finite(total / count as f64).map(Some),
     };
-    Ok(Column::Float(totals.into_iter().zip(counts).map(divide).collect::<Result<_>>()?))
+    Ok(Column::Float(
+        totals
+            .into_iter()
+            .zip(counts)
+            .map(divide)
+            .collect::<Result<_>>()?,
+    ))
 }
 
 /// The row with the best value of each group, the first of equal ones.

@@ -24,7 +24,9 @@ enum Test {
 pub fn pruners(schema: &[Field], stages: &[Stage]) -> Vec<Pruner> {
     let mut found = Vec::new();
     for stage in stages {
-        let Stage::Where(condition) = stage else { break };
+        let Stage::Where(condition) = stage else {
+            break;
+        };
         add_pruners(condition, schema, &mut found);
     }
     found
@@ -57,7 +59,9 @@ fn add_pruners(condition: &Expr, schema: &[Field], found: &mut Vec<Pruner>) {
         },
         _ => return,
     };
-    let Some(column) = schema.iter().position(|field| field.name == *name) else { return };
+    let Some(column) = schema.iter().position(|field| field.name == *name) else {
+        return;
+    };
     let ty = schema[column].ty;
     let usable = |literal: &Literal| literal.ty() == ty;
     let applies = ty != Type::Bool
@@ -85,7 +89,10 @@ fn mirrored(op: CompareOp) -> CompareOp {
 impl Pruner {
     /// Whether no row of the group can meet the condition.
     pub fn rules_out(&self, group: &GroupInfo) -> bool {
-        let ChunkInfo { range: Some(range), .. } = &group.chunks[self.column] else {
+        let ChunkInfo {
+            range: Some(range), ..
+        } = &group.chunks[self.column]
+        else {
             return true; // only nulls
         };
         // A text at the 16 byte limit may stand for a longer one. As the
@@ -158,7 +165,10 @@ pub fn needed_columns(schema: &[Field], stages: &[Stage]) -> Vec<bool> {
             }
             Stage::Derive(items) => add_named(items, &mut names),
             Stage::Join { on, .. } => {
-                names.extend(on.iter().flat_map(|(left, right)| [left.as_str(), right.as_str()]));
+                names.extend(
+                    on.iter()
+                        .flat_map(|(left, right)| [left.as_str(), right.as_str()]),
+                );
             }
             Stage::Group { keys, aggregates } => {
                 names.extend(keys.iter().map(String::as_str));
@@ -185,7 +195,10 @@ pub fn needed_columns(schema: &[Field], stages: &[Stage]) -> Vec<bool> {
 }
 
 fn mark(schema: &[Field], names: &HashSet<&str>) -> Vec<bool> {
-    schema.iter().map(|field| names.contains(field.name.as_str())).collect()
+    schema
+        .iter()
+        .map(|field| names.contains(field.name.as_str()))
+        .collect()
 }
 
 fn add_named<'a>(items: &'a [Named], names: &mut HashSet<&'a str>) {

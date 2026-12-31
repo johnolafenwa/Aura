@@ -39,7 +39,11 @@ public def pack(data: mut list[uint8], values: list[uint64], width: int64):
         data.append((open & 0xFF) as uint8)
 
 
-public def unpack(cursor: mut Cursor, count: int64, width: int64) -> Result[list[uint64], Fault]:
+public def unpack(
+    cursor: mut Cursor,
+    count: int64,
+    width: int64,
+) -> Result[list[uint64], Fault]:
     """Reads `count` values of `width` bits."""
     requires count >= 0
     if width < 0 or width > 64:

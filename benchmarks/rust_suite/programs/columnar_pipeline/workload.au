@@ -12,7 +12,16 @@ HASH_STEP: uint64 = 1099511628211
 
 COUNTRIES: list[str] = ["FR", "DE", "NG", "JP", "PE", "NO", "EG", "EC", "AU", "CA"]
 SEGMENTS: list[str] = ["retail", "wholesale", "online"]
-WORDS: list[str] = ["fast", "late", "gift", "bulk", "fragile", "return", "repeat", "urgent"]
+WORDS: list[str] = [
+    "fast",
+    "late",
+    "gift",
+    "bulk",
+    "fragile",
+    "return",
+    "repeat",
+    "urgent",
+]
 # As they stand in the CSV file.
 PRODUCTS: list[str] = [
     "lamp",

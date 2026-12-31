@@ -39,7 +39,10 @@ pub fn from_civil(year: i64, month: i64, day: i64) -> i64 {
 /// Neri and Schneider. Other numbers give some date.
 #[inline(always)]
 pub fn to_civil(days: i64) -> (i64, i64, i64) {
-    let n1 = (days as u32).wrapping_add(719_468).wrapping_mul(4).wrapping_add(3);
+    let n1 = (days as u32)
+        .wrapping_add(719_468)
+        .wrapping_mul(4)
+        .wrapping_add(3);
     let century = n1 / 146_097;
     let n2 = n1 % 146_097 | 3;
     let product = 2_939_745 * u64::from(n2);
@@ -83,11 +86,13 @@ pub fn parse(text: &[u8]) -> Option<i64> {
     // Pairs of digits, then the two pairs of the year.
     let pairs = digits.wrapping_mul(10).wrapping_add(digits >> 8) & 0x00ff_00ff_00ff_00ff;
     let year = (pairs & 0xff) * 100 + (pairs >> 16 & 0xff);
-    let (year, month, day) =
-        (year as i64, (pairs >> 32 & 0xff) as i64, (pairs >> 48) as i64);
-    let exists = year >= 1
-        && (1..=12).contains(&month)
-        && (1..=days_in_month(year, month)).contains(&day);
+    let (year, month, day) = (
+        year as i64,
+        (pairs >> 32 & 0xff) as i64,
+        (pairs >> 48) as i64,
+    );
+    let exists =
+        year >= 1 && (1..=12).contains(&month) && (1..=days_in_month(year, month)).contains(&day);
     exists.then(|| from_civil(year, month, day))
 }
 
@@ -117,8 +122,19 @@ mod tests {
 
     #[test]
     fn bad_dates() {
-        for text in ["2023-02-29", "0000-01-01", "2023-13-01", "2023-00-10", "2023-1a-01",
-            "2023/01/01", "2023-01-00", "202:-01-01", "2023-01-3/", "2023-01-1", "\u{ff}23-01-01"] {
+        for text in [
+            "2023-02-29",
+            "0000-01-01",
+            "2023-13-01",
+            "2023-00-10",
+            "2023-1a-01",
+            "2023/01/01",
+            "2023-01-00",
+            "202:-01-01",
+            "2023-01-3/",
+            "2023-01-1",
+            "\u{ff}23-01-01",
+        ] {
             assert_eq!(parse(text.as_bytes()), None, "{text}");
         }
     }

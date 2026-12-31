@@ -46,7 +46,9 @@ const BLOCK_SIZE: usize = 1 << 16;
 impl Arena {
     /// An arena around bytes that are complete.
     pub fn from_bytes(bytes: Vec<u8>) -> Arena {
-        Arena { blocks: RefCell::new(vec![bytes]) }
+        Arena {
+            blocks: RefCell::new(vec![bytes]),
+        }
     }
 
     /// The bytes given to `from_bytes`.
@@ -61,7 +63,11 @@ impl Arena {
     /// Joins the parts to one text that lives as long as the arena.
     pub fn concat(&self, parts: &[&str]) -> &str {
         let length = parts.iter().map(|part| part.len()).sum();
-        self.build(length, |out| parts.iter().for_each(|part| out.extend_from_slice(part.as_bytes())))
+        self.build(length, |out| {
+            parts
+                .iter()
+                .for_each(|part| out.extend_from_slice(part.as_bytes()))
+        })
     }
 
     /// Leaves out the second of any two quotes.
@@ -80,7 +86,10 @@ impl Arena {
     /// Makes a text of at most `length` bytes. `write` must add UTF-8.
     fn build(&self, length: usize, write: impl FnOnce(&mut Vec<u8>)) -> &str {
         let mut blocks = self.blocks.borrow_mut();
-        if blocks.last().is_none_or(|block| block.capacity() - block.len() < length) {
+        if blocks
+            .last()
+            .is_none_or(|block| block.capacity() - block.len() < length)
+        {
             blocks.push(Vec::with_capacity(length.max(BLOCK_SIZE)));
         }
         let block = blocks.last_mut().expect("there is a block now");
@@ -124,7 +133,10 @@ impl Texts {
     pub unsafe fn new(spans: Vec<&str>, owners: Vec<Rc<Arena>>) -> Texts {
         // SAFETY: only the lifetime changes, and `spans()` gives it back no
         // longer than `self`, which holds the owners.
-        Texts { spans: unsafe { std::mem::transmute::<Vec<&str>, Vec<&'static str>>(spans) }, owners }
+        Texts {
+            spans: unsafe { std::mem::transmute::<Vec<&str>, Vec<&'static str>>(spans) },
+            owners,
+        }
     }
 
     /// Adds texts that `read` finds in some bytes.
@@ -193,7 +205,10 @@ pub struct Picked {
 
 impl Picked {
     pub fn new(rows: Vec<u32>) -> Rc<Picked> {
-        Rc::new(Picked { rows, has_missing: false })
+        Rc::new(Picked {
+            rows,
+            has_missing: false,
+        })
     }
 }
 
@@ -261,12 +276,17 @@ pub struct Vector<'a> {
 
 impl<'a> Vector<'a> {
     pub fn new(values: Values<'a>) -> Self {
-        Vector { values, valid: None }
+        Vector {
+            values,
+            valid: None,
+        }
     }
 
     #[inline(always)]
     pub fn is_valid(&self, index: usize) -> bool {
-        self.valid.as_ref().is_none_or(|valid| valid.get(index) != 0)
+        self.valid
+            .as_ref()
+            .is_none_or(|valid| valid.get(index) != 0)
     }
 
     pub fn ints(&self) -> &Slice<'a, i64> {
@@ -325,9 +345,10 @@ impl Rows<'_> {
 fn gather<T: Copy>(values: &[T], rows: &[u32], missing: Option<T>) -> Vec<T> {
     match missing {
         None => rows.iter().map(|&row| values[row as usize]).collect(),
-        Some(missing) => {
-            rows.iter().map(|&row| values.get(row as usize).copied().unwrap_or(missing)).collect()
-        }
+        Some(missing) => rows
+            .iter()
+            .map(|&row| values.get(row as usize).copied().unwrap_or(missing))
+            .collect(),
     }
 }
 
@@ -341,7 +362,13 @@ impl Block {
             Data::Str(v) => Values::Str(Slice::Borrowed(&v.spans[rows.clone()])),
             Data::Unread => unreachable!("the plan reads every column that a stage uses"),
         };
-        Vector { values, valid: self.valid.as_ref().map(|valid| Slice::Borrowed(&valid[rows])) }
+        Vector {
+            values,
+            valid: self
+                .valid
+                .as_ref()
+                .map(|valid| Slice::Borrowed(&valid[rows])),
+        }
     }
 
     fn gather(&self, rows: &[u32], has_missing: bool) -> Vector<'_> {
@@ -351,9 +378,11 @@ impl Block {
             Data::Float(v) => {
                 Values::Float(Slice::Owned(gather(v, rows, has_missing.then_some(0.0))))
             }
-            Data::Str(v) => {
-                Values::Str(Slice::Owned(gather(v.spans(), rows, has_missing.then_some(""))))
-            }
+            Data::Str(v) => Values::Str(Slice::Owned(gather(
+                v.spans(),
+                rows,
+                has_missing.then_some(""),
+            ))),
             Data::Unread => unreachable!("the plan reads every column that a stage uses"),
         };
         let valid = match &self.valid {
@@ -361,7 +390,10 @@ impl Block {
             None if has_missing => Some(rows.iter().map(|&row| u8::from(row != NO_ROW)).collect()),
             None => None,
         };
-        Vector { values, valid: valid.map(Slice::Owned) }
+        Vector {
+            values,
+            valid: valid.map(Slice::Owned),
+        }
     }
 }
 
@@ -369,7 +401,10 @@ impl Column {
     pub fn new(data: Data, valid: Option<Vec<u8>>) -> Column {
         // Dropping a mask without nulls here keeps every later loop simple.
         let valid = valid.filter(|valid| valid.contains(&0));
-        Column { block: Rc::new(Block { data, valid }), picked: None }
+        Column {
+            block: Rc::new(Block { data, valid }),
+            picked: None,
+        }
     }
 
     /// The type, except that an `int` stands for a `dec` or a `date` too.
@@ -391,9 +426,9 @@ impl Column {
         match (&self.picked, rows) {
             (None, Rows::Range { start, count }) => self.block.range(start, count),
             (None, Rows::These(rows)) => self.block.gather(rows, false),
-            (Some(picked), Rows::Range { start, count }) => {
-                self.block.gather(&picked.rows[start..start + count], picked.has_missing)
-            }
+            (Some(picked), Rows::Range { start, count }) => self
+                .block
+                .gather(&picked.rows[start..start + count], picked.has_missing),
             (Some(picked), Rows::These(rows)) => {
                 let rows: Vec<u32> = rows.iter().map(|&row| picked.rows[row as usize]).collect();
                 self.block.gather(&rows, picked.has_missing)
@@ -405,7 +440,10 @@ impl Column {
         if self.is_unread() || (self.block.valid.is_none() && self.picked.is_none()) {
             return 0;
         }
-        let vector = self.read(Rows::Range { start: 0, count: rows });
+        let vector = self.read(Rows::Range {
+            start: 0,
+            count: rows,
+        });
         (0..rows).filter(|&row| !vector.is_valid(row)).count()
     }
 
@@ -419,7 +457,10 @@ impl Column {
         if !sparse || self.is_unread() {
             return self;
         }
-        let values = self.read(Rows::Range { start: 0, count: rows });
+        let values = self.read(Rows::Range {
+            start: 0,
+            count: rows,
+        });
         // SAFETY: the texts come from this column.
         unsafe { Column::from_vector(&values, rows, self.owners()) }
     }
@@ -467,7 +508,12 @@ impl<'a> ColumnBuilder<'a> {
             Values::Float(_) => BuilderValues::Float(Vec::with_capacity(capacity)),
             Values::Str(_) => BuilderValues::Str(Vec::with_capacity(capacity)),
         };
-        ColumnBuilder { values, valid: None, count: 0, capacity }
+        ColumnBuilder {
+            values,
+            valid: None,
+            count: 0,
+            capacity,
+        }
     }
 
     pub fn push(&mut self, vector: &Vector<'a>, count: usize) {

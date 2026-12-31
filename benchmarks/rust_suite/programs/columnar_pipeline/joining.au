@@ -74,7 +74,10 @@ def fill_buckets(found: Groups, left_rows: int64, usable: list[bool]) -> Buckets
 
 
 def pair_rows(
-    kind: JoinKind, found: Groups, usable: list[bool], buckets: Buckets
+    kind: JoinKind,
+    found: Groups,
+    usable: list[bool],
+    buckets: Buckets,
 ) -> Matches:
     """Goes through the left rows in order."""
     mut left: list[int64] = []

@@ -78,7 +78,7 @@ public class Page:
 
     public def cell(self, index: int64) -> list[uint8]:
         at = self.offset(index)
-        return self.data[at : at + self.cell_size(index)]
+        return self.data[at:at + self.cell_size(index)]
 
     public def rowid(self, index: int64) -> int64:
         """The key of a table cell."""

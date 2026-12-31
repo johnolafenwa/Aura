@@ -12,11 +12,20 @@ use crate::session::Session;
 const COUNTRIES: [&str; 10] = ["FR", "DE", "NG", "JP", "PE", "NO", "EG", "EC", "AU", "CA"];
 const SEGMENTS: [&str; 3] = ["retail", "wholesale", "online"];
 const PRODUCTS: [&str; 10] = [
-    "lamp", "desk", "chair", "shelf", "clock", "mirror", "carpet", "stool", "\"table, round\"",
+    "lamp",
+    "desk",
+    "chair",
+    "shelf",
+    "clock",
+    "mirror",
+    "carpet",
+    "stool",
+    "\"table, round\"",
     "\"sofa \"\"XL\"\"\"",
 ];
-const WORDS: [&str; 8] =
-    ["fast", "late", "gift", "bulk", "fragile", "return", "repeat", "urgent"];
+const WORDS: [&str; 8] = [
+    "fast", "late", "gift", "bulk", "fragile", "return", "repeat", "urgent",
+];
 
 const SCRIPT: &str = r#"
 read "customers.csv" (id int required, country str required, segment str, joined date, credit dec) as customers;
@@ -50,7 +59,11 @@ impl Rng {
         // The modulus is 2^31 - 1, so the high bits can be added to the low.
         let product = self.0 * 48_271;
         let sum = (product & 0x7fff_ffff) + (product >> 31);
-        self.0 = if sum >= 0x7fff_ffff { sum - 0x7fff_ffff } else { sum };
+        self.0 = if sum >= 0x7fff_ffff {
+            sum - 0x7fff_ffff
+        } else {
+            sum
+        };
         self.0
     }
 }
@@ -85,7 +98,10 @@ const PIECE: usize = 1 << 17;
 
 impl CsvFile {
     fn create(path: &Path) -> io::Result<Self> {
-        Ok(CsvFile { file: File::create(path)?, buffer: Vec::with_capacity(PIECE + 1_024) })
+        Ok(CsvFile {
+            file: File::create(path)?,
+            buffer: Vec::with_capacity(PIECE + 1_024),
+        })
     }
 
     /// Writes the buffer when it is full, or anyway at the end.
@@ -103,7 +119,8 @@ fn write_customers(path: &Path, customers: u64, rng: &mut Rng) -> io::Result<()>
     let first_day = date::from_civil(2015, 1, 1);
     let (countries, segments) = (Items::new(COUNTRIES), Items::new(SEGMENTS));
     let mut out = CsvFile::create(path)?;
-    out.buffer.extend_from_slice(b"id,country,segment,joined,limit\n");
+    out.buffer
+        .extend_from_slice(b"id,country,segment,joined,limit\n");
     for id in 1..=customers {
         let csv = &mut out.buffer;
         let r = rng.next();
@@ -131,7 +148,8 @@ fn write_events(path: &Path, rows: u64, customers: u64, rng: &mut Rng) -> io::Re
     let (products, words) = (Items::new(PRODUCTS), Items::new(WORDS));
     let booleans = Items::new([",false,", ",true,"]);
     let mut out = CsvFile::create(path)?;
-    out.buffer.extend_from_slice(b"id,day,customer,product,quantity,price,discount,express,note\n");
+    out.buffer
+        .extend_from_slice(b"id,day,customer,product,quantity,price,discount,express,note\n");
     let mut days = 0;
     let mut day = date_text(first_day);
     for id in 1..=rows {
@@ -178,9 +196,11 @@ fn write_events(path: &Path, rows: u64, customers: u64, rng: &mut Rng) -> io::Re
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(14_695_981_039_346_656_037, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(1_099_511_628_211)
-    })
+    bytes
+        .iter()
+        .fold(14_695_981_039_346_656_037, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(1_099_511_628_211)
+        })
 }
 
 /// Runs the benchmark in `dir` and gives its result line.

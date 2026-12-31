@@ -69,7 +69,9 @@ class Parser:
             return Result.Ok(negated_if(negated, Expr.IsNull(left)))
         mut negated = false
         if self.input.peek() == Kind.Not:
-            if not self.input.is_after(Kind.In) and not self.input.is_after(Kind.Between):
+            if not self.input.is_after(Kind.In) and not self.input.is_after(
+                Kind.Between
+            ):
                 return Result.Err(Fault.Syntax)
             self.input.step()
             negated = true
@@ -291,7 +293,9 @@ class Parser:
             right.append(try self.input.name())
             if not self.input.accept(Kind.Comma):
                 break
-        return Result.Ok(Stage.Join(Join(kind=kind, table=table, left=left, right=right)))
+        return Result.Ok(
+            Stage.Join(Join(kind=kind, table=table, left=left, right=right))
+        )
 
     def window(mut self) -> Result[Stage, Fault]:
         mut by: list[str] = []
@@ -388,7 +392,9 @@ public def negated_literal(literal: Literal) -> Result[Literal, Fault]:
         return Result.Err(Fault.Syntax)
     match literal.cell:
         case Cell.Whole(number):
-            return Result.Ok(Literal(type=kind, cell=Cell.Whole(try amounts.negate(number))))
+            return Result.Ok(
+                Literal(type=kind, cell=Cell.Whole(try amounts.negate(number)))
+            )
         case _:
             return Result.Err(Fault.Syntax)
 

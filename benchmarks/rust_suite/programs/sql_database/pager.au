@@ -297,4 +297,3 @@ public def open_pager(directory: str) -> Result[Pager, Fault]:
     if is_new:
         try pager.create()
     return Result.Ok(pager)
-

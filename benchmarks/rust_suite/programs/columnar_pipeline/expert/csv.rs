@@ -71,7 +71,13 @@ impl<'a> Records<'a> {
     /// quotes are right.
     fn field(&mut self) -> (RawField<'a>, bool) {
         if self.rest().first() != Some(&b'"') {
-            return (RawField { text: self.unquoted().into(), quoted: false }, true);
+            return (
+                RawField {
+                    text: self.unquoted().into(),
+                    quoted: false,
+                },
+                true,
+            );
         }
         self.pos += 1;
         let mut text = Cow::Borrowed("");
@@ -110,7 +116,11 @@ impl<'a> Records<'a> {
 
 pub fn parse_int(text: &str) -> Option<i64> {
     // `parse` also takes a leading `+`.
-    if text.starts_with('+') { None } else { text.parse().ok() }
+    if text.starts_with('+') {
+        None
+    } else {
+        text.parse().ok()
+    }
 }
 
 pub fn parse_dec(text: &str) -> Option<i64> {
@@ -127,7 +137,11 @@ pub fn parse_dec(text: &str) -> Option<i64> {
     })?;
     let hundredths = fraction.parse::<i64>().ok()? * scale;
     let count = count.checked_mul(100)?.checked_sub(hundredths)?;
-    if digits.len() < text.len() { Some(count) } else { count.checked_neg() }
+    if digits.len() < text.len() {
+        Some(count)
+    } else {
+        count.checked_neg()
+    }
 }
 
 /// The values of one column. The vectors have no length until the end, and the
@@ -179,7 +193,14 @@ impl<'a> ColumnParser<'a> {
     ///
     /// # Safety
     /// `grow` must have made room for the rows.
-    unsafe fn read(&mut self, first: usize, batch: &Batch<'a>, column: usize, fits: &mut [u8], arena: &'a Arena) {
+    unsafe fn read(
+        &mut self,
+        first: usize,
+        batch: &Batch<'a>,
+        column: usize,
+        fits: &mut [u8],
+        arena: &'a Arena,
+    ) {
         // SAFETY: there is room for the rows.
         unsafe {
             let valid = (!self.required).then(|| self.valid.as_mut_ptr().add(first));
@@ -190,15 +211,21 @@ impl<'a> ColumnParser<'a> {
                 Type::Date => {
                     // The bytes of the last date, which often repeats.
                     let last = Cell::new((*b"1970-01-01", 0));
-                    batch.read(column, fits, valid, ints, |field| field.without_quotes().date(&last));
+                    batch.read(column, fits, valid, ints, |field| {
+                        field.without_quotes().date(&last)
+                    });
                 }
                 Type::Bool => {
                     let bools = self.bools.as_mut_ptr().add(first);
-                    batch.read(column, fits, valid, bools, |field| field.without_quotes().bool());
+                    batch.read(column, fits, valid, bools, |field| {
+                        field.without_quotes().bool()
+                    });
                 }
                 Type::Str => {
                     let texts = self.texts.as_mut_ptr().add(first);
-                    batch.read(column, fits, valid, texts, |field| (field.text(arena), true));
+                    batch.read(column, fits, valid, texts, |field| {
+                        (field.text(arena), true)
+                    });
                 }
                 Type::Float => fits.fill(0),
             }
@@ -325,7 +352,9 @@ pub fn read_csv(mut bytes: Vec<u8>, schema: Schema, required: &[bool]) -> Result
             let more = (text_len - records.pos) as u128 * rows.max(1) as u128 / used as u128;
             let more = more as usize + more as usize / 32 + 2 * BATCH_ROWS;
             // SAFETY: all rows so far are written.
-            columns.iter_mut().for_each(|column| unsafe { column.grow(rows, more) });
+            columns
+                .iter_mut()
+                .for_each(|column| unsafe { column.grow(rows, more) });
             room = rows + more;
         }
 
@@ -347,7 +376,9 @@ pub fn read_csv(mut bytes: Vec<u8>, schema: Schema, required: &[bool]) -> Result
                 }
                 kept = runs.iter().map(Range::len).sum();
                 // SAFETY: the batch is written.
-                columns.iter_mut().for_each(|column| unsafe { column.compact(rows, &runs) });
+                columns
+                    .iter_mut()
+                    .for_each(|column| unsafe { column.compact(rows, &runs) });
             }
             rows += kept;
             rejected += found - kept;
@@ -358,7 +389,9 @@ pub fn read_csv(mut bytes: Vec<u8>, schema: Schema, required: &[bool]) -> Result
         }
 
         // The next record is not plain, or the text ends.
-        let Some(good) = records.next(&mut fields) else { break };
+        let Some(good) = records.next(&mut fields) else {
+            break;
+        };
         let mut pairs = columns.iter_mut().zip(&fields);
         // SAFETY: there is room for more than a batch.
         if good
@@ -371,8 +404,18 @@ pub fn read_csv(mut bytes: Vec<u8>, schema: Schema, required: &[bool]) -> Result
         }
     }
     // SAFETY: all rows are written.
-    let columns = columns.into_iter().map(|column| unsafe { column.finish(rows, &arena) }).collect();
-    Ok((Table { schema, columns, rows }, rejected))
+    let columns = columns
+        .into_iter()
+        .map(|column| unsafe { column.finish(rows, &arena) })
+        .collect();
+    Ok((
+        Table {
+            schema,
+            columns,
+            rows,
+        },
+        rejected,
+    ))
 }
 
 pub fn write_csv(table: &Table, out: &mut Vec<u8>) {
@@ -386,7 +429,11 @@ pub fn write_csv(table: &Table, out: &mut Vec<u8>) {
     for start in (0..table.rows).step_by(BLOCK_ROWS) {
         let count = BLOCK_ROWS.min(table.rows - start);
         let rows = Rows::Range { start, count };
-        let vectors: Vec<Vector> = table.columns.iter().map(|column| column.read(rows)).collect();
+        let vectors: Vec<Vector> = table
+            .columns
+            .iter()
+            .map(|column| column.read(rows))
+            .collect();
         for row in 0..count {
             for (vector, field) in vectors.iter().zip(&table.schema) {
                 if vector.is_valid(row) {
@@ -408,7 +455,11 @@ fn write_value(vector: &Vector, field: &Field, row: usize, out: &mut Vec<u8>) {
             _ => push_int(out, values.get(row)),
         },
         Values::Bool(values) => {
-            out.extend_from_slice(if values.get(row) != 0 { b"true" } else { b"false" });
+            out.extend_from_slice(if values.get(row) != 0 {
+                b"true"
+            } else {
+                b"false"
+            });
         }
         Values::Float(values) => push_float(out, values.get(row)),
         Values::Str(values) => write_text(values.get(row), out),

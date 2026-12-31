@@ -230,7 +230,10 @@ unsafe fn pack_groups<const N: usize>(
     let whole = count / N * N;
     for start in (0..whole).step_by(N) {
         let shifted = |index: usize| value(start + index) << (index as u32 * width);
-        put((0..N).fold(0, |group, index| group | shifted(index)), N as u32 * width);
+        put(
+            (0..N).fold(0, |group, index| group | shifted(index)),
+            N as u32 * width,
+        );
     }
     (whole..count).for_each(|index| put(value(index), width));
 }
@@ -284,7 +287,9 @@ pub fn unpack<T: Unpacked>(
     if width <= EASY_WIDTH {
         while done < count {
             let bit = done * width as usize;
-            let Some(word) = bytes.get(bit / 8..).and_then(|rest| rest.first_chunk()) else { break };
+            let Some(word) = bytes.get(bit / 8..).and_then(|rest| rest.first_chunk()) else {
+                break;
+            };
             let value = u64::from_le_bytes(*word) >> (bit % 8) & mask;
             out.push(T::from_i64(base.wrapping_add(value as i64)));
             done += 1;
@@ -339,9 +344,14 @@ unsafe fn unpack_avx2<T: Unpacked>(
     // end before `bytes` does, and all writes are below `count`.
     unsafe {
         let load = |from: *const u8| _mm256_loadu_si256(from.cast());
-        let (move_low, move_high) = (load(moves.as_ptr().cast()), load(moves[2..].as_ptr().cast()));
-        let (shift_low, shift_high) =
-            (load(shifts.as_ptr().cast()), load(shifts[2..].as_ptr().cast()));
+        let (move_low, move_high) = (
+            load(moves.as_ptr().cast()),
+            load(moves[2..].as_ptr().cast()),
+        );
+        let (shift_low, shift_high) = (
+            load(shifts.as_ptr().cast()),
+            load(shifts[2..].as_ptr().cast()),
+        );
         let mask = _mm256_set1_epi64x((u64::MAX >> (64 - width)) as i64);
         let base = _mm256_set1_epi64x(base);
         let steps = if bytes.len() < starts[3] + 16 {
@@ -395,7 +405,9 @@ pub fn unpack_bits(bytes: &[u8], count: usize, out: &mut Vec<u8>) -> Result<()> 
     }
     let end = out.len() + count;
     out.reserve(count + 8);
-    bytes.iter().for_each(|byte| out.extend_from_slice(&SPREAD[*byte as usize]));
+    bytes
+        .iter()
+        .for_each(|byte| out.extend_from_slice(&SPREAD[*byte as usize]));
     out.truncate(end);
     Ok(())
 }
@@ -409,7 +421,11 @@ mod tests {
         let mut state = 41u64;
         for width in 0..=64u32 {
             for count in [0, 1, 7, 8, 9, 63, 64, 65, 200] {
-                let mask = if width == 0 { 0 } else { u64::MAX >> (64 - width) };
+                let mask = if width == 0 {
+                    0
+                } else {
+                    u64::MAX >> (64 - width)
+                };
                 let values: Vec<u64> = (0..count)
                     .map(|_| {
                         state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);

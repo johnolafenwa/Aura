@@ -44,4 +44,7 @@ public def shape_of(source: Source) -> Shape:
             types = [column.type for column in table.columns]
             return Shape(names=table.names.copy(), types=types)
         case Source.File(stored):
-            return Shape(names=stored.footer.names.copy(), types=stored.footer.types.copy())
+            return Shape(
+                names=stored.footer.names.copy(),
+                types=stored.footer.types.copy(),
+            )

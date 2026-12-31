@@ -4,12 +4,29 @@ use crate::value::Type;
 
 #[derive(Debug)]
 pub enum Statement {
-    Read { file: String, fields: Vec<FieldDef>, table: String },
-    Write { table: String, file: String, group: Option<i64> },
-    Open { file: String, table: String },
-    Let { table: String, pipeline: Pipeline },
+    Read {
+        file: String,
+        fields: Vec<FieldDef>,
+        table: String,
+    },
+    Write {
+        table: String,
+        file: String,
+        group: Option<i64>,
+    },
+    Open {
+        file: String,
+        table: String,
+    },
+    Let {
+        table: String,
+        pipeline: Pipeline,
+    },
     Show(Pipeline),
-    Save { pipeline: Pipeline, file: String },
+    Save {
+        pipeline: Pipeline,
+        file: String,
+    },
     Stats(String),
     Counters,
 }
@@ -32,14 +49,28 @@ pub enum Stage {
     Where(Expr),
     Select(Vec<Named>),
     Derive(Vec<Named>),
-    Join { kind: JoinKind, table: String, on: Vec<(String, String)> },
+    Join {
+        kind: JoinKind,
+        table: String,
+        on: Vec<(String, String)>,
+    },
     /// `agg` alone is a group without keys, but it always gives one row.
-    Group { keys: Vec<String>, aggregates: Vec<Named> },
+    Group {
+        keys: Vec<String>,
+        aggregates: Vec<Named>,
+    },
     Agg(Vec<Named>),
     Sort(Vec<SortKey>),
-    Limit { count: i64, offset: i64 },
+    Limit {
+        count: i64,
+        offset: i64,
+    },
     Distinct(Vec<String>),
-    Window { by: Vec<String>, order: Vec<SortKey>, derive: Vec<Named> },
+    Window {
+        by: Vec<String>,
+        order: Vec<SortKey>,
+        derive: Vec<Named>,
+    },
     Union(String),
 }
 

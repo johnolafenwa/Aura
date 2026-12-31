@@ -13,8 +13,9 @@ pub enum Token {
 }
 
 /// Longer symbols come before their prefixes.
-const SYMBOLS: [&str; 16] =
-    ["==", "!=", "<=", ">=", "<", ">", "=", "|", "(", ")", ",", "+", "-", "*", "/", "%"];
+const SYMBOLS: [&str; 16] = [
+    "==", "!=", "<=", ">=", "<", ">", "=", "|", "(", ")", ",", "+", "-", "*", "/", "%",
+];
 
 pub struct Lexer<'a> {
     text: &'a str,
@@ -110,7 +111,9 @@ impl<'a> Lexer<'a> {
             [tens, ones] => i64::from(tens - b'0') * 10 + i64::from(ones - b'0'),
             _ => return Err(Error::Syntax),
         };
-        let count = whole?.checked_mul(100).and_then(|n| n.checked_add(hundredths));
+        let count = whole?
+            .checked_mul(100)
+            .and_then(|n| n.checked_add(hundredths));
         Ok(Token::Literal(Literal::Dec(count.ok_or(Error::Overflow)?)))
     }
 
@@ -134,7 +137,10 @@ impl<'a> Lexer<'a> {
                         _ => valid = false,
                     }
                     self.pos += 1;
-                    self.pos += self.text[self.pos..].chars().next().map_or(0, char::len_utf8);
+                    self.pos += self.text[self.pos..]
+                        .chars()
+                        .next()
+                        .map_or(0, char::len_utf8);
                 }
                 // The line or the script ends inside the text.
                 rest => {

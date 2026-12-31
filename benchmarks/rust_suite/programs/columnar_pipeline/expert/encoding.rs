@@ -69,7 +69,13 @@ simd_fn! {
 /// smallest and largest value.
 pub fn encode_ints(values: &[i64], out: &mut Vec<u8>) -> (u8, i64, i64) {
     let count = values.len();
-    let Ranges { min, max, min_delta, max_delta, changes } = ranges(values);
+    let Ranges {
+        min,
+        max,
+        min_delta,
+        max_delta,
+        changes,
+    } = ranges(values);
     let width = bit_width(max.wrapping_sub(min) as u64);
     let delta_width = bit_width(max_delta.wrapping_sub(min_delta) as u64);
 
@@ -93,14 +99,18 @@ pub fn encode_ints(values: &[i64], out: &mut Vec<u8>) -> (u8, i64, i64) {
         PACKED => {
             out.extend_from_slice(&min.to_le_bytes());
             out.push(width as u8);
-            pack(out, count, width, |index| values[index].wrapping_sub(min) as u64);
+            pack(out, count, width, |index| {
+                values[index].wrapping_sub(min) as u64
+            });
         }
         DELTAS => {
             out.extend_from_slice(&values[0].to_le_bytes());
             out.extend_from_slice(&min_delta.to_le_bytes());
             out.push(delta_width as u8);
             pack(out, count - 1, delta_width, |index| {
-                values[index + 1].wrapping_sub(values[index]).wrapping_sub(min_delta) as u64
+                values[index + 1]
+                    .wrapping_sub(values[index])
+                    .wrapping_sub(min_delta) as u64
             });
         }
         _ => out.extend(values.iter().flat_map(|v| v.to_le_bytes())),
@@ -134,14 +144,26 @@ pub fn decode_ints(
         PACKED => {
             let min = reader.i64()?;
             let width = checked_width(reader)?;
-            unpack(reader.take(packed_len(count, width))?, count, width, min, out)?;
+            unpack(
+                reader.take(packed_len(count, width))?,
+                count,
+                width,
+                min,
+                out,
+            )?;
         }
         DELTAS if count >= 2 => {
             let first = reader.i64()?;
             let min = reader.i64()?;
             let width = checked_width(reader)?;
             out.push(first);
-            unpack(reader.take(packed_len(count - 1, width))?, count - 1, width, min, out)?;
+            unpack(
+                reader.take(packed_len(count - 1, width))?,
+                count - 1,
+                width,
+                min,
+                out,
+            )?;
             let mut value = first;
             for delta in &mut out[start + 1..] {
                 value = value.wrapping_add(*delta);
@@ -155,7 +177,11 @@ pub fn decode_ints(
 
 fn checked_width(reader: &mut ByteReader) -> Result<u32> {
     let width = u32::from(reader.u8()?);
-    if width <= 64 { Ok(width) } else { Err(Error::Corrupt) }
+    if width <= 64 {
+        Ok(width)
+    } else {
+        Err(Error::Corrupt)
+    }
 }
 
 /// Encodes at least one text as a dictionary or one by one. Gives the code and
@@ -181,7 +207,9 @@ pub fn encode_texts<R>(
         DICTIONARY
     } else {
         out.reserve(plain_len);
-        values.iter().for_each(|value| put_text(out, value.as_bytes()));
+        values
+            .iter()
+            .for_each(|value| put_text(out, value.as_bytes()));
         TEXT
     };
 
@@ -206,7 +234,11 @@ fn prefix(bytes: &[u8]) -> u64 {
     if let Some(first) = bytes.first_chunk() {
         return u64::from_be_bytes(*first);
     }
-    bytes.iter().fold(0, |all, byte| all << 8 | u64::from(*byte)) << (8 * (7 - bytes.len())) << 8
+    bytes
+        .iter()
+        .fold(0, |all, byte| all << 8 | u64::from(*byte))
+        << (8 * (7 - bytes.len()))
+        << 8
 }
 
 /// Adds the texts of a chunk, and for a dictionary the entry of each value.
@@ -244,8 +276,18 @@ pub fn decode_texts<'a>(
     if code == DICTIONARY {
         let width = bit_width(entries as u64 - 1);
         let from = picked.len();
-        unpack(reader.take(packed_len(count, width))?, count, width, start as i64, picked)?;
-        if picked[from..].iter().fold(0, |largest, entry| largest.max(*entry)) >= texts.len() as u32 {
+        unpack(
+            reader.take(packed_len(count, width))?,
+            count,
+            width,
+            start as i64,
+            picked,
+        )?;
+        if picked[from..]
+            .iter()
+            .fold(0, |largest, entry| largest.max(*entry))
+            >= texts.len() as u32
+        {
             return Err(Error::Corrupt);
         }
     }

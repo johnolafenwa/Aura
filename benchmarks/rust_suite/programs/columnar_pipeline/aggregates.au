@@ -11,7 +11,9 @@ from typed import Summary
 
 
 public def summarize(
-    summary: Summary, operand: Column, found: Groups
+    summary: Summary,
+    operand: Column,
+    found: Groups,
 ) -> Result[Column, Fault]:
     """One value for each group, from the values of its rows."""
     match summary:
@@ -69,7 +71,11 @@ def count_distinct(operand: Column, found: Groups) -> list[int64]:
     return counts
 
 
-def whole_totals(values: list[int64], present: list[bool], found: Groups) -> list[int128]:
+def whole_totals(
+    values: list[int64],
+    present: list[bool],
+    found: Groups,
+) -> list[int128]:
     """Exact sums. 128 bits hold the sum of any table of 64-bit values."""
     size = found.count()
     mut totals: list[int128] = [0] * size
@@ -79,7 +85,11 @@ def whole_totals(values: list[int64], present: list[bool], found: Groups) -> lis
     return totals
 
 
-def real_totals(values: list[float64], present: list[bool], found: Groups) -> list[float64]:
+def real_totals(
+    values: list[float64],
+    present: list[bool],
+    found: Groups,
+) -> list[float64]:
     """Sums in row order."""
     size = found.count()
     mut totals = [0.0] * size
@@ -137,7 +147,9 @@ def averages(operand: Column, found: Groups) -> Result[Column, Fault]:
             return Result.Err(Fault.Overflow)
         results.append(average)
     present = [count > 0 for count in counts]
-    return Result.Ok(Column(type=Type.Float, present=present, cells=Cells.Real(results)))
+    return Result.Ok(
+        Column(type=Type.Float, present=present, cells=Cells.Real(results))
+    )
 
 
 def best_rows(operand: Column, found: Groups, smallest: bool) -> list[int64]:

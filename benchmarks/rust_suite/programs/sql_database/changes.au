@@ -47,7 +47,11 @@ def key_start(index: Index, row: list[Value]) -> list[uint8]:
     return key
 
 
-public def index_key(index: Index, row: list[Value], rowid: int64) -> Result[list[uint8], Fault]:
+public def index_key(
+    index: Index,
+    row: list[Value],
+    rowid: int64,
+) -> Result[list[uint8], Fault]:
     """The key of a row in an index."""
     mut key = key_start(index, row)
     codec.append_key_rowid(key, rowid)
@@ -101,7 +105,11 @@ def convert_row(table: Table, row: own list[Value]) -> Result[list[Value], Fault
     return Result.Ok(found)
 
 
-def check_row(table: Table, row: list[Value], answers: list[Answer]) -> Result[None, Fault]:
+def check_row(
+    table: Table,
+    row: list[Value],
+    answers: list[Answer],
+) -> Result[None, Fault]:
     """`NOT NULL` and then `CHECK`, both in column order."""
     for i in range(len(table.columns)):
         if table.columns[i].not_null and values.is_null(row[i]):
@@ -155,7 +163,12 @@ def insert_row(
         keys.append(try index_key(index, row, rowid))
         try check_unique(pager, index, row, None)
     data = try codec.encode_row(row, table.rowid_column)
-    btree.insert(pager, table.root, Key.Rowid(rowid), pages.table_leaf_cell(rowid, data))
+    btree.insert(
+        pager,
+        table.root,
+        Key.Rowid(rowid),
+        pages.table_leaf_cell(rowid, data),
+    )
     for i in range(len(table.indexes)):
         add_entry(pager, table.indexes[i], keys[i])
     return Result.Ok(None)
@@ -190,7 +203,12 @@ def update_row(
         btree.replace_row(pager, table.root, rowid, data)
     else:
         _ = btree.remove(pager, table.root, Key.Rowid(rowid))
-        btree.insert(pager, table.root, Key.Rowid(target), pages.table_leaf_cell(target, data))
+        btree.insert(
+            pager,
+            table.root,
+            Key.Rowid(target),
+            pages.table_leaf_cell(target, data),
+        )
     for i in range(len(table.indexes)):
         view index = table.indexes[i]
         old_key = try index_key(index, before, rowid)

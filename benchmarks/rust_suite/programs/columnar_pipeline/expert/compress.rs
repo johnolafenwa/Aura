@@ -69,7 +69,12 @@ fn common_prefix(a: &[u8], b: &[u8]) -> usize {
         }
         length += 8;
     }
-    length + a[length..].iter().zip(&b[length..]).take_while(|(a, b)| a == b).count()
+    length
+        + a[length..]
+            .iter()
+            .zip(&b[length..])
+            .take_while(|(a, b)| a == b)
+            .count()
 }
 
 /// Copies are made in steps of this many bytes, so they may write that much
@@ -103,7 +108,9 @@ pub fn decompress(stored: &[u8], length: usize) -> Result<Vec<u8>> {
         }
         let distance = usize::from(reader.u16()?);
         let count = usize::try_from(copied).ok().and_then(|n| n.checked_add(3));
-        let count = count.filter(|n| *n <= length - done).ok_or(Error::Corrupt)?;
+        let count = count
+            .filter(|n| *n <= length - done)
+            .ok_or(Error::Corrupt)?;
         if distance == 0 || distance > done {
             return Err(Error::Corrupt);
         }

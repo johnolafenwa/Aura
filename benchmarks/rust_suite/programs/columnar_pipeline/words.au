@@ -213,7 +213,13 @@ class Scanner:
                 return self.numeric(Kind.Dec, start, end, 2)
         return self.numeric(Kind.Whole, start, whole_end, 0)
 
-    def numeric(self, kind: Kind, start: int64, end: int64, places: int64) -> Result[Token, Fault]:
+    def numeric(
+        self,
+        kind: Kind,
+        start: int64,
+        end: int64,
+        places: int64,
+    ) -> Result[Token, Fault]:
         requires 0 <= start and start <= end and end <= len(self.data)
         requires places == 0 or places == 2
         number = amounts.parse_amount(self.data, start, end, places)

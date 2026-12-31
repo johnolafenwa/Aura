@@ -19,10 +19,17 @@ pub fn aggregate(
 ) -> Result<Column> {
     let Some(argument) = &item.argument else {
         let mut counts = vec![0i64; groups];
-        group_of.iter().for_each(|group| counts[*group as usize] += 1);
+        group_of
+            .iter()
+            .for_each(|group| counts[*group as usize] += 1);
         return Ok(Column::new(Data::Int(counts), None));
     };
-    let input = Input { argument, columns, group_of, groups };
+    let input = Input {
+        argument,
+        columns,
+        group_of,
+        groups,
+    };
     match item.function {
         AggregateFunction::Count => input.count(),
         AggregateFunction::Distinct => input.distinct(),
@@ -49,7 +56,10 @@ struct Input<'a> {
 
 /// A column that is null where `counts` is 0.
 fn column(data: Data, counts: &[i64]) -> Column {
-    Column::new(data, Some(counts.iter().map(|count| u8::from(*count > 0)).collect()))
+    Column::new(
+        data,
+        Some(counts.iter().map(|count| u8::from(*count > 0)).collect()),
+    )
 }
 
 /// Calls `add` with the group and the value of each row that has one.
@@ -62,7 +72,10 @@ fn for_each_value<T: Copy>(
 ) {
     match (values.as_slice(), &vector.valid) {
         (Some(values), None) => {
-            groups.iter().zip(values).for_each(|(group, value)| add(*group as usize, *value));
+            groups
+                .iter()
+                .zip(values)
+                .for_each(|(group, value)| add(*group as usize, *value));
         }
         _ => {
             for (index, group) in groups.iter().enumerate() {
@@ -78,9 +91,15 @@ impl Input<'_> {
     fn for_each_block(&self, mut each: impl FnMut(&Vector, &[u32])) -> Result<()> {
         let arena = Arena::default();
         let rows = self.group_of.len();
-        for_each_block(self.argument, self.columns, rows, &arena, |start, count, vector| {
-            each(vector, &self.group_of[start..start + count]);
-        })
+        for_each_block(
+            self.argument,
+            self.columns,
+            rows,
+            &arena,
+            |start, count, vector| {
+                each(vector, &self.group_of[start..start + count]);
+            },
+        )
     }
 
     fn evaluate(&self) -> Result<Column> {
@@ -112,15 +131,25 @@ impl Input<'_> {
 
     fn sum(&self) -> Result<Column> {
         let (sums, counts) = self.exact_sums()?;
-        let sums = sums.into_iter().map(|sum| i64::try_from(sum).map_err(|_| Error::Overflow));
+        let sums = sums
+            .into_iter()
+            .map(|sum| i64::try_from(sum).map_err(|_| Error::Overflow));
         Ok(column(Data::Int(sums.collect::<Result<_>>()?), &counts))
     }
 
     fn average(&self) -> Result<Column> {
         let (sums, counts) = self.exact_sums()?;
-        let scale = if self.argument.ty == Type::Dec { 100.0 } else { 1.0 };
+        let scale = if self.argument.ty == Type::Dec {
+            100.0
+        } else {
+            1.0
+        };
         let averages = sums.iter().zip(&counts).map(|(sum, count)| {
-            if *count == 0 { 0.0 } else { *sum as f64 / scale / *count as f64 }
+            if *count == 0 {
+                0.0
+            } else {
+                *sum as f64 / scale / *count as f64
+            }
         });
         Ok(column(Data::Float(averages.collect()), &counts))
     }
@@ -135,7 +164,11 @@ impl Input<'_> {
             });
         })?;
         for (sum, count) in sums.iter_mut().zip(&counts) {
-            *sum = finite(if average && *count > 0 { *sum / *count as f64 } else { *sum })?;
+            *sum = finite(if average && *count > 0 {
+                *sum / *count as f64
+            } else {
+                *sum
+            })?;
         }
         Ok(column(Data::Float(sums), &counts))
     }
@@ -148,7 +181,11 @@ impl Input<'_> {
             self.for_each_block(|vector, groups| {
                 for_each_value(vector, vector.floats(), groups, |group, value| {
                     let best = &mut best[group];
-                    let better = if largest { value > *best } else { value < *best };
+                    let better = if largest {
+                        value > *best
+                    } else {
+                        value < *best
+                    };
                     if better || counts[group] == 0 {
                         *best = value;
                     }
@@ -161,7 +198,11 @@ impl Input<'_> {
         self.for_each_block(|vector, groups| {
             for_each_value(vector, vector.ints(), groups, |group, value| {
                 let best = &mut best[group];
-                *best = if largest { value.max(*best) } else { value.min(*best) };
+                *best = if largest {
+                    value.max(*best)
+                } else {
+                    value.min(*best)
+                };
                 counts[group] = 1;
             });
         })?;
@@ -178,7 +219,11 @@ impl Input<'_> {
             if vector.is_valid(row) {
                 let better = *best == NO_ROW || {
                     let ordering = compare_rows(&vector, row, *best as usize);
-                    if largest { ordering.is_gt() } else { ordering.is_lt() }
+                    if largest {
+                        ordering.is_gt()
+                    } else {
+                        ordering.is_lt()
+                    }
                 };
                 if better {
                     *best = row as u32;
@@ -208,7 +253,8 @@ impl Input<'_> {
         let mut counts = vec![0i64; self.groups];
         let pairs = self.group_of.iter().zip(&codes.of);
         let pairs = pairs.filter(|(_, code)| Some(**code) != codes.null);
-        let pairs = pairs.map(|(group, code)| (*group, *group as usize * codes.count + *code as usize));
+        let pairs =
+            pairs.map(|(group, code)| (*group, *group as usize * codes.count + *code as usize));
         let size = self.groups as u64 * codes.count as u64;
         if size <= 64 * rows as u64 + 4_096 {
             // One bit for each group and value.

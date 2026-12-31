@@ -125,7 +125,11 @@ pub fn unpack(reader: &mut ByteReader, count: usize, width: u32) -> Result<Vec<u
         return Err(Error::Corrupt);
     }
     let mut bytes = reader.take(packed_len(count, width))?.iter();
-    let mask = if width == 64 { u64::MAX } else { (1 << width) - 1 };
+    let mask = if width == 64 {
+        u64::MAX
+    } else {
+        (1 << width) - 1
+    };
     let mut buffer = 0u128;
     let mut bits = 0;
     let mut values = Vec::with_capacity(count);
@@ -153,7 +157,11 @@ impl Crc32 {
             let mut value = byte as u32;
             let mut bit = 0;
             while bit < 8 {
-                value = if value & 1 == 1 { (value >> 1) ^ 0xEDB8_8320 } else { value >> 1 };
+                value = if value & 1 == 1 {
+                    (value >> 1) ^ 0xEDB8_8320
+                } else {
+                    value >> 1
+                };
                 bit += 1;
             }
             table[byte] = value;

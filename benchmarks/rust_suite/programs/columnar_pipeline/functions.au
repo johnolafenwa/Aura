@@ -15,17 +15,15 @@ BEYOND: float64 = 9223372036854775808.0
 
 
 public def call(
-    function: Function, type: Type, arguments: list[Column]
+    function: Function,
+    type: Type,
+    arguments: list[Column],
 ) -> Result[Column, Fault]:
     """A function of columns, with a result of `type`. The binder has checked
     the number and the types of the arguments."""
     match function:
         case (
-            Function.Year
-            | Function.Month
-            | Function.Day
-            | Function.Weekday
-            | Function.MonthStart
+            Function.Year | Function.Month | Function.Day | Function.Weekday | Function.MonthStart
         ):
             return Result.Ok(of_dates(function, type, arguments[0]))
         case Function.Length | Function.Lower | Function.Upper:
@@ -39,13 +37,11 @@ public def call(
         case Function.ToText:
             value = arguments[0].copied()
             cells = Cells.Texts(texts_of(value))
-            return Result.Ok(Column(type=type, present=value.present.copy(), cells=cells))
+            return Result.Ok(
+                Column(type=type, present=value.present.copy(), cells=cells)
+            )
         case (
-            Function.ToInt
-            | Function.ToDec
-            | Function.ToFloat
-            | Function.Negate
-            | Function.Abs
+            Function.ToInt | Function.ToDec | Function.ToFloat | Function.Negate | Function.Abs
         ):
             return of_number(function, type, arguments[0])
         case Function.Sqrt:
@@ -88,18 +84,24 @@ def of_number(function: Function, type: Type, column: Column) -> Result[Column, 
         case Cells.Whole(values):
             if type == Type.Float:
                 floats = as_floats(values, column.type)
-                return Result.Ok(Column(type=type, present=present, cells=Cells.Real(floats)))
+                return Result.Ok(
+                    Column(type=type, present=present, cells=Cells.Real(floats))
+                )
             mut found = list[int64].with_capacity(len(values))
             for i in range(len(values)):
                 if present[i]:
                     found.append(try whole_number(function, values[i]))
                 else:
                     found.append(0)
-            return Result.Ok(Column(type=type, present=present, cells=Cells.Whole(found)))
+            return Result.Ok(
+                Column(type=type, present=present, cells=Cells.Whole(found))
+            )
         case Cells.Real(values):
             if type == Type.Int:
                 found = try cut(values)
-                return Result.Ok(Column(type=type, present=present, cells=Cells.Whole(found)))
+                return Result.Ok(
+                    Column(type=type, present=present, cells=Cells.Whole(found))
+                )
             mut found = list[float64].with_capacity(len(values))
             for value in values:
                 if function == Function.Negate or value < 0.0:
@@ -109,7 +111,9 @@ def of_number(function: Function, type: Type, column: Column) -> Result[Column, 
                     found.append(0.0)
                 else:
                     found.append(value)
-            return Result.Ok(Column(type=type, present=present, cells=Cells.Real(found)))
+            return Result.Ok(
+                Column(type=type, present=present, cells=Cells.Real(found))
+            )
         case _:
             return Result.Err(Fault.Type)
 

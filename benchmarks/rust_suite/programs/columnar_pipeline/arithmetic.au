@@ -23,7 +23,10 @@ public def is_finite(value: float64) -> bool:
 
 
 public def calculate(
-    operator: Operator, type: Type, left: Column, right: Column
+    operator: Operator,
+    type: Type,
+    left: Column,
+    right: Column,
 ) -> Result[Column, Fault]:
     """One of `+ - * / %` with a result of `type`."""
     mut present = both_present(left.present, right.present)
@@ -86,7 +89,10 @@ def calculate_whole(
 
 
 def whole_step(
-    operator: Operator, type: Type, left: int64, right: int64
+    operator: Operator,
+    type: Type,
+    left: int64,
+    right: int64,
 ) -> Result[int64, Fault]:
     """One operation on integers, hundredths or dates."""
     match operator:
@@ -115,7 +121,10 @@ def in_type(value: int64, type: Type) -> Result[int64, Fault]:
 
 
 def calculate_real(
-    operator: Operator, left: list[float64], right: list[float64], present: list[bool]
+    operator: Operator,
+    left: list[float64],
+    right: list[float64],
+    present: list[bool],
 ) -> Result[list[float64], Fault]:
     mut found = list[float64].with_capacity(len(left))
     for i in range(len(left)):
@@ -267,7 +276,9 @@ public def member(operand: Column, choices: list[Cell]) -> Column:
         case Cells.Flags(values): flag_members(values, choices)
         case Cells.Texts(values): text_members(values, choices)
     return Column(
-        type=Type.Bool, present=operand.present.copy(), cells=Cells.Flags(values)
+        type=Type.Bool,
+        present=operand.present.copy(),
+        cells=Cells.Flags(values),
     )
 
 

@@ -56,15 +56,21 @@ public class Database:
                 return self.explain(query)
             case Statement.Insert(insertion):
                 return Result.Ok(
-                    Outcome.Changed(try changes.insert(self.pager, self.catalog, insertion))
+                    Outcome.Changed(
+                        try changes.insert(self.pager, self.catalog, insertion)
+                    )
                 )
             case Statement.Update(change):
                 return Result.Ok(
-                    Outcome.Changed(try changes.update(self.pager, self.catalog, change))
+                    Outcome.Changed(
+                        try changes.update(self.pager, self.catalog, change)
+                    )
                 )
             case Statement.Delete(removal):
                 return Result.Ok(
-                    Outcome.Changed(try changes.delete(self.pager, self.catalog, removal))
+                    Outcome.Changed(
+                        try changes.delete(self.pager, self.catalog, removal)
+                    )
                 )
             case Statement.CreateTable(definition):
                 self.catalog_changed = true
@@ -109,7 +115,9 @@ public class Database:
         mut planner = new_planner()
         planned = try planner.plan_query(query, self.catalog)
         answers = try executor.answer_all(self.pager, planner.subqueries)
-        return Result.Ok(Outcome.Rows(try executor.run_plan(self.pager, planned, answers)))
+        return Result.Ok(
+            Outcome.Rows(try executor.run_plan(self.pager, planned, answers))
+        )
 
     def explain(self, query: Query) -> Result[Outcome, Fault]:
         mut planner = new_planner()

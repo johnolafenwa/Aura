@@ -98,7 +98,9 @@ impl Expr {
             },
             ExprKind::Convert(inner) => convert_column(&*eval(inner)?, inner.ty, self.ty)?,
             ExprKind::Neg(inner) => match &*eval(inner)? {
-                Column::Int(v) => Column::Int(try_map(v, |v| v.checked_neg().ok_or(Error::Overflow))?),
+                Column::Int(v) => {
+                    Column::Int(try_map(v, |v| v.checked_neg().ok_or(Error::Overflow))?)
+                }
                 Column::Float(v) => Column::Float(map(v, |v| -v)),
                 _ => unreachable!("only numbers have a sign"),
             },
@@ -126,14 +128,17 @@ impl Expr {
                 let below = compare(&value, &high, Ordering::is_le);
                 Column::Bool(zip(&above, &below, |a, b| *a && *b))
             }
-            ExprKind::IsNull(inner) => {
-                Column::Bool(eval(inner)?.present().map(|present| Some(!present)).collect())
-            }
+            ExprKind::IsNull(inner) => Column::Bool(
+                eval(inner)?
+                    .present()
+                    .map(|present| Some(!present))
+                    .collect(),
+            ),
             ExprKind::Call(Function::If, arguments) => {
                 let condition = eval(&arguments[0])?;
                 let chosen = |value: &Option<bool>| *value == Some(true);
-                let (yes, no): (Vec<usize>, Vec<usize>) = (0..rows.count())
-                    .partition(|&place| chosen(&condition.bools()[place]));
+                let (yes, no): (Vec<usize>, Vec<usize>) =
+                    (0..rows.count()).partition(|&place| chosen(&condition.bools()[place]));
                 let first = arguments[1].eval(columns, Rows::These(&rows.at(&yes)))?;
                 let second = arguments[2].eval(columns, Rows::These(&rows.at(&no)))?;
                 // The values of the first branch, then those of the second, put
@@ -144,7 +149,13 @@ impl Expr {
                 let order: Vec<usize> = condition
                     .bools()
                     .iter()
-                    .filter_map(|v| if chosen(v) { next_first.next() } else { next_second.next() })
+                    .filter_map(|v| {
+                        if chosen(v) {
+                            next_first.next()
+                        } else {
+                            next_second.next()
+                        }
+                    })
                     .collect();
                 both.take(&order)
             }
@@ -184,7 +195,10 @@ fn map<A, T>(values: &[Option<A>], f: impl Fn(&A) -> T) -> Vec<Option<T>> {
 }
 
 fn try_map<A, T>(values: &[Option<A>], f: impl Fn(&A) -> Result<T>) -> Result<Vec<Option<T>>> {
-    values.iter().map(|value| value.as_ref().map(&f).transpose()).collect()
+    values
+        .iter()
+        .map(|value| value.as_ref().map(&f).transpose())
+        .collect()
 }
 
 /// `f` of every pair without a null.
@@ -194,7 +208,9 @@ fn zip<A, B, T>(
     f: impl Fn(&A, &B) -> T,
 ) -> Vec<Option<T>> {
     let pairs = left.iter().zip(right);
-    pairs.map(|(a, b)| Some(f(a.as_ref()?, b.as_ref()?))).collect()
+    pairs
+        .map(|(a, b)| Some(f(a.as_ref()?, b.as_ref()?)))
+        .collect()
 }
 
 fn try_zip<A, B, T>(
@@ -223,8 +239,9 @@ fn logic(
 ) -> Result<Column> {
     let left = left.eval(columns, rows)?;
     let mut found = left.bools().to_vec();
-    let open: Vec<usize> =
-        (0..found.len()).filter(|&place| found[place] != Some(deciding)).collect();
+    let open: Vec<usize> = (0..found.len())
+        .filter(|&place| found[place] != Some(deciding))
+        .collect();
     let right = right.eval(columns, Rows::These(&rows.at(&open)))?;
     for (&place, value) in open.iter().zip(right.bools()) {
         // The left side is null or the other value here.
@@ -241,9 +258,9 @@ fn compare(left: &Column, right: &Column, holds: fn(Ordering) -> bool) -> Vec<Op
         (Column::Bool(a), Column::Bool(b)) => zip(a, b, |a, b| holds(a.cmp(b))),
         (Column::Str(a), Column::Str(b)) => zip(a, b, |a, b| holds(a.cmp(b))),
         // Results are always finite, so floats have an order.
-        (Column::Float(a), Column::Float(b)) => {
-            zip(a, b, |a, b| holds(a.partial_cmp(b).unwrap_or(Ordering::Equal)))
-        }
+        (Column::Float(a), Column::Float(b)) => zip(a, b, |a, b| {
+            holds(a.partial_cmp(b).unwrap_or(Ordering::Equal))
+        }),
         _ => unreachable!("both sides have one type"),
     }
 }
@@ -251,13 +268,29 @@ fn compare(left: &Column, right: &Column, holds: fn(Ordering) -> bool) -> Vec<Op
 fn contained(column: &Column, items: &[Value]) -> Vec<Option<bool>> {
     match column {
         Column::Int(v) => {
-            let known: HashSet<i64> =
-                items.iter().filter_map(|v| if let Value::Int(v) = v { Some(*v) } else { None }).collect();
+            let known: HashSet<i64> = items
+                .iter()
+                .filter_map(|v| {
+                    if let Value::Int(v) = v {
+                        Some(*v)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
             map(v, |v| known.contains(v))
         }
         Column::Str(v) => {
-            let known: HashSet<&str> =
-                items.iter().filter_map(|v| if let Value::Str(v) = v { Some(&**v) } else { None }).collect();
+            let known: HashSet<&str> = items
+                .iter()
+                .filter_map(|v| {
+                    if let Value::Str(v) = v {
+                        Some(&**v)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
             map(v, |v| known.contains(&**v))
         }
         Column::Bool(v) => map(v, |v| items.contains(&Value::Bool(*v))),
@@ -267,7 +300,11 @@ fn contained(column: &Column, items: &[Value]) -> Vec<Option<bool>> {
 }
 
 pub fn finite(value: f64) -> Result<f64> {
-    if value.is_finite() { Ok(value) } else { Err(Error::Overflow) }
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(Error::Overflow)
+    }
 }
 
 /// Converts a number of type `from` to the wider type `to`.
@@ -300,7 +337,13 @@ fn multiply_dec(a: i64, b: i64) -> Option<i64> {
     i64::try_from((product + half) / 100).ok()
 }
 
-fn arithmetic(op: ArithOp, ty: Type, left_ty: Type, left: &Column, right: &Column) -> Result<Column> {
+fn arithmetic(
+    op: ArithOp,
+    ty: Type,
+    left_ty: Type,
+    left: &Column,
+    right: &Column,
+) -> Result<Column> {
     let int = |value: Option<i64>| value.map(Some).ok_or(Error::Overflow);
     Ok(match (left, right) {
         (Column::Int(a), Column::Int(b)) => Column::Int(match op {
@@ -314,18 +357,26 @@ fn arithmetic(op: ArithOp, ty: Type, left_ty: Type, left: &Column, right: &Colum
             ArithOp::Sub => try_zip(a, b, |a, b| int(a.checked_sub(*b))),
             ArithOp::Mul if left_ty == Type::Dec => try_zip(a, b, |a, b| int(multiply_dec(*a, *b))),
             ArithOp::Mul => try_zip(a, b, |a, b| int(a.checked_mul(*b))),
-            ArithOp::Rem => {
-                try_zip(a, b, |a, b| Ok(if *b == 0 { None } else { Some(a.wrapping_rem(*b)) }))
-            }
+            ArithOp::Rem => try_zip(a, b, |a, b| {
+                Ok(if *b == 0 {
+                    None
+                } else {
+                    Some(a.wrapping_rem(*b))
+                })
+            }),
             ArithOp::Div => unreachable!("both sides of a division are converted to float"),
         }?),
         (Column::Float(a), Column::Float(b)) => Column::Float(match op {
             ArithOp::Add => try_zip(a, b, |a, b| finite(a + b).map(Some)),
             ArithOp::Sub => try_zip(a, b, |a, b| finite(a - b).map(Some)),
             ArithOp::Mul => try_zip(a, b, |a, b| finite(a * b).map(Some)),
-            ArithOp::Div => {
-                try_zip(a, b, |a, b| if *b == 0.0 { Ok(None) } else { finite(a / b).map(Some) })
-            }
+            ArithOp::Div => try_zip(a, b, |a, b| {
+                if *b == 0.0 {
+                    Ok(None)
+                } else {
+                    finite(a / b).map(Some)
+                }
+            }),
             ArithOp::Rem => unreachable!("the operands of % are ints"),
         }?),
         (Column::Str(a), Column::Str(b)) => {
@@ -339,7 +390,9 @@ fn arithmetic(op: ArithOp, ty: Type, left_ty: Type, left: &Column, right: &Colum
 fn substring(text: &str, start: i64, count: i64) -> &str {
     let skip = |text: &str, chars: i64| {
         let chars = usize::try_from(chars).unwrap_or(0);
-        text.char_indices().nth(chars).map_or(text.len(), |(at, _)| at)
+        text.char_indices()
+            .nth(chars)
+            .map_or(text.len(), |(at, _)| at)
     };
     let rest = &text[skip(text, start)..];
     &rest[..skip(rest, count)]
@@ -352,7 +405,13 @@ fn extreme(left: &Column, right: &Column, right_wins: fn(Ordering) -> bool) -> C
         right: &[Option<T>],
         takes_right: impl Fn(&T, &T) -> bool,
     ) -> Vec<Option<T>> {
-        zip(left, right, |a, b| if takes_right(a, b) { b.clone() } else { a.clone() })
+        zip(left, right, |a, b| {
+            if takes_right(a, b) {
+                b.clone()
+            } else {
+                a.clone()
+            }
+        })
     }
     match (left, right) {
         (Column::Int(a), Column::Int(b)) => Column::Int(pick(a, b, |a, b| right_wins(b.cmp(a)))),
@@ -383,7 +442,9 @@ fn call(function: Function, ty: Type, arguments: &[&Column]) -> Result<Column> {
         }
         (Function::Substr, [Column::Str(s), Column::Int(starts), Column::Int(counts)]) => {
             let ranges = zip(starts, counts, |start, count| (*start, *count));
-            Column::Str(zip(s, &ranges, |s, (start, count)| substring(s, *start, *count).into()))
+            Column::Str(zip(s, &ranges, |s, (start, count)| {
+                substring(s, *start, *count).into()
+            }))
         }
         (Function::Contains, [Column::Str(s), Column::Str(t)]) => {
             Column::Bool(zip(s, t, |s, t| s.contains(&**t)))
@@ -397,7 +458,11 @@ fn call(function: Function, ty: Type, arguments: &[&Column]) -> Result<Column> {
         (Function::Replace, [Column::Str(s), Column::Str(a), Column::Str(b)]) => {
             let changes = zip(a, b, |a, b| (a.clone(), b.clone()));
             Column::Str(zip(s, &changes, |s, (a, b)| {
-                if a.is_empty() { s.clone() } else { s.replace(&**a, b).into() }
+                if a.is_empty() {
+                    s.clone()
+                } else {
+                    s.replace(&**a, b).into()
+                }
             }))
         }
         (Function::Text, [column @ Column::Str(_)]) => (*column).clone(),
@@ -415,16 +480,22 @@ fn call(function: Function, ty: Type, arguments: &[&Column]) -> Result<Column> {
             // The bounds are exact: 2^63 is the first float that is too large.
             let limit = -(i64::MIN as f64);
             Column::Int(try_map(v, |v| {
-                if (-limit..limit).contains(v) { Ok(*v as i64) } else { Err(Error::Overflow) }
+                if (-limit..limit).contains(v) {
+                    Ok(*v as i64)
+                } else {
+                    Err(Error::Overflow)
+                }
             })?)
         }
         (Function::Abs, [Column::Int(v)]) => {
             Column::Int(try_map(v, |v| v.checked_abs().ok_or(Error::Overflow))?)
         }
         (Function::Abs, [Column::Float(v)]) => Column::Float(map(v, |v| v.abs())),
-        (Function::Sqrt, [Column::Float(v)]) => {
-            Column::Float(v.iter().map(|v| v.filter(|v| *v >= 0.0).map(f64::sqrt)).collect())
-        }
+        (Function::Sqrt, [Column::Float(v)]) => Column::Float(
+            v.iter()
+                .map(|v| v.filter(|v| *v >= 0.0).map(f64::sqrt))
+                .collect(),
+        ),
         (Function::Least, [a, b]) => extreme(a, b, Ordering::is_lt),
         (Function::Greatest, [a, b]) => extreme(a, b, Ordering::is_gt),
         _ => unreachable!("the types of arguments are checked before any row is read"),

@@ -18,6 +18,7 @@ from footer import Footer
 from footer import Limits
 from footer import RowGroup
 
+
 public def stored[T](result: own Result[T, io.Error]) -> Result[T, Fault]:
     """A file operation's result with this program's error."""
     match own result:
@@ -76,7 +77,10 @@ public def write_table(table: Table, path: str, group: int64) -> Result[Written,
 
 
 def make_chunk(
-    column: Column, start: int64, end: int64, offset: int64
+    column: Column,
+    start: int64,
+    end: int64,
+    offset: int64,
 ) -> Result[Body, Fault]:
     """The stored bytes of the rows from `start` to `end`, and their entry in
     the footer."""
@@ -145,7 +149,7 @@ def limits_of(cells: Cells) -> Limits:
 
 def start_of(text: list[uint8]) -> list[uint8]:
     """The part of a text that a chunk entry holds."""
-    return text[0 : min(len(text), footer.TEXT_LIMIT)]
+    return text[0:min(len(text), footer.TEXT_LIMIT)]
 
 
 # Reading.
@@ -181,7 +185,10 @@ public def open_file(path: str) -> Result[Stored, Fault]:
 
 
 public def read_column(
-    file: mut fs.File, chunk: Chunk, type: Type, rows: int64
+    file: mut fs.File,
+    chunk: Chunk,
+    type: Type,
+    rows: int64,
 ) -> Result[Column, Fault]:
     """The values of one chunk, checked against its checksum."""
     if rows < 0 or chunk.nulls > rows:
@@ -216,7 +223,11 @@ public def read_column(
     return Result.Ok(dense.take(order))
 
 
-def read_part(file: mut fs.File, offset: int64, size: int64) -> Result[list[uint8], Fault]:
+def read_part(
+    file: mut fs.File,
+    offset: int64,
+    size: int64,
+) -> Result[list[uint8], Fault]:
     """`size` bytes of a file from `offset`."""
     if size == 0:
         return Result.Ok([])

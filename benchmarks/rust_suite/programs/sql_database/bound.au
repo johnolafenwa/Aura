@@ -119,7 +119,9 @@ public def last_slot(expression: Bound) -> int64:
             return max(index, -1)
         case Bound.Unary(_, operand):
             return last_slot(operand)
-        case Bound.And(sides) | Bound.Or(sides) | Bound.Concat(sides) | Bound.Like(sides):
+        case Bound.And(sides) | Bound.Or(sides) | Bound.Concat(sides) | Bound.Like(
+            sides
+        ):
             return max(last_slot(sides.left), last_slot(sides.right))
         case Bound.Arithmetic(_, sides):
             return max(last_slot(sides.left), last_slot(sides.right))
@@ -208,7 +210,10 @@ public def copied(expression: Bound) -> Bound:
             )
         case Bound.InList(test):
             return Bound.InList(
-                BoundMembership(operand=copied(test.operand), items=copied_list(test.items))
+                BoundMembership(
+                    operand=copied(test.operand),
+                    items=copied_list(test.items),
+                )
             )
         case Bound.InQuery(test):
             return Bound.InQuery(
@@ -217,7 +222,9 @@ public def copied(expression: Bound) -> Bound:
         case Bound.Case(cases):
             mut arms: list[BoundArm] = []
             for arm in cases.arms:
-                arms.append(BoundArm(condition=copied(arm.condition), result=copied(arm.result)))
+                arms.append(
+                    BoundArm(condition=copied(arm.condition), result=copied(arm.result))
+                )
             return Bound.Case(
                 BoundCases(
                     subject=copied_option(cases.subject),
@@ -226,7 +233,9 @@ public def copied(expression: Bound) -> Bound:
                 )
             )
         case Bound.Cast(cast):
-            return Bound.Cast(BoundConversion(operand=copied(cast.operand), kind=cast.kind))
+            return Bound.Cast(
+                BoundConversion(operand=copied(cast.operand), kind=cast.kind)
+            )
         case Bound.Call(call):
             return Bound.Call(
                 BoundCall(function=call.function, arguments=copied_list(call.arguments))

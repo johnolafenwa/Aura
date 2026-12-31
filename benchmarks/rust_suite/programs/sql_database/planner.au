@@ -64,7 +64,9 @@ public class Scope:
     aggregates: list[Aggregate]
 
     def add(mut self, name: str, columns: own list[str]):
-        self.sources.append(ScopeSource(name=name.clone(), columns=columns, first=self.width))
+        self.sources.append(
+            ScopeSource(name=name.clone(), columns=columns, first=self.width)
+        )
         self.visible = len(self.sources)
         self.width += len(self.sources[-1].columns)
         while len(self.used) < self.width:
@@ -184,7 +186,9 @@ public class Planner:
                 both = try self.bind_pair(sides, scope, catalog)
                 return Result.Ok(Bound.Compare(relation, both))
             case Expr.Concat(sides):
-                return Result.Ok(Bound.Concat(try self.bind_pair(sides, scope, catalog)))
+                return Result.Ok(
+                    Bound.Concat(try self.bind_pair(sides, scope, catalog))
+                )
             case Expr.Like(sides):
                 return Result.Ok(Bound.Like(try self.bind_pair(sides, scope, catalog)))
             case Expr.Between(interval):
@@ -197,10 +201,16 @@ public class Planner:
             case Expr.InList(test):
                 operand = try self.bind(test.operand, scope, catalog)
                 items = try self.bind_all(test.items, scope, catalog)
-                return Result.Ok(Bound.InList(BoundMembership(operand=operand, items=items)))
+                return Result.Ok(
+                    Bound.InList(BoundMembership(operand=operand, items=items))
+                )
             case Expr.InQuery(test):
                 operand = try self.bind(test.operand, scope, catalog)
-                query = try self.add_subquery(test.query, Purpose.ForMembership, catalog)
+                query = try self.add_subquery(
+                    test.query,
+                    Purpose.ForMembership,
+                    catalog,
+                )
                 return Result.Ok(
                     Bound.InQuery(BoundQueryMembership(operand=operand, query=query))
                 )
@@ -214,7 +224,9 @@ public class Planner:
                 return self.bind_cases(cases, scope, catalog)
             case Expr.Cast(cast):
                 operand = try self.bind(cast.operand, scope, catalog)
-                return Result.Ok(Bound.Cast(BoundConversion(operand=operand, kind=cast.kind)))
+                return Result.Ok(
+                    Bound.Cast(BoundConversion(operand=operand, kind=cast.kind))
+                )
             case Expr.Call(call):
                 return self.bind_call(call, scope, catalog)
 
@@ -262,7 +274,9 @@ public class Planner:
             result = try self.bind(arm.result, scope, catalog)
             arms.append(BoundArm(condition=condition, result=result))
         otherwise = try self.bind_optional(cases.otherwise, scope, catalog)
-        return Result.Ok(Bound.Case(BoundCases(subject=subject, arms=arms, otherwise=otherwise)))
+        return Result.Ok(
+            Bound.Case(BoundCases(subject=subject, arms=arms, otherwise=otherwise))
+        )
 
     def bind_call(
         mut self,
@@ -274,7 +288,9 @@ public class Planner:
         if summary is None:
             function = try bound.function_named(call.name, len(call.arguments))
             arguments = try self.bind_all(call.arguments, scope, catalog)
-            return Result.Ok(Bound.Call(BoundCall(function=function, arguments=arguments)))
+            return Result.Ok(
+                Bound.Call(BoundCall(function=function, arguments=arguments))
+            )
         if not scope.allows_aggregates:
             return Result.Err(Fault.Aggregate)
         mut argument = Bound.Constant(Value.Null)
@@ -304,7 +320,11 @@ public class Planner:
 
     # Queries.
 
-    public def plan_query(mut self, query: Query, catalog: Catalog) -> Result[Plan, Fault]:
+    public def plan_query(
+        mut self,
+        query: Query,
+        catalog: Catalog,
+    ) -> Result[Plan, Fault]:
         mut selects: list[SelectPlan] = []
         mut names: list[str] = []
         mut order: list[SortKey] = []
@@ -665,7 +685,7 @@ def place_conditions(
         mut rows = reading.rows
         match mut rows:
             case Rows.Table(table):
-                table.used = scope.used[first : first + width]
+                table.used = scope.used[first:first + width]
             case Rows.Derived(_):
                 pass
         mut access = Access.Scan
@@ -717,7 +737,11 @@ def flipped(relation: Relation) -> Relation:
         case Relation.Unequal: Relation.Unequal
 
 
-def find_candidates(conditions: list[Bound], first: int64, width: int64) -> list[Candidate]:
+def find_candidates(
+    conditions: list[Bound],
+    first: int64,
+    width: int64,
+) -> list[Candidate]:
     """The conditions that can find rows of the source whose slots start at
     `first`, from the values of the sources before it."""
     mut found: list[Candidate] = []
@@ -728,10 +752,20 @@ def find_candidates(conditions: list[Bound], first: int64, width: int64) -> list
                     consider(sides.left, relation, sides.right, first, width, found)
             case Bound.Between(interval):
                 consider(
-                    interval.operand, Relation.GreaterEqual, interval.low, first, width, found
+                    interval.operand,
+                    Relation.GreaterEqual,
+                    interval.low,
+                    first,
+                    width,
+                    found,
                 )
                 consider(
-                    interval.operand, Relation.LessEqual, interval.high, first, width, found
+                    interval.operand,
+                    Relation.LessEqual,
+                    interval.high,
+                    first,
+                    width,
+                    found,
                 )
             case _:
                 pass
@@ -750,12 +784,18 @@ def consider(
     the other is known before it."""
     column = own_column(left, first, width)
     if column >= 0 and bound.last_slot(right) < first:
-        found.append(Candidate(column=column, relation=relation, value=bound.copied(right)))
+        found.append(
+            Candidate(column=column, relation=relation, value=bound.copied(right))
+        )
         return
     other = own_column(right, first, width)
     if other >= 0 and bound.last_slot(left) < first:
         found.append(
-            Candidate(column=other, relation=flipped(relation), value=bound.copied(left))
+            Candidate(
+                column=other,
+                relation=flipped(relation),
+                value=bound.copied(left),
+            )
         )
 
 
@@ -806,7 +846,12 @@ def limits(candidates: list[Candidate], column: int64) -> Limits:
     return Limits(low=low, high=high)
 
 
-def access_path(table: Table, conditions: list[Bound], place: int64, first: int64) -> Access:
+def access_path(
+    table: Table,
+    conditions: list[Bound],
+    place: int64,
+    first: int64,
+) -> Access:
     """The first rule of SPEC.md section 8 that applies to a stored table."""
     candidates = find_candidates(conditions, first, len(table.columns))
     if candidates.is_empty():
@@ -829,7 +874,10 @@ def leading_equalities(index: Index, candidates: list[Candidate]) -> int64:
     """How many of the index's first columns have a value."""
     ensures 0 <= result and result <= len(index.columns)
     mut count = 0
-    while count < len(index.columns) and equality(candidates, index.columns[count]) >= 0:
+    while count < len(index.columns) and equality(
+        candidates,
+        index.columns[count],
+    ) >= 0:
         invariant 0 <= count and count <= len(index.columns)
         decreases len(index.columns) - count
         count += 1
@@ -887,9 +935,14 @@ def joined_path(candidates: list[Candidate], place: int64) -> Access:
     mut keys: list[HashKey] = []
     if place > 0:
         for candidate in candidates:
-            if candidate.relation == Relation.Equal and bound.last_slot(candidate.value) >= 0:
+            if candidate.relation == Relation.Equal and bound.last_slot(
+                candidate.value
+            ) >= 0:
                 keys.append(
-                    HashKey(column=candidate.column, value=bound.copied(candidate.value))
+                    HashKey(
+                        column=candidate.column,
+                        value=bound.copied(candidate.value),
+                    )
                 )
     if keys.is_empty():
         return Access.Scan

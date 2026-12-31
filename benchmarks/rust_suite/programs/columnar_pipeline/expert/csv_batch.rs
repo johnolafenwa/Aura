@@ -50,11 +50,15 @@ fn marks_avx2(block: &[u8; 64]) -> Marks {
         [0, 32].map(|at| unsafe { _mm256_loadu_si256(block.as_ptr().add(at).cast()) });
     let marks = |byte: u8| {
         let byte = _mm256_set1_epi8(byte as i8);
-        let [low, high] = [low, high]
-            .map(|part| _mm256_movemask_epi8(_mm256_cmpeq_epi8(part, byte)) as u32);
+        let [low, high] =
+            [low, high].map(|part| _mm256_movemask_epi8(_mm256_cmpeq_epi8(part, byte)) as u32);
         u64::from(low) | u64::from(high) << 32
     };
-    Marks { commas: marks(b','), lines: marks(b'\n'), quotes: marks(b'"') }
+    Marks {
+        commas: marks(b','),
+        lines: marks(b'\n'),
+        quotes: marks(b'"'),
+    }
 }
 
 impl Marks {
@@ -83,22 +87,33 @@ impl Marks {
                     quotes |= marks(b'"');
                 }
             }
-            Marks { commas, lines, quotes }
+            Marks {
+                commas,
+                lines,
+                quotes,
+            }
         }
         #[cfg(not(target_arch = "x86_64"))]
         {
             const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
             let marks = |byte: u8| {
-                block.chunks_exact(8).enumerate().fold(0, |all, (index, word)| {
-                    let word = u64::from_le_bytes(word.try_into().expect("8 bytes"));
-                    let other = word ^ (u64::from(byte) * 0x0101_0101_0101_0101);
-                    // The high bit of each byte that is zero in `other`.
-                    let equal = !(((other & LOW) + LOW) | other | LOW);
-                    let bits = (equal >> 7).wrapping_mul(0x0102_0408_1020_4080) >> 56;
-                    all | bits << (8 * index)
-                })
+                block
+                    .chunks_exact(8)
+                    .enumerate()
+                    .fold(0, |all, (index, word)| {
+                        let word = u64::from_le_bytes(word.try_into().expect("8 bytes"));
+                        let other = word ^ (u64::from(byte) * 0x0101_0101_0101_0101);
+                        // The high bit of each byte that is zero in `other`.
+                        let equal = !(((other & LOW) + LOW) | other | LOW);
+                        let bits = (equal >> 7).wrapping_mul(0x0102_0408_1020_4080) >> 56;
+                        all | bits << (8 * index)
+                    })
             };
-            Marks { commas: marks(b','), lines: marks(b'\n'), quotes: marks(b'"') }
+            Marks {
+                commas: marks(b','),
+                lines: marks(b'\n'),
+                quotes: marks(b'"'),
+            }
         }
     }
 }
@@ -135,7 +150,10 @@ impl Quotes {
         self.inside = (inside as i64 >> 63) as u64;
         self.may_open = (separators | closes) >> 63;
         self.closed = closes >> 63;
-        (inside, opens & !may_open | after_close & !(separators | opens))
+        (
+            inside,
+            opens & !may_open | after_close & !(separators | opens),
+        )
     }
 }
 
@@ -162,7 +180,10 @@ fn find_ends_in<const HAS_AVX2: bool>(
     columns: usize,
     ends: &mut Vec<u32>,
 ) -> usize {
-    let mut quotes = Quotes { may_open: 1, ..Quotes::default() };
+    let mut quotes = Quotes {
+        may_open: 1,
+        ..Quotes::default()
+    };
     let most = 1 + BATCH_ROWS * columns;
     ends.clear();
     ends.reserve(most + 72);
@@ -202,7 +223,9 @@ fn find_ends_in<const HAS_AVX2: bool>(
         while lines != 0 {
             let line = lines.trailing_zeros();
             let fields = before + (separators & ((1 << line) - 1)).count_ones() as usize;
-            if fields != (rows + 1) * columns || columns == 1 && is_empty_line(bytes, start, &ends[rows..]) {
+            if fields != (rows + 1) * columns
+                || columns == 1 && is_empty_line(bytes, start, &ends[rows..])
+            {
                 return rows;
             }
             rows += 1;
@@ -222,7 +245,10 @@ fn find_ends_in<const HAS_AVX2: bool>(
 /// null only when there are other fields.
 #[inline(never)]
 fn is_empty_line(bytes: &[u8], start: usize, ends: &[u32]) -> bool {
-    matches!(&bytes[start + ends[0] as usize..start + ends[1] as usize], b"\n" | b"\r\n")
+    matches!(
+        &bytes[start + ends[0] as usize..start + ends[1] as usize],
+        b"\n" | b"\r\n"
+    )
 }
 
 /// Which kind of number a column holds.
@@ -284,13 +310,17 @@ unsafe fn read_numbers_avx2(
             // the last one highest, and what shows that they are not digits.
             let digits = |first: usize, lengths: __m128i| {
                 let word = |index: usize| {
-                    let start = *batch.ends.as_ptr().add((row + first + index) * stride + column);
+                    let start = *batch
+                        .ends
+                        .as_ptr()
+                        .add((row + first + index) * stride + column);
                     text.add(start as usize).cast::<i64>().read_unaligned()
                 };
                 let words = _mm256_setr_epi64x(word(0), word(1), word(2), word(3));
                 let bits = _mm256_slli_epi64::<3>(_mm256_cvtepi32_epi64(lengths));
                 // A shift of 64 bits gives 0, so nothing is left of a null.
-                let words = _mm256_sllv_epi64(words, _mm256_sub_epi64(_mm256_set1_epi64x(64), bits));
+                let words =
+                    _mm256_sllv_epi64(words, _mm256_sub_epi64(_mm256_set1_epi64x(64), bits));
                 if kind == Number::Int {
                     let filler = _mm256_srlv_epi64(zeros, bits);
                     let digits = _mm256_xor_si256(_mm256_or_si256(words, filler), zeros);
@@ -305,7 +335,10 @@ unsafe fn read_numbers_avx2(
                 let before = _mm256_and_si256(words, _mm256_set1_epi64x(0xff_ffff_ffff));
                 let words = _mm256_or_si256(after, _mm256_slli_epi64::<8>(before));
                 let used = _mm256_sub_epi64(bits, _mm256_set1_epi64x(8));
-                let filler = _mm256_or_si256(_mm256_srlv_epi64(zeros, used), _mm256_and_si256(is_null, zeros));
+                let filler = _mm256_or_si256(
+                    _mm256_srlv_epi64(zeros, used),
+                    _mm256_and_si256(is_null, zeros),
+                );
                 let digits = _mm256_xor_si256(_mm256_or_si256(words, filler), zeros);
                 let bad = _mm256_or_si256(
                     _mm256_subs_epu8(digits, _mm256_set1_epi8(9)),
@@ -313,7 +346,12 @@ unsafe fn read_numbers_avx2(
                 );
                 (digits, bad)
             };
-            let halves = |all: __m256i| (_mm256_castsi256_si128(all), _mm256_extracti128_si256::<1>(all));
+            let halves = |all: __m256i| {
+                (
+                    _mm256_castsi256_si128(all),
+                    _mm256_extracti128_si256::<1>(all),
+                )
+            };
             let (low_lengths, high_lengths) = halves(lengths);
             let (low, low_bad) = digits(0, low_lengths);
             let (high, high_bad) = digits(4, high_lengths);
@@ -344,7 +382,14 @@ unsafe fn read_numbers_avx2(
 impl<'a> Batch<'a> {
     pub fn new(bytes: &'a [u8], text_len: usize, columns: usize) -> Self {
         assert!(bytes.len() >= text_len + PADDING);
-        Batch { bytes, text_len, columns, start: 0, ends: Vec::new(), rows: 0 }
+        Batch {
+            bytes,
+            text_len,
+            columns,
+            start: 0,
+            ends: Vec::new(),
+            rows: 0,
+        }
     }
 
     /// Finds the plain records from a position on, up to one that is not or up
@@ -401,7 +446,11 @@ impl<'a> Batch<'a> {
                 // SAFETY: the processor has AVX2, and the caller has made room.
                 row = unsafe { read_numbers_avx2(self, column, row, kind, valid, values) };
             }
-            let end = if cfg!(target_arch = "x86_64") { row + 8 } else { self.rows };
+            let end = if cfg!(target_arch = "x86_64") {
+                row + 8
+            } else {
+                self.rows
+            };
             let rows = row..end.min(self.rows);
             row = rows.end;
             match kind {
@@ -485,7 +534,13 @@ impl<'a> Field<'a> {
     fn load<const N: usize>(self) -> [u8; N] {
         const { assert!(N <= PADDING) };
         // SAFETY: a field starts in the text, and `PADDING` bytes follow that.
-        unsafe { self.text.as_ptr().add(self.start).cast::<[u8; N]>().read_unaligned() }
+        unsafe {
+            self.text
+                .as_ptr()
+                .add(self.start)
+                .cast::<[u8; N]>()
+                .read_unaligned()
+        }
     }
 
     /// The first bytes of at most 8, moved to the top, with zeros below them.
@@ -493,14 +548,22 @@ impl<'a> Field<'a> {
     fn top_word(self) -> u64 {
         let length = self.end - self.start;
         let word = u64::from_le_bytes(self.load());
-        if length == 0 { 0 } else { word << ((64 - 8 * length) & 63) }
+        if length == 0 {
+            0
+        } else {
+            word << ((64 - 8 * length) & 63)
+        }
     }
 
     /// The part between quotes, for types that have none in their text form.
     #[inline(always)]
     pub fn without_quotes(self) -> Field<'a> {
         if self.load::<1>() == *b"\"" && self.end > self.start {
-            return Field { start: self.start + 1, end: self.end - 1, ..self };
+            return Field {
+                start: self.start + 1,
+                end: self.end - 1,
+                ..self
+            };
         }
         self
     }
@@ -508,7 +571,13 @@ impl<'a> Field<'a> {
     #[inline(always)]
     fn without_sign(self) -> (bool, Field<'a>) {
         let negative = self.load::<1>() == *b"-" && self.end > self.start;
-        (negative, Field { start: self.start + usize::from(negative), ..self })
+        (
+            negative,
+            Field {
+                start: self.start + usize::from(negative),
+                ..self
+            },
+        )
     }
 
     #[inline(always)]
@@ -521,7 +590,10 @@ impl<'a> Field<'a> {
         // A sign alone is no number, and the caller knows an empty field.
         let filler = ASCII_ZEROS.checked_shr(8 * length as u32).unwrap_or(0);
         let (value, is_right) = eight_digits(digits.top_word() | filler);
-        (if negative { -value } else { value }, is_right & (length > 0))
+        (
+            if negative { -value } else { value },
+            is_right & (length > 0),
+        )
     }
 
     #[inline(always)]
@@ -539,7 +611,10 @@ impl<'a> Field<'a> {
         let count = length.saturating_sub(1);
         let filler = ASCII_ZEROS.checked_shr(8 * count as u32).unwrap_or(0);
         let (value, is_right) = eight_digits(joined | filler);
-        (if negative { -value } else { value }, is_right & (length > 3))
+        (
+            if negative { -value } else { value },
+            is_right & (length > 3),
+        )
     }
 
     #[inline(always)]
@@ -562,8 +637,7 @@ impl<'a> Field<'a> {
         let length = self.end - self.start;
         let word = u64::from_le_bytes(self.load());
         let is_true = (length == 4) & (word as u32 == u32::from_le_bytes(*b"true"));
-        let is_false =
-            (length == 5) & (word << 24 == u64::from_le_bytes(*b"\0\0\0false"));
+        let is_false = (length == 5) & (word << 24 == u64::from_le_bytes(*b"\0\0\0false"));
         (u8::from(is_true), is_true | is_false)
     }
 
@@ -571,7 +645,11 @@ impl<'a> Field<'a> {
     pub fn text(self, arena: &'a Arena) -> &'a str {
         let text = self.str();
         // An empty field has a separator there.
-        if self.load::<1>() == *b"\"" { unquoted(text, arena) } else { text }
+        if self.load::<1>() == *b"\"" {
+            unquoted(text, arena)
+        } else {
+            text
+        }
     }
 }
 

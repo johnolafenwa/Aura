@@ -31,7 +31,10 @@ public class Frame:
 
 
 public def make_frame(
-    columns: list[Column], by: list[int64], order_keys: list[SortKey], rows: int64
+    columns: list[Column],
+    by: list[int64],
+    order_keys: list[SortKey],
+    rows: int64,
 ) -> Frame:
     partitions = groups.group_rows(columns, by, rows)
     mut order = sorting.sorted_rows(columns, order_keys, rows)
@@ -51,9 +54,7 @@ def row_numbers(frame: Frame) -> Column:
             number = 0
         number += 1
         found[frame.order[place]] = number
-    return Column(
-        type=Type.Int, present=[true] * len(found), cells=Cells.Whole(found)
-    )
+    return Column(type=Type.Int, present=[true] * len(found), cells=Cells.Whole(found))
 
 
 def ranks(frame: Frame) -> Column:
@@ -70,9 +71,7 @@ def ranks(frame: Frame) -> Column:
             rank = number + 1
         number += 1
         found[row] = rank
-    return Column(
-        type=Type.Int, present=[true] * len(found), cells=Cells.Whole(found)
-    )
+    return Column(type=Type.Int, present=[true] * len(found), cells=Cells.Whole(found))
 
 
 public def place_values(motion: Motion, frame: Frame) -> Column:
@@ -83,7 +82,10 @@ public def place_values(motion: Motion, frame: Frame) -> Column:
 
 
 public def move_values(
-    motion: Motion, shift: int64, operand: Column, frame: Frame
+    motion: Motion,
+    shift: int64,
+    operand: Column,
+    frame: Frame,
 ) -> Result[Column, Fault]:
     """The window functions that have an operand."""
     match motion:

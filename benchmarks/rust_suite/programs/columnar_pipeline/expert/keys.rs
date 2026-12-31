@@ -33,13 +33,18 @@ fn range(vector: &Vector, values: &[i64]) -> Option<(i64, i64)> {
             .iter()
             .enumerate()
             .filter(|(row, _)| vector.is_valid(*row))
-            .fold((i64::MAX, i64::MIN), |(low, high), (_, v)| (low.min(*v), high.max(*v))),
+            .fold((i64::MAX, i64::MIN), |(low, high), (_, v)| {
+                (low.min(*v), high.max(*v))
+            }),
     };
     (low <= high).then_some((low, high))
 }
 
 pub fn whole(column: &Column, rows: usize) -> Vector<'_> {
-    column.read(Rows::Range { start: 0, count: rows })
+    column.read(Rows::Range {
+        start: 0,
+        count: rows,
+    })
 }
 
 /// Equal floats have equal bits after this, also 0.0 and -0.0.
@@ -51,7 +56,10 @@ pub fn codes(column: &Column, rows: usize) -> Codes {
     if let Some(picked) = &column.picked {
         // Each entry of a dictionary needs only one look.
         if column.block.len() <= rows {
-            let entries = Column { block: column.block.clone(), picked: None };
+            let entries = Column {
+                block: column.block.clone(),
+                picked: None,
+            };
             let mut entries = codes(&entries, column.block.len());
             let null = entries.null.unwrap_or(entries.count as u32);
             if picked.has_missing {
@@ -60,8 +68,10 @@ pub fn codes(column: &Column, rows: usize) -> Codes {
                 let code = |row: &u32| entries.of.get(*row as usize).copied().unwrap_or(null);
                 entries.of = picked.rows[..rows].iter().map(code).collect();
             } else {
-                entries.of =
-                    picked.rows[..rows].iter().map(|row| entries.of[*row as usize]).collect();
+                entries.of = picked.rows[..rows]
+                    .iter()
+                    .map(|row| entries.of[*row as usize])
+                    .collect();
             }
             return entries;
         }
@@ -79,16 +89,30 @@ pub fn codes(column: &Column, rows: usize) -> Codes {
                 (of, span as usize + 1)
             } else {
                 let mut numbers = IntNumbers::new();
-                (values.iter().map(|v| numbers.number(*v as u64)).collect(), numbers.count())
+                (
+                    values.iter().map(|v| numbers.number(*v as u64)).collect(),
+                    numbers.count(),
+                )
             }
         }
-        Values::Bool(values) => {
-            (values.to_slice(rows).iter().map(|v| u32::from(*v)).collect(), 2)
-        }
+        Values::Bool(values) => (
+            values
+                .to_slice(rows)
+                .iter()
+                .map(|v| u32::from(*v))
+                .collect(),
+            2,
+        ),
         Values::Float(values) => {
             let mut numbers = IntNumbers::new();
             let values = values.to_slice(rows);
-            (values.iter().map(|v| numbers.number(float_bits(*v))).collect(), numbers.count())
+            (
+                values
+                    .iter()
+                    .map(|v| numbers.number(float_bits(*v)))
+                    .collect(),
+                numbers.count(),
+            )
         }
         Values::Str(values) => {
             let mut numbers = TextNumbers::new();
@@ -96,7 +120,11 @@ pub fn codes(column: &Column, rows: usize) -> Codes {
         }
     };
     if !has_nulls {
-        return Codes { of, count, null: None };
+        return Codes {
+            of,
+            count,
+            null: None,
+        };
     }
     let null = count as u32;
     for (row, code) in of.iter_mut().enumerate() {
@@ -104,7 +132,11 @@ pub fn codes(column: &Column, rows: usize) -> Codes {
             *code = null;
         }
     }
-    Codes { of, count: count + 1, null: Some(null) }
+    Codes {
+        of,
+        count: count + 1,
+        null: Some(null),
+    }
 }
 
 /// Numbers the pairs of two codes.
@@ -114,11 +146,19 @@ fn combine(mut first: Codes, second: &Codes, rows: usize) -> Codes {
     let pairs = first.of.iter_mut().zip(&second.of);
     if count <= table_limit(rows) {
         pairs.for_each(|(a, b)| *a = *a * width as u32 + b);
-        return Codes { of: first.of, count: count as usize, null: None };
+        return Codes {
+            of: first.of,
+            count: count as usize,
+            null: None,
+        };
     }
     let mut numbers = IntNumbers::new();
     pairs.for_each(|(a, b)| *a = numbers.number(u64::from(*a) * width + u64::from(*b)));
-    Codes { of: first.of, count: numbers.count(), null: None }
+    Codes {
+        of: first.of,
+        count: numbers.count(),
+        null: None,
+    }
 }
 
 /// Which group each row is in. Groups are numbered in order of appearance.
@@ -139,7 +179,10 @@ pub fn group<'a>(keys: impl IntoIterator<Item = &'a Column>, rows: usize) -> Gro
         });
     }
     let Some(Codes { mut of, count, .. }) = combined else {
-        return Groups { of: vec![0; rows], first_rows: Vec::new() };
+        return Groups {
+            of: vec![0; rows],
+            first_rows: Vec::new(),
+        };
     };
     let mut numbers = vec![NO_ROW; count];
     let mut first_rows = Vec::new();
@@ -166,10 +209,16 @@ pub fn join_codes(left: &Column, left_rows: usize, right: &Column, right_rows: u
     if let Some(picked) = &left.picked {
         // Each entry of a dictionary needs only one look.
         if left.block.len() <= left_rows {
-            let entries = Column { block: left.block.clone(), picked: None };
+            let entries = Column {
+                block: left.block.clone(),
+                picked: None,
+            };
             let codes = join_codes(&entries, left.block.len(), right, right_rows);
             let code = |row: &u32| codes.left.get(*row as usize).copied().unwrap_or(NO_ROW);
-            return JoinCodes { left: picked.rows[..left_rows].iter().map(code).collect(), ..codes };
+            return JoinCodes {
+                left: picked.rows[..left_rows].iter().map(code).collect(),
+                ..codes
+            };
         }
     }
     let left = whole(left, left_rows);
@@ -182,7 +231,11 @@ pub fn join_codes(left: &Column, left_rows: usize, right: &Column, right_rows: u
             if span < table_limit(right_rows) {
                 let code = |v: &i64| {
                     let offset = v.wrapping_sub(low) as u64;
-                    if offset <= span { offset as u32 } else { NO_ROW }
+                    if offset <= span {
+                        offset as u32
+                    } else {
+                        NO_ROW
+                    }
                 };
                 return JoinCodes {
                     left: without_nulls(a.iter().map(code).collect(), &left),
@@ -190,12 +243,26 @@ pub fn join_codes(left: &Column, left_rows: usize, right: &Column, right_rows: u
                     count: span as usize + 1,
                 };
             }
-            number_join(&left, &right, a.iter().map(|v| *v as u64), b.iter().map(|v| *v as u64))
+            number_join(
+                &left,
+                &right,
+                a.iter().map(|v| *v as u64),
+                b.iter().map(|v| *v as u64),
+            )
         }
         (Values::Bool(a), Values::Bool(b)) => JoinCodes {
-            left: without_nulls(a.to_slice(left_rows).iter().map(|v| u32::from(*v)).collect(), &left),
+            left: without_nulls(
+                a.to_slice(left_rows)
+                    .iter()
+                    .map(|v| u32::from(*v))
+                    .collect(),
+                &left,
+            ),
             right: without_nulls(
-                b.to_slice(right_rows).iter().map(|v| u32::from(*v)).collect(),
+                b.to_slice(right_rows)
+                    .iter()
+                    .map(|v| u32::from(*v))
+                    .collect(),
                 &right,
             ),
             count: 2,
@@ -228,7 +295,9 @@ fn number_join(
 ) -> JoinCodes {
     let mut numbers = IntNumbers::new();
     let b = right_keys.map(|key| numbers.number(key)).collect();
-    let a = left_keys.map(|key| numbers.get(key).unwrap_or(NO_ROW)).collect();
+    let a = left_keys
+        .map(|key| numbers.get(key).unwrap_or(NO_ROW))
+        .collect();
     JoinCodes {
         left: without_nulls(a, left),
         right: without_nulls(b, right),
@@ -250,13 +319,20 @@ fn without_nulls(mut codes: Vec<u32>, vector: &Vector) -> Vec<u32> {
 /// Numbers the pairs of two key columns.
 pub fn combine_joins(first: JoinCodes, second: &JoinCodes) -> JoinCodes {
     let pair = |(a, b): (&u32, &u32)| {
-        (*a != NO_ROW && *b != NO_ROW)
-            .then(|| u64::from(*a) * second.count as u64 + u64::from(*b))
+        (*a != NO_ROW && *b != NO_ROW).then(|| u64::from(*a) * second.count as u64 + u64::from(*b))
     };
     let mut numbers = IntNumbers::new();
     let right = first.right.iter().zip(&second.right).map(pair);
-    let right = right.map(|key| key.map_or(NO_ROW, |key| numbers.number(key))).collect();
+    let right = right
+        .map(|key| key.map_or(NO_ROW, |key| numbers.number(key)))
+        .collect();
     let left = first.left.iter().zip(&second.left).map(pair);
-    let left = left.map(|key| key.and_then(|key| numbers.get(key)).unwrap_or(NO_ROW)).collect();
-    JoinCodes { left, right, count: numbers.count() }
+    let left = left
+        .map(|key| key.and_then(|key| numbers.get(key)).unwrap_or(NO_ROW))
+        .collect();
+    JoinCodes {
+        left,
+        right,
+        count: numbers.count(),
+    }
 }

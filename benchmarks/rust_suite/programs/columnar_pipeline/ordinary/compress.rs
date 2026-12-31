@@ -51,7 +51,9 @@ pub fn decompress(stored: &[u8], length: usize) -> Result<Vec<u8>> {
         }
         let distance = usize::from(reader.u16()?);
         let count = usize::try_from(copied).ok().and_then(|n| n.checked_add(3));
-        let count = count.filter(|n| body.len() + n <= length).ok_or(Error::Corrupt)?;
+        let count = count
+            .filter(|n| body.len() + n <= length)
+            .ok_or(Error::Corrupt)?;
         if distance == 0 || distance > body.len() {
             return Err(Error::Corrupt);
         }
@@ -65,5 +67,9 @@ pub fn decompress(stored: &[u8], length: usize) -> Result<Vec<u8>> {
             }
         }
     }
-    if body.len() == length && reader.is_empty() { Ok(body) } else { Err(Error::Corrupt) }
+    if body.len() == length && reader.is_empty() {
+        Ok(body)
+    } else {
+        Err(Error::Corrupt)
+    }
 }

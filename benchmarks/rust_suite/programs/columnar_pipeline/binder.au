@@ -121,10 +121,14 @@ public def bind(expression: Expr, shape: Shape) -> Result[Typed, Fault]:
             type = literal.type
             if type is None:
                 return Result.Err(Fault.Type)
-            return Result.Ok(Typed(type=type, form=Form.Constant(copied_cell(literal.cell))))
+            return Result.Ok(
+                Typed(type=type, form=Form.Constant(copied_cell(literal.cell)))
+            )
         case Expr.Name(name):
             position = try shape.position(name)
-            return Result.Ok(Typed(type=shape.types[position], form=Form.Column(position)))
+            return Result.Ok(
+                Typed(type=shape.types[position], form=Form.Column(position))
+            )
         case Expr.Negate(operand):
             return bind_negation(operand, shape)
         case Expr.Not(operand):
@@ -214,7 +218,9 @@ def bind_sides(sides: Pair, shape: Shape) -> Result[Sides, Fault]:
     type = common_type(left.type, right.type)
     if type is None:
         return Result.Err(Fault.Type)
-    return Result.Ok(Sides(left=try converted(left, type), right=try converted(right, type)))
+    return Result.Ok(
+        Sides(left=try converted(left, type), right=try converted(right, type))
+    )
 
 
 def bind_negation(operand: Expr, shape: Shape) -> Result[Typed, Fault]:
@@ -226,7 +232,11 @@ def bind_negation(operand: Expr, shape: Shape) -> Result[Typed, Fault]:
     return Result.Ok(apply(type, Function.Negate, value))
 
 
-def bind_arithmetic(operator: Operator, sides: Pair, shape: Shape) -> Result[Typed, Fault]:
+def bind_arithmetic(
+    operator: Operator,
+    sides: Pair,
+    shape: Shape,
+) -> Result[Typed, Fault]:
     # Dates have their own rules, since the two sides differ.
     if operator == Operator.Add or operator == Operator.Subtract:
         if not is_null(sides.left):
@@ -243,7 +253,9 @@ def bind_arithmetic(operator: Operator, sides: Pair, shape: Shape) -> Result[Typ
                 left=try converted(both.left, Type.Float),
                 right=try converted(both.right, Type.Float),
             )
-            return Result.Ok(Typed(type=Type.Float, form=Form.Arithmetic(operator, floats)))
+            return Result.Ok(
+                Typed(type=Type.Float, form=Form.Arithmetic(operator, floats))
+            )
         case Operator.Remainder:
             if type != Type.Int:
                 return Result.Err(Fault.Type)
@@ -253,7 +265,9 @@ def bind_arithmetic(operator: Operator, sides: Pair, shape: Shape) -> Result[Typ
         case Operator.Subtract:
             # Here a date can only stand after a `null`.
             if type == Type.Date:
-                return Result.Ok(Typed(type=Type.Int, form=Form.Arithmetic(operator, both)))
+                return Result.Ok(
+                    Typed(type=Type.Int, form=Form.Arithmetic(operator, both))
+                )
             if not is_number(type):
                 return Result.Err(Fault.Type)
         case Operator.Multiply:
@@ -263,7 +277,10 @@ def bind_arithmetic(operator: Operator, sides: Pair, shape: Shape) -> Result[Typ
 
 
 def bind_date_arithmetic(
-    operator: Operator, left: own Typed, right: Expr, shape: Shape
+    operator: Operator,
+    left: own Typed,
+    right: Expr,
+    shape: Shape,
 ) -> Result[Typed, Fault]:
     """A date with days added or taken away, or the days between two dates."""
     if is_null(right):
@@ -301,7 +318,11 @@ def bind_between(interval: Interval, shape: Shape) -> Result[Typed, Fault]:
     return Result.Ok(Typed(type=Type.Bool, form=Form.Between(bounds)))
 
 
-def widened(known: Type | None, expression: Expr, shape: Shape) -> Result[Type | None, Fault]:
+def widened(
+    known: Type | None,
+    expression: Expr,
+    shape: Shape,
+) -> Result[Type | None, Fault]:
     """The common type of what came before and one more expression."""
     if is_null(expression):
         return Result.Ok(known)
@@ -506,11 +527,20 @@ public def bind_aggregate(definition: Named, shape: Shape) -> Result[Aggregate, 
             return Result.Err(Fault.Type)
 
 
-def bind_aggregate_call(name: str, call: Call, shape: Shape) -> Result[Aggregate, Fault]:
+def bind_aggregate_call(
+    name: str,
+    call: Call,
+    shape: Shape,
+) -> Result[Aggregate, Fault]:
     count = len(call.arguments)
     if call.name == "count" and count == 0:
         return Result.Ok(
-            Aggregate(name=name.clone(), summary=Summary.Rows, operand=None, type=Type.Int)
+            Aggregate(
+                name=name.clone(),
+                summary=Summary.Rows,
+                operand=None,
+                type=Type.Int,
+            )
         )
     known: Summary | None = match call.name:
         case "count": Summary.Count
@@ -563,7 +593,11 @@ public def bind_window(definition: Named, shape: Shape) -> Result[WindowColumn, 
             return Result.Err(Fault.Type)
 
 
-def bind_window_call(name: str, call: Call, shape: Shape) -> Result[WindowColumn, Fault]:
+def bind_window_call(
+    name: str,
+    call: Call,
+    shape: Shape,
+) -> Result[WindowColumn, Fault]:
     count = len(call.arguments)
     known: Motion | None = match call.name:
         case "row_number": Motion.RowNumber
@@ -578,7 +612,13 @@ def bind_window_call(name: str, call: Call, shape: Shape) -> Result[WindowColumn
         if count != 0:
             return Result.Err(Fault.Type)
         return Result.Ok(
-            WindowColumn(name=name.clone(), motion=known, operand=None, shift=0, type=Type.Int)
+            WindowColumn(
+                name=name.clone(),
+                motion=known,
+                operand=None,
+                shift=0,
+                type=Type.Int,
+            )
         )
     mut shift = 0
     if known == Motion.Shift:
@@ -597,7 +637,13 @@ def bind_window_call(name: str, call: Call, shape: Shape) -> Result[WindowColumn
     if known != Motion.Shift and not is_number(type):
         return Result.Err(Fault.Type)
     return Result.Ok(
-        WindowColumn(name=name.clone(), motion=known, operand=operand, shift=shift, type=type)
+        WindowColumn(
+            name=name.clone(),
+            motion=known,
+            operand=operand,
+            shift=shift,
+            type=type,
+        )
     )
 
 

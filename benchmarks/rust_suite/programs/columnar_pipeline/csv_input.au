@@ -134,7 +134,12 @@ def without_pairs(bytes: list[uint8]) -> list[uint8]:
     return found
 
 
-def field_cell(data: list[uint8], field: Field, type: Type, required: bool) -> Cell | None:
+def field_cell(
+    data: list[uint8],
+    field: Field,
+    type: Type,
+    required: bool,
+) -> Cell | None:
     """The value of a field, or None when it does not fit its column."""
     # Every field is inside the data. The verifier cannot know that of the
     # elements of a list, so this check is what lets it prove the calls below.
@@ -173,7 +178,11 @@ def number_cell(number: int64 | None) -> Cell | None:
     return Cell.Whole(number)
 
 
-def read_cells(data: list[uint8], fields: list[Field], schema: Schema) -> list[Cell] | None:
+def read_cells(
+    data: list[uint8],
+    fields: list[Field],
+    schema: Schema,
+) -> list[Cell] | None:
     """The values of a record, or None when it must be rejected."""
     if len(fields) != len(schema.types):
         return None

@@ -24,7 +24,9 @@ public class Selection:
         if self.is_all:
             return Selection(count=len(places), is_all=false, rows=places.copy())
         return Selection(
-            count=len(places), is_all=false, rows=[self.rows[place] for place in places]
+            count=len(places),
+            is_all=false,
+            rows=[self.rows[place] for place in places],
         )
 
 
@@ -60,7 +62,9 @@ public def places_of(wanted: list[bool]) -> list[int64]:
 
 
 public def evaluate(
-    value: Typed, columns: list[Column], selection: Selection
+    value: Typed,
+    columns: list[Column],
+    selection: Selection,
 ) -> Result[Column, Fault]:
     """One value for each selected row."""
     match value.form:
@@ -110,16 +114,27 @@ public def evaluate(
 
 def certain(values: own list[bool]) -> Column:
     """A `bool` column without nulls."""
-    return Column(type=Type.Bool, present=[true] * len(values), cells=Cells.Flags(values))
+    return Column(
+        type=Type.Bool,
+        present=[true] * len(values),
+        cells=Cells.Flags(values),
+    )
 
 
 def opposite(column: Column) -> Column:
     found = [not value for value in truths(column)]
-    return Column(type=Type.Bool, present=column.present.copy(), cells=Cells.Flags(found))
+    return Column(
+        type=Type.Bool,
+        present=column.present.copy(),
+        cells=Cells.Flags(found),
+    )
 
 
 def evaluate_logic(
-    sides: Sides, columns: list[Column], selection: Selection, decider: bool
+    sides: Sides,
+    columns: list[Column],
+    selection: Selection,
+    decider: bool,
 ) -> Result[Column, Fault]:
     """`and`, which a false side decides, or `or`, which a true one does. The
     right side is evaluated only where the left does not decide."""
@@ -147,7 +162,10 @@ def evaluate_logic(
 
 
 def evaluate_choice(
-    choice: Choice, type: Type, columns: list[Column], selection: Selection
+    choice: Choice,
+    type: Type,
+    columns: list[Column],
+    selection: Selection,
 ) -> Result[Column, Fault]:
     """`if(c, a, b)`. Each branch is evaluated only for its own rows."""
     chosen = flags(try evaluate(choice.condition, columns, selection))
@@ -173,7 +191,10 @@ def evaluate_choice(
 
 
 def evaluate_first(
-    arguments: list[Typed], type: Type, columns: list[Column], selection: Selection
+    arguments: list[Typed],
+    type: Type,
+    columns: list[Column],
+    selection: Selection,
 ) -> Result[Column, Fault]:
     """`coalesce`. Each argument is evaluated for the rows that are still
     null after those before it."""

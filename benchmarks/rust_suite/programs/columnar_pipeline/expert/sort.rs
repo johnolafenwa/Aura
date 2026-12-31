@@ -26,14 +26,19 @@ pub fn compare_rows(vector: &Vector, a: usize, b: usize) -> Ordering {
 /// How the values of a key become ranks that order like them. 0 is null.
 enum Ranks {
     /// The distance from the smallest value.
-    Int { low: i64 },
+    Int {
+        low: i64,
+    },
     Bool,
     Float,
     /// The ranks of a dictionary's entries.
     Entries(Vec<u32>),
     /// Only the first bytes, so equal ranks tell nothing. When entries of a
     /// dictionary are picked, this has the ranks of those.
-    TextStart { bytes: u32, entries: Option<Vec<u128>> },
+    TextStart {
+        bytes: u32,
+        entries: Option<Vec<u128>>,
+    },
 }
 
 struct RankedKey<'a> {
@@ -70,7 +75,12 @@ impl<'a> RankedKey<'a> {
                 (width(u128::from(span) + 1), Ranks::Int { low })
             }
         };
-        (bits <= free).then_some(RankedKey { column, descending, bits, ranks })
+        (bits <= free).then_some(RankedKey {
+            column,
+            descending,
+            bits,
+            ranks,
+        })
     }
 
     fn is_exact(&self) -> bool {
@@ -79,26 +89,41 @@ impl<'a> RankedKey<'a> {
 
     /// Puts the ranks of a block of rows below what `packed` has.
     fn pack(&self, start: usize, packed: &mut [u128]) {
-        let rows = Rows::Range { start, count: packed.len() };
+        let rows = Rows::Range {
+            start,
+            count: packed.len(),
+        };
         if let (Ranks::Entries(ranks), Some(picked)) = (&self.ranks, &self.column.picked) {
             let entries = &picked.rows[start..start + packed.len()];
             return self.put(packed, |index| u128::from(ranks[entries[index] as usize]));
         }
-        if let (Ranks::TextStart { entries: Some(ranks), .. }, Some(picked)) =
-            (&self.ranks, &self.column.picked)
+        if let (
+            Ranks::TextStart {
+                entries: Some(ranks),
+                ..
+            },
+            Some(picked),
+        ) = (&self.ranks, &self.column.picked)
         {
             let entries = &picked.rows[start..start + packed.len()];
             // A row without an entry is null.
-            return self.put(packed, |index| ranks.get(entries[index] as usize).copied().unwrap_or(0));
+            return self.put(packed, |index| {
+                ranks.get(entries[index] as usize).copied().unwrap_or(0)
+            });
         }
         let vector = self.column.read(rows);
         let rank = |rank: u128, index: usize| if vector.is_valid(index) { rank } else { 0 };
         match (&self.ranks, &vector.values) {
             (Ranks::Int { low }, Values::Int(values)) => self.put(packed, |index| {
-                rank(u128::from(values.get(index).wrapping_sub(*low) as u64) + 1, index)
+                rank(
+                    u128::from(values.get(index).wrapping_sub(*low) as u64) + 1,
+                    index,
+                )
             }),
             (Ranks::Bool, Values::Bool(values)) => {
-                self.put(packed, |index| rank(u128::from(values.get(index)) + 1, index));
+                self.put(packed, |index| {
+                    rank(u128::from(values.get(index)) + 1, index)
+                });
             }
             (Ranks::Float, Values::Float(values)) => self.put(packed, |index| {
                 // The bits of finite floats in the order of their values.
@@ -107,7 +132,9 @@ impl<'a> RankedKey<'a> {
                 rank(u128::from(ordered as u64 ^ 1 << 63) + 1, index)
             }),
             (Ranks::TextStart { bytes, .. }, Values::Str(values)) => {
-                self.put(packed, |index| rank(start_rank(values.get(index), *bytes), index));
+                self.put(packed, |index| {
+                    rank(start_rank(values.get(index), *bytes), index)
+                });
             }
             _ => unreachable!("the ranks are made for the type"),
         }
@@ -115,7 +142,11 @@ impl<'a> RankedKey<'a> {
 
     #[inline(always)]
     fn put(&self, packed: &mut [u128], rank: impl Fn(usize) -> u128) {
-        let flip = if self.descending { (1u128 << self.bits) - 1 } else { 0 };
+        let flip = if self.descending {
+            (1u128 << self.bits) - 1
+        } else {
+            0
+        };
         for (index, packed) in packed.iter_mut().enumerate() {
             *packed = *packed << self.bits | (rank(index) ^ flip);
         }
@@ -153,7 +184,13 @@ fn start_ranks(column: &Column, rows: usize, bytes: u32) -> Option<Vec<u128>> {
     match &column.block.data {
         Data::Str(texts) if column.block.valid.is_none() && texts.spans().len() <= rows => {
             debug_assert!(picked.rows.len() >= rows);
-            Some(texts.spans().iter().map(|text| start_rank(text, bytes)).collect())
+            Some(
+                texts
+                    .spans()
+                    .iter()
+                    .map(|text| start_rank(text, bytes))
+                    .collect(),
+            )
         }
         _ => None,
     }
@@ -169,7 +206,11 @@ fn range(column: &Column, rows: usize) -> (i64, i64) {
             (low, high) = (low.min(value), high.max(value));
         }
     }
-    if low <= high { (low, high) } else { (0, 0) }
+    if low <= high {
+        (low, high)
+    } else {
+        (0, 0)
+    }
 }
 
 /// The rank of each entry of a dictionary, from 1, and the largest. Gives
@@ -180,7 +221,10 @@ fn entry_ranks(column: &Column, rows: usize) -> Option<(Vec<u32>, u32)> {
     if picked.has_missing || entries == 0 || entries >= rows / 4 {
         return None;
     }
-    let entry_column = Column { block: column.block.clone(), picked: None };
+    let entry_column = Column {
+        block: column.block.clone(),
+        picked: None,
+    };
     let vector = whole(&entry_column, entries);
     let mut order: Vec<usize> = (0..entries).collect();
     order.sort_unstable_by(|a, b| compare_rows(&vector, *a, *b));
@@ -218,7 +262,9 @@ pub fn sort_rows(
     let mut open = keys;
     while let [key, rest @ ..] = open {
         let column = &columns[key.column];
-        let Some(next) = RankedKey::new(column, rows, key.descending, free) else { break };
+        let Some(next) = RankedKey::new(column, rows, key.descending, free) else {
+            break;
+        };
         free -= next.bits;
         let is_exact = next.is_exact();
         ranked.push(next);
@@ -237,7 +283,11 @@ pub fn sort_rows(
             for key in open {
                 let ordering = compare_rows(&columns[key.column].read(Rows::These(&pair)), 0, 1);
                 if ordering.is_ne() {
-                    return if key.descending { ordering.reverse() } else { ordering };
+                    return if key.descending {
+                        ordering.reverse()
+                    } else {
+                        ordering
+                    };
                 }
             }
             a.cmp(b)
@@ -246,7 +296,11 @@ pub fn sort_rows(
 
     // With a limit, only rows that may be among the first are kept. The bound
     // is the last of those at some earlier point.
-    let most = if limit < rows / 4 { (2 * limit).max(4 * BLOCK_ROWS) } else { usize::MAX };
+    let most = if limit < rows / 4 {
+        (2 * limit).max(4 * BLOCK_ROWS)
+    } else {
+        usize::MAX
+    };
     let mut kept: Vec<u128> = Vec::with_capacity(rows.min(most.saturating_add(BLOCK_ROWS)));
     let mut bound = u128::MAX;
     let mut block = [0u128; BLOCK_ROWS];
@@ -255,7 +309,10 @@ pub fn sort_rows(
         match groups {
             None => block.fill(0),
             Some((of, _)) => {
-                block.iter_mut().zip(&of[start..]).for_each(|(b, of)| *b = u128::from(*of));
+                block
+                    .iter_mut()
+                    .zip(&of[start..])
+                    .for_each(|(b, of)| *b = u128::from(*of));
             }
         }
         ranked.iter().for_each(|key| key.pack(start, block));

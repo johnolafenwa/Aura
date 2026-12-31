@@ -122,7 +122,9 @@ impl Expr {
                 found.push(index);
             }
         }
-        self.operands().into_iter().for_each(|operand| operand.columns(found));
+        self.operands()
+            .into_iter()
+            .for_each(|operand| operand.columns(found));
     }
 
     /// The same expression with column `from` numbered 0.
@@ -155,7 +157,11 @@ impl Expr {
 }
 
 pub fn finite(value: f64) -> Result<f64> {
-    if value.is_finite() { Ok(value) } else { Err(Error::Overflow) }
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(Error::Overflow)
+    }
 }
 
 /// Converts a constant number of type `from` to the wider type `to`.

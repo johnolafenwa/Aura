@@ -48,10 +48,10 @@ public def compress(data: list[uint8]) -> list[uint8]:
         table[slot] = at
         # An entry that is not an earlier position was never set.
         if (
-            candidate < 0
-            or candidate >= at
-            or at - candidate > 65535
-            or binary.u32_at(data, candidate) != word
+            candidate < 0 or candidate >= at or at - candidate > 65535 or binary.u32_at(
+                data,
+                candidate,
+            ) != word
         ):
             at += 1
             continue
@@ -66,7 +66,10 @@ public def compress(data: list[uint8]) -> list[uint8]:
     return found
 
 
-public def decompress(stored: own list[uint8], size: int64) -> Result[list[uint8], Fault]:
+public def decompress(
+    stored: own list[uint8],
+    size: int64,
+) -> Result[list[uint8], Fault]:
     """The body, which must have `size` bytes."""
     mut cursor = Cursor(data=stored, at=0)
     mut found: list[uint8] = []

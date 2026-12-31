@@ -202,8 +202,25 @@ def join(
     if depth >= len(select.sources):
         return sink.take(select, row, answers)
     matched = match select.sources[depth].rows:
-        case Rows.Table(table): try join_table(pager, select, inputs, depth, table, row, answers, sink)
-        case Rows.Derived(_): try join_input(pager, select, inputs, depth, row, answers, sink)
+        case Rows.Table(table): try join_table(
+            pager,
+            select,
+            inputs,
+            depth,
+            table,
+            row,
+            answers,
+            sink,
+        )
+        case Rows.Derived(_): try join_input(
+            pager,
+            select,
+            inputs,
+            depth,
+            row,
+            answers,
+            sink,
+        )
     view source = select.sources[depth]
     if matched or not source.is_left:
         return Result.Ok(None)

@@ -127,7 +127,11 @@ def new_counters() -> Counters:
     return Counters(groups_read=0, groups_skipped=0, chunks_read=0)
 
 
-def write_source(source: Source, path: str, group: int64) -> Result[store.Written, Fault]:
+def write_source(
+    source: Source,
+    path: str,
+    group: int64,
+) -> Result[store.Written, Fault]:
     match source:
         case Source.Memory(table):
             return store.write_table(table, path, group)

@@ -6,7 +6,10 @@ use crate::expr::{convert, Expr, ExprKind, Function};
 use crate::value::{Field, Type, Value};
 
 pub fn column_index(schema: &[Field], name: &str) -> Result<usize> {
-    schema.iter().position(|field| field.name == name).ok_or(Error::NoSuchColumn)
+    schema
+        .iter()
+        .position(|field| field.name == name)
+        .ok_or(Error::NoSuchColumn)
 }
 
 /// A bound expression, or a `null` whose type depends on the context.
@@ -49,7 +52,13 @@ impl Bound {
     }
 
     fn number(self) -> Result<Expr> {
-        self.typed().and_then(|expr| if expr.ty.is_number() { Ok(expr) } else { Err(Error::Type) })
+        self.typed().and_then(|expr| {
+            if expr.ty.is_number() {
+                Ok(expr)
+            } else {
+                Err(Error::Type)
+            }
+        })
     }
 }
 
@@ -129,9 +138,14 @@ fn bind_any(expr: &ast::Expr, schema: &[Field]) -> Result<Bound> {
             let inner = any(inner)?;
             let item_types = items.iter().map(|item| Some(item.ty()));
             let ty = common_type(item_types.chain([inner.ty()]))?;
-            let items = items.iter().map(|item| convert(constant(item), item.ty(), ty));
+            let items = items
+                .iter()
+                .map(|item| convert(constant(item), item.ty(), ty));
             let items = items.collect::<Result<_>>()?;
-            new(Type::Bool, ExprKind::In(Box::new(inner.convert_to(ty)), items))
+            new(
+                Type::Bool,
+                ExprKind::In(Box::new(inner.convert_to(ty)), items),
+            )
         }
         ast::Expr::Between(inner, low, high) => {
             let (inner, low, high) = (any(inner)?, any(low)?, any(high)?);
@@ -152,9 +166,11 @@ fn bind_arithmetic(op: ArithOp, left: Bound, right: Bound) -> Result<Expr> {
         | (ArithOp::Add, Some(Type::Date), None) => {
             (Type::Date, left.typed()?, right.expect(Type::Int)?)
         }
-        (ArithOp::Sub, Some(Type::Date), _) | (ArithOp::Sub, _, Some(Type::Date)) => {
-            (Type::Int, left.expect(Type::Date)?, right.expect(Type::Date)?)
-        }
+        (ArithOp::Sub, Some(Type::Date), _) | (ArithOp::Sub, _, Some(Type::Date)) => (
+            Type::Int,
+            left.expect(Type::Date)?,
+            right.expect(Type::Date)?,
+        ),
         (ArithOp::Rem, a, b) => {
             common_type([a, b])?;
             (Type::Int, left.expect(Type::Int)?, right.expect(Type::Int)?)
@@ -170,7 +186,10 @@ fn bind_arithmetic(op: ArithOp, left: Bound, right: Bound) -> Result<Expr> {
             (ty, left.convert_to(ty), right.convert_to(ty))
         }
     };
-    Ok(new(ty, ExprKind::Arith(op, Box::new(left), Box::new(right))))
+    Ok(new(
+        ty,
+        ExprKind::Arith(op, Box::new(left), Box::new(right)),
+    ))
 }
 
 fn bind_call(name: &str, arguments: Result<Vec<Bound>>) -> Result<Expr> {
@@ -199,8 +218,14 @@ fn bind_call(name: &str, arguments: Result<Vec<Bound>>) -> Result<Expr> {
         if arguments.len() != types.len() {
             return Err(Error::Type);
         }
-        let arguments = arguments.into_iter().zip(types).map(|(bound, &ty)| bound.expect(ty));
-        return Ok(new(ty, ExprKind::Call(function, arguments.collect::<Result<_>>()?)));
+        let arguments = arguments
+            .into_iter()
+            .zip(types)
+            .map(|(bound, &ty)| bound.expect(ty));
+        return Ok(new(
+            ty,
+            ExprKind::Call(function, arguments.collect::<Result<_>>()?),
+        ));
     }
 
     match name {
@@ -252,7 +277,10 @@ fn exactly<const N: usize>(arguments: Vec<Bound>) -> Result<[Bound; N]> {
 fn unified_call(function: Function, first: Option<Expr>, values: Vec<Bound>) -> Result<Expr> {
     let ty = common_type(values.iter().map(Bound::ty))?;
     let values = values.into_iter().map(|value| value.convert_to(ty));
-    Ok(new(ty, ExprKind::Call(function, first.into_iter().chain(values).collect())))
+    Ok(new(
+        ty,
+        ExprKind::Call(function, first.into_iter().chain(values).collect()),
+    ))
 }
 
 /// An aggregate of a group, a total or a partition.
@@ -297,9 +325,29 @@ impl WindowFunction {
 }
 
 const SCALAR_FUNCTIONS: [&str; 23] = [
-    "year", "month", "day", "weekday", "month_start", "length", "lower", "upper", "substr",
-    "contains", "starts_with", "ends_with", "replace", "text", "int", "dec", "float", "abs",
-    "sqrt", "least", "greatest", "coalesce", "if",
+    "year",
+    "month",
+    "day",
+    "weekday",
+    "month_start",
+    "length",
+    "lower",
+    "upper",
+    "substr",
+    "contains",
+    "starts_with",
+    "ends_with",
+    "replace",
+    "text",
+    "int",
+    "dec",
+    "float",
+    "abs",
+    "sqrt",
+    "least",
+    "greatest",
+    "coalesce",
+    "if",
 ];
 
 /// The call that must stand where an aggregate or a window function is
@@ -327,7 +375,11 @@ pub fn bind_aggregate(expr: &ast::Expr, schema: &[Field]) -> Result<Aggregate> {
     };
     let argument = match arguments {
         [] if function == AggregateFunction::Count => {
-            return Ok(Aggregate { function, argument: None, ty: Type::Int });
+            return Ok(Aggregate {
+                function,
+                argument: None,
+                ty: Type::Int,
+            });
         }
         [argument] => bind(argument, schema)?,
         _ => return Err(Error::Type),
@@ -340,7 +392,11 @@ pub fn bind_aggregate(expr: &ast::Expr, schema: &[Field]) -> Result<Aggregate> {
         AggregateFunction::Min | AggregateFunction::Max if argument.ty != Type::Bool => argument.ty,
         _ => return Err(Error::Type),
     };
-    Ok(Aggregate { function, argument: Some(argument), ty })
+    Ok(Aggregate {
+        function,
+        argument: Some(argument),
+        ty,
+    })
 }
 
 pub fn bind_window(expr: &ast::Expr, schema: &[Field]) -> Result<WindowFunction> {
@@ -355,7 +411,11 @@ pub fn bind_window(expr: &ast::Expr, schema: &[Field]) -> Result<WindowFunction>
             } else {
                 let ty = argument.ty;
                 let function = AggregateFunction::Sum;
-                WindowFunction::Total(Aggregate { function, argument: Some(argument), ty })
+                WindowFunction::Total(Aggregate {
+                    function,
+                    argument: Some(argument),
+                    ty,
+                })
             })
         }
         ("lag" | "lead", [argument, ast::Expr::Literal(Literal::Int(distance))])
@@ -368,4 +428,3 @@ pub fn bind_window(expr: &ast::Expr, schema: &[Field]) -> Result<WindowFunction>
         _ => Err(Error::NoSuchFunction),
     }
 }
-

@@ -14,11 +14,20 @@ use crate::value::{Text, Type, Value};
 const COUNTRIES: [&str; 10] = ["FR", "DE", "NG", "JP", "PE", "NO", "EG", "EC", "AU", "CA"];
 const SEGMENTS: [&str; 3] = ["retail", "wholesale", "online"];
 const PRODUCTS: [&str; 10] = [
-    "lamp", "desk", "chair", "shelf", "clock", "mirror", "carpet", "stool", "\"table, round\"",
+    "lamp",
+    "desk",
+    "chair",
+    "shelf",
+    "clock",
+    "mirror",
+    "carpet",
+    "stool",
+    "\"table, round\"",
     "\"sofa \"\"XL\"\"\"",
 ];
-const WORDS: [&str; 8] =
-    ["fast", "late", "gift", "bulk", "fragile", "return", "repeat", "urgent"];
+const WORDS: [&str; 8] = [
+    "fast", "late", "gift", "bulk", "fragile", "return", "repeat", "urgent",
+];
 
 const SCRIPT: &str = r#"
 read "customers.csv" (id int required, country str required, segment str, joined date, credit dec) as customers;
@@ -105,17 +114,25 @@ fn events_csv(rows: u64, customers: u64, rng: &mut Rng) -> String {
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(14_695_981_039_346_656_037, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(1_099_511_628_211)
-    })
+    bytes
+        .iter()
+        .fold(14_695_981_039_346_656_037, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(1_099_511_628_211)
+        })
 }
 
 /// Runs the benchmark in `dir` and gives its result line.
 pub fn run(rows: u64, dir: &Path) -> io::Result<String> {
     let mut rng = Rng(41);
     let customers = rows / 50 + 10;
-    fs::write(dir.join("customers.csv"), customers_csv(customers, &mut rng))?;
-    fs::write(dir.join("events.csv"), events_csv(rows, customers, &mut rng))?;
+    fs::write(
+        dir.join("customers.csv"),
+        customers_csv(customers, &mut rng),
+    )?;
+    fs::write(
+        dir.join("events.csv"),
+        events_csv(rows, customers, &mut rng),
+    )?;
 
     let mut session = Session::new(dir);
     let output = session.run_script(SCRIPT);

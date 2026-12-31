@@ -52,12 +52,25 @@ pub enum Step {
     Derive(Vec<(usize, Expr)>),
     Join(Join),
     /// Without `keys` this is `agg`, which gives one row even for no rows.
-    Group { keys: Vec<usize>, aggregates: Vec<Aggregate> },
+    Group {
+        keys: Vec<usize>,
+        aggregates: Vec<Aggregate>,
+    },
     /// Without a limit this keeps all rows.
-    Sort { keys: Vec<Key>, limit: Option<usize> },
-    Limit { count: usize, offset: usize },
+    Sort {
+        keys: Vec<Key>,
+        limit: Option<usize>,
+    },
+    Limit {
+        count: usize,
+        offset: usize,
+    },
     Distinct(Vec<usize>),
-    Window { by: Vec<usize>, order: Vec<Key>, derive: Vec<(usize, WindowFunction)> },
+    Window {
+        by: Vec<usize>,
+        order: Vec<Key>,
+        derive: Vec<(usize, WindowFunction)>,
+    },
     Union(TableRef),
 }
 
@@ -78,7 +91,10 @@ pub struct Key {
 pub fn plan(pipeline: &Pipeline, tables: &Tables) -> Result<Plan> {
     let source = find_table(tables, &pipeline.source)?.clone();
     let mut schema = source.schema().clone();
-    let steps = pipeline.stages.iter().map(|stage| plan_stage(stage, &mut schema, tables));
+    let steps = pipeline
+        .stages
+        .iter()
+        .map(|stage| plan_stage(stage, &mut schema, tables));
     let mut steps = steps.collect::<Result<Vec<_>>>()?;
     // A sort only has to order the rows that a limit after it keeps.
     for index in 1..steps.len() {
@@ -123,11 +139,17 @@ fn plan_stage(stage: &Stage, schema: &mut Schema, tables: &Tables) -> Result<Ste
         Stage::Join { kind, table, on } => plan_join(*kind, table, on, schema, tables),
         Stage::Group { keys, aggregates } => plan_group(keys, aggregates, schema),
         Stage::Agg(aggregates) => plan_group(&[], aggregates, schema),
-        Stage::Sort(keys) => Ok(Step::Sort { keys: sort_keys(keys, schema)?, limit: None }),
+        Stage::Sort(keys) => Ok(Step::Sort {
+            keys: sort_keys(keys, schema)?,
+            limit: None,
+        }),
         Stage::Limit { count, offset } => {
             // More rows than memory can hold are all of them.
             let size = |n: i64| usize::try_from(n).unwrap_or(usize::MAX);
-            Ok(Step::Limit { count: size(*count), offset: size(*offset) })
+            Ok(Step::Limit {
+                count: size(*count),
+                offset: size(*offset),
+            })
         }
         Stage::Distinct(names) if names.is_empty() => {
             Ok(Step::Distinct((0..schema.len()).collect()))
@@ -142,7 +164,11 @@ fn plan_stage(stage: &Stage, schema: &mut Schema, tables: &Tables) -> Result<Ste
                 let function = bind_window(expr, &input)?;
                 derived.push((set_field(schema, name, function.ty()), function));
             }
-            Ok(Step::Window { by, order, derive: derived })
+            Ok(Step::Window {
+                by,
+                order,
+                derive: derived,
+            })
         }
         Stage::Union(name) => {
             let table = find_table(tables, name)?;
@@ -192,7 +218,13 @@ fn plan_join(
             right_columns.push(index);
         }
     }
-    Ok(Step::Join(Join { kind, right, left_keys, right_keys, right_columns }))
+    Ok(Step::Join(Join {
+        kind,
+        right,
+        left_keys,
+        right_keys,
+        right_columns,
+    }))
 }
 
 fn plan_group(keys: &[String], aggregates: &[Named], schema: &mut Schema) -> Result<Step> {
@@ -211,11 +243,17 @@ fn plan_group(keys: &[String], aggregates: &[Named], schema: &mut Schema) -> Res
         if has_field(&result, name) {
             return Err(Error::Duplicate);
         }
-        result.push(Field { name: name.clone(), ty: aggregate.ty });
+        result.push(Field {
+            name: name.clone(),
+            ty: aggregate.ty,
+        });
         bound.push(aggregate);
     }
     *schema = result;
-    Ok(Step::Group { keys, aggregates: bound })
+    Ok(Step::Group {
+        keys,
+        aggregates: bound,
+    })
 }
 
 pub fn has_field(schema: &[Field], name: &str) -> bool {
@@ -226,7 +264,10 @@ fn add_field(schema: &mut Schema, name: &str, expr: &Expr) -> Result<()> {
     if has_field(schema, name) {
         return Err(Error::Duplicate);
     }
-    schema.push(Field { name: name.to_string(), ty: expr.ty });
+    schema.push(Field {
+        name: name.to_string(),
+        ty: expr.ty,
+    });
     Ok(())
 }
 
@@ -237,17 +278,26 @@ fn set_field(schema: &mut Schema, name: &str, ty: crate::value::Type) -> usize {
         schema[index].ty = ty;
         return index;
     }
-    schema.push(Field { name: name.to_string(), ty });
+    schema.push(Field {
+        name: name.to_string(),
+        ty,
+    });
     schema.len() - 1
 }
 
 fn column_indexes(names: &[String], schema: &[Field]) -> Result<Vec<usize>> {
-    names.iter().map(|name| column_index(schema, name)).collect()
+    names
+        .iter()
+        .map(|name| column_index(schema, name))
+        .collect()
 }
 
 fn sort_keys(keys: &[SortKey], schema: &[Field]) -> Result<Vec<Key>> {
     let key = |key: &SortKey| {
-        Ok(Key { column: column_index(schema, &key.name)?, descending: key.descending })
+        Ok(Key {
+            column: column_index(schema, &key.name)?,
+            descending: key.descending,
+        })
     };
     keys.iter().map(key).collect()
 }

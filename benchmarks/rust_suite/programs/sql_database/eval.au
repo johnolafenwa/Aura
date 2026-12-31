@@ -146,7 +146,11 @@ def disjoined(left: Truth, right: Truth) -> Truth:
     return Truth.Unknown
 
 
-def both(sides: BoundPair, row: list[Value], answers: list[Answer]) -> Result[Value, Fault]:
+def both(
+    sides: BoundPair,
+    row: list[Value],
+    answers: list[Answer],
+) -> Result[Value, Fault]:
     left = try truth_of(sides.left, row, answers)
     if left == Truth.No:
         return Result.Ok(values.of_truth(left))
@@ -154,7 +158,11 @@ def both(sides: BoundPair, row: list[Value], answers: list[Answer]) -> Result[Va
     return Result.Ok(values.of_truth(conjoined(left, right)))
 
 
-def either(sides: BoundPair, row: list[Value], answers: list[Answer]) -> Result[Value, Fault]:
+def either(
+    sides: BoundPair,
+    row: list[Value],
+    answers: list[Answer],
+) -> Result[Value, Fault]:
     left = try truth_of(sides.left, row, answers)
     if left == Truth.Yes:
         return Result.Ok(values.of_truth(left))
@@ -286,7 +294,11 @@ def unary(operator: UnaryOperator, operand: Value) -> Result[Value, Fault]:
                     return Result.Err(Fault.Type)
 
 
-public def arithmetic(operator: Operator, left: Value, right: Value) -> Result[Value, Fault]:
+public def arithmetic(
+    operator: Operator,
+    left: Value,
+    right: Value,
+) -> Result[Value, Fault]:
     """`left operator right`. Two integers give an integer, and a decimal on
     either side makes both decimals."""
     if values.is_null(left) or values.is_null(right):
@@ -355,7 +367,9 @@ def converted(value: own Value, kind: ColumnType) -> Result[Value, Fault]:
     match value:
         case Value.Dec(number):
             if kind == ColumnType.Integer:
-                return Result.Ok(Value.Int(try numbers64.truncated_quotient(number, 100)))
+                return Result.Ok(
+                    Value.Int(try numbers64.truncated_quotient(number, 100))
+                )
         case Value.Text(text):
             return values.parse_number(text, kind)
         case _:
@@ -382,7 +396,11 @@ def integer_of(value: Value) -> Result[int64, Fault]:
             return Result.Err(Fault.Type)
 
 
-def called(call: BoundCall, row: list[Value], answers: list[Answer]) -> Result[Value, Fault]:
+def called(
+    call: BoundCall,
+    row: list[Value],
+    answers: list[Answer],
+) -> Result[Value, Fault]:
     if call.function == Function.Coalesce:
         for argument in call.arguments:
             value = try evaluate(argument, row, answers)
@@ -472,7 +490,7 @@ def part_of(text: str, start: int64, count: int64) -> str:
     first = max((start as int128) - 1, 0)
     if first >= end:
         return ""
-    return text[first as int64 : end as int64]
+    return text[first as int64:end as int64]
 
 
 def without_spaces(text: str) -> str:

@@ -26,7 +26,10 @@ struct Span {
 fn span(values: impl Iterator<Item = i64> + Clone) -> Span {
     let min = values.clone().min().unwrap_or(0);
     let max = values.max().unwrap_or(0);
-    Span { min, width: bit_width(max.wrapping_sub(min) as u64) }
+    Span {
+        min,
+        width: bit_width(max.wrapping_sub(min) as u64),
+    }
 }
 
 fn differences(values: &[i64]) -> impl Iterator<Item = i64> + Clone + '_ {
@@ -99,7 +102,10 @@ pub fn decode_ints(code: u8, reader: &mut ByteReader, count: usize) -> Result<Ve
             let min = reader.i64()?;
             let width = u32::from(reader.u8()?);
             let offsets = unpack(reader, count, width)?;
-            Ok(offsets.into_iter().map(|offset| min.wrapping_add(offset as i64)).collect())
+            Ok(offsets
+                .into_iter()
+                .map(|offset| min.wrapping_add(offset as i64))
+                .collect())
         }
         DELTAS if count >= 2 => {
             let mut value = reader.i64()?;
@@ -137,18 +143,24 @@ pub fn encode_texts(values: &[&str], out: &mut Vec<u8>) -> u8 {
         4 + distinct.iter().map(text_len).sum::<usize>() + packed_len(values.len(), width);
     if dictionary_len < values.iter().map(text_len).sum() {
         out.extend_from_slice(&(distinct.len() as u32).to_le_bytes());
-        distinct.iter().for_each(|value| put_text(out, value.as_bytes()));
+        distinct
+            .iter()
+            .for_each(|value| put_text(out, value.as_bytes()));
         pack(out, indexes, width);
         DICTIONARY
     } else {
-        values.iter().for_each(|value| put_text(out, value.as_bytes()));
+        values
+            .iter()
+            .for_each(|value| put_text(out, value.as_bytes()));
         TEXT
     }
 }
 
 pub fn decode_texts(code: u8, reader: &mut ByteReader, count: usize) -> Result<Vec<Rc<str>>> {
     let text = |reader: &mut ByteReader| -> Result<Rc<str>> {
-        Ok(std::str::from_utf8(reader.text()?).map_err(|_| Error::Corrupt)?.into())
+        Ok(std::str::from_utf8(reader.text()?)
+            .map_err(|_| Error::Corrupt)?
+            .into())
     };
     match code {
         DICTIONARY => {
@@ -156,9 +168,16 @@ pub fn decode_texts(code: u8, reader: &mut ByteReader, count: usize) -> Result<V
             if distinct == 0 || distinct > count {
                 return Err(Error::Corrupt);
             }
-            let dictionary = (0..distinct).map(|_| text(reader)).collect::<Result<Vec<_>>>()?;
+            let dictionary = (0..distinct)
+                .map(|_| text(reader))
+                .collect::<Result<Vec<_>>>()?;
             let indexes = unpack(reader, count, bit_width(distinct as u64 - 1))?;
-            let value = |index: u64| dictionary.get(index as usize).cloned().ok_or(Error::Corrupt);
+            let value = |index: u64| {
+                dictionary
+                    .get(index as usize)
+                    .cloned()
+                    .ok_or(Error::Corrupt)
+            };
             indexes.into_iter().map(value).collect()
         }
         TEXT => (0..count).map(|_| text(reader)).collect(),

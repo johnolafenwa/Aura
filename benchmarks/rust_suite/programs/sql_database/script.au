@@ -78,7 +78,10 @@ public def run_script(path: str, directory: str) -> Result[None, Fault]:
             text = found
         case Result.Err(_):
             return Result.Err(Fault.Io)
-    mut session = Session(directory=directory.clone(), database=try open_database(directory))
+    mut session = Session(
+        directory=directory.clone(),
+        database=try open_database(directory),
+    )
     mut waiting: list[str] = []
     for line in text.split("\n"):
         if waiting.is_empty():

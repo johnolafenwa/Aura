@@ -169,7 +169,9 @@ def is_digit(byte: uint8) -> bool:
 
 
 def starts_name(byte: uint8) -> bool:
-    return (byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90) or byte == UNDERSCORE
+    return (byte >= 97 and byte <= 122) or (
+        byte >= 65 and byte <= 90
+    ) or byte == UNDERSCORE
 
 
 def continues_name(byte: uint8) -> bool:
@@ -241,7 +243,9 @@ def read_number(data: list[uint8], start: int64) -> Result[Token, Fault]:
         at += 1
     if at + 1 >= len(data) or data[at] != POINT or not is_digit(data[at + 1]):
         number = try numbers64.fit(value)
-        return Result.Ok(Token(kind=Kind.Integer, text="", number=number, start=start, end=at))
+        return Result.Ok(
+            Token(kind=Kind.Integer, text="", number=number, start=start, end=at)
+        )
     at += 1
     first = at
     mut fraction: int128 = 0
@@ -255,7 +259,9 @@ def read_number(data: list[uint8], start: int64) -> Result[Token, Fault]:
     if at - first == 1:
         fraction *= 10
     number = try numbers64.fit(value * 100 + fraction)
-    return Result.Ok(Token(kind=Kind.Decimal, text="", number=number, start=start, end=at))
+    return Result.Ok(
+        Token(kind=Kind.Decimal, text="", number=number, start=start, end=at)
+    )
 
 
 def read_text(data: list[uint8], start: int64) -> Result[Token, Fault]:
@@ -276,7 +282,13 @@ def read_text(data: list[uint8], start: int64) -> Result[Token, Fault]:
             match own str.from_bytes(bytes):
                 case Result.Ok(text):
                     return Result.Ok(
-                        Token(kind=Kind.Text, text=text, number=0, start=start, end=at + 1)
+                        Token(
+                            kind=Kind.Text,
+                            text=text,
+                            number=0,
+                            start=start,
+                            end=at + 1,
+                        )
                     )
                 case Result.Err(_):
                     return Result.Err(Fault.Syntax)
@@ -341,7 +353,9 @@ public def split(text: str) -> Result[list[Token], Fault]:
         if starts_name(byte):
             end = name_end(data, at)
             name = lower_text(data, at, end)
-            found.append(Token(kind=word_kind(name), text=name, number=0, start=at, end=end))
+            found.append(
+                Token(kind=word_kind(name), text=name, number=0, start=at, end=end)
+            )
             at = end
         elif is_digit(byte):
             token = try read_number(data, at)
@@ -363,5 +377,7 @@ public def split(text: str) -> Result[list[Token], Fault]:
         if at < 0 or at > len(data):
             return Result.Err(Fault.Syntax)
         at = skip_space(data, at)
-    found.append(Token(kind=Kind.End, text="", number=0, start=len(data), end=len(data)))
+    found.append(
+        Token(kind=Kind.End, text="", number=0, start=len(data), end=len(data))
+    )
     return Result.Ok(found)

@@ -4,8 +4,9 @@ use crate::ast::*;
 use crate::error::{Error, Result};
 use crate::lexer::Token;
 
-const KEYWORDS: [&str; 10] =
-    ["and", "or", "not", "in", "between", "is", "null", "true", "false", "as"];
+const KEYWORDS: [&str; 10] = [
+    "and", "or", "not", "in", "between", "is", "null", "true", "false", "as",
+];
 
 pub fn parse_statement(tokens: Vec<Token>) -> Result<Statement> {
     let mut parser = Parser { tokens, pos: 0 };
@@ -51,11 +52,19 @@ impl Parser {
     }
 
     fn expect_symbol(&mut self, symbol: &'static str) -> Result<()> {
-        if self.accept_symbol(symbol) { Ok(()) } else { Err(Error::Syntax) }
+        if self.accept_symbol(symbol) {
+            Ok(())
+        } else {
+            Err(Error::Syntax)
+        }
     }
 
     fn expect_word(&mut self, word: &str) -> Result<()> {
-        if self.accept_word(word) { Ok(()) } else { Err(Error::Syntax) }
+        if self.accept_word(word) {
+            Ok(())
+        } else {
+            Err(Error::Syntax)
+        }
     }
 
     fn next(&mut self) -> Result<Token> {
@@ -65,7 +74,8 @@ impl Parser {
     }
 
     fn at_name(&self) -> bool {
-        self.word_at(0).is_some_and(|word| !KEYWORDS.contains(&word))
+        self.word_at(0)
+            .is_some_and(|word| !KEYWORDS.contains(&word))
     }
 
     fn name(&mut self) -> Result<String> {
@@ -115,30 +125,47 @@ impl Parser {
                 })?;
                 self.expect_symbol(")")?;
                 self.expect_word("as")?;
-                Ok(Statement::Read { file, fields, table: self.name()? })
+                Ok(Statement::Read {
+                    file,
+                    fields,
+                    table: self.name()?,
+                })
             }
             "write" => {
                 let table = self.name()?;
                 self.expect_word("to")?;
                 let file = self.text()?;
-                let group = if self.accept_word("group") { Some(self.int()?) } else { None };
+                let group = if self.accept_word("group") {
+                    Some(self.int()?)
+                } else {
+                    None
+                };
                 Ok(Statement::Write { table, file, group })
             }
             "open" => {
                 let file = self.text()?;
                 self.expect_word("as")?;
-                Ok(Statement::Open { file, table: self.name()? })
+                Ok(Statement::Open {
+                    file,
+                    table: self.name()?,
+                })
             }
             "let" => {
                 let table = self.name()?;
                 self.expect_symbol("=")?;
-                Ok(Statement::Let { table, pipeline: self.pipeline()? })
+                Ok(Statement::Let {
+                    table,
+                    pipeline: self.pipeline()?,
+                })
             }
             "show" => Ok(Statement::Show(self.pipeline()?)),
             "save" => {
                 let pipeline = self.pipeline()?;
                 self.expect_word("to")?;
-                Ok(Statement::Save { pipeline, file: self.text()? })
+                Ok(Statement::Save {
+                    pipeline,
+                    file: self.text()?,
+                })
             }
             "stats" => Ok(Statement::Stats(self.name()?)),
             "counters" => Ok(Statement::Counters),
@@ -178,28 +205,47 @@ impl Parser {
             "group" => {
                 let keys = self.list(Self::name)?;
                 self.expect_word("agg")?;
-                Ok(Stage::Group { keys, aggregates: self.assignments()? })
+                Ok(Stage::Group {
+                    keys,
+                    aggregates: self.assignments()?,
+                })
             }
             "agg" => Ok(Stage::Agg(self.assignments()?)),
             "sort" => Ok(Stage::Sort(self.list(Self::sort_key)?)),
             "limit" => {
                 let count = self.int()?;
-                let offset = if self.accept_word("offset") { self.int()? } else { 0 };
+                let offset = if self.accept_word("offset") {
+                    self.int()?
+                } else {
+                    0
+                };
                 Ok(Stage::Limit { count, offset })
             }
             "distinct" => {
-                let names = if self.at_name() { self.list(Self::name)? } else { Vec::new() };
+                let names = if self.at_name() {
+                    self.list(Self::name)?
+                } else {
+                    Vec::new()
+                };
                 Ok(Stage::Distinct(names))
             }
             "window" => {
-                let by = if self.accept_word("by") { self.list(Self::name)? } else { Vec::new() };
+                let by = if self.accept_word("by") {
+                    self.list(Self::name)?
+                } else {
+                    Vec::new()
+                };
                 let order = if self.accept_word("order") {
                     self.list(Self::sort_key)?
                 } else {
                     Vec::new()
                 };
                 self.expect_word("derive")?;
-                Ok(Stage::Window { by, order, derive: self.assignments()? })
+                Ok(Stage::Window {
+                    by,
+                    order,
+                    derive: self.assignments()?,
+                })
             }
             "union" => Ok(Stage::Union(self.name()?)),
             _ => Err(Error::Syntax),
@@ -223,24 +269,36 @@ impl Parser {
     }
 
     fn sort_key(&mut self) -> Result<SortKey> {
-        Ok(SortKey { name: self.name()?, descending: self.accept_word("desc") })
+        Ok(SortKey {
+            name: self.name()?,
+            descending: self.accept_word("desc"),
+        })
     }
 
     fn assignments(&mut self) -> Result<Vec<Named>> {
         self.list(|p| {
             let name = p.name()?;
             p.expect_symbol("=")?;
-            Ok(Named { name, expr: p.expr()? })
+            Ok(Named {
+                name,
+                expr: p.expr()?,
+            })
         })
     }
 
     fn select_item(&mut self) -> Result<Named> {
         let expr = self.expr()?;
         if self.accept_word("as") {
-            return Ok(Named { name: self.name()?, expr });
+            return Ok(Named {
+                name: self.name()?,
+                expr,
+            });
         }
         match expr {
-            Expr::Name(name) => Ok(Named { name: name.clone(), expr: Expr::Name(name) }),
+            Expr::Name(name) => Ok(Named {
+                name: name.clone(),
+                expr: Expr::Name(name),
+            }),
             _ => Err(Error::Syntax),
         }
     }
@@ -299,14 +357,21 @@ impl Parser {
             } else if self.accept_word("between") {
                 let low = self.sum()?;
                 self.expect_word("and")?;
-                (Expr::Between(Box::new(left), Box::new(low), Box::new(self.sum()?)), negated)
+                (
+                    Expr::Between(Box::new(left), Box::new(low), Box::new(self.sum()?)),
+                    negated,
+                )
             } else if negated {
                 return Err(Error::Syntax);
             } else {
                 return Ok(left);
             }
         };
-        Ok(if negated { Expr::Not(Box::new(test)) } else { test })
+        Ok(if negated {
+            Expr::Not(Box::new(test))
+        } else {
+            test
+        })
     }
 
     fn literal(&mut self) -> Result<Literal> {
@@ -385,8 +450,11 @@ impl Parser {
         if !self.accept_symbol("(") {
             return Ok(Expr::Name(name));
         }
-        let arguments =
-            if self.peek() == Some(&Token::Symbol(")")) { Vec::new() } else { self.list(Self::expr)? };
+        let arguments = if self.peek() == Some(&Token::Symbol(")")) {
+            Vec::new()
+        } else {
+            self.list(Self::expr)?
+        };
         self.expect_symbol(")")?;
         Ok(Expr::Call(name, arguments))
     }
