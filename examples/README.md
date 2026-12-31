@@ -345,6 +345,12 @@ compiler, CLI, and language-server regression tests cover them instead.
 | --- | --- | --- |
 | `try_result.au` | `try expr` over `Result[T, E]` with propagated errors | `6`, `division by zero` |
 
+### `proofs/`
+
+| File | Shows | Prints |
+| --- | --- | --- |
+| `payments_ledger.au` | A ledger whose `pay` is proved never to create or lose money and never to take an account below its limit. Uses class invariants, a recursive `spec def`, and a `lemma def` proved by induction. Check it with `aura verify --strict examples/proofs/payments_ledger.au`. | `true`, `true`, `false`, `[37500, -5000, 37500]`, `70000` |
+
 ### `resources/`
 
 | File | Shows | Prints |
