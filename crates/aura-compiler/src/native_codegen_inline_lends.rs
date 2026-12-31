@@ -215,7 +215,7 @@ impl<'m> Program<'m> {
         let ty = self.field_type(&self.root_type(function, root)?, path)?;
         match &ty {
             Type::Named(name, _) => !self.classes.get(name)?.copy,
-            Type::TypeParam(name) => !name.starts_with("dyn "),
+            Type::TypeParam(_) => true,
             _ => false,
         }
         .then_some(ty)
@@ -267,6 +267,12 @@ fn call_slots(value: &Rvalue) -> Option<CallSlots<'_>> {
             args,
         }),
         CallTarget::Member {
+            object,
+            receiver_place,
+            dispatch: Some(MethodDispatch::Static { function }),
+            ..
+        }
+        | CallTarget::TraitMember {
             object,
             receiver_place,
             dispatch: Some(MethodDispatch::Static { function }),
@@ -835,7 +841,9 @@ fn lend_function(
                 false => planner.plan(function, &views, instruction),
             };
             // A `mut` call consumes a reference, which a retain before it
-            // makes. The lend hands the callee its own.
+            // makes. The lend hands the callee its own. A call that picks its
+            // implementation at run time makes the reference itself, unless
+            // it is given one.
             lends.retain(|lend| {
                 if !lend.mutable {
                     return true;
@@ -852,7 +860,7 @@ fn lend_function(
                 if let Some(index) = retained {
                     instructions.remove(first + index);
                 }
-                retained.is_some()
+                retained.is_some() || picks_implementation(instruction)
             });
             if lends.is_empty() {
                 instructions.push(instruction.clone());
@@ -877,6 +885,24 @@ fn lend_function(
         );
     }
     (!locals.is_empty()).then_some((blocks, locals))
+}
+
+/// Whether `instruction` calls a method of a trait that the object's class
+/// picks at run time.
+fn picks_implementation(instruction: &Instruction) -> bool {
+    matches!(
+        instruction,
+        Instruction::Assign {
+            value: Rvalue::Call {
+                callee: CallTarget::TraitMember {
+                    dispatch: Some(MethodDispatch::Candidates { .. }),
+                    ..
+                },
+                ..
+            },
+            ..
+        }
+    )
 }
 
 /// The loans of `function`, and whether each selects an element or a place
@@ -1095,6 +1121,11 @@ pub(super) fn replace_call_place(value: &mut Rvalue, from: &str, to: &str) -> bo
         }
     };
     if let CallTarget::Member {
+        object,
+        receiver_place,
+        ..
+    }
+    | CallTarget::TraitMember {
         object,
         receiver_place,
         ..

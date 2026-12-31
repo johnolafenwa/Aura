@@ -475,6 +475,11 @@ fn borrowed_receiver<'i>(instruction: &'i Instruction, borrowed: &[&Operand]) ->
                         object: object @ Operand::Place(receiver),
                         receiver_place: Some(place),
                         ..
+                    }
+                    | CallTarget::TraitMember {
+                        object: object @ Operand::Place(receiver),
+                        receiver_place: Some(place),
+                        ..
                     },
                 ..
             },

@@ -199,3 +199,67 @@ class Room:
     let body = "def go[T](owner: mut Owner[T], value: own T):\n    owner.queue.put(value)";
     assert!(lent(body).is_empty(), "{:?}", lent(body));
 }
+
+const RULES: &str = "\
+trait Rule:
+    def step(mut self, x: int64) -> int64
+    def seen(self) -> int64
+
+class Add:
+    amount: int64
+
+class Tag:
+    name: str
+    calls: int64
+
+impl Rule for Add:
+    def step(mut self, x: int64) -> int64:
+        self.amount += x
+        return self.amount
+    def seen(self) -> int64:
+        return self.amount
+
+impl Rule for Tag:
+    def step(mut self, x: int64) -> int64:
+        self.calls += x
+        return self.calls
+    def seen(self) -> int64:
+        return self.calls
+
+class Machine:
+    title: str
+    rule: dyn Rule
+
+class Numbers:
+    title: str
+    add: Add
+
+class Texts:
+    title: str
+    tag: Tag
+
+impl Rule for Numbers by add
+
+impl Rule for Texts by tag
+
+";
+
+#[test]
+fn a_trait_object_in_a_field_is_lent_to_a_method_that_changes_it() {
+    let source = |body: &str| format!("{RULES}{body}\n\ndef main():\n    print(1)\n");
+    let changed = source("def go(m: mut Machine) -> int64:\n    return m.rule.step(1)");
+    assert_eq!(lends(&changed, "go"), ["mut m.rule"]);
+    // A method that only reads it needs no lend: the call reads the box in
+    // the field.
+    let read = source("def go(m: Machine) -> int64:\n    return m.rule.seen()");
+    assert!(lends(&read, "go").is_empty());
+}
+
+#[test]
+fn a_delegated_method_is_lent_the_object_that_implements_it() {
+    let source = format!("{RULES}def main():\n    print(1)\n");
+    assert_eq!(lends(&source, "Rule for Texts.step"), ["mut self.tag"]);
+    assert_eq!(lends(&source, "Rule for Texts.seen"), ["self.tag"]);
+    // An object of numbers is passed as its words.
+    assert!(lends(&source, "Rule for Numbers.step").is_empty());
+}

@@ -282,6 +282,18 @@ pub(super) fn native_element_loans<'f>(
                             ..
                         } if scrutinee == loan
                     );
+                // So is a trait object matched on by its class, and the
+                // retain before the read that takes it.
+                let matched = matched
+                    || (!mutable
+                        && mention == loan
+                        && (matched_trait_object(instruction) == Some(loan)
+                            || (matches!(instruction, Instruction::Retain { .. })
+                                && block
+                                    .instructions
+                                    .get(index + 1)
+                                    .and_then(matched_trait_object)
+                                    == Some(loan))));
                 if !mutable && ((mention != loan && (read || lent)) || matched) {
                     lends.insert(loan.to_string());
                     reads.insert(loan.to_string());
@@ -952,6 +964,26 @@ fn calls_value(instruction: &Instruction) -> bool {
             ..
         }
     )
+}
+
+/// The trait object whose class `instruction` tests, or that it takes as
+/// one of its class.
+fn matched_trait_object(instruction: &Instruction) -> Option<&str> {
+    match instruction {
+        Instruction::Assign {
+            value:
+                Rvalue::TraitObjectHolds {
+                    value: Operand::Place(object),
+                    ..
+                }
+                | Rvalue::TraitObjectTake {
+                    value: Operand::Place(object),
+                    ..
+                },
+            ..
+        } => Some(object),
+        _ => None,
+    }
 }
 
 /// The loans `instruction` passes whole to parameters a function borrows,
@@ -4593,13 +4625,17 @@ pub(super) fn fused_entry_probes(function: &MirFunction) -> HashMap<String, Fuse
 ///
 /// A clone of the loan is a read too when `dict` says the loan's source is
 /// a dict: `d[k].clone()` then copies from the found value where it lies.
+/// So is a call of a method of the value, as `tools[name].call(x)` makes,
+/// when `lends_receiver` says the call may read it where it lies.
 pub(super) fn entry_copy_loans(
     function: &MirFunction,
     dict: impl Fn(&str) -> bool,
+    lends_receiver: impl Fn(&Instruction) -> bool,
 ) -> HashMap<String, bool> {
     let mut mentions = HashMap::<&str, usize>::new();
     let mut reads = HashMap::<&str, usize>::new();
-    // A clone names its receiver twice, as the operand and its place.
+    // A clone or a method call names its receiver twice, as the operand and
+    // its place.
     let mut cloned = HashMap::<&str, usize>::new();
     let dict_loans = function
         .blocks
@@ -4614,6 +4650,10 @@ pub(super) fn entry_copy_loans(
         .collect::<HashSet<_>>();
     let clone_receiver =
         |instruction| clone_receiver(instruction).filter(|loan| dict_loans.contains(loan));
+    let called_receiver = |instruction| {
+        called_receiver(instruction)
+            .filter(|loan| dict_loans.contains(loan) && lends_receiver(instruction))
+    };
     for block in &function.blocks {
         let mut places = Vec::new();
         for instruction in &block.instructions {
@@ -4631,6 +4671,10 @@ pub(super) fn entry_copy_loans(
                     value: Rvalue::Call { args, .. },
                     ..
                 } => {
+                    if let Some(loan) = called_receiver(instruction) {
+                        *reads.entry(loan).or_default() += 1;
+                        *cloned.entry(loan).or_default() += 1;
+                    }
                     for arg in args {
                         if let Operand::Place(place) = &arg.value {
                             *reads.entry(place.as_str()).or_default() += 1;
@@ -4668,6 +4712,7 @@ pub(super) fn entry_copy_loans(
                 .iter()
                 .any(|later| match later {
                     _ if clone_receiver(later) == Some(loan.as_str()) => true,
+                    _ if called_receiver(later) == Some(loan.as_str()) => true,
                     Instruction::ReadLoan { loan: read, .. } => read == loan,
                     Instruction::Assign {
                         value: Rvalue::Call { args, .. },
@@ -4684,7 +4729,8 @@ pub(super) fn entry_copy_loans(
 }
 
 /// The entry loans of `entry_copies` (see [`entry_copy_loans`]) whose
-/// every read is an argument the callee borrows, as `borrowed` lists them
+/// every read is an argument or receiver the callee borrows, as `borrowed`
+/// lists them
 /// for an instruction, besides those [`lent_entry_copy_loans`] lends. The
 /// borrowers only read the value while the call lasts, so the fused test
 /// may hand them a box that reads the found value where the dict keeps it
@@ -4711,6 +4757,16 @@ pub(super) fn shadow_entry_copy_loans<'f>(
                 ..
             } => {
                 let borrows = borrowed(instruction);
+                if let Some(place) = called_receiver(instruction) {
+                    let lent = borrows
+                        .iter()
+                        .any(|operand| matches!(operand, Operand::Place(lent) if lent == place));
+                    if lent {
+                        borrowed_reads.insert(place);
+                    } else {
+                        other_reads.insert(place);
+                    }
+                }
                 for arg in args {
                     if let Operand::Place(place) = &arg.value {
                         if borrows
@@ -4758,6 +4814,32 @@ pub(super) fn clone_receiver(instruction: &Instruction) -> Option<&str> {
         } if args.is_empty() && receiver_place.as_deref() == Some(receiver.as_str()) => {
             Some(receiver)
         }
+        _ => None,
+    }
+}
+
+/// The place whose method `instruction` calls, when the call names nothing
+/// but the place as its receiver.
+fn called_receiver(instruction: &Instruction) -> Option<&str> {
+    match instruction {
+        Instruction::Assign {
+            value:
+                Rvalue::Call {
+                    callee:
+                        CallTarget::Member {
+                            object: Operand::Place(object),
+                            receiver_place: Some(place),
+                            ..
+                        }
+                        | CallTarget::TraitMember {
+                            object: Operand::Place(object),
+                            receiver_place: Some(place),
+                            ..
+                        },
+                    ..
+                },
+            ..
+        } if object == place => Some(place),
         _ => None,
     }
 }

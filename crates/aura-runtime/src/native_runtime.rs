@@ -17056,9 +17056,10 @@ fn lends_from_tape(map: &MapValue, value: &Value) -> bool {
 /// whose entries no other dict shares lends, so nothing else reaches the
 /// value, and nothing names the dict while the loan lives; or one whose
 /// entries are a parsed object's, for a value still in the tape (see
-/// [`lends_from_tape`]). Only a variant
-/// kept in its enum's layout or in a parsed document's tape lends. The
-/// box's value is then the variant's block address and payload boxes,
+/// [`lends_from_tape`]). Only an instance kept in its class's layout, or a
+/// variant kept in its enum's layout or in a parsed document's tape lends.
+/// The box of an instance borrows the instance's block. The box of a variant
+/// has the variant's value: its value is then the variant's block address and payload boxes,
 /// which the dict's entry owns, and a reader that changes a payload's form
 /// in place changes the entry's; or it is the entry's reference to the
 /// tape, which nothing changes. [`aura_direct_end_shadow`] ends the loan.
@@ -17077,6 +17078,28 @@ fn shadow_map_payload(map: &MapValue, found: Option<&Value>, confined: bool) -> 
             // SAFETY: the box is new.
             unsafe { record_typed_variant_shape(boxed) };
             // SAFETY: as above.
+            unsafe { &*boxed }
+                .ref_count
+                .store(SHADOW_REFERENCE + 1, Ordering::Release);
+            boxed
+        }
+        Some(Value::Instance(InstanceValue {
+            class_name,
+            fields: InstanceFields::Typed(fields),
+        })) if confined && !map.entries.is_shared() => {
+            let block = NonNull::new(fields.data()).expect("a live instance's block");
+            // SAFETY: the block is the found instance's, which the dict keeps
+            // while the loan lives, and a shadow box is never changed. Its
+            // fields are the dict's: dropping the box drops none of them.
+            let lent = unsafe { TypedFields::lent(fields.layout(), block) };
+            let boxed = untracked_boxed_value(
+                Value::Instance(InstanceValue {
+                    class_name: class_name.clone(),
+                    fields: InstanceFields::Typed(lent),
+                }),
+                None,
+            );
+            // SAFETY: the box is new.
             unsafe { &*boxed }
                 .ref_count
                 .store(SHADOW_REFERENCE + 1, Ordering::Release);

@@ -2126,3 +2126,70 @@ fn an_object_of_a_generic_class_in_a_field_reads_in_the_layout_of_its_own_type()
         assert!(std::ptr::eq(nested, own), "{field}");
     }
 }
+
+/// A method that only reads an object in a dict gets a box that borrows the
+/// object's block. One that keeps the box keeps a copy.
+#[test]
+fn a_read_of_a_dict_entry_borrows_the_instance_where_the_dict_keeps_it() {
+    use crate::native_runtime::{
+        aura_direct_end_shadow, aura_direct_map_empty, aura_direct_map_get_shadow,
+        aura_direct_map_insert_in_place, SHADOW_REFERENCE,
+    };
+    in_task(|| {
+        let access = FIRST_TEST_ACCESS + 910;
+        let book = Value::Instance(InstanceValue {
+            class_name: layout("DictLoan", access).runtime_name(),
+            fields: InstanceFields::Typed(typed_book("DictLoan", access)),
+        });
+        let block_of = |boxed: *mut OpaqueValue| {
+            // SAFETY: the box is live.
+            match unsafe { &*(*boxed).value.get() } {
+                Value::Instance(InstanceValue {
+                    fields: InstanceFields::Typed(fields),
+                    ..
+                }) => fields.data() as usize,
+                other => panic!("an instance in its layout, not {other:?}"),
+            }
+        };
+        let map = aura_direct_map_empty();
+        aura_direct_map_insert_in_place(map, boxed_value(text("a")), boxed_value(book.clone()));
+        let key = boxed_value(text("a"));
+        // SAFETY: each box is live until the call that ends or releases it.
+        unsafe {
+            let first = aura_direct_map_get_shadow(map, key);
+            let second = aura_direct_map_get_shadow(map, key);
+            let header = &*first;
+            assert_eq!(
+                header.ref_count.load(Ordering::Acquire),
+                SHADOW_REFERENCE + 1
+            );
+            assert_eq!(header.list_access.load(Ordering::Relaxed), access);
+            assert_eq!(header.list_elements.get(), block_of(first));
+            // Both read the one block the entry has.
+            assert_eq!(block_of(first), block_of(second));
+            assert_eq!(value_ref(first), book);
+            aura_direct_end_shadow(second);
+            aura_direct_retain_value(first);
+            let lent_block = block_of(first);
+            aura_direct_end_shadow(first);
+            assert_eq!(header.ref_count.load(Ordering::Acquire), 1);
+            assert_ne!(block_of(first), lent_block);
+            assert_eq!(header.list_elements.get(), block_of(first));
+            assert_eq!(value_ref(first), book);
+            aura_direct_release_value(first);
+            // Another dict that shares the entries makes the read a copy.
+            let shared = boxed_value(value_ref(map));
+            let copy = aura_direct_map_get_shadow(map, key);
+            assert_eq!((*copy).ref_count.load(Ordering::Acquire), 1);
+            assert_eq!(value_ref(copy), book);
+            for boxed in [copy, shared, key] {
+                aura_direct_release_value(boxed);
+            }
+            let Value::Map(kept) = value_ref(map) else {
+                panic!("a dict");
+            };
+            assert_eq!(kept.entries.value_of(&text("a")), Some(&book));
+            aura_direct_release_value(map);
+        }
+    });
+}

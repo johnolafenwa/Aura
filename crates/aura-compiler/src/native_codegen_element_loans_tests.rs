@@ -158,7 +158,7 @@ fn a_clone_of_a_dict_entry_loan_reads_it_where_it_lies() {
     let dict = |source: &str| source == "context";
     // The clone is the loan's one read, later in its block, and it only
     // borrows the found value while it copies it.
-    let copies = super::entry_copy_loans(function("lookup"), dict);
+    let copies = super::entry_copy_loans(function("lookup"), dict, |_| false);
     assert_eq!(copies.values().collect::<Vec<_>>(), [&true], "{copies:?}");
     let shadows = super::shadow_entry_copy_loans(
         function("lookup"),
@@ -169,8 +169,8 @@ fn a_clone_of_a_dict_entry_loan_reads_it_where_it_lies() {
     assert_eq!(shadows.len(), 1, "{shadows:?}");
     // A list element's clone keeps its own path, as does a dict's when the
     // caller does not say the source is a dict.
-    assert!(super::entry_copy_loans(function("pick"), dict).is_empty());
-    assert!(super::entry_copy_loans(function("lookup"), |_| false).is_empty());
+    assert!(super::entry_copy_loans(function("pick"), dict, |_| false).is_empty());
+    assert!(super::entry_copy_loans(function("lookup"), |_| false, |_| false).is_empty());
 }
 
 const BLOCK_SOURCE: &str = r#"
@@ -457,4 +457,121 @@ def main():
     assert_eq!(settles("every"), [true, true]);
     assert_eq!(settles("one"), [false]);
     assert_eq!(settles("total"), [false]);
+}
+
+const TRAIT_OBJECTS: &str = r#"
+trait Event:
+    def cost(self) -> int64
+
+class Click:
+    x: int64
+
+class Close:
+    reason: str
+
+impl Event for Click:
+    def cost(self) -> int64:
+        return self.x
+
+impl Event for Close:
+    def cost(self) -> int64:
+        return self.reason.byte_len()
+
+def clicks(events: list[dyn Event]) -> int64:
+    mut total = 0
+    for event in events:
+        match event:
+            case Click as click:
+                total += click.x
+            case _:
+                total += event.cost()
+    return total
+
+def kept(events: list[dyn Event]) -> dyn Event:
+    for event in events:
+        match event:
+            case Click as click:
+                return Click(x=click.x)
+            case _:
+                pass
+    return Click(x=0)
+
+def named(events: dict[str, dyn Event], name: str) -> int64:
+    return events[name].cost()
+
+def main():
+    print(clicks([Click(x=1), Close(reason="a")]))
+    print(named({"a": Click(x=1)}, "a"))
+    print(kept([]).cost())
+"#;
+
+/// Whether `instruction` calls a method of a trait, on what receiver.
+fn trait_receiver(instruction: &crate::mir::Instruction) -> Option<&crate::mir::Operand> {
+    match instruction {
+        crate::mir::Instruction::Assign {
+            value:
+                crate::mir::Rvalue::Call {
+                    callee: crate::mir::CallTarget::TraitMember { object, .. },
+                    ..
+                },
+            ..
+        } => Some(object),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_trait_object_matched_on_by_its_class_is_read_where_its_list_keeps_it() {
+    let module = lower_source_to_mir(TRAIT_OBJECTS).expect("the source should lower");
+    for name in ["clicks", "kept"] {
+        let function = module
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .expect("the function should exist");
+        let (uses, _) = super::native_element_loans(
+            function,
+            |instruction| trait_receiver(instruction).into_iter().collect(),
+            |_| false,
+            |_| false,
+        );
+        assert_eq!(uses.len(), 1, "{name}: {uses:?}");
+        assert!(
+            uses.values().all(|usage| usage.lends && !usage.mutable),
+            "{name}: {uses:?}"
+        );
+    }
+}
+
+#[test]
+fn a_method_called_on_a_dict_entry_reads_it_where_it_lies() {
+    let module = lower_source_to_mir(TRAIT_OBJECTS).expect("the source should lower");
+    let function = module
+        .functions
+        .iter()
+        .find(|function| function.name == "named")
+        .expect("the function should exist");
+    let dict = |source: &str| source == "events";
+    let copies = super::entry_copy_loans(function, dict, |instruction| {
+        trait_receiver(instruction).is_some()
+    });
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    let shadows = |borrows: bool| {
+        super::shadow_entry_copy_loans(
+            function,
+            &copies,
+            &std::collections::HashSet::new(),
+            |instruction| {
+                trait_receiver(instruction)
+                    .filter(|_| borrows)
+                    .into_iter()
+                    .collect()
+            },
+        )
+    };
+    assert_eq!(shadows(true).len(), 1);
+    // A call that does not borrow its receiver reads a copy.
+    assert!(shadows(false).is_empty());
+    // Nor is the entry held for a call that may do more than read it.
+    assert!(super::entry_copy_loans(function, dict, |_| false).is_empty());
 }

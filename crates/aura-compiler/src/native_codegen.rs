@@ -2137,8 +2137,8 @@ impl<'a> NativeCodegen<'a> {
         borrowed
     }
 
-    /// The receiver of a call of a method of the receiver's own type that
-    /// only reads its receiver: the call may lend a list element's box as
+    /// The receiver of a call of one known method that only reads its
+    /// receiver: the call may lend a list element's box as
     /// the receiver.
     fn shared_method_receiver<'i>(&self, instruction: &'i Instruction) -> Option<&'i Operand> {
         let Instruction::Assign {
@@ -2146,6 +2146,11 @@ impl<'a> NativeCodegen<'a> {
                 Rvalue::Call {
                     callee:
                         CallTarget::Member {
+                            object,
+                            dispatch: Some(MethodDispatch::Static { function }),
+                            ..
+                        }
+                        | CallTarget::TraitMember {
                             object,
                             dispatch: Some(MethodDispatch::Static { function }),
                             ..
@@ -2957,7 +2962,9 @@ impl<'a> NativeCodegen<'a> {
             },
             // A local the MIR does not release holds a boxed Copy value.
             |place| !explicit_locals.tracked.contains(place),
-            |instruction| self.call_borrows(instruction, self.shared_method_receiver(instruction)),
+            |instruction| {
+                self.call_borrows(instruction, self.dispatched_shared_receiver(instruction))
+            },
             |_| false,
         );
         let callable_locals = function
@@ -3065,12 +3072,22 @@ impl<'a> NativeCodegen<'a> {
                 })
             },
         );
-        let entry_copy_loans = element_loans::entry_copy_loans(function, |source| {
-            matches!(
-                variable_types.get(source),
-                Some(DirectType::Opaque(Type::Named(name, _))) if name == "dict"
-            )
-        });
+        let entry_copy_loans = element_loans::entry_copy_loans(
+            function,
+            |source| {
+                matches!(
+                    variable_types.get(source),
+                    Some(DirectType::Opaque(Type::Named(name, _))) if name == "dict"
+                )
+            },
+            |instruction| {
+                matches!(
+                    self.dispatched_shared_receiver(instruction),
+                    Some(Operand::Place(loan))
+                        if matches!(variable_types.get(loan), Some(DirectType::Opaque(_)))
+                )
+            },
+        );
         let lent_entry_copies = element_loans::lent_entry_copy_loans(function, &entry_copy_loans);
         let fused_entry_probes = element_loans::fused_entry_probes(function);
         // An `Object` payload of a `json.Value` that is only looked up
@@ -3311,6 +3328,7 @@ impl<'a> NativeCodegen<'a> {
                     crate::mir::ownership::callee_borrowed_operands(instruction, |name| {
                         self.borrowing.get(name)
                     });
+                borrowed.extend(self.dispatched_shared_receiver(instruction));
                 borrowed.extend(element_loans::host_borrowed_operand(instruction));
                 borrowed
             },
@@ -9953,9 +9971,12 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
             Rvalue::TraitObjectHolds { value, ty } => {
-                let loaded = self.load_operand(value)?;
+                let loaded = match self.lent_trait_object(value)? {
+                    Some(lent) => lent,
+                    None => self.load_operand(value)?,
+                };
                 let raw = self.ensure_opaque(loaded)?;
-                let holds = self.value_matches_runtime_type(raw.values[0], ty)?;
+                let holds = self.trait_object_holds(raw.values[0], ty)?;
                 self.release_all_temporary_owned();
                 Ok(ValueRef {
                     values: vec![holds],
@@ -9963,8 +9984,20 @@ impl<'a> FunctionCompiler<'a> {
                 })
             }
             Rvalue::TraitObjectTake { value, ty } => {
-                let loaded = self.load_operand(value)?;
                 let held = ensure_direct_type(ty, &self.classes, "trait object member")?;
+                let loaded = match self.lent_trait_object(value)? {
+                    // An object of numbers is read out as its words.
+                    Some(lent) if matches!(held, DirectType::PlainClass(_)) => lent,
+                    Some(lent) => {
+                        let kept = ValueRef {
+                            values: vec![self.retain_opaque_handle(lent.values[0])],
+                            ty: lent.ty,
+                        };
+                        self.mark_temporary_opaque_owned(&kept);
+                        kept
+                    }
+                    None => self.load_operand(value)?,
+                };
                 self.coerce_value(loaded, &held)
             }
             Rvalue::NoneTest { value } => {
@@ -12622,6 +12655,13 @@ impl<'a> FunctionCompiler<'a> {
                 field,
                 receiver_place,
                 dispatch,
+            }
+            | CallTarget::TraitMember {
+                object,
+                field,
+                receiver_place,
+                dispatch,
+                ..
             } => self.compile_member_call(
                 object,
                 MemberCallee::Method {
@@ -12644,28 +12684,6 @@ impl<'a> FunctionCompiler<'a> {
             CallTarget::Runtime {
                 op, receiver: None, ..
             } => self.compile_named_runtime_op(*op, args, target),
-            CallTarget::TraitMember {
-                object,
-                field,
-                receiver_place,
-                dispatch,
-                ..
-            } => {
-                let dispatch = required_dispatch(dispatch, field)?;
-                // A followed loan of a list element lends the element's
-                // box to the implementation the dispatch picks.
-                if let Some(result) = self.compile_native_element_call(
-                    object,
-                    field,
-                    dispatch,
-                    receiver_place.as_deref(),
-                    args,
-                )? {
-                    return Ok(result);
-                }
-                let object = self.load_operand(object)?;
-                self.compile_dispatch(object, field, dispatch, receiver_place.as_deref(), args)
-            }
         }
     }
 
@@ -14691,11 +14709,7 @@ impl<'a> FunctionCompiler<'a> {
             {
                 self.take_lent_place(place)?
             }
-            (Operand::Place(place), callee) if self.reads_viewed_receiver(place, callee, args) => {
-                let ty = self.type_of_place(place)?;
-                self.load_borrowed_field_argument(object, &ty)?
-            }
-            (object, _) => self.load_operand(object)?,
+            (object, callee) => self.load_method_receiver(object, callee, args)?,
         };
         let receiver_place = receiver_place.filter(|place| {
             !(matches!(callee, MemberCallee::Runtime(_)) && self.lent_temps.contains_key(*place))
@@ -14703,19 +14717,39 @@ impl<'a> FunctionCompiler<'a> {
         self.compile_member_callee_on_receiver(object, callee, receiver_place, args)
     }
 
+    /// Loads the receiver of a call: where its owner keeps it when the call
+    /// only reads it (see [`Self::reads_viewed_receiver`]), or a value of
+    /// the call's own.
+    fn load_method_receiver(
+        &mut self,
+        object: &Operand,
+        callee: MemberCallee<'_>,
+        args: &[MirArg],
+    ) -> std::result::Result<ValueRef, String> {
+        if let Operand::Place(place) = object {
+            if self.reads_viewed_receiver(place, callee, args) {
+                let ty = self.type_of_place(place)?;
+                return self.load_borrowed_field_argument(object, &ty);
+            }
+        }
+        self.load_operand(object)
+    }
+
     /// Whether a call only reads its receiver `place`, a view of a field or
     /// of the payload of a union, and is passed nothing it could change the
     /// field's owner through. The receiver's box may then be read where the
-    /// owner keeps it.
+    /// owner keeps it. A method call reads any field that way.
     fn reads_viewed_receiver(
         &self,
         place: &str,
         callee: MemberCallee<'_>,
         args: &[MirArg],
     ) -> bool {
-        if !self
+        let viewed = self
             .view_places
-            .contains_key(place.split('.').next().unwrap_or(place))
+            .contains_key(place.split('.').next().unwrap_or(place));
+        let field_of_method = place.contains('.') && matches!(callee, MemberCallee::Method { .. });
+        if !(viewed || field_of_method)
             || !matches!(self.type_of_place(place), Ok(DirectType::Opaque(_)))
         {
             return false;
@@ -24945,6 +24979,58 @@ impl<'a> FunctionCompiler<'a> {
             &[value, ptr, len],
         );
         Ok(inst.results[0])
+    }
+
+    /// The box of the trait object `value` names where its list keeps it,
+    /// when `value` is a read-only loan generated code follows to the box.
+    /// The box stays the list's.
+    fn lent_trait_object(
+        &mut self,
+        value: &Operand,
+    ) -> std::result::Result<Option<ValueRef>, String> {
+        match value {
+            Operand::Place(place) if self.value_call_retains(place) => {
+                self.pass_native_element(place)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Whether the trait object in the box `value` is a `ty`. A box that
+    /// shows a class's access code holds an instance of that class, so one
+    /// compare tells. Any other box, such as a shared instance, is asked for
+    /// its type by name.
+    fn trait_object_holds(&mut self, value: Val, ty: &Type) -> std::result::Result<Val, String> {
+        let record = match ty {
+            Type::Named(name, _) if self.classes.contains_key(name) => {
+                self.plain_records.class_record(ty, self.builder.module())?
+            }
+            _ => None,
+        };
+        let Some(record) = record else {
+            return self.value_matches_runtime_type(value, ty);
+        };
+        let layout = aura_runtime::native_runtime::direct_list_layout();
+        let access = self.emit_list_access(value, &layout);
+        let laid_out = self.builder.icmp_imm(
+            IntCC::UnsignedGreaterThanOrEqual,
+            access,
+            i64::from(aura_runtime::native_runtime::FIRST_CLASS_ACCESS),
+        );
+        let same = self.builder.icmp_imm(IntCC::Equal, access, record.access());
+        let same = self.builder.uextend(types::I64, same);
+        let ask_block = self.builder.create_block();
+        let join_block = self.builder.create_block();
+        self.builder.append_block_param(join_block, types::I64);
+        self.builder
+            .brif(laid_out, join_block, &[same], ask_block, &[]);
+        self.builder.switch_to_block(ask_block);
+        self.builder.seal_block(ask_block);
+        let asked = self.value_matches_runtime_type(value, ty)?;
+        self.builder.jump(join_block, &[asked]);
+        self.builder.switch_to_block(join_block);
+        self.builder.seal_block(join_block);
+        Ok(self.builder.block_params(join_block)[0])
     }
 
     fn value_matches_runtime_type(
