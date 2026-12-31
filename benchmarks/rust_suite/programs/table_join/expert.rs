@@ -1,6 +1,8 @@
 //! Joins orders to products on a text key and totals the revenue of each
-//! category with Polars and its streaming engine.
-use polars::prelude::*;
+//! category, with hashbrown and its fast default hash. Polars 0.55.2 was a
+//! little slower on this query, so it is not the expert here.
+use hashbrown::HashMap;
+use std::cmp::Reverse;
 
 struct Rng {
     state: i64,
@@ -60,57 +62,44 @@ fn make_orders(rng: &mut Rng, count: i64, products: i64) -> Orders {
     orders
 }
 
-fn main() -> PolarsResult<()> {
+#[derive(Default)]
+struct Total {
+    orders: i64,
+    revenue: i64,
+}
+
+fn main() {
     let count: i64 = std::env::args().nth(1).unwrap().parse().unwrap();
     let mut rng = Rng { state: 73 };
     let products = make_products(&mut rng, count / 20 + 10);
     let orders = make_orders(&mut rng, count, products.sku.len() as i64);
-    let products = DataFrame::new(
-        products.sku.len(),
-        vec![
-            Column::new("sku".into(), products.sku),
-            Column::new("category".into(), products.category),
-            Column::new("price".into(), products.price),
-        ],
-    )?;
-    let orders = DataFrame::new(
-        orders.sku.len(),
-        vec![
-            Column::new("sku".into(), orders.sku),
-            Column::new("quantity".into(), orders.quantity),
-        ],
-    )?;
-    let ranked = orders
-        .lazy()
-        .inner_join(products.lazy(), col("sku"), col("sku"))
-        .group_by([col("category")])
-        .agg([
-            len().cast(DataType::Int64).alias("orders"),
-            (col("price") * col("quantity")).sum().alias("revenue"),
-        ])
-        .sort_by_exprs(
-            [col("revenue"), col("category")],
-            SortMultipleOptions::default().with_order_descending_multi([true, false]),
-        )
-        .collect_with_engine(Engine::Streaming)?
-        .unwrap_single();
-    let categories = ranked.column("category")?.str()?;
-    let revenues = ranked.column("revenue")?.i64()?;
-    let counts = ranked.column("orders")?.i64()?;
+    let row_of: HashMap<&str, usize> = products
+        .sku
+        .iter()
+        .enumerate()
+        .map(|(row, sku)| (sku.as_str(), row))
+        .collect();
+    let mut totals: HashMap<&str, Total> = HashMap::new();
     let mut matched = 0;
+    for (sku, quantity) in orders.sku.iter().zip(&orders.quantity) {
+        if let Some(&row) = row_of.get(sku.as_str()) {
+            matched += 1;
+            let total = totals.entry(&products.category[row]).or_default();
+            total.orders += 1;
+            total.revenue += products.price[row] * quantity;
+        }
+    }
+    let mut ranked: Vec<_> = totals.into_iter().collect();
+    ranked.sort_by_key(|(category, total)| (Reverse(total.revenue), *category));
     let mut checksum = 0;
-    for row in 0..ranked.height() {
-        let category = categories.get(row).unwrap();
-        let orders = counts.get(row).unwrap();
-        matched += orders;
-        checksum = (checksum * 31 + revenues.get(row).unwrap() + orders + category.len() as i64)
-            % 1000000007;
+    for (category, total) in &ranked {
+        checksum =
+            (checksum * 31 + total.revenue + total.orders + category.len() as i64) % 1000000007;
     }
     println!(
         "table_join orders={count} matched={matched} categories={} best={} revenue={} checksum={checksum}",
-        ranked.height(),
-        categories.get(0).unwrap(),
-        revenues.get(0).unwrap()
+        ranked.len(),
+        ranked[0].0,
+        ranked[0].1.revenue
     );
-    Ok(())
 }

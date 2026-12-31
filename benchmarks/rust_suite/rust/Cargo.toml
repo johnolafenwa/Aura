@@ -16,7 +16,6 @@ ignore = "=0.4.35"
 image = { version = "=0.25.10", default-features = false, features = ["qoi"] }
 memchr = "=2.8.4"
 minijinja = { version = "=3.1.0", features = ["serde", "speedups"] }
-polars = { version = "=0.55.2", default-features = false, features = ["lazy", "performant", "streaming"] }
 pulldown-cmark = { version = "=0.13.6", features = ["simd"] }
 rapid-qoi = "=0.6.3"
 regex = "=1.13.2"

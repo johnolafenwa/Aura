@@ -529,8 +529,8 @@
         },
         "expert": {
           "bin": "table_join_expert",
-          "source": "polars 0.55.2, streaming engine",
-          "licence": "MIT"
+          "source": "hashbrown 0.17.2 with foldhash",
+          "licence": "MIT OR Apache-2.0"
         }
       }
     },
