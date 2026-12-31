@@ -35,7 +35,7 @@ def main():
             row = results[name] = {'size': size}
             for label, compiler in (('old', old), ('new', new)):
                 output = f'{work}/{name}-{label}'
-                built = subprocess.run([compiler, 'build', '-o', output, str(HERE / f'programs/{name}/{name}.au')],
+                built = subprocess.run([compiler, 'build', '-o', output, str(HERE.parents[1] / f'programs/{name}/{name}.au')],
                                        capture_output=True, text=True)
                 if built.returncode:
                     row[label] = {'error': (built.stdout + built.stderr)[-1000:]}

@@ -14,40 +14,40 @@ codegen-units = 1
 
 [[bin]]
 name = "filtered_cosine_top_k"
-path = "../programs/filtered_cosine_top_k/ordinary.rs"
+path = "../../../programs/filtered_cosine_top_k/ordinary.rs"
 
 [[bin]]
 name = "gradient_boosted_stumps"
-path = "../programs/gradient_boosted_stumps/ordinary.rs"
+path = "../../../programs/gradient_boosted_stumps/ordinary.rs"
 
 [[bin]]
 name = "http_request_head_parser"
-path = "../programs/http_request_head_parser/ordinary.rs"
+path = "../../../programs/http_request_head_parser/ordinary.rs"
 
 [[bin]]
 name = "masked_softmax_attention"
-path = "../programs/masked_softmax_attention/ordinary.rs"
+path = "../../../programs/masked_softmax_attention/ordinary.rs"
 
 [[bin]]
 name = "payroll_run"
-path = "../programs/payroll_run/ordinary.rs"
+path = "../../../programs/payroll_run/ordinary.rs"
 
 [[bin]]
 name = "plan_graph_executor"
-path = "../programs/plan_graph_executor/ordinary.rs"
+path = "../../../programs/plan_graph_executor/ordinary.rs"
 
 [[bin]]
 name = "pratt_parser_and_folding"
-path = "../programs/pratt_parser_and_folding/ordinary.rs"
+path = "../../../programs/pratt_parser_and_folding/ordinary.rs"
 
 [[bin]]
 name = "quadtree_neighbours"
-path = "../programs/quadtree_neighbours/ordinary.rs"
+path = "../../../programs/quadtree_neighbours/ordinary.rs"
 
 [[bin]]
 name = "shard_placement_planner"
-path = "../programs/shard_placement_planner/ordinary.rs"
+path = "../../../programs/shard_placement_planner/ordinary.rs"
 
 [[bin]]
 name = "spelling_corrector"
-path = "../programs/spelling_corrector/ordinary.rs"
+path = "../../../programs/spelling_corrector/ordinary.rs"

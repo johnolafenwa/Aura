@@ -186,12 +186,15 @@ recorded as failed, and the others still run.
 | `event_stream` | collections | Written here; itoa 1.0.19 |
 | `fannkuch_redux` | numeric | Benchmarks Game, Rust entry by Henry Jayakusuma, adapted; rayon 1.12.0 |
 | `fft_spectrum` | numeric | rustfft 6.4.1 |
+| `filtered_cosine_top_k` | numeric | Written here, eight documents at a time |
 | `formula_slope` | memory | Written here, one flat list of nodes |
+| `gradient_boosted_stumps` | numeric | Written here, sorted columns and blocks of gains |
 | `grep_literal` | text | ripgrep: grep-searcher 0.1.17, grep-regex 0.1.14 |
 | `grep_regex` | text | ripgrep: grep-searcher 0.1.17, grep-regex 0.1.14 |
 | `grep_tree` | storage | ripgrep: ignore 0.4.35, grep-searcher 0.1.17, grep-regex 0.1.14 |
 | `hash_join` | collections | hashbrown 0.17.2 with foldhash |
 | `heat_grid` | numeric | Written here, whole rows of f64 |
+| `http_request_head_parser` | parsing | memchr 2.8.4, borrowed text |
 | `huffman_pack` | text | Written here |
 | `image_qoi` | encoding | rapid-qoi 0.6.3 |
 | `image_resize` | numeric | fast_image_resize 6.2.0 |
@@ -206,16 +209,21 @@ recorded as failed, and the others still run.
 | `mandelbrot` | numeric | Benchmarks Game, Rust entry by Matt Watson and TeXitoi, adapted; rayon 1.12.0 |
 | `mark_sweep` | memory | Written here |
 | `markdown_html` | text | pulldown-cmark 0.13.6 into one buffer |
+| `masked_softmax_attention` | numeric | Written here, sixteen sums at a time |
 | `miller_rabin` | numeric | Written here, Montgomery form |
 | `option_prices` | numeric | wide 1.8.0 |
 | `orbit_solver` | numeric | Written here |
 | `order_sort` | collections | Written here |
+| `payroll_run` | text | Written here, one output buffer |
 | `petgraph_components` | collections | petgraph 0.8.3, TarjanScc over Csr and UnionFind |
 | `petgraph_dijkstra` | collections | petgraph 0.8.3 |
 | `photo_turn` | memory | Written here, small squares in one pass |
 | `pi_digits` | numeric | dashu-int 0.6.5 |
+| `plan_graph_executor` | collections | Written here, reused lists and packed queue entries |
+| `pratt_parser_and_folding` | parsing | Written here, reused list of nodes; itoa 1.0.19 |
 | `price_rules` | collections | Written here, rules as plain numbers |
 | `prime_sieve` | numeric | primal 0.3.3 |
+| `quadtree_neighbours` | memory | Written here, a flat tree built at once |
 | `rapier_pyramid` | numeric | rapier2d 0.36.1, continuous collision detection off, sized up front |
 | `rayon_life` | parallel | rayon 1.12.0, one reused board |
 | `rayon_nbody` | parallel | rayon 1.12.0 |
@@ -228,7 +236,9 @@ recorded as failed, and the others still run.
 | `sales_groups` | collections | Written here; hashbrown 0.17.2; itoa 1.0.19 |
 | `score_tree` | memory | Written here, sorted blocks |
 | `shape_scene` | collections | Written here |
+| `shard_placement_planner` | collections | hashbrown 0.17.2; itoa 1.0.19; one output buffer |
 | `spectral_norm` | numeric | Benchmarks Game, Rust entry by Matt Brubeck and others, adapted; rayon 1.12.0 |
+| `spelling_corrector` | text | Written here, words packed into integers |
 | `sql_database` | storage | Written here from SPEC.md with an arena; bumpalo 3.20.4, hashbrown 0.17.2, crc32fast 1.5.6, memmap2 0.9.12 |
 | `sql_parse` | parsing | sqlparser 0.64.0 with a reused token list and output |
 | `stock_report` | text | Written here |

@@ -621,3 +621,83 @@ path = "../programs/photo_turn/expert.rs"
 [[bin]]
 name = "features"
 path = "../features/main.rs"
+
+[[bin]]
+name = "filtered_cosine_top_k_ordinary"
+path = "../programs/filtered_cosine_top_k/ordinary.rs"
+
+[[bin]]
+name = "filtered_cosine_top_k_expert"
+path = "../programs/filtered_cosine_top_k/expert.rs"
+
+[[bin]]
+name = "gradient_boosted_stumps_ordinary"
+path = "../programs/gradient_boosted_stumps/ordinary.rs"
+
+[[bin]]
+name = "gradient_boosted_stumps_expert"
+path = "../programs/gradient_boosted_stumps/expert.rs"
+
+[[bin]]
+name = "http_request_head_parser_ordinary"
+path = "../programs/http_request_head_parser/ordinary.rs"
+
+[[bin]]
+name = "http_request_head_parser_expert"
+path = "../programs/http_request_head_parser/expert.rs"
+
+[[bin]]
+name = "masked_softmax_attention_ordinary"
+path = "../programs/masked_softmax_attention/ordinary.rs"
+
+[[bin]]
+name = "masked_softmax_attention_expert"
+path = "../programs/masked_softmax_attention/expert.rs"
+
+[[bin]]
+name = "payroll_run_ordinary"
+path = "../programs/payroll_run/ordinary.rs"
+
+[[bin]]
+name = "payroll_run_expert"
+path = "../programs/payroll_run/expert.rs"
+
+[[bin]]
+name = "plan_graph_executor_ordinary"
+path = "../programs/plan_graph_executor/ordinary.rs"
+
+[[bin]]
+name = "plan_graph_executor_expert"
+path = "../programs/plan_graph_executor/expert.rs"
+
+[[bin]]
+name = "pratt_parser_and_folding_ordinary"
+path = "../programs/pratt_parser_and_folding/ordinary.rs"
+
+[[bin]]
+name = "pratt_parser_and_folding_expert"
+path = "../programs/pratt_parser_and_folding/expert.rs"
+
+[[bin]]
+name = "quadtree_neighbours_ordinary"
+path = "../programs/quadtree_neighbours/ordinary.rs"
+
+[[bin]]
+name = "quadtree_neighbours_expert"
+path = "../programs/quadtree_neighbours/expert.rs"
+
+[[bin]]
+name = "shard_placement_planner_ordinary"
+path = "../programs/shard_placement_planner/ordinary.rs"
+
+[[bin]]
+name = "shard_placement_planner_expert"
+path = "../programs/shard_placement_planner/expert.rs"
+
+[[bin]]
+name = "spelling_corrector_ordinary"
+path = "../programs/spelling_corrector/ordinary.rs"
+
+[[bin]]
+name = "spelling_corrector_expert"
+path = "../programs/spelling_corrector/expert.rs"
