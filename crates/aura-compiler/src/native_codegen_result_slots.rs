@@ -838,6 +838,29 @@ impl FunctionCompiler<'_> {
         self.lookup_in_words(ty, is_found, payload).map(Some)
     }
 
+    /// `sync.Map[int64, int64].get(key)`: the number is copied out under the
+    /// map's lock into the words of the `Lookup` `ty`.
+    pub(super) fn compile_sync_map_get_words(
+        &mut self,
+        map: Val,
+        key: Val,
+        ty: &DirectType,
+    ) -> std::result::Result<ValueRef, String> {
+        let slot = self.builder.create_sized_stack_slot(8, 3);
+        let slot = self.builder.stack_addr(types::I64, slot, 0);
+        let is_found = self
+            .builder
+            .call(self.runtime[RuntimeFn::SyncMapGetWord], &[map, key, slot])
+            .results[0];
+        let is_found = self.builder.icmp_imm(IntCC::NotEqual, is_found, 0);
+        let word = self.builder.load(types::I64, MemFlags::trusted(), slot, 0);
+        let payload = ValueRef {
+            values: vec![word],
+            ty: DirectType::Scalar(ScalarKind::Int64),
+        };
+        self.lookup_in_words(ty.clone(), is_found, payload)
+    }
+
     /// `list.get(index)` for a slot: the words of the `Lookup`, read where
     /// the list keeps the element, which leave a null in place of its box.
     /// `None` when no slot asked for them, or the list keeps no such words.
