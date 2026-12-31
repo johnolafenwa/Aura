@@ -5662,6 +5662,13 @@ impl<'a> AnalysisBuilder<'a> {
                     {
                         Some(Type::named("str"))
                     }
+                    // `bytes + [0]`: the literal takes the left list's type.
+                    BinaryOp::Add
+                        if base_type_name(&left_ty) == "list"
+                            && base_type_name(&right_ty) == "list" =>
+                    {
+                        Some(left_ty)
+                    }
                     _ if left_ty == Type::named("float64")
                         || right_ty == Type::named("float64") =>
                     {

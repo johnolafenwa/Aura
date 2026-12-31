@@ -31,7 +31,6 @@ pub(super) fn word_local_roots(
                 continue;
             };
             let sequence = match init.as_str() {
-                "collections::Deque.__init__[int64]" => "collections.Deque",
                 "collections::Heap.__init__[int64]" | "collections::Heap.max[int64]" => {
                     "collections.Heap"
                 }
@@ -157,6 +156,75 @@ fn is_word_local(
 }
 
 impl FunctionCompiler<'_> {
+    /// Emits a call to the standard `refill`, which moves half of one list
+    /// to another, as one runtime call when both lists are lent where they
+    /// lie. Returns false, with nothing emitted, for any other call.
+    pub(super) fn compile_refill(
+        &mut self,
+        function: &str,
+        args: &[MirArg],
+    ) -> Result<bool, String> {
+        let [source, destination] = args else {
+            return Ok(false);
+        };
+        let lent = |arg: &MirArg| {
+            matches!(&arg.value, Operand::Place(place)
+                if arg.writeback_place.as_ref() == Some(place)
+                    && self.lent_temps.contains_key(place))
+        };
+        if function.split('[').next() != Some("collections::refill")
+            || !self.program_shapes.is_standard_collection_method(function)
+            || self.freestanding.is_some()
+            || !lent(source)
+            || !lent(destination)
+        {
+            return Ok(false);
+        }
+        let source = self.load_operand(&source.value)?.values[0];
+        let destination = self.load_operand(&destination.value)?.values[0];
+        self.builder
+            .call(self.runtime[RuntimeFn::VecRefill], &[source, destination]);
+        Ok(true)
+    }
+
+    /// Compiles a call to the standard `element`, which clones an element
+    /// its caller checked the index of, as a read by index. `None` for any
+    /// other call.
+    pub(super) fn compile_collection_element(
+        &mut self,
+        function: &str,
+        args: &[MirArg],
+    ) -> Result<Option<ValueRef>, String> {
+        let [list, index] = args else {
+            return Ok(None);
+        };
+        if function.split('[').next() != Some("collections::element")
+            || !self.program_shapes.is_standard_collection_method(function)
+            || self.freestanding.is_some()
+        {
+            return Ok(None);
+        }
+        let Some([ty @ DirectType::Opaque(Type::Named(_, types)), _]) =
+            self.function_param_types.get(function).map(Vec::as_slice)
+        else {
+            return Ok(None);
+        };
+        let op = types
+            .first()
+            .and_then(ScalarElement::of)
+            .map_or(ListOp::Index, ListOp::IndexScalar);
+        let ty = ty.clone();
+        let object = self.load_borrowed_field_argument(&list.value, &ty)?;
+        // No source position: the index is in range.
+        let position = || MirArg {
+            name: None,
+            value: Operand::Int(0),
+            writeback_place: None,
+        };
+        self.compile_list_runtime_op(op, object, None, &[index.clone(), position(), position()])
+            .map(Some)
+    }
+
     pub(super) fn compile_ordered_i64_method(
         &mut self,
         function: &str,
@@ -184,9 +252,15 @@ impl FunctionCompiler<'_> {
             return Ok(None);
         }
 
+        let local_words = self.ordered_word_views.get(place).copied();
+        // Every other queue of numbers keeps them in its own lists, which
+        // its methods read and write in place (see `deque_keeps_lists`).
+        if local_words.is_none() && function.starts_with("collections::Deque.") {
+            return Ok(None);
+        }
+
         // This entry edits a live receiver in place. Read the local before
         // the ordinary method ABI takes it and later writes it back.
-        let local_words = self.ordered_word_views.get(place).copied();
         let receiver = if local_words.is_some() {
             let vars = self.local_vars(place)?;
             self.builder.use_var(vars[0])

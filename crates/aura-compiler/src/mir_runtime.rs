@@ -1459,6 +1459,25 @@ impl Env {
         self.loans.get(loan).is_some_and(|loan| loan.mutable) && self.loan_has_active_child(loan)
     }
 
+    /// Whether a child reborrow keeps `place`, a path through `loan`, from
+    /// being used: any but one that covers other places alone.
+    fn place_is_suspended(&self, loan: &str, place: &str) -> Result<bool> {
+        if !self.loan_is_suspended(loan) {
+            return Ok(false);
+        }
+        let place = self.resolve_loan_place(place)?;
+        Ok(self.loans.values().any(|child| {
+            let mut parent = child.parent.as_deref();
+            while let Some(name) = parent {
+                if name == loan {
+                    return crate::mir::mir_place_paths_overlap(&place, &child.source);
+                }
+                parent = self.loans.get(name).and_then(|loan| loan.parent.as_deref());
+            }
+            false
+        }))
+    }
+
     fn returned_view_projection(&self, loan: &str, origin: &str) -> Result<String> {
         let source = self.resolve_loan_place(loan)?;
         let origin = self.resolve_loan_place(origin)?;
@@ -1616,7 +1635,7 @@ impl Env {
 
     fn read_place(&self, place: &str) -> Result<Value> {
         let original_root = place.split('.').next().unwrap_or_default();
-        if self.loans.contains_key(original_root) && self.loan_is_suspended(original_root) {
+        if self.place_is_suspended(original_root, place)? {
             return Err(Diagnostic::new(format!(
                 "cannot read suspended MIR loan `{original_root}` while a child reborrow remains active"
             )));
@@ -1686,6 +1705,31 @@ impl Env {
             }
         })?;
         nested_place_mut(value, rest, place)
+    }
+
+    /// Runs `edit` on the value at `place`. Unlike [`Env::place_mut`], it
+    /// reaches through list elements and dictionary entries too: a list may
+    /// keep an element in a box that has to follow the change.
+    fn edit_place<R>(
+        &mut self,
+        place: &str,
+        edit: impl FnOnce(&mut Value) -> Result<R>,
+    ) -> Result<R> {
+        self.ensure_place_mutation_allowed(place)?;
+        let resolved_place = self.resolve_loan_place(place)?;
+        let place = resolved_place.as_str();
+        let segments = split_place_segments(place)?;
+        let (root, rest) = segments
+            .split_first()
+            .expect("split_place_segments rejects empty MIR places");
+        let value = self.values.get_mut(root).ok_or_else(|| {
+            if self.shared_values.contains_key(root) {
+                Diagnostic::new(format!("shared MIR place `{place}` cannot be mutated"))
+            } else {
+                Diagnostic::new(format!("unknown MIR place `{place}`"))
+            }
+        })?;
+        edit_nested_place(value, rest, place, edit)
     }
 
     fn take_variant_payload(&mut self, place: &str, index: usize) -> Result<Value> {
@@ -1815,7 +1859,7 @@ impl Env {
                     "cannot write through shared MIR loan `{original_root}`"
                 )));
             }
-            if self.loan_is_suspended(original_root) {
+            if self.place_is_suspended(original_root, place)? {
                 return Err(Diagnostic::new(format!(
                     "cannot write suspended MIR loan `{original_root}` while a child reborrow remains active"
                 )));
@@ -1949,8 +1993,14 @@ fn array_place_ref<'a>(env: &'a Env, place: &str) -> Result<&'a ArrayValue> {
     Ok(checked_mir_array_ref(env.place_borrow(place)?))
 }
 
-fn array_place_mut<'a>(env: &'a mut Env, place: &str) -> Result<&'a mut ArrayValue> {
-    Ok(checked_mir_array_mut(env.place_mut(place)?))
+/// Runs `edit` on the Array at `place`, which may lie in an element of a
+/// list or an entry of a dictionary.
+fn edit_array_place<R>(
+    env: &mut Env,
+    place: &str,
+    edit: impl FnOnce(&mut ArrayValue) -> Result<R>,
+) -> Result<R> {
+    env.edit_place(place, |value| edit(checked_mir_array_mut(value)))
 }
 
 /// The place segment naming a loaned list element: `[i:<index>]`.
@@ -2366,6 +2416,57 @@ fn take_nested_place(value: &mut Value, segments: &[String], full_place: &str) -
             "cannot move nested MIR place `{full_place}` from a non-instance value"
         ))),
     }
+}
+
+/// An edit of one value in place, named so that [`edit_nested_place`] can
+/// pass it on to itself.
+type PlaceEdit<'a, R> = Box<dyn FnOnce(&mut Value) -> Result<R> + 'a>;
+
+/// Runs `edit` on the value `segments` leads to inside `value`.
+fn edit_nested_place<R>(
+    value: &mut Value,
+    segments: &[String],
+    full_place: &str,
+    edit: impl FnOnce(&mut Value) -> Result<R>,
+) -> Result<R> {
+    let mut value = value;
+    let mut segments = segments;
+    while let Some((segment, rest)) = segments.split_first() {
+        if !segment.starts_with('[') {
+            value = nested_place_mut(value, std::slice::from_ref(segment), full_place)?;
+            segments = rest;
+            continue;
+        }
+        value = match value {
+            Value::Vec(vector) => {
+                let index = parse_element_index_segment(segment, full_place)?;
+                let mut slot = vector.elements.get_mut(index).ok_or_else(|| {
+                    Diagnostic::new(format!(
+                        "list MIR place `{full_place}` has no element at index {index}"
+                    ))
+                })?;
+                // The slot shows the change to its box when it is dropped.
+                let edit: PlaceEdit<'_, R> = Box::new(edit);
+                return edit_nested_place(&mut slot, rest, full_place, edit);
+            }
+            Value::Map(map) => {
+                let key = parse_entry_key_segment(segment, full_place)?;
+                let position = entry_key_position(&map.entries, &key).ok_or_else(|| {
+                    Diagnostic::new(format!(
+                        "dict MIR place `{full_place}` has no entry for the loaned key"
+                    ))
+                })?;
+                map.entries.value_at_mut(position)
+            }
+            _ => {
+                return Err(Diagnostic::new(format!(
+                    "cannot access nested MIR place `{full_place}` on a non-instance value"
+                )))
+            }
+        };
+        segments = rest;
+    }
+    edit(value)
 }
 
 fn nested_place_mut<'a>(
@@ -8359,8 +8460,9 @@ impl MirRuntime {
                 let bound = bind_builtin_args(&["index", "value"], values)?;
                 let coordinates = array_coordinates_from_runtime(&bound[0].value)?;
                 let member = array_place_ref(env, object_place)?.element_type();
-                let previous = array_place_mut(env, object_place)?
-                    .set(&coordinates, bound[1].value.clone())?;
+                let previous = edit_array_place(env, object_place, |array| {
+                    array.set(&coordinates, bound[1].value.clone())
+                })?;
                 Ok(optional_present(member, previous))
             }
             "__set_index" => {
@@ -8369,12 +8471,13 @@ impl MirRuntime {
                 let coordinates = array_coordinates_from_runtime(&values[0].value)?;
                 let line = self.mir_index_from_value(values[2].value.clone())?;
                 let column = self.mir_index_from_value(values[3].value.clone())?;
-                array_place_mut(env, object_place)?
-                    .set(&coordinates, values[1].value.clone())
-                    .map_err(|mut error| {
-                        error.span = Some(Span::new(line, column));
-                        error
-                    })?;
+                edit_array_place(env, object_place, |array| {
+                    array.set(&coordinates, values[1].value.clone())
+                })
+                .map_err(|mut error| {
+                    error.span = Some(Span::new(line, column));
+                    error
+                })?;
                 Ok(Value::Unit)
             }
             crate::runtime_ops::READ_AT_MEMBER | crate::runtime_ops::WRITE_AT_MEMBER => {
@@ -8398,9 +8501,10 @@ impl MirRuntime {
                 let line = self.mir_index_from_value(values[leading].value.clone())?;
                 let column = self.mir_index_from_value(values[leading + 1].value.clone())?;
                 let result = if write {
-                    array_place_mut(env, object_place)?
-                        .set(coordinates, values[ops::WRITE_AT_VALUE].value.clone())
-                        .map(|_| Value::Unit)
+                    edit_array_place(env, object_place, |array| {
+                        array.set(coordinates, values[ops::WRITE_AT_VALUE].value.clone())
+                    })
+                    .map(|_| Value::Unit)
                 } else {
                     array_place_ref(env, object_place)?.get(coordinates)
                 };
@@ -8459,7 +8563,9 @@ impl MirRuntime {
                     std::mem::replace(&mut values[ARRAY_SELECTION_INLINE_WORDS].value, Value::Unit);
                 ArrayAxisSelection::decode_inline(words)
                     .and_then(|(selection, count)| {
-                        array_place_mut(env, object_place)?.assign_owned(&selection[..count], value)
+                        edit_array_place(env, object_place, |array| {
+                            array.assign_owned(&selection[..count], value)
+                        })
                     })
                     .map_err(|mut error| {
                         error.span = Some(Span::new(line, column));
@@ -8555,12 +8661,14 @@ impl MirRuntime {
                     })
                     .and_then(|operation| {
                         let (selection, count) = ArrayAxisSelection::decode_inline(words)?;
-                        array_place_mut(env, object_place)?.update(
-                            &selection[..count],
-                            value,
-                            operation,
-                            IntegerArithmeticMode::Checked,
-                        )
+                        edit_array_place(env, object_place, |array| {
+                            array.update(
+                                &selection[..count],
+                                value,
+                                operation,
+                                IntegerArithmeticMode::Checked,
+                            )
+                        })
                     })
                     .map_err(|mut error| {
                         error.span = Some(Span::new(line, column));
@@ -8577,7 +8685,9 @@ impl MirRuntime {
                 let value = std::mem::replace(&mut values[1].value, Value::Unit);
                 ArrayAxisSelection::decode(&words)
                     .and_then(|selection| {
-                        array_place_mut(env, object_place)?.assign_owned(&selection, value)
+                        edit_array_place(env, object_place, |array| {
+                            array.assign_owned(&selection, value)
+                        })
                     })
                     .map_err(|mut error| {
                         error.span = Some(Span::new(line, column));
@@ -8613,7 +8723,9 @@ impl MirRuntime {
             "fill" => {
                 let values = evaluate_named_args(args, env)?;
                 let bound = bind_builtin_args(&["value"], values)?;
-                array_place_mut(env, object_place)?.fill(bound[0].value.clone())?;
+                edit_array_place(env, object_place, |array| {
+                    array.fill(bound[0].value.clone())
+                })?;
                 Ok(Value::Unit)
             }
             "map" => {
@@ -13171,7 +13283,7 @@ fn owns_generator(value: &Value) -> bool {
                 if instance.class_name == "iter.Generator" {
                     return true;
                 }
-                pending.extend(instance.fields.iter().map(|(_, field)| field));
+                pending.extend(instance.fields.iter().map(|(_, field)| field.into_part()));
             }
             Value::Tuple(tuple) => pending.extend(tuple.elements.iter().map(Cow::Borrowed)),
             // Scalars and plain records hold no generator, so a list that

@@ -246,7 +246,7 @@ fn every_edit_matches_a_plain_vector_of_values() {
         let mut list = ListElements::from(model.clone());
         for _ in 0..80 {
             let len = model.len();
-            match steps.next(16) {
+            match steps.next(17) {
                 0 | 1 => {
                     let value = sample_value(&mut steps, family);
                     model.push(value.clone());
@@ -338,6 +338,23 @@ fn every_edit_matches_a_plain_vector_of_values() {
                         exact(&[snapshot.at(index).into_owned()]),
                         exact(&[previous])
                     );
+                }
+                // The first elements move to the end of another list, last
+                // one first, whether another list shares either storage.
+                16 => {
+                    let count = steps.next(len + 1);
+                    let mut other: Vec<Value> = (0..steps.next(3))
+                        .map(|_| sample_value(&mut steps, family))
+                        .collect();
+                    let mut into = ListElements::from(other.clone());
+                    let shared = (steps.next(2) == 0).then(|| (list.clone(), into.clone()));
+                    let before = (exact_list(&list), exact_list(&into));
+                    list.turn_over(count, &mut into);
+                    other.extend(model.drain(..count).rev());
+                    assert_eq!(exact_list(&into), exact(&other), "seed {seed}");
+                    if let Some((list, into)) = shared {
+                        assert_eq!((exact_list(&list), exact_list(&into)), before);
+                    }
                 }
                 _ => {}
             }

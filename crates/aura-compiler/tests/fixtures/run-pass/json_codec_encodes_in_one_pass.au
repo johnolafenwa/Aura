@@ -1,0 +1,169 @@
+# A derived codec writes a value as a document in one pass. A value it does
+# not write that way, one nested very deeply or one with a float JSON has no
+# number for, is encoded value by value and gives the same document.
+import json
+import math
+
+
+enum Level:
+    Low
+    High
+
+
+enum Event:
+    Started
+    Named(name: str, level: Level)
+
+
+class Point:
+    x: float64
+    y: float32
+
+
+class Reading:
+    ok: bool
+    sensor: str
+    at: Point
+
+
+class Chain:
+    value: int64
+    next: indirect list[Chain]
+
+
+class Report:
+    zone: str
+    id: int64
+    readings: list[Reading]
+    points: list[Point]
+    flags: list[bool]
+    small: list[int16]
+    halves: list[float32]
+    counts: dict[str, int64]
+    events: list[Event]
+    raw: json.Value
+    pair: (int64, Point)
+    maybe: str | None
+    either: int64 | Level | list[str] | None
+
+
+impl json.Codec for Level
+
+
+impl json.Codec for Event
+
+
+impl json.Codec for Point
+
+
+impl json.Codec for Reading
+
+
+impl json.Codec for Chain
+
+
+impl json.Codec for Report
+
+
+def report(raw: own json.Value, either: own int64 | Level | list[str] | None) -> Report:
+    mut readings: list[Reading] = []
+    for index in range(3):
+        readings.append(
+            Reading(
+                ok=index != 1,
+                sensor=f"sensor \"{index}\"",
+                at=Point(x=index.to_float() / 4.0, y=0.1),
+            )
+        )
+    return Report(
+        zone="é\n",
+        id=-9223372036854775807,
+        readings=readings,
+        points=[Point(x=-0.0, y=2.0)],
+        flags=[true, false],
+        small=[-7, 300],
+        halves=[0.1, 0.5],
+        counts={"b": 1, "a": 2},
+        events=[Event.Started, Event.Named(name="n", level=Level.High)],
+        raw=raw,
+        pair=(4, Point(x=1.0, y=1.5)),
+        maybe=None,
+        either=either,
+    )
+
+
+def chain(depth: int64) -> Chain:
+    mut whole = Chain(value=0, next=[])
+    for value in range(1, depth):
+        whole = Chain(value=value, next=[whole])
+    return whole
+
+
+def depth_of(value: json.Value) -> int64:
+    match value:
+        case json.Value.Object(fields):
+            match fields["next"]:
+                case json.Value.Array(items):
+                    if items.len() == 0:
+                        return 1
+                    return 1 + depth_of(items[0])
+                case _:
+                    return -1
+        case _:
+            return -1
+
+
+def parsed(text: str) -> json.Value:
+    match own json.parse(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return json.Value.Null
+
+
+def main():
+    # A document from the parser and one built from values, inside a class.
+    print(json.dumps(json.encode(report(parsed("{\"k\": [1, {\"t\": \"é\"}, null]}"), 5))))
+    tree = json.Value.Object(
+        {
+            "list": json.Value.Array([json.Value.Float(1.5), json.Value.Bool(true)]),
+            "none": json.Value.Null,
+            "parsed": parsed("[\"in\", {\"deep\": 1}]"),
+            "text": json.Value.String("s"),
+        }
+    )
+    document = json.encode(report(tree, Level.Low))
+    print(json.dumps(document))
+    print(json.dumps(json.encode(report(json.Value.Int(3), ["x", "y"]))))
+    print(json.dumps(json.encode(report(json.Value.Null, None))))
+
+    # The document reads and changes as any other.
+    match own document:
+        case json.Value.Object(fields):
+            print(fields.keys())
+            mut changed = fields
+            changed["zone"] = json.Value.Int(1)
+            changed["raw"] = json.Value.Null
+            print(json.dumps(json.Value.Object(changed)))
+        case _:
+            print("not an object")
+
+    # It equals the same document built from values.
+    built = json.Value.Object({"x": json.Value.Float(0.5), "y": json.Value.Float(2.0)})
+    print(json.encode(Point(x=0.5, y=2.0)) == built)
+    print(json.encode(Level.High) == json.Value.String("High"))
+
+    # Below and above the depth one pass takes.
+    print(f"{depth_of(json.encode(chain(30)))} {depth_of(json.encode(chain(90)))}")
+
+    # A float without a JSON number still encodes; writing it is what fails.
+    odd = json.encode(Point(x=math.nan, y=1.0))
+    match odd:
+        case json.Value.Object(fields):
+            match fields["x"]:
+                case json.Value.Float(x):
+                    print(x != x)
+                case _:
+                    print("not a float")
+        case _:
+            print("not an object")

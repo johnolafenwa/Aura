@@ -526,11 +526,11 @@ fn adr0038_direct_tuple_place_errors_reach_codegen_after_constructor_setup() {
         }],
     };
 
-    // A tuple of numbers is a record, so its positions are fields. A tuple
-    // with a `str` is a box, read by position.
+    // A tuple of numbers is a record and a tuple with a `str` is a box. Both
+    // refuse a bad position in the same words.
     for (second, projection, expected) in [
-        ("bool", "not_an_index", "does not know field `not_an_index`"),
-        ("bool", "9", "does not know field `9`"),
+        ("bool", "not_an_index", "is not a fixed position"),
+        ("bool", "9", "has no element at index 9"),
         ("str", "not_an_index", "is not a fixed position"),
         ("str", "9", "has no element at index 9"),
     ] {
@@ -1381,7 +1381,9 @@ fn tuple_native_ownership_gates_separate_public_projection_from_private_destruct
 /// it. A test that pins which functions the emitter defines, or which
 /// runtime helpers it calls, reads this object, since LLVM inlines local
 /// functions and folds checks it can prove.
-fn emit_unoptimized_object(module: &crate::mir::MirModule) -> std::result::Result<Vec<u8>, String> {
+pub(super) fn emit_unoptimized_object(
+    module: &crate::mir::MirModule,
+) -> std::result::Result<Vec<u8>, String> {
     crate::native_backend::without_optimization(|| emit_host_object(module))
 }
 
@@ -1437,7 +1439,7 @@ fn object_referenced_symbols(bytes: &[u8]) -> BTreeSet<String> {
         .collect()
 }
 
-fn object_function_referenced_symbols(bytes: &[u8], function: &str) -> BTreeSet<String> {
+pub(super) fn object_function_referenced_symbols(bytes: &[u8], function: &str) -> BTreeSet<String> {
     let object =
         object::File::parse(bytes).expect("direct backend output should be a readable host object");
     let symbol = object
@@ -1553,6 +1555,12 @@ fn tuple_native_symbols_keep_public_projection_separate_from_private_take() {
         borrowing: Default::default(),
     };
 
+    // A tuple that is only built and taken apart needs no box; another
+    // reference to it does.
+    let boxed = || Instruction::Assign {
+        target: "again".to_string(),
+        value: Rvalue::Use(Operand::Place("pair".to_string())),
+    };
     let public_projection = module(
         vec![
             Instruction::Assign {
@@ -1562,6 +1570,7 @@ fn tuple_native_symbols_keep_public_projection_separate_from_private_take() {
                     element_types: vec![Type::named("int64"), Type::named("str")],
                 },
             },
+            boxed(),
             Instruction::Assign {
                 target: "first".to_string(),
                 value: Rvalue::TupleElement {
@@ -1572,6 +1581,10 @@ fn tuple_native_symbols_keep_public_projection_separate_from_private_take() {
             },
         ],
         vec![
+            MirLocalType {
+                name: "again".to_string(),
+                ty: tuple_type.clone(),
+            },
             MirLocalType {
                 name: "pair".to_string(),
                 ty: tuple_type.clone(),
@@ -1609,6 +1622,7 @@ fn tuple_native_symbols_keep_public_projection_separate_from_private_take() {
                     element_types: vec![Type::named("int64"), Type::named("str")],
                 },
             },
+            boxed(),
             Instruction::Assign {
                 target: "%t0".to_string(),
                 value: Rvalue::Use(Operand::MovePlace("pair".to_string())),
@@ -1623,6 +1637,10 @@ fn tuple_native_symbols_keep_public_projection_separate_from_private_take() {
             },
         ],
         vec![
+            MirLocalType {
+                name: "again".to_string(),
+                ty: tuple_type.clone(),
+            },
             MirLocalType {
                 name: "pair".to_string(),
                 ty: tuple_type.clone(),
@@ -17942,7 +17960,8 @@ def main():
         .collect::<Vec<_>>();
     assert!(matches!(kinds[0], ("column", LayoutKind::Scalar(_))));
     assert!(matches!(kinds[1], ("value", LayoutKind::Handle)));
-    assert!(matches!(kinds[2], ("label", LayoutKind::Handle)));
+    // `None` or one boxed member is that member's box, or null.
+    assert!(matches!(kinds[2], ("label", LayoutKind::Optional { .. })));
     // A class field stays inline, where its scalars are read in place.
     assert!(matches!(kinds[3], ("tag", LayoutKind::Struct { .. })));
     // A Copy class field still lies inline.
@@ -20430,7 +20449,7 @@ def main():
             .collect::<Vec<_>>();
         (body, geps, reads)
     };
-    let (tag, geps, reads) = byte_reads("aura_fn_tag");
+    let (tag, geps, reads) = byte_reads("aura_fn_tag__nosinks");
     let literal_geps = tag
         .lines()
         .filter(|line| {
@@ -20446,7 +20465,7 @@ def main():
         "{tag}"
     );
     assert!(geps.len() > literal_geps.len(), "{tag}");
-    let (put, geps, reads) = byte_reads("aura_view_aura_fn_put");
+    let (put, geps, reads) = byte_reads("aura_view_nosinks_aura_fn_put");
     assert!(
         reads.iter().any(|read| geps
             .iter()
@@ -20907,12 +20926,9 @@ fn direct_sync_map_lookup_passes_an_integer_key_without_boxing() {
 #[test]
 fn primitive_ordered_operations_use_the_native_receiver_abi() {
     let source = r#"
-from collections import Deque, Heap, SortedMap, SortedSet
+from collections import Heap, SortedMap, SortedSet
 
 def main():
-    mut q = Deque[int64]()
-    q.push_front(4)
-    print(q.pop_back())
     mut h = Heap[int64].max()
     h.push(8)
     print(h.pop())
@@ -20936,22 +20952,22 @@ def main():
 fn ordered_word_view_requires_a_fresh_confined_receiver() {
     let module = lower_source_to_mir(
         r#"
-from collections import Deque
+from collections import Heap
 
 def main():
-    mut local = Deque[int64]()
-    local.push_back(4)
-    print(local.pop_back())
-    mut shared = Deque[int64]()
-    shared.push_back(7)
-    mut saved: list[Deque[int64]] = []
+    mut local = Heap[int64]()
+    local.push(4)
+    print(local.pop())
+    mut shared = Heap[int64]()
+    shared.push(7)
+    mut saved: list[Heap[int64]] = []
     saved.append(shared)
     mut copy = saved.pop()
-    print(copy.pop_back())
+    print(copy.pop())
     for i in range(3):
-        mut repeated = Deque[int64]()
-        repeated.push_front(i)
-        print(repeated.pop_front())
+        mut repeated = Heap[int64]()
+        repeated.push(i)
+        print(repeated.pop())
 "#,
     )
     .expect("confinement fixture lowers");
@@ -21471,7 +21487,10 @@ def main() -> None:
 
     // Extract the IR definitions of single_write and loop_write and assert each
     // performs an atomic i64 load of `ArrayOwner.holders`.
-    for fn_name in ["aura_fn_single_write", "aura_fn_loop_write"] {
+    for fn_name in [
+        "aura_fn_single_write__nosinks",
+        "aura_fn_loop_write__nosinks",
+    ] {
         let needle = format!("@{fn_name}(");
         let def_start = ir
             .match_indices(&needle)
@@ -23822,9 +23841,16 @@ fn calls_runtime(source: &str, name: &str, callee: &str) -> bool {
 #[test]
 fn a_union_in_a_field_is_read_in_the_box_that_holds_it() {
     let source = include_str!("../tests/fixtures/run-pass/union_payloads_in_place.au");
+    assert!(calls_runtime(
+        source,
+        "aura_fn_Choice_describe",
+        "aura_direct_union_payload_lend"
+    ));
+    // `None` or one boxed member lies in the field itself, so reading it
+    // needs no call at all.
     for name in ["aura_fn_find", "aura_fn_total"] {
         assert!(
-            calls_runtime(source, name, "aura_direct_union_payload_lend"),
+            !calls_runtime(source, name, "aura_direct_union_payload_lend"),
             "{name}"
         );
     }

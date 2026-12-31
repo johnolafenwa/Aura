@@ -1,0 +1,72 @@
+# The right operand of `+` on lists takes its element type from the list on
+# the left, in `aura check`, `aura run` and native builds alike.
+
+
+def total(values: list[uint8]) -> int64:
+    mut sum = 0
+    for value in values:
+        sum += value as int64
+    return sum
+
+
+def join[T](left: list[T]) -> list[T]:
+    return left + []
+
+
+def bytes_beside_literals(bytes: list[uint8], n: int64) -> None:
+    print(bytes + [])
+    print(bytes + [1])
+    print(bytes + [0] * n)
+    print(bytes + ([1] + [2]))
+    print(bytes + bytes + [1 << 2])
+    print(bytes + [1 if n > 1 else 2])
+    print(bytes + ([] if n > 1 else [1]))
+    print(bytes + (bytes if n > 1 else []))
+    print([value for value in bytes] + [0] * n)
+    print((bytes + [255])[1])
+    print(total(bytes + [4]))
+    print(total([1] * n + bytes))
+    print(bytes)
+
+
+def other_elements(whole: list[int64], real: list[float64], names: list[str]) -> None:
+    print(whole + [])
+    print(whole[0:1] + [])
+    print([1, 2] + [])
+    print(real + [1])
+    print(real + [2] * 2)
+    print(names + [])
+    print(names + (names if len(whole) > 1 else []))
+    print([[1]] * 2 + [[]])
+    print(whole == whole + [])
+    print(names)
+
+
+def in_place(bytes: list[uint8]) -> None:
+    mut grown = bytes.copy()
+    grown += []
+    grown += [7]
+    grown += [0] * 2
+    grown += bytes + [9]
+    print(grown)
+
+
+def annotated() -> None:
+    small: list[uint8] = [1] + [2]
+    empty: list[int64] = [] + []
+    nested: list[list[int64]] = [[]] * 2
+    real: list[float64] = [1] * 2 + [2]
+    maybe: list[int64 | None] = [None] + [1]
+    print(small)
+    print(empty)
+    print(nested)
+    print(real)
+    print(maybe)
+
+
+def main():
+    bytes_beside_literals([3 as uint8], 2)
+    other_elements([1, 2], [1.5], ["a"])
+    in_place([3 as uint8])
+    annotated()
+    print(join([1, 2]))

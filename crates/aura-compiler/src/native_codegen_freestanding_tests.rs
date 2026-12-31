@@ -1409,10 +1409,7 @@ fn hosted_pointer_objects_preserve_wide_accesses_and_parameter_storage() {
         ),
         (
             include_str!("../tests/fixtures/typed-pointers/wide.au"),
-            &[
-                "aura_direct_pointer_wide_read",
-                "aura_direct_pointer_wide_write",
-            ][..],
+            &[][..],
         ),
         (
             include_str!("../tests/fixtures/typed-pointers/pointer_field.au"),

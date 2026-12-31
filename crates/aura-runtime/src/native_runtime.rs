@@ -181,7 +181,7 @@ use frame_stack::{
 };
 use owned_values::DirectOwnedValues;
 pub use owned_values::{direct_ownership_layout, DirectOwnershipLayout};
-pub use union_payloads::{aura_direct_union_payload_lend, UnionPayload};
+pub use union_payloads::{aura_direct_union_payload_lend, FieldRead, LentUnion, UnionPayload};
 
 struct DirectCleanupRegistration {
     id: i64,
@@ -4697,6 +4697,10 @@ pub const DYNAMIC_HOST_ABI: &[DynamicHostAbi] = &[
         params: &[owned("value")],
     },
     DynamicHostAbi {
+        name: crate::json_typed_encode::ENCODED,
+        params: &[borrowed("value"), borrowed("shape")],
+    },
+    DynamicHostAbi {
         name: crate::json_typed_parts::TYPED_PARTS,
         params: &[borrowed("value"), borrowed("shape")],
     },
@@ -5792,6 +5796,15 @@ fn direct_json_into_array(args: &DirectHostArgBuffer) -> std::result::Result<Val
             None => optional_absent(member),
         },
     )
+}
+
+fn direct_json_encoded(args: &DirectHostArgBuffer) -> std::result::Result<Value, Diagnostic> {
+    let name = crate::json_typed_encode::ENCODED;
+    args.with_borrow(name, 0, |value| {
+        args.with_borrow(name, 1, |shape| {
+            crate::json_typed_encode::encoded_value(value, shape)
+        })
+    })
 }
 
 fn direct_json_typed_parts(args: &DirectHostArgBuffer) -> std::result::Result<Value, Diagnostic> {
@@ -13879,6 +13892,26 @@ pub extern "C-unwind" fn aura_direct_vec_reverse_in_place(vec: *mut OpaqueValue)
     })
 }
 
+/// `refill` of the standard collections: moves the older half of `source`,
+/// one more than half for an odd length, to the end of `destination`, last
+/// one first. The two are different lists.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_refill(
+    source: *mut OpaqueValue,
+    destination: *mut OpaqueValue,
+) {
+    task_runtime_boundary(|| {
+        with_vector_mut(source, |source| {
+            with_vector_mut(destination, |destination| {
+                let len = source.elements.len();
+                source
+                    .elements
+                    .turn_over(len - len / 2, &mut destination.elements);
+            });
+        });
+    })
+}
+
 /// `list.sort(reverse)` for elements with a built-in order.
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_vec_sort_in_place(vec: *mut OpaqueValue, reverse: i64) -> i64 {
@@ -17851,8 +17884,8 @@ pub unsafe extern "C-unwind" fn aura_direct_map_get_word(
     })
 }
 
-/// A read of numbered counters needs no lock, allocation or
-/// diagnostic on a confined map. The outer option asks for the
+/// A read of a dictionary that keeps text keys beside its words needs no
+/// lock, allocation or diagnostic on a confined map. The outer option asks for the
 /// general lookup, including when a view needs a UTF-8 diagnostic.
 ///
 /// # Safety
@@ -17864,7 +17897,7 @@ unsafe fn confined_text_word(map: *mut OpaqueValue, key: &[u8]) -> Option<Option
     let Value::Map(map) = (unsafe { confined_unlisted_value(map) })? else {
         return None;
     };
-    map.entries.numbered_text_word(key)
+    map.entries.text_word_of_bytes(key)
 }
 
 /// `aura_direct_map_get_str_payload` for a dict of `int64` values, as the
@@ -18926,9 +18959,9 @@ fn direct_value_at_path<'a>(
     value: &'a Value,
     segments: &[&str],
     full_path: &str,
-) -> std::result::Result<Cow<'a, Value>, String> {
+) -> std::result::Result<FieldRead<'a>, String> {
     let Some((projection, rest)) = segments.split_first() else {
-        return Ok(Cow::Borrowed(value));
+        return Ok(FieldRead::Borrowed(value));
     };
     let nested = match value {
         Value::EnumVariant(variant) => {
@@ -18937,15 +18970,11 @@ fn direct_value_at_path<'a>(
             return match variant.payloads.get(index).expect("a checked index") {
                 Cow::Borrowed(payload) => direct_value_at_path(payload, rest, full_path),
                 Cow::Owned(payload) => direct_value_at_path(&payload, rest, full_path)
-                    .map(|nested| Cow::Owned(nested.into_owned())),
+                    .map(|nested| FieldRead::Owned(nested.into_owned())),
             };
         }
         Value::Union(union) => {
-            if !direct_union_projection(union, projection) {
-                return Err(
-                    "union payload projection does not select the active member".to_string()
-                );
-            }
+            check_union_projection(union, projection)?;
             &union.payload
         }
         Value::Instance(instance) => {
@@ -18957,9 +18986,16 @@ fn direct_value_at_path<'a>(
                 )
             })?;
             return match field {
-                Cow::Borrowed(field) => direct_value_at_path(field, rest, full_path),
-                Cow::Owned(field) => direct_value_at_path(&field, rest, full_path)
-                    .map(|nested| Cow::Owned(nested.into_owned())),
+                FieldRead::Borrowed(field) => direct_value_at_path(field, rest, full_path),
+                FieldRead::Lent(lent) => match rest.split_first() {
+                    None => Ok(FieldRead::Lent(lent)),
+                    Some((member, rest)) => {
+                        let payload = lent_union_payload(&lent, member)?;
+                        direct_value_at_path(payload, rest, full_path)
+                    }
+                },
+                FieldRead::Owned(field) => direct_value_at_path(&field, rest, full_path)
+                    .map(|nested| FieldRead::Owned(nested.into_owned())),
             };
         }
         Value::Tuple(tuple) => {
@@ -18983,6 +19019,27 @@ fn direct_value_at_path<'a>(
         }
     };
     direct_value_at_path(nested, rest, full_path)
+}
+
+/// The payload of the union an optional field holds, where the field keeps
+/// it, which `projection` names.
+fn lent_union_payload<'a>(
+    lent: &LentUnion<'a>,
+    projection: &str,
+) -> std::result::Result<&'a Value, String> {
+    check_union_projection(lent.union(), projection)?;
+    Ok(lent.payload())
+}
+
+fn check_union_projection(
+    union: &crate::runtime_value::UnionValue,
+    projection: &str,
+) -> std::result::Result<(), String> {
+    if direct_union_projection(union, projection) {
+        Ok(())
+    } else {
+        Err("union payload projection does not select the active member".to_string())
+    }
 }
 
 /// `direct_value_at_path` for a write: the slot is reached in place.
@@ -19190,15 +19247,15 @@ fn direct_element_walk<'a>(
     value: &'a Value,
     steps: &[DirectElementPathStep<'_>],
     selectors: &mut DirectElementSelectors<'_>,
-) -> std::result::Result<Cow<'a, Value>, DirectElementPathError> {
-    let mut current = Cow::Borrowed(value);
+) -> std::result::Result<FieldRead<'a>, DirectElementPathError> {
+    let mut current = FieldRead::Borrowed(value);
     let mut steps = steps.iter().peekable();
     while let Some(step) = steps.next() {
         // A field of an instance a list keeps in place is read where it
         // lies, without a copy of the whole element.
         let borrowed = match &current {
-            Cow::Borrowed(value) => Some(*value),
-            Cow::Owned(_) => None,
+            FieldRead::Borrowed(value) => Some(*value),
+            FieldRead::Owned(_) | FieldRead::Lent(_) => None,
         };
         if let (
             Some(Value::Vec(vector)),
@@ -19214,14 +19271,20 @@ fn direct_element_walk<'a>(
                     .flatten()
                     .ok_or(DirectElementPathError::OutOfBounds { index, len })?;
                 steps.next();
-                current = field;
+                current = field.into();
                 continue;
             }
         }
         current = match current {
-            Cow::Borrowed(value) => direct_element_step(value, step, selectors)?,
-            Cow::Owned(value) => {
-                Cow::Owned(direct_element_step(&value, step, selectors)?.into_owned())
+            FieldRead::Borrowed(value) => direct_element_step(value, step, selectors)?,
+            FieldRead::Lent(lent) => match step {
+                DirectElementPathStep::Projection(name) => FieldRead::Borrowed(
+                    lent_union_payload(&lent, name).map_err(DirectElementPathError::Path)?,
+                ),
+                _ => unreachable!("a path selects the member of a union by its projection"),
+            },
+            FieldRead::Owned(value) => {
+                FieldRead::Owned(direct_element_step(&value, step, selectors)?.into_owned())
             }
         };
     }
@@ -19232,7 +19295,7 @@ fn direct_element_step<'a>(
     value: &'a Value,
     step: &DirectElementPathStep<'_>,
     selectors: &mut DirectElementSelectors<'_>,
-) -> std::result::Result<Cow<'a, Value>, DirectElementPathError> {
+) -> std::result::Result<FieldRead<'a>, DirectElementPathError> {
     match step {
         DirectElementPathStep::Index => {
             let index = selectors.next()?;
@@ -19246,6 +19309,7 @@ fn direct_element_step<'a>(
             let len = vector.elements.len();
             normalize_vec_index(index, len)
                 .and_then(|normalized| vector.elements.get(normalized))
+                .map(FieldRead::from)
                 .ok_or(DirectElementPathError::OutOfBounds { index, len })
         }
         DirectElementPathStep::Key => {
@@ -19260,7 +19324,7 @@ fn direct_element_step<'a>(
             // which the error reports, is copied.
             let key = selectors.next()? as *mut OpaqueValue;
             unsafe { with_value(key, |key| map.entries.value_of(key)) }
-                .map(Cow::Borrowed)
+                .map(FieldRead::Borrowed)
                 .ok_or_else(|| {
                     DirectElementPathError::MissingKey(Box::new(unsafe { take_value(key) }))
                 })
@@ -19925,6 +19989,230 @@ pub extern "C-unwind" fn aura_direct_map_probe_slot_view(
     })
 }
 
+/// The most elements a tuple key generated code passes as words has.
+pub const MAX_KEY_WORDS: usize = 8;
+
+/// The scalars of a tuple generated code passes as `count` words at `words`.
+/// `kinds` holds the code of each one's [`DirectScalarKind`] in four bits,
+/// the first in the lowest.
+///
+/// # Safety
+///
+/// `words` points to `count` words, at most [`MAX_KEY_WORDS`].
+unsafe fn with_key_words<T>(
+    words: *const i64,
+    count: usize,
+    kinds: i64,
+    body: impl FnOnce(&[Value]) -> T,
+) -> T {
+    // Most keys are pairs, which then write and drop no unused elements.
+    // SAFETY: the caller's contract.
+    unsafe {
+        match count {
+            0..=2 => body(&key_elements::<2>(words, count, kinds)[..count]),
+            3..=4 => body(&key_elements::<4>(words, count, kinds)[..count]),
+            _ => {
+                assert!(count <= MAX_KEY_WORDS, "a tuple key has at most 8 words");
+                body(&key_elements::<MAX_KEY_WORDS>(words, count, kinds)[..count])
+            }
+        }
+    }
+}
+
+/// The scalars [`with_key_words`] reads, and `Value::Unit` after them.
+///
+/// # Safety
+///
+/// `words` points to `count` words.
+#[inline(always)]
+unsafe fn key_elements<const N: usize>(words: *const i64, count: usize, kinds: i64) -> [Value; N] {
+    std::array::from_fn(|index| {
+        if index >= count {
+            return Value::Unit;
+        }
+        // SAFETY: the caller's contract.
+        let bits = unsafe { *words.add(index) };
+        match (kinds >> (4 * index)) & 0xf {
+            0 => Value::Int(IntegerValue::from_i64(bits)),
+            code => DirectScalarKind::of_code(code).value(bits),
+        }
+    })
+}
+
+/// [`aura_direct_map_probe_slot`] for a key that is a tuple of scalars (see
+/// [`with_key_words`]).
+///
+/// # Safety
+///
+/// As for [`with_key_words`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_map_probe_slot_words(
+    map: *mut OpaqueValue,
+    words: *const i64,
+    count: usize,
+    kinds: i64,
+    mutable: i64,
+) -> *mut Value {
+    task_runtime_boundary(|| unsafe {
+        if let Some(words) = integer_words(words, count, kinds) {
+            return map_probe_slot(map, mutable != 0, |entries| entries.position_words(words));
+        }
+        with_key_words(words, count, kinds, |key| {
+            map_probe_slot(map, mutable != 0, |entries| {
+                entries.position_scalar_tuple(key)
+            })
+        })
+    })
+}
+
+/// `map[key] = value` for a key that is a tuple of scalars (see
+/// [`with_key_words`]). A tuple is made only for a key the dict does not
+/// hold yet.
+///
+/// # Safety
+///
+/// As for [`with_key_words`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_map_set_index_words(
+    map: *mut OpaqueValue,
+    words: *const i64,
+    count: usize,
+    kinds: i64,
+    value: *mut OpaqueValue,
+) {
+    task_runtime_boundary(|| unsafe {
+        let value = consume_owned_value(value);
+        if let Some(words) = integer_words(words, count, kinds) {
+            with_map_entries_mut(map, |entries| {
+                entries.insert_words(words, || integer_tuple(words), value);
+            });
+            return;
+        }
+        with_key_words(words, count, kinds, |key| {
+            with_map_entries_mut(map, |entries| {
+                entries.insert_scalar_tuple(key, || scalar_tuple(key), value);
+            })
+        })
+    })
+}
+
+/// The key (`part` 0) or the value (`part` 1) in `slot` of `map`, which
+/// [`aura_direct_map_next_slot`] found, where the dict keeps it. The address
+/// is good until the next write to the dict. A walk reads its own snapshot,
+/// which nothing writes.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_map_entry_part(
+    map: *mut OpaqueValue,
+    slot: i64,
+    part: i64,
+) -> *const Value {
+    task_runtime_boundary(|| {
+        with_map_entry(map, slot, |(key, value)| {
+            std::ptr::from_ref(if part == 0 { key } else { value })
+        })
+    })
+}
+
+/// Writes the value at a slot a dict's probe or walk found into its bytes
+/// in the layout of `cell` at `dst`, as [`aura_direct_unbox_plain`] does for
+/// a boxed value.
+///
+/// # Safety
+///
+/// As for [`aura_direct_value_slot_int64`] and [`aura_direct_unbox_plain`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_value_slot_read_plain(
+    slot: *const Value,
+    dst: *mut u8,
+    cell: *const PlainLayoutCell,
+) {
+    task_runtime_boundary(|| unsafe {
+        plain_layout_in(cell)
+            .write_checked(&*slot, dst)
+            .unwrap_or_else(|error| runtime_error(error))
+    })
+}
+
+/// [`aura_direct_set_contains`] for a tuple of scalars (see
+/// [`with_key_words`]).
+///
+/// # Safety
+///
+/// As for [`with_key_words`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_set_contains_words(
+    set: *mut OpaqueValue,
+    words: *const i64,
+    count: usize,
+    kinds: i64,
+) -> i64 {
+    task_runtime_boundary(|| unsafe {
+        if let Some(words) = integer_words(words, count, kinds) {
+            return i64::from(with_set(set, |set| {
+                set.elements.position_words(words).is_some()
+            }));
+        }
+        with_key_words(words, count, kinds, |key| {
+            i64::from(with_set(set, |set| {
+                set.elements.position_scalar_tuple(key).is_some()
+            }))
+        })
+    })
+}
+
+/// A box of the tuple of scalars at `words` (see [`with_key_words`]).
+///
+/// # Safety
+///
+/// As for [`with_key_words`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_tuple_from_words(
+    words: *const i64,
+    count: usize,
+    kinds: i64,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| unsafe {
+        if let Some(words) = integer_words(words, count, kinds) {
+            return boxed_value(integer_tuple(words));
+        }
+        with_key_words(words, count, kinds, |elements| {
+            boxed_value(scalar_tuple(elements))
+        })
+    })
+}
+
+/// The words of a key [`with_key_words`] would read when every one is an
+/// `int64`.
+///
+/// # Safety
+///
+/// As for [`with_key_words`], and the words live as long as the result.
+#[inline(always)]
+unsafe fn integer_words<'a>(words: *const i64, count: usize, kinds: i64) -> Option<&'a [i64]> {
+    // SAFETY: the caller's contract.
+    (kinds == 0 && (1..=MAX_KEY_WORDS).contains(&count))
+        .then(|| unsafe { std::slice::from_raw_parts(words, count) })
+}
+
+/// The tuple of the `int64`s `words`.
+fn integer_tuple(words: &[i64]) -> Value {
+    Value::Tuple(TupleValue {
+        element_types: words.iter().map(|_| Type::named("int64")).collect(),
+        elements: words
+            .iter()
+            .map(|word| Value::Int(IntegerValue::from_i64(*word)))
+            .collect(),
+    })
+}
+
+/// The tuple of the scalars `elements`.
+fn scalar_tuple(elements: &[Value]) -> Value {
+    Value::Tuple(TupleValue {
+        element_types: elements.iter().map(inferred_collection_type).collect(),
+        elements: elements.to_vec(),
+    })
+}
+
 /// The slot of an int64 in a string dictionary. A miss returns null.
 /// Address 1 means a hit that requires the ordinary runtime walk.
 /// Only a confined table lends a word for the duration of the entry loan.
@@ -20081,6 +20369,32 @@ pub unsafe extern "C-unwind" fn aura_direct_value_slot_set_int64(slot: *mut Valu
     }
     // SAFETY: the caller's contract.
     task_runtime_boundary(|| unsafe { *slot = Value::Int(IntegerValue::from_i64(value)) })
+}
+
+/// The block of the instance at a slot [`aura_direct_map_value_slot`]
+/// found, when the instance owns its fields in the layout `access` names,
+/// or null. The block stays where it is while the loan lives, since nothing
+/// else names the map.
+///
+/// # Safety
+///
+/// As for [`aura_direct_value_slot_int64`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_value_slot_class_block(
+    slot: *const Value,
+    access: i64,
+) -> *mut u8 {
+    // A leaf, as an `int64` read of the slot is.
+    // SAFETY: the caller's contract.
+    let Value::Instance(instance) = (unsafe { &*slot }) else {
+        return std::ptr::null_mut();
+    };
+    match instance.fields.typed() {
+        Some(fields) if !fields.is_lent() && i64::from(fields.layout().access()) == access => {
+            fields.data()
+        }
+        _ => std::ptr::null_mut(),
+    }
 }
 
 /// Element `index` of the tuple of scalars at a slot
@@ -22335,7 +22649,8 @@ pub unsafe extern "C-unwind" fn aura_direct_instance_new_typed(
 /// live box the caller hands over a reference to. A pair whose offset has
 /// [`EMPTY_LIST_FIELD`] set instead holds the address of the three words
 /// `aura_direct_vec_empty_tagged` takes, a tag cell and the bytes of a
-/// list type's tag, and its slot takes a new empty list of that type.
+/// list type's tag, and its slot takes a new empty list of that type. The
+/// box of an optional field is that of its payload, or null for `None`.
 #[cfg_attr(not(coverage), no_mangle)]
 pub unsafe extern "C-unwind" fn aura_direct_instance_new_typed_boxes(
     cell: *const ClassLayoutCell,
@@ -22384,7 +22699,11 @@ pub unsafe extern "C-unwind" fn aura_direct_instance_new_typed_boxes(
             }
             debug_assert!(layout.box_offsets().contains(&offset));
             if field.is_null() {
-                runtime_error("direct runtime received a null field value");
+                if !layout.keeps_optional(offset) {
+                    runtime_error("direct runtime received a null field value");
+                }
+                // The new block's slots are null, which is `None`.
+                continue;
             }
             // SAFETY: the caller hands over the reference, and the offset
             // is a field box slot of the new instance's block. The box the
@@ -23221,6 +23540,41 @@ pub unsafe extern "C-unwind" fn aura_direct_instance_put_field(
     })
 }
 
+/// As [`aura_direct_instance_put_field`], for the slot of an optional field
+/// ([`aura_core::layout::LayoutKind::Optional`]): `payload` is the box of the
+/// member that is not `None`, or null for `None`.
+///
+/// # Safety
+///
+/// As for [`aura_direct_instance_put_field`], and `payload` may be null.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_instance_put_optional(
+    slot: *mut Option<ElementBox>,
+    payload: *mut OpaqueValue,
+) {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller's contract.
+        let adopted = (!payload.is_null()).then(|| unsafe { adopt_field_box(payload) });
+        // SAFETY: the slot is a field box slot, and the old box drops after
+        // the slot holds the new one.
+        drop(unsafe { slot.replace(adopted) });
+    })
+}
+
+/// The box the running task owns for `field`, the box generated code just
+/// moved out of a field box slot, which it left null.
+///
+/// # Safety
+///
+/// `field` is a live box, and the caller hands over the slot's reference.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_instance_own_field(
+    field: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    // SAFETY: the caller's contract.
+    task_runtime_boundary(|| owned_element_box(unsafe { ElementBox::from_raw(field) }))
+}
+
 /// Ends a lend of a field box after the call it was lent to, when the box
 /// gained a reference or the temporary holds another box. A box another
 /// reference shares stays with that reference and the field takes a copy,
@@ -23517,8 +23871,8 @@ pub extern "C-unwind" fn aura_direct_instance_get_field(
                     .fields
                     .get(field)
                     .map(|field| match field {
-                        Cow::Borrowed(field) => try_clone_array_containing_value(field),
-                        Cow::Owned(field) => Ok(field),
+                        FieldRead::Owned(field) => Ok(field),
+                        field => try_clone_array_containing_value(&field),
                     })
                     .unwrap_or_else(|| {
                         runtime_error(format!(
@@ -24093,9 +24447,6 @@ host_builtin_entries! {
     owned "collections::__aura_new" => aura_host_collections_new(crate::runtime_value::ordered_collections::new);
     owned "collections::__aura_len" => aura_host_collections_len(crate::runtime_value::ordered_collections::len);
     owned "collections::__aura_supported" => aura_host_collections_supported(crate::runtime_value::ordered_collections::supported);
-    owned "collections::__aura_deque_push" => aura_host_collections_deque_push(crate::runtime_value::ordered_collections::deque_push);
-    owned "collections::__aura_deque_pop" => aura_host_collections_deque_pop(crate::runtime_value::ordered_collections::deque_pop);
-    owned "collections::__aura_deque_get" => aura_host_collections_deque_get(crate::runtime_value::ordered_collections::deque_get);
     owned "collections::__aura_heap_from" => aura_host_collections_heap_from(crate::runtime_value::ordered_collections::heap_from);
     owned "collections::__aura_heap_push" => aura_host_collections_heap_push(crate::runtime_value::ordered_collections::heap_push);
     owned "collections::__aura_heap_take" => aura_host_collections_heap_take(crate::runtime_value::ordered_collections::heap_take);
@@ -24303,6 +24654,7 @@ host_builtin_entries! {
     borrowed "json::into_string" => aura_host_json_into_string(direct_json_into_string);
     borrowed "json::into_array" => aura_host_json_into_array(direct_json_into_array);
     borrowed "json::into_object" => aura_host_json_into_object(direct_json_into_object);
+    borrowed "json::__aura_encoded" => aura_host_json_encoded(direct_json_encoded);
     borrowed "json::__aura_typed_parts" => aura_host_json_typed_parts(direct_json_typed_parts);
     borrowed "bytes::hex_encode" => aura_host_bytes_hex_encode(|args| direct_bytes_unary("bytes::hex_encode", args, host_builtins::host_bytes_hex_encode_ref));
     borrowed "bytes::hex_decode" => aura_host_bytes_hex_decode(|args| direct_bytes_unary("bytes::hex_decode", args, host_builtins::host_bytes_hex_decode_ref));

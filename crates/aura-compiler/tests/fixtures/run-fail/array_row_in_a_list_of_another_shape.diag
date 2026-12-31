@@ -1,0 +1,6 @@
+error[AU4007]: array operands require the same dtype and shapes that broadcast, found [3] float64 and [2] float64
+ --> crates/aura-compiler/tests/fixtures/run-fail/array_row_in_a_list_of_another_shape.au:2:5
+  |
+2 |     tables[0][1, :] += row
+  |     ^
+  = note: Aura call chain (innermost first): add at 1:1 -> main at 4:1

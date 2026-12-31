@@ -25,8 +25,10 @@
 //! outer object is out of its layout, the lend copies the inner object and
 //! its end stores or releases the copy, as the call did before.
 //!
-//! An object of a generic class, or in one, has no fixed layout, so it is
-//! never inline. A `mut` method called on it, as an iterator adapter calls
+//! A use of a generic class with its type arguments, such as
+//! `Deque[int64]`, has a layout like any other class. An object whose type
+//! still names a type parameter, or one in such an object, has no fixed
+//! layout, so it is never inline. A `mut` method called on it, as an iterator adapter calls
 //! `self.source.next()`, takes the object out of its field for the call:
 //! a copy would share the lists inside it, and the method's first change
 //! of one would copy the list. The outer object is exclusively the call's
@@ -48,6 +50,15 @@ const TEMPORARY_PREFIX: &str = "%inline";
 
 /// The start of the names of the loans [`select_whole_elements`] begins.
 const ELEMENT_PREFIX: &str = "%element";
+
+/// Whether any of `types` names a type parameter.
+fn names_type_params(types: &[Type]) -> bool {
+    let mut params = BTreeSet::new();
+    for ty in types {
+        collect_type_params_from_type(ty, &mut params);
+    }
+    !params.is_empty()
+}
 
 /// Whether `local` is a temporary [`lend_inline_objects`] made.
 pub(super) fn is_inline_lend_temp(local: &str) -> bool {
@@ -105,18 +116,41 @@ impl<'m> Program<'m> {
         }
     }
 
-    /// The class whose objects another class keeps inline: it is not Copy,
-    /// takes no type arguments, and has no C layout.
+    /// The class whose objects another class keeps inline: it is not Copy
+    /// and has no C layout. A generic class is one when `ty` names what each
+    /// of its type parameters stands for.
     pub(super) fn inline_class(&self, ty: &Type) -> Option<&MirClass> {
         let Type::Named(name, args) = ty else {
             return None;
         };
         self.classes.get(name).filter(|class| {
-            args.is_empty()
-                && class.type_params.is_empty()
+            class.type_params.len() == args.len()
                 && !class.copy
                 && class.c_layout.is_none()
+                && !names_type_params(args)
         })
+    }
+
+    /// The type of `field` of an object of the inline class `ty`.
+    pub(super) fn inline_class_field(&self, ty: &Type, field: &str) -> Option<Type> {
+        let class = self.inline_class(ty)?;
+        let field = class
+            .fields
+            .iter()
+            .find(|candidate| candidate.name == field)?;
+        let Type::Named(_, args) = ty else {
+            return None;
+        };
+        if args.is_empty() {
+            return Some(field.ty.clone());
+        }
+        let substitutions = class
+            .type_params
+            .iter()
+            .cloned()
+            .zip(args.iter().cloned())
+            .collect();
+        Some(substitute_type(&field.ty, &substitutions))
     }
 
     pub(super) fn root_type(&self, function: &MirFunction, root: &str) -> Option<Type> {
@@ -179,13 +213,7 @@ impl<'m> Program<'m> {
     fn inline_field_type(&self, ty: &Type, path: &str) -> Option<Type> {
         let mut ty = ty.clone();
         for field in path.split('.') {
-            let class = self.inline_class(&ty)?;
-            ty = class
-                .fields
-                .iter()
-                .find(|candidate| candidate.name == field)?
-                .ty
-                .clone();
+            ty = self.inline_class_field(&ty, field)?;
         }
         self.inline_class(&ty)?;
         (!self.is_words(&ty)).then_some(ty)
@@ -664,13 +692,7 @@ impl Planner<'_, '_> {
         let (root, path) = source.split_once('.').unwrap_or((source, ""));
         let mut ty = self.program.root_type(function, root)?;
         for field in path.split('.').filter(|field| !field.is_empty()) {
-            let class = self.program.inline_class(&ty)?;
-            ty = class
-                .fields
-                .iter()
-                .find(|candidate| candidate.name == field)?
-                .ty
-                .clone();
+            ty = self.program.inline_class_field(&ty, field)?;
         }
         match ty {
             Type::Named(name, mut args) if name == "list" => args.pop(),
@@ -1179,32 +1201,23 @@ impl FunctionCompiler<'_> {
         if self.view_places.contains_key(root) && !self.follows_box_slot(root) {
             return Ok(None);
         }
-        let Some(DirectType::Opaque(Type::Named(outer, args))) = self.variable_types.get(root)
-        else {
+        let is_class =
+            |ty: &Type| matches!(ty, Type::Named(name, _) if self.classes.contains_key(name));
+        let Some(DirectType::Opaque(outer)) = self.variable_types.get(root).cloned() else {
             return Ok(None);
         };
-        if !args.is_empty() || !self.classes.contains_key(outer) {
-            return Ok(None);
-        }
-        let outer = outer.clone();
-        let Ok(DirectType::Opaque(Type::Named(inner, args))) = self.type_of_place(place) else {
+        let Ok(DirectType::Opaque(inner)) = self.type_of_place(place) else {
             return Ok(None);
         };
-        if !args.is_empty() || !self.classes.contains_key(&inner) {
+        if !is_class(&outer) || !is_class(&inner) {
             return Ok(None);
         }
         let module = self.builder.module();
-        let Some(outer) = self
-            .plain_records
-            .class_record(&Type::named(&outer), module)?
-        else {
+        let Some(outer) = self.plain_records.class_record(&outer, module)? else {
             return Ok(None);
         };
         let module = self.builder.module();
-        let Some(inner) = self
-            .plain_records
-            .class_record(&Type::named(&inner), module)?
-        else {
+        let Some(inner) = self.plain_records.class_record(&inner, module)? else {
             return Ok(None);
         };
         let segments = path.split('.').collect::<Vec<_>>();

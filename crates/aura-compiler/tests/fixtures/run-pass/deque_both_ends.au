@@ -1,0 +1,170 @@
+# A `Deque` against a plain list that does the same work, for each kind of
+# element a list keeps in a form of its own, and equal queues that were filled
+# from different ends.
+from collections import Deque
+
+class Job:
+    id: int64
+    name: str
+
+class Server:
+    waiting: Deque[Job]
+    recent: Deque[int64]
+    served: int64
+
+    def add(mut self, id: int64):
+        self.waiting.push_back(Job(id=id, name=f"job {id}"))
+        self.recent.push_front(id)
+        if self.recent.len() > 3:
+            _ = self.recent.pop_back()
+
+    def serve(mut self) -> str:
+        self.served += 1
+        job = self.waiting.pop_front()
+        return job.name
+
+# The model holds the number each element was made from.
+def same[T](queue: Deque[T], model: list[int64], make: def(int64) -> T) -> bool:
+    if queue.len() != model.len():
+        return false
+    for i in range(model.len()):
+        if queue[i] != make(model[i]) or queue.at(i - model.len()) != make(model[i]):
+            return false
+        match queue.get(i):
+            case Found(value):
+                if value != make(model[i]):
+                    return false
+            case _:
+                return false
+    for outside in [model.len(), -1 - model.len()]:
+        match queue.get(outside):
+            case Found(_):
+                return false
+            case _:
+                pass
+    return true
+
+# Pushes and pops at ends a small generator picks. Some rounds mostly fill one
+# half and others empty it, so elements move between the halves in every way.
+def exercise[T](name: str, make: def(int64) -> T):
+    mut queue = Deque[T]()
+    mut model: list[int64] = []
+    mut state = 7
+    mut popped = 0
+    for i in range(320):
+        state = (state * 1103515245 + 12345) % 2147483648
+        step = state // 65536 % 6
+        phase = i // 40 % 4
+        filling = phase == 0 or (phase == 2 and step < 3)
+        if filling and step % 2 == 0:
+            queue.push_back(make(i))
+            model.append(i)
+        elif filling:
+            queue.push_front(make(i))
+            model.insert(0, i)
+        elif model.len() > 0:
+            popped += 1
+            if (phase == 1 and step > 0) or step == 3:
+                assert queue.pop_front() == make(model.pop(0))
+            else:
+                assert queue.pop_back() == make(model.pop())
+        assert same(queue, model, make)
+    left = queue.len()
+    for value in queue:
+        assert value == make(model.pop(0))
+    print(f"{name}: {popped} popped, {left} left")
+
+def number(i: int64) -> int64:
+    return i * 1000003
+
+def small(i: int64) -> uint8:
+    return (i % 251) as uint8
+
+def real(i: int64) -> float64:
+    return (i as float64) / 4.0
+
+def flag(i: int64) -> bool:
+    return i % 3 == 0
+
+def text(i: int64) -> str:
+    return f"{i}" if i % 2 == 0 else f"a text that is too long to lie in place {i}"
+
+def job(i: int64) -> Job:
+    return Job(id=i, name=text(i))
+
+def row(i: int64) -> list[int64]:
+    return [i, i + 1]
+
+def pair(i: int64) -> (int64, str):
+    return (i, text(i))
+
+def queue_of(i: int64) -> Deque[int64]:
+    mut inner = Deque[int64]()
+    inner.push_back(i)
+    inner.push_front(-i)
+    return inner
+
+def nested():
+    mut rows = Deque[Deque[int64]]()
+    for i in range(6):
+        rows.push_front(queue_of(i))
+    mut total = 0
+    while rows.len() > 0:
+        mut inner = rows.pop_back()
+        total = total * 3 + inner.pop_back()
+        inner.push_back(total)
+        assert inner.len() == 2
+    print(total)
+
+def from_the_back(count: int64) -> Deque[int64]:
+    mut queue = Deque[int64]()
+    for i in range(count):
+        queue.push_back(i)
+    return queue
+
+def from_the_front(count: int64) -> Deque[int64]:
+    mut queue = Deque[int64]()
+    for i in range(count):
+        queue.push_front(count - 1 - i)
+    return queue
+
+def equality():
+    print(from_the_back(5) == from_the_front(5))
+    print(from_the_back(5) == from_the_front(4))
+    print([from_the_back(5)] == [from_the_front(5)])
+    mut drained = from_the_back(6)
+    _ = drained.pop_back()
+    _ = drained.pop_front()
+    drained.push_front(0)
+    print(drained == from_the_back(5))
+    mut counts: dict[Deque[int64], int64] = {}
+    for i in range(20):
+        counts[from_the_back(i)] = i
+    for i in range(20):
+        counts[from_the_front(i)] += 100
+    print(counts.len())
+    print(counts[from_the_front(19)])
+    seen = {from_the_back(3), from_the_front(3), from_the_back(2)}
+    print(seen.len())
+
+def main():
+    exercise("int64", number)
+    exercise("uint8", small)
+    exercise("float64", real)
+    exercise("bool", flag)
+    exercise("str", text)
+    exercise("Job", job)
+    exercise("list", row)
+    exercise("tuple", pair)
+    nested()
+    equality()
+    mut server = Server(waiting=Deque[Job](), recent=Deque[int64](), served=0)
+    for i in range(10):
+        server.add(i)
+        if i % 3 == 2:
+            print(server.serve())
+    print(f"{server.waiting.len()} {server.served} {server.recent[0]} {server.recent[-1]}")
+    server.waiting.clear()
+    server.add(99)
+    print(server.serve())
+    print(server.waiting.len())

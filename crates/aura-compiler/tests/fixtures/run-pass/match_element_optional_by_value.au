@@ -1,0 +1,45 @@
+# `case int64 as z` reads a number out of an element, so the arm may change it.
+class Leaf:
+    n: int64
+    opt: int64 | None
+
+def set(leaf: mut Leaf, v: int64):
+    leaf.opt = v
+
+def in_place(xs: mut list[Leaf]):
+    match xs[0].opt:
+        case int64 as z:
+            xs[0].opt = z + 1
+        case None:
+            pass
+
+def through_a_call(xs: mut list[Leaf]):
+    match xs[0].opt:
+        case int64 as z:
+            set(xs[0], z + 1)
+        case None:
+            pass
+
+def after_the_last_use(xs: mut list[Leaf]):
+    match xs[0].opt:
+        case int64 as z:
+            t = z + 1
+            xs[0].opt = t
+        case None:
+            pass
+
+def held(xs: mut list[Leaf]):
+    match xs[0].opt:
+        case int64 as z:
+            xs[0].opt = None
+            print(z)
+        case None:
+            pass
+
+def main():
+    mut xs = [Leaf(n=2, opt=7)]
+    in_place(xs)
+    through_a_call(xs)
+    after_the_last_use(xs)
+    held(xs)
+    print(xs[0].opt)

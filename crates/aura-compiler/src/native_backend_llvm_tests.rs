@@ -1628,6 +1628,20 @@ fn a_function_nothing_reaches_weighs_nothing_in_the_split() {
         defining_unit(&partition, &module, "caller"),
         defining_unit(&partition, &module, "callee")
     );
+    // The passes never see it, since they would only drop it.
+    let context = Context::create();
+    let machine = super::host_target_machine().expect("the host has a machine");
+    let lowered = module
+        .lower_unit(&context, &machine, &partition, 0)
+        .expect("the unit should lower");
+    let blocks = |name: &str| {
+        lowered
+            .get_function(name)
+            .map_or(0, |function| function.count_basic_blocks())
+    };
+    assert_eq!(blocks("unreached"), 0);
+    assert_ne!(blocks("caller"), 0);
+    assert_ne!(blocks("callee"), 0);
 }
 
 #[test]
@@ -2267,6 +2281,81 @@ fn a_loop_copied_before_the_loop_around_it_has_each_version_in_each_copy() {
 }
 
 #[test]
+fn a_block_gets_at_most_four_versions() {
+    // Copying the same loop for one condition after another doubles its
+    // versions each time, as each loop around it does.
+    let mut module = module();
+    let sig = signature(CallConv::C, &[types::I64; 5], &[types::I64]);
+    let copied = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let result = std::rc::Rc::clone(&copied);
+    define(
+        &mut module,
+        "versions",
+        Linkage::Export,
+        &sig,
+        move |builder| {
+            let entry = builder.create_block();
+            builder.append_block_params_for_function_params(entry);
+            builder.switch_to_block(entry);
+            builder.seal_block(entry);
+            let [count, address, flags @ ..] = &builder.block_params(entry)[..] else {
+                unreachable!("five parameters")
+            };
+            let (count, address, flags) = (*count, *address, flags.to_vec());
+            let total = Var(0);
+            builder.declare_var(total, types::I64);
+            let header = builder.create_block();
+            let body = builder.create_block();
+            let exit = builder.create_block();
+            let index = builder.append_block_param(header, types::I64);
+            let zero = builder.iconst(types::I64, 0);
+            builder.def_var(total, zero);
+            builder.jump(header, &[zero]);
+
+            builder.switch_to_block(header);
+            let more = builder.icmp(IntCC::SignedLessThan, index, count);
+            builder.brif(more, body, &[], exit, &[]);
+
+            builder.switch_to_block(body);
+            builder.seal_block(body);
+            let loaded = builder.load(types::I64, MemFlags::trusted(), address, 0);
+            let mut selects = Vec::new();
+            for flag in &flags {
+                let seven = builder.iconst(types::I64, 7);
+                let holds = builder.icmp_imm(IntCC::NotEqual, *flag, 0);
+                let value = builder.select(holds, seven, loaded);
+                let sum = builder.use_var(total);
+                let added = builder.iadd(sum, value);
+                builder.def_var(total, added);
+                selects.push(value);
+            }
+            let next = builder.iadd_imm(index, 1);
+            builder.jump(header, &[next]);
+            builder.seal_block(header);
+
+            builder.switch_to_block(exit);
+            builder.seal_block(exit);
+            let returned = builder.use_var(total);
+            builder.return_(&[returned]);
+
+            for (select, flag) in selects.into_iter().zip(flags) {
+                let made = builder.version_blocks(
+                    &[header, body],
+                    &[(select, None)],
+                    &[(entry, flag, Vec::new())],
+                );
+                builder.seal_versions();
+                result.borrow_mut().push(made);
+            }
+        },
+    );
+    let ir = ir(&module);
+    assert_eq!(*copied.borrow(), [true, true, false], "{ir}");
+    assert_eq!(ir.matches("icmp slt i64").count(), 4, "{ir}");
+    assert!(!ir.contains("select"), "{ir}");
+}
+
+#[test]
 fn loops_that_share_all_but_one_block_are_both_copied_through_one_entry() {
     // One view's loop leaves out a block that another's takes in, as a
     // loop whose call writes one list but not the other does. The first
@@ -2767,8 +2856,9 @@ fn a_function_whose_one_call_a_loop_copy_doubled_is_inlined() {
     module.inline_calls_copied_with_their_loops();
     assert!(module.functions[callee.0 as usize].inline);
 
+    // The loop's two versions call it. The thunk is left out.
     let before = ir(&module);
-    assert_eq!(before.matches("call i64 @callee").count(), 3, "{before}");
+    assert_eq!(before.matches("call i64 @callee").count(), 2, "{before}");
     let after = optimized_ir(&module);
     assert!(!after.contains("@callee"), "{after}");
 }

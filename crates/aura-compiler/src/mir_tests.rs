@@ -250,6 +250,7 @@ def main():
     view parent = value
     view child = parent
     print(child)
+    print(parent)
 "#,
     )
     .expect("valid shared reborrow source should lower");
@@ -17595,4 +17596,30 @@ def main():
         output.stdout,
         "3988292385\n1287\n1\n18\n[0, 1, 0, 0]\n[0, 5]\n"
     );
+}
+
+#[test]
+fn right_list_operands_take_the_left_element_type() {
+    let source = include_str!("../tests/fixtures/run-pass/list_operand_types.au");
+    let expected = include_str!("../tests/fixtures/run-pass/list_operand_types.stdout");
+    assert_eq!(crate::run_source(source).expect("runs").stdout, expected);
+}
+
+#[test]
+fn a_match_beside_a_list_takes_its_element_type() {
+    let output = crate::run_source(
+        r#"
+def pick(bytes: list[uint8], n: int64) -> list[uint8]:
+    return bytes + (match n:
+        case 1: [7]
+        case _: []
+    )
+
+def main():
+    print(pick([3 as uint8], 1))
+    print(pick([3 as uint8], 2))
+"#,
+    )
+    .expect("runs");
+    assert_eq!(output.stdout, "[3, 7]\n[3]\n");
 }

@@ -513,3 +513,61 @@ fn large_int64_lists_use_two_passes_only_for_a_bounded_spread() {
         assert_eq!(values, original);
     }
 }
+
+/// A list of tuples of `int64`, whose layout is registered, so the list
+/// keeps them in place. No other test uses a tuple of five.
+fn tuple_list(rows: &[[i64; 5]]) -> ListElements {
+    let element_types = vec![aura_core::types::Type::named("int64"); 5];
+    let ty = aura_core::types::Type::Tuple(element_types.clone());
+    let descriptor =
+        aura_core::layout::encode_descriptor(&ty, &Default::default()).expect("a layout");
+    let layout = crate::native_runtime::plain_layout_for_descriptor(&descriptor)
+        .expect("a tuple of numbers has a plain layout");
+    assert!(layout.is_int64_tuple());
+    let elements = rows
+        .iter()
+        .map(|row| {
+            Value::Tuple(crate::runtime_value::TupleValue {
+                element_types: element_types.clone(),
+                elements: row.iter().map(|word| int(*word)).collect(),
+            })
+        })
+        .collect::<Vec<_>>();
+    let list = list(elements);
+    assert!(matches!(list, ListElements::Typed(_)));
+    list
+}
+
+#[test]
+fn tuples_of_int64_kept_in_place_sort_word_by_word() {
+    let mut state = 88_172_645_463_325_252_u64;
+    let mut rows = vec![
+        [i64::MIN, 0, 0, 0, 0],
+        [i64::MAX, 0, 0, 0, 0],
+        [0, -1, 0, 0, i64::MIN],
+        [0, -1, 0, 0, i64::MAX],
+    ];
+    rows.extend((0..500).map(|_| {
+        std::array::from_fn(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % 3) as i64 - 1
+        })
+    }));
+    for reverse in [false, true] {
+        let mut expected = rows.clone();
+        expected.sort_by(|left, right| directed(left.cmp(right), reverse));
+        let mut sorted = tuple_list(&rows);
+        sort_elements(&mut sorted, reverse).unwrap();
+        assert_eq!(sorted.to_vec(), tuple_list(&expected).to_vec());
+
+        // As keys, equal tuples keep the order of their elements.
+        let mut order = (0..rows.len()).collect::<Vec<_>>();
+        order.sort_by(|left, right| directed(rows[*left].cmp(&rows[*right]), reverse));
+        assert_eq!(
+            sorted_positions(&tuple_list(&rows), reverse).unwrap(),
+            order
+        );
+    }
+}

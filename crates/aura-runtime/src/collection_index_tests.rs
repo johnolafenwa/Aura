@@ -1,6 +1,6 @@
 use super::*;
 use crate::integer::{IntegerKind, IntegerRepresentation, IntegerValue};
-use crate::runtime_value::{InstanceValue, TupleValue, UnionValue};
+use crate::runtime_value::{InstanceValue, TupleValue, UnionValue, VecValue};
 use aura_core::types::Type;
 use std::collections::BTreeMap;
 
@@ -65,6 +65,42 @@ fn equal_values_hash_the_same() {
     });
     assert_eq!(plain, tagged);
     assert_eq!(hash_value(&plain), hash_value(&tagged));
+}
+
+#[test]
+fn queues_with_the_same_values_are_one_key_however_they_are_split() {
+    let list = |values: &[i64]| {
+        let values: Vec<Value> = values.iter().copied().map(int).collect();
+        Value::Vec(VecValue::new(Type::named("int64"), values.into()))
+    };
+    // The left list is in reverse order.
+    let named = |class: &str, left: &[i64], right: &[i64]| {
+        let fields = BTreeMap::from([
+            ("left".to_string(), list(left)),
+            ("right".to_string(), list(right)),
+        ]);
+        Value::Instance(InstanceValue {
+            class_name: crate::runtime_value::RuntimeName::from(class.to_string()),
+            fields: fields.into(),
+        })
+    };
+    let queue = |left: &[i64], right: &[i64]| named("collections.Deque", left, right);
+    let first = queue(&[], &[1, 2, 3]);
+    for same in [queue(&[1], &[2, 3]), queue(&[3, 2, 1], &[])] {
+        assert_eq!(first, same);
+        assert_eq!(hash_value(&first), hash_value(&same));
+    }
+    for other in [
+        queue(&[], &[1, 2]),
+        queue(&[], &[1, 2, 3, 4]),
+        queue(&[1, 2], &[3]),
+    ] {
+        assert_ne!(first, other);
+        assert_ne!(hash_value(&first), hash_value(&other));
+    }
+    assert_eq!(queue(&[], &[]), queue(&[], &[]));
+    // A program's own class of the same shape compares its fields.
+    assert_ne!(named("Pair", &[1], &[2]), named("Pair", &[], &[1, 2]));
 }
 
 #[test]
@@ -2574,4 +2610,98 @@ fn a_large_word_dict_reads_the_value_its_last_write_stored() {
         assert_eq!(entries.get_word_pair(i * 7919 + 1), Some(None));
     }
     assert_eq!(entries.len(), usize::try_from(count).unwrap() - 1);
+}
+
+#[test]
+fn a_tuple_of_scalars_is_found_by_its_elements() {
+    let tuple = |elements: &[Value]| {
+        Value::Tuple(TupleValue {
+            element_types: Vec::new(),
+            elements: elements.to_vec(),
+        })
+    };
+    let narrow = |value| {
+        Value::Int(IntegerValue::from_typed_signed(value, IntegerKind::Int8).expect("fits in int8"))
+    };
+    // A small dict is scanned and a large one is indexed.
+    for count in [3, 400] {
+        let mut entries = DictEntries::default();
+        for row in 0..count {
+            let key = [int(row), Value::Float(0.0), Value::Bool(row % 2 == 0)];
+            assert_eq!(hash_value(&tuple(&key)), hash_scalar_tuple(&key));
+            entries.insert(tuple(&key), int(row));
+        }
+        for row in 0..count {
+            let even = Value::Bool(row % 2 == 0);
+            let odd = Value::Bool(row % 2 != 0);
+            let found =
+                entries.position_scalar_tuple(&[int(row), Value::Float(-0.0), even.clone()]);
+            assert_eq!(found, Some(row as usize));
+            let missing = entries.position_scalar_tuple(&[int(row), Value::Float(0.0), odd]);
+            assert_eq!(missing, None);
+            assert_eq!(
+                entries.position_scalar_tuple(&[int(row), Value::Float(0.0)]),
+                None
+            );
+        }
+        let narrowed = [narrow(1), Value::Float(0.0), Value::Bool(false)];
+        assert_eq!(entries.position_scalar_tuple(&narrowed), Some(1));
+        entries.insert(int(1), int(1));
+        assert_eq!(entries.position_scalar_tuple(&[int(1)]), None);
+    }
+}
+
+#[test]
+fn a_tuple_of_integers_is_found_and_stored_by_its_words() {
+    let tuple = |words: &[i64]| {
+        Value::Tuple(TupleValue {
+            element_types: Vec::new(),
+            elements: words.iter().map(|word| int(*word)).collect(),
+        })
+    };
+    // Every width hashes as its number, and so does a union's member.
+    let narrow = Value::Int(IntegerValue::from_typed_signed(-3, IntegerKind::Int8).unwrap());
+    let mixed = Value::Tuple(TupleValue {
+        element_types: Vec::new(),
+        elements: vec![int(9), narrow],
+    });
+    assert_eq!(mixed, tuple(&[9, -3]));
+    assert_eq!(hash_value(&mixed), hash_value(&tuple(&[9, -3])));
+    // The length is part of the hash, and a tuple of one is not its number.
+    assert_ne!(hash_value(&tuple(&[0])), hash_value(&tuple(&[0, 0])));
+    assert_ne!(hash_value(&tuple(&[1, 2])), hash_value(&tuple(&[2, 1])));
+    // A number wider than `int64` and a tuple of nine take the general walk.
+    let wide = Value::Tuple(TupleValue {
+        element_types: Vec::new(),
+        elements: vec![Value::Int(IntegerValue::from_literal(1 << 100)), int(1)],
+    });
+    for general in [wide, tuple(&[1; 9])] {
+        assert_eq!(hash_value(&general), hash_value(&general.clone()));
+        let mut entries = DictEntries::default();
+        entries.insert(general.clone(), int(1));
+        assert_eq!(entries.position(&general), Some(0));
+        assert_eq!(entries.position_words(&[1, 1]), None);
+    }
+    // A small dict is scanned and a large one is indexed.
+    for count in [3, 400] {
+        let mut entries = DictEntries::default();
+        for row in 0..count {
+            let words = [row, -row, i64::MIN];
+            assert_eq!(entries.position_words(&words), None);
+            assert_eq!(entries.insert_words(&words, || tuple(&words), int(0)), None);
+            // A key the dict holds is not made again.
+            let replaced = entries.insert_words(&words, || unreachable!(), int(row));
+            assert_eq!(replaced, Some(int(0)));
+        }
+        for row in 0..count {
+            let words = [row, -row, i64::MIN];
+            assert_eq!(entries.position_words(&words), Some(row as usize));
+            assert_eq!(entries.position(&tuple(&words)), Some(row as usize));
+            assert_eq!(entries.value_of(&tuple(&words)), Some(&int(row)));
+            assert_eq!(entries.position_words(&[row, -row]), None);
+            assert_eq!(entries.position_words(&[row, -row, i64::MAX]), None);
+        }
+        entries.insert(int(1), int(1));
+        assert_eq!(entries.position_words(&[1]), None);
+    }
 }

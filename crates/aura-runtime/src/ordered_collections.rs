@@ -4,7 +4,7 @@
 
 use super::*;
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, BinaryHeap, VecDeque};
+use std::collections::{BTreeMap, BinaryHeap};
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -16,14 +16,10 @@ impl Store {
     /// Whether any stored element value satisfies `predicate`.
     pub fn any_value(&self, predicate: impl Fn(&Value) -> bool) -> bool {
         match self.data.as_ref() {
-            Data::Deque(items) => items.iter().any(predicate),
             Data::Map(entries) => entries.values().any(predicate),
-            Data::Min(_)
-            | Data::Max(_)
-            | Data::I64Deque(_)
-            | Data::I64Min(_)
-            | Data::I64Max(_)
-            | Data::I64Map(_) => false,
+            Data::Min(_) | Data::Max(_) | Data::I64Min(_) | Data::I64Max(_) | Data::I64Map(_) => {
+                false
+            }
         }
     }
 
@@ -34,25 +30,19 @@ impl Store {
             return Vec::new();
         };
         match data {
-            Data::Deque(items) => items.into_iter().collect(),
             Data::Map(entries) => entries.into_values().collect(),
-            Data::Min(_)
-            | Data::Max(_)
-            | Data::I64Deque(_)
-            | Data::I64Min(_)
-            | Data::I64Max(_)
-            | Data::I64Map(_) => Vec::new(),
+            Data::Min(_) | Data::Max(_) | Data::I64Min(_) | Data::I64Max(_) | Data::I64Map(_) => {
+                Vec::new()
+            }
         }
     }
 }
 
 #[derive(Clone, Debug)]
 enum Data {
-    Deque(VecDeque<Value>),
     Min(BinaryHeap<Reverse<Key>>),
     Max(BinaryHeap<Key>),
     Map(BTreeMap<Key, Value>),
-    I64Deque(VecDeque<i64>),
     I64Min(BinaryHeap<Reverse<i64>>),
     I64Max(BinaryHeap<i64>),
     I64Map(I64Map),
@@ -84,9 +74,6 @@ impl Data {
     fn expanded(&self) -> Option<Self> {
         let key = |n| Key::Integer(IntegerValue::from_i64(n));
         match self {
-            Self::I64Deque(items) => {
-                Some(Self::Deque(items.iter().copied().map(i64_value).collect()))
-            }
             Self::I64Min(items) => Some(Self::Min(BinaryHeap::from(
                 items
                     .as_slice()
@@ -111,11 +98,9 @@ impl Data {
 impl PartialEq for Data {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Deque(a), Self::Deque(b)) => a == b,
             (Self::Min(a), Self::Min(b)) => a.as_slice() == b.as_slice(),
             (Self::Max(a), Self::Max(b)) => a.as_slice() == b.as_slice(),
             (Self::Map(a), Self::Map(b)) => a == b,
-            (Self::I64Deque(a), Self::I64Deque(b)) => a == b,
             (Self::I64Min(a), Self::I64Min(b)) => a.as_slice() == b.as_slice(),
             (Self::I64Max(a), Self::I64Max(b)) => a.as_slice() == b.as_slice(),
             (Self::I64Map(a), Self::I64Map(b)) => a == b,
@@ -249,7 +234,6 @@ fn lookup(value: Option<Value>) -> Value {
 pub fn new(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
     let [kind] = arguments(args)?;
     let data = match integer(kind)? {
-        0 => Data::Deque(VecDeque::new()),
         1 => Data::Min(BinaryHeap::new()),
         2 => Data::Max(BinaryHeap::new()),
         3 => Data::Map(BTreeMap::new()),
@@ -272,100 +256,14 @@ pub fn len(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
     let [state] = arguments(args)?;
     let state = store(state)?;
     let count = match state.data.as_ref() {
-        Data::Deque(items) => items.len(),
         Data::Min(items) => items.len(),
         Data::Max(items) => items.len(),
         Data::Map(items) => items.len(),
-        Data::I64Deque(items) => items.len(),
         Data::I64Min(items) => items.len(),
         Data::I64Max(items) => items.len(),
         Data::I64Map(map) => map.entries.len(),
     };
     Ok(Value::Int(IntegerValue::from_i64(count as i64)))
-}
-
-pub fn deque_push(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
-    let [state, value, front] = arguments(args)?;
-    let mut state = store(state)?;
-    let data = Arc::make_mut(&mut state.data);
-    if let Data::I64Deque(items) = data {
-        let value = integer(value)?;
-        if boolean(front)? {
-            items.push_front(value);
-        } else {
-            items.push_back(value);
-        }
-        return Ok(Value::CollectionStore(state));
-    }
-    let Data::Deque(items) = data else {
-        return Err(invalid());
-    };
-    if boolean(front)? {
-        items.push_front(value);
-    } else {
-        items.push_back(value);
-    }
-    Ok(Value::CollectionStore(state))
-}
-
-pub fn deque_pop(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
-    let [state, front] = arguments(args)?;
-    let mut state = store(state)?;
-    let data = Arc::make_mut(&mut state.data);
-    if let Data::I64Deque(items) = data {
-        let value = if boolean(front)? {
-            items.pop_front()
-        } else {
-            items.pop_back()
-        };
-        let value =
-            value.ok_or_else(|| Diagnostic::coded("AU4003", "cannot pop from an empty deque"))?;
-        return Ok(pair(Value::CollectionStore(state), i64_value(value)));
-    }
-    let Data::Deque(items) = data else {
-        return Err(invalid());
-    };
-    let value = if boolean(front)? {
-        items.pop_front()
-    } else {
-        items.pop_back()
-    }
-    .ok_or_else(|| Diagnostic::coded("AU4003", "cannot pop from an empty deque"))?;
-    Ok(pair(Value::CollectionStore(state), value))
-}
-
-pub fn deque_get(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
-    let [state, index] = arguments(args)?;
-    let state = store(state)?;
-    if let Data::I64Deque(items) = state.data.as_ref() {
-        let raw = integer(index)?;
-        let index = if raw < 0 {
-            raw + items.len() as i64
-        } else {
-            raw
-        };
-        return Ok(lookup(
-            usize::try_from(index)
-                .ok()
-                .and_then(|i| items.get(i))
-                .copied()
-                .map(i64_value),
-        ));
-    }
-    let Data::Deque(items) = state.data.as_ref() else {
-        return Err(invalid());
-    };
-    let raw = integer(index)?;
-    let index = if raw < 0 {
-        raw + items.len() as i64
-    } else {
-        raw
-    };
-    let value = usize::try_from(index)
-        .ok()
-        .and_then(|i| items.get(i))
-        .cloned();
-    Ok(lookup(value))
 }
 
 pub fn heap_from(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
@@ -597,10 +495,6 @@ pub fn map_drain(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i64)]
 pub enum I64Op {
-    PushFront,
-    PushBack,
-    PopFront,
-    PopBack,
     HeapPush,
     HeapPop,
     MapSet,
@@ -616,10 +510,6 @@ impl I64Op {
     pub fn from_code(code: i64) -> Option<Self> {
         use I64Op::*;
         [
-            PushFront,
-            PushBack,
-            PopFront,
-            PopBack,
             HeapPush,
             HeapPop,
             MapSet,
@@ -637,10 +527,6 @@ impl I64Op {
     pub fn for_method(name: &str) -> Option<Self> {
         use I64Op::*;
         Some(match name.split('[').next()? {
-            "collections::Deque.push_front" => PushFront,
-            "collections::Deque.push_back" => PushBack,
-            "collections::Deque.pop_front" => PopFront,
-            "collections::Deque.pop_back" => PopBack,
             "collections::Heap.push" => HeapPush,
             "collections::Heap.pop" => HeapPop,
             "collections::SortedMap.set" => MapSet,
@@ -665,8 +551,6 @@ impl I64Op {
             return None;
         }
         let method = match self {
-            Self::PopFront => "collections::Deque.pop_front",
-            Self::PopBack => "collections::Deque.pop_back",
             Self::HeapPop => "collections::Heap.pop",
             _ => return None,
         };
@@ -678,15 +562,7 @@ impl I64Op {
     }
 
     pub fn is_word_sequence(self) -> bool {
-        matches!(
-            self,
-            Self::PushFront
-                | Self::PushBack
-                | Self::PopFront
-                | Self::PopBack
-                | Self::HeapPush
-                | Self::HeapPop
-        )
+        matches!(self, Self::HeapPush | Self::HeapPop)
     }
 
     pub fn is_set(self) -> bool {
@@ -705,7 +581,7 @@ impl I64Op {
     }
 
     pub fn returns_number(self) -> bool {
-        matches!(self, Self::PopFront | Self::PopBack | Self::HeapPop)
+        matches!(self, Self::HeapPop)
     }
 
     pub(crate) fn is_read(self) -> bool {
@@ -715,7 +591,6 @@ impl I64Op {
     pub(crate) fn new_store(self, descending: bool) -> Store {
         use I64Op::*;
         let data = match self {
-            PushFront | PushBack | PopFront | PopBack => Data::I64Deque(VecDeque::new()),
             HeapPush | HeapPop if descending => Data::I64Max(BinaryHeap::new()),
             HeapPush | HeapPop => Data::I64Min(BinaryHeap::new()),
             _ => Data::I64Map(I64Map {
@@ -736,8 +611,7 @@ fn i64_value(word: i64) -> Value {
 impl Store {
     pub(crate) fn local_words(&mut self) -> Option<*mut std::ffi::c_void> {
         let data = Arc::make_mut(&mut self.data);
-        matches!(data, Data::I64Deque(_) | Data::I64Min(_) | Data::I64Max(_))
-            .then(|| std::ptr::from_mut(data).cast())
+        matches!(data, Data::I64Min(_) | Data::I64Max(_)).then(|| std::ptr::from_mut(data).cast())
     }
 
     /// The caller guarantees that `address` points into the live, exclusive
@@ -752,10 +626,6 @@ impl Store {
         // SAFETY: the contract above grants unique access for this call.
         let data = unsafe { address.cast::<Data>().as_mut() }?;
         match (I64Op::from_code(code)?, data) {
-            (I64Op::PushFront, Data::I64Deque(items)) => items.push_front(word),
-            (I64Op::PushBack, Data::I64Deque(items)) => items.push_back(word),
-            (I64Op::PopFront, Data::I64Deque(items)) => return items.pop_front(),
-            (I64Op::PopBack, Data::I64Deque(items)) => return items.pop_back(),
             (I64Op::HeapPush, Data::I64Min(items)) => items.push(Reverse(word)),
             (I64Op::HeapPush, Data::I64Max(items)) => items.push(word),
             (I64Op::HeapPop, Data::I64Min(items)) => return items.pop().map(|v| v.0),
@@ -793,18 +663,6 @@ impl Store {
         let key = || Key::Integer(IntegerValue::from_i64(first));
         let data = Arc::make_mut(&mut self.data);
         match (op, data) {
-            (PushFront, Data::I64Deque(items)) => items.push_front(first),
-            (PushBack, Data::I64Deque(items)) => items.push_back(first),
-            (PopFront | PopBack, Data::I64Deque(items)) => {
-                let value = if op == PopFront {
-                    items.pop_front()
-                } else {
-                    items.pop_back()
-                };
-                return value
-                    .map(Some)
-                    .ok_or_else(|| Diagnostic::coded("AU4003", "cannot pop from an empty deque"));
-            }
             (HeapPush, Data::I64Min(items)) => items.push(Reverse(first)),
             (HeapPush, Data::I64Max(items)) => items.push(first),
             (HeapPop, Data::I64Min(items)) => {
@@ -821,19 +679,6 @@ impl Store {
                 return Ok(Some(i64::from(map.entries.remove(&first).is_some())))
             }
 
-            (PushFront, Data::Deque(items)) => items.push_front(i64_value(first)),
-            (PushBack, Data::Deque(items)) => items.push_back(i64_value(first)),
-            (PopFront | PopBack, Data::Deque(items)) => {
-                let value = if op == PopFront {
-                    items.pop_front()
-                } else {
-                    items.pop_back()
-                };
-                return value
-                    .ok_or_else(|| Diagnostic::coded("AU4003", "cannot pop from an empty deque"))
-                    .and_then(integer)
-                    .map(Some);
-            }
             (HeapPush, Data::Min(items)) => items.push(Reverse(key())),
             (HeapPush, Data::Max(items)) => items.push(key()),
             (HeapPop, Data::Min(items)) => {

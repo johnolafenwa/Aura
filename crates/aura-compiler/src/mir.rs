@@ -553,6 +553,48 @@ fn adjusted_binary_operand_types(
     (left_ty, right_ty)
 }
 
+fn is_list_type(ty: &Type) -> bool {
+    matches!(ty, Type::Named(name, args) if name == "list" && args.len() == 1)
+}
+
+/// Whether the checker gives the list `expr` its element type from the place
+/// it is written in, as it does for the literal in `bytes + [0] * n`. A
+/// comprehension is not here because the checker records its type.
+fn takes_list_type_from_context(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::List(_) => true,
+        ExprKind::Group(inner) => takes_list_type_from_context(inner),
+        ExprKind::Conditional {
+            then_expr,
+            else_expr,
+            ..
+        } => takes_list_type_from_context(then_expr) || takes_list_type_from_context(else_expr),
+        ExprKind::Match { arms, .. } => arms
+            .iter()
+            .any(|arm| takes_list_type_from_context(&arm.value)),
+        ExprKind::Binary {
+            op: BinaryOp::Add | BinaryOp::Mul,
+            left,
+            ..
+        } => takes_list_type_from_context(left),
+        _ => false,
+    }
+}
+
+/// The type of the right operand of `left + right`. The checker reads it
+/// with the type of `left` as its context, so a literal there takes the
+/// element type of the list on the left.
+fn right_list_operand_type(left_ty: &Type, right: &Expr, right_ty: Type) -> Type {
+    if is_list_type(left_ty)
+        && is_list_type(&right_ty)
+        && !type_contains_unknown(left_ty)
+        && (type_contains_unknown(&right_ty) || takes_list_type_from_context(right))
+    {
+        return left_ty.clone();
+    }
+    right_ty
+}
+
 fn default_return_operand(ty: &Type) -> Operand {
     match ty {
         Type::Unit => Operand::Unit,
@@ -6765,6 +6807,37 @@ fn validated_loan_is_suspended(loan: &str, state: &ValidatedLoans) -> bool {
     state.get(loan).is_some_and(|loan| loan.mutable) && validated_loan_has_child(loan, state)
 }
 
+/// Whether a child reborrow keeps `place`, a path through a loan, from being
+/// used. A mutable loan is suspended while a child is active, but for the
+/// places no child covers: `lend(view.items[0], view.count)` reads one field
+/// beside the other. Sources are compared, which a child extends from its
+/// parent's as `place` does.
+fn validated_place_is_suspended(
+    place: &str,
+    state: &ValidatedLoans,
+) -> std::result::Result<bool, String> {
+    let root = place.split('.').next().unwrap_or_default();
+    if !validated_loan_is_suspended(root, state) {
+        return Ok(false);
+    }
+    let sources = validated_loan_sources(place, state)?;
+    Ok(state.values().any(|child| {
+        let mut parent = child.parent.as_deref();
+        while let Some(name) = parent {
+            if name == root {
+                return sources.iter().any(|source| {
+                    child
+                        .sources
+                        .iter()
+                        .any(|held| mir_place_paths_overlap(source, held))
+                });
+            }
+            parent = state.get(name).and_then(|loan| loan.parent.as_deref());
+        }
+        false
+    }))
+}
+
 fn union_payload_bases(place: &str) -> Vec<(String, usize)> {
     let segments = place.split('.').collect::<Vec<_>>();
     segments
@@ -7473,7 +7546,7 @@ fn validate_loan_place_access(
     validate_canonical_mir_place(function, place)?;
     let root = place.split('.').next().unwrap_or_default();
     if let Some(loan) = state.loans.get(root) {
-        if validated_loan_is_suspended(root, &state.loans) {
+        if validated_place_is_suspended(place, &state.loans)? {
             return Err(format!(
                 "invalid MIR in `{}` uses suspended parent loan `{root}`",
                 function.name
@@ -9751,7 +9824,7 @@ fn validate_loan_instruction(
                     function.name
                 ));
             }
-            if validated_loan_has_child(root, &state.loans) {
+            if validated_place_is_suspended(loan, &state.loans)? {
                 return Err(format!(
                     "invalid MIR in `{}` writes suspended parent loan `{root}`",
                     function.name
@@ -13338,6 +13411,9 @@ struct Lowerer<'a> {
     needed_after_current_stmt: BTreeSet<String>,
     /// Hidden element loans created for contextual element uses.
     contextual_element_loans: BTreeSet<String>,
+    /// The named views of a place that has a spelling of its own, which
+    /// `view_sources` gives in full.
+    place_views: BTreeSet<String>,
     /// Hidden element loans that a loop inside one call uses in every round,
     /// such as the list of `rows[i].sort(key=f)`. They begin before the loop.
     looped_element_loans: BTreeSet<String>,
@@ -13620,6 +13696,7 @@ impl<'a> Lowerer<'a> {
             loan_scopes: Vec::new(),
             needed_after_current_stmt: BTreeSet::new(),
             contextual_element_loans: BTreeSet::new(),
+            place_views: BTreeSet::new(),
             looped_element_loans: BTreeSet::new(),
             loop_header_endings: BTreeSet::new(),
             for_dispatch_blocks: Vec::new(),
@@ -15524,6 +15601,32 @@ impl<'a> Lowerer<'a> {
         saved
     }
 
+    /// Ends the views that `source` goes through and nothing uses again, and
+    /// spells `source` without them. After `view node = tree.root` and `view
+    /// leaf = node.leaf`, the second holds `tree.root.leaf` alone once `node`
+    /// is done, so the program may write `tree.root.count`.
+    fn end_views_leading_to(
+        &mut self,
+        mut source: String,
+        needed: impl Fn(&str) -> bool,
+    ) -> String {
+        loop {
+            let root = source.split('.').next().unwrap_or(&source).to_string();
+            if !self.place_views.contains(&root)
+                || needed(&root)
+                || self.loan_has_active_descendant(&root)
+            {
+                return source;
+            }
+            let Some(place) = self.view_sources.get(&root) else {
+                return source;
+            };
+            source = format!("{place}{}", &source[root.len()..]);
+            self.emit(Instruction::EndLoan { loan: root.clone() });
+            self.remove_loans_from_lowering_state(&BTreeSet::from([root]));
+        }
+    }
+
     /// The loans `loan` borrows from, nearest first.
     fn loan_ancestors(&self, loan: &str) -> Vec<String> {
         let mut ancestors = Vec::new();
@@ -15547,6 +15650,23 @@ impl<'a> Lowerer<'a> {
         let mut ordered = loans.iter().rev().cloned().collect::<Vec<_>>();
         ordered.sort_by_key(|loan| std::cmp::Reverse(self.loan_ancestors(loan).len()));
         ordered
+    }
+
+    /// Adds to `ending` the loans without a name that its loans were taken
+    /// through, as `view cell = rows[1].cells[0]` takes `rows[1].cells`. No
+    /// statement names them, so they end with the view.
+    fn end_hidden_parents(&self, ending: &mut BTreeSet<String>, needed_after: &BTreeSet<String>) {
+        let parents = ending
+            .iter()
+            .flat_map(|loan| self.loan_ancestors(loan))
+            .filter(|loan| {
+                self.loan_source_names
+                    .get(loan)
+                    .is_none_or(|name| name == loan)
+            })
+            .filter(|loan| !needed_after.contains(loan))
+            .collect::<Vec<_>>();
+        ending.extend(parents);
     }
 
     /// Takes out of `ending` the loans that another one still borrows from
@@ -15780,7 +15900,16 @@ impl<'a> Lowerer<'a> {
                     element_selector = Some((selector, projection, span));
                     collection
                 } else if let Some(source) = self.render_place_expr_option(&view.source) {
-                    source
+                    if self.span_range_of(&view.source).is_none() {
+                        let needed_after = self.needed_after_current_stmt.clone();
+                        let source = self.end_views_leading_to(source, |loan| {
+                            needed_after.contains(loan) || loan == loan_name
+                        });
+                        self.place_views.insert(loan_name.clone());
+                        source
+                    } else {
+                        source
+                    }
                 } else {
                     // Keep this checked-invariant failure diagnostic rather
                     // than process-fatal. The empty projection set is rejected
@@ -17299,6 +17428,7 @@ impl<'a> Lowerer<'a> {
             if let (BinaryOp::Add, Some(target_ty), Some(value_ty)) =
                 (op, &target_ty, self.infer_expr_type(&assign.value))
             {
+                let value_ty = right_list_operand_type(target_ty, &assign.value, value_ty);
                 let concatenates = matches!(target_ty, Type::Named(name, _) if name == "list")
                     && list_binary_result_type(op, target_ty, &value_ty).is_some();
                 if concatenates {
@@ -18919,6 +19049,7 @@ impl<'a> Lowerer<'a> {
             })
             .cloned()
             .collect::<BTreeSet<_>>();
+        self.end_hidden_parents(&mut ending_loans, needed_after);
         self.keep_borrowed_loans(&mut ending_loans);
 
         if if_stmt.branches.is_empty() {
@@ -19059,9 +19190,25 @@ impl<'a> Lowerer<'a> {
             .iter()
             .any(|arm| pattern_contains_type_arm(&arm.pattern))
         {
-            self.render_place_expr_option(&match_stmt.scrutinee)
-                .map(Operand::Place)
-                .unwrap_or_else(|| self.lower_expr(&match_stmt.scrutinee))
+            match self.render_place_expr_option(&match_stmt.scrutinee) {
+                Some(place) if match_stmt.capability == ReceiverKind::Borrow => {
+                    let names = self.loan_source_names.clone();
+                    Operand::Place(self.end_views_leading_to(place, |loan| {
+                        let name = names.get(loan).map_or(loan, String::as_str);
+                        needed_after.contains(loan)
+                            || match_stmt.arms.iter().any(|arm| {
+                                arm.guard.as_ref().is_some_and(|guard| {
+                                    crate::sema::expr_references_name(guard, name)
+                                }) || arm
+                                    .body
+                                    .iter()
+                                    .any(|stmt| crate::sema::stmt_references_name(stmt, name))
+                            })
+                    }))
+                }
+                Some(place) => Operand::Place(place),
+                None => self.lower_expr(&match_stmt.scrutinee),
+            }
         } else {
             self.lower_expr(&match_stmt.scrutinee)
         };
@@ -19082,47 +19229,9 @@ impl<'a> Lowerer<'a> {
             None
         };
         let after_block = self.new_block("match_end");
-        // A match over a payload view keeps its ancestor loans alive until
-        // every arm-local child has ended. Outer statement/scope cleanup
-        // remains responsible for ending those ancestors afterwards.
-        let mut retained_parents = BTreeSet::new();
-        // So does a match on an element of a view, such as `match row[k]`
-        // for `view row = rows[i]`: the element's loan is a child of the
-        // view's, so the view outlives the match even when no arm names it.
-        if lends_element {
-            if let Operand::Place(place) = &scrutinee {
-                let loan = place.split('.').next().unwrap_or(place);
-                let mut source = self.view_sources.get(loan).cloned();
-                while let Some(parent) = source {
-                    let root = parent.split('.').next().unwrap_or(&parent).to_string();
-                    if !self.view_sources.contains_key(&root)
-                        || !retained_parents.insert(root.clone())
-                    {
-                        break;
-                    }
-                    source = self.view_sources.get(&root).cloned();
-                }
-            }
-        }
-        if match_stmt
-            .arms
-            .iter()
-            .any(|arm| pattern_contains_type_arm(&arm.pattern))
-        {
-            if let Operand::Place(place) = &scrutinee {
-                let mut root = place.split('.').next().unwrap_or(place);
-                while let Some(source) = self.view_sources.get(root) {
-                    if !retained_parents.insert(root.to_string()) {
-                        break;
-                    }
-                    root = source.split('.').next().unwrap_or(source);
-                }
-            }
-        }
         let mut ending_loans = self
             .view_sources
             .keys()
-            .filter(|loan| !retained_parents.contains(*loan))
             .filter(|loan| !needed_after.contains(*loan))
             .filter(|loan| {
                 let source_name = self
@@ -19142,7 +19251,6 @@ impl<'a> Lowerer<'a> {
             })
             .cloned()
             .collect::<BTreeSet<_>>();
-        self.keep_borrowed_loans(&mut ending_loans);
         // The hidden loans of an element scrutinee end in each arm: after the
         // body of a `match mut` arm that binds a payload, which it writes
         // back, and before any other body. A shared payload is a value the
@@ -19155,6 +19263,8 @@ impl<'a> Lowerer<'a> {
             .cloned()
             .collect::<BTreeSet<_>>();
         ending_loans.extend(hidden.iter().cloned());
+        self.end_hidden_parents(&mut ending_loans, needed_after);
+        self.keep_borrowed_loans(&mut ending_loans);
         let unmatched_cleanup =
             (!ending_loans.is_empty()).then(|| self.new_block("match_no_arm_cleanup"));
         // Initializers need the impossible path for definite initialization.
@@ -19250,32 +19360,43 @@ impl<'a> Lowerer<'a> {
                         scrutinee_ty.as_ref(),
                     );
                 }
-                // `match mut b` over a view writes the arm's bindings back
-                // through `b` after the body, so `b` ends after the writeback.
-                let deferred_end = writeback_root
-                    .as_ref()
-                    .filter(|place| ending_loans.contains(*place))
-                    .cloned();
-                let mut arm_ending_loans = ending_loans.clone();
-                if let Some(loan) = &deferred_end {
-                    arm_ending_loans.remove(loan);
-                }
-                let mut hidden_end = Vec::new();
                 // `case int64 as n` views the member of a union in place, and
                 // ends with its last use, as any view does.
                 let views_member = matches!(pattern, Pattern::Type(_))
                     && !consumes_scrutinee
                     && writeback_root.is_none()
                     && matches!(scrutinee_ty, Some(Type::Union(_)));
+                // What the arm holds until its end: the view that `match mut
+                // b` writes the arm's bindings back through after the body,
+                // the element whose payload it binds, what another pattern's
+                // views read, and what each of these borrows from. A view
+                // that only led to the scrutinee ends before the body.
+                let mut held = BTreeSet::new();
+                if let Some(place) = &writeback_root {
+                    held.insert(place.split('.').next().unwrap_or(place).to_string());
+                }
+                if !views_member {
+                    if !consumes_scrutinee {
+                        held.extend(pattern_loans.iter().cloned());
+                    }
+                    if arm.pattern.binds()
+                        && (match_stmt.capability == ReceiverKind::BorrowMut
+                            || pattern_contains_type_arm(pattern))
+                    {
+                        held.extend(hidden.iter().cloned());
+                    }
+                }
+                let ancestors = held
+                    .iter()
+                    .flat_map(|loan| self.loan_ancestors(loan))
+                    .collect::<Vec<_>>();
+                held.extend(ancestors);
+                held.retain(|loan| ending_loans.contains(loan));
+                let deferred_end = self.loans_children_first(&held);
+                let mut arm_ending_loans = ending_loans.clone();
+                arm_ending_loans.retain(|loan| !held.contains(loan));
                 if views_member {
                     arm_ending_loans.extend(pattern_loans.iter().cloned());
-                } else if arm.pattern.binds()
-                    && (match_stmt.capability == ReceiverKind::BorrowMut
-                        || pattern_contains_type_arm(pattern))
-                {
-                    arm_ending_loans.retain(|loan| !hidden.contains(loan));
-                    hidden_end = self.loans_children_first(&hidden);
-                    hidden_end.retain(|loan| Some(loan) != deferred_end.as_ref());
                 }
                 let body_endings = self.branch_endings(&arm_ending_loans, |name| {
                     arm.body
@@ -19304,13 +19425,10 @@ impl<'a> Lowerer<'a> {
                             writeback_place,
                             writeback,
                             &state.skip_place,
-                            &deferred_end
-                                .into_iter()
-                                .chain(hidden_end)
-                                .collect::<Vec<_>>(),
+                            &deferred_end,
                         );
                     } else {
-                        for loan in deferred_end.into_iter().chain(hidden_end) {
+                        for loan in deferred_end {
                             self.emit(Instruction::EndLoan { loan });
                         }
                         self.terminate(Terminator::Goto(self.label(after_block)));
@@ -19607,7 +19725,17 @@ impl<'a> Lowerer<'a> {
                     &member,
                     failure_block,
                 );
-                if !options.consume_payloads {
+                if !options.consume_payloads
+                    && !options.collect_writeback
+                    && type_is_copy_in_program(&member, self.program)
+                {
+                    // Nothing is held for a Copy member: the arm may change
+                    // the place it was read from.
+                    self.emit(Instruction::Assign {
+                        target,
+                        value: Rvalue::Use(Operand::Place(source)),
+                    });
+                } else if !options.consume_payloads {
                     let root = source.split('.').next().unwrap_or(&source);
                     if self.view_sources.contains_key(root) {
                         self.emit(Instruction::Reborrow {
@@ -21501,6 +21629,7 @@ impl<'a> Lowerer<'a> {
             })
             .cloned()
             .collect::<BTreeSet<_>>();
+        self.end_hidden_parents(&mut endings, needed_after);
         self.keep_borrowed_loans(&mut endings);
         self.loop_header_endings = endings;
         let mut lower_body = |lowerer: &mut Self| lowerer.lower_stmts(&for_stmt.body);
@@ -23726,7 +23855,7 @@ impl<'a> Lowerer<'a> {
                 if let Some(equal) = self.lower_span_equality(*op, left, right, expr.span) {
                     return equal;
                 }
-                if let Some(list) = self.lower_list_binary(expr, *op, left, right) {
+                if let Some(list) = self.lower_list_binary(expr, *op, left, right, None) {
                     return list;
                 }
                 if let Some(method) = self
@@ -23967,17 +24096,17 @@ impl<'a> Lowerer<'a> {
                         .get(tuple_index)
                         .cloned()
                         .expect("tuple index bounds are validated by sema");
-                    if matches!(&element_type, Type::Callable(_)) {
+                    // An element that is not Copy, as `both[0]` in
+                    // `both[0][i]`, is read where the tuple holds it.
+                    if matches!(&element_type, Type::Callable(_))
+                        || !type_is_copy_in_program(&element_type, self.program)
+                    {
                         let Operand::Place(tuple) = self.lower_expr_at_sequence_point(object, None)
                         else {
                             unreachable!("tuple values are held in MIR places");
                         };
                         return Operand::Place(format!("{tuple}.{tuple_index}"));
                     }
-                    debug_assert!(
-                        type_is_copy_in_program(&element_type, self.program),
-                        "non-Copy tuple indices are rejected by sema"
-                    );
                     let tuple = self.lower_expr_at_sequence_point(object, None);
                     let temp = self.new_typed_temp(element_type.clone());
                     self.emit(Instruction::Assign {
@@ -24473,16 +24602,54 @@ impl<'a> Lowerer<'a> {
         target: &str,
         span: Span,
     ) {
+        let values = grouped_mir_expr(values);
+        if is_list_type(values_ty)
+            && matches!(values.kind, ExprKind::List(_) | ExprKind::Binary { .. })
+        {
+            // A fresh list needs no copy. It is built with the element type
+            // the checker gave it.
+            let list = match self.lower_expr_with_expected(values, Some(values_ty)) {
+                Operand::Place(place) => Operand::MovePlace(place),
+                other => other,
+            };
+            self.emit(Instruction::Assign {
+                target: target.to_string(),
+                value: Rvalue::Use(list),
+            });
+            return;
+        }
         if matches!(values_ty, Type::Named(name, _) if matches!(name.as_str(), "list" | "Span")) {
+            const LIST: &str = "%list_operand";
+            let typed_by_context = is_list_type(values_ty)
+                && self
+                    .infer_expr_type(values)
+                    .is_none_or(|ty| type_contains_unknown(&ty) || &ty != values_ty);
+            let object = if typed_by_context {
+                let lowered = self.lower_expr_with_expected(values, Some(values_ty));
+                let (Operand::Place(place) | Operand::MovePlace(place)) = lowered else {
+                    unreachable!("a list value is lowered to a place")
+                };
+                self.scoped_names
+                    .push(std::collections::HashMap::from([(LIST.to_string(), place)]));
+                Expr {
+                    kind: ExprKind::Name(LIST.to_string()),
+                    span: values.span,
+                }
+            } else {
+                values.clone()
+            };
             let copy = self.lower_expr(&Expr {
                 kind: ExprKind::Slice {
-                    object: Box::new(values.clone()),
+                    object: Box::new(object),
                     start: None,
                     end: None,
                     colon_span: span,
                 },
                 span: values.span,
             });
+            if typed_by_context {
+                self.scoped_names.pop();
+            }
             let copy = match copy {
                 Operand::Place(place) => Operand::MovePlace(place),
                 other => other,
@@ -24553,9 +24720,22 @@ impl<'a> Lowerer<'a> {
         op: BinaryOp,
         left: &Expr,
         right: &Expr,
+        expected: Option<&Type>,
     ) -> Option<Operand> {
-        let left_ty = self.infer_expr_type(left)?;
-        let right_ty = self.infer_expr_type(right)?;
+        let mut left_ty = self.infer_expr_type(left)?;
+        let mut right_ty = self.infer_expr_type(right)?;
+        if let Some(expected) = expected {
+            if is_list_type(expected)
+                && is_list_type(&left_ty)
+                && !type_contains_unknown(expected)
+                && (type_contains_unknown(&left_ty) || takes_list_type_from_context(left))
+            {
+                left_ty = expected.clone();
+            }
+        }
+        if op == BinaryOp::Add {
+            right_ty = right_list_operand_type(&left_ty, right, right_ty);
+        }
         let list_ty = list_binary_result_type(op, &left_ty, &right_ty)?;
         let element_ty =
             sequence_builtin_element_type(&list_ty, false).expect("a list binary result is a list");
@@ -25968,6 +26148,13 @@ impl<'a> Lowerer<'a> {
                 condition,
                 else_expr,
             } => self.lower_conditional_expr(then_expr, condition, else_expr, expected, false),
+            ExprKind::Binary {
+                op: op @ (BinaryOp::Add | BinaryOp::Mul),
+                left,
+                right,
+            } if expected.is_some_and(is_list_type) => self
+                .lower_list_binary(expr, *op, left, right, expected)
+                .unwrap_or_else(|| self.lower_expr(expr)),
             ExprKind::Int(value) => {
                 if let Some(value) = expected
                     .and_then(|expected| contextual_float_literal_operand(*value, false, expected))
@@ -26370,6 +26557,23 @@ impl<'a> Lowerer<'a> {
         });
     }
 
+    /// Whether `place` is a temporary the current block has just computed
+    /// with a call or an operator, which nothing else names.
+    fn is_computed_value(&self, place: &str) -> bool {
+        place.starts_with("%t")
+            && self.blocks[self.current_block]
+                .instructions
+                .iter()
+                .rev()
+                .find_map(|instruction| match instruction {
+                    Instruction::Assign { target, value } if target == place => {
+                        Some(matches!(value, Rvalue::Call { .. } | Rvalue::Binary { .. }))
+                    }
+                    _ => None,
+                })
+                .unwrap_or(false)
+    }
+
     /// `object[index] = value` and `object[index] op= value` for an index
     /// with a slice among its components. The bounds and steps are
     /// evaluated once, before the value.
@@ -26403,7 +26607,15 @@ impl<'a> Lowerer<'a> {
             } else {
                 element_ty
             };
-            let value = self.lower_expr_for_owned_value(&assign.value, Some(value_ty));
+            // The operand is only read, as in `a + b`, so an Array the
+            // program names stays with it. A computed one goes to the call:
+            // a view of the receiver must die before the write.
+            let value = match self.lower_expr_with_expected(&assign.value, Some(value_ty)) {
+                Operand::Place(place) if value_is_array && self.is_computed_value(&place) => {
+                    Operand::MovePlace(place)
+                }
+                value => value,
+            };
             let (_, _, mut args) = self.array_selection_call(words);
             args.extend([
                 value,
@@ -26748,7 +26960,27 @@ impl<'a> Lowerer<'a> {
         self.lower_expr_for_owned_value(expr, expected)
     }
 
+    /// Lowers `expr` as a value of its own. Where that moves a list, as in
+    /// `(parts[0].copy(), parts)`, the elements lent to make the values before
+    /// it are done, because those values hold no view of them.
     fn lower_expr_for_owned_value(&mut self, expr: &Expr, expected: Option<&Type>) -> Operand {
+        let value = self.lower_owned_value(expr, expected);
+        if let Operand::MovePlace(place) = &value {
+            let lent = self
+                .contextual_element_loans
+                .iter()
+                .filter(|loan| self.canonical_view_source(loan).split('.').next() == Some(place))
+                .filter(|loan| !self.loan_has_active_descendant(loan))
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            for loan in self.loans_children_first(&lent) {
+                self.end_contextual_element_loan(loan);
+            }
+        }
+        value
+    }
+
+    fn lower_owned_value(&mut self, expr: &Expr, expected: Option<&Type>) -> Operand {
         if let Some(value) = self.lower_union_injection(expr, expected, true) {
             return value;
         }
@@ -31505,12 +31737,16 @@ impl<'a> Lowerer<'a> {
             })
             .map(str::to_string)
             .collect::<Vec<_>>();
+        let mut operands = lent.iter().cloned().collect::<BTreeSet<_>>();
+        for loan in &lent {
+            operands.extend(self.loan_ancestors(loan));
+        }
         for loan in lent {
-            self.begin_element_loan_last(&loan);
+            self.begin_element_loan_last(&loan, &operands);
         }
     }
 
-    fn begin_element_loan_last(&mut self, loan: &str) {
+    fn begin_element_loan_last(&mut self, loan: &str, operands: &BTreeSet<String>) {
         // The loan and the hidden loans it was taken through, innermost
         // first, with the instruction that begins each.
         let mut chain = Vec::new();
@@ -31611,6 +31847,30 @@ impl<'a> Lowerer<'a> {
         });
         if used {
             return;
+        }
+        // An element lent only to make an argument, as `a[1]` in
+        // `add(a[1], a[1].copy())`, is done once the argument is made.
+        let collection = |lowerer: &Self, loan: &str| {
+            let source = lowerer.canonical_view_source(loan);
+            source.split('.').next().unwrap_or_default().to_string()
+        };
+        let lent_from = collection(self, loan);
+        let done = self.blocks[first_block].instructions[first..]
+            .iter()
+            .filter_map(|instruction| match instruction {
+                Instruction::BeginElementLoan { loan, .. }
+                | Instruction::ReborrowElement { loan, .. }
+                | Instruction::Reborrow { loan, .. } => Some(loan),
+                _ => None,
+            })
+            .filter(|loan| self.contextual_element_loans.contains(*loan))
+            .filter(|loan| !operands.contains(*loan) && collection(self, loan) == lent_from)
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        for loan in self.loans_children_first(&done) {
+            if !self.loan_has_active_descendant(&loan) {
+                self.end_contextual_element_loan(loan);
+            }
         }
         // Chain positions run from last to first, so each removal leaves the
         // positions still to remove alone.
@@ -31985,7 +32245,9 @@ impl<'a> Lowerer<'a> {
         // collection field/tuple projection through a view as a separate
         // parent loan before applying the element selector.
         if let Some((root, projection)) = collection.split_once('.') {
-            if self.view_sources.contains_key(root) {
+            if let Some(parent) = self.reborrowed_collection(&collection, mutable) {
+                collection = parent;
+            } else if self.view_sources.contains_key(root) {
                 let parent = self.new_typed_temp(collection_ty);
                 self.emit(Instruction::Reborrow {
                     loan: parent.clone(),
@@ -32005,6 +32267,40 @@ impl<'a> Lowerer<'a> {
         }
         suffix.reverse();
         Some((collection, selector, suffix.join("."), span))
+    }
+
+    /// The hidden loan this statement already took of `collection`, a list or
+    /// dictionary reached through a view. The elements of
+    /// `swap(view.items[0], view.items[1])` are two children of one loan,
+    /// since two loans of the whole collection would exclude each other. A
+    /// shared loan becomes a mutable one when an element needs it.
+    fn reborrowed_collection(&mut self, collection: &str, mutable: bool) -> Option<String> {
+        let taken = self
+            .contextual_element_loans
+            .iter()
+            .filter(|loan| {
+                self.view_sources
+                    .get(*loan)
+                    .is_some_and(|source| source == collection)
+            })
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let current = self.current_block;
+        self.blocks[current]
+            .instructions
+            .iter_mut()
+            .rev()
+            .find_map(|instruction| match instruction {
+                Instruction::Reborrow {
+                    loan,
+                    mutable: held,
+                    ..
+                } if taken.contains(loan) => {
+                    *held |= mutable;
+                    Some(loan.clone())
+                }
+                _ => None,
+            })
     }
 
     fn infer_expr_type(&self, expr: &Expr) -> Option<Type> {
@@ -33041,8 +33337,11 @@ impl<'a> Lowerer<'a> {
                 }
                 let left_ty = self.infer_expr_type(left)?;
                 let right_ty = self.infer_expr_type(right)?;
-                let (left_ty, right_ty) =
+                let (left_ty, mut right_ty) =
                     adjusted_binary_operand_types(left, left_ty, right, right_ty);
+                if *op == BinaryOp::Add {
+                    right_ty = right_list_operand_type(&left_ty, right, right_ty);
+                }
                 if crate::call::set_binary_method(*op, &left_ty, &right_ty).is_some() {
                     return Some(left_ty);
                 }
@@ -34259,6 +34558,7 @@ impl<'a> Lowerer<'a> {
             })
             .cloned()
             .collect::<BTreeSet<_>>();
+        self.end_hidden_parents(&mut ending_loans, needed_after);
         self.keep_borrowed_loans(&mut ending_loans);
         let manager_ty = self.infer_expr_type(&with_stmt.value);
         let shape = manager_ty.as_ref().and_then(|ty| {

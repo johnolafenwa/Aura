@@ -1,0 +1,113 @@
+# Tuples that hold boxes, returned to a caller that takes them apart, kept
+# whole, dropped part of the way, or returned through several functions.
+
+
+class Node:
+    key: int64
+    left: indirect Node | None
+    right: indirect Node | None
+
+
+def split(tree: own Node | None, key: int64) -> (Node | None, Node | None):
+    match own tree:
+        case Node as root:
+            mut node = root
+            if node.key < key:
+                low, high = split(node.right, key)
+                node.right = low
+                return (node, high)
+            low, high = split(node.left, key)
+            node.left = high
+            return (low, node)
+        case None:
+            return (None, None)
+
+
+def keys(tree: Node | None) -> list[int64]:
+    match tree:
+        case Node as node:
+            mut out = keys(node.left)
+            out.append(node.key)
+            out.extend(keys(node.right))
+            return out
+        case None:
+            return []
+
+
+def insert(tree: own Node | None, key: int64) -> Node | None:
+    low, high = split(tree, key)
+    return Node(key=key, left=low, right=high)
+
+
+def parse(line: str) -> (str, int64, list[str] | None):
+    parts = line.split(":")
+    if parts.len() == 1:
+        return (line.clone(), 0, None)
+    name = parts[0].clone()
+    return (name, parts.len(), parts)
+
+
+# Only passes the tuple on.
+def forward(line: str) -> (str, int64, list[str] | None):
+    return parse(line)
+
+
+# Its caller keeps the tuple whole.
+def named(value: int64) -> (str, int64):
+    return (f"n{value}", value)
+
+
+def first_word(text: str) -> (str, None):
+    return (text.split(" ")[0].clone(), None)
+
+
+def checked(value: int64) -> (str, float64, bool):
+    if value < 0:
+        return ("negative", 0.0, false)
+    return (str(value), 0.5, value % 2 == 0)
+
+
+def pick(flag: bool) -> (str, list[int64]):
+    mut chosen = ("no", [0])
+    if flag:
+        chosen = ("yes", [1, 2])
+    return chosen
+
+
+def main():
+    mut tree: Node | None = None
+    for key in [5, 2, 8, 1, 9, 3]:
+        tree = insert(tree, key * 10)
+    print(keys(tree))
+    low, high = split(tree, 45)
+    print(f"{keys(low)} {keys(high)}")
+    # One half is dropped where it lies.
+    small, _ = split(low, 15)
+    print(keys(small))
+
+    for line in ["plain", "a:b:c"]:
+        name, count, parts = forward(line)
+        print(f"{name} {count} {parts}")
+    whole = named(3)
+    print(f"{whole} {whole[1]}")
+    text, number = named(4)
+    print(f"{text} {number}")
+    kept = [named(1), named(2)]
+    print(kept)
+    word, nothing = first_word("hello there")
+    print(f"{word} {nothing}")
+    shown, half, even = checked(7)
+    print(f"{shown} {half} {even}")
+    print(checked(-1))
+    print(f"{pick(true)} {pick(false)}")
+    answer, numbers = pick(true)
+    print(f"{answer} {numbers}")
+    make = named
+    print(make(6))
+    a, b = make(7)
+    print(f"{a} {b}")
+    for step in range(3):
+        left, right = pick(step % 2 == 0)
+        if step == 1:
+            continue
+        print(f"{left} {right}")
