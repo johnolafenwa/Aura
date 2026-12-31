@@ -22,7 +22,11 @@ public spec def tidy(b: Batch) -> bool:
 
 public spec def whole(b: Batch) -> bool:
     """Everything the class promises, for the loops that fill a step."""
-    return tidy(b) and runs(b.rows, b.positions, b.first, b.base, b.end, b.highest) and step.within(b.tokens, -b.carried, b.vocabulary) and step.within(b.wanted, 0, len(b.tokens))
+    return tidy(b) and runs(b.rows, b.positions, b.first, b.base, b.end, b.highest) and step.within(
+        b.tokens,
+        -b.carried,
+        b.vocabulary,
+    ) and step.within(b.wanted, 0, len(b.tokens))
 
 
 public class Batch:

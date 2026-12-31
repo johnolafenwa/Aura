@@ -92,7 +92,7 @@ pub(crate) use program::INITIALIZER_NAME;
 pub use program::{
     AliasInfo, ClassInfo, ConstantInfo, EnumInfo, EnumPayloadFieldInfo, EnumVariantInfo,
     ExternFunctionInfo, FieldInfo, FunctionInfo, FunctionSignature, ImportedBinding, MethodInfo,
-    ModuleContext, ModuleNamespace, OpaqueHandleInfo, Program, TraitImplInfo, TraitImplMethodInfo,
+    ModuleContext, ModuleNamespace, ModuleNamespaceData, OpaqueHandleInfo, Program, TraitImplInfo, TraitImplMethodInfo,
     TraitInfo, TraitMethodInfo,
 };
 mod aliases;

@@ -95,6 +95,7 @@ export default defineConfig({
             { text: 'What Proofs Trust', link: '/manual/trust' },
             { text: 'A Proved Decompressor', link: '/manual/proved-decompressor' },
             { text: 'A Proved Tokenizer', link: '/manual/proved-tokenizer' },
+            { text: 'An Inference Server', link: '/manual/inference-server' },
             { text: 'Spec Mutation Testing', link: '/manual/spec-mutation' },
             { text: 'Library Contracts', link: '/manual/library-contracts' },
             { text: 'Functions', link: '/manual/functions' },

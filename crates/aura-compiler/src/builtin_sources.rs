@@ -9,7 +9,7 @@
 
 use crate::ast::ImportKind;
 use crate::builtin_modules::builtin_module_namespace;
-use crate::sema::{ModuleContext, ModuleNamespace};
+use crate::sema::{ModuleContext, ModuleNamespace, ModuleNamespaceData};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -113,10 +113,11 @@ fn source_part(name: &str) -> Option<ModuleNamespace> {
     }
     let program = checked_source_program(name)?;
     let mut namespace = crate::exported_namespace(&[name.to_string()], &program);
-    for class in namespace
+    let data: &mut ModuleNamespaceData = &mut namespace;
+    for class in data
         .classes
         .values_mut()
-        .chain(namespace.all_classes.values_mut())
+        .chain(data.all_classes.values_mut())
     {
         if class.module_name == name {
             class.is_builtin_source = true;
@@ -251,6 +252,8 @@ fn merge(host: &mut ModuleNamespace, part: ModuleNamespace) {
 }
 
 fn merge_with(host: &mut ModuleNamespace, part: ModuleNamespace, hide_internal: bool) {
+    let host: &mut ModuleNamespaceData = host;
+    let part = part.into_data();
     host.union_injections.extend(part.union_injections);
     host.narrowed_reads.extend(part.narrowed_reads);
     host.type_param_calls.extend(part.type_param_calls);

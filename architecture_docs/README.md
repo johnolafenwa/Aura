@@ -77,6 +77,7 @@ date of that decision, not the state of the implementation today.
 - [105-proved-decompressor-design-checkpoint.md](105-proved-decompressor-design-checkpoint.md): a gzip and zip decompressor proved safe on every input
 - [108-proved-conditions-design-checkpoint.md](108-proved-conditions-design-checkpoint.md): release builds leave out the conditions of proved checks, and entry checks every caller proves
 - [111-tokenizer-design-checkpoint.md](111-tokenizer-design-checkpoint.md): the tokenizer of the inference engine, for Qwen3 and Llama 3 models
+- [112-inference-scheduler-design-checkpoint.md](112-inference-scheduler-design-checkpoint.md): the proved cache, scheduler and server of the inference engine
 
 Accepted language and runtime decisions are recorded separately in
 [`decisions/`](decisions/README.md). The architecture chapters describe the

@@ -20,7 +20,7 @@ import time
 import worker
 from tensor import Device
 from text.load import load
-from words import Bytes, Words, loaded
+import words
 
 USAGE: str = """usage: inference serve [options]
 
@@ -152,7 +152,7 @@ def today() -> str:
     return time.now().format("%d %b %Y").unwrap_or("")
 
 
-def attend[W: Words](address: str, front: serve.Front[W], bound: Queue[str]) -> Result[None, io.Error]:
+def attend(address: str, front: serve.Front, bound: Queue[str]) -> Result[None, io.Error]:
     """Listens, and closes `bound` when that ends."""
     result = serve.listen(address, front, bound)
     bound.close()
@@ -186,7 +186,6 @@ def run_stand_in(o: Options, work: Queue[worker.Work], counts: worker.Counters) 
     return drive(o, runner, work, counts)
 
 
-@trusted("the verifier does not model the optional object in a model's configuration; every method of the engine checks its own sizes")
 def run_model(o: Options, work: Queue[worker.Work], counts: worker.Counters) -> Result[None, str]:
     """Loads the model of a folder and runs it."""
     device = Device.default() if o.device == "gpu" else Device.cpu()
@@ -195,14 +194,17 @@ def run_model(o: Options, work: Queue[worker.Work], counts: worker.Counters) -> 
     return drive(o, runner, work, counts)
 
 
-def serve_with[W: Words](o: Options, name: own str, words: sync.Mutex[W]) -> Result[None, str]:
+def serve_with(o: Options, name: own str, vocabulary: own words.Words) -> Result[None, str]:
     """Runs the server until it fails. It listens at once, and says that it is
     not ready until the model is loaded."""
     counts = worker.counters()
     work = Queue[worker.Work]()
     bound = Queue[str]()
-    front = serve.Front(model=name, date=today(), words=words, work=work, counts=counts, next=sync.AtomicInt(0))
+    asks = Queue[words.Ask]()
+    pieces = sync.Mutex(words.pieces(vocabulary))
+    front = serve.Front(model=name, date=today(), asks=asks, pieces=pieces, work=work, counts=counts, next=sync.AtomicInt(0))
     with TaskGroup() as group:
+        _ = group.start(words.attend, vocabulary, asks)
         _ = group.start(attend, f"{o.host}:{o.port}", front, bound)
         match own bound.get():
             case QueueReceive.Item(address):
@@ -217,11 +219,10 @@ def serve_with[W: Words](o: Options, name: own str, words: sync.Mutex[W]) -> Res
 def start(o: Options) -> Result[None, str]:
     """Loads the tokenizer and runs the server."""
     if o.stand_in:
-        return serve_with(o, "stand-in", sync.Mutex(Bytes()))
+        return serve_with(o, "stand-in", words.Words.Bytes)
     match own load(o.model + "/tokenizer.json"):
         case Result.Ok(tokenizer):
-            words = loaded(tokenizer)
-            return serve_with(o, o.name.clone() if o.name != "" else o.model.clone(), words)
+            return serve_with(o, o.name.clone() if o.name != "" else o.model.clone(), words.Words.Text(tokenizer))
         case Result.Err(error):
             return Result.Err(f"cannot load {o.model}/tokenizer.json: {error}")
 

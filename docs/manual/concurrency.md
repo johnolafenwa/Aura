@@ -549,8 +549,9 @@ provisional.
   payload.
 - Types that pass: Copy types, `str`, recursively transferable collections,
   tuples, classes, and enums, and `Queue` and `Task` handles.
-- Types that fail: capability views, `random.Rng`, `TaskGroup`, and live host
-  resources.
+  `net.HttpExchange` and `http.Stream` pass too: one task at a time owns them.
+- Types that fail: capability views, `random.Rng`, `TaskGroup`, and the other
+  live host resources, such as sockets and listeners.
 - A trait object passes only when its trait has `Transfer` as a supertrait.
   `trait Job: Transfer:` admits only Transfer types, so `dyn Job` may cross
   the boundary. See

@@ -377,6 +377,28 @@ impl<'a> Exec<'a> {
         }
     }
 
+    /// The invariants of each object in the fields of `value`, as terms.
+    /// Objects in lists and dictionaries are left out. `None` stands for a
+    /// clause the verifier cannot read.
+    pub(super) fn inner_invariant_terms(&mut self, ty: &Type, value: &Val) -> Vec<Option<String>> {
+        let mut terms = Vec::new();
+        for inner in self.inner_objects(ty, value, "") {
+            let Some((class, object)) = &inner.object else {
+                continue;
+            };
+            if !inner.binders.is_empty() {
+                continue;
+            }
+            for (module_name, clause) in self.object_invariant(class) {
+                terms.push(
+                    self.inner_term(&inner, object, &clause, &module_name, false)
+                        .ok(),
+                );
+            }
+        }
+        terms
+    }
+
     /// The invariant clauses of `class`, each with the module it was
     /// written in.
     fn object_invariant(&self, class: &str) -> Vec<(String, ContractClause)> {

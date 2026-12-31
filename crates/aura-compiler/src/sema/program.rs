@@ -500,8 +500,39 @@ pub enum ImportedBinding {
     Module(ModuleNamespace),
 }
 
+/// What a module gives its importers. A copy shares the data until one side
+/// changes it. Every loaded module holds the namespaces of all modules before
+/// it, so owned copies would grow with the square of a package.
 #[derive(Clone, Debug)]
-pub struct ModuleNamespace {
+pub struct ModuleNamespace(Rc<ModuleNamespaceData>);
+
+impl ModuleNamespace {
+    pub fn new(data: ModuleNamespaceData) -> Self {
+        Self(Rc::new(data))
+    }
+
+    /// The data itself, copied only when another namespace shares it.
+    pub fn into_data(self) -> ModuleNamespaceData {
+        Rc::unwrap_or_clone(self.0)
+    }
+}
+
+impl std::ops::Deref for ModuleNamespace {
+    type Target = ModuleNamespaceData;
+
+    fn deref(&self) -> &ModuleNamespaceData {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ModuleNamespace {
+    fn deref_mut(&mut self) -> &mut ModuleNamespaceData {
+        Rc::make_mut(&mut self.0)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ModuleNamespaceData {
     pub union_injections: BTreeMap<super::UnionInjectionId, super::UnionInjection>,
     pub narrowed_reads: BTreeMap<super::NarrowedReadId, super::NarrowedRead>,
     pub type_param_calls: BTreeMap<super::TypeParamCallId, super::TypeParamCall>,

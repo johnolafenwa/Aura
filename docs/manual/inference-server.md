@@ -95,7 +95,7 @@ and starts again later. Its client sees a pause and no change in the answer.
 It does not prove that the answers are right. Tests compare the answers of
 random mixed requests with the answer each gives alone. The kernels on the
 GPU are trusted. So is the loading of a model and the step from text to
-tokens at the server: five functions carry `@trusted` with the reason.
+tokens at the server. Each such function carries `@trusted` with the reason.
 
 ## Limits
 

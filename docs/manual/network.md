@@ -179,6 +179,20 @@ HTTP/2 connection. Respond to each exchange once.
 | `write_chunk` | `write_chunk(bytes: list[uint8]) -> Result[None, io.Error]` | Writes response bytes. An empty list sends nothing. |
 | `finish_response` | `finish_response() -> Result[None, io.Error]` | Ends the streamed response. |
 
+### Answering Requests at the Same Time
+
+Move the exchange into a task to answer a slow request without holding up the
+next one. The task owns the exchange from then on.
+
+```aura fragment
+with TaskGroup() as group:
+    while True:
+        exchange = try listener.accept()
+        group.start_soon(answer, exchange)
+```
+
+`examples/io/http_tasks.au` is a whole program.
+
 ### Streaming Responses
 
 Use a mutable exchange. Call `start_response`, write zero or more pieces,

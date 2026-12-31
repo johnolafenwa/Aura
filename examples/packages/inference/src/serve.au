@@ -12,28 +12,30 @@ import schedule
 import step
 import sync
 import sys
-from text.chat import Options
+from text.chat import Message, Options
 from text.utf8 import cut_at, text_of
 from stops import stops
-from words import Words
+import words
 
 
-public class Front[W: Words]:
-    """What every request needs. Copies share the queue, the counters and the
-    tokenizer."""
+public class Front:
+    """What every request needs. Copies share the queues, the counters and the
+    bytes of the tokens."""
 
     public model: str
     # The date that a chat format may tell the model.
     public date: str
-    public words: sync.Mutex[W]
+    # Where the tokenizer's task takes prompts, and the bytes of each token.
+    public asks: Queue[words.Ask]
+    public pieces: sync.Mutex[words.Pieces]
     public work: Queue[worker.Work]
     public counts: worker.Counters
     public next: sync.AtomicInt
 
 
-def copy_of[W: Words](front: Front[W]) -> Front[W]:
+def copy_of(front: Front) -> Front:
     """Another copy, for another task."""
-    return Front(model=front.model.clone(), date=front.date.clone(), words=front.words, work=front.work, counts=front.counts, next=front.next)
+    return Front(model=front.model.clone(), date=front.date.clone(), asks=front.asks, pieces=front.pieces, work=front.work, counts=front.counts, next=front.next)
 
 
 public class Written:
@@ -55,24 +57,19 @@ def refuse(exchange: mut net.HttpExchange, status: int32, message: str) -> Resul
     return respond(exchange, status, api.problem(message, kind), "application/json")
 
 
-def tokens_of[W: Words](front: Front[W], call: api.Call) -> Result[list[int64], str]:
+def tokens_of(front: Front, call: api.Call) -> Result[list[int64], str]:
     """The tokens of the prompt."""
     match call.prompt:
         case api.Prompt.Ids(ids):
             return Result.Ok(ids.copy())
         case api.Prompt.Text(text):
-            mut ids: list[int64] = []
-            with words = front.words.lock():
-                ids = words.encode(text)
-            return Result.Ok(ids)
+            return words.tokens(front.asks, words.Prompt.Text(text.clone()))
         case api.Prompt.Chat(messages):
-            mut found: Result[list[int64], str] = Result.Ok([])
-            with words = front.words.lock():
-                found = words.chat(messages, Options(think=call.think, date=front.date.clone()))
-            return found
+            options = Options(think=call.think, date=front.date.clone())
+            return words.tokens(front.asks, words.Prompt.Chat([Message(role=message.role.clone(), content=message.content.clone()) for message in messages], options))
 
 
-def request_of[W: Words](front: Front[W], call: api.Call, id: int64) -> Result[schedule.Request, str]:
+def request_of(front: Front, call: api.Call, id: int64) -> Result[schedule.Request, str]:
     """The request as the engine takes it."""
     ids = try tokens_of(front, call)
     vocabulary = front.counts.vocabulary.load()
@@ -92,7 +89,7 @@ def request_of[W: Words](front: Front[W], call: api.Call, id: int64) -> Result[s
     return Result.Ok(schedule.Request(id=id, prompt=ids, total=size + most, sampling=sampling, endless=call.endless))
 
 
-def follow[W: Words](exchange: mut net.HttpExchange, front: Front[W], call: api.Call, start: str, chat: bool, replies: Queue[worker.Reply]) -> Result[Written, io.Error]:
+def follow(exchange: mut net.HttpExchange, front: Front, call: api.Call, start: str, chat: bool, replies: Queue[worker.Reply]) -> Result[Written, io.Error]:
     """Takes in the answer until it ends. Writes it when it is streamed, one
     event for each token, and all events of a step at once."""
     mut out = Written(text="", finish="", tokens=0)
@@ -105,8 +102,8 @@ def follow[W: Words](exchange: mut net.HttpExchange, front: Front[W], call: api.
                 mut events = ""
                 for k in range(len(reply.tokens)):
                     out.tokens = out.tokens.saturating_add(1)
-                    with words = front.words.lock():
-                        words.append(reply.tokens[k], waiting)
+                    with table = front.pieces.lock():
+                        words.append(table, reply.tokens[k], waiting)
                     end = cut_at(waiting)
                     mut text = held.push(text_of(waiting[0:end]))
                     waiting = waiting[end:]
@@ -132,7 +129,7 @@ def follow[W: Words](exchange: mut net.HttpExchange, front: Front[W], call: api.
     return Result.Ok(out)
 
 
-def complete[W: Words](exchange: mut net.HttpExchange, front: Front[W], chat: bool) -> Result[None, io.Error]:
+def complete(exchange: mut net.HttpExchange, front: Front, chat: bool) -> Result[None, io.Error]:
     """Answers a completion or a chat."""
     if not front.counts.ready.load():
         return refuse(exchange, 503, "the model is not ready")
@@ -158,7 +155,7 @@ def complete[W: Words](exchange: mut net.HttpExchange, front: Front[W], chat: bo
                     return result
 
 
-def generate[W: Words](exchange: mut net.HttpExchange, front: Front[W], call: api.Call, chat: bool, request: own schedule.Request) -> Result[None, io.Error]:
+def generate(exchange: mut net.HttpExchange, front: Front, call: api.Call, chat: bool, request: own schedule.Request) -> Result[None, io.Error]:
     """Runs a request and writes its answer."""
     prompt = len(request.prompt)
     shape = api.Shape(chat=chat, id=request.id, created=sys.unix_time_ms() // 1000, model=front.model.clone())
@@ -202,7 +199,7 @@ def metrics(counts: worker.Counters) -> str:
     return out
 
 
-def route[W: Words](exchange: mut net.HttpExchange, front: Front[W]) -> Result[None, io.Error]:
+def route(exchange: mut net.HttpExchange, front: Front) -> Result[None, io.Error]:
     """Sends a request to the code that answers it."""
     path = exchange.path()
     method = exchange.method()
@@ -223,14 +220,14 @@ def route[W: Words](exchange: mut net.HttpExchange, front: Front[W]) -> Result[N
     return refuse(exchange, 404, "no such address")
 
 
-def attend[W: Words](exchange: own net.HttpExchange, front: Front[W]):
+def attend(exchange: own net.HttpExchange, front: Front):
     """Answers one request. A client that went away is no error."""
     with open = exchange:
         _ = route(open, front)
 
 
 @allow("missing-contract")
-public def listen[W: Words](address: str, front: Front[W], bound: Queue[str]) -> Result[None, io.Error]:
+public def listen(address: str, front: Front, bound: Queue[str]) -> Result[None, io.Error]:
     """Takes requests until the task is cancelled. Puts the address it listens
     at into `bound`."""
     with listener = try net.http_listen(address):

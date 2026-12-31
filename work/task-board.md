@@ -2,6 +2,16 @@
 
 Last updated: 2026-12-31
 
+## Scheduler and server of the inference engine (in review)
+
+- Target: an OpenAI-style server for the inference engine, with a proved cache
+  and scheduler, overlapped steps and guesses with rollback.
+- Done: the package's cache, scheduler, loop and server modules, tests, manual
+  page, ADR-0367 to ADR-0369 and checkpoint 112.
+  [Work note](2026-12-31-inference-server.md)
+- Remaining: CI on the PR, a run with a real model on a GPU, and guesses from a
+  draft model.
+
 ## Tokenizer of the inference engine (in review)
 
 - Target: text into the tokens of Qwen3 and Llama 3 models and back, proved to

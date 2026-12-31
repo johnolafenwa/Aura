@@ -48,7 +48,7 @@ fn analysis_resolves_canonical_enums_from_the_module_registry() {
         .clone();
     program.module_registry.insert(
         "json".to_string(),
-        crate::sema::ModuleNamespace {
+        crate::sema::ModuleNamespace::new(crate::sema::ModuleNamespaceData {
             union_injections: Default::default(),
             narrowed_reads: Default::default(),
             type_param_calls: Default::default(),
@@ -77,7 +77,7 @@ fn analysis_resolves_canonical_enums_from_the_module_registry() {
             all_enums: remote.enums,
             all_traits: Default::default(),
             imported_modules: Default::default(),
-        },
+        }),
     );
     program
         .enums
@@ -3814,7 +3814,7 @@ fn analysis_completion_and_inference_helpers_cover_builtin_collection_and_enum_s
     ]
     .join("\n");
     let remote_program = checked_program(&remote_source);
-    let mut tools_namespace = crate::sema::ModuleNamespace {
+    let mut tools_namespace = crate::sema::ModuleNamespace::new(crate::sema::ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -3843,10 +3843,10 @@ fn analysis_completion_and_inference_helpers_cover_builtin_collection_and_enum_s
         all_enums: remote_program.enums.clone(),
         all_traits: remote_program.traits.clone(),
         imported_modules: Default::default(),
-    };
+    });
     tools_namespace.modules.insert(
         "inner".to_string(),
-        crate::sema::ModuleNamespace {
+        crate::sema::ModuleNamespace::new(crate::sema::ModuleNamespaceData {
             union_injections: Default::default(),
             narrowed_reads: Default::default(),
             type_param_calls: Default::default(),
@@ -3875,11 +3875,11 @@ fn analysis_completion_and_inference_helpers_cover_builtin_collection_and_enum_s
             all_enums: Default::default(),
             all_traits: Default::default(),
             imported_modules: Default::default(),
-        },
+        }),
     );
     program.imported_modules.insert(
         "pkg".to_string(),
-        crate::sema::ModuleNamespace {
+        crate::sema::ModuleNamespace::new(crate::sema::ModuleNamespaceData {
             union_injections: Default::default(),
             narrowed_reads: Default::default(),
             type_param_calls: Default::default(),
@@ -3911,7 +3911,7 @@ fn analysis_completion_and_inference_helpers_cover_builtin_collection_and_enum_s
             all_enums: Default::default(),
             all_traits: Default::default(),
             imported_modules: Default::default(),
-        },
+        }),
     );
     let builder = AnalysisBuilder::new(&source, &program, Vec::new());
     assert!(builder.complete(100, 0, Some('.')).unwrap().is_empty());
@@ -4821,7 +4821,7 @@ fn analysis_import_and_match_resolution_helpers_cover_fallbacks() {
     program.source_path = Some("/tmp/main.au".to_string());
     program.imported_modules.insert(
         "pkg".to_string(),
-        crate::sema::ModuleNamespace {
+        crate::sema::ModuleNamespace::new(crate::sema::ModuleNamespaceData {
             union_injections: Default::default(),
             narrowed_reads: Default::default(),
             type_param_calls: Default::default(),
@@ -4837,7 +4837,7 @@ fn analysis_import_and_match_resolution_helpers_cover_fallbacks() {
             comprehensions: Default::default(),
             modules: std::collections::BTreeMap::from([(
                 "types".to_string(),
-                crate::sema::ModuleNamespace {
+                crate::sema::ModuleNamespace::new(crate::sema::ModuleNamespaceData {
                     union_injections: Default::default(),
                     narrowed_reads: Default::default(),
                     type_param_calls: Default::default(),
@@ -4866,7 +4866,7 @@ fn analysis_import_and_match_resolution_helpers_cover_fallbacks() {
                     all_enums: Default::default(),
                     all_traits: Default::default(),
                     imported_modules: Default::default(),
-                },
+                }),
             )]),
             functions: Default::default(),
             extern_functions: Default::default(),
@@ -4882,7 +4882,7 @@ fn analysis_import_and_match_resolution_helpers_cover_fallbacks() {
             all_enums: Default::default(),
             all_traits: Default::default(),
             imported_modules: Default::default(),
-        },
+        }),
     );
 
     let builder = AnalysisBuilder::new(&source, &program, Vec::new());
@@ -5064,7 +5064,7 @@ fn analysis_completion_helpers_cover_top_level_module_and_enum_surfaces() {
     ]
     .join("\n");
     let remote_program = checked_program(&remote_source);
-    let tools_namespace = crate::sema::ModuleNamespace {
+    let tools_namespace = crate::sema::ModuleNamespace::new(crate::sema::ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -5093,10 +5093,10 @@ fn analysis_completion_helpers_cover_top_level_module_and_enum_surfaces() {
         all_enums: remote_program.enums.clone(),
         all_traits: remote_program.traits.clone(),
         imported_modules: Default::default(),
-    };
+    });
     program.imported_modules.insert(
         "pkg".to_string(),
-        crate::sema::ModuleNamespace {
+        crate::sema::ModuleNamespace::new(crate::sema::ModuleNamespaceData {
             union_injections: Default::default(),
             narrowed_reads: Default::default(),
             type_param_calls: Default::default(),
@@ -5128,7 +5128,7 @@ fn analysis_completion_helpers_cover_top_level_module_and_enum_surfaces() {
             all_enums: Default::default(),
             all_traits: Default::default(),
             imported_modules: Default::default(),
-        },
+        }),
     );
 
     let builder = AnalysisBuilder::new(&source, &program, Vec::new());

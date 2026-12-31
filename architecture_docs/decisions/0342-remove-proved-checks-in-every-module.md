@@ -25,7 +25,9 @@ undecided checks in the function.
   about.
 - **Not the standard library.** Its checks stay, so a build does not prove the
   library again for each program.
-- **Not a `@trusted` body**, nor a closure written in one. Nothing proves it.
+- **Not a `@trusted` body**, nor a closure written in one. Nothing proves its
+  own checks. Its erased checks are proved as in any other body, since the rest
+  of the program relies on them.
 - **Scalar list writes.** `ListOp::SetIndexScalar` gets a removable site. As
   with reads, the operation keeps its checked form in MIR and carries the
   `%proved` mark on its line argument. Native code reads the mark. An index
@@ -41,5 +43,7 @@ undecided checks in the function.
   instructions instead of 5,671 million.
 - A first build proves the imported modules too, so it takes longer. Later
   builds read the proof cache.
-- One open erased check still keeps every check of the program.
+- One open erased check still keeps every check of the program. The build names
+  the functions that hold such checks, since the program can be many times
+  slower with every check in it.
 - Writes of other element types, such as `str`, keep their check.

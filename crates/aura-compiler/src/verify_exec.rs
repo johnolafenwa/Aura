@@ -2710,6 +2710,7 @@ impl<'a> Exec<'a> {
                 self.assume(&havoc.pc.clone(), fact);
             }
         }
+        self.kept_invariants(lp, &state, &havoc);
         self.owned_loop_facts(cfg, lp, &state, &mut havoc);
         self.loop_facts(
             (&lp.body, lp.header),
@@ -2757,6 +2758,120 @@ impl<'a> Exec<'a> {
             self.loop_checks(cfg, lp, back);
         }
         exits
+    }
+
+    /// An object that a loop changes only through calls holds its class
+    /// invariant at the loop's head when it held it before the loop: each
+    /// call proves the invariant of what it leaves in a `mut` argument, and
+    /// its caller assumes it. The same goes for the objects in its fields.
+    fn kept_invariants(&mut self, lp: &Loop, entry: &State, havoc: &State) {
+        let blocks = &self.function.blocks;
+        let loan_roots = loan_roots(blocks);
+        for root in &lp.writes {
+            let (Some(before), Some(after)) = (entry.env.get(root), havoc.env.get(root)) else {
+                continue;
+            };
+            let Some((module_name, clauses)) = self.record_invariant(after) else {
+                continue;
+            };
+            if self.captured.contains(root)
+                || loan_roots.contains_key(root)
+                || loan_roots.values().any(|roots| roots.contains(root))
+            {
+                continue;
+            }
+            let only_calls = lp.body.iter().all(|&block| {
+                let block = self.without_read_receivers(&blocks[block]);
+                block.instructions.iter().all(|instruction| {
+                    let mut written = BTreeSet::new();
+                    collect_instruction_writes(instruction, &loan_roots, true, &mut written);
+                    !written.contains(root) || self.call_keeps_invariant(instruction, root)
+                })
+            });
+            if !only_calls {
+                continue;
+            }
+            let (before, after) = (before.clone(), after.clone());
+            let ty = self.place_type(root);
+            let holds = |exec: &mut Self, value: &Val| -> Vec<Option<String>> {
+                let env: BTreeMap<String, Val> = [("self".to_string(), value.clone())].into();
+                let mut facts: Vec<Option<String>> = clauses
+                    .iter()
+                    .map(|clause| exec.clause_assumption_in(clause, &env, Some(&module_name)))
+                    .collect();
+                if let Some(ty) = &ty {
+                    facts.extend(exec.inner_invariant_terms(ty, value));
+                }
+                facts
+            };
+            let (held, kept) = (holds(self, &before), holds(self, &after));
+            if held.len() != kept.len() {
+                continue;
+            }
+            // A clause the verifier cannot read is left out of both.
+            let (held, kept): (Vec<String>, Vec<String>) = held
+                .into_iter()
+                .zip(kept)
+                .filter_map(|(held, kept)| held.zip(kept))
+                .unzip();
+            let fact = format!("(=> {} {})", conjoin(&held), conjoin(&kept));
+            self.assume(&havoc.pc.clone(), fact);
+        }
+    }
+
+    /// Whether `instruction` writes the local `root` only as the whole
+    /// `mut` argument of a known function, or as the receiver of a method
+    /// whose callers assume the class invariant after the call.
+    fn call_keeps_invariant(&self, instruction: &Instruction, root: &str) -> bool {
+        let Instruction::Assign {
+            target,
+            value: Rvalue::Call { callee, args, .. },
+        } = instruction
+        else {
+            return false;
+        };
+        if root_of(target) == root {
+            return false;
+        }
+        let (name, receiver) = match callee {
+            CallTarget::Name(name) => (name, None),
+            CallTarget::Member {
+                receiver_place,
+                dispatch: Some(MethodDispatch::Static { function }),
+                ..
+            }
+            | CallTarget::TraitMember {
+                receiver_place,
+                dispatch: Some(MethodDispatch::Static { function }),
+                ..
+            } => (function, receiver_place.as_deref()),
+            _ => return false,
+        };
+        let Some(function) = self.cx.function(name) else {
+            return false;
+        };
+        if let Some(place) = receiver.filter(|place| root_of(place) == root) {
+            if place != root
+                || function.receiver != Some(MirReceiverKind::BorrowMut)
+                || self.guarded_invariant(name).is_none()
+            {
+                return false;
+            }
+        }
+        let mut positional = function.params.iter();
+        args.iter().all(|arg| {
+            let param = match &arg.name {
+                Some(name) => function.params.iter().find(|param| &param.name == name),
+                None => positional.next(),
+            };
+            match &arg.writeback_place {
+                Some(place) if root_of(place) == root => {
+                    place == root
+                        && param.is_some_and(|param| param.passing == MirReceiverKind::BorrowMut)
+                }
+                _ => true,
+            }
+        })
     }
 
     /// What an owned `for x in own xs:` loop over a list keeps: the header
@@ -5720,6 +5835,12 @@ impl<'a> Exec<'a> {
                         .find(|local| &local.name == param)
                         .map(|local| local.ty.clone())
                 });
+            // A call that picks its method when it runs is modeled by one
+            // of the methods, whose class says nothing of the receiver's.
+            let ty = match self.place_type(place) {
+                Some(own) if self.dynamic_call && param == "self" => Some(own),
+                _ => ty,
+            };
             let mut value = match ty {
                 Some(ty) => self.fresh(&ty, param),
                 None => Val::Opaque,

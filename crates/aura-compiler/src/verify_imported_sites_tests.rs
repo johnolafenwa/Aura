@@ -35,7 +35,11 @@ fn removed_checks(
             timeout_ms: 1_000,
             ..Options::default()
         };
-        verify_module(&program, module, &options).map(|report| report.proved_sites)
+        verify_module(&program, module, &options).map(|report| {
+            // Printed with a failed test: what keeps every check.
+            println!("open rules: {:?}", report.open_rules);
+            report.proved_sites
+        })
     })
     .expect("verifies");
     let marks = module
@@ -144,4 +148,81 @@ fn an_imported_module_reads_constants_it_imports() {
     let output = crate::run_path(&dir.join("main.au")).expect("runs");
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(output.stdout.trim(), "42");
+}
+
+/// A step of a lemma that the encoding does not check, such as `4096 != 0`
+/// for a division, leaves the lemma's other steps at the same place proved.
+/// One of them marked open would keep every check of the program.
+#[test]
+fn a_constant_divisor_in_an_imported_lemma_removes_checks() {
+    let parts = r#"
+public def fill(values: mut list[int64], at: int64):
+    requires 0 <= at and at < len(values)
+    values[at] = 7
+
+lemma def same_row(a: int64, b: int64, rows: list[int64]):
+    requires 0 <= a and a < 4096 * len(rows) and a == b and len(rows) < 100
+    requires rows[a // 4096] == 3
+    ensures rows[b // 4096] == 3
+    assert a % 4096 == b % 4096
+"#;
+    let main = "import parts\n\ndef main():\n    mut xs = [1, 2]\n    parts.fill(xs, 1)\n    print(xs[1])\n";
+    let Some((_, marks)) = removed_checks("lemma-divisor", parts, main) else {
+        return;
+    };
+    assert_eq!(marks["fill"], 1);
+}
+
+/// A generic function that is used with a class that has invariants gets them
+/// back from the methods it calls through a trait, also when the trait, the
+/// class and the function are in an imported module.
+#[test]
+fn a_generic_caller_keeps_the_invariant_of_an_imported_class() {
+    let parts = r#"
+public trait Runner:
+    def begin(mut self, step: int64) -> Result[None, str]
+
+public class Engine:
+    public items: list[int64]
+    public count: int64
+    invariant 0 <= self.count and self.count < len(self.items)
+
+impl Runner for Engine:
+    def begin(mut self, step: int64) -> Result[None, str]:
+        if step > 5:
+            return Result.Err("no")
+        self.count = 0
+        return Result.Ok(None)
+
+public def fill(values: mut list[int64], at: int64):
+    requires 0 <= at and at < len(values)
+    values[at] = 7
+
+def turn[R: Runner](runner: mut R) -> Result[None, str]:
+    for step in range(3):
+        try runner.begin(step)
+    return Result.Ok(None)
+
+public def run[R: Runner](runner: mut R) -> Result[None, str]:
+    for _ in range(3):
+        try turn(runner)
+    return Result.Ok(None)
+"#;
+    let main = r#"
+import parts
+
+def drive[R: parts.Runner](runner: mut R) -> Result[None, str]:
+    return parts.run(runner)
+
+def main():
+    mut engine = parts.Engine(items=[1, 2], count=0)
+    print(drive(engine).is_ok())
+    mut xs = [1, 2]
+    parts.fill(xs, 1)
+    print(xs[1])
+"#;
+    let Some((_, marks)) = removed_checks("generic-caller", parts, main) else {
+        return;
+    };
+    assert_eq!(marks["fill"], 1);
 }

@@ -301,7 +301,7 @@ package authorization.
 | `test_coverage/` | A test suite that covers both outcomes of a function in an imported package module | `2 passed; 0 failed` and file coverage totals |
 | `inflate/` | A gzip and zip decompressor proved never to crash or read out of bounds on any input ([what the proof covers](../docs/manual/proved-decompressor.md)) | the files it unpacks |
 | `inflate_check/` | Compares `inflate` with the library's `gzip` on seeded, mostly damaged input | `2000 rounds agree, 435 streams were whole` for `7 2000` |
-| `inference/` | A tokenizer for Qwen3 and Llama 3 models that is proved to give only tokens the model has ([what the proof covers](../docs/manual/proved-tokenizer.md)) | the tokens of each line of a file |
+| `inference/` | A server for Qwen3 and Llama 3 models in the format of the OpenAI API ([manual page](../docs/manual/inference-server.md)), with a proved scheduler, cache and tokenizer ([what the tokenizer's proof covers](../docs/manual/proved-tokenizer.md)) | `listening on http://127.0.0.1:8000` |
 | `ffi_getpid/` | Selects the Windows `_getpid` or Unix `getpid` C function | `true` on both backends |
 | `ffi_blocking/` | Checks a path through a blocking C call | `true` on both backends |
 | `sqlite_notes/` | A binding of the system SQLite library: `[ffi] libraries`, `cstr` text, `mut Handle \| None` out-parameters, a row callback, and opaque handles with `drop` functions | three row ids, two notes, a row report, an SQLite error message, and `0` bytes still allocated |
@@ -321,7 +321,11 @@ Run commands:
 - `inflate_check/`, built first because the interpreter is slow at this:
   `aura build -o inflate_check examples/packages/inflate_check/src/main.au`,
   then `./inflate_check 7 2000`.
-- `inference/`, with the `tokenizer.json` of a model and a file that has a JSON
+- `inference/`, with a model that answers random letters:
+  `aura build -o inference examples/packages/inference/src/main.au`,
+  then `./inference serve --stand-in`. A first build proves the package and
+  takes minutes.
+- The tokenizer of `inference/` by itself, with the `tokenizer.json` of a model and a file that has a JSON
   string on each line. Build it first, because the interpreter is slow at this:
   `aura build -o tool examples/packages/inference/src/text/tool.au`,
   then `./tool tokenizer.json encode lines.txt`.
@@ -381,6 +385,7 @@ compiler, CLI, and language-server regression tests cover them instead.
 | `tcp_bytes.au` | TCP byte reads and writes with timeouts through `connect_timeout(...)`, `read_exact(...)`, `read_bytes(...)`, and `write_bytes(...)` | `4`, `116` |
 | `udp_echo.au` | UDP binding, datagram receive and send, and `net.UdpDatagram` | `udp:ping`, `ping` |
 | `http_roundtrip.au` | An HTTP listener and an `http` client request on the shared evented runtime scheduler, plus `HttpExchange` and `http.Response` | `200`, `POST:/hello:body:ok` |
+| `http_tasks.au` | An HTTP server that answers each request on a task of its own, so a slow answer does not hold up the next | `answer to /quick`, `answer to /slow` |
 | `http2_events.au` | A loopback HTTP/2 server sends an event and waits for the client to read it before sending the next one. | `first`, `second` |
 | `http_streamed_upload.au` | A byte generator streams an upload to a loopback server. An opt-in cookie jar sends the server cookie on the next request. | `Aura`, `1`, `visit=first` |
 | `websocket_roundtrip.au` | WebSocket listener and connect helpers with timeouts on the nonblocking socket runtime | `ws:hi` |

@@ -5,7 +5,7 @@ use crate::ast::{
 };
 use crate::diag::Span;
 use crate::integer::IntegerValue;
-use crate::sema::{binary_operator_trait, unary_operator_trait, ModuleNamespace, TraitBound};
+use crate::sema::{binary_operator_trait, unary_operator_trait, ModuleNamespace, ModuleNamespaceData, TraitBound};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -8548,7 +8548,7 @@ fn namespace_from_program(name: &str, path: &str, program: &Program) -> ModuleNa
     for function in functions.values_mut() {
         function.module_name = path.to_string();
     }
-    ModuleNamespace {
+    ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -8577,7 +8577,7 @@ fn namespace_from_program(name: &str, path: &str, program: &Program) -> ModuleNa
         imported_modules: program.imported_modules.clone(),
         closures: program.closures.clone(),
         comprehensions: program.comprehensions.clone(),
-    }
+    })
 }
 
 fn lowerer_with_imported_modules() -> Lowerer<'static> {
@@ -8621,6 +8621,9 @@ def generic_helper[T](value: own T) -> T:
 "#;
 
     let mut program = checked_program(main_source);
+    for function in program.functions.values_mut() {
+        function.module_name = "<root>".to_string();
+    }
     let imported = crate::sema::check_with_context(
         crate::parse_source(imported_source).expect("imported helper source should parse"),
         crate::sema::ModuleContext {
@@ -8636,7 +8639,7 @@ def generic_helper[T](value: own T) -> T:
     reexport.functions.clear();
     reexport.classes.clear();
     reexport.enums.clear();
-    let mut pkg = ModuleNamespace {
+    let mut pkg = ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -8668,13 +8671,13 @@ def generic_helper[T](value: own T) -> T:
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    };
+    });
     pkg.imported_modules
         .insert("helpers".to_string(), helpers.clone());
     pkg.imported_modules
         .insert("reexport".to_string(), reexport.clone());
 
-    let mut current = ModuleNamespace {
+    let mut current = ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -8703,7 +8706,7 @@ def generic_helper[T](value: own T) -> T:
         imported_modules: BTreeMap::from([("pkg".to_string(), pkg.clone())]),
         closures: program.closures.clone(),
         comprehensions: program.comprehensions.clone(),
-    };
+    });
     current
         .all_classes
         .extend(imported.classes.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -9005,7 +9008,7 @@ fn lowerer_module_resolution_and_rendering_helpers_cover_imported_paths() {
             .map(|info| info.decl.name.as_str()),
         Some("RemoteTrait")
     );
-    let mut imported_only_root = ModuleNamespace {
+    let mut imported_only_root = ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -9034,7 +9037,7 @@ fn lowerer_module_resolution_and_rendering_helpers_cover_imported_paths() {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    };
+    });
     imported_only_root.imported_modules.insert(
         "helpers".to_string(),
         lowerer.program.module_registry["pkg.helpers"].clone(),

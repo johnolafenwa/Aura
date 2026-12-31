@@ -249,6 +249,7 @@ pub(crate) fn attach(namespace: &mut ModuleNamespace) {
         return;
     }
     let contracts = checked_contracts(&namespace.name);
+    let namespace: &mut crate::sema::ModuleNamespaceData = namespace;
     for function in namespace
         .functions
         .values_mut()

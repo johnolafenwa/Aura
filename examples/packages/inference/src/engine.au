@@ -184,7 +184,7 @@ public class Engine:
     @trusted(
         "the runtime checks the shape of every tensor. The verifier does not model `index_select`, or what the parts of a model hold"
     )
-    def start(mut self, step: Step, inputs: Inputs, table: PageTable):
+    public def start(mut self, step: Step, inputs: Inputs, table: PageTable):
         """Hands the work of a step to the device, and does not wait."""
         requires 1 <= len(step.tokens) and 1 <= len(step.wanted)
         requires len(step.wanted) <= self.most_wanted
@@ -224,10 +224,7 @@ public class Engine:
         self.running.append(self.last.clone())
         self.wanted.append(count)
 
-    @trusted(
-        "it runs `begin` and `finish` on steps whose sizes come from `self.sizes`; the verifier does not follow the parts of the engine through the two loops"
-    )
-    def prepare(mut self) -> Result[None, str]:
+    public def prepare(mut self) -> Result[None, str]:
         """Runs one step of each shape, of filler tokens alone, so that no
         later step waits for a kernel."""
         ensures match result:

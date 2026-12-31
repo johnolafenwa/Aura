@@ -148,7 +148,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     }
     hex
 }
-pub use sema::{ImportedBinding, ModuleContext, ModuleNamespace, Program};
+pub use sema::{ImportedBinding, ModuleContext, ModuleNamespace, ModuleNamespaceData, Program};
 
 use ast::{ImportKind, Item};
 use package::PackageGraph;
@@ -456,13 +456,14 @@ fn verify_file(
 /// source locations for a `debug` build, and removes each check `aura
 /// verify` proves cannot fail: element bounds, integer overflow and
 /// divisors, and `assert`s and clause checks. Returns the module and how
-/// many checks of each kind it removed.
+/// many checks of each kind it removed. It removes none when a rule that no
+/// run checks is not proved, and returns those rules.
 pub fn lower_path_to_mir_with_proved_checks(
     path: &Path,
     source: Option<&str>,
     debug: bool,
     options: &verify::Options,
-) -> Result<(MirModule, mir::ProvedChecks)> {
+) -> Result<(MirModule, mir::ProvedChecks, Vec<verify::OpenRule>)> {
     let program = match source {
         Some(source) => check_path_with_source(path, source)?,
         None => check_path(path)?,
@@ -474,19 +475,24 @@ pub fn lower_program_to_mir_with_proved_checks(
     program: &Program,
     debug: bool,
     options: &verify::Options,
-) -> Result<(MirModule, mir::ProvedChecks)> {
+) -> Result<(MirModule, mir::ProvedChecks, Vec<verify::OpenRule>)> {
     let options = verify::Options {
         prove_sites: true,
         sites_only: true,
         ..options.clone()
     };
-    mir::lower_with_proved_checks(program, debug, |module| {
+    let mut open_rules = Vec::new();
+    let (module, removed) = mir::lower_with_proved_checks(program, debug, |module| {
         match verify::verify_module(program, module, &options) {
-            Ok(report) => Ok(report.proved_sites),
+            Ok(report) => {
+                open_rules = report.open_rules;
+                Ok(report.proved_sites)
+            }
             Err(error) if error.code == "AU4035" => Ok(BTreeSet::new()),
             Err(error) => Err(error),
         }
-    })
+    })?;
+    Ok((module, removed, open_rules))
 }
 
 /// The builtin modules whose Aura-source part `aura verify --std` proves.
@@ -763,6 +769,9 @@ pub fn update_git_dependencies_in_working_dir(
 #[derive(Clone)]
 struct LoadedModule {
     program: Program,
+    /// What the module registry of every later module holds for this one.
+    /// It is built on first use and shared from then on.
+    registered: std::cell::OnceCell<ModuleNamespace>,
 }
 
 struct ModuleLoader {
@@ -977,6 +986,7 @@ impl ModuleLoader {
             path.clone(),
             LoadedModule {
                 program: program.clone(),
+                registered: std::cell::OnceCell::new(),
             },
         );
         if is_entry_module && self.diagnostics.is_none() {
@@ -985,6 +995,7 @@ impl ModuleLoader {
                 path.clone(),
                 LoadedModule {
                     program: program.clone(),
+                    registered: std::cell::OnceCell::new(),
                 },
             );
         }
@@ -1039,7 +1050,7 @@ impl ModuleLoader {
                             namespace.constants.get(&imported.name).cloned()
                         }));
                     } else {
-                        plan.extend(namespace.all_constants.into_values());
+                        plan.extend(namespace.into_data().all_constants.into_values());
                     }
                     continue;
                 }
@@ -1214,7 +1225,10 @@ impl ModuleLoader {
                     .collect::<Vec<_>>();
                 (
                     loaded.program.module_name.clone(),
-                    exported_namespace(&path, &loaded.program),
+                    loaded
+                        .registered
+                        .get_or_init(|| exported_namespace(&path, &loaded.program))
+                        .clone(),
                 )
             }),
         )
@@ -2124,7 +2138,7 @@ fn exported_namespace(path: &[String], program: &Program) -> ModuleNamespace {
         .last()
         .cloned()
         .unwrap_or_else(|| program.module_name.clone());
-    let mut namespace = ModuleNamespace {
+    let mut namespace = ModuleNamespace::new(ModuleNamespaceData {
         union_injections: program.type_definitions.union_injections.borrow().clone(),
         narrowed_reads: program.type_definitions.narrowed_reads.borrow().clone(),
         type_param_calls: program
@@ -2282,7 +2296,7 @@ fn exported_namespace(path: &[String], program: &Program) -> ModuleNamespace {
                 (id.clone(), qualified)
             })
             .collect(),
-    };
+    });
 
     for item in &program.module.items {
         match item {
@@ -2351,7 +2365,7 @@ fn insert_namespace_import(
     }
     let root_name = path[0].clone();
     let root = bindings.entry(root_name.clone()).or_insert_with(|| {
-        ImportedBinding::Module(ModuleNamespace {
+        ImportedBinding::Module(ModuleNamespace::new(ModuleNamespaceData {
             union_injections: Default::default(),
             narrowed_reads: Default::default(),
             type_param_calls: Default::default(),
@@ -2380,7 +2394,7 @@ fn insert_namespace_import(
             imported_modules: BTreeMap::new(),
             closures: BTreeMap::new(),
             comprehensions: BTreeMap::new(),
-        })
+        }))
     });
     let ImportedBinding::Module(root_namespace) = root else {
         return Err(Diagnostic::at(
@@ -2401,7 +2415,7 @@ fn insert_namespace_import(
         current = current
             .modules
             .entry(segment.clone())
-            .or_insert_with(|| ModuleNamespace {
+            .or_insert_with(|| ModuleNamespace::new(ModuleNamespaceData {
                 union_injections: Default::default(),
                 narrowed_reads: Default::default(),
                 type_param_calls: Default::default(),
@@ -2430,7 +2444,7 @@ fn insert_namespace_import(
                 imported_modules: BTreeMap::new(),
                 closures: BTreeMap::new(),
                 comprehensions: BTreeMap::new(),
-            });
+            }));
     }
     let last = path[path.len() - 1].clone();
     current.modules.insert(last, leaf);

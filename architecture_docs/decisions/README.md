@@ -219,4 +219,7 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 351. [ADR-0351: Proved calls remove a function's entry checks](0351-callers-prove-entry-checks.md) — Accepted; `requires` and entry invariants go when every mention of the function in the program is a proved direct call
 365. [ADR-0365: A loop keeps an object that its calls only read](0365-loops-keep-objects-calls-only-read.md) — Accepted; a call of a method that takes `self` by shared borrow is no write of its receiver
 366. [ADR-0366: The tokenizer takes known files and compares its output](0366-tokenizer-known-files.md) — Accepted; Qwen and Llama 3 word rules by hand, anything else in the file is an error, ids proved in range and compared with the reference
+367. [ADR-0367: The inference cache is one proved pool of pages](0367-proved-paged-cache.md) — Accepted; pages of 16 tokens in one flat table, shared openings, tested against a stand-in model with real cells
+368. [ADR-0368: An HTTP exchange can move to another task](0368-http-exchanges-move-to-tasks.md) — Accepted; `net.HttpExchange` is `Transfer`; one list for the checker and the MIR validator
+369. [ADR-0369: One task runs the model, and steps overlap](0369-inference-engine-loop.md) — Accepted; two steps under way, guesses with rollback, pausing when pages run out
 360. [ADR-0360: `bfloat16` is a second 16-bit tensor dtype](0360-bfloat16-tensors.md) — Accepted; `Tensor[bfloat16]`, `Narrow` in the runtime, `float32` arithmetic in the CUDA kernels and products, `load_bfloat16`

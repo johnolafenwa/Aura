@@ -66,6 +66,6 @@ pub(super) fn namespace() -> ModuleNamespace {
             span: builtin_span(),
         },
     );
-    namespace.all_constants.clone_from(&namespace.constants);
+    namespace.all_constants = namespace.constants.clone();
     namespace
 }

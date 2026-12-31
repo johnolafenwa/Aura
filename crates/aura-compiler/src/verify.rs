@@ -393,6 +393,20 @@ fn obligation_id(function: &str, kind: ObligationKind, message: &str, nth: usize
     format!("AV{hex}")
 }
 
+/// A rule the verifier assumes, that no run checks, and that is not proved,
+/// such as a class invariant at a call. A build that finds one keeps every
+/// run-time check of the program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenRule {
+    /// The function as written.
+    pub function: String,
+    /// The module that holds it. Empty in the entry module.
+    pub module: String,
+    pub line: usize,
+    /// What is not proved.
+    pub message: String,
+}
+
 /// The result of `aura verify`.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
@@ -403,6 +417,9 @@ pub struct Report {
     /// With [`Options::prove_sites`], the element accesses proved to need
     /// no bounds check, by MIR function name, block, and position.
     pub proved_sites: BTreeSet<(String, usize, usize)>,
+    /// With [`Options::prove_sites`], the rules that no run checks and that
+    /// are not proved. One of them leaves `proved_sites` empty.
+    pub open_rules: Vec<OpenRule>,
     pub obligations: Vec<ObligationReport>,
     /// Each function [`Options::must_verify`] names, and how many of its
     /// checks are not proved.
@@ -1101,7 +1118,10 @@ impl<'a> VerifyContext<'a> {
             >,
             impl_owners: &mut BTreeMap<String, &'a str>,
         ) {
-            if !visited.insert((ns.path.clone(), std::ptr::from_ref(ns) as usize)) {
+            // Handles of one namespace share its data, so that is what tells
+            // two of them apart.
+            let data: &crate::sema::ModuleNamespaceData = ns;
+            if !visited.insert((ns.path.clone(), std::ptr::from_ref(data) as usize)) {
                 return;
             }
             module_paths.insert(ns.path.clone());
@@ -2127,12 +2147,13 @@ pub fn verify_module(
         // A trusted body is not proved: callers rely on its contract, which
         // stays a run-time check. A build that removes proved checks still
         // needs to know whether the body holds a check that no run makes.
-        if is_primary && marker.is_some_and(crate::ast::ProofMarker::is_trusted) {
-            if options.prove_sites {
-                erased_open |= trusted_body_erases(&cx, function, &raw_effects);
-            }
+        // Such a check, a class invariant or a lemma's `requires`, is proved
+        // as in any other body.
+        let is_trusted = is_primary && marker.is_some_and(crate::ast::ProofMarker::is_trusted);
+        if is_trusted && !options.prove_sites {
             continue;
         }
+        let is_erased_only = is_erased_only || is_trusted;
         let module_order = if function.module_name == program.module_name {
             String::new()
         } else {
@@ -2195,6 +2216,12 @@ pub fn verify_module(
                 || (!is_primary && cx.decl(&function.name).is_some_and(|decl| decl.lemma))
             {
                 erased_open = true;
+                report.open_rules.push(OpenRule {
+                    function: public.clone(),
+                    module: module_order.clone(),
+                    line: function.span.line,
+                    message: format!("the function body, because {reason}"),
+                });
             }
             if is_erased_only {
                 continue;
@@ -2377,7 +2404,18 @@ pub fn verify_module(
             .zip(disputed)
             .zip(lost)
         {
-            erased_open |= obligation.erased && status != Status::Proved;
+            if obligation.erased && status != Status::Proved {
+                erased_open = true;
+                let rule = OpenRule {
+                    function: public.clone(),
+                    module: module_order.clone(),
+                    line: obligation.span.line,
+                    message: obligation.message.clone(),
+                };
+                if !report.open_rules.contains(&rule) {
+                    report.open_rules.push(rule);
+                }
+            }
             if let Some(site) = obligation.site {
                 *sites.entry(site).or_insert(true) &= status == Status::Proved;
                 continue;
@@ -2624,30 +2662,6 @@ pub fn verify_module(
     Ok(report)
 }
 
-/// Whether the body of trusted function `function` holds an obligation
-/// that a build which removes proved checks would also remove from the
-/// program, such as a lemma's own checks. Nothing proves such a check in a
-/// trusted body, so no access may count as proved.
-fn trusted_body_erases<'a>(
-    cx: &'a VerifyContext<'a>,
-    function: &'a MirFunction,
-    raw_effects: &BTreeSet<&str>,
-) -> bool {
-    if raw_effects.contains(function.name.as_str()) {
-        return cx.has_erased_contracts();
-    }
-    let mut exec = exec::Exec::new(cx, function);
-    let entry = exec.entry_state();
-    exec.assume_entry_requires(&entry);
-    exec.assume_entry_invariant(&entry);
-    exec.assume_entry_parameters(&entry);
-    exec.run(entry);
-    if exec.unsupported.is_some() {
-        return cx.has_erased_contracts();
-    }
-    exec.obligations.iter().any(|obligation| obligation.erased)
-}
-
 /// What a report names as its solver when none was found.
 const NO_SOLVER: &str = "no solver found; built-in engine only";
 
@@ -2660,7 +2674,7 @@ fn cache_key(version: &str, options: &Options, exec: &exec::Exec<'_>) -> String 
         hasher.update(text.len().to_le_bytes());
         hasher.update(text.as_bytes());
     };
-    part("aura-verify-cache-6");
+    part("aura-verify-cache-7");
     part(&smt::RLIMIT_PER_MS.to_string());
     part(version);
     // A run that keeps undecided answers keeps them apart from one that
@@ -3330,9 +3344,12 @@ fn solve(
             if statuses[last] != Status::Proved {
                 open_sites.extend(exec.obligations[last].site);
             }
-            if obligation
-                .site
-                .is_some_and(|site| open_sites.contains(&site))
+            // An erased check is always asked: left open, it keeps every
+            // check of the program and not only this one.
+            if !obligation.erased
+                && obligation
+                    .site
+                    .is_some_and(|site| open_sites.contains(&site))
             {
                 statuses.push(Status::Unsupported("another path keeps the check".into()));
                 continue;

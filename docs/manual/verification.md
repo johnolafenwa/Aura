@@ -469,9 +469,10 @@ def main():
 Write a reason a reader can check, such as the step the verifier does not
 model or the outside system the body relies on. The reason must be a string
 literal that is not empty. `aura build` removes no check inside a
-trusted body, and when a trusted body holds a check that a build would
-remove even unproved, such as a `lemma def` call's `requires`, it keeps
-every check of the program. A `spec def` takes no marker, and a `lemma def`
+trusted body. A few rules are checked by no run, such as a `lemma def` call's
+`requires` or the class invariant of an object passed to a function. The build
+proves those in a trusted body too, and when one stays open it keeps every
+check of the program. A `spec def` takes no marker, and a `lemma def`
 cannot be trusted, since that would make it an axiom.
 
 ### Stubs
@@ -1394,9 +1395,16 @@ of that function. A check with no answer stays in the program. The limit
 counts solver steps, and answers go into the [proof cache](#proof-cache), so
 the next build does not ask again. A check that no run makes, such as a class
 invariant at a function boundary, gets the full limit of `aura verify`, since
-one of these left open keeps every check in the program. `--remove-proved-checks` waits as long as
-`aura verify` does, which can remove more checks and take minutes. It needs a
-solver.
+one of these left open keeps every check in the program. The build then names
+the functions that hold them:
+
+```text
+aura: every run-time check is kept, because no run checks these rules and they are not proved:
+  module `cache`, `cache::load`, line 12: class invariant holds for `pages` passed to `cache::fill`: `0 < self.count`
+```
+
+`--remove-proved-checks` waits as long as `aura verify` does, which can remove
+more checks and take minutes. It needs a solver.
 
 Removing a check moves the verifier and the solver into what the program
 trusts: a wrong proof would turn a trap into an out-of-bounds read, a

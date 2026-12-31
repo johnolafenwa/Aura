@@ -21,8 +21,8 @@ public class Config:
     # The most tokens the model was trained to read.
     public longest_context: int64
     public rope_base: float64
-    # How Llama 3.1 and later stretch the rotary positions, or `None`.
-    public stretch: Stretch | None
+    # How Llama 3.1 and later stretch the rotary positions.
+    public stretch: Stretch
     public norm_epsilon: float64
     # Whether the scores come from the token embedding.
     public tied: bool
@@ -39,16 +39,13 @@ public class Config:
 
 public class Stretch:
     """The `rope_scaling` entry of a Llama 3.1 model. Slow rates are divided
-    by `factor`, fast ones are kept, and those between change smoothly."""
+    by `factor`, fast ones are kept, and those between change smoothly. A
+    `factor` of 1 changes nothing. `stretch_of` checks the numbers."""
 
     public factor: float64
     public low: float64
     public high: float64
     public trained: float64
-
-    invariant 1.0 <= self.factor and self.factor <= 1000000.0
-    invariant 0.001 <= self.low and self.low < self.high and self.high <= 1000000.0
-    invariant 1.0 <= self.trained and self.trained <= 1000000000.0
 
 
 public def read_object(path: str) -> Result[dict[str, json.Value], str]:
@@ -124,7 +121,7 @@ def integers(fields: dict[str, json.Value], name: str) -> list[int64]:
     return found
 
 
-def stretch_of(fields: dict[str, json.Value]) -> Result[Stretch | None, str]:
+def stretch_of(fields: dict[str, json.Value]) -> Result[Stretch, str]:
     ensures match result:
         case Ok(_): true
         case Err(message): message != ""
@@ -156,7 +153,7 @@ def stretch_of(fields: dict[str, json.Value]) -> Result[Stretch | None, str]:
                             pass
             case _:
                 pass
-    return Result.Ok(None)
+    return Result.Ok(Stretch(factor=1.0, low=1.0, high=4.0, trained=8192.0))
 
 
 def rope_base_of(fields: dict[str, json.Value]) -> float64:
@@ -233,7 +230,7 @@ public def rates(config: Config) -> list[float64]:
     ensures forall(rate in result, 0.0 <= rate and rate <= 1.0)
     plain = tensor.rotary_rates(config.head_width, config.rope_base)
     stretch = config.stretch
-    if stretch is None:
+    if stretch.factor == 1.0:
         return plain
     mut stretched = list[float64]()
     for rate in plain:

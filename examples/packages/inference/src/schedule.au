@@ -121,7 +121,15 @@ public spec def lined(s: Schedule) -> bool:
 
 public spec def fit(s: Schedule) -> bool:
     """Everything the class promises, for the loops that change it."""
-    return lined(s) and cache.healthy(s.cache) and step.within(s.sent, 0, 65537) and step.within(s.ready, 0, 65537) and step.within(s.total, 0, 65537) and 0 <= s.settings.guess_most and s.settings.guess_most <= 64
+    return lined(s) and cache.healthy(s.cache) and step.within(
+        s.sent,
+        0,
+        65537,
+    ) and step.within(s.ready, 0, 65537) and step.within(
+        s.total,
+        0,
+        65537,
+    ) and 0 <= s.settings.guess_most and s.settings.guess_most <= 64
 
 
 public spec def ours(b: batch.Batch, s: Schedule) -> bool:

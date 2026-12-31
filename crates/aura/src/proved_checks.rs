@@ -7,7 +7,7 @@
 
 use aura_compiler::diag::Diagnostic;
 use aura_compiler::mir::ProvedChecks;
-use aura_compiler::verify::{Options, SpecLints};
+use aura_compiler::verify::{OpenRule, Options, SpecLints};
 
 use super::DiagnosticFormat;
 
@@ -23,6 +23,9 @@ const DEFAULT_TIMEOUT_MS: u64 = 1_000;
 /// How many checks of one function may run into that limit before the
 /// build stops asking the solver about the function.
 const DEFAULT_UNDECIDED_LIMIT: usize = 3;
+
+/// How many functions whose rules keep every check a build names.
+const SHOWN_FUNCTIONS: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Choice {
@@ -108,6 +111,45 @@ impl Choice {
             removed.arithmetic,
             removed.assertions
         );
+    }
+}
+
+/// Says which rules made the build keep every check, so that a program is
+/// not slow without a reason to read.
+pub(super) fn report_open(rules: &[OpenRule], format: DiagnosticFormat) {
+    if format != DiagnosticFormat::Human || rules.is_empty() {
+        return;
+    }
+    eprintln!(
+        "aura: every run-time check is kept, because no run checks these rules and they are not proved:"
+    );
+    let mut functions: Vec<(&OpenRule, usize)> = Vec::new();
+    for rule in rules {
+        let known = functions
+            .iter_mut()
+            .find(|(first, _)| first.module == rule.module && first.function == rule.function);
+        match known {
+            Some((_, more)) => *more += 1,
+            None => functions.push((rule, 0)),
+        }
+    }
+    for (rule, more) in functions.iter().take(SHOWN_FUNCTIONS) {
+        let module = if rule.module.is_empty() {
+            String::new()
+        } else {
+            format!("module `{}`, ", rule.module)
+        };
+        let more = match more {
+            0 => String::new(),
+            more => format!(" (and {more} more)"),
+        };
+        eprintln!(
+            "  {module}`{}`, line {}: {}{more}",
+            rule.function, rule.line, rule.message
+        );
+    }
+    if functions.len() > SHOWN_FUNCTIONS {
+        eprintln!("  and {} more functions", functions.len() - SHOWN_FUNCTIONS);
     }
 }
 

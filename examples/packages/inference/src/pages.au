@@ -257,7 +257,8 @@ public def release(pages: mut Pages, row: int64):
     count = len(pages.owner)
     row_bounds(pages.owner, pages.place, pages.free, pages.table, pages.used, pages.fixed, pages.most, row)
     while pages.used[row] > 0:
-        invariant shaped(pages) and len(pages.used) == rows and len(pages.owner) == count and 0 <= pages.used[row] and sound(pages.owner, pages.place, pages.free, pages.table, pages.used, pages.fixed, pages.most)
+        invariant shaped(pages) and len(pages.used) == rows and len(pages.owner) == count and 0 <= pages.used[row]
+        invariant sound(pages.owner, pages.place, pages.free, pages.table, pages.used, pages.fixed, pages.most)
         decreases pages.used[row]
         pages.shrink(row)
         row_bounds(pages.owner, pages.place, pages.free, pages.table, pages.used, pages.fixed, pages.most, row)

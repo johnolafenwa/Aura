@@ -395,8 +395,9 @@ fn main() {
                     false,
                     &options,
                 ) {
-                    Ok((mir, removed)) => {
+                    Ok((mir, removed, open_rules)) => {
                         proved_checks.report(removed, diagnostic_format);
+                        proved_checks::report_open(&open_rules, diagnostic_format);
                         Ok(mir)
                     }
                     Err(error) if proved_checks.keeps_checks_after(&error) => {
@@ -6181,8 +6182,9 @@ fn build_freestanding(args: Vec<String>, diagnostics: source_diagnostics::Option
     // check unless asked.
     let lowered = if let Some(options) = proved_checks.options(false, false) {
         aura_compiler::lower_program_to_mir_with_proved_checks(&program, false, &options).map(
-            |(mir, removed)| {
+            |(mir, removed, open_rules)| {
                 proved_checks.report(removed, diagnostic_format);
+                proved_checks::report_open(&open_rules, diagnostic_format);
                 mir
             },
         )

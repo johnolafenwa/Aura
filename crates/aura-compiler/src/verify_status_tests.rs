@@ -425,9 +425,21 @@ def main():
     let Some(report) = verify_with(source, &options) else {
         return;
     };
-    // The lemma call's `requires` is erased at run time, and nothing
-    // proves it in a trusted body, so no access counts as proved.
+    // No run checks the lemma call's `requires`, and it is not proved, so
+    // no access counts as proved.
     assert!(report.proved_sites.is_empty(), "{:?}", report.proved_sites);
+    let open: Vec<_> = report
+        .open_rules
+        .iter()
+        .map(|rule| (rule.function.as_str(), rule.line))
+        .collect();
+    assert_eq!(open, [("risky", 9)], "{:?}", report.open_rules);
+
+    // A call that is proved to meet it costs the program nothing.
+    let source = source.replace("    positive(x)\n", "    if x > 0:\n        positive(x)\n");
+    let report = verify_with(&source, &options).expect("a solver");
+    assert_eq!(report.open_rules, []);
+    assert_eq!(sites_of(&source, &report, &["at"]), [1]);
 }
 
 #[test]

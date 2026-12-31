@@ -1,76 +1,131 @@
-"""Turns text into tokens and back for the server."""
+"""Turns text into tokens and back for the server.
 
-import sync
+One task owns the tokenizer and turns prompts into tokens. The bytes of each
+token are in a table of their own, so an answer never waits for the tokens of a
+long prompt.
+"""
+
 from text.chat import Error, Message, Options, prompt
 from text.tokenizer import Tokenizer
 
 
-public trait Words: Transfer:
-    """What the server needs from a tokenizer."""
+public enum Words:
+    """What the server reads and writes text with."""
 
-    # The tokens of a text that the model continues.
-    def encode(self, text: str) -> list[int64]
-    # The tokens of a conversation, up to where the answer starts.
-    def chat(self, messages: list[Message], options: Options) -> Result[list[int64], str]
-    # Adds the bytes of a token to `out`. Special tokens have none.
-    def append(self, id: int64, out: mut list[uint8])
+    # The tokenizer of a real model.
+    Text(Tokenizer)
+    # One token for each byte, for the stand-in model.
+    Bytes
 
 
-public class Text:
-    """The tokenizer of a real model, the only item of the list."""
+def encode(words: Words, text: str) -> list[int64]:
+    """The tokens of a text that the model continues."""
+    match words:
+        case Words.Text(tokenizer):
+            return tokenizer.encode_prompt(text)
+        case Words.Bytes:
+            return [byte as int64 for byte in text.to_bytes()]
 
-    public tokenizers: list[Tokenizer]
 
-
-
-impl Words for Text:
-    @trusted("every Tokenizer comes from text.load, which proves what the class promises; a call through a trait does not carry that proof")
-    def encode(self, text: str) -> list[int64]:
-        return self.tokenizers[0].encode_prompt(text)
-
-    @trusted("every Tokenizer comes from text.load, which proves what the class promises; a call through a trait does not carry that proof")
-    def chat(self, messages: list[Message], options: Options) -> Result[list[int64], str]:
-        match own prompt(self.tokenizers[0], messages, options):
-            case Result.Ok(ids):
-                return Result.Ok(ids)
-            case Result.Err(Error.UnknownFormat):
-                return Result.Err("this model has no chat format; use /v1/completions")
-            case Result.Err(Error.UnknownRole(role)):
-                return Result.Err(f"unknown role '{role}'; use system, user or assistant")
-            case Result.Err(Error.NoMessages):
+def converse(words: Words, messages: list[Message], options: Options) -> Result[list[int64], str]:
+    """The tokens of a conversation, up to where the answer starts."""
+    match words:
+        case Words.Text(tokenizer):
+            match own prompt(tokenizer, messages, options):
+                case Result.Ok(ids):
+                    return Result.Ok(ids)
+                case Result.Err(Error.UnknownFormat):
+                    return Result.Err("this model has no chat format; use /v1/completions")
+                case Result.Err(Error.UnknownRole(role)):
+                    return Result.Err(f"unknown role '{role}'; use system, user or assistant")
+                case Result.Err(Error.NoMessages):
+                    return Result.Err("messages is empty")
+        case Words.Bytes:
+            mut ids: list[int64] = []
+            for message in messages:
+                line = message.role + ": " + message.content + "\n"
+                ids.extend([byte as int64 for byte in line.to_bytes()])
+            if len(ids) == 0:
                 return Result.Err("messages is empty")
-
-    @trusted("every Tokenizer comes from text.load, which proves what the class promises; a call through a trait does not carry that proof")
-    def append(self, id: int64, out: mut list[uint8]):
-        if 0 <= id and id < self.tokenizers[0].size() and not self.tokenizers[0].is_special(id):
-            self.tokenizers[0].append_bytes(id, out)
+            return Result.Ok(ids)
 
 
-@trusted("text.load proved what the class of the tokenizer promises")
+public enum Prompt:
+    """What a request wants the tokens of."""
+
+    Text(str)
+    Chat(list[Message], Options)
+
+
+public class Ask:
+    """A prompt, and where its tokens go."""
+
+    public prompt: Prompt
+    public answer: Queue[Result[list[int64], str]]
+
+
 @allow("missing-contract")
-public def loaded(tokenizer: own Tokenizer) -> sync.Mutex[Text]:
-    """A tokenizer that every task can use, one at a time."""
-    return sync.Mutex(Text(tokenizers=[tokenizer]))
+public def attend(words: own Words, asks: Queue[Ask]):
+    """Turns prompts into tokens until the queue is closed."""
+    while true:
+        match own asks.get():
+            case QueueReceive.Item(ask):
+                match ask.prompt:
+                    case Prompt.Text(text):
+                        _ = ask.answer.put(Result.Ok(encode(words, text)))
+                    case Prompt.Chat(messages, options):
+                        _ = ask.answer.put(converse(words, messages, options))
+            case _:
+                return
 
 
-public class Bytes:
-    """One token for each byte, for the stand-in model."""
+@allow("missing-contract")
+public def tokens(asks: Queue[Ask], prompt: own Prompt) -> Result[list[int64], str]:
+    """Has the tokenizer's task turn a prompt into tokens."""
+    answer = Queue[Result[list[int64], str]](capacity=1)
+    _ = asks.put(Ask(prompt=prompt, answer=answer))
+    match own answer.get():
+        case QueueReceive.Item(found):
+            return found
+        case _:
+            return Result.Err("the server is stopping")
 
-    unused: bool = false
+
+public class Pieces:
+    """The bytes of every token. Token `id` has those from `starts[id]` up to
+    `starts[id + 1]`. A special token has none."""
+
+    public starts: list[int64]
+    public bytes: list[uint8]
 
 
-impl Words for Bytes:
-    def encode(self, text: str) -> list[int64]:
-        return [byte as int64 for byte in text.to_bytes()]
+@allow("missing-contract")
+public def pieces(words: Words) -> Pieces:
+    """The table for the model's tokens."""
+    mut starts = [0]
+    mut bytes: list[uint8] = []
+    match words:
+        case Words.Text(tokenizer):
+            for id in range(tokenizer.size()):
+                if not tokenizer.is_special(id):
+                    tokenizer.append_bytes(id, bytes)
+                starts.append(len(bytes))
+        case Words.Bytes:
+            for id in range(256):
+                if id > 0:
+                    bytes.append(id as uint8)
+                starts.append(len(bytes))
+    return Pieces(starts=starts, bytes=bytes)
 
-    def chat(self, messages: list[Message], options: Options) -> Result[list[int64], str]:
-        mut ids: list[int64] = []
-        for message in messages:
-            ids.extend(self.encode(message.role + ": " + message.content + "\n"))
-        if len(ids) == 0:
-            return Result.Err("messages is empty")
-        return Result.Ok(ids)
 
-    def append(self, id: int64, out: mut list[uint8]):
-        if 0 < id and id < 256:
-            out.append(id as uint8)
+public def append(table: Pieces, id: int64, out: mut list[uint8]):
+    """Adds the bytes of a token to `out`, none for an unknown token."""
+    ensures len(out) >= len(old(out))
+    before = len(out)
+    if 0 <= id and id < len(table.starts) - 1:
+        start = table.starts[id]
+        end = table.starts[id + 1]
+        if 0 <= start and start <= end and end <= len(table.bytes):
+            for at in range(start, end):
+                invariant len(out) >= before
+                out.append(table.bytes[at])

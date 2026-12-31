@@ -27,10 +27,21 @@ arguments still count, and so does a receiver the method takes as `mut self` or
 
 This is the rule the verifier already used for the call itself.
 
+An object that a loop changes only through calls keeps its class invariant at
+the head of the loop, when it held the invariant before the loop. Every call
+that takes the object as a whole `mut` argument proves the invariant of what
+it leaves, and every caller assumes it, so the last such call of a pass gives
+the invariant to the next one. The same goes for the invariants of the objects
+in its fields, but not for objects in lists. This holds for calls of known functions and
+methods. A write of a field in the loop, a view of the object, or a closure
+that captures it leaves the object forgotten, as before.
+
 ## Consequences
 
 - The tokenizer of the inference package proves without repeated invariants,
   and four of its modules went from failed checks to none.
-- A `mut` object whose methods change it in a loop still loses its class
-  invariant at the loop's head. From another module, move the loop into a
-  function of the class's own module.
+- A `mut` object that calls change in a loop keeps its class invariant and
+  nothing else. An `invariant` of the loop names what else must hold.
+- A generic function that runs such a loop builds without its checks also when
+  it is used with a class that has invariants. Before, the copy for that class
+  kept every proved check of the program.

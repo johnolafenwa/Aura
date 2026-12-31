@@ -8,7 +8,7 @@ use crate::ast::{
 use crate::diag::{Diagnostic, Result, Span};
 use crate::sema::{
     resolve_param_passing, ClassInfo, EnumInfo, EnumPayloadFieldInfo, EnumVariantInfo,
-    FunctionInfo, FunctionParamContract, FunctionSignature, ImportedBinding, ModuleNamespace, Type,
+    FunctionInfo, FunctionParamContract, FunctionSignature, ImportedBinding, ModuleNamespace, ModuleNamespaceData, Type,
 };
 
 #[path = "builtin_modules_build.rs"]
@@ -1031,7 +1031,7 @@ fn io_namespace() -> ModuleNamespace {
     let mut enums = BTreeMap::new();
     enums.insert(error.decl.name.clone(), error.clone());
 
-    ModuleNamespace {
+    ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -1060,7 +1060,7 @@ fn io_namespace() -> ModuleNamespace {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    }
+    })
 }
 
 fn fs_namespace() -> ModuleNamespace {
@@ -1413,7 +1413,7 @@ fn fs_namespace() -> ModuleNamespace {
         functions.insert(function.decl.name.clone(), function);
     }
 
-    ModuleNamespace {
+    ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -1442,7 +1442,7 @@ fn fs_namespace() -> ModuleNamespace {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    }
+    })
 }
 
 fn net_namespace() -> ModuleNamespace {
@@ -1596,7 +1596,7 @@ fn net_namespace() -> ModuleNamespace {
         functions.insert(function.decl.name.clone(), function);
     }
 
-    ModuleNamespace {
+    ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -1625,7 +1625,7 @@ fn net_namespace() -> ModuleNamespace {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    }
+    })
 }
 
 fn process_namespace() -> ModuleNamespace {
@@ -1756,7 +1756,7 @@ fn process_namespace() -> ModuleNamespace {
         functions.insert(function.decl.name.clone(), function);
     }
 
-    ModuleNamespace {
+    ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -1785,7 +1785,7 @@ fn process_namespace() -> ModuleNamespace {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    }
+    })
 }
 
 fn random_namespace() -> ModuleNamespace {
@@ -1812,7 +1812,7 @@ fn random_namespace() -> ModuleNamespace {
     .map(|function| (function.decl.name.clone(), function))
     .collect::<BTreeMap<_, _>>();
 
-    ModuleNamespace {
+    ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -1841,7 +1841,7 @@ fn random_namespace() -> ModuleNamespace {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    }
+    })
 }
 
 /// The host part of `iter`: the generator handle and the runtime helpers
@@ -2878,7 +2878,7 @@ fn function_only_namespace(name: &str, functions: Vec<FunctionInfo>) -> ModuleNa
         .into_iter()
         .map(|function| (function.decl.name.clone(), function))
         .collect::<BTreeMap<_, _>>();
-    ModuleNamespace {
+    ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -2907,7 +2907,7 @@ fn function_only_namespace(name: &str, functions: Vec<FunctionInfo>) -> ModuleNa
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    }
+    })
 }
 
 fn sys_namespace() -> ModuleNamespace {
@@ -3462,7 +3462,7 @@ fn json_namespace() -> ModuleNamespace {
         ),
     ];
 
-    let mut functions = serialization_namespace("json").functions;
+    let mut functions = serialization_namespace("json").into_data().functions;
     functions.extend(
         functions_to_add
             .into_iter()
@@ -3474,7 +3474,7 @@ fn json_namespace() -> ModuleNamespace {
         (value.decl.name.clone(), value),
         (error.decl.name.clone(), error),
     ]);
-    ModuleNamespace {
+    ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -3503,7 +3503,7 @@ fn json_namespace() -> ModuleNamespace {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    }
+    })
 }
 
 fn bytes_vec_type_ref() -> TypeRef {
@@ -3706,7 +3706,7 @@ fn bytes_namespace() -> ModuleNamespace {
         (error.decl.name.clone(), error),
         (encoding_error.decl.name.clone(), encoding_error),
     ]);
-    ModuleNamespace {
+    ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -3735,7 +3735,7 @@ fn bytes_namespace() -> ModuleNamespace {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    }
+    })
 }
 
 fn gzip_error_enum_info() -> EnumInfo {
@@ -3800,7 +3800,7 @@ fn gzip_namespace() -> ModuleNamespace {
     .collect::<BTreeMap<_, _>>();
     let error = gzip_error_enum_info();
     let enums = BTreeMap::from([(error.decl.name.clone(), error)]);
-    ModuleNamespace {
+    ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -3829,7 +3829,7 @@ fn gzip_namespace() -> ModuleNamespace {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    }
+    })
 }
 
 fn telemetry_namespace(name: &str) -> ModuleNamespace {
@@ -4683,6 +4683,7 @@ fn build_host_builtin_metadata() -> BTreeMap<String, HostBuiltinMetadata> {
         .flat_map(|module_name| {
             builtin_root_namespace(module_name)
                 .expect("host builtin module must have a namespace")
+                .into_data()
                 .functions
                 .into_values()
         })
@@ -4756,6 +4757,7 @@ fn build_host_builtin_metadata() -> BTreeMap<String, HostBuiltinMetadata> {
         metadata.insert(internal.qualified_name.clone(), internal);
     }
     for function in fs_namespace()
+        .into_data()
         .functions
         .into_values()
         .filter(|function| function.decl.name.starts_with("__aura_"))
@@ -4784,7 +4786,7 @@ pub(crate) fn builtin_module_function_metadata(name: &str) -> Option<&'static Ho
         .get_or_init(|| {
             builtin_registry_for_imports(false)
                 .into_values()
-                .flat_map(|namespace| namespace.functions.into_values())
+                .flat_map(|namespace| namespace.into_data().functions.into_values())
                 .map(|function| {
                     let metadata = HostBuiltinMetadata::from_function_info(&function);
                     (metadata.qualified_name.clone(), metadata)

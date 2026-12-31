@@ -7,6 +7,26 @@ in this file.
 
 ## Unreleased
 
+- `examples/packages/inference` serves Qwen3 and Llama 3 models over HTTP in
+  the format of the OpenAI API. `aura verify --strict` proves its cache,
+  scheduler and server code. See
+  [An Inference Server](docs/manual/inference-server.md).
+- A `net.HttpExchange` can move to another task, so a server can answer each
+  request on a task of its own.
+- Fixed a task started inside an imported module. It ran the entry file's
+  function when that had the same name.
+- Fixed a build that refused to move an `http` response to a task after
+  `aura check` had accepted it.
+- Checking a package with many modules takes less time and memory, because
+  the modules share what they import.
+- `aura verify` keeps the class invariant of an object that a loop changes only
+  through calls.
+- A build that keeps every check because a rule is not proved names the
+  functions with such rules.
+- `aura build` leaves out proved checks in more programs: those with a
+  `@trusted` function that passes objects with class invariants, a lemma that
+  divides by a constant, or a generic function that calls a trait method on a
+  class with invariants.
 - `examples/packages/inference` has a tokenizer for Qwen3 and Llama 3 models:
   encoding, decoding, streamed decoding and chat formats. `aura verify
   --strict` proves that every token it gives is inside the vocabulary. See

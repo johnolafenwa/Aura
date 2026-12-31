@@ -1084,7 +1084,7 @@ fn public_ffi_handle_namespace(module_name: &str) -> ModuleNamespace {
         .expect("public remote opaque handle should check");
     let mut handle = remote.opaque_handles["Handle"].clone();
     handle.module_name = module_name.to_string();
-    ModuleNamespace {
+    ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -1113,7 +1113,7 @@ fn public_ffi_handle_namespace(module_name: &str) -> ModuleNamespace {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    }
+    })
 }
 
 fn public_ffi_function_namespace(module_name: &str) -> ModuleNamespace {
@@ -1122,7 +1122,7 @@ fn public_ffi_function_namespace(module_name: &str) -> ModuleNamespace {
             .expect("public remote extern function should check");
     let mut scalar = remote.extern_functions["scalar"].clone();
     scalar.module_name = module_name.to_string();
-    ModuleNamespace {
+    ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -1151,7 +1151,7 @@ fn public_ffi_function_namespace(module_name: &str) -> ModuleNamespace {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    }
+    })
 }
 
 #[test]
@@ -3214,7 +3214,7 @@ fn ffi_extern_metadata_supports_from_and_qualified_import_calls() {
             .expect("remote extern declaration");
     let mut scalar = remote.extern_functions["scalar"].clone();
     scalar.module_name = "ffi_api".to_string();
-    let namespace = ModuleNamespace {
+    let namespace = ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -3243,7 +3243,7 @@ fn ffi_extern_metadata_supports_from_and_qualified_import_calls() {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    };
+    });
 
     let qualified = crate::parse_source(
         "import ffi_api\n\ndef main():\n    value: int64 = ffi_api.scalar(7)\n",
@@ -3288,7 +3288,7 @@ fn ffi_qualified_imports_do_not_expose_private_extern_declarations() {
         .expect("private remote extern declaration");
     let mut hidden = remote.extern_functions["hidden"].clone();
     hidden.module_name = "ffi_api".to_string();
-    let namespace = ModuleNamespace {
+    let namespace = ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -3317,7 +3317,7 @@ fn ffi_qualified_imports_do_not_expose_private_extern_declarations() {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    };
+    });
     let source = crate::parse_source(
         "import ffi_api\n\ndef main():\n    value: int64 = ffi_api.hidden(7)\n",
     )
@@ -3348,7 +3348,7 @@ fn ffi_qualified_imports_do_not_expose_private_opaque_handles() {
         .expect("private remote opaque declaration");
     let mut hidden = remote.opaque_handles["Hidden"].clone();
     hidden.module_name = "ffi_api".to_string();
-    let namespace = ModuleNamespace {
+    let namespace = ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -3377,7 +3377,7 @@ fn ffi_qualified_imports_do_not_expose_private_opaque_handles() {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    };
+    });
     let source =
         crate::parse_source("import ffi_api\n\ndef inspect(value: ffi_api.Hidden):\n    pass\n")
             .expect("qualified private-handle probe parses");
@@ -8203,7 +8203,7 @@ fn enum_info(name: &str, payload: Option<Type>) -> EnumInfo {
 }
 
 fn namespace(path: &str) -> ModuleNamespace {
-    ModuleNamespace {
+    ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -8232,7 +8232,7 @@ fn namespace(path: &str) -> ModuleNamespace {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -20415,7 +20415,7 @@ fn check_with_context_covers_imported_binding_registration_and_duplicate_item_pa
     );
     let remote_enum = enum_info("RemoteStatus", Some(Type::named("int32")));
     let remote_trait = trait_info("RemoteShow", Vec::new());
-    let namespace = ModuleNamespace {
+    let namespace = ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -20444,7 +20444,7 @@ fn check_with_context_covers_imported_binding_registration_and_duplicate_item_pa
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    };
+    });
     let context = ModuleContext {
         module_name: "<main>".to_string(),
         imported_bindings: BTreeMap::from([
@@ -24681,7 +24681,7 @@ fn imported_module_functions_are_first_class_values() {
         signature: function_signature(vec![Type::named("int32")], Type::named("int32")),
         type_param_bounds: BTreeMap::new(),
     };
-    let namespace = ModuleNamespace {
+    let namespace = ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -24710,7 +24710,7 @@ fn imported_module_functions_are_first_class_values() {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    };
+    });
     let module = crate::parser::parse(
         "def main():\n    callback = tools.remote_fn\n    result: int32 = callback(1)\n",
     )
@@ -24738,7 +24738,7 @@ fn nested_imported_module_functions_are_first_class_values() {
         signature: function_signature(vec![Type::named("int32")], Type::named("int32")),
         type_param_bounds: BTreeMap::new(),
     };
-    let helpers = ModuleNamespace {
+    let helpers = ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -24767,8 +24767,8 @@ fn nested_imported_module_functions_are_first_class_values() {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    };
-    let support = ModuleNamespace {
+    });
+    let support = ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -24797,7 +24797,7 @@ fn nested_imported_module_functions_are_first_class_values() {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    };
+    });
     let module = crate::parser::parse(
         "def main():\n    callback = function_value_imported_support.helpers.triple\n    result: int32 = callback(4)\n",
     )
@@ -25265,7 +25265,7 @@ fn imported_generic_function_values_specialize_as_values_and_task_targets() {
         },
         type_param_bounds: BTreeMap::new(),
     };
-    let namespace = ModuleNamespace {
+    let namespace = ModuleNamespace::new(ModuleNamespaceData {
         union_injections: Default::default(),
         narrowed_reads: Default::default(),
         type_param_calls: Default::default(),
@@ -25300,7 +25300,7 @@ fn imported_generic_function_values_specialize_as_values_and_task_targets() {
         imported_modules: BTreeMap::new(),
         closures: BTreeMap::new(),
         comprehensions: BTreeMap::new(),
-    };
+    });
     let module = crate::parser::parse(
         r#"
 def main():

@@ -155,7 +155,7 @@ impl Exec<'_> {
 
     /// The invariant clauses of the class of `value`, when it is an object
     /// of a class with invariants.
-    fn record_invariant(&self, value: &Val) -> Option<(String, Vec<ContractClause>)> {
+    pub(super) fn record_invariant(&self, value: &Val) -> Option<(String, Vec<ContractClause>)> {
         let Val::Record(class, _) = value else {
             return None;
         };

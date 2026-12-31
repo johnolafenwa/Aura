@@ -10,7 +10,17 @@ import prefix
 
 public spec def healthy(c: Cache) -> bool:
     """Both halves are in order and speak of the same pages."""
-    return pages.shaped(c.pool) and pages.sound(c.pool.owner, c.pool.place, c.pool.free, c.pool.table, c.pool.used, c.pool.fixed, c.pool.most) and prefix.whole(c.index) and len(c.index.key) == len(c.pool.owner) and len(c.chain) == len(c.pool.used) and len(c.stuck) == len(c.pool.used)
+    return pages.shaped(c.pool) and pages.sound(
+        c.pool.owner,
+        c.pool.place,
+        c.pool.free,
+        c.pool.table,
+        c.pool.used,
+        c.pool.fixed,
+        c.pool.most,
+    ) and prefix.whole(c.index) and len(c.index.key) == len(c.pool.owner) and len(
+        c.chain
+    ) == len(c.pool.used) and len(c.stuck) == len(c.pool.used)
 
 
 public class Cache:

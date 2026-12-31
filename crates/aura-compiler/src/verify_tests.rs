@@ -6442,6 +6442,87 @@ def use(counter: mut Counter):
     );
 }
 
+/// An object that a loop changes only through calls keeps its class
+/// invariant, and nothing else that was known of it.
+#[test]
+fn a_loop_keeps_the_invariant_of_an_object_its_calls_change() {
+    assert_proved(
+        r#"
+class Counter:
+    size: int64
+    invariant 0 < self.size and self.size < 1000
+
+    public def grow(mut self):
+        self.size = min(self.size + 1, 999)
+
+    public def read(self) -> int64:
+        ensures result > 0
+        return self.size
+
+def twice(counter: mut Counter):
+    counter.grow()
+    counter.grow()
+
+def use(counter: mut Counter):
+    for i in range(3):
+        assert counter.read() > 0
+        counter.grow()
+        twice(counter)
+
+def main():
+    mut counter = Counter(size=1)
+    use(counter)
+    while counter.size < 9:
+        invariant true
+        twice(counter)
+    assert counter.size > 0
+
+class Meter:
+    counter: Counter
+    reads: int64
+    invariant 0 <= self.reads
+
+    public def step(mut self):
+        self.counter.grow()
+
+    public def run(mut self):
+        for i in range(3):
+            for k in range(2):
+                self.step()
+            assert self.counter.read() > 0 and self.reads >= 0
+"#,
+    );
+    assert_open(
+        r#"
+class Counter:
+    size: int64
+    invariant 0 < self.size and self.size < 1000
+
+    public def grow(mut self):
+        self.size = min(self.size + 1, 999)
+
+def grows(counter: mut Counter):
+    requires counter.size == 1
+    for i in range(3):
+        counter.grow()
+    assert counter.size == 1
+
+def writes(counter: mut Counter):
+    for i in range(3):
+        counter.grow()
+        counter.size -= 1
+    assert counter.size > 0
+"#,
+        // `writes` changes a field itself, so its loop keeps nothing.
+        &[
+            "13 assert failed",
+            "17 class invariant failed",
+            "19 assert failed",
+            "19 class invariant failed",
+        ],
+    );
+}
+
 /// A write through a view of an element's field checks the contract of a
 /// callable field, writes a tuple item in place, and a view taken in either
 /// branch of an `if` is still a view into the same list after it.
