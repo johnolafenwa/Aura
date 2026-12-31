@@ -6126,7 +6126,7 @@ Design record:
 
 # Closures
 
-A closure is a callable value that can capture its surroundings. Write a lambda for an expression body or an indented body, or declare a local function. Lambda parameter types come from context or are written in parentheses. A zero-parameter lambda may infer its result type from its body. A closure that only reads what it owns can be stored in any `def(...) -> R` slot: a parameter, field, collection element, return value or union member. A lambda without a capture list captures by value. An explicit capture list names outer locals and requests shared, mutable, or owned access to each one, and it must be exhaustive.
+A closure is a callable value that can capture its surroundings. Write a lambda for an expression body or an indented body, or declare a local function. Lambda parameter types come from context or are written in parentheses. A zero-parameter lambda may infer its result type from its body. A closure that only reads what it owns can be stored in any `def(...) -> R` slot: a parameter, field, collection element, return value or union member. A lambda without a capture list captures by value. A constant of the module is not captured: a closure names it as any function does. An explicit capture list names outer locals and requests shared, mutable, or owned access to each one, and it must be exhaustive.
 
 ```aura
 def main():

@@ -1,0 +1,29 @@
+# A lambda or local function names its module's constants as a function does.
+LEAST = 3
+NAMES = ["a", "b"]
+LIMITS = {"x": 4}
+CAP: int64 | None = 5
+class P:
+    n: int64
+START = P(n=2)
+def apply(f: def(int64) -> int64) -> int64:
+    return f(1)
+def main():
+    k = 10
+    print(apply(lambda x: x + LEAST))
+    print(apply(lambda x: x + LEAST + k))
+    print(apply(lambda x: x + NAMES.len()))
+    print(apply(lambda x: x + LIMITS["x"]))
+    print(apply(lambda x: x + START.n))
+    print(apply(lambda x: CAP + x if CAP is not None else x))
+    print(apply(lambda x: apply(lambda y: y + x + LEAST)))
+    def local(x: int64) -> int64:
+        mut total = 0
+        for name in NAMES:
+            total += name.len() + x + LEAST
+        return total
+    print(apply(local))
+    print([1, 5].filter(lambda v: v > LEAST))
+    print([LEAST for v in [1, 2]])
+    print(apply(lambda LEAST: LEAST + 1))
+    print(sorted([1, 5], key=lambda v: LEAST - v))
