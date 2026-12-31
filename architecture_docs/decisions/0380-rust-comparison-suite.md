@@ -13,14 +13,11 @@ its result. The Rust side was written here and may not be the best Rust.
   They are separate claims.
 - `bar.json` holds the pass bar, fixed before the first timing. Changing it
   needs a new decision record that shows the results under both bars.
-- The headline number comes from hidden programs. They live in a private
-  repository. Anyone who works on Aura's speed, person or agent, does not
-  read them.
-- Hidden results are published without names, as `--redact` writes them. No
-  one optimizing Aura is told which hidden program is slow, or why.
-- The SHA-256 of the hidden suite's commit is published before it is
-  measured. After a release uses the hidden programs, they move to the public
-  suite, and new ones replace them.
+- The headline number comes from fresh programs. The compiler is frozen
+  first. Then a published rule and a public random value choose 30 crates, and
+  each crate's own example becomes a program. The suite's README has the steps.
+- A fresh set is measured with the frozen compiler only, and there is one draw
+  for each freeze. Its programs then join the public suite.
 - Every loss is published. A failed or missing program blocks the claim.
 - A program that mostly runs a Rust library linked into Aura's runtime does
   not count towards the bar.
@@ -28,9 +25,13 @@ its result. The Rust side was written here and may not be the best Rust.
 
 ## Consequences
 
-- Hidden programs find compiler defects that cannot be reported as they are.
-  The author reduces each one to a new, unrelated example first.
+- A release that makes the claim needs about 30 new programs.
+- Anyone can repeat the draw and the measurement. That is why this was chosen
+  over hidden programs in a private repository, which others would have to
+  take on trust.
+- The pool favors popular Rust libraries, so expert Rust is strong in it.
 - Until the suite is full, we say "faster than Rust on our benchmarks", and
   name the benchmarks.
 
-Completion: `scripts/test_bench_rust_suite.py`.
+Completion: `scripts/test_bench_rust_suite.py` and
+`scripts/test_draw_rust_suite.py`.

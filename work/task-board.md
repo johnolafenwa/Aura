@@ -13,11 +13,11 @@ Last updated: 2026-12-31
 ## Rust comparison suite (in progress)
 
 - Target: a suite that can support, or refuse, a "faster than Rust" claim.
-- Done: the pass bar, the runner, and two programs against `csv` and
+- Done: the pass bar, the rule that draws fresh programs, the runner, and two programs against `csv` and
   `hashbrown`. ADR-0380, checkpoint 115.
   [Work note](2026-12-31-rust-comparison-suite.md)
 - Remaining: well-known programs, large applications, wide coverage, the
-  hidden programs, and runs on Intel, AMD and Apple chips.
+  first fresh draw at the 0.20 freeze, and runs on Intel, AMD and Apple chips.
 
 ## Fast rebuilds after an edit (in review)
 

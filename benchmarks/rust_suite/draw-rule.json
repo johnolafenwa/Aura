@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "published_on": "2026-12-31",
+  "beacon": "drand quicknet, the first round at or after 00:00 UTC two days after the freeze commit reaches main",
+  "beacon_chain": "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971",
+  "pool_size_per_category": 50,
+  "programs_per_category": 3,
+  "categories": [
+    "mathematics",
+    "text-processing",
+    "parser-implementations",
+    "encoding",
+    "data-structures",
+    "algorithms",
+    "compression",
+    "concurrency",
+    "network-programming",
+    "filesystem"
+  ],
+  "skip_reasons": {
+    "licence": "no choice in the crate's licence is MIT, Apache-2.0, BSD, ISC, Zlib, BSL-1.0, Unlicense or CC0-1.0",
+    "no_job": "the crate is a macro, a build tool, bindings, or only types and traits, so its README shows nothing that computes a result",
+    "outside": "the job needs special hardware, a screen, one operating system, or a service on another machine",
+    "wraps_c": "the crate's own work is done by a C or C++ library",
+    "in_suite": "the crate, or another from the same repository, is already in the public suite or earlier in this draw",
+    "linked": "Aura's runtime links the crate for the same job, so both sides would run the same Rust code"
+  }
+}

@@ -68,7 +68,7 @@
     "test:bench-runtime-values": "python3 -m unittest scripts/test_bench_runtime_values.py",
     "test:bench-compile-time": "python3 -m unittest scripts/test_bench_compile_time.py",
     "test:bench-cross-language": "python3 -m unittest scripts/test_bench_cross_language.py",
-    "test:bench-rust-suite": "python3 -m unittest scripts/test_bench_rust_suite.py",
+    "test:bench-rust-suite": "python3 -m unittest scripts/test_bench_rust_suite.py scripts/test_draw_rust_suite.py",
     "test:bench-operation-probes": "python3 -m unittest scripts/test_bench_operation_probes.py"
   },
   "devDependencies": {

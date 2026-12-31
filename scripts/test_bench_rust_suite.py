@@ -26,14 +26,14 @@ def report(kind, count, day='2027-01-01', platform='intel', **options):
         tier = 'application' if index < 10 else 'coverage'
         programs[f'p{index}'] = record(category=f'c{index % 8}', tier=tier, **options)
     return {'kind': kind, 'platform': platform, 'started': f'{day}T00:00:00', 'commit': 'a',
-            'compiler_sha256': platform, 'target_cpu': None, 'dirty': False, 'complete': True,
+            'compiler_sha256': platform, 'frozen_compilers': BAR['platforms'], 'target_cpu': None, 'dirty': False, 'complete': True,
             'size': 'medium', 'failures': [], 'programs': programs}
 
 
 def full_set(**options):
     return [report(kind, count, day, platform, **options)
             for platform in BAR['platforms'] for day in ('2027-01-01', '2027-01-02')
-            for kind, count in (('public', 100), ('hidden', 30))]
+            for kind, count in (('public', 100), ('fresh', 30))]
 
 
 class RustSuiteTests(unittest.TestCase):
@@ -92,10 +92,10 @@ class RustSuiteTests(unittest.TestCase):
         self.assertEqual(bench.verdict(BAR, reports)['claims'],
                          {'ordinary': 'met', 'expert': 'not met'})
 
-    def test_public_wins_cannot_make_up_for_hidden_losses(self):
+    def test_public_wins_cannot_make_up_for_fresh_losses(self):
         reports = full_set()
         for item in reports:
-            if item['kind'] == 'hidden':
+            if item['kind'] == 'fresh':
                 for program in item['programs'].values():
                     program['samples_s']['aura'] = [1.05] * 11
         self.assertEqual(bench.verdict(BAR, reports)['claims']['ordinary'], 'not met')
@@ -107,7 +107,7 @@ class RustSuiteTests(unittest.TestCase):
             return bench.verdict(BAR, reports)
 
         for change, text in (
-                (lambda reports: reports.pop(), 'lacks its public or hidden half'),
+                (lambda reports: reports.pop(), 'lacks its public or fresh half'),
                 (lambda reports: reports.__delitem__(slice(0, 2)), '1 of 2 runs'),
                 (lambda reports: reports[0].update(dirty=True), 'uncommitted'),
                 (lambda reports: reports[0].update(complete=False), 'only some programs'),
@@ -115,6 +115,7 @@ class RustSuiteTests(unittest.TestCase):
                 (lambda reports: reports[0].update(size='small'), 'not at the medium size'),
                 (lambda reports: reports[0].update(commit='b'), 'different commits'),
                 (lambda reports: reports[0].update(compiler_sha256='b'), 'compiler builds'),
+                (lambda reports: reports[1].update(frozen_compilers=['b']), 'frozen before'),
                 (lambda reports: reports[0]['programs'].pop('p99'), '99 public programs'),
                 (lambda reports: reports[0]['programs'].update(p99=record(scale=0.01)),
                  'too briefly')):
@@ -136,11 +137,6 @@ class RustSuiteTests(unittest.TestCase):
         low, high = bench.interval([record(0.8)] * 5, 'ordinary')
         self.assertAlmostEqual(low, 0.8)
         self.assertAlmostEqual(high, 0.8)
-
-    def test_redacting_drops_the_names_and_their_order(self):
-        records = bench.redact({'secret_b': record(0.5), 'secret_a': record(0.9)})
-        self.assertEqual(set(records), {'program-01', 'program-02'})
-        self.assertNotIn('secret', json.dumps(records))
 
     def test_measure_rotates_versions_and_refuses_different_output(self):
         program = {'threads': 'all', 'sizes': {'medium': ['7']}}
