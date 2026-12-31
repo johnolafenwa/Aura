@@ -126,8 +126,9 @@ its memory limit before it is stopped, so Aura refuses that limit there until
 you accept it with `allow_partial=true`. On Windows a sandbox returns an
 `Unsupported` error and runs nothing.
 
-Sandboxes are also new. A first security review found holes, which are closed
-now, and it would be rash to call it the last. Use them against mistakes, which
+Sandboxes are also new. A first security review found holes. They are closed
+now, apart from a few limits that the manual lists, and it would be rash to
+call that review the last. Use them against mistakes, which
 is what most bad code turns out to be. Do not make one the only wall between a
 stranger's program and your machine.
 

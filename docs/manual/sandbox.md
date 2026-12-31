@@ -21,9 +21,11 @@ Sandboxes work on Linux and macOS. See [What Each System Enforces](#what-each-sy
 
 ::: warning
 A sandbox contains mistakes: a runaway loop, a memory leak, a wrong path. It
-is built to hold hostile code too, and what a first security review found has
-been fixed. It is still new, so do not make it the only thing between hostile
-code and your machine. Read [Limits Of A Sandbox](#limits-of-a-sandbox) first.
+is built to hold hostile code too. A first security review found problems,
+which are fixed, apart from the limits listed in
+[Limits Of A Sandbox](#limits-of-a-sandbox). Read them first. The sandbox is
+still new, so do not make it the only thing between hostile code and your
+machine.
 :::
 
 ## sandbox.run
@@ -166,8 +168,8 @@ Nothing of the program runs before the limits hold, with these consequences:
   runs the startup code of a C library before the limits begin, so pass
   `--allow-ffi` only for libraries you trust.
 
-The compiler itself is not in the sandbox. It reads the program's source files,
-and its limits on proofs bound the time that takes.
+The compiler and Z3, the solver that checks proofs, run outside the sandbox
+and without its limits. They read the program's source files before it starts.
 
 The limits can also stand in the package's `Aura.toml`:
 
@@ -254,11 +256,16 @@ file from a stranger. For small steps, call the function directly or use
   a directory or the contents of a file.
 - Text from the sandbox can hold control sequences, as any program's can. A
   terminal that shows it may change its colors, its title or what it displays.
+- A program under `aura run --sandbox` shares the caller's standard input, so
+  it can read what you type while it runs.
+- `aura run --sandbox` compiles and proves the program outside the sandbox.
+  Only the running program is limited.
 - A limit on `write` does not limit how much is written.
 - `net` allows a name, and the caller looks the name up when the function
   connects. If the name leads to a machine on your own network, the function
   reaches that machine. Allow a number such as `"203.0.113.7:443"` to fix the
-  target.
+  target. The system does not let Aura stop a search for a name, so one can go
+  on in the caller for a while after the function ends.
 - `read=["/"]` allows every file you can read, including keys and passwords.
   On Linux it also shows the command lines of other programs, through `/proc`.
   Allow only the directories the function needs.
@@ -270,7 +277,9 @@ file from a stranger. For small steps, call the function directly or use
   limits start, so its startup code runs without them. The sandbox holds the
   function, not the program that calls it.
 - `memory` counts what the process has to itself. The system also keeps a
-  little memory for its open files and pipes, which does not count.
+  little memory for its open files and pipes, which does not count. On macOS
+  mapped files and memory offered back to the system do not count either, and a
+  program can go past the limit before Aura stops it.
 - Check a result before you act on it. Its type is right, but its values are
   whatever the code in the sandbox chose, also in private fields.
 - `cpu` and `wall` are checked every few milliseconds, so a function can run
