@@ -152,15 +152,15 @@ class Line[T]:
     items: list[T]
     head: int64
 
-    def push(mut self, value: own T):
+    def put(mut self, value: own T):
         self.items.append(value)
         self.head += 1
 
 class Owner[T]:
     queue: Line[T]
 
-    def push(mut self, value: own T):
-        self.queue.push(value)
+    def put(mut self, value: own T):
+        self.queue.put(value)
 
 class Room:
     numbers: Line[int64]
@@ -174,15 +174,15 @@ class Room:
         )
     };
     for body in [
-        "def go(room: mut Room):\n    room.numbers.push(1)",
-        "def go(room: mut Room):\n    room.owner.queue.push(\"a\")",
-        "def go(owner: mut Owner[str]):\n    owner.queue.push(\"a\")",
-        "def go(rooms: mut list[Room], i: int64):\n    rooms[i].numbers.push(1)",
+        "def go(room: mut Room):\n    room.numbers.put(1)",
+        "def go(room: mut Room):\n    room.owner.queue.put(\"a\")",
+        "def go(owner: mut Owner[str]):\n    owner.queue.put(\"a\")",
+        "def go(rooms: mut list[Room], i: int64):\n    rooms[i].numbers.put(1)",
     ] {
         let lent = lent(body);
         assert_eq!(lent.len(), 1, "{body}: {lent:?}");
     }
     // `T` stands for no one type here, so the object has no known layout.
-    let body = "def go[T](owner: mut Owner[T], value: own T):\n    owner.queue.push(value)";
+    let body = "def go[T](owner: mut Owner[T], value: own T):\n    owner.queue.put(value)";
     assert!(lent(body).is_empty(), "{:?}", lent(body));
 }
