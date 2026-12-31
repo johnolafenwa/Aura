@@ -97,6 +97,23 @@ still running
 }
 
 #[test]
+fn values_come_back_from_a_sandbox_as_from_a_direct_call() {
+    for backend in BACKENDS {
+        let output = aura(backend)
+            .arg(fixture("values.au"))
+            .output()
+            .expect("aura should start");
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let stdout = text(&output.stdout);
+        let lines = stdout.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 36, "{backend}: {stdout}");
+        for pair in lines.chunks(2) {
+            assert_eq!(pair[0], format!("Result.Ok({})", pair[1]), "{backend}");
+        }
+    }
+}
+
+#[test]
 fn no_way_out_of_a_sandbox_works() {
     let refused = [
         "read outside",

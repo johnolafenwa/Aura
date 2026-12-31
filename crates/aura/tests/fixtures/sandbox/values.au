@@ -1,0 +1,191 @@
+"""Passes values of many types through a sandbox and prints each one twice:
+from the sandbox, and from the same function called directly."""
+
+import sandbox
+
+
+class Point:
+    name: str
+    x: int64
+    f: float64
+
+
+class Holder[T]:
+    item: T
+    rest: list[T]
+
+
+class Node:
+    value: int64
+    next: indirect Node | None
+
+
+class Deep:
+    at: Point
+    pair: (int64, float64)
+    maybe: Point | None
+    wide: int128
+
+
+enum Shape:
+    Dot(p: Point)
+    Pair(a: int64, b: float64)
+    Many(items: list[Shape])
+    Empty
+
+
+def points(v: own list[Point]) -> list[Point]:
+    return v
+
+
+def tuples(v: own list[(int64, float64, bool)]) -> list[(int64, float64, bool)]:
+    mut x = v
+    x.append((3, 1.5, true))
+    return x
+
+
+def wide(v: own (int128, uint128)) -> (int128, uint128):
+    return v
+
+
+def deep(v: own Deep) -> Deep:
+    mut x = v
+    x.wide = x.wide * 170141183460469231731687303715884105
+    return x
+
+
+def deepnone(v: own Deep) -> Deep:
+    mut x = v
+    x.at.x += 5
+    return x
+
+
+def holder(v: own Holder[Point]) -> Holder[Point]:
+    return v
+
+
+def ints(v: own Holder[int64]) -> Holder[int64]:
+    mut x = v
+    x.rest.append(9)
+    return x
+
+
+def node(v: own Node) -> Node:
+    mut x = v
+    x.value = 7
+    return x
+
+
+def shapes(v: own list[Shape]) -> list[Shape]:
+    mut x = v
+    x.append(Shape.Many([Shape.Empty, Shape.Pair(2, 3.0)]))
+    return x
+
+
+def grid(v: own list[list[float64]]) -> list[list[float64]]:
+    mut x = v
+    x[0][1] = 9.5
+    return x
+
+
+def words(v: own dict[int64, (int64, int64)]) -> dict[int64, (int64, int64)]:
+    mut x = v
+    x[7] = (1, 2)
+    return x
+
+
+def named(v: own dict[str, Point]) -> dict[str, Point]:
+    return v
+
+
+def uni(v: own int64 | str | Point | None) -> int64 | str | Point | None:
+    return v
+
+
+def uni2(v: own int64 | str | Point | None) -> int64 | str | Point | None:
+    return v
+
+
+def uni3(v: own int64 | str | Point | None) -> int64 | str | Point | None:
+    return v
+
+
+def unis(v: own list[int64 | str | None]) -> list[int64 | str | None]:
+    return v
+
+
+def bytesy(v: own list[uint8]) -> list[uint8]:
+    mut x = v
+    x.append(3)
+    return x
+
+
+def sets(v: own set[str]) -> set[str]:
+    return v
+
+
+def main() -> None:
+    print(
+        sandbox.run(sandbox.Limits(), points, [Point("p", 1, 0.5), Point("p", 1, 0.5)])
+    )
+    print(points([Point("p", 1, 0.5), Point("p", 1, 0.5)]))
+    print(sandbox.run(sandbox.Limits(), tuples, [(1, 2.5, false), (3, 1.5, true)]))
+    print(tuples([(1, 2.5, false), (3, 1.5, true)]))
+    print(
+        sandbox.run(sandbox.Limits(), wide, (-170141183460469231731687303715884105, 5))
+    )
+    print(wide((-170141183460469231731687303715884105, 5)))
+    print(
+        sandbox.run(
+            sandbox.Limits(),
+            deep,
+            Deep(Point("p", 1, 0.5), (4, 0.25), Point("p", 1, 0.5), 1),
+        )
+    )
+    print(deep(Deep(Point("p", 1, 0.5), (4, 0.25), Point("p", 1, 0.5), 1)))
+    print(
+        sandbox.run(
+            sandbox.Limits(),
+            deepnone,
+            Deep(Point("p", 1, 0.5), (4, 0.25), None, -1),
+        )
+    )
+    print(deepnone(Deep(Point("p", 1, 0.5), (4, 0.25), None, -1)))
+    print(
+        sandbox.run(
+            sandbox.Limits(),
+            holder,
+            Holder[Point](Point("p", 1, 0.5), [Point("p", 1, 0.5)]),
+        )
+    )
+    print(holder(Holder[Point](Point("p", 1, 0.5), [Point("p", 1, 0.5)])))
+    print(sandbox.run(sandbox.Limits(), ints, Holder[int64](4, [5, 6])))
+    print(ints(Holder[int64](4, [5, 6])))
+    print(sandbox.run(sandbox.Limits(), node, Node(1, Node(2, None))))
+    print(node(Node(1, Node(2, None))))
+    print(
+        sandbox.run(
+            sandbox.Limits(),
+            shapes,
+            [Shape.Dot(Point("p", 1, 0.5)), Shape.Pair(1, 2.0), Shape.Empty],
+        )
+    )
+    print(shapes([Shape.Dot(Point("p", 1, 0.5)), Shape.Pair(1, 2.0), Shape.Empty]))
+    print(sandbox.run(sandbox.Limits(), grid, [[1.0, 2.0], [3.0]]))
+    print(grid([[1.0, 2.0], [3.0]]))
+    print(sandbox.run(sandbox.Limits(), words, {1: (2, 3)}))
+    print(words({1: (2, 3)}))
+    print(sandbox.run(sandbox.Limits(), named, {"a": Point("p", 1, 0.5)}))
+    print(named({"a": Point("p", 1, 0.5)}))
+    print(sandbox.run(sandbox.Limits(), uni, Point("p", 1, 0.5)))
+    print(uni(Point("p", 1, 0.5)))
+    print(sandbox.run(sandbox.Limits(), uni2, "s"))
+    print(uni2("s"))
+    print(sandbox.run(sandbox.Limits(), uni3, 5))
+    print(uni3(5))
+    print(sandbox.run(sandbox.Limits(), unis, [1, "a", None]))
+    print(unis([1, "a", None]))
+    print(sandbox.run(sandbox.Limits(), bytesy, [1, 2, 255]))
+    print(bytesy([1, 2, 255]))
+    print(sandbox.run(sandbox.Limits(), sets, {"a"}))
+    print(sets({"a"}))

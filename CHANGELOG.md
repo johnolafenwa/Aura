@@ -7,19 +7,6 @@ in this file.
 
 ## Unreleased
 
-- `sandbox.run(limits, function, arguments...)` runs one call in a process of
-  its own, with limits on memory, CPU time, elapsed time, files, network and
-  environment variables. The caller gets a `sandbox.Error` when a limit stops
-  the call, and keeps running. It works on Linux and macOS. On macOS the
-  memory limit holds only in part and needs `allow_partial=true`. See
-  [Sandbox Module](docs/manual/sandbox.md).
-- `aura run --sandbox` runs a whole program under the same limits, from flags
-  or from `[sandbox]` in `Aura.toml`. Access that the file asks for needs
-  `--package-grants`, a package with C libraries needs `--allow-ffi`, and the
-  build uses no network.
-- `control.budget(time, function, arguments...)` ends a call that takes too
-  long, without a new process and on every system. See
-  [`control.budget`](docs/manual/failure-recovery.md#control-budget).
 - `examples/packages/inflate` unpacks gzip and zip files, and `aura verify
   --strict` proves that no input can crash it or make it read out of bounds.
   The proof does not cover correct output, which tests compare with zlib. See
@@ -52,6 +39,19 @@ in this file.
   not optimize. Its binary runs on the machine that built it.
 - `aura build` generates code faster for programs that index lists. Code
   generation for `sql_engine` takes 0.34 s against 1.1 s.
+- `sandbox.run(limits, function, arguments...)` runs one call in a process of
+  its own, with limits on memory, CPU time, elapsed time, files, network and
+  environment variables. The caller gets a `sandbox.Error` when a limit stops
+  the call, and keeps running. It works on Linux and macOS. On macOS the
+  memory limit holds only in part and needs `allow_partial=true`. See
+  [Sandbox Module](docs/manual/sandbox.md).
+- `aura run --sandbox` runs a whole program under the same limits, from flags
+  or from `[sandbox]` in `Aura.toml`. Access that the file asks for needs
+  `--package-grants`, a package with C libraries needs `--allow-ffi`, and the
+  build uses no network.
+- `control.budget(time, function, arguments...)` ends a call that takes too
+  long, without a new process and on every system. See
+  [`control.budget`](docs/manual/failure-recovery.md#control-budget).
 - The manual has a page on [what proofs trust](docs/manual/trust.md): every
   part a proof relies on, the known gaps, and each trusted function of the
   standard library with its reason.
