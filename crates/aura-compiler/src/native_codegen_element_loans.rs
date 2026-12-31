@@ -1836,7 +1836,7 @@ impl FunctionCompiler<'_> {
         } else {
             std::slice::from_ref(&mutable)
         };
-        let held = match self.tuple_key_words(&args[0].value) {
+        let held = match self.tuple_key_words(&args[0].value)? {
             Some([key, count, kinds]) => Some(
                 self.builder
                     .call(

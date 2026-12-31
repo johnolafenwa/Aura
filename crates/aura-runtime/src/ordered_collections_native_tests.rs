@@ -297,6 +297,10 @@ fn native_empty_pop_keeps_its_registered_source_path() {
     .expect_err("an empty heap must trap");
     // SAFETY: the task has finished borrowing this receiver.
     unsafe { aura_direct_release_value(receiver) };
+    assert_eq!(
+        error.message,
+        "list pop index `-1` is out of bounds for length `0`"
+    );
     assert_eq!(error.code, "AU4003");
     assert_eq!(error.call_frames[0].function, "collections::Heap.pop");
     assert_eq!(error.call_frames[0].span.path.as_deref(), Some(path));

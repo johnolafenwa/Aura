@@ -39884,3 +39884,35 @@ fn only_an_instance_in_the_asked_layout_lends_its_block() {
 fn int64_value(value: i64) -> Value {
     Value::Int(IntegerValue::from_i64(value))
 }
+
+#[test]
+fn a_tuple_key_passed_as_words_is_stored_and_its_entry_read_in_place() {
+    let int64 = super::DirectScalarKind::Int64 as i64;
+    let boolean = super::DirectScalarKind::Bool as i64;
+    let words = [7, 1, 3];
+    // All `int64`, and with a `bool`.
+    for kinds in [int64, int64 | (boolean << 4)] {
+        unsafe {
+            let map = super::aura_direct_map_empty();
+            for value in [5, 6] {
+                let value = super::boxed_value(int64_value(value));
+                super::aura_direct_map_set_index_words(map, words.as_ptr(), 3, kinds, value);
+            }
+            assert_eq!(super::aura_direct_map_len(map), 1);
+            let probe = super::aura_direct_map_probe_slot_words(map, words.as_ptr(), 3, kinds, 0);
+            assert_eq!(super::aura_direct_value_slot_int64(probe), 6);
+
+            let slot = super::aura_direct_map_next_slot(map, 0);
+            let key = super::aura_direct_map_entry_part(map, slot, 0);
+            assert_eq!(super::aura_direct_value_slot_tuple_word(key, 0, int64), 7);
+            assert_eq!(super::aura_direct_value_slot_tuple_word(key, 2, int64), 3);
+            let value = super::aura_direct_map_entry_part(map, slot, 1);
+            assert_eq!(super::aura_direct_value_slot_int64(value), 6);
+            let made = super::aura_direct_tuple_from_words(words.as_ptr(), 3, kinds);
+            assert_eq!(&*key, &value_ref(made));
+            for value in [map, made] {
+                release_value(value);
+            }
+        }
+    }
+}

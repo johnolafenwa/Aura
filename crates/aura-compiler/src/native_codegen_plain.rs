@@ -901,16 +901,23 @@ impl FunctionCompiler<'_> {
 
         self.builder.switch_to_block(slow_block);
         self.builder.seal_block(slow_block);
-        let slot = self.plain_slot(record);
-        let cell = self.plain_cell(record);
-        self.builder
-            .call(self.runtime[RuntimeFn::VecPopPlain], &[list, slot, cell]);
+        let slot = self.call_plain_list_pop(record, list);
         self.builder.jump(join_block, &[slot]);
 
         self.builder.switch_to_block(join_block);
         self.builder.seal_block(join_block);
         let address = self.builder.block_params(join_block)[0];
         self.load_plain_record(record, address, ty)
+    }
+
+    /// Pops the last record of `list` into a stack slot, whose address it
+    /// gives, with one call.
+    fn call_plain_list_pop(&mut self, record: &PlainRecord, list: Val) -> Val {
+        let slot = self.plain_slot(record);
+        let cell = self.plain_cell(record);
+        self.builder
+            .call(self.runtime[RuntimeFn::VecPopPlain], &[list, slot, cell]);
+        slot
     }
 }
 

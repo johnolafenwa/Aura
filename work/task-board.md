@@ -38,6 +38,7 @@ Last updated: 2026-12-31
   tuples as words, and builds that skip functions nothing reaches.
   [Work note](2026-12-31-optional-fields-and-returned-tuples.md)
 - Remaining: CI on the combined speed PR, then on the second one.
+- Remaining: CI on the combined speed PR.
 
 ## Objects inside objects (in review)
 
@@ -89,7 +90,10 @@ Last updated: 2026-12-31
   [Work note](2026-12-31-csv-and-dict-speed.md)
 - Done, second part: class values in dicts used in place and tuple keys looked
   up without a box. ADR-0391.
-- Remaining: CI on both parts.
+- Done, third part: `Lookup` results and `Deque` elements without boxes, tuple
+  keys as words from any place, and dict loops that read tuple keys and
+  copy-class values from the entry. ADR-0392.
+- Remaining: CI on the second and third parts.
 
 ## Loops with positions, JSON into classes, slices as arguments (in review)
 

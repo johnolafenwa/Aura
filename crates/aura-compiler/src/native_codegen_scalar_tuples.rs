@@ -48,6 +48,9 @@ pub(super) struct ScalarTuples {
     /// The words of the tuples open entry loans were begun with, by the
     /// variable the loan's selector names.
     selectors: HashMap<Var, Vec<Element>>,
+    /// Whether the function returns a loan, whose key its caller takes as a
+    /// box.
+    returns_loan: bool,
 }
 
 impl ScalarTuples {
@@ -119,6 +122,50 @@ fn entry_store(value: &Rvalue) -> Option<EntryStore<'_>> {
 /// The most elements a tuple used as a key has, as the runtime reads them
 /// (see `with_key_words` there).
 const MAX_KEY_WORDS: usize = aura_runtime::native_runtime::MAX_KEY_WORDS;
+
+/// The kinds of the elements of `class` when it lays out a tuple of
+/// scalars the runtime takes as words.
+fn tuple_kinds(class: &PlainClassType) -> Option<Vec<ScalarKind>> {
+    class
+        .fields
+        .iter()
+        .filter(|_| class.is_tuple())
+        .map(|field| {
+            field
+                .ty
+                .scalar_kind()
+                .filter(|kind| kind.direct_kind().is_some())
+        })
+        .collect::<Option<Vec<_>>>()
+        .filter(|kinds| !kinds.is_empty())
+}
+
+/// The kinds of the elements of a key of type `ty` when the runtime takes
+/// it as words.
+fn key_kinds(ty: &DirectType) -> Option<Vec<ScalarKind>> {
+    match ty {
+        DirectType::PlainClass(class) => {
+            tuple_kinds(class).filter(|kinds| kinds.len() <= MAX_KEY_WORDS)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a dict's value or key of type `ty` is a record of numbers that
+/// native code reads from the entry.
+pub(super) fn is_entry_record(ty: &DirectType) -> bool {
+    match ty {
+        DirectType::PlainClass(class) => {
+            wide_numbers::signed(ty).is_none()
+                && class.c_layout.is_none()
+                && !class.fields.is_empty()
+                && class.fields.iter().all(|field| {
+                    matches!(field.ty, DirectType::Scalar(_)) || is_entry_record(&field.ty)
+                })
+        }
+        _ => false,
+    }
+}
 
 /// The key a dict or set operation looks up or stores, and what else the
 /// operation names, its target aside.
@@ -362,6 +409,11 @@ fn root(place: &str) -> &str {
 impl FunctionCompiler<'_> {
     /// Finds the scalar tuples of `function` and declares their variables.
     pub(super) fn plan_scalar_tuples(&mut self, function: &MirFunction) {
+        self.scalar_tuples.returns_loan = function
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .any(|instruction| matches!(instruction, Instruction::ReturnLoan { .. }));
         let mut kinds = function
             .local_types
             .iter()
@@ -457,12 +509,55 @@ impl FunctionCompiler<'_> {
 
     /// The words of `key`, a tuple held as words: their address, their
     /// count, and their kinds, as the runtime takes them.
-    pub(super) fn tuple_key_words(&mut self, key: &Operand) -> Option<[Val; 3]> {
+    pub(super) fn tuple_key_words(
+        &mut self,
+        key: &Operand,
+    ) -> std::result::Result<Option<[Val; 3]>, String> {
+        let elements = self.tuple_key_elements(key)?;
+        Ok(elements.map(|elements| self.spill_scalar_tuple(&elements)))
+    }
+
+    /// Whether [`FunctionCompiler::tuple_key_words`] gives the words of
+    /// `key`.
+    pub(super) fn is_tuple_key(&self, key: &Operand) -> std::result::Result<bool, String> {
         let (Operand::Place(name) | Operand::MovePlace(name)) = key else {
-            return None;
+            return Ok(false);
         };
-        let elements = self.scalar_tuples.locals.get(name)?.clone();
-        Some(self.spill_scalar_tuple(&elements))
+        Ok(self.scalar_tuples.has_local(name) || key_kinds(&self.type_of_place(name)?).is_some())
+    }
+
+    /// The elements of `key` when it is a tuple of scalars generated code
+    /// holds as words: one of this function's scalar tuples, or any other
+    /// place that keeps such a tuple as a plain record, such as a
+    /// parameter, a field, or a local a call also takes.
+    fn tuple_key_elements(
+        &mut self,
+        key: &Operand,
+    ) -> std::result::Result<Option<Vec<Element>>, String> {
+        let (Operand::Place(name) | Operand::MovePlace(name)) = key else {
+            return Ok(None);
+        };
+        if let Some(elements) = self.scalar_tuples.locals.get(name) {
+            return Ok(Some(elements.clone()));
+        }
+        let Some(kinds) = key_kinds(&self.type_of_place(name)?) else {
+            return Ok(None);
+        };
+        let held = self.load_operand(key)?;
+        let elements = kinds
+            .into_iter()
+            .zip(held.values)
+            .map(|(kind, word)| {
+                let variable = self.declare_scalar_var(kind);
+                self.builder.def_var(variable, word);
+                Element {
+                    variable,
+                    kind,
+                    read: true,
+                }
+            })
+            .collect();
+        Ok(Some(elements))
     }
 
     fn spill_scalar_tuple(&mut self, elements: &[Element]) -> [Val; 3] {
@@ -531,11 +626,19 @@ impl FunctionCompiler<'_> {
     /// Keeps the words of `selector`, a tuple held as words, as the key of a
     /// loan, and gives the variable that names them. The tuple may change
     /// while the loan lives.
-    pub(super) fn hold_tuple_selector(&mut self, selector: &Operand) -> Option<Var> {
+    pub(super) fn hold_tuple_selector(
+        &mut self,
+        selector: &Operand,
+    ) -> std::result::Result<Option<Var>, String> {
         let Operand::Place(name) = selector else {
-            return None;
+            return Ok(None);
         };
-        let elements = self.scalar_tuples.locals.get(name)?.clone();
+        if self.scalar_tuples.returns_loan && !self.scalar_tuples.has_local(name) {
+            return Ok(None);
+        }
+        let Some(elements) = self.tuple_key_elements(selector)? else {
+            return Ok(None);
+        };
         let held = elements
             .into_iter()
             .map(|element| {
@@ -552,7 +655,7 @@ impl FunctionCompiler<'_> {
         let none = self.builder.iconst(types::I64, 0);
         self.builder.def_var(variable, none);
         self.scalar_tuples.selectors.insert(variable, held);
-        Some(variable)
+        Ok(Some(variable))
     }
 
     /// The words of the key `selector` names, when
@@ -821,6 +924,142 @@ impl FunctionCompiler<'_> {
         }
     }
 
+    /// [`FunctionCompiler::store_scalar_tuple_entry`] under a key that is a
+    /// tuple of scalars too, whose words the runtime looks up where they
+    /// lie and boxes only for a new entry.
+    fn store_scalar_tuple_under_words(
+        &mut self,
+        elements: &[Element],
+        store: &EntryStore,
+        map: Val,
+        [key, count, kinds]: [Val; 3],
+        value_ty: Type,
+    ) -> std::result::Result<(), String> {
+        let baseline = self.layout_scratch.clone();
+        let join = self.scalar_tuples.updated.contains(store.map).then(|| {
+            let fast_block = self.builder.create_block();
+            let slow_block = self.builder.create_block();
+            let join_block = self.builder.create_block();
+            let mutable = self.builder.iconst(types::I64, 1);
+            let slot = self
+                .builder
+                .call(
+                    self.runtime[RuntimeFn::MapProbeSlotWords],
+                    &[map, key, count, kinds, mutable],
+                )
+                .results[0];
+            self.branch_on_entry(slot, fast_block, slow_block);
+            self.builder.switch_to_block(fast_block);
+            self.builder.seal_block(fast_block);
+            self.write_scalar_tuple_slot(elements, slot);
+            self.builder.jump(join_block, &[]);
+            self.builder.switch_to_block(slow_block);
+            self.builder.seal_block(slow_block);
+            join_block
+        });
+        let tuple = self.box_scalar_tuple(elements, value_ty)?;
+        let tuple = self.transfer_owned_opaque_value(&tuple);
+        self.builder.call(
+            self.runtime[RuntimeFn::MapSetIndexWords],
+            &[map, key, count, kinds, tuple],
+        );
+        self.release_temporary_owned_since(&baseline);
+        self.layout_scratch = baseline;
+        if let Some(join_block) = join {
+            self.builder.jump(join_block, &[]);
+            self.builder.switch_to_block(join_block);
+            self.builder.seal_block(join_block);
+        }
+        Ok(())
+    }
+
+    /// The words of the plain record `ty` the value at `slot` holds, an
+    /// address a probe or a walk of a dict gave. An instance kept in its
+    /// class's layout and the elements of a tuple of scalars are read where
+    /// they lie, and any other value takes one call that writes the words.
+    pub(super) fn load_plain_value_slot(
+        &mut self,
+        slot: Val,
+        ty: &DirectType,
+    ) -> std::result::Result<ValueRef, String> {
+        let DirectType::PlainClass(class) = ty else {
+            return Err("direct backend expected a plain record in a dict".to_string());
+        };
+        if let Some(kinds) = tuple_kinds(class) {
+            let mut values = Vec::with_capacity(kinds.len());
+            for (index, kind) in kinds.into_iter().enumerate() {
+                let index = self.builder.iconst(types::I64, index as i64);
+                let code = self.builder.iconst(types::I64, kind.direct_kind_word());
+                let bits = self
+                    .builder
+                    .call(
+                        self.runtime[RuntimeFn::ValueSlotTupleWord],
+                        &[slot, index, code],
+                    )
+                    .results[0];
+                values.push(self.word_of_bits(kind, bits));
+            }
+            return Ok(ValueRef {
+                values,
+                ty: ty.clone(),
+            });
+        }
+        let record = self
+            .plain_record(ty)?
+            .ok_or("direct backend has no layout for a record in a dict")?;
+        let layout = self.record_class_leaves(ty)?;
+        let Some((class, leaves)) = layout else {
+            return Ok(self.read_plain_value_slot(&record, slot, ty));
+        };
+        let access = self.builder.iconst(types::I64, class.access());
+        let block = self
+            .builder
+            .call(
+                self.runtime[RuntimeFn::ValueSlotClassBlock],
+                &[slot, access],
+            )
+            .results[0];
+        let fast_block = self.builder.create_block();
+        let slow_block = self.builder.create_block();
+        let join_block = self.builder.create_block();
+        for abi in ty.abi_types() {
+            self.builder.append_block_param(join_block, abi);
+        }
+        self.builder.brif(block, fast_block, &[], slow_block, &[]);
+        self.builder.switch_to_block(fast_block);
+        self.builder.seal_block(fast_block);
+        let words = leaves
+            .iter()
+            .map(|leaf| self.load_leaf(*leaf, block))
+            .collect::<Vec<_>>();
+        self.builder.jump(join_block, &words);
+        self.builder.switch_to_block(slow_block);
+        self.builder.seal_block(slow_block);
+        let read = self.read_plain_value_slot(&record, slot, ty);
+        self.builder.jump(join_block, &read.values);
+        self.builder.switch_to_block(join_block);
+        self.builder.seal_block(join_block);
+        Ok(ValueRef {
+            values: self.builder.block_params(join_block).to_vec(),
+            ty: ty.clone(),
+        })
+    }
+
+    fn read_plain_value_slot(
+        &mut self,
+        record: &plain::PlainRecord,
+        slot: Val,
+        ty: &DirectType,
+    ) -> ValueRef {
+        let words = self.plain_slot(record);
+        let cell = self.plain_cell(record);
+        self.builder.call(
+            self.runtime[RuntimeFn::ValueSlotReadPlain],
+            &[slot, words, cell],
+        );
+        self.load_plain_record(record, words, ty)
+    }
+
     /// Stores `elements` under a key of a dict: in place when the dict holds
     /// the key and is one this function also reads such entries of, and as a
     /// new box otherwise.
@@ -845,6 +1084,15 @@ impl FunctionCompiler<'_> {
         };
         let key_ty = ensure_direct_type(key_ty, &self.classes, "dict key")?;
         let baseline = self.layout_scratch.clone();
+        if let Some(words) = self.tuple_key_words(store.key)? {
+            return self.store_scalar_tuple_under_words(
+                elements,
+                store,
+                map,
+                words,
+                value_ty.clone(),
+            );
+        }
         let int64 = key_ty == DirectType::Scalar(ScalarKind::Int64);
         // The dict takes the box of any other key when the key is new.
         let key = if int64 {

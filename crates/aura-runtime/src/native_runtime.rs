@@ -20054,11 +20054,82 @@ pub unsafe extern "C-unwind" fn aura_direct_map_probe_slot_words(
     mutable: i64,
 ) -> *mut Value {
     task_runtime_boundary(|| unsafe {
+        if let Some(words) = integer_words(words, count, kinds) {
+            return map_probe_slot(map, mutable != 0, |entries| entries.position_words(words));
+        }
         with_key_words(words, count, kinds, |key| {
             map_probe_slot(map, mutable != 0, |entries| {
                 entries.position_scalar_tuple(key)
             })
         })
+    })
+}
+
+/// `map[key] = value` for a key that is a tuple of scalars (see
+/// [`with_key_words`]). A tuple is made only for a key the dict does not
+/// hold yet.
+///
+/// # Safety
+///
+/// As for [`with_key_words`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_map_set_index_words(
+    map: *mut OpaqueValue,
+    words: *const i64,
+    count: usize,
+    kinds: i64,
+    value: *mut OpaqueValue,
+) {
+    task_runtime_boundary(|| unsafe {
+        let value = consume_owned_value(value);
+        if let Some(words) = integer_words(words, count, kinds) {
+            with_map_entries_mut(map, |entries| {
+                entries.insert_words(words, || integer_tuple(words), value);
+            });
+            return;
+        }
+        with_key_words(words, count, kinds, |key| {
+            with_map_entries_mut(map, |entries| {
+                entries.insert_scalar_tuple(key, || scalar_tuple(key), value);
+            })
+        })
+    })
+}
+
+/// The key (`part` 0) or the value (`part` 1) in `slot` of `map`, which
+/// [`aura_direct_map_next_slot`] found, where the dict keeps it. The address
+/// is good until the next write to the dict. A walk reads its own snapshot,
+/// which nothing writes.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_map_entry_part(
+    map: *mut OpaqueValue,
+    slot: i64,
+    part: i64,
+) -> *const Value {
+    task_runtime_boundary(|| {
+        with_map_entry(map, slot, |(key, value)| {
+            std::ptr::from_ref(if part == 0 { key } else { value })
+        })
+    })
+}
+
+/// Writes the value at a slot a dict's probe or walk found into its bytes
+/// in the layout of `cell` at `dst`, as [`aura_direct_unbox_plain`] does for
+/// a boxed value.
+///
+/// # Safety
+///
+/// As for [`aura_direct_value_slot_int64`] and [`aura_direct_unbox_plain`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_value_slot_read_plain(
+    slot: *const Value,
+    dst: *mut u8,
+    cell: *const PlainLayoutCell,
+) {
+    task_runtime_boundary(|| unsafe {
+        plain_layout_in(cell)
+            .write_checked(&*slot, dst)
+            .unwrap_or_else(|error| runtime_error(error))
     })
 }
 
@@ -20076,6 +20147,11 @@ pub unsafe extern "C-unwind" fn aura_direct_set_contains_words(
     kinds: i64,
 ) -> i64 {
     task_runtime_boundary(|| unsafe {
+        if let Some(words) = integer_words(words, count, kinds) {
+            return i64::from(with_set(set, |set| {
+                set.elements.position_words(words).is_some()
+            }));
+        }
         with_key_words(words, count, kinds, |key| {
             i64::from(with_set(set, |set| {
                 set.elements.position_scalar_tuple(key).is_some()
@@ -20096,12 +20172,44 @@ pub unsafe extern "C-unwind" fn aura_direct_tuple_from_words(
     kinds: i64,
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| unsafe {
+        if let Some(words) = integer_words(words, count, kinds) {
+            return boxed_value(integer_tuple(words));
+        }
         with_key_words(words, count, kinds, |elements| {
-            boxed_value(Value::Tuple(TupleValue {
-                element_types: elements.iter().map(inferred_collection_type).collect(),
-                elements: elements.to_vec(),
-            }))
+            boxed_value(scalar_tuple(elements))
         })
+    })
+}
+
+/// The words of a key [`with_key_words`] would read when every one is an
+/// `int64`.
+///
+/// # Safety
+///
+/// As for [`with_key_words`], and the words live as long as the result.
+#[inline(always)]
+unsafe fn integer_words<'a>(words: *const i64, count: usize, kinds: i64) -> Option<&'a [i64]> {
+    // SAFETY: the caller's contract.
+    (kinds == 0 && (1..=MAX_KEY_WORDS).contains(&count))
+        .then(|| unsafe { std::slice::from_raw_parts(words, count) })
+}
+
+/// The tuple of the `int64`s `words`.
+fn integer_tuple(words: &[i64]) -> Value {
+    Value::Tuple(TupleValue {
+        element_types: words.iter().map(|_| Type::named("int64")).collect(),
+        elements: words
+            .iter()
+            .map(|word| Value::Int(IntegerValue::from_i64(*word)))
+            .collect(),
+    })
+}
+
+/// The tuple of the scalars `elements`.
+fn scalar_tuple(elements: &[Value]) -> Value {
+    Value::Tuple(TupleValue {
+        element_types: elements.iter().map(inferred_collection_type).collect(),
+        elements: elements.to_vec(),
     })
 }
 

@@ -16,6 +16,11 @@
 //! Every other caller, the runtime included, enters the function's own
 //! symbol, which builds the box from the slot when it returns.
 //!
+//! A `Lookup` whose payload is numbers alone is kept the same way: `Found`
+//! stands where `Ok` does, and `Missing`, which has no payload, where `Err`
+//! does with a payload of `None`. `list.get` fills such a slot from the
+//! list's own words, so `Deque.at`, `front` and `back` make no box.
+//!
 //! A payload box in a slot is a box the frame owns, like the box of any
 //! local, so the task's ledger frees it when the frame traps.
 
@@ -32,7 +37,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct ResultSlotPlan {
     /// The result slots of each function that has any, in name order.
-    pub(super) slots: HashMap<String, Vec<String>>,
+    pub(super) slots: HashMap<String, Vec<(String, Type)>>,
     /// The tuple slots of each function that has any, in name order (see
     /// `tuple_slots`).
     pub(super) tuples: HashMap<String, Vec<String>>,
@@ -47,11 +52,61 @@ pub(super) struct ResultSlotPlan {
     pub(super) decimal_helpers: HashMap<String, decimal_views::Prefix>,
 }
 
+/// The enum a slot stands for, and its two variants: the one tag 0 names,
+/// and the other.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SlotEnum {
+    name: &'static str,
+    ok: &'static str,
+    err: &'static str,
+}
+
+const RESULT: SlotEnum = SlotEnum {
+    name: "Result",
+    ok: "Ok",
+    err: "Err",
+};
+
+const LOOKUP: SlotEnum = SlotEnum {
+    name: "Lookup",
+    ok: "Found",
+    err: "Missing",
+};
+
+impl SlotEnum {
+    fn of(ty: &Type) -> Option<SlotEnum> {
+        let Type::Named(name, _) = ty else {
+            return None;
+        };
+        [RESULT, LOOKUP].into_iter().find(|slot| slot.name == name)
+    }
+
+    fn variant(self, ok: bool) -> &'static str {
+        if ok {
+            self.ok
+        } else {
+            self.err
+        }
+    }
+
+    /// Whether `variant_name` is one of the two.
+    fn has(self, variant_name: &str) -> bool {
+        variant_name == self.ok || variant_name == self.err
+    }
+
+    /// How many payloads `variant_name` has.
+    fn payloads(self, variant_name: &str) -> usize {
+        usize::from(variant_name != LOOKUP.err)
+    }
+}
+
 /// One result slot: where its tag and its payloads are kept.
 #[derive(Clone, Debug)]
 pub(super) struct ResultSlot {
     /// The local the slot stands for.
     name: String,
+    /// The enum the slot holds a value of.
+    of: SlotEnum,
     /// 0 while the slot holds `Ok`, 1 while it holds `Err`.
     tag: Var,
     /// The root that holds the `Ok` payload.
@@ -72,6 +127,19 @@ pub(super) fn plain_words(ty: &DirectType) -> bool {
     }
 }
 
+/// The direct types of the payloads of a `Lookup` of `payload` when a slot
+/// can hold them. Only numbers: the box of any other payload is what a
+/// lookup slot keeps (see `native_codegen_lookups.rs`).
+fn lookup_parts(
+    ty: &Type,
+    payload: &Type,
+    classes: &HashMap<String, MirClass>,
+) -> Option<(DirectType, DirectType)> {
+    let unit = DirectType::Scalar(ScalarKind::Unit);
+    let payload = direct_type(payload, classes).filter(|ty| plain_words(ty) && *ty != unit)?;
+    (!aura_core::layout::names_type_param(ty)).then_some((payload, unit))
+}
+
 /// The direct types of the payloads of the `Result` type `ty` when a slot
 /// can hold them: each a scalar, `None`, one box, a plain class of
 /// numbers, or an inline union of scalars and boxes, such as
@@ -83,6 +151,9 @@ pub(super) fn slot_parts(
     let Type::Named(name, args) = ty else {
         return None;
     };
+    if let (true, [payload]) = (name == LOOKUP.name, args.as_slice()) {
+        return lookup_parts(ty, payload, classes);
+    }
     let [ok, err] = args.as_slice() else {
         return None;
     };
@@ -186,7 +257,23 @@ pub(super) fn root_of(place: &str) -> &str {
     place.split('.').next().unwrap_or(place)
 }
 
-/// The result slots of `function`, and whether every `return` gives one
+/// Whether `value` is a call that makes the box of a `Lookup` a slot reads
+/// out: `list.get`, whose words native code reads instead when it can, or a
+/// host function.
+fn is_boxed_lookup(value: &Rvalue) -> bool {
+    matches!(
+        value,
+        Rvalue::Call {
+            callee: CallTarget::Runtime {
+                op: RuntimeOp::List(ListOp::Get) | RuntimeOp::Host(_),
+                ..
+            },
+            ..
+        }
+    )
+}
+
+/// The result slots of `function`, each with its type, and whether every `return` gives one
 /// back. `holds` says whether a local may be a slot, `copies` whether a
 /// `Result` type owns no box, so that a read of it is as good as a move,
 /// and `returns` gives the return type of a function of the program.
@@ -195,7 +282,7 @@ fn function_slots<'a>(
     holds: impl Fn(&str, &Type) -> bool,
     copies: impl Fn(&Type) -> bool,
     returns: impl Fn(&str) -> Option<&'a Type>,
-) -> (HashSet<&'a str>, bool) {
+) -> (HashMap<&'a str, &'a Type>, bool) {
     let params = function
         .params
         .iter()
@@ -211,8 +298,29 @@ fn function_slots<'a>(
         })
         .map(|local| (local.name.as_str(), &local.ty))
         .collect::<HashMap<_, _>>();
+    // `return Lookup.Missing` builds the variant in a temporary whose type
+    // names no payload. It is moved into the local that does.
+    let bare = |name: &str| {
+        function
+            .local_types
+            .iter()
+            .any(|local| local.name == name && local.ty == Type::named(LOOKUP.name))
+    };
+    for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
+        if let Instruction::Assign {
+            target,
+            value: Rvalue::Use(Operand::MovePlace(source)),
+        } = instruction
+        {
+            if let Some(&ty) = candidates.get(target.as_str()) {
+                if ty != &Type::named(LOOKUP.name) && bare(source) {
+                    candidates.insert(source, ty);
+                }
+            }
+        }
+    }
     if candidates.is_empty() {
-        return (HashSet::new(), false);
+        return (HashMap::new(), false);
     }
     // Whether `operand` gives the whole of candidate `place` away: a move,
     // or a read of a `Result` that owns no box.
@@ -250,15 +358,18 @@ fn function_slots<'a>(
                                 enum_name,
                                 variant_name,
                                 payloads,
-                            } => {
-                                enum_name == "Result"
-                                    && matches!(variant_name.as_str(), "Ok" | "Err")
-                                    && payloads.len() == 1
-                            }
+                            } => SlotEnum::of(ty).is_some_and(|slot| {
+                                enum_name == slot.name
+                                    && slot.has(variant_name)
+                                    && payloads.len() == slot.payloads(variant_name)
+                            }),
+                            value if is_boxed_lookup(value) => SlotEnum::of(ty) == Some(LOOKUP),
                             Rvalue::Call {
                                 callee, type_args, ..
                             } => {
                                 type_args.is_empty()
+                                    // A lookup slot keeps this one.
+                                    && super::lookups::map_word_get(value).is_none()
                                     && static_callee(callee).and_then(&returns) == Some(*ty)
                             }
                             Rvalue::Use(source) => gives(source)
@@ -282,8 +393,10 @@ fn function_slots<'a>(
                             scrutinee: Operand::Place(place) | Operand::MovePlace(place),
                             variant_name,
                             index: 0,
-                        } if candidates.contains_key(place.as_str())
-                            && matches!(variant_name.as_str(), "Ok" | "Err") =>
+                        } if candidates
+                            .get(place.as_str())
+                            .and_then(|ty| SlotEnum::of(ty))
+                            .is_some_and(|slot| slot.has(variant_name)) =>
                         {
                             continue
                         }
@@ -313,9 +426,17 @@ fn function_slots<'a>(
                 scrutinee: Operand::Place(place),
                 arms,
                 ..
-            } if candidates.contains_key(place.as_str())
-                && arms.iter().all(|arm| {
-                    !arm.wildcard && matches!(arm.variant_name.as_deref(), Some("Ok" | "Err"))
+            } if candidates
+                .get(place.as_str())
+                .and_then(|ty| SlotEnum::of(ty))
+                .is_some_and(|slot| {
+                    arms.iter().all(|arm| {
+                        !arm.wildcard
+                            && arm
+                                .variant_name
+                                .as_deref()
+                                .is_some_and(|name| slot.has(name))
+                    })
                 }) => {}
             Terminator::Return(operand)
                 if gives(operand)
@@ -345,7 +466,7 @@ fn function_slots<'a>(
         Terminator::Return(_) => false,
         _ => true,
     });
-    (candidates.into_keys().collect(), returns_slots)
+    (candidates, returns_slots)
 }
 
 /// The result slots and twins of `module`. A module that does not state
@@ -397,7 +518,7 @@ pub(super) fn plan(
                 value: Rvalue::Call { callee, .. },
             } = instruction
             {
-                if slots.contains(target.as_str()) {
+                if slots.contains_key(target.as_str()) {
                     called.extend(static_callee(callee));
                 }
             }
@@ -405,8 +526,11 @@ pub(super) fn plan(
         if returns_slots {
             candidates.push(function.name.as_str());
         }
-        let mut slots = slots.into_iter().map(str::to_string).collect::<Vec<_>>();
-        slots.sort();
+        let mut slots = slots
+            .into_iter()
+            .map(|(name, ty)| (name.to_string(), ty.clone()))
+            .collect::<Vec<_>>();
+        slots.sort_by(|left, right| left.0.cmp(&right.0));
         plan.slots.insert(function.name.clone(), slots);
     }
     plan.twins = candidates
@@ -423,7 +547,7 @@ pub(super) fn plan(
 /// slot releases them where the module releases the slot.
 pub(super) fn declare_slots(
     builder: &mut dyn FunctionBackend,
-    names: &[String],
+    names: &[(String, Type)],
     classes: &HashMap<String, MirClass>,
     variable_index: &mut usize,
     variables: &mut HashMap<String, Vec<Var>>,
@@ -431,11 +555,10 @@ pub(super) fn declare_slots(
     tracked: &mut HashSet<String>,
 ) -> HashMap<String, ResultSlot> {
     let mut slots = HashMap::new();
-    for name in names {
-        let (ok_ty, err_ty) = variable_types
-            .get(name)
-            .and_then(|ty| slot_parts(&direct_type_to_type(ty), classes))
-            .expect("a planned slot is a local of a `Result` type a slot can hold");
+    for (name, ty) in names {
+        let (of, (ok_ty, err_ty)) = SlotEnum::of(ty)
+            .zip(slot_parts(ty, classes))
+            .expect("a planned slot is a local of a type a slot can hold");
         let tag = Var(*variable_index as u32);
         *variable_index += 1;
         builder.declare_var(tag, types::I64);
@@ -457,6 +580,7 @@ pub(super) fn declare_slots(
         }
         let slot = ResultSlot {
             name: name.clone(),
+            of,
             tag,
             ok,
             err,
@@ -558,8 +682,13 @@ impl FunctionCompiler<'_> {
                 payloads,
                 ..
             } => {
-                let ok = variant_name == "Ok";
+                let ok = variant_name == slot.of.ok;
                 let ty = self.part_type(if ok { &slot.ok } else { &slot.err });
+                if payloads.is_empty() {
+                    let words = ty.zero_values(&mut *self.builder);
+                    self.fill_result_slot(&slot, ok, words);
+                    return Ok(());
+                }
                 let loaded = self.load_operand_for_target(&payloads[0], &ty)?;
                 let coerced = self.coerce_value(loaded, &ty)?;
                 let words = self.result_part_words(coerced)?;
@@ -585,7 +714,10 @@ impl FunctionCompiler<'_> {
             // The plan leaves only a call.
             call => {
                 let ty = self.type_of_place(target)?;
-                let (compiled, words) = self.compile_call_for_slot(call, &ty)?;
+                self.lookup_words_wanted = slot.of == LOOKUP;
+                let result = self.compile_call_for_slot(call, &ty);
+                self.lookup_words_wanted = false;
+                let (compiled, words) = result?;
                 match words {
                     Some(words) => {
                         self.fill_result_slot_from_twin(&slot, &words);
@@ -618,6 +750,81 @@ impl FunctionCompiler<'_> {
             self.clear_temporary_opaque_owned(&compiled);
         }
         Ok((compiled, words))
+    }
+
+    /// `list.get(index)` for a slot: the words of the `Lookup`, read where
+    /// the list keeps the element, which leave a null in place of its box.
+    /// `None` when no slot asked for them, or the list keeps no such words.
+    pub(super) fn compile_list_get_words(
+        &mut self,
+        list: Val,
+        index: Val,
+        element_ty: &Type,
+        element: &DirectType,
+    ) -> std::result::Result<Option<ValueRef>, String> {
+        if !std::mem::take(&mut self.lookup_words_wanted) || !plain_words(element) {
+            return Ok(None);
+        }
+        let record = self.plain_record(element)?;
+        let scalar = ScalarElement::of(element_ty);
+        if record.is_none() && scalar.is_none() {
+            return Ok(None);
+        }
+        let len = self.emit_list_len(list, record.is_some());
+        // A negative index counts from the end.
+        let from_end = self.builder.iadd(len, index);
+        let negative = self.builder.icmp_imm(IntCC::SignedLessThan, index, 0);
+        let position = self.builder.select(negative, from_end, index);
+        let inside = self.builder.icmp(IntCC::UnsignedLessThan, position, len);
+        let found_block = self.builder.create_block();
+        let missing_block = self.builder.create_block();
+        let join_block = self.builder.create_block();
+        self.builder.append_block_param(join_block, types::I64);
+        for abi in element.abi_types() {
+            self.builder.append_block_param(join_block, abi);
+        }
+        self.builder
+            .brif(inside, found_block, &[], missing_block, &[]);
+
+        self.builder.switch_to_block(found_block);
+        self.builder.seal_block(found_block);
+        // The index is in range, so no read reports a place.
+        let line = self.builder.iconst(types::I64, 0);
+        let mut words = vec![self.builder.iconst(types::I64, 0)];
+        match (record, scalar) {
+            (Some(record), _) => {
+                let read =
+                    self.emit_plain_list_read(&record, list, position, true, line, line, element);
+                words.extend(read.values);
+            }
+            (None, Some(kind)) => {
+                let bits = self.emit_scalar_list_read(list, position, kind, true, line, line)?;
+                words.push(if kind.is_float() {
+                    self.builder.bitcast(types::F64, bits)
+                } else {
+                    bits
+                });
+            }
+            (None, None) => return Err("direct backend found no list element words".to_string()),
+        }
+        self.builder.jump(join_block, &words);
+
+        self.builder.switch_to_block(missing_block);
+        self.builder.seal_block(missing_block);
+        let mut words = vec![self.builder.iconst(types::I64, 1)];
+        words.extend(element.zero_values(&mut *self.builder));
+        self.builder.jump(join_block, &words);
+
+        self.builder.switch_to_block(join_block);
+        self.builder.seal_block(join_block);
+        self.result_twin_words = Some(self.builder.block_params(join_block).to_vec());
+        Ok(Some(ValueRef {
+            values: vec![self.builder.iconst(types::I64, 0)],
+            ty: DirectType::Opaque(Type::Named(
+                LOOKUP.name.to_string(),
+                vec![element_ty.clone()],
+            )),
+        }))
     }
 
     /// Makes `slot` hold the `Result` a twin returned as `words`.
@@ -721,11 +928,12 @@ impl FunctionCompiler<'_> {
             self.clear_temporary_opaque_owned(&value);
         }
         let object = value.values[0];
-        let is_ok = match self.typed_variant_test(object, &value.ty, "Ok", |this| {
-            this.variant_matches_value(object, "Result", "Ok")
+        let SlotEnum { name, ok, .. } = slot.of;
+        let is_ok = match self.typed_variant_test(object, &value.ty, ok, |this| {
+            this.variant_matches_value(object, name, ok)
         })? {
             Some(is_ok) => is_ok,
-            None => self.variant_matches_value(object, "Result", "Ok")?,
+            None => self.variant_matches_value(object, name, ok)?,
         };
         let ok_block = self.builder.create_block();
         let err_block = self.builder.create_block();
@@ -737,13 +945,14 @@ impl FunctionCompiler<'_> {
             if owned {
                 self.mark_temporary_opaque_owned(&value);
             }
-            let (root, variant) = if ok {
-                (&slot.ok, "Ok")
-            } else {
-                (&slot.err, "Err")
-            };
+            let root = if ok { &slot.ok } else { &slot.err };
+            let variant = slot.of.variant(ok);
             let ty = self.part_type(root);
-            let payload = self.compile_try_payload(&value, variant, &ty, owned)?;
+            let payload = if slot.of.payloads(variant) == 0 {
+                unit_value(&mut *self.builder)
+            } else {
+                self.compile_try_payload(&value, variant, &ty, owned)?
+            };
             if owned {
                 self.clear_temporary_opaque_owned(&value);
                 self.release_opaque_handle(object);
@@ -771,7 +980,7 @@ impl FunctionCompiler<'_> {
         let Some(slot) = self.result_slot_of(scrutinee) else {
             return Ok(None);
         };
-        let root = if variant_name == "Ok" {
+        let root = if variant_name == slot.of.ok {
             &slot.ok
         } else {
             &slot.err
@@ -885,21 +1094,26 @@ impl FunctionCompiler<'_> {
     /// `payload`.
     fn box_returned_result(
         &mut self,
+        of: SlotEnum,
         variant: &str,
         payload: ValueRef,
     ) -> std::result::Result<ValueRef, String> {
         let return_type = self.return_type.clone();
-        let built = self.construct_variant_in_place_from_values(
-            &return_type,
-            variant,
-            std::slice::from_ref(&payload),
-        )?;
+        let payloads = if of.payloads(variant) == 0 {
+            &[]
+        } else {
+            std::slice::from_ref(&payload)
+        };
+        let built = self.construct_variant_in_place_from_values(&return_type, variant, payloads)?;
         match built {
             Some(built) => Ok(built),
             // A `Result` that is not kept in place is built by the runtime.
-            None => {
-                self.compile_enum_variant_from_values("Result", variant, vec![payload], return_type)
-            }
+            None => self.compile_enum_variant_from_values(
+                of.name,
+                variant,
+                payloads.to_vec(),
+                return_type,
+            ),
         }
     }
 
@@ -921,7 +1135,7 @@ impl FunctionCompiler<'_> {
             self.convert_try_error_via_from(error, from, source_error_ty)?
         };
         let Some(TwinShape::Result(ok_ty, err_ty)) = self.result_twin_body.clone() else {
-            let built = self.box_returned_result("Err", error)?;
+            let built = self.box_returned_result(RESULT, "Err", error)?;
             return self.emit_return_value(built, releases_on_error);
         };
         let coerced = self.coerce_value(error, &err_ty)?;
@@ -987,7 +1201,7 @@ impl FunctionCompiler<'_> {
             let arm_block = self.compiled_block(&arm.label)?;
             let is_ok = self.result_slot_is_ok(&slot);
             let next_block = self.builder.create_block();
-            if arm.variant_name.as_deref() == Some("Ok") {
+            if arm.variant_name.as_deref() == Some(slot.of.ok) {
                 self.builder.brif(is_ok, arm_block, &[], next_block, &[]);
             } else {
                 self.builder.brif(is_ok, next_block, &[], arm_block, &[]);
@@ -1036,11 +1250,14 @@ impl FunctionCompiler<'_> {
         let join_block = self.builder.create_block();
         self.builder.append_block_param(join_block, types::I64);
         self.builder.brif(is_ok, ok_block, &[], err_block, &[]);
-        for (block, root, variant) in [(ok_block, &slot.ok, "Ok"), (err_block, &slot.err, "Err")] {
+        for (block, root, variant) in [
+            (ok_block, &slot.ok, slot.of.ok),
+            (err_block, &slot.err, slot.of.err),
+        ] {
             self.builder.switch_to_block(block);
             self.builder.seal_block(block);
             let payload = self.read_result_part(root, true);
-            let built = self.box_returned_result(variant, payload)?;
+            let built = self.box_returned_result(slot.of, variant, payload)?;
             let handle = self.transfer_opaque_arg(&built);
             self.release_all_temporary_owned();
             self.builder.jump(join_block, &[handle]);

@@ -277,6 +277,11 @@ pub fn hash_value(value: &Value) -> u64 {
             let (k0, k1) = hash_keys();
             return KeyedHasher::hash_bytes(k0, k1, &[u8::from(*flag)]);
         }
+        Value::Tuple(tuple) => {
+            if let Some(hash) = hash_integer_tuple(&tuple.elements) {
+                return hash;
+            }
+        }
         _ => {}
     }
     let mut hasher = hash_state();
@@ -285,9 +290,61 @@ pub fn hash_value(value: &Value) -> u64 {
     hasher.finish()
 }
 
+/// The most elements a tuple hashed by [`hash_words`] has, which is the
+/// most generated code passes as words.
+const MAX_HASHED_WORDS: usize = 8;
+
+/// What [`hash_value`] gives for a tuple of the integers `words`, at most
+/// [`MAX_HASHED_WORDS`] of them: the keyed hash of the words alone, as Rust
+/// hashes such a tuple. A dict's tuple keys have one length, and the length
+/// is part of the hash.
+#[inline(always)]
+fn hash_words(words: impl ExactSizeIterator<Item = i64>) -> u64 {
+    let (k0, k1) = hash_keys();
+    let mut state = KeyedHasher::with_keys(k0, k1);
+    let bytes = 8 * words.len();
+    for word in words {
+        state.compress(word as u64);
+    }
+    state.finish_with(0, bytes)
+}
+
+/// `value` when it is an integer that fits in `i64`, of any width.
+#[inline(always)]
+fn narrow_integer(value: &Value) -> Option<i64> {
+    let mut value = value;
+    while let Value::Union(union) = value {
+        value = &union.payload;
+    }
+    match value {
+        Value::Int(integer) => match integer.representation() {
+            IntegerRepresentation::Signed(wide) => i64::try_from(wide).ok(),
+            IntegerRepresentation::Unsigned(wide) => i64::try_from(wide).ok(),
+        },
+        _ => None,
+    }
+}
+
+/// The hash of a tuple of `elements` when each is an integer that fits in
+/// `i64`. Any other tuple takes the general walk. Equal tuples hold equal
+/// integers, so the two never meet.
+fn hash_integer_tuple(elements: &[Value]) -> Option<u64> {
+    if elements.is_empty() || elements.len() > MAX_HASHED_WORDS {
+        return None;
+    }
+    let mut words = [0; MAX_HASHED_WORDS];
+    for (word, element) in words.iter_mut().zip(elements) {
+        *word = narrow_integer(element)?;
+    }
+    Some(hash_words(words[..elements.len()].iter().copied()))
+}
+
 /// What [`hash_value`] gives for a tuple of the scalars `elements`, of which
 /// there are fewer than [`HASH_NODE_BUDGET`].
 fn hash_scalar_tuple(elements: &[Value]) -> u64 {
+    if let Some(hash) = hash_integer_tuple(elements) {
+        return hash;
+    }
     let mut hasher = hash_state();
     let tuple = Value::Tuple(crate::runtime_value::TupleValue {
         element_types: Vec::new(),
@@ -311,6 +368,17 @@ fn key_is_tuple(candidate: &Value, elements: &[Value]) -> bool {
     matches!(candidate, Value::Tuple(tuple)
         if tuple.elements.len() == elements.len()
             && tuple.elements.iter().zip(elements).all(|(held, key)| key_equals(held, key)))
+}
+
+/// Whether `candidate` is a tuple that holds the integers `words`.
+fn key_is_words(candidate: &Value, words: &[i64]) -> bool {
+    let mut candidate = candidate;
+    while let Value::Union(union) = candidate {
+        candidate = &union.payload;
+    }
+    matches!(candidate, Value::Tuple(tuple)
+        if tuple.elements.len() == words.len()
+            && tuple.elements.iter().zip(words).all(|(held, word)| key_is_i64(held, *word)))
 }
 
 /// Hashes `root` and everything it holds, depth first, visiting at most
@@ -1929,6 +1997,15 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
         )
     }
 
+    /// [`Self::position`] of a tuple of the integers `words`, from 1 to 8 of
+    /// them, without building it.
+    pub fn position_words(&self, words: &[i64]) -> Option<usize> {
+        self.lookup(
+            || hash_words(words.iter().copied()),
+            |candidate| key_is_words(candidate, words),
+        )
+    }
+
     /// [`Self::position`] of an integer key equal to `integer`, without
     /// building it.
     pub fn position_i64(&self, integer: i64) -> Option<usize> {
@@ -2377,6 +2454,47 @@ impl DictEntries {
             (Some(slot), _) => Some(std::mem::replace(self.value_at_mut(slot), value)),
             (None, hash) => {
                 self.push_new_hashed((Value::String(text.into()), value), hash);
+                None
+            }
+        }
+    }
+
+    /// [`Self::insert`] of a key that is a tuple of the integers `words`,
+    /// from 1 to 8 of them, which is hashed and compared before `make`
+    /// makes the tuple for it.
+    pub fn insert_words(
+        &mut self,
+        words: &[i64],
+        make: impl FnOnce() -> Value,
+        value: Value,
+    ) -> Option<Value> {
+        match self.probe(
+            || hash_words(words.iter().copied()),
+            |candidate| key_is_words(candidate, words),
+        ) {
+            (Some(slot), _) => Some(std::mem::replace(self.value_at_mut(slot), value)),
+            (None, hash) => {
+                self.push_new_hashed((make(), value), hash);
+                None
+            }
+        }
+    }
+
+    /// [`Self::insert`] of a key that is a tuple of `elements`, which is
+    /// hashed and compared before `make` makes the tuple for it.
+    pub fn insert_scalar_tuple(
+        &mut self,
+        elements: &[Value],
+        make: impl FnOnce() -> Value,
+        value: Value,
+    ) -> Option<Value> {
+        match self.probe(
+            || hash_scalar_tuple(elements),
+            |candidate| key_is_tuple(candidate, elements),
+        ) {
+            (Some(slot), _) => Some(std::mem::replace(self.value_at_mut(slot), value)),
+            (None, hash) => {
+                self.push_new_hashed((make(), value), hash);
                 None
             }
         }
