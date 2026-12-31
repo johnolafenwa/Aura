@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn http1_connections_send_small_writes_at_once() {
+    let listener = HttpListenerValue::bind("127.0.0.1:0").unwrap();
+    let mut socket = StdTcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    socket.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+    let exchange = listener
+        .accept(Some(StdDuration::from_secs(5)), None)
+        .unwrap();
+    let response = lock_mutex(&exchange.inner.response);
+    let Some(http_listener::Response::Ready(stream)) = response.as_ref() else {
+        panic!("an HTTP/1.1 exchange holds its socket");
+    };
+    let raw = lock_mutex(&stream.inner.stream);
+    assert!(raw.as_ref().unwrap().nodelay().unwrap());
+}
+
+#[test]
 fn http_listener_streams_repeated_headers_and_http1_chunks() {
     let listener = HttpListenerValue::bind("127.0.0.1:0").unwrap();
     let mut socket = StdTcpStream::connect(listener.local_addr().unwrap()).unwrap();

@@ -342,6 +342,13 @@ pub fn http_pool_clear() {
     drop(dropped);
 }
 
+/// Turns Nagle's algorithm off. A request whose head and body are separate
+/// writes would otherwise wait for the server's delayed acknowledgement of
+/// the head. A socket that refuses the option still works, only slower.
+fn send_at_once(socket: &StdTcpStream) {
+    let _ = socket.set_nodelay(true);
+}
+
 fn connect(
     key: &PoolKey,
     deadline: Option<Instant>,
@@ -363,6 +370,7 @@ fn connect(
         let Some(TlsStreamKind::Client(raw)) = taken else {
             return Err(closed_resource_error());
         };
+        send_at_once(&raw.sock);
         Transport::Tls(Some(Box::new(raw)))
     } else {
         let stream = TcpStreamValue::connect_before(&address, deadline, cancellation)?;
@@ -370,6 +378,7 @@ fn connect(
         let Some(raw) = taken else {
             return Err(closed_resource_error());
         };
+        send_at_once(&raw);
         Transport::Plain(raw)
     };
     Ok(Connection {
@@ -399,12 +408,14 @@ fn connect_through_proxy(
         let Some(TlsStreamKind::Client(raw)) = lock_mutex(&stream.inner.stream).take() else {
             return Err(closed_resource_error());
         };
+        send_at_once(&raw.sock);
         Transport::Tls(Some(Box::new(raw)))
     } else {
         let stream = TcpStreamValue::connect_before(&address, deadline, cancellation)?;
         let Some(raw) = lock_mutex(&stream.inner.stream).take() else {
             return Err(closed_resource_error());
         };
+        send_at_once(&raw);
         Transport::Plain(raw)
     };
     let mut connection = Connection {
