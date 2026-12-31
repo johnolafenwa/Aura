@@ -14,6 +14,11 @@ impl Ord[Ver] for Ver:
         return self.major > other.major
     def ge(self, other: Ver) -> bool:
         return self.major >= other.major
+class Job:
+    rank: int64
+    title: str
+    size: int64
+impl Ord for Job
 def by(x: Order, y: Order) -> int64:
     return x.b - y.b
 def key(x: Order) -> str:
@@ -54,3 +59,10 @@ def main():
     pairs.sort()
     print(pairs)
     print(sorted(pairs, key=lambda p: p[1], reverse=true))
+    mut tasks: list[Job] = []
+    for i in range(9):
+        tasks.append(Job(rank=i * 5 % 3, title=f"t{i * 7 % 4}", size=i))
+    tasks.sort()
+    print([f"{t.rank}{t.title}{t.size}" for t in tasks])
+    tasks.sort(key=lambda t: (t.title.clone(), -t.size))
+    print([f"{t.title}{t.size}" for t in tasks])

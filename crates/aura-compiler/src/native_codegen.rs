@@ -2981,13 +2981,15 @@ impl<'a> NativeCodegen<'a> {
         let (native_loan_uses, element_lend_temps) = element_loans::native_element_loans(
             function,
             |instruction| {
-                if let Some(receiver) = self.dispatched_shared_receiver(instruction) {
-                    return vec![receiver];
-                }
                 let mut borrowed =
                     crate::mir::ownership::callee_borrowed_operands(instruction, |name| {
                         self.borrowing.get(name)
                     });
+                if let Some(receiver) = self.dispatched_shared_receiver(instruction) {
+                    if !borrowed.iter().any(|known| std::ptr::eq(*known, receiver)) {
+                        borrowed.push(receiver);
+                    }
+                }
                 borrowed.extend(element_loans::value_borrowed_operands(
                     instruction,
                     |name| callable_locals.get(name).copied(),
