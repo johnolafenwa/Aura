@@ -18,6 +18,7 @@
 //! is a fresh, unconstrained constant, so an unmodeled step can only cost a
 //! proof, never fake one.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{ObligationKind, VerifyContext};
@@ -2386,7 +2387,8 @@ impl<'a> Exec<'a> {
         let loan_roots = loan_roots(blocks);
         for lp in loops.values_mut() {
             for &block in &lp.body {
-                collect_writes(&blocks[block], &loan_roots, true, &mut lp.writes);
+                let block = self.without_read_receivers(&blocks[block]);
+                collect_writes(&block, &loan_roots, true, &mut lp.writes);
             }
             lp.writes.extend(self.captured.iter().cloned());
             let mut steps: BTreeMap<String, Option<Step>> = BTreeMap::new();
@@ -2451,6 +2453,58 @@ impl<'a> Exec<'a> {
             lp.stepped_bounds = stepped_bounds;
         }
         Ok(Cfg { rpo, loops })
+    }
+
+    /// `block`, where a call of a method that only reads `self` names no
+    /// place for its receiver, since the call cannot write it.
+    fn without_read_receivers<'b>(&self, block: &'b BasicBlock) -> Cow<'b, BasicBlock> {
+        let reads = |instruction: &Instruction| {
+            let (Instruction::Assign { value, .. } | Instruction::WriteLoan { value, .. }) =
+                instruction
+            else {
+                return false;
+            };
+            let Rvalue::Call {
+                callee:
+                    CallTarget::Member {
+                        receiver_place: Some(_),
+                        dispatch: Some(MethodDispatch::Static { function }),
+                        ..
+                    }
+                    | CallTarget::TraitMember {
+                        receiver_place: Some(_),
+                        dispatch: Some(MethodDispatch::Static { function }),
+                        ..
+                    },
+                ..
+            } = value
+            else {
+                return false;
+            };
+            self.cx
+                .function(function)
+                .is_some_and(|callee| callee.receiver == Some(MirReceiverKind::Borrow))
+        };
+        if !block.instructions.iter().any(reads) {
+            return Cow::Borrowed(block);
+        }
+        let mut block = block.clone();
+        for instruction in block.instructions.iter_mut().filter(|it| reads(it)) {
+            if let Instruction::Assign { value, .. } | Instruction::WriteLoan { value, .. } =
+                instruction
+            {
+                if let Rvalue::Call {
+                    callee:
+                        CallTarget::Member { receiver_place, .. }
+                        | CallTarget::TraitMember { receiver_place, .. },
+                    ..
+                } = value
+                {
+                    *receiver_place = None;
+                }
+            }
+        }
+        Cow::Owned(block)
     }
 
     /// The loop's counters `c` whose only write is `c = c + 1` in a block

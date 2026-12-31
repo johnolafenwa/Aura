@@ -1,6 +1,15 @@
 # Task Board
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
+
+## Tokenizer of the inference engine (in review)
+
+- Target: text into the tokens of Qwen3 and Llama 3 models and back, proved to
+  give only tokens the model has, and faster than Hugging Face's.
+- Done: the `text` modules of `examples/packages/inference`, tests, comparison
+  script, manual page, ADR-0365, ADR-0366 and checkpoint 111.
+  [Work note](2026-12-31-proved-tokenizer.md)
+- Remaining: CI on the PR.
 
 ## Proved checks cost nothing (in review)
 

@@ -7,6 +7,13 @@ in this file.
 
 ## Unreleased
 
+- `examples/packages/inference` has a tokenizer for Qwen3 and Llama 3 models:
+  encoding, decoding, streamed decoding and chat formats. `aura verify
+  --strict` proves that every token it gives is inside the vocabulary. See
+  [A Proved Tokenizer](docs/manual/proved-tokenizer.md).
+- The verifier keeps what it knows of an object through a loop that calls
+  methods which only read `self`. Before, the loop needed an `invariant` for
+  each fact, the class's own invariants among them.
 - A proved check now costs nothing in a release build. `aura build` leaves
   out its whole condition, such as a `forall` over a list, an `old(...)` copy
   or a recursive `spec def`. Before, only the stop on failure went.

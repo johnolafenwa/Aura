@@ -984,6 +984,74 @@ fn have_solver() -> bool {
 /// The proved gzip and zip decoder: every check of the package is proved with
 /// nothing trusted, its own tests pass, and the built program agrees with the
 /// library's `gzip` on seeded, mostly damaged input.
+/// The tokens of a small vocabulary, made by Hugging Face's `tokenizers`.
+const TOKENS: &str = r#"import sys
+
+from text.sample import sample
+from text.tokenizer import Tokenizer
+
+
+def main():
+    match own sample(len(sys.args()) > 0):
+        case Tokenizer as tokenizer:
+            print(tokenizer.encode("hello world 1234 us user"))
+            print(tokenizer.encode("e\u{301} aaaaaaa <|im_end|>x<|eot_id|>\n\n\n"))
+            print(tokenizer.decode(tokenizer.encode_prompt("it's  </think>")))
+        case None:
+            print("no tokenizer")
+"#;
+
+#[test]
+fn the_tokenizer_is_proved_and_gives_the_reference_tokens() {
+    let temp = TempDir::new("aura-cli-tokenizer");
+    let package = temp.path().join("inference");
+    copy_dir_recursive(&repo_root().join("examples/packages/inference"), &package);
+    let run = |command: &mut Command| {
+        let output = command.output().expect("the command starts");
+        assert!(
+            output.status.success(),
+            "{command:?} failed:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let modules = package.join("src/text");
+    for module in fs::read_dir(&modules).expect("the modules") {
+        let path = module.expect("a module").path();
+        let source = fs::read_to_string(&path).expect("a module of the package");
+        assert!(!source.contains("@trusted"), "{}", path.display());
+    }
+    fs::write(modules.join("tokens.au"), TOKENS).expect("the program is written");
+
+    // Such a build proves every module that the program uses.
+    let program = temp.path().join("tokens");
+    let (_, notes) = run(Command::new(aura_bin())
+        .args(["build", "-o"])
+        .arg(&program)
+        .arg(modules.join("tokens.au")));
+    if have_solver() {
+        assert!(notes.contains("checks proved and removed"), "{notes}");
+    }
+    let (qwen, _) = run(&mut generated_binary(&program));
+    assert_eq!(
+        qwen,
+        "[259, 264, 32, 49, 50, 51, 52, 32, 270, 32, 272]\n\
+         [267, 32, 269, 268, 97, 32, 277, 120, 60, 124, 101, 111, 116, 95, 105, 100, 124, 62, 273, 10]\n\
+         it's  </think>\n"
+    );
+    let (llama, _) = run(generated_binary(&program).arg("llama"));
+    assert_eq!(
+        llama,
+        "[259, 264, 32, 266, 52, 32, 270, 32, 272]\n\
+         [101, 204, 129, 32, 269, 268, 97, 32, 60, 124, 105, 109, 95, 101, 110, 100, 124, 62, 120, 280, 273, 10]\n\
+         <|begin_of_text|>it's  </think>\n"
+    );
+}
+
 #[test]
 fn the_proved_decompressor_is_proved_and_agrees_with_the_library() {
     let repo = repo_root();
