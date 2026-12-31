@@ -97,7 +97,7 @@ named an element of the freed copy.
 
 ## Checks
 
-- About 640 generated programs compared `aura run` with `aura build` on a
+- About 600 generated programs compared `aura run` with `aura build` on a
   runtime that overwrites freed memory. They loop over random nested lists,
   dicts, options, enums and classes, by value, by view, by index and with
   `mut`, and over module constants. With all the fixes, none differ. The ones
@@ -105,8 +105,11 @@ named an element of the freed copy.
 - All compiled fixtures give their expected output on that runtime, except
   `scheduler_mixed_wakeups`, whose cancellation step also gives another
   value on 0.19.0 on the machine used here.
-- The compiler and runtime unit tests pass. `package_io_helpers_cover_local_error_paths`
-  fails when tests run as root, with or without the change.
+- All 1,946 runtime unit tests pass. Of 3,378 compiler unit tests, two did not
+  pass at first, and neither touches this change.
+  `package_io_helpers_cover_local_error_paths` fails when tests run as root.
+  `stability_report_finds_a_proof_near_the_limit` measures time in
+  milliseconds; it failed on a busy machine and passed alone.
 
 ## Left Over
 
