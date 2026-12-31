@@ -11,6 +11,10 @@
 
 use super::*;
 use regex::Regex;
+#[path = "regex_runs.rs"]
+mod regex_runs;
+use crate::text::Text;
+use regex_runs::Program;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -75,13 +79,13 @@ static PATTERNS: RwLock<Option<PatternTable>> = RwLock::new(None);
 
 #[derive(Default)]
 struct Compiled {
-    recent: Vec<(i64, Rc<Regex>)>,
+    recent: Vec<(i64, Rc<Program>)>,
     replace_next: usize,
-    all: HashMap<i64, Rc<Regex>>,
+    all: HashMap<i64, Rc<Program>>,
 }
 
 impl Compiled {
-    fn remember(&mut self, number: i64, regex: &Rc<Regex>) {
+    fn remember(&mut self, number: i64, regex: &Rc<Program>) {
         let entry = (number, Rc::clone(regex));
         if self.recent.len() < RECENT_PATTERNS {
             self.recent.push(entry);
@@ -91,7 +95,7 @@ impl Compiled {
         }
     }
 
-    fn keep(&mut self, number: i64, regex: &Rc<Regex>) {
+    fn keep(&mut self, number: i64, regex: &Rc<Program>) {
         if self.all.len() >= REGEX_CACHE_PATTERNS {
             self.all.clear();
         }
@@ -105,9 +109,9 @@ thread_local! {
 }
 
 /// Compiles `pattern`, or says why it is not a pattern.
-fn compile(pattern: &str) -> std::result::Result<Rc<Regex>, String> {
+fn compile(pattern: &str) -> std::result::Result<Rc<Program>, String> {
     Regex::new(pattern)
-        .map(Rc::new)
+        .map(|regex| Rc::new(Program::new(regex)))
         .map_err(|error| match error {
             regex::Error::CompiledTooBig(limit) => {
                 format!("the compiled pattern exceeds the {limit}-byte size limit")
@@ -166,7 +170,7 @@ fn pattern_text(number: i64) -> Result<Arc<str>> {
 /// The compiled program of pattern `number`. The program is shared, not
 /// cloned: a clone of a `Regex` starts with empty search scratch space and
 /// would rebuild it on every call.
-fn compiled(number: i64) -> Result<Rc<Regex>> {
+fn compiled(number: i64) -> Result<Rc<Program>> {
     if crate::builtin_limit::active() {
         return regex_eval::compiled(number);
     }
@@ -212,10 +216,10 @@ fn scalar_list<T>(
     })
 }
 
-fn str_list(values: impl IntoIterator<Item = Value>) -> Value {
+fn str_list(values: impl IntoIterator<Item = Text>) -> Value {
     Value::Vec(VecValue {
         element_type: SharedType::named("str"),
-        elements: ListElements::Values(values.into_iter().collect::<Vec<_>>().into()),
+        elements: ListElements::texts(values.into_iter().collect()),
         str_view: Default::default(),
     })
 }
@@ -249,6 +253,19 @@ impl<'a> ScalarOffsets<'a> {
     }
 }
 
+// Loops reading only Match.start and Match.end can consume these pairs
+// directly. Enforce the public Regex.matches postcondition here, before
+// any iteration, even when the list of Match records is elided.
+fn check_match_offsets(start: i64, end: i64, length: i64) -> Result<()> {
+    if start < 0 || start > end || end > length {
+        return Err(Diagnostic::coded(
+            "AU4009",
+            "postcondition failed for `regex.Regex.matches`",
+        ));
+    }
+    Ok(())
+}
+
 /// The third argument of a `regex` host call, when it has one.
 pub enum RegexArgument<'a> {
     None,
@@ -262,7 +279,7 @@ pub(crate) fn regex_scalar(operation: i64, number: i64, text: &str) -> Result<i6
     let regex = compiled(number)?;
     Ok(match operation {
         0 => i64::from(regex.is_match(text)),
-        1 => regex.find_iter(text).count() as i64,
+        1 => regex.count_in(text) as i64,
         _ => regex
             .capture_names()
             .position(|group| group == Some(text))
@@ -284,9 +301,7 @@ pub fn evaluate_regex_builtin(
     }
     Ok(match name {
         "regex::__aura_is_match" => Value::Bool(regex.is_match(text)),
-        "regex::__aura_count" => {
-            Value::Int(IntegerValue::from_i64(regex.find_iter(text).count() as i64))
-        }
+        "regex::__aura_count" => Value::Int(IntegerValue::from_i64(regex.count_in(text) as i64)),
         "regex::__aura_find" => {
             let int64 = || Type::named("int64");
             let found_type = || Type::Tuple(vec![Type::named("str"), int64(), int64()]);
@@ -310,34 +325,66 @@ pub fn evaluate_regex_builtin(
         }
         // The start and end of each match. `std/regex.au` slices the text.
         "regex::__aura_matches" => {
+            if let Some(runs) = regex.runs(text) {
+                let mut spans = Vec::new();
+                for range in runs {
+                    let start = range.start as i64;
+                    let end = range.end as i64;
+                    check_match_offsets(start, end, text.len() as i64)?;
+                    spans.extend([start, end]);
+                }
+                return Ok(int64_list(spans));
+            }
             let mut offsets = ScalarOffsets::new(text);
+            let ascii = offsets.ascii;
+            let length = std::cell::LazyCell::new(|| {
+                if ascii {
+                    text.len() as i64
+                } else {
+                    text.chars().count() as i64
+                }
+            });
             let mut spans = Vec::new();
             for found in regex.find_iter(text) {
-                spans.push(offsets.at(found.start()));
-                spans.push(offsets.at(found.end()));
+                let start = offsets.at(found.start());
+                let end = offsets.at(found.end());
+                check_match_offsets(start, end, *length)?;
+                spans.extend([start, end]);
             }
             int64_list(spans)
         }
         "regex::__aura_find_all" => str_list(
             regex
                 .find_iter(text)
-                .map(|found| Value::string(found.as_str())),
+                .map(|found| Text::from(found.as_str())),
         ),
         "regex::__aura_captures" => {
             // Each group's text, then for each group `y` when it took part
             // in the match and `` when it did not. Empty without a match.
+            if let Some(mut runs) = regex.capture_runs(text) {
+                let Some(groups) = runs.next() else {
+                    return Ok(str_list(std::iter::empty()));
+                };
+                // All groups of a separated run participate.
+                let n = groups.len();
+                return Ok(str_list(
+                    (0..n)
+                        .map(|i| Text::from(groups.get(i).expect("a group of this match")))
+                        .chain((0..n).map(|_| Text::from("y"))),
+                ));
+            }
             let mut groups = Vec::new();
             if let Some(captures) = regex.captures(text) {
                 groups.reserve(captures.len() * 2);
                 groups.extend(
                     captures
                         .iter()
-                        .map(|group| Value::string(group.map_or("", |group| group.as_str()))),
+                        .map(|group| Text::from(group.map_or("", |group| group.as_str()))),
                 );
                 groups.extend(
                     captures
                         .iter()
-                        .map(|group| Value::string(if group.is_some() { "y" } else { "" })),
+                        .map(|group| Text::from(if group.is_some() { "y" } else { "" })),
                 );
             }
             str_list(groups)
@@ -349,7 +396,10 @@ pub fn evaluate_regex_builtin(
                 .position(|group| group == Some(text))
                 .map_or(-1, |index| index as i64),
         )),
-        "regex::__aura_split" => str_list(regex.split(text).map(Value::string)),
+        "regex::__aura_split" => str_list(split_pieces(&regex, text, Text::from)),
+        "regex::__aura_split_lengths" => int64_list(split_pieces(&regex, text, |part| {
+            part.chars().count() as i64
+        })),
         "regex::__aura_replace" | "regex::__aura_replace_all" => {
             let RegexArgument::Text(replacement) = argument else {
                 return Err(Diagnostic::coded(
@@ -374,6 +424,27 @@ pub fn evaluate_regex_builtin(
     })
 }
 
+/// Both representations include empty pieces and the final suffix.
+/// The lengths projection drops the slices before allocating strings.
+fn split_pieces<'a, T>(
+    regex: &'a Program,
+    text: &'a str,
+    mut project: impl FnMut(&'a str) -> T,
+) -> Vec<T> {
+    if let Some(runs) = regex.runs(text) {
+        let mut start = 0;
+        runs.chain(std::iter::once(text.len()..text.len()))
+            .map(|range| {
+                let part = project(&text[start..range.start]);
+                start = range.end;
+                part
+            })
+            .collect()
+    } else {
+        regex.split(text).map(project).collect()
+    }
+}
+
 fn replacement_too_long() -> Diagnostic {
     Diagnostic::coded(
         "AU4005",
@@ -381,19 +452,6 @@ fn replacement_too_long() -> Diagnostic {
             "regex replacement result exceeds the maintained {MAX_STRING_BYTES}-byte string limit"
         ),
     )
-}
-
-/// Appends `piece` to `output` when the result stays inside the string
-/// limit, reserving the room fallibly.
-fn push_bounded(output: &mut String, piece: &str) -> Result<()> {
-    if output.len().saturating_add(piece.len()) > MAX_STRING_BYTES {
-        return Err(replacement_too_long());
-    }
-    if output.try_reserve(piece.len()).is_err() {
-        return Err(Diagnostic::coded("AU4005", "string allocation failed"));
-    }
-    output.push_str(piece);
-    Ok(())
 }
 
 /// A group reference at the start of `replacement`, which begins with
@@ -417,46 +475,113 @@ fn group_reference(replacement: &str) -> Option<(&str, usize)> {
 /// by `replacement` with its group references expanded. The result grows
 /// piece by piece and stops at the string limit, so a large replacement
 /// repeated over many matches is refused before it is built.
-fn bounded_replace(regex: &Regex, text: &str, replacement: &str, all: bool) -> Result<String> {
+fn bounded_replace(regex: &Program, text: &str, replacement: &str, all: bool) -> Result<String> {
     let mut output = String::new();
-    let mut last = 0;
-    let literal = !replacement.contains('$');
-    for captures in regex.captures_iter(text) {
-        let found = captures.get(0).expect("a match has group 0");
-        push_bounded(&mut output, &text[last..found.start()])?;
-        last = found.end();
-        if literal {
-            push_bounded(&mut output, replacement)?;
-        } else {
-            let mut rest = replacement;
-            while let Some(at) = rest.find('$') {
-                push_bounded(&mut output, &rest[..at])?;
-                rest = &rest[at..];
-                if rest.as_bytes().get(1) == Some(&b'$') {
-                    push_bounded(&mut output, "$")?;
-                    rest = &rest[2..];
-                    continue;
-                }
-                let Some((group, length)) = group_reference(rest) else {
-                    push_bounded(&mut output, "$")?;
-                    rest = &rest[1..];
-                    continue;
-                };
-                rest = &rest[length..];
-                let value = match group.parse::<usize>() {
-                    Ok(index) => captures.get(index),
-                    Err(_) => captures.name(group),
-                };
-                push_bounded(&mut output, value.map_or("", |value| value.as_str()))?;
-            }
-            push_bounded(&mut output, rest)?;
+    expand_replacement(regex, text, replacement, all, |piece| {
+        output
+            .try_reserve(piece.len())
+            .map_err(|_| Diagnostic::coded("AU4005", "string allocation failed"))?;
+        output.push_str(piece);
+        Ok(())
+    })?;
+    Ok(output)
+}
+
+/// Count the same Unicode scalars as `str.len()` without keeping the
+/// output. Each piece ends on a scalar boundary, even for empty matches.
+pub(crate) fn regex_replacement_length(
+    number: i64,
+    text: &str,
+    replacement: &str,
+    all: bool,
+) -> Result<i64> {
+    let regex = compiled(number)?;
+    let mut scalars = 0;
+    expand_replacement(&regex, text, replacement, all, |piece| {
+        scalars += piece.chars().count() as i64;
+        Ok(())
+    })?;
+    Ok(scalars)
+}
+
+/// Enforce the output byte limit before handing each piece to either
+/// consumer. A shorter character count must never bypass this check.
+fn expand_replacement(
+    regex: &Program,
+    text: &str,
+    replacement: &str,
+    all: bool,
+    mut write: impl FnMut(&str) -> Result<()>,
+) -> Result<()> {
+    let mut bytes = 0usize;
+    let mut push = |piece: &str| {
+        bytes = bytes.saturating_add(piece.len());
+        if bytes > MAX_STRING_BYTES {
+            return Err(replacement_too_long());
         }
-        if !all {
-            break;
+        write(piece)
+    };
+    let mut last = 0;
+    if let Some(runs) = regex.capture_runs(text) {
+        for groups in runs {
+            let found = groups.range();
+            push(&text[last..found.start])?;
+            last = found.end;
+            push_replacement(&mut push, replacement, |name| {
+                let index = name
+                    .parse::<usize>()
+                    .ok()
+                    .or_else(|| regex.capture_names().position(|group| group == Some(name)))?;
+                groups.get(index)
+            })?;
+            if !all {
+                break;
+            }
+        }
+    } else {
+        for captures in regex.captures_iter(text) {
+            let found = captures.get(0).expect("a match has group 0");
+            push(&text[last..found.start()])?;
+            last = found.end();
+            push_replacement(&mut push, replacement, |name| {
+                match name.parse::<usize>() {
+                    Ok(index) => captures.get(index),
+                    Err(_) => captures.name(name),
+                }
+                .map(|value| value.as_str())
+            })?;
+            if !all {
+                break;
+            }
         }
     }
-    push_bounded(&mut output, &text[last..])?;
-    Ok(output)
+    push(&text[last..])
+}
+
+/// Both search paths expand the same references and check the size
+/// before appending each piece.
+fn push_replacement<'t>(
+    push: &mut impl FnMut(&str) -> Result<()>,
+    mut rest: &str,
+    group: impl Fn(&str) -> Option<&'t str>,
+) -> Result<()> {
+    while let Some(at) = rest.find('$') {
+        push(&rest[..at])?;
+        rest = &rest[at..];
+        if rest.as_bytes().get(1) == Some(&b'$') {
+            push("$")?;
+            rest = &rest[2..];
+            continue;
+        }
+        let Some((name, length)) = group_reference(rest) else {
+            push("$")?;
+            rest = &rest[1..];
+            continue;
+        };
+        rest = &rest[length..];
+        push(group(name).unwrap_or(""))?;
+    }
+    push(rest)
 }
 
 /// `regex::__aura_compile`: the number of `pattern` and an empty text, or
@@ -569,6 +694,7 @@ regex_host_functions! {
     host_regex_captures => host_regex_search "regex::__aura_captures";
     host_regex_group_index => host_regex_search "regex::__aura_group_index";
     host_regex_split => host_regex_search "regex::__aura_split";
+    host_regex_split_lengths => host_regex_search "regex::__aura_split_lengths";
     host_regex_replace => host_regex_substitute "regex::__aura_replace";
     host_regex_replace_all => host_regex_substitute "regex::__aura_replace_all";
 }

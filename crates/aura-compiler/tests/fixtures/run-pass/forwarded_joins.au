@@ -1,0 +1,26 @@
+def write_piece(out: mut list[str], part: str):
+    out.append("")
+    out.append(part.clone())
+
+
+def draw(out: mut list[str], words: list[str], i: int64):
+    if i > 0 and i <= words.len():
+        write_piece(out, words[i - 1])
+        draw(out, words, i - 1)
+        out.append("!")
+
+
+def render(words: list[str], sep: str) -> str:
+    mut pieces: list[str] = []
+    pieces.append("α")
+    draw(pieces, words, words.len())
+    return "•".join(pieces)
+
+
+def main():
+    print(render(["ab", "λ"], "+"))
+    print(render([], "+"))
+    mut visible: list[str] = ["head"]
+    draw(visible, ["x"], 1)
+    print(visible.len())
+    print("|".join(visible))

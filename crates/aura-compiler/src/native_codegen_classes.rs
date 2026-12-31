@@ -518,6 +518,74 @@ pub(super) fn field_lend_temps(
     temps
 }
 
+/// An owning match may drop the wrapper between the operation and
+/// `EndLend`. If its only payload already moved out, the wrapper has
+/// nothing left to drop that could reach the instance. Keep the release
+/// at its original site. A second payload or another use needs the
+/// ordinary take and restore.
+pub(super) fn include_empty_variant_releases(
+    function: &MirFunction,
+    types: &HashMap<String, DirectType>,
+    enums: &HashMap<String, MirEnum>,
+    temps: &mut HashSet<String>,
+) {
+    for block in &function.blocks {
+        for (index, window) in block.instructions.windows(4).enumerate() {
+            let [Instruction::Lend { place, temp, .. }, call, Instruction::Release { place: wrapper }, Instruction::EndLend {
+                place: restored,
+                temp: ended,
+                ..
+            }] = window
+            else {
+                continue;
+            };
+            let Some((root, _)) = place.split_once('.') else {
+                continue;
+            };
+            if ended != temp
+                || restored != place
+                || !wrapper.starts_with("%t")
+                || names_root(wrapper, temp, root)
+                || !receives_lent_field(call, temp, root)
+                || instruction_accesses(call)
+                    .iter()
+                    .any(|(p, _)| place_root(p) == wrapper)
+            {
+                continue;
+            }
+            let Some(DirectType::Opaque(Type::Named(ty, _))) = types.get(wrapper) else {
+                continue;
+            };
+            let last = block.instructions[..index].iter().rev().find(|i| {
+                instruction_accesses(i)
+                    .iter()
+                    .any(|(p, _)| place_root(p) == wrapper)
+            });
+            let Some(Instruction::Assign {
+                value:
+                    Rvalue::VariantPayload {
+                        scrutinee: Operand::MovePlace(source),
+                        variant_name,
+                        index: 0,
+                    },
+                ..
+            }) = last
+            else {
+                continue;
+            };
+            if source == wrapper
+                && enums.get(ty).is_some_and(|e| {
+                    e.variants
+                        .iter()
+                        .any(|v| &v.name == variant_name && v.payloads.len() == 1)
+                })
+            {
+                temps.insert(temp.clone());
+            }
+        }
+    }
+}
+
 fn place_root(place: &str) -> &str {
     place.split('.').next().unwrap_or(place)
 }

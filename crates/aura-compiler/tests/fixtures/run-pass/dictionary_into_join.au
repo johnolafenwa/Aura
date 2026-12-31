@@ -1,0 +1,45 @@
+def escaped(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;")
+
+
+def resolve(key: str, local: dict[str, str], defaults: dict[str, str]) -> str:
+    match local.get(key):
+        case Lookup.Found(value):
+            return value.clone()
+        case Lookup.Missing:
+            return defaults[key].clone()
+
+
+def read(table: dict[str, str], key: str) -> str:
+    return table[key].clone()
+
+
+def write_escaped(out: mut list[str], names: list[str], local: dict[str, str], defaults: dict[str, str]):
+    for name in names:
+        out.append(escaped(resolve(name, local, defaults)))
+
+
+def write_raw(out: mut list[str], names: list[str], table: dict[str, str]):
+    for name in names:
+        out.append(read(table, name))
+
+
+def render(names: list[str], local: mut dict[str, str], defaults: dict[str, str]) -> str:
+    mut parts: list[str] = []
+    write_escaped(parts, names, local, defaults)
+    local["x"] = "new"
+    write_raw(parts, names, defaults)
+    write_escaped(parts, names, local, defaults)
+    return "|".join(parts)
+
+
+def main():
+    names = ["x", "y", "α", "empty"]
+    mut local = {"x": "<cat&", "empty": ""}
+    defaults = {"x": "old", "y": "犬&", "α": "λ", "empty": "nil"}
+    print(render(names, local, defaults))
+    mut visible: list[str] = ["first"]
+    write_escaped(visible, names, local, defaults)
+    write_raw(visible, names, defaults)
+    print(visible.len())
+    print(".".join(visible))

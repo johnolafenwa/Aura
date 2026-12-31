@@ -1,0 +1,18 @@
+def table(words: list[str], left: int64, right: int64) -> str:
+    mut lines: list[str] = ["name,count,limit"]
+    for word in words:
+        lines.append(f"key {word},{left},{right}")
+    return "\n".join(lines)
+
+
+def pair(left: int64, right: int64) -> str:
+    mut parts: list[str] = []
+    parts.append(f"[{left}, {right}]")
+    parts.append(f"[{right}, {left}]")
+    return "|".join(parts)
+
+
+def main():
+    print(table(["β", "", "海"], -9223372036854775807 - 1, 9223372036854775807))
+    print(table([], 0, 0))
+    print(pair(5, -2))

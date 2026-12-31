@@ -1,0 +1,25 @@
+def tally(counts: mut dict[str, int64], key: own str):
+    match mut counts.lookup(key):
+        case Lookup.Found(value):
+            value += 3
+        case Lookup.Missing:
+            counts[key] = 3
+
+
+def record(counts: mut dict[str, int64], left: own str, right: own str):
+    tally(counts, left.clone())
+    tally(counts, left + "/" + right)
+    print(left)
+    print(right)
+
+
+def main():
+    mut counts: dict[str, int64] = {}
+    record(counts, "blue", "α")
+    frozen = counts.copy()
+    record(counts, "blue", "α")
+    record(counts, "", "")
+    record(counts, "❤️", "🎲")
+    record(counts, "blue", "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz")
+    print(frozen.items())
+    print(counts.items())

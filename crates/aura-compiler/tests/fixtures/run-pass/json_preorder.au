@@ -1,0 +1,50 @@
+import json
+
+
+class Tally:
+    digits: int64 = 0
+    bytes: int64 = 0
+    groups: int64 = 0
+    other: int64 = 0
+
+
+def visit(node: json.Value, total: mut Tally):
+    match node:
+        case json.Value.Null:
+            total.other += 10
+        case json.Value.String(s):
+            total.bytes += s.byte_len()
+        case json.Value.Int(n):
+            total.digits = total.digits * 10 + n
+        case json.Value.Bool(_):
+            total.other += 1
+        case json.Value.Float(x):
+            total.digits = total.digits * 10 + round(x * 2.0)
+        case json.Value.Object(entries):
+            total.groups += 1
+            for name in entries.keys():
+                match entries.lookup(name):
+                    case Lookup.Found(child):
+                        visit(child, total)
+                    case Lookup.Missing:
+                        pass
+        case json.Value.Array(children):
+            total.groups += 1
+            for child in children:
+                visit(child, total)
+
+
+def report(text: str):
+    match own json.parse(text):
+        case Result.Ok(doc):
+            mut total = Tally()
+            visit(doc, total)
+            print(f"{total.digits} {total.bytes} {total.groups} {total.other}")
+        case Result.Err(error):
+            print(error)
+
+
+def main():
+    report("[{\"z\":3,\"a\":1,\"b\":[4,null,\"é\",true,false,{},[]]},-2,2.25]")
+    report("{\"name\":\"🌿\",\"n\":-3,\"n\":8}")
+    report("null")

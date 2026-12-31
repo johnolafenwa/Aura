@@ -4713,8 +4713,9 @@ Runtime diagnostics include source context where possible.
 
 ### Task Workers
 
-By default, task execution uses the available parallelism that the host
-reports. The provisional `AURA_WORKERS` environment override accepts a
+A native executable with no reachable task start defaults to one worker.
+Other programs default to the available parallelism that the host reports.
+The provisional `AURA_WORKERS` environment override accepts a
 positive integer up to 4096, including a count larger than the host's
 available-core count.
 
@@ -7717,7 +7718,8 @@ child before it starts or take over scheduling a preempted task. The
 task's stack stays on its original operating system thread. Tasks whose
 stacks share a thread still run one at a time.
 
-By default, Aura uses the available parallelism the host reports.
+A native executable with no reachable task start runs on one worker by
+default. Otherwise Aura uses the available parallelism the host reports.
 Set `AURA_WORKERS=1` to run tasks on one worker. The override accepts
 integers from 1 through 4096, even above the host default. The runtime
 rejects empty, signed, whitespace-padded, nonnumeric or out-of-range
@@ -10540,12 +10542,12 @@ time. [Freestanding Builds](/manual/freestanding)
 
 - The interpreter and native backend preempt a task at its next runtime scheduling check after a 5 ms slice. A long loop body, straight-line computation or unmarked foreign call can delay that check. Cancellation requires a separate check.
 - An idle worker can schedule a preempted task. Its stack stays on its original operating system thread. Tasks sharing that thread run one at a time.
-- `AURA_WORKERS` defaults to host parallelism. Set an integer from 1 through 4096 to override it. Invalid values fail before execution with `AU4006`.
+- Native executables with no reachable task start default to one worker. Otherwise `AURA_WORKERS` defaults to host parallelism. Set an integer from 1 through 4096 to override it. Invalid values fail before execution with `AU4006`.
 - Execution order and parallel speedup are unspecified. Aura exposes no worker identity, affinity controls or detached tasks. See [Workers And Scheduling](/manual/concurrency#workers-and-scheduling).
 
 #### Aura 0.19 Scheduling
 
-- Aura task code runs on pinned cooperative scheduler workers. The default count is the available parallelism reported by the host. The `AURA_WORKERS=<positive integer>` override selects an explicit count.
+- Aura task code runs on pinned cooperative scheduler workers.
 - A task keeps the worker that first runs it for its lifetime. Idle workers steal only children that have not started; a started task's coroutine stack never migrates, so a worker that took several long tasks cannot hand one off later.
 - A positive `AURA_WORKERS` value may exceed the host's available-core count. Empty, zero, signed, whitespace-padded, nonnumeric, and overflowing values are rejected before execution with `AU4006` and ``invalid AURA_WORKERS value `<raw>`: expected a positive integer``.
 - Scheduling is cooperative, not preemptive. The compiler checks every loop backedge and the entry of every function on a call cycle, and eventually yields from a tight loop or deep recursion, but only to runnable work assigned to that task's worker.
@@ -13369,7 +13371,9 @@ Scheduler abandonment marks the remaining task cancelled and releases scheduler-
 
 ### Workers
 
-By default, the runtime uses the available parallelism the host reports. Set `AURA_WORKERS` to an integer from 1 through 4096 to select an explicit count.
+A native executable with no reachable task start uses one worker by default.
+Otherwise the runtime uses the available parallelism the host reports.
+Set `AURA_WORKERS` to an integer from 1 through 4096 to select an explicit count.
 
 A child starts out on its parent's worker. When the parent runs on that worker's thread, the newest child waits in a private slot. A parent that immediately waits for its child can then keep both on one core. Older children enter the worker's public queue.
 
@@ -14602,7 +14606,15 @@ def main():
 - `any(...)` and `all(...)` of a generator expression stop at the first item
   that decides the answer. `sum`, `min`, `max`, `sorted`, `reversed`, and
   `list` read every item.
-- A second `for` clause reports `AU2232`; write a generator function instead.
+- A second `for` clause reports `AU2232`. Write a generator function instead.
+
+For a direct call such as `sum(i * i for i in range(n) if i % 2 == 0)`,
+the compiler can evaluate the filters and the reduction in one loop. This
+also applies to `min`, `max`, `any`, and `all`. The loop can read a named
+list of numbers or booleans in place when the element and filters use only
+scalar expressions and immutable scalar captures. A stored generator keeps
+its snapshot. If a later element traps, that error still takes precedence
+over an overflow in `sum`.
 
 ## F-Strings
 
@@ -27706,6 +27718,28 @@ and appends, writes, and pops elements in place. `pop()` with no index
 returns the last element without a box. A list that another task can reach
 goes through the runtime.
 
+In native builds without task starts, a loop that appends the same scalar
+to a local list can reserve space and append in one call. This includes
+a comprehension such as `[0 for _ in range(n)]`. The loop must have no other work, and the
+value must be a literal or a local independent of the loop. The runtime
+keeps the ordinary loop for shared storage or a large reservation.
+
+A loop such as `for _ in range(n): step(xs, dt)` can keep values from
+`list[float64]` in registers across calls. This works for small steps
+with fixed indices, including indices from short constant ranges.
+The compiler preserves the order of floating-point operations. It checks
+the lengths and storage before starting. Overlapping writes, shared
+storage for an update, or a short list take the ordinary loop. A step
+that resizes a list or performs input or output also uses ordinary calls.
+
+For a square grid stored in a flat `list[int64]`, the compiler can
+check a pair of row and column loops once. The loop reads one grid and
+writes one cell of a separate grid at each step. The compiler bounds
+each index and arithmetic result in terms of the width. The runtime
+checks the width, storage, lengths and input values before the loop.
+This path accepts input cells from 0 through 65,535. If any condition
+fails, the ordinary loop runs with its original checks.
+
 On the shared Linux container, 11 alternating whole-process runs give these
 medians. Before reads lists as the List Reads section describes, with boxed
 elements.
@@ -28450,19 +28484,18 @@ arm binds nothing keeps only the number in the same way, and builds no
 error text for input that does not parse. `csv_aggregate`, which parses
 three numbers per row, runs 6.6% fewer instructions.
 
-### Variants Without Payloads
+### Shared Variants
 
-A variant with no payloads, such as `Tree.Leaf`, is built once per
-program as a frozen box that every thread shares. Building it again
-returns that box, and a payload, field, or list element holds it as it
-is, so a tree whose leaves are `Tree.Leaf` allocates only its inner
-nodes. A new variant's box also starts with its type's tag, so the first
-function that takes it does not tag it.
+A variant with no payloads, such as `Tree.Leaf`, uses one frozen box
+per program. A variant with one `int64` from 0 through 255 can also
+share a frozen box. Threads can read a frozen value. A change through a
+field or a list element takes a separate copy.
 
-A program that builds and drops a tree of thousands of nodes reuses the
-same memory for the next tree (see Small Allocations below).
-`binary_trees` at depth 14 runs in about 3.8x Rust's time, down from
-8.7x.
+A recursive variant such as `Tree.Node(left, right)` can reuse a node
+when it contains only one to three children of the same type and every
+child is frozen. The runtime compares the children in order. Each
+variant keeps at most 128 shared nodes. On a miss with no free slot,
+the program allocates the node as usual.
 
 ### Field Reads In Place
 
@@ -29864,9 +29897,13 @@ so a pattern from an untrusted source cannot stall the program by
 backtracking. The 10 MiB limit on the compiled form bounds its memory.
 
 `is_match` and `count` are the cheapest calls, because they build no
-values. `find_all` builds only the matched texts. `matches` and `captures`
-build a `Match` or a group list for each result. Call the cheapest method
-that answers the question.
+values. `find_all` builds only the matched texts. `captures` builds a group
+list for each result.
+
+A loop such as `for hit in pattern.matches(text):` can work directly on
+pairs of offsets when it only reads `hit.start` and `hit.end`. Keeping the
+list, passing the match to another function or reading `hit.text` builds
+a `Match` for each result.
 
 The cross-language program
 [`regex_scan`](https://github.com/johnolafenwa/Aura/tree/main/benchmarks/cross_language/regex_scan)
@@ -31991,7 +32028,7 @@ There is no `Channel`, statement-form `select`, bare `spawn`, or detached task. 
 
 Both backends [preempt tasks at scheduling checks](/manual/concurrency#workers-and-scheduling) after a 5 ms slice.
 
-- The default worker count is the available parallelism reported by the host. The provisional `AURA_WORKERS` override accepts integers from 1 through 4096.
+- Native executables with no reachable task start default to one worker. Other programs default to host parallelism. The provisional `AURA_WORKERS` override accepts integers from 1 through 4096.
 - An idle worker can take a child before it starts or schedule a preempted task. Its stack stays on the original operating system thread.
 - `yield_now()` gives runnable tasks a turn without waiting for the end of a slice.
 - Compiler-inserted checks on every loop backedge keep a tight loop from starving ready timers, Queue operations, and sockets on the same worker indefinitely. Ordinary loop tails and `continue` take part. `break` and `return` bypass the backedge. The entry of every function on a call cycle carries the same check, so deep recursion with no loop yields too.
@@ -33427,7 +33464,7 @@ nothing about its result.
 
 ### Host Functions
 
-160 host functions in 18 modules.
+161 host functions in 18 modules.
 
 ::: details bytes: 9
 
@@ -33594,12 +33631,13 @@ nothing about its result.
 
 :::
 
-::: details regex: 6
+::: details regex: 7
 
 | Function | Why it is trusted |
 | --- | --- |
 | `__aura_count` | the runtime counts non-overlapping matches |
 | `__aura_split` | the splitter always yields the final piece, even when empty |
+| `__aura_split_lengths` | each split piece contributes a length, including the final piece |
 | `__aura_matches` | each match contributes its start and end offsets |
 | `__aura_captures` | a match lists each group's text and then one marker per group, group 0 included; no match gives an empty list |
 | `__aura_group_index` | the runtime returns the position of the named group or -1 |
@@ -48831,8 +48869,9 @@ names` or `for name in own names` inside the brackets is a syntax error
 ### Something comprehensions don't do
 
 Drop the brackets inside a function call, as in `sum(s * 2 for s in
-scores)`, and you get a *generator expression* instead. It produces values one
-at a time rather than building a list first:
+scores)`, and you get a *generator expression*. Here the compiler doubles
+each score and adds it to the total in one pass. The original list stays
+available for the next line.
 
 ```aura
 @trusted("two small scores, so doubling and summing them cannot overflow")
@@ -48848,9 +48887,36 @@ $ aura run src/main.au
 true
 ```
 
-`any` stops as soon as it finds a score above 90. A generator expression takes
-one `for` clause; for anything more involved, write a generator function with
+`any` stops as soon as it finds a score above 90. A generator expression
+takes one `for` clause. For nested loops, write a generator function with
 `yield`. [Chapter 10](/book/ch10-04-iterators-and-generators) covers both.
+
+A range can give the compiler enough information to prove the sum fits in
+an integer. Let's add the squares of the even numbers below a limit.
+
+*Filename: examples/collections/filtered_sum.au*
+
+<<< ../../examples/collections/filtered_sum.au{aura}
+
+```console
+$ aura run examples/collections/filtered_sum.au
+120
+```
+
+The range starts at zero and stops before `limit`. Since `limit` is at
+most 1,000, every call to `square` meets its precondition. Each square
+is at most 1,000,000. The filter can only reduce the number of terms.
+That gives us the upper bound in `ensures`.
+
+Aura checks this generator as a loop. It can follow the range into
+`square` because the helper returns a single arithmetic expression of
+its argument. Run `aura verify --strict examples/collections/filtered_sum.au`
+to check both functions.
+
+For a sum such as `sum(i * i for i in range(limit) if i % 2 == 0)`,
+a native build can use a formula once Aura proves the arithmetic safe.
+You can write the same calculation as a loop with an invariant.
+Both forms keep any checks Aura still needs at run time.
 
 ## Reducing a collection to one value
 
@@ -63389,8 +63455,9 @@ code under the check is proved from there.
 
 ## What can cross into a task
 
-Two tasks can use two cores at once. By default, Aura starts one scheduler
-worker per unit of parallelism the host reports. You can set the count with
+Two tasks can use two cores at once. For programs that can start tasks,
+Aura defaults to one worker per unit of parallelism the host reports.
+You can set the count with
 `AURA_WORKERS`. A worker with nothing to do can pick up a child before it
 starts or take over scheduling a task that has used up its time slice.
 
@@ -68814,8 +68881,10 @@ Instruments or `xctrace` on macOS, and Valgrind's `callgrind`, which counts
 instructions instead of measuring time and is the tool the Performance page
 uses on its noisy shared container.
 
-`AURA_WORKERS` sets the number of scheduler worker threads, which defaults to
-the number of cores. `AURA_WORKERS=1` runs every task on one worker. Comparing
+`AURA_WORKERS` sets the number of scheduler worker threads. Native programs
+that cannot start a child task default to one worker. Other programs use
+the parallelism the host reports. `AURA_WORKERS=1` runs every task on one
+worker. Comparing
 a concurrent program at one worker and at several tells you quickly whether it
 is limited by computation that parallelizes, or by something else, such as a
 single queue every task waits on.

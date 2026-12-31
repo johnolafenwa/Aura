@@ -2638,6 +2638,7 @@ function_ops! {
         RegexFindAll => ("regex::__aura_find_all", RegexSearch),
         RegexCaptures => ("regex::__aura_captures", RegexSearch),
         RegexSplit => ("regex::__aura_split", RegexSearch),
+        RegexSplitLengths => ("regex::__aura_split_lengths", RegexSearch),
         RegexReplace => ("regex::__aura_replace", RegexReplace),
         RegexReplaceAll => ("regex::__aura_replace_all", RegexReplace),
         TimeRfc3339 => ("time::__aura_rfc3339", TimeRfc3339),
@@ -2800,6 +2801,7 @@ impl FunctionOp {
             TimeParsedOffset | RegexGroupIndex | RegexFindAll => (&[2], false, 0),
             RegexCaptures => (&[3], false, 0),
             RegexSplit => (&[4], false, 0),
+            RegexSplitLengths => (&[5], false, 0),
             ListWithCapacity | DictWithCapacity | SetWithCapacity => {
                 (COLLECTION_RESERVE_WORDS, false, 2)
             }

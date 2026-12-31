@@ -1,0 +1,21 @@
+def track(data: list[uint8], seed: int64, start: int64) -> int64:
+    requires seed >= 0 and seed < 251
+    requires start >= 0 and start < 251
+    ensures 0 <= result and result < 63001
+    mut score = seed
+    mut total = start
+    for value in data:
+        invariant 0 <= score and score < 251
+        invariant 0 <= total and total < 251
+        score = (score + (value as int64)) % 251
+        total = (total + score) % 251
+    return total * 251 + score
+
+
+def main():
+    print(track([], 5, 100))
+    print(track("abcd123".to_bytes(), 5, 0))
+    print(track("abcd1234".to_bytes(), 0, 250))
+    print(track("abcd12345".to_bytes(), 249, 42))
+    print(track("abcdefghijklmnop".to_bytes(), 250, 250))
+    print(track("are β and 海 single bytes?".to_bytes(), 42, 11))

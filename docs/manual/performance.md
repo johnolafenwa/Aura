@@ -849,6 +849,28 @@ and appends, writes, and pops elements in place. `pop()` with no index
 returns the last element without a box. A list that another task can reach
 goes through the runtime.
 
+In native builds without task starts, a loop that appends the same scalar
+to a local list can reserve space and append in one call. This includes
+a comprehension such as `[0 for _ in range(n)]`. The loop must have no other work, and the
+value must be a literal or a local independent of the loop. The runtime
+keeps the ordinary loop for shared storage or a large reservation.
+
+A loop such as `for _ in range(n): step(xs, dt)` can keep values from
+`list[float64]` in registers across calls. This works for small steps
+with fixed indices, including indices from short constant ranges.
+The compiler preserves the order of floating-point operations. It checks
+the lengths and storage before starting. Overlapping writes, shared
+storage for an update, or a short list take the ordinary loop. A step
+that resizes a list or performs input or output also uses ordinary calls.
+
+For a square grid stored in a flat `list[int64]`, the compiler can
+check a pair of row and column loops once. The loop reads one grid and
+writes one cell of a separate grid at each step. The compiler bounds
+each index and arithmetic result in terms of the width. The runtime
+checks the width, storage, lengths and input values before the loop.
+This path accepts input cells from 0 through 65,535. If any condition
+fails, the ordinary loop runs with its original checks.
+
 On the shared Linux container, 11 alternating whole-process runs give these
 medians. Before reads lists as the List Reads section describes, with boxed
 elements.
@@ -1593,19 +1615,18 @@ arm binds nothing keeps only the number in the same way, and builds no
 error text for input that does not parse. `csv_aggregate`, which parses
 three numbers per row, runs 6.6% fewer instructions.
 
-### Variants Without Payloads
+### Shared Variants
 
-A variant with no payloads, such as `Tree.Leaf`, is built once per
-program as a frozen box that every thread shares. Building it again
-returns that box, and a payload, field, or list element holds it as it
-is, so a tree whose leaves are `Tree.Leaf` allocates only its inner
-nodes. A new variant's box also starts with its type's tag, so the first
-function that takes it does not tag it.
+A variant with no payloads, such as `Tree.Leaf`, uses one frozen box
+per program. A variant with one `int64` from 0 through 255 can also
+share a frozen box. Threads can read a frozen value. A change through a
+field or a list element takes a separate copy.
 
-A program that builds and drops a tree of thousands of nodes reuses the
-same memory for the next tree (see Small Allocations below).
-`binary_trees` at depth 14 runs in about 3.8x Rust's time, down from
-8.7x.
+A recursive variant such as `Tree.Node(left, right)` can reuse a node
+when it contains only one to three children of the same type and every
+child is frozen. The runtime compares the children in order. Each
+variant keeps at most 128 shared nodes. On a miss with no free slot,
+the program allocates the node as usual.
 
 ### Field Reads In Place
 

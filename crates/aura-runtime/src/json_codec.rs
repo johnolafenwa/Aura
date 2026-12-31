@@ -1344,6 +1344,21 @@ pub(crate) fn write_int(output: &mut BoundedOutput, value: i64) -> Result<(), Js
     finish_number_write(writer, result)
 }
 
+/// Compare one parsed number with the spelling used by the compact
+/// writer. A shorter spelling must end at the same token boundary.
+pub(crate) fn compact_float_matches(source: &str, value: f64) -> bool {
+    let mut buffer = [0u8; 32];
+    let mut writer = buffer.as_mut_slice();
+    if !value.is_finite() || CompactFormatter.write_f64(&mut writer, value).is_err() {
+        return false;
+    }
+    let written = 32 - writer.len();
+    let Some(rest) = source.as_bytes().strip_prefix(&buffer[..written]) else {
+        return false;
+    };
+    matches!(rest.first(), None | Some(b',' | b']' | b'}'))
+}
+
 pub(crate) fn write_float(output: &mut BoundedOutput, value: f64) -> Result<(), JsonCodecError> {
     let mut writer = BoundedIoWriter {
         output,

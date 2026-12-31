@@ -1,0 +1,22 @@
+def bump(counts: mut dict[str, int64], key: own str):
+    match mut counts.lookup(key):
+        case Lookup.Found(count):
+            count += 3
+        case Lookup.Missing:
+            counts[key] = 3
+
+
+def main():
+    mut counts: dict[str, int64] = {}
+    for key in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "a", "b"]:
+        bump(counts, key.clone())
+    snapshot = counts.copy()
+    bump(counts, "α")
+    bump(counts, "")
+    bump(counts, "a")
+    print(snapshot.values())
+    print(counts.values())
+    bump(counts, "α")
+    bump(counts, "c")
+    print(counts.values())
+    print(counts.len())

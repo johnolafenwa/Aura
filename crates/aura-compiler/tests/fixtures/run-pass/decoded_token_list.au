@@ -1,0 +1,28 @@
+def token(data: list[uint8], start: int64, end: int64) -> str:
+    match own str.from_bytes(data[start:end]):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            return "malformed UTF-8 in this token"
+
+
+class Tokens:
+    items: list[str] = []
+
+
+def collect() -> list[str]:
+    ensures result.len() == 5
+    mut parts = Tokens()
+    mut data = "hélix".to_bytes()
+    parts.items.append(token(data, 0, 3))
+    parts.items.append(token(data, 1, 2))
+    parts.items.append(token(data, 1, 1))
+    parts.items.append(token(data, -3, 6))
+    data[0] = 87
+    parts.items.append(token(data, 0, 1))
+    return parts.items
+
+
+def main():
+    for value in collect():
+        print(value)

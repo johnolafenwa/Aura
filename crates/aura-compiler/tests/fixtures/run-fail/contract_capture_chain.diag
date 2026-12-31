@@ -1,0 +1,8 @@
+error[AU4009]: `requires` clause failed: `requested <= available`
+ --> crates/aura-compiler/tests/fixtures/run-fail/contract_capture_chain.au:2:14
+  |
+2 |     requires requested <= available
+  |              ^
+  = note: left = 12
+  = note: right = 11
+  = note: Aura call chain (innermost first): reserve at 1:1 -> transfer at 7:1 -> main at 12:1

@@ -4431,6 +4431,45 @@ fn adjusted_slice_bounds(
     Ok((start, end))
 }
 
+/// Store a retained slice compactly if every element round-trips through
+/// a signed 16-bit word. Ordinary slices keep the source's native layout.
+pub(crate) fn snapshot_vec_owned(
+    vector: &VecValue,
+    start: Option<i128>,
+    end: Option<i128>,
+) -> Result<VecValue> {
+    if let ListElements::Int64(values) = &vector.elements {
+        let (lo, hi) = normalize_slice_bounds(start, end, values.len())?;
+        let source = &values[lo..hi];
+        // The offset maps the full allowed interval to 0..=65535. OR
+        // preserves any high bit, including for wrapped i64 extremes.
+        if source.len() >= 256
+            && source
+                .iter()
+                .fold(0_u64, |mask, &v| mask | (v as u64).wrapping_add(32768))
+                <= u16::MAX as u64
+        {
+            check_int64_slice_limit(source.len())?;
+            let mut copy = try_array_buffer(source.len(), "Array-containing Vec slice")?;
+            copy.extend(
+                source
+                    .iter()
+                    .map(|&v| crate::list_elements::PackedInt64(v as i16)),
+            );
+            return Ok(VecValue {
+                element_type: vector.element_type.clone(),
+                elements: ListElements::PackedInt64(copy.into()),
+                str_view: Default::default(),
+            });
+        }
+    }
+    slice_vec_owned(vector, start, end)
+}
+
+fn check_int64_slice_limit(len: usize) -> Result<()> {
+    crate::builtin_limit::check((len as u64).saturating_mul(size_of::<i64>() as u64))
+}
+
 pub fn slice_vec_owned(
     vector: &VecValue,
     start: Option<i128>,
@@ -4439,12 +4478,13 @@ pub fn slice_vec_owned(
     let (start, end) = normalize_slice_bounds(start, end, vector.elements.len())?;
     // Each form copies only the slice, so the cost follows its length and
     // not how far into the list it starts.
-    fn copy_scalars<T: Copy>(values: &[T]) -> Result<SharedVec<T>> {
+    fn copy_elements<T: Clone>(values: &[T]) -> Result<SharedVec<T>> {
         let mut copy = try_array_buffer(values.len(), "Array-containing Vec slice")?;
         copy.extend_from_slice(values);
         Ok(copy.into())
     }
     let elements = match &vector.elements {
+        ListElements::Texts(texts) => ListElements::Texts(copy_elements(&texts[start..end])?),
         ListElements::Values(values) => {
             let mut elements = try_array_buffer(end - start, "Array-containing Vec slice")?;
             for value in &values[start..end] {
@@ -4459,10 +4499,14 @@ pub fn slice_vec_owned(
             }
             ListElements::from(elements)
         }
-        ListElements::Int64(values) => ListElements::Int64(copy_scalars(&values[start..end])?),
-        ListElements::Float64(values) => ListElements::Float64(copy_scalars(&values[start..end])?),
-        ListElements::Float32(values) => ListElements::Float32(copy_scalars(&values[start..end])?),
-        ListElements::Bool(values) => ListElements::Bool(copy_scalars(&values[start..end])?),
+        ListElements::Int64(values) => ListElements::Int64(copy_elements(&values[start..end])?),
+        ListElements::PackedInt64(values) => {
+            check_int64_slice_limit(end - start)?;
+            ListElements::PackedInt64(copy_elements(&values[start..end])?)
+        }
+        ListElements::Float64(values) => ListElements::Float64(copy_elements(&values[start..end])?),
+        ListElements::Float32(values) => ListElements::Float32(copy_elements(&values[start..end])?),
+        ListElements::Bool(values) => ListElements::Bool(copy_elements(&values[start..end])?),
         ListElements::Typed(typed) => ListElements::Typed(Box::new(typed.slice(start, end))),
         ListElements::Instances(_) => {
             let mut elements = try_array_buffer(end - start, "Array-containing Vec slice")?;
@@ -4476,13 +4520,13 @@ pub fn slice_vec_owned(
             );
             ListElements::from(elements)
         }
-        ListElements::Int8(values) => ListElements::Int8(copy_scalars(&values[start..end])?),
-        ListElements::Int16(values) => ListElements::Int16(copy_scalars(&values[start..end])?),
-        ListElements::Int32(values) => ListElements::Int32(copy_scalars(&values[start..end])?),
-        ListElements::Uint8(values) => ListElements::Uint8(copy_scalars(&values[start..end])?),
-        ListElements::Uint16(values) => ListElements::Uint16(copy_scalars(&values[start..end])?),
-        ListElements::Uint32(values) => ListElements::Uint32(copy_scalars(&values[start..end])?),
-        ListElements::Uint64(values) => ListElements::Uint64(copy_scalars(&values[start..end])?),
+        ListElements::Int8(values) => ListElements::Int8(copy_elements(&values[start..end])?),
+        ListElements::Int16(values) => ListElements::Int16(copy_elements(&values[start..end])?),
+        ListElements::Int32(values) => ListElements::Int32(copy_elements(&values[start..end])?),
+        ListElements::Uint8(values) => ListElements::Uint8(copy_elements(&values[start..end])?),
+        ListElements::Uint16(values) => ListElements::Uint16(copy_elements(&values[start..end])?),
+        ListElements::Uint32(values) => ListElements::Uint32(copy_elements(&values[start..end])?),
+        ListElements::Uint64(values) => ListElements::Uint64(copy_elements(&values[start..end])?),
     };
     Ok(VecValue {
         element_type: vector.element_type.clone(),
@@ -11636,6 +11680,7 @@ fn run_lightweight_root_task_on_workers_with_faults(
         entry,
         forced_exit_cleanup,
         faults,
+        false,
     )
 }
 
@@ -11646,6 +11691,7 @@ fn run_lightweight_root_task_on_coordinator(
     entry: LightweightTaskEntry,
     forced_exit_cleanup: Option<Box<dyn FnOnce() + Send>>,
     faults: LightweightWorkerFaults,
+    inline_worker: bool,
 ) -> std::result::Result<Value, Diagnostic> {
     let worker_count = workers.inboxes.len();
     // The root task runs the whole program. Child tasks keep the small
@@ -11667,23 +11713,26 @@ fn run_lightweight_root_task_on_coordinator(
     for worker_index in 0..worker_count {
         let workers_for_thread = workers.clone();
         let root_for_thread = root.clone();
-        let builder = thread::Builder::new().name(format!("aura-worker-{worker_index}"));
-        let spawn_result = if let Some(error) = faults.thread_spawn_error(worker_index) {
-            Err(error)
-        } else {
-            builder.spawn(move || {
-                let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-                    if faults.should_panic_worker(worker_index) {
-                        panic!("injected Aura worker panic");
-                    }
-                    match LightweightTaskScheduler::new_for_worker(
-                        worker_index,
-                        workers_for_thread.clone(),
-                        faults,
-                    ) {
-                        Ok(mut scheduler) => scheduler.run_worker(&root_for_thread),
-                        Err(error) => {
-                            workers_for_thread.fail(error);
+        let work = move || {
+            let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+                if faults.should_panic_worker(worker_index) {
+                    panic!("injected Aura worker panic");
+                }
+                match LightweightTaskScheduler::new_for_worker(
+                    worker_index,
+                    workers_for_thread.clone(),
+                    faults,
+                ) {
+                    Ok(mut scheduler) => scheduler.run_worker(&root_for_thread),
+                    Err(error) => {
+                        workers_for_thread.fail(error);
+                        while let Some(request) = workers_for_thread.take_request(worker_index) {
+                            if let Some(diagnostic) = cancel_unadmitted_lightweight_task(request) {
+                                workers_for_thread.fail(diagnostic);
+                            }
+                        }
+                        workers_for_thread.mark_cleanup_complete(worker_index);
+                        while !workers_for_thread.cleanup_is_globally_complete() {
                             while let Some(request) = workers_for_thread.take_request(worker_index)
                             {
                                 if let Some(diagnostic) =
@@ -11692,43 +11741,43 @@ fn run_lightweight_root_task_on_coordinator(
                                     workers_for_thread.fail(diagnostic);
                                 }
                             }
-                            workers_for_thread.mark_cleanup_complete(worker_index);
-                            while !workers_for_thread.cleanup_is_globally_complete() {
-                                while let Some(request) =
-                                    workers_for_thread.take_request(worker_index)
-                                {
-                                    if let Some(diagnostic) =
-                                        cancel_unadmitted_lightweight_task(request)
-                                    {
-                                        workers_for_thread.fail(diagnostic);
-                                    }
-                                }
-                                thread::yield_now();
-                            }
+                            thread::yield_now();
                         }
                     }
-                }));
-                if let Err(payload) = outcome {
-                    workers_for_thread.fail(Diagnostic::new(format!(
-                        "internal error: Aura worker {worker_index} panicked: {}",
-                        task_panic_message(&*payload)
-                    )));
+                }
+            }));
+            if let Err(payload) = outcome {
+                workers_for_thread.fail(Diagnostic::new(format!(
+                    "internal error: Aura worker {worker_index} panicked: {}",
+                    task_panic_message(&*payload)
+                )));
+                while let Some(request) = workers_for_thread.take_request(worker_index) {
+                    if let Some(diagnostic) = cancel_unadmitted_lightweight_task(request) {
+                        workers_for_thread.fail(diagnostic);
+                    }
+                }
+                workers_for_thread.mark_cleanup_complete(worker_index);
+                while !workers_for_thread.cleanup_is_globally_complete() {
                     while let Some(request) = workers_for_thread.take_request(worker_index) {
                         if let Some(diagnostic) = cancel_unadmitted_lightweight_task(request) {
                             workers_for_thread.fail(diagnostic);
                         }
                     }
-                    workers_for_thread.mark_cleanup_complete(worker_index);
-                    while !workers_for_thread.cleanup_is_globally_complete() {
-                        while let Some(request) = workers_for_thread.take_request(worker_index) {
-                            if let Some(diagnostic) = cancel_unadmitted_lightweight_task(request) {
-                                workers_for_thread.fail(diagnostic);
-                            }
-                        }
-                        thread::yield_now();
-                    }
+                    thread::yield_now();
                 }
-            })
+            }
+        };
+        if inline_worker {
+            debug_assert_eq!(worker_count, 1);
+            work();
+            break;
+        }
+        let spawn_result = if let Some(error) = faults.thread_spawn_error(worker_index) {
+            Err(error)
+        } else {
+            thread::Builder::new()
+                .name(format!("aura-worker-{worker_index}"))
+                .spawn(work)
         };
         match spawn_result {
             Ok(worker) => threads.push(worker),
@@ -11844,8 +11893,35 @@ where
     F: FnOnce() -> std::result::Result<Value, Diagnostic> + Send + 'static,
     C: FnOnce() + Send + 'static,
 {
+    unsafe { run_native_root_task(false, entry, forced_exit_cleanup) }
+}
+
+/// # Safety
+///
+/// Same cleanup requirements as `run_lightweight_root_task_with_forced_exit_cleanup`.
+/// A serial entry runs on its own runtime thread with no active scheduler.
+pub(crate) unsafe fn run_native_root_task<F, C>(
+    serial: bool,
+    entry: F,
+    forced_exit_cleanup: C,
+) -> std::result::Result<Value, Diagnostic>
+where
+    F: FnOnce() -> std::result::Result<Value, Diagnostic> + Send + 'static,
+    C: FnOnce() + Send + 'static,
+{
     crate::runtime_config::validate_runtime_configuration()?;
     install_lightweight_task_panic_hook();
+    // Keep the coroutine, reactor, cancellation and teardown paths. A
+    // program that cannot start children has no work for other workers.
+    if serial && std::env::var_os("AURA_WORKERS").is_none() {
+        return run_lightweight_root_task_on_coordinator(
+            LightweightWorkerCoordinator::new(1),
+            Box::new(entry),
+            Some(Box::new(forced_exit_cleanup)),
+            LightweightWorkerFaults::default(),
+            true,
+        );
+    }
     run_lightweight_root_task_on_workers(
         lightweight_worker_count()?,
         Box::new(entry),

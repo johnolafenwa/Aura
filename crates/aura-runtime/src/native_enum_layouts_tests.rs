@@ -2057,7 +2057,47 @@ fn appended_typed_variants_keep_their_own_boxes() {
         aura_direct_vec_push_in_place(list, boxed_value(variant(prefix, "Circle", vec![])));
         assert_eq!(boxes().len(), 2);
         assert_ne!(boxes()[1], first);
-        unsafe { aura_direct_release_value(list) };
+        for _ in 0..2 {
+            aura_direct_vec_push_in_place(list, unsafe { aura_direct_enum_new_typed(cell, 1) });
+        }
+        use crate::native_runtime::with_value;
+        let handles = boxes();
+        let outer = boxed_value(Value::Vec(crate::runtime_value::VecValue {
+            element_type: unsafe {
+                with_value(list, crate::native_runtime::inferred_collection_type)
+            }
+            .into(),
+            elements: crate::list_elements::ListElements::new(),
+            str_view: Default::default(),
+        }));
+        aura_direct_vec_push_in_place(outer, list);
+        let check = |value: &Value| {
+            let (_, ptr, len, _, _) = list_view_of(value);
+            let start = std::ptr::from_ref(value) as usize;
+            assert_eq!(len, 4);
+            assert!(ptr >= start && ptr + 4 * size_of::<usize>() <= start + size_of::<Value>());
+        };
+        unsafe {
+            with_value(list, |row| {
+                check(row);
+                let Value::Vec(vector) = row else {
+                    unreachable!()
+                };
+                let crate::list_elements::ListElements::Boxes(values) = &vector.elements else {
+                    unreachable!()
+                };
+                assert_eq!(
+                    values.iter().map(ElementBox::as_ptr).collect::<Vec<_>>(),
+                    handles
+                );
+            })
+        };
+        let copy = boxed_value(unsafe { value_ref(list) });
+        unsafe { aura_direct_release_value(outer) };
+        unsafe { with_value(copy, check) };
+        aura_direct_vec_push_in_place(copy, unsafe { aura_direct_enum_new_typed(cell, 1) });
+        assert_eq!(unsafe { with_value(copy, list_view_of) }.2, 5);
+        unsafe { aura_direct_release_value(copy) };
     });
 }
 
@@ -2781,8 +2821,7 @@ fn class_drop_explicit_copy_preserves_typed_variant_and_forks_payload_owner() {
     }
 }
 
-/// `Tree`: a leaf, a node of two trees, and a node of three, whose block
-/// is wider than two words.
+/// Recursion, mixed scalar and boxed fields, and the inline size boundary.
 fn tree_descriptor() -> &'static str {
     let env = LayoutEnv {
         classes: Default::default(),
@@ -2803,6 +2842,24 @@ fn tree_descriptor() -> &'static str {
                             Type::named("WordsTree"),
                             Type::named("WordsTree"),
                         ],
+                    ),
+                    (
+                        "Binary".to_string(),
+                        vec![
+                            Type::named("int64"),
+                            Type::named("WordsTree"),
+                            Type::named("WordsTree"),
+                        ],
+                    ),
+                    ("Triple".to_string(), vec![Type::named("int64"); 3]),
+                    ("Heap".to_string(), vec![Type::named("WordsTree"); 4]),
+                    ("Count".to_string(), vec![Type::named("int64")]),
+                    ("Distance".to_string(), vec![Type::named("int64")]),
+                    ("Word".to_string(), vec![Type::named("str")]),
+                    ("Label".to_string(), vec![Type::named("str")]),
+                    (
+                        "Code".to_string(),
+                        vec![Type::named("str"), Type::named("int64")],
                     ),
                 ],
             },
@@ -2854,7 +2911,27 @@ fn a_variant_of_two_payload_boxes_keeps_its_block_in_itself() {
                     .expect("the payloads fit"),
             ),
         });
-        assert!(!typed_payloads(&wide).is_inline());
+        assert!(typed_payloads(&wide).is_inline());
+        let mut binary =
+            TypedPayloads::from_values(layout, "Binary", vec![int64(0), leaf(), wide.clone()])
+                .unwrap();
+        assert!(binary.is_inline());
+        assert_eq!(
+            binary.clone().into_vec(),
+            vec![int64(0), leaf(), wide.clone()]
+        );
+        assert_eq!(binary.take(1), Some(leaf()));
+        assert!(!binary.holds_no_box(), "only the third word owns a child");
+        assert_eq!(binary.take(2), Some(wide));
+        assert!(binary.holds_no_box());
+        let triple =
+            TypedPayloads::from_values(layout, "Triple", vec![int64(0), int64(3), int64(42)])
+                .unwrap();
+        assert!(triple.is_inline());
+        assert_eq!(triple.clone().take(2), Some(int64(42)));
+        let heap = TypedPayloads::from_values(layout, "Heap", vec![leaf(); 4]).unwrap();
+        assert!(!heap.is_inline());
+        assert_eq!(heap.into_vec(), vec![leaf(); 4]);
 
         // A box that takes the variant points its view inside itself, where
         // the payload boxes lie.
@@ -2963,4 +3040,302 @@ fn a_registered_enum_layout_read_tells_a_null_cell_from_an_empty_one() {
             .expect("registered");
     let read = unsafe { registered_enum_layout(cell) }.expect("registered");
     assert!(std::ptr::eq(read, stored));
+}
+
+#[test]
+fn small_integer_variants_share_only_immutable_equal_values() {
+    use crate::native_runtime::aura_direct_enum_new_int64;
+    let layout = tree_layout(FIRST_TEST_ACCESS + 95);
+    let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+    unsafe { celled_enum_layout(cell, tree_descriptor().as_bytes(), layout.access()) }
+        .expect("registered");
+    in_task(move || {
+        let build = |index, value| unsafe { aura_direct_enum_new_int64(cell, index, value) };
+        for value in [0, 1, 42, 255] {
+            let a = build(6, value);
+            assert!(unsafe { &*a }.is_frozen());
+            assert_eq!(a, build(6, value));
+            assert_ne!(a, build(7, value));
+            assert_eq!(aura_direct_variant_payload_int64(a, 0), value);
+            assert_eq!(
+                unsafe { &*a }.list_access.load(Ordering::Acquire),
+                layout.access()
+            );
+            let taken = aura_direct_variant_take_payload(a, 0);
+            assert_eq!(unsafe { value_ref(taken) }, int64(value));
+            unsafe { aura_direct_release_value(taken) };
+            assert_eq!(aura_direct_variant_payload_int64(a, 0), value);
+        }
+        for value in [i64::MIN, -1, 256, i64::MAX] {
+            let boxed = build(6, value);
+            assert!(!unsafe { &*boxed }.is_frozen());
+            assert_eq!(aura_direct_variant_payload_int64(boxed, 0), value);
+            unsafe { aura_direct_release_value(boxed) };
+        }
+        assert!(!layout.has_single_int64(0));
+        assert!(!layout.has_single_int64(1));
+        assert!(!layout.has_single_int64(3));
+        assert!(!layout.has_single_int64(4));
+        assert!(!layout.has_single_int64(usize::MAX));
+        // A list can retain a frozen box directly. Writing the element
+        // first detaches it, leaving both the cache and other slots intact.
+        let list = boxed_value(Value::Vec(crate::runtime_value::VecValue {
+            element_type: crate::runtime_value::SharedType::from(Type::named("WordsTree")),
+            elements: crate::list_elements::ListElements::new(),
+            str_view: Default::default(),
+        }));
+        let item = build(6, 7);
+        aura_direct_vec_push_in_place(list, item);
+        aura_direct_vec_push_in_place(list, item);
+        let Value::Vec(vector) = (unsafe { &mut *(*list).value.get() }) else {
+            panic!()
+        };
+        let crate::list_elements::ListElements::Boxes(boxes) = &mut vector.elements else {
+            panic!()
+        };
+        assert_eq!(boxes[0].as_ptr(), item);
+        assert_eq!(boxes[1].as_ptr(), item);
+        *boxes[0].value_mut() = int64(100);
+        assert_ne!(boxes[0].as_ptr(), item);
+        assert_eq!(aura_direct_variant_payload_int64(boxes[1].as_ptr(), 0), 7);
+        unsafe { aura_direct_release_value(list) };
+    });
+}
+
+#[test]
+fn frozen_children_share_only_equal_fully_initialized_variants() {
+    use crate::native_runtime::{aura_direct_enum_new_children, aura_direct_enum_new_int64};
+    let layout = tree_layout(FIRST_TEST_ACCESS + 95);
+    let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+    unsafe { celled_enum_layout(cell, tree_descriptor().as_bytes(), layout.access()) }
+        .expect("registered");
+    in_task(move || {
+        let leaf = unsafe { aura_direct_enum_new_typed(cell, 0) };
+        let count = unsafe { aura_direct_enum_new_int64(cell, 6, 4) };
+        let make = |left, right| unsafe {
+            aura_direct_enum_new_children(cell, 1, [left, right].as_ptr(), 2)
+        };
+        let a = make(leaf, count);
+        let b = make(count, leaf);
+        assert_ne!(a, b);
+        assert_eq!(a, make(leaf, count));
+        assert!(unsafe { &*a }.is_frozen());
+        let parent = make(a, b);
+        assert_eq!(parent, make(a, b));
+        assert_ne!(parent, make(b, a));
+        assert_eq!(
+            unsafe { &*parent }.list_access.load(Ordering::Acquire),
+            layout.access()
+        );
+        let copy = aura_direct_variant_take_payload(parent, 0);
+        let inner = aura_direct_variant_take_payload(copy, 1);
+        assert_eq!(aura_direct_variant_payload_int64(inner, 0), 4);
+        let another = unsafe { aura_direct_own_lent_payload(a, parent) };
+        assert_eq!(unsafe { value_ref(another) }, unsafe { value_ref(a) });
+        assert_eq!(parent, make(a, b));
+        unsafe {
+            aura_direct_release_value(copy);
+            aura_direct_release_value(inner);
+            aura_direct_release_value(another);
+        }
+        // A single non-frozen child must keep ordinary ownership.
+        let big = unsafe { aura_direct_enum_new_int64(cell, 6, 500) };
+        let private = make(leaf, big);
+        assert!(!unsafe { &*private }.is_frozen());
+        let child = aura_direct_variant_take_payload(private, 1);
+        assert_eq!(aura_direct_variant_payload_int64(child, 0), 500);
+        unsafe {
+            aura_direct_release_value(private);
+            aura_direct_release_value(child);
+        }
+        // A variant with scalar fields is written by generated code after
+        // construction. It must never publish its unfinished block.
+        let mixed = unsafe { aura_direct_enum_new_children(cell, 3, [leaf, leaf].as_ptr(), 2) };
+        assert!(!unsafe { &*mixed }.is_frozen());
+        unsafe { aura_direct_release_value(mixed) };
+    });
+}
+
+#[test]
+fn frozen_children_keep_order_on_a_full_table() {
+    use crate::native_runtime::{aura_direct_enum_new_children, aura_direct_enum_new_int64};
+    let layout = tree_layout(FIRST_TEST_ACCESS + 95);
+    let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+    unsafe { celled_enum_layout(cell, tree_descriptor().as_bytes(), layout.access()) }
+        .expect("registered");
+    in_task(move || {
+        let leaf = unsafe { aura_direct_enum_new_typed(cell, 0) };
+        let mut misses = 0;
+        for i in 0..=255 {
+            let child = unsafe { aura_direct_enum_new_int64(cell, 6, i) };
+            let fields = [leaf, child, leaf];
+            let parent = unsafe { aura_direct_enum_new_children(cell, 2, fields.as_ptr(), 3) };
+            if !unsafe { &*parent }.is_frozen() {
+                misses += 1;
+            }
+            let got = aura_direct_variant_take_payload(parent, 1);
+            assert_eq!(aura_direct_variant_payload_int64(got, 0), i);
+            unsafe {
+                aura_direct_release_value(got);
+                aura_direct_release_value(parent);
+            }
+        }
+        assert!(misses >= 128);
+    });
+}
+
+#[test]
+fn frozen_children_publish_only_complete_nodes_to_other_tasks() {
+    use crate::native_runtime::{aura_direct_enum_new_children, aura_direct_enum_new_int64};
+    let layout = tree_layout(FIRST_TEST_ACCESS + 95);
+    let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+    unsafe { celled_enum_layout(cell, tree_descriptor().as_bytes(), layout.access()) }
+        .expect("registered");
+    std::thread::scope(|threads| {
+        for _ in 0..4 {
+            threads.spawn(move || {
+                in_task(move || {
+                    for i in (20..36).cycle().take(200) {
+                        let a = unsafe { aura_direct_enum_new_int64(cell, 6, i) };
+                        let b = unsafe { aura_direct_enum_new_int64(cell, 6, i + 1) };
+                        let parent =
+                            unsafe { aura_direct_enum_new_children(cell, 1, [a, b].as_ptr(), 2) };
+                        for index in 0..2 {
+                            let field = aura_direct_variant_take_payload(parent, index);
+                            assert_eq!(aura_direct_variant_payload_int64(field, 0), i + index);
+                            unsafe { aura_direct_release_value(field) };
+                        }
+                        unsafe { aura_direct_release_value(parent) };
+                    }
+                });
+            });
+        }
+    });
+}
+
+#[test]
+fn repeated_text_variants_preserve_bytes_and_detach_on_take() {
+    let layout = tree_layout(FIRST_TEST_ACCESS + 95);
+    let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+    unsafe { celled_enum_layout(cell, tree_descriptor().as_bytes(), layout.access()) }.unwrap();
+    in_task(move || {
+        let make = |index, s: &str| {
+            let field = boxed_value(text(s));
+            unsafe { aura_direct_enum_new_typed_boxes(cell, index, &field, 1) }
+        };
+        for word in ["", "a", "a\0", "héllo", "12345678"] {
+            let single = make(8, word);
+            let a = make(8, word);
+            let b = make(8, word);
+            assert_eq!(a, b);
+            assert!(unsafe { &*a }.is_frozen());
+            assert_eq!(
+                unsafe { &*b }.list_access.load(Ordering::Acquire),
+                layout.access()
+            );
+            let other = make(9, word);
+            assert_ne!(a, other);
+            for value in [a, b, other, single] {
+                let taken = aura_direct_variant_take_payload(value, 0);
+                assert_eq!(unsafe { value_ref(taken) }, text(word));
+                unsafe {
+                    aura_direct_release_value(taken);
+                    aura_direct_release_value(value);
+                }
+            }
+        }
+        for (index, word) in [(8, "123456789"), (10, "x")] {
+            for _ in 0..4 {
+                let value = make(index, word);
+                assert!(!unsafe { &*value }.is_frozen());
+                unsafe { aura_direct_release_value(value) };
+            }
+        }
+        // Exceed the table capacity and check every lookup, including
+        // misses that collide with a previously published string.
+        for _ in 0..3 {
+            for i in 0..640 {
+                let word = format!("s{i}");
+                let value = make(8, &word);
+                let item = aura_direct_variant_take_payload(value, 0);
+                assert_eq!(unsafe { value_ref(item) }, text(&word));
+                unsafe {
+                    aura_direct_release_value(item);
+                    aura_direct_release_value(value);
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn repeated_text_variants_publish_complete_strings_across_tasks() {
+    let layout = tree_layout(FIRST_TEST_ACCESS + 95);
+    let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+    unsafe { celled_enum_layout(cell, tree_descriptor().as_bytes(), layout.access()) }.unwrap();
+    std::thread::scope(|threads| {
+        for _ in 0..4 {
+            threads.spawn(move || {
+                in_task(move || {
+                    for word in ["alpha", "λ", "Ω", "beta"].into_iter().cycle().take(200) {
+                        let field = boxed_value(text(word));
+                        let parent =
+                            unsafe { aura_direct_enum_new_typed_boxes(cell, 9, &field, 1) };
+                        let child = aura_direct_variant_take_payload(parent, 0);
+                        assert_eq!(unsafe { value_ref(child) }, text(word));
+                        unsafe {
+                            aura_direct_release_value(child);
+                            aura_direct_release_value(parent);
+                        }
+                    }
+                });
+            });
+        }
+    });
+}
+
+#[test]
+fn row_blocks_group_only_the_observed_element_type_without_owning_extra_values() {
+    use crate::native_runtime::{
+        aura_direct_vec_empty_tagged, canonical_runtime_type_name, row_blocks,
+        with_direct_task_runtime_state,
+    };
+    in_task(|| {
+        let prefix = "RowBlocks";
+        let layout = layout(prefix, FIRST_TEST_ACCESS + 99);
+        let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+        unsafe { celled_enum_layout(cell, descriptor(prefix).as_bytes(), layout.access()) }
+            .expect("registered");
+        let shape = Type::named(format!("{prefix}Shape"));
+        let row_type = Type::Named("list".into(), vec![shape]);
+        let empty = |ty: Type| {
+            let name = canonical_runtime_type_name(&ty);
+            let tag = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            aura_direct_vec_empty_tagged(&tag, name.as_ptr(), name.len())
+        };
+        let entries =
+            || with_direct_task_runtime_state(|state| state.owned_values().entries().len());
+        let before = entries();
+        let rows = empty(Type::Named("list".into(), vec![row_type.clone()]));
+        for step in 0..160 {
+            let row = empty(row_type.clone());
+            assert_eq!(entries(), before + 2);
+            if step == 1 {
+                let spares = row_blocks::remaining();
+                assert!(spares > 0);
+                let other = empty(Type::Named("list".into(), vec![Type::named("str")]));
+                assert_eq!(row_blocks::remaining(), spares);
+                unsafe { aura_direct_release_value(other) };
+            }
+            aura_direct_vec_push_in_place(row, unsafe { aura_direct_enum_new_typed(cell, 1) });
+            aura_direct_vec_push_in_place(rows, row);
+            assert_eq!(entries(), before + 1);
+        }
+        assert_eq!(
+            unsafe { crate::native_runtime::with_value(rows, list_view_of) }.2,
+            160
+        );
+        unsafe { aura_direct_release_value(rows) };
+        assert_eq!(entries(), before);
+    });
 }

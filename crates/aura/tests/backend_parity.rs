@@ -104,7 +104,7 @@ fn command_output_with_timeout(mut command: Command, timeout: Duration) -> std::
                 .wait_with_output()
                 .expect("timed-out parity output should collect");
             panic!(
-                "command timed out after {timeout:?}; stderr was:\n{}",
+                "{command:?} timed out after {timeout:?}; stderr was:\n{}",
                 String::from_utf8_lossy(&output.stderr)
             );
         }

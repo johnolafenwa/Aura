@@ -1536,7 +1536,7 @@ fn an_invalid_c_writeback_releases_its_array_with_the_failed_task() {
         panic!("the corrupt boolean should trap")
     }
     let diagnostic =
-        super::super::run_direct_root_task(fail).expect_err("the C writeback should trap");
+        super::super::run_direct_root_task(fail, false).expect_err("the C writeback should trap");
     assert_eq!(diagnostic.code, "AU4001");
     assert!(
         FREED.load(Ordering::Relaxed),

@@ -1,0 +1,42 @@
+import regex
+
+
+def edited(words: list[str]) -> list[str]:
+    requires words.len() > 0
+    ensures result.len() == words.len()
+    mut copy = words.copy()
+    copy[0] = "changed"
+    copy.sort()
+    copy.reverse()
+    return copy
+
+
+def main():
+    match regex.compile(r"(?P<letter>[βa])(?P<number>[0-9])?"):
+        case Result.Ok(pattern):
+            words = pattern.find_all("β3aβ")
+            print("|".join(words))
+            if words.len() > 0:
+                other = edited(words)
+                print("|".join(other))
+                print("|".join(words))
+                print(words[0].len())
+                print(words[-1])
+            print("|".join(pattern.split("🐈β3aβ!")))
+            print("|".join(pattern.find_all("")))
+            match pattern.captures("β"):
+                case regex.Captures as groups:
+                    match groups.name("letter"):
+                        case str as text:
+                            print(text)
+                        case None:
+                            print("missing")
+                    match groups.get(2):
+                        case str as text:
+                            print(text)
+                        case None:
+                            print("absent")
+                case None:
+                    print("no match")
+        case Result.Err(regex.Error.Invalid(message)):
+            print(message)

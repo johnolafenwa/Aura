@@ -1,6 +1,37 @@
 # Task Board
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
+
+## 0.20 Native Performance (complete)
+
+- Target: optimize ordinary Aura programs on `codex/0.20-optimization`
+  from the 0.19 source cutoff `d99a2145`. Preserve checked arithmetic,
+  proof obligations, ownership and diagnostics.
+- Done: fuse scalar generator reductions, prove bounded sums, group
+  private rows and use compact representations for enums, lists and
+  dictionaries. Borrow string views and append dictionary text directly
+  to private joins. The [work note](2026-12-30-native-performance.md)
+  records the changes, alternatives and checks.
+- The [final comparison](2026-12-31-performance-results.md) at
+  `9205352f` matched all outputs. Across 34 programs, Aura took
+  0.850 times checked Rust and 0.838 times release Rust at the
+  median, with 27 and 24 wins. Median time was 0.697 times the
+  cutoff. The largest Rust ratios were 1.839 and 1.736. The
+  generator measured 0.987 times its plain loop in paired runs.
+- Verification: all 44 operation probes matched checked Rust. All
+  3,452 compiler tests passed before the dictionary join work.
+  Sixteen focused compiler tests, 41 representation tests and
+  12 benchmark tests passed. Both native modes agreed with MIR on
+  3,468 local joins and 320 dictionary results. All 2,079 runtime
+  tests and ten backtrace tests passed.
+- The [stack experiment](2026-12-31-seeded-stacks.md) found a saving
+  for private stacks that call `is_empty()`. The broader trial slowed
+  spreadsheet recalculation and was dropped. All 32 focused compiler
+  tests passed.
+- The interpreter trials and broker scheduling checks are complete.
+  The branch excludes the build-specific dictionary prototype.
+  The report records the scheduling effect and the remaining work
+  needed for a portable dictionary implementation.
 
 ## Release 0.19.0-preview (in progress)
 

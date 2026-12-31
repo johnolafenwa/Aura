@@ -1343,3 +1343,137 @@ fn clearing_an_unshared_list_of_values_keeps_modest_room_and_nothing_else() {
     numbers.push(int(3));
     assert_eq!(numbers.get(0).map(Cow::into_owned), Some(int(3)));
 }
+
+#[test]
+fn short_box_rows_move_into_the_list_and_spill_without_copying_elements() {
+    let mut list = ListElements::new();
+    let mut handles = Vec::new();
+    for i in 0..4 {
+        let element = ElementBox::new(int(i));
+        handles.push(element.as_ptr());
+        list.push_box(element);
+    }
+    let shared = list.clone();
+    assert!(!list.pack_box_row());
+    drop(shared);
+    assert!(list.pack_box_row());
+    let check = |list: &ListElements| {
+        let (form, ptr, len, _) = list.view();
+        assert_eq!(form, ListForm::Boxes);
+        let base = std::ptr::from_ref(list) as usize;
+        assert!(ptr >= base && ptr + len * size_of::<usize>() <= base + size_of::<ListElements>());
+        assert_eq!(list.to_vec(), (0..4).map(int).collect::<Vec<_>>());
+    };
+    check(&list);
+    let mut copy = list.clone();
+    check(&copy);
+    copy.replace(2, int(100));
+    copy.reverse();
+    assert_eq!(copy.remove(1), int(100));
+    assert_eq!(copy.to_vec(), vec![int(3), int(1), int(0)]);
+    check(&list);
+    for (i, original) in handles.iter().enumerate() {
+        assert_eq!(list.lend(i).unwrap().as_ptr(), *original);
+    }
+    list.push_box(ElementBox::new(int(4)));
+    assert!(!list.pack_box_row());
+    assert_eq!(list.to_vec(), (0..5).map(int).collect::<Vec<_>>());
+    for (i, original) in handles.iter().enumerate() {
+        assert_eq!(list.lend(i).unwrap().as_ptr(), *original);
+    }
+    for len in 0..=4 {
+        let mut row = ListElements::new();
+        for i in 0..len {
+            row.push_box(ElementBox::new(int(i)));
+        }
+        assert_eq!(row.pack_box_row(), len != 0);
+        assert_eq!(row.into_vec(), (0..len).map(int).collect::<Vec<_>>());
+    }
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(size_of::<Value>(), 64);
+}
+
+#[test]
+fn packed_text_lists_keep_unicode_order_and_detach_before_edits() {
+    let inputs = [
+        "",
+        "a\0b",
+        "🌿",
+        "ß",
+        "longer than one inline string in an Aura value 🚣",
+    ];
+    let mut list = ListElements::texts(
+        inputs
+            .iter()
+            .copied()
+            .map(crate::text::Text::from)
+            .collect(),
+    );
+    let snapshot = list.clone();
+    let expected = inputs.iter().map(|s| Value::string(*s)).collect::<Vec<_>>();
+    assert_eq!(list.form(), ListForm::Texts);
+    assert_eq!(list.view(), (ListForm::Values, 0, inputs.len(), 0));
+    assert_eq!(exact_list(&list), exact(&expected));
+    assert_eq!(list.iter().nth(1).unwrap().as_ref(), &expected[1]);
+    assert_eq!(list.iter().nth_back(2).unwrap().as_ref(), &expected[2]);
+    assert_eq!(list.iter().next_back().unwrap().as_ref(), &expected[4]);
+    assert_eq!(list.get(4).unwrap().as_ref(), &expected[4]);
+    assert_eq!(list.get(5), None);
+    assert!(list.value_refs().is_none());
+    assert!(list.scalars(ListForm::Uint8).is_none());
+
+    assert_eq!(list.replace(2, Value::string("abc")), expected[2]);
+    list.insert(2, Value::string("é"));
+    assert_eq!(list.remove(3), Value::string("abc"));
+    list.push(Value::string("next"));
+    assert_eq!(list.pop(), Some(Value::string("next")));
+    list.swap(1, 3);
+    list.reverse();
+    let middle = list.take_range(1, 4);
+    assert_eq!(middle.form(), ListForm::Texts);
+    assert_eq!(list.form(), ListForm::Texts);
+    list.append(middle);
+    assert_eq!(list.form(), ListForm::Texts);
+    let shuffled = [&inputs[4], &inputs[0], &inputs[1], &"é", &inputs[3]];
+    assert_eq!(
+        list.to_vec(),
+        shuffled
+            .into_iter()
+            .map(|s| Value::string(*s))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(snapshot.to_vec(), expected);
+    assert!(list.lend(2).is_some());
+    assert_eq!(list.form(), ListForm::Boxes);
+    let mut mixed = snapshot.clone();
+    mixed.push(int(2));
+    assert_eq!(mixed.form(), ListForm::Values);
+    assert_eq!(mixed.pop(), Some(int(2)));
+    assert_eq!(snapshot.into_vec(), expected);
+}
+
+#[test]
+fn packed_text_lists_have_no_scalar_view_or_scalar_conversion() {
+    let mut ordinary = ListElements::from(vec![Value::string("unchanged")]);
+    assert!(ordinary.in_scalar_form(ListForm::Texts).is_none());
+    assert!(ordinary.scalars_mut(ListForm::Texts).is_none());
+    assert_eq!(ordinary.form(), ListForm::Values);
+    let mut packed = ListElements::texts(vec!["word".into()]);
+    assert!(packed.scalars(ListForm::Texts).is_none());
+    assert!(packed.scalars_mut(ListForm::Texts).is_none());
+    assert_eq!(packed.to_vec(), vec![Value::string("word")]);
+}
+
+#[test]
+fn packed_text_lists_sort_by_value_and_stably_as_keys() {
+    use crate::list_sort::{sort_elements, sort_elements_by_keys};
+    let mut words = ListElements::texts(vec!["β".into(), "a".into(), "β".into(), "".into()]);
+    let mut ids = ListElements::from(vec![int(0), int(1), int(2), int(3)]);
+    sort_elements_by_keys(&mut ids, &words, true).unwrap();
+    assert_eq!(ids.to_vec(), vec![int(0), int(2), int(1), int(3)]);
+    sort_elements(&mut words, false).unwrap();
+    assert_eq!(words.to_vec(), ["", "a", "β", "β"].map(Value::string));
+    sort_elements_by_keys(&mut words, &ids, false).unwrap();
+    assert_eq!(words.to_vec(), ["", "β", "a", "β"].map(Value::string));
+    assert_eq!(words.form(), ListForm::Texts);
+}

@@ -1,0 +1,13 @@
+def make(n: int64) -> list[int64]:
+    mut data: list[int64] = []
+    mut turn = 0
+    while data.len() < n and turn < 6:
+        turn += 1
+        for _ in range(min(2, n - data.len())):
+            data.append(turn)
+    return data
+
+def main():
+    print(make(5))
+    print(make(0))
+    print(make(12))
