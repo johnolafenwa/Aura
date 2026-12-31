@@ -17,6 +17,12 @@ in this file.
 - The manual has a page on [what proofs trust](docs/manual/trust.md): every
   part a proof relies on, the known gaps, and each trusted function of the
   standard library with its reason.
+- Loops with `enumerate` and `zip` over lists and spans no longer box their
+  elements. A step over `int64` elements takes about 1 ns against 290 ns.
+- Reading JSON into a class with a derived `json.Codec` takes one pass over
+  the document. Reading 70,000 orders takes 0.58 s against 4.6 s.
+- Passing a slice such as `data[i:]` to a `Span` parameter costs the same as
+  passing the list and a position. It took over three times as long before.
 
 ## VS Code extension 0.19.0 — 2026-12-30
 

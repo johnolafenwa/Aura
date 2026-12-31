@@ -418,7 +418,7 @@ fn typed_parts(document: &JsonNode, shape: &str) -> Option<Parts> {
 fn list(element_type: &str, elements: Option<ListElements>) -> Value {
     Value::Vec(VecValue {
         element_type: SharedType::named(element_type),
-        elements: elements.unwrap_or_else(ListElements::new),
+        elements: elements.unwrap_or_default(),
         str_view: Default::default(),
     })
 }
