@@ -1452,10 +1452,38 @@ impl FunctionCompiler<'_> {
             || self
                 .instance_list_slot(&DirectType::Opaque(built))?
                 .is_none()
+            || !self.places_every_field(class_name, &class)?
         {
             return Ok(false);
         }
         self.deferred_instance = Some((target.clone(), class_name.clone(), fields.clone()));
+        Ok(true)
+    }
+
+    /// Whether generated code can write each field of `class` into the
+    /// class's block. It cannot write a field that keeps a class or tuple
+    /// with a box, such as one with a `str` field, inside the block.
+    fn places_every_field(
+        &mut self,
+        class_name: &str,
+        class: &MirClass,
+    ) -> std::result::Result<bool, String> {
+        let Some(record) = self
+            .plain_records
+            .class_record(&Type::named(class_name), self.builder.module())?
+        else {
+            return Ok(false);
+        };
+        for field in &class.fields {
+            let field_ty = ensure_direct_type(
+                &field.ty,
+                &self.classes,
+                &format!("field `{}` on class `{class_name}`", field.name),
+            )?;
+            if record.slot(&[field.name.as_str()], &field_ty).is_none() {
+                return Ok(false);
+            }
+        }
         Ok(true)
     }
 
@@ -2014,6 +2042,10 @@ impl FunctionCompiler<'_> {
         let DirectType::PlainClass(class) = ty else {
             return Ok(None);
         };
+        // A boxed tuple holds its values one by one, not a block.
+        if class.is_tuple() {
+            return Ok(None);
+        }
         let Some(record) = self
             .plain_records
             .class_record(&Type::named(&class.class_name), self.builder.module())?

@@ -4539,6 +4539,7 @@ impl MirRuntime {
                 projection,
                 mutable,
                 span,
+                ..
             } => {
                 let selector = self.evaluate_operand(selector, env)?;
                 env.begin_element_loan(loan, source, selector, projection, *mutable, *span)?;

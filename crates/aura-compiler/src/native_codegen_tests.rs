@@ -526,11 +526,16 @@ fn adr0038_direct_tuple_place_errors_reach_codegen_after_constructor_setup() {
         }],
     };
 
-    for (projection, expected) in [
-        ("not_an_index", "is not a fixed position"),
-        ("9", "has no element at index 9"),
+    // A tuple of numbers is a record, so its positions are fields. A tuple
+    // with a `str` is a box, read by position.
+    for (second, projection, expected) in [
+        ("bool", "not_an_index", "does not know field `not_an_index`"),
+        ("bool", "9", "does not know field `9`"),
+        ("str", "not_an_index", "is not a fixed position"),
+        ("str", "9", "has no element at index 9"),
     ] {
         let mut function = base.clone();
+        function.params[0].ty = Type::Tuple(vec![Type::named("int64"), Type::named(second)]);
         function.blocks[0].instructions = vec![Instruction::Assign {
             target: "result".to_string(),
             value: Rvalue::Use(Operand::Place(format!("pair.{projection}"))),
@@ -2405,6 +2410,84 @@ def main() -> None:
             .iter()
             .all(|name| !name.contains("aura_host_math_") && !name.contains("arg_buffer")),
         "integer math should keep its inputs and outputs in words: {symbols:?}"
+    );
+}
+
+#[test]
+fn float_math_passes_words_to_the_runtime() {
+    let source = r#"
+import math
+
+def float_math(x: float64, y: float64) -> float64:
+    return math.sin(x) + math.exp(x) + math.log(y) + math.hypot(x, y) + math.atan2(x, y) + x ** y
+
+def in_line(x: float64) -> float64:
+    if math.is_nan(x) or not math.is_finite(x):
+        return 0.0
+    return math.sqrt(x) + math.copysign(x, 1.0) + math.floor(x).to_float()
+
+def main() -> None:
+    print(float_math(2.0, 3.0) + in_line(2.0))
+"#;
+    let mir = lower_source_to_mir(source).expect("float math lowers");
+    let object = emit_unoptimized_object(&mir).expect("float math compiles");
+    let symbols = object_function_referenced_symbols(&object, "aura_fn_float_math");
+    for expected in ["sin", "exp", "log", "hypot", "atan2"] {
+        assert!(
+            symbols
+                .iter()
+                .any(|name| name.ends_with(&format!("aura_direct_math_{expected}"))),
+            "{expected}: {symbols:?}"
+        );
+    }
+    assert!(symbols
+        .iter()
+        .any(|name| name.ends_with("aura_direct_float_power")));
+    for function in ["aura_fn_float_math", "aura_fn_in_line"] {
+        let symbols = object_function_referenced_symbols(&object, function);
+        assert!(
+            symbols
+                .iter()
+                .all(|name| !name.contains("aura_host_math_") && !name.contains("box_f64")),
+            "{function} should keep its floats in registers: {symbols:?}"
+        );
+    }
+}
+
+#[test]
+fn wide_integers_stay_in_words() {
+    let source = r#"
+def mix(a: uint128, b: uint128, n: int64) -> uint128:
+    mut total = a
+    for i in range(n):
+        total = ((total * 3 + b) ^ (i as uint128)) >> 1
+        if total > b:
+            total = total % b + total // 7 - 1
+    return total
+
+def signed(a: int128, b: int128) -> int128:
+    return max(a, b) + min(a, -b) * abs(a)
+
+def main() -> None:
+    print(mix(5, 9, 3))
+    print(signed(-5, 9))
+"#;
+    let mir = lower_source_to_mir(source).expect("wide integers lower");
+    let ir = {
+        let validated = super::validated_for_emission(&mir).expect("MIR validates");
+        super::NativeCodegen::with_validated_loans(&validated, "<test>", source)
+            .expect("codegen initializes")
+            .emit_ir()
+            .expect("LLVM IR emits")
+    };
+    assert!(ir.contains("i128"), "arithmetic should use 128-bit words");
+    let object = emit_unoptimized_object(&mir).expect("wide integers compile");
+    let symbols = object_function_referenced_symbols(&object, "aura_fn_mix");
+    assert!(
+        symbols
+            .iter()
+            .any(|name| name.ends_with("aura_direct_wide_divide")),
+        "{symbols:?}"
     );
 }
 
@@ -12987,7 +13070,10 @@ fn native_codegen_constructor_initializes_runtime_function_surface() {
 
     assert_eq!(codegen.program_path, "/tmp/direct_constructor.au");
     assert!(codegen.program_source.contains("return 0"));
-    assert!(codegen.classes.is_empty());
+    // Only the records of the 128-bit integers, which no program declares.
+    let mut classes: Vec<_> = codegen.classes.keys().map(String::as_str).collect();
+    classes.sort_unstable();
+    assert_eq!(classes, ["int128", "uint128"]);
     assert!(codegen.method_receivers.is_empty());
     assert!(codegen.string_data.is_empty());
     assert!(codegen.functions.contains_key("main"));
@@ -15220,10 +15306,10 @@ def main():
         r#"
 class Spot:
     name: str
-    pos: (int64, int64)
+    pos: (int64, str)
 
 def spot(name: own str) -> Spot:
-    return Spot(name=name, pos=(4, 5))
+    return Spot(name=name, pos=(4, "n"))
 
 def main():
     print(spot("s"))
@@ -15318,11 +15404,11 @@ def main():
         r#"
 class Spot:
     name: str
-    pos: (int64, int64)
+    pos: (int64, str)
     tags: list[str]
 
 def spot(name: own str) -> Spot:
-    return Spot(name=name, pos=(1, 2), tags=[])
+    return Spot(name=name, pos=(1, "n"), tags=[])
 
 def main():
     print(spot("s").name)

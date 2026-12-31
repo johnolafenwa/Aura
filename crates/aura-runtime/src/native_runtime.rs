@@ -128,6 +128,8 @@ mod class_layouts;
 mod element_boxes;
 #[path = "native_enum_layouts.rs"]
 mod enum_layouts;
+#[path = "native_float_math.rs"]
+pub mod float_math;
 #[path = "native_foreign_calls.rs"]
 pub mod foreign_calls;
 #[path = "native_frame_stack.rs"]
@@ -148,6 +150,8 @@ mod union_payloads;
 #[cfg_attr(not(test), allow(dead_code))]
 #[path = "native_typed_layout.rs"]
 mod typed_layout;
+#[path = "native_wide_integers.rs"]
+pub mod wide_integers;
 
 use typed_layout::{celled_plain_layout, registered_plain_layout};
 pub use typed_layout::{
@@ -1240,6 +1244,8 @@ pub(crate) fn refresh_direct_stack_limit() {
 }
 
 fn clear_direct_task_runtime_states() {
+    // A boundary still active would count itself out in freed memory.
+    debug_assert_eq!(current_rust_boundary_depth(), 0);
     let stale = DIRECT_TASK_RUNTIME_STATES.with(|states| states.borrow_mut().take_all());
     for state in stale.into_values() {
         release_direct_task_runtime_state(state);
@@ -4691,6 +4697,10 @@ pub const DYNAMIC_HOST_ABI: &[DynamicHostAbi] = &[
         params: &[owned("value")],
     },
     DynamicHostAbi {
+        name: crate::json_typed_parts::TYPED_PARTS,
+        params: &[borrowed("value"), borrowed("shape")],
+    },
+    DynamicHostAbi {
         name: "bytes::hex_encode",
         params: &[borrowed("value")],
     },
@@ -5782,6 +5792,15 @@ fn direct_json_into_array(args: &DirectHostArgBuffer) -> std::result::Result<Val
             None => optional_absent(member),
         },
     )
+}
+
+fn direct_json_typed_parts(args: &DirectHostArgBuffer) -> std::result::Result<Value, Diagnostic> {
+    let name = crate::json_typed_parts::TYPED_PARTS;
+    args.with_borrow(name, 0, |value| {
+        args.with_borrow(name, 1, |shape| {
+            crate::json_typed_parts::typed_parts_value(value, shape)
+        })
+    })
 }
 
 fn direct_json_into_object(args: &DirectHostArgBuffer) -> std::result::Result<Value, Diagnostic> {
@@ -7288,8 +7307,10 @@ pub extern "C-unwind" fn aura_direct_runtime_init(
     // allocator would merge all of them first. Set it up while the heap is
     // empty.
     let _ = std::io::stdout();
+    // A runtime boundary counts itself in the task's state, so the states go
+    // before one begins.
+    clear_direct_task_runtime_states();
     task_runtime_boundary(|| {
-        clear_direct_task_runtime_states();
         clear_direct_module_constants();
         let _ = DIRECT_PROGRAM_SOURCE.set(ProgramSourceContext {
             path: decode_bytes(path_ptr, path_len),
@@ -24282,6 +24303,7 @@ host_builtin_entries! {
     borrowed "json::into_string" => aura_host_json_into_string(direct_json_into_string);
     borrowed "json::into_array" => aura_host_json_into_array(direct_json_into_array);
     borrowed "json::into_object" => aura_host_json_into_object(direct_json_into_object);
+    borrowed "json::__aura_typed_parts" => aura_host_json_typed_parts(direct_json_typed_parts);
     borrowed "bytes::hex_encode" => aura_host_bytes_hex_encode(|args| direct_bytes_unary("bytes::hex_encode", args, host_builtins::host_bytes_hex_encode_ref));
     borrowed "bytes::hex_decode" => aura_host_bytes_hex_decode(|args| direct_bytes_unary("bytes::hex_decode", args, host_builtins::host_bytes_hex_decode_ref));
     borrowed "bytes::base64_encode" => aura_host_bytes_base64_encode(|args| direct_bytes_unary("bytes::base64_encode", args, host_builtins::host_bytes_base64_encode_ref));

@@ -322,3 +322,64 @@ fn box_lending_loans_lend_whole_elements_of_local_lists() {
     // `row[pick]` begins on the loan of `rows[pick]`.
     assert_eq!(lending("nested", true), 0);
 }
+
+/// A callable value borrows an argument its contract borrows, unless it
+/// changes what it captures. The loan of a sort whose key captures a value
+/// is followed, with the reference its call takes.
+#[test]
+fn callable_values_borrow_the_loans_they_are_passed() {
+    use super::{native_element_loans, value_borrowed_operands};
+    use crate::mir::{Instruction, Operand};
+    let module = lower_source_to_mir(
+        r#"
+class Row:
+    rank: int64
+    name: str
+
+def main():
+    mut rows = [Row(rank=2, name="b"), Row(rank=1, name="a")]
+    offset = len(rows)
+    rows.sort(key=lambda row: row.rank + offset)
+    print(rows[0].name)
+"#,
+    )
+    .expect("the source should lower");
+    let main = module
+        .functions
+        .iter()
+        .find(|function| function.name == "main")
+        .expect("main should lower");
+    let local_type = |name: &str| {
+        main.local_types
+            .iter()
+            .find(|local| local.name == name)
+            .map(|local| &local.ty)
+    };
+    let borrowed = main
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .flat_map(|instruction| value_borrowed_operands(instruction, local_type))
+        .collect::<Vec<_>>();
+    let [Operand::Place(loan)] = borrowed[..] else {
+        panic!("one loan passed to the key: {borrowed:?}");
+    };
+    assert!(main
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .any(|instruction| matches!(
+            instruction,
+            Instruction::BeginElementLoan { loan: begun, .. } if begun == loan
+        )));
+    let (uses, _) = native_element_loans(
+        main,
+        |instruction| value_borrowed_operands(instruction, local_type),
+        |_| false,
+        |_| false,
+    );
+    assert!(uses.contains_key(loan));
+    // With no type to say what the callee borrows, nothing is followed.
+    let (uses, _) = native_element_loans(main, |_| Vec::new(), |_| false, |_| false);
+    assert!(!uses.contains_key(loan));
+}

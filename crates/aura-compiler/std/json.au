@@ -150,6 +150,91 @@ public def __tuple_items(
             return Result.Err(error)
 
 
+# The parts of a value that fits `shape`, or four empty lists. A derived
+# decoder pops them in the order it builds the value.
+public def __typed_parts(
+    value: json.Value,
+    shape: str,
+) -> (list[int64], list[float64], list[str], list[json.Value]):
+    return json.__aura_typed_parts(value, shape)
+
+
+# A generated reader takes each part from the end of its list. A document
+# that fits its shape gives a part for every read, so the values for an
+# empty list or a number out of range are never used. They let the readers
+# be proved instead of trusted.
+
+
+public def __next_int64(ints: mut list[int64]) -> int64:
+    if ints.len() == 0:
+        return 0
+    return ints.pop()
+
+
+public def __next_int8(ints: mut list[int64]) -> int8:
+    number = __next_int64(ints)
+    if number < -128 or number > 127:
+        return 0
+    return number as int8
+
+
+public def __next_int16(ints: mut list[int64]) -> int16:
+    number = __next_int64(ints)
+    if number < -32768 or number > 32767:
+        return 0
+    return number as int16
+
+
+public def __next_int32(ints: mut list[int64]) -> int32:
+    number = __next_int64(ints)
+    if number < -2147483648 or number > 2147483647:
+        return 0
+    return number as int32
+
+
+public def __next_uint8(ints: mut list[int64]) -> uint8:
+    number = __next_int64(ints)
+    if number < 0 or number > 255:
+        return 0
+    return number as uint8
+
+
+public def __next_uint16(ints: mut list[int64]) -> uint16:
+    number = __next_int64(ints)
+    if number < 0 or number > 65535:
+        return 0
+    return number as uint16
+
+
+public def __next_uint32(ints: mut list[int64]) -> uint32:
+    number = __next_int64(ints)
+    if number < 0 or number > 4294967295:
+        return 0
+    return number as uint32
+
+
+public def __next_float64(floats: mut list[float64]) -> float64:
+    if floats.len() == 0:
+        return 0.0
+    return floats.pop()
+
+
+public def __next_float32(floats: mut list[float64]) -> float32:
+    return __next_float64(floats) as float32
+
+
+public def __next_str(texts: mut list[str]) -> str:
+    if texts.len() == 0:
+        return ""
+    return texts.pop()
+
+
+public def __next_value(values: mut list[json.Value]) -> json.Value:
+    if values.len() == 0:
+        return json.Value.Null
+    return values.pop()
+
+
 public def __entries(
     value: own json.Value
 ) -> Result[list[(str, json.Value)], DecodeError]:

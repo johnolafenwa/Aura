@@ -248,7 +248,44 @@ fn is_integer_literal_expr(expr: &Expr) -> bool {
             op: UnaryOp::Neg,
             expr: inner,
         } => matches!(inner.kind, ExprKind::Int(_)),
+        // `1 if ready else 0` takes the type its context gives, as each of
+        // its literals does.
+        ExprKind::Conditional {
+            then_expr,
+            else_expr,
+            ..
+        } => is_integer_literal_expr(then_expr) && is_integer_literal_expr(else_expr),
         _ => false,
+    }
+}
+
+/// An expression of integer literals alone, such as `(1 << 8)`. On the right
+/// of an integer the checker gives it that integer's type.
+fn is_integer_constant_expr(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Group(inner) => is_integer_constant_expr(inner),
+        ExprKind::Unary {
+            op: UnaryOp::Neg | UnaryOp::BitNot,
+            expr: inner,
+        } => is_integer_constant_expr(inner),
+        ExprKind::Binary { op, left, right } => {
+            matches!(
+                op,
+                BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::FloorDiv
+                    | BinaryOp::Mod
+                    | BinaryOp::Pow
+                    | BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::Shl
+                    | BinaryOp::Shr
+            ) && is_integer_constant_expr(left)
+                && is_integer_constant_expr(right)
+        }
+        _ => is_integer_literal_expr(expr),
     }
 }
 
@@ -490,6 +527,10 @@ fn adjusted_binary_operand_types(
         // `//` through trait dispatch.
         return (left_ty, right_ty);
     }
+    if crate::call::list_binary_result_type(BinaryOp::Mul, &left_ty, &right_ty).is_some() {
+        // `[0] * 16`: the count is a number of its own, not a list.
+        return (left_ty, right_ty);
+    }
     if left_ty != right_ty {
         if is_integer_literal_expr(left_expr) && is_float_type(&right_ty) {
             left_ty = right_ty.clone();
@@ -497,7 +538,11 @@ fn adjusted_binary_operand_types(
             right_ty = left_ty.clone();
         } else if is_integer_literal_expr(left_expr) || is_float_literal_expr(left_expr) {
             left_ty = right_ty.clone();
-        } else if is_integer_literal_expr(right_expr) || is_float_literal_expr(right_expr) {
+        } else if is_integer_literal_expr(right_expr)
+            || is_float_literal_expr(right_expr)
+            || (is_integer_constant_expr(right_expr)
+                && crate::sema::integer_type_bounds(&left_ty).is_some())
+        {
             right_ty = left_ty.clone();
         } else if is_literal_arithmetic_expr(left_expr) && is_numeric_type(&right_ty) {
             left_ty = right_ty.clone();
@@ -1091,6 +1136,9 @@ pub enum Instruction {
         projection: String,
         mutable: bool,
         span: Span,
+        /// As `BeginElementLoan::proved`: native code makes no check.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        proved: bool,
     },
     ReadLoan {
         target: String,
@@ -6197,6 +6245,82 @@ fn callable_suffix_covers(marker_suffix: &str, expected: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('.'))
 }
 
+/// Names the elements of a container together in both maps, as
+/// [`container_mutation_callables`] names them, where the maps name
+/// different elements of it. A loop that grows a list written with its
+/// first elements reaches its header with each element named by its
+/// position on the way in, and with one name for them all on the way back.
+/// Two lists of different lengths meet the same way. The positions of a
+/// tuple are the same in both maps, so they keep their own names.
+fn name_elements_together(
+    left: &mut BTreeMap<String, ValidatedCallable>,
+    right: &mut BTreeMap<String, ValidatedCallable>,
+) {
+    // An outer container's name changes the names of the ones inside it,
+    // so each pass takes the outermost.
+    while let Some(container) = differing_container(left, right) {
+        for map in [&mut *left, &mut *right] {
+            let mut together = BTreeMap::<String, Vec<ValidatedCallable>>::new();
+            map.retain(|place, callable| {
+                let Some((_, rest)) = container_element_key_and_suffix(place, &container) else {
+                    return true;
+                };
+                together
+                    .entry(format!("{container}.{ANY_ELEMENT_PROJECTION}{rest}"))
+                    .or_default()
+                    .push(callable.clone());
+                false
+            });
+            map.extend(
+                together
+                    .into_iter()
+                    .map(|(place, callables)| (place, merge_validated_callables(callables.iter()))),
+            );
+        }
+    }
+}
+
+/// The outermost container both maps name elements of, but not the same
+/// elements.
+fn differing_container(
+    left: &BTreeMap<String, ValidatedCallable>,
+    right: &BTreeMap<String, ValidatedCallable>,
+) -> Option<String> {
+    let elements = |map: &BTreeMap<String, ValidatedCallable>| {
+        let mut elements = BTreeMap::<String, BTreeSet<String>>::new();
+        for place in map.keys() {
+            for (at, _) in place.match_indices('.') {
+                let key = place[at + 1..].split('.').next().unwrap_or_default();
+                if callable_segment_is_element_key(key) {
+                    elements
+                        .entry(place[..at].to_string())
+                        .or_default()
+                        .insert(key.to_string());
+                }
+            }
+        }
+        elements
+    };
+    let right = elements(right);
+    elements(left)
+        .into_iter()
+        .filter(|(container, keys)| right.get(container).is_some_and(|other| other != keys))
+        .map(|(container, _)| container)
+        .min_by_key(String::len)
+}
+
+/// The name a place written with fields and constant positions starts from.
+fn stable_place_root(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Name(name) => Some(name),
+        ExprKind::Group(inner) => stable_place_root(inner),
+        ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
+            stable_place_root(object)
+        }
+        _ => None,
+    }
+}
+
 /// Merges the callable identities of two control-flow predecessors. Equal
 /// identities survive; distinct identities merge by contract or poison; an
 /// identity present on only one side is poisoned unless the other side
@@ -6205,6 +6329,14 @@ fn merge_authoritative_callable_maps(
     left: &BTreeMap<String, ValidatedCallable>,
     right: &BTreeMap<String, ValidatedCallable>,
 ) -> BTreeMap<String, ValidatedCallable> {
+    let mut together;
+    let (left, right) = if left.keys().eq(right.keys()) {
+        (left, right)
+    } else {
+        together = (left.clone(), right.clone());
+        name_elements_together(&mut together.0, &mut together.1);
+        (&together.0, &together.1)
+    };
     let empties = |map: &BTreeMap<String, ValidatedCallable>| {
         map.iter()
             .filter(|(_, callable)| callable_container_is_empty_marker(callable))
@@ -6440,21 +6572,23 @@ fn container_mutation_callables(
     if incoming_is_neutral {
         incoming.clear();
     }
-    let suffixes = existing
-        .keys()
-        .chain(incoming.keys())
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    let mut replacements = Vec::new();
-    for rest in suffixes {
-        let callable = match (existing.get(&rest), incoming.get(&rest)) {
-            (Some(kept), Some(added)) => merge_validated_callables(kept.iter().chain(added)),
-            (Some(kept), None) if incoming.is_empty() => merge_validated_callables(kept.iter()),
-            (None, Some(added)) if existing.is_empty() => merge_validated_callables(added.iter()),
-            _ => unknown_validated_callable(),
-        };
-        replacements.push((format!(".{ANY_ELEMENT_PROJECTION}{rest}"), callable));
-    }
+    let merged = |elements: BTreeMap<String, Vec<ValidatedCallable>>| {
+        elements
+            .into_iter()
+            .map(|(rest, callables)| (rest, merge_validated_callables(callables.iter())))
+            .collect::<BTreeMap<_, _>>()
+    };
+    // The elements already there and the ones added meet as two ways into
+    // a block do.
+    let elements = match (merged(existing), merged(incoming)) {
+        (kept, added) if added.is_empty() => kept,
+        (kept, added) if kept.is_empty() => added,
+        (kept, added) => merge_authoritative_callable_maps(&kept, &added),
+    };
+    let mut replacements = elements
+        .into_iter()
+        .map(|(rest, callable)| (format!(".{ANY_ELEMENT_PROJECTION}{rest}"), callable))
+        .collect::<Vec<_>>();
     if replacements.is_empty() && receiver_known_empty && !inserts_operand {
         replacements.push((
             format!(".{ANY_ELEMENT_PROJECTION}"),
@@ -6846,15 +6980,26 @@ fn validated_transfer_failure(
     }
 }
 
-/// A packed `Callable`/`TaskCallable` admitted where a function contract is
-/// expected (C10) unifies through its contract, exactly as the checker
-/// unified it, so the callee's type parameters resolve from the packed
-/// value's result type.
+/// A packed `Callable`/`TaskCallable` (C10) or a closure with captures,
+/// admitted where a function contract is expected, unifies through its
+/// contract, exactly as the checker unified it, so the callee's type
+/// parameters resolve from the value's result type.
 fn inference_shape(actual: Type, pattern: &Type) -> Type {
     match (actual, pattern) {
         (Type::Callable(callable), Type::Function { .. }) => Type::Function {
             params: callable.params.clone(),
             return_type: Box::new(callable.return_type.clone()),
+        },
+        (
+            Type::Closure {
+                params,
+                return_type,
+                ..
+            },
+            Type::Function { .. },
+        ) => Type::Function {
+            params: *params,
+            return_type,
         },
         (actual, _) => actual,
     }
@@ -9058,6 +9203,7 @@ fn validate_loan_instruction(
             projection,
             mutable,
             span: _,
+            proved: _,
         } => {
             validate_mir_loan_name(function, loan)?;
             validate_element_loan_selector(function, loan, selector)?;
@@ -14793,7 +14939,11 @@ impl<'a> Lowerer<'a> {
         if self.module_name == self.program.module_name {
             self.program.constants.get(name)
         } else {
-            self.current_module_namespace()?.all_constants.get(name)
+            let namespace = self.current_module_namespace()?;
+            namespace
+                .all_constants
+                .get(name)
+                .or_else(|| namespace.imported_constants.get(name))
         }
     }
 
@@ -15276,6 +15426,7 @@ impl<'a> Lowerer<'a> {
                 projection,
                 mutable,
                 span,
+                proved: false,
             });
         } else {
             self.emit(Instruction::BeginElementLoan {
@@ -17400,6 +17551,7 @@ impl<'a> Lowerer<'a> {
                 projection: projection.to_string(),
                 mutable,
                 span,
+                proved: false,
             });
         } else {
             self.emit(Instruction::BeginElementLoan {
@@ -20725,6 +20877,95 @@ impl<'a> Lowerer<'a> {
             place
         });
 
+        let tuple_ty = Type::Tuple(
+            enumerated
+                .then(|| Type::named("int64"))
+                .into_iter()
+                .chain(
+                    sources
+                        .iter()
+                        .map(|(_, _, element_ty, _)| element_ty.clone()),
+                )
+                .collect(),
+        );
+        // A target that names each part is bound part by part, so the loop
+        // builds no tuple.
+        let parts = match &for_stmt.target {
+            BindingTarget::Tuple { elements, .. }
+                if elements.len() == sources.len() + usize::from(enumerated)
+                    && !elements
+                        .iter()
+                        .any(|element| matches!(element, BindingTarget::Rest { .. })) =>
+            {
+                Some(elements.as_slice())
+            }
+            _ => None,
+        };
+        let target_scope = self.fresh_scoped_binding_target_slots(&for_stmt.target, &tuple_ty);
+        let part_slot =
+            |lowerer: &mut Self, part: usize, ty: &Type| match parts.map(|parts| &parts[part]) {
+                Some(BindingTarget::Name { name, .. }) => target_scope
+                    .get(name)
+                    .expect("a named loop target has a scoped slot")
+                    .clone(),
+                _ => lowerer.new_typed_temp(ty.clone()),
+            };
+
+        // The loop freezes the shape of every list it reads, so each length
+        // is read once and the bound test keeps the read in range. A set
+        // has no unchecked read by position.
+        let stops = sources
+            .iter()
+            .zip(iterables)
+            .map(|((object, receiver_place, _, span_range), iterable)| {
+                if let Some(range) = span_range {
+                    return Some(range.len.clone());
+                }
+                let is_list = matches!(
+                    self.infer_expr_type(iterable),
+                    Some(Type::Named(name, args)) if name == "list" && args.len() == 1
+                );
+                is_list.then(|| {
+                    let length = self.new_typed_temp(Type::named("int64"));
+                    self.emit(Instruction::Assign {
+                        target: length.clone(),
+                        value: Rvalue::Call {
+                            callee: CallTarget::Member {
+                                object: object.clone(),
+                                field: "len".to_string(),
+                                receiver_place: receiver_place.clone(),
+                                dispatch: None,
+                            },
+                            args: Vec::new(),
+                            type_args: Default::default(),
+                        },
+                    });
+                    length
+                })
+            })
+            .collect::<Vec<_>>();
+        // The parts whose element the body only reads in place.
+        let lent = iterables
+            .iter()
+            .enumerate()
+            .map(|(position, iterable)| {
+                let Some(BindingTarget::Name { name, .. }) =
+                    parts.map(|parts| &parts[position + usize::from(enumerated)])
+                else {
+                    return false;
+                };
+                checked_binding.is_none()
+                    && for_stmt.contracts.is_empty()
+                    && self.lendable_list_element(
+                        iterable,
+                        self.infer_expr_type(iterable).as_ref(),
+                        name,
+                        &for_stmt.body,
+                    )
+            })
+            .collect::<Vec<_>>();
+        let lends = lent.contains(&true);
+
         let index = self.new_typed_temp(Type::named("int64"));
         self.emit(Instruction::Assign {
             target: index.clone(),
@@ -20733,45 +20974,22 @@ impl<'a> Lowerer<'a> {
         self.terminate(Terminator::Goto(self.label(dispatch_block)));
         self.switch_to(dispatch_block);
 
-        let mut element_operands = Vec::with_capacity(sources.len() + 1);
-        let mut element_types = Vec::with_capacity(sources.len() + 1);
-        // The count is computed once every iterable has an element at
-        // `index`, so it never runs for the position past the end.
-        let enumerated_position = enumerated.then(|| self.new_typed_temp(Type::named("int64")));
-        if let Some(position) = &enumerated_position {
-            element_operands.push(Operand::Place(position.clone()));
-            element_types.push(Type::named("int64"));
-        }
-
-        for (position, (object, receiver_place, element_ty, span_range)) in
-            sources.iter().enumerate()
-        {
-            // A span reads its base at `start + index` while `index < len`.
-            let selector = match span_range {
-                Some(range) => {
-                    let fetch_block = self.new_block("for_lockstep_span");
-                    self.emit_span_iteration_bound(
-                        &range.len,
-                        &index,
-                        fetch_block,
-                        after_block,
-                        for_stmt.span,
-                    );
-                    let absolute = self.new_typed_temp(Type::named("int64"));
-                    self.emit(Instruction::Assign {
-                        target: absolute.clone(),
-                        value: Rvalue::Binary {
-                            op: BinaryOp::Add,
-                            left: Operand::Place(range.start.clone()),
-                            right: Operand::Place(index.clone()),
-                            span: for_stmt.span,
-                            trap: ArithmeticTrap::None,
-                        },
-                    });
-                    absolute
-                }
-                None => index.clone(),
-            };
+        // Every iterable is tested before any element is read, so an exit
+        // never leaves an element lent.
+        let mut found = Vec::with_capacity(sources.len());
+        for ((object, receiver_place, element_ty, _), stop) in sources.iter().zip(&stops) {
+            if let Some(stop) = stop {
+                let fetch_block = self.new_block("for_lockstep_fetch");
+                self.emit_span_iteration_bound(
+                    stop,
+                    &index,
+                    fetch_block,
+                    after_block,
+                    for_stmt.span,
+                );
+                found.push(None);
+                continue;
+            }
             let next_value = self.new_typed_temp(lookup_type(element_ty.clone()));
             self.emit(Instruction::Assign {
                 target: next_value.clone(),
@@ -20784,17 +21002,13 @@ impl<'a> Lowerer<'a> {
                     },
                     args: vec![MirArg {
                         name: None,
-                        value: Operand::Place(selector),
+                        value: Operand::Place(index.clone()),
                         writeback_place: None,
                     }],
                     type_args: Default::default(),
                 },
             });
-            let present_block = if position + 1 == sources.len() {
-                body_block
-            } else {
-                self.new_block("for_lockstep_next")
-            };
+            let present_block = self.new_block("for_lockstep_next");
             self.terminate(Terminator::Match {
                 scrutinee: Operand::Place(next_value.clone()),
                 arms: vec![
@@ -20814,20 +21028,82 @@ impl<'a> Lowerer<'a> {
                 otherwise: self.label(after_block),
             });
             self.switch_to(present_block);
-            let element = self.new_typed_temp(element_ty.clone());
-            self.emit(Instruction::Assign {
-                target: element.clone(),
-                value: Rvalue::VariantPayload {
-                    scrutinee: Operand::Place(next_value),
+            found.push(Some(next_value));
+        }
+
+        let mut element_operands = Vec::with_capacity(sources.len() + 1);
+        for (position, (object, receiver_place, element_ty, span_range)) in
+            sources.iter().enumerate()
+        {
+            let element = part_slot(self, position + usize::from(enumerated), element_ty);
+            element_operands.push(element.clone());
+            if lent[position] {
+                continue;
+            }
+            let value = match &found[position] {
+                Some(next_value) => Rvalue::VariantPayload {
+                    scrutinee: Operand::Place(next_value.clone()),
                     variant_name: "Found".to_string(),
                     index: 0,
                 },
+                None => {
+                    // A span reads its base at `start + index`.
+                    let selector = match span_range {
+                        Some(range) => {
+                            let absolute = self.new_typed_temp(Type::named("int64"));
+                            self.emit(Instruction::Assign {
+                                target: absolute.clone(),
+                                value: Rvalue::Binary {
+                                    op: BinaryOp::Add,
+                                    left: Operand::Place(range.start.clone()),
+                                    right: Operand::Place(index.clone()),
+                                    span: for_stmt.span,
+                                    trap: ArithmeticTrap::None,
+                                },
+                            });
+                            absolute
+                        }
+                        None => index.clone(),
+                    };
+                    if let Operand::Place(list) = object {
+                        self.emit(Instruction::IndexInRange {
+                            list: list.clone(),
+                            index: selector.clone(),
+                        });
+                    }
+                    let mut args = vec![Operand::Place(selector)];
+                    args.extend(
+                        [for_stmt.span.line, for_stmt.span.column]
+                            .map(|coordinate| Operand::Int(coordinate as u128)),
+                    );
+                    Rvalue::Call {
+                        callee: CallTarget::Member {
+                            object: object.clone(),
+                            field: INTERNAL_VEC_INDEX_FIELD.to_string(),
+                            receiver_place: receiver_place.clone(),
+                            dispatch: None,
+                        },
+                        args: args
+                            .into_iter()
+                            .map(|value| MirArg {
+                                name: None,
+                                value,
+                                writeback_place: None,
+                            })
+                            .collect(),
+                        type_args: Default::default(),
+                    }
+                }
+            };
+            self.emit(Instruction::Assign {
+                target: element,
+                value,
             });
-            element_operands.push(Operand::Place(element));
-            element_types.push(element_ty.clone());
         }
 
-        if let Some(position) = enumerated_position {
+        // The count is computed once every iterable has an element at
+        // `index`, so it never runs for the position past the end.
+        if enumerated {
             let value = match &start {
                 // The count can pass `int64` max for a start near it.
                 Some(start) => Rvalue::Binary {
@@ -20839,16 +21115,15 @@ impl<'a> Lowerer<'a> {
                 },
                 None => Rvalue::Use(Operand::Place(index.clone())),
             };
+            let position = part_slot(self, 0, &Type::named("int64"));
             self.emit(Instruction::Assign {
-                target: position,
+                target: position.clone(),
                 value,
             });
+            element_operands.insert(0, position);
         }
 
-        // Advancing here rather than at the loop tail keeps `continue` correct:
-        // every path back to the dispatch block has already moved past the
-        // position it just read.
-        self.emit(Instruction::Assign {
+        let advance = Instruction::Assign {
             target: index.clone(),
             value: Rvalue::Binary {
                 op: BinaryOp::Add,
@@ -20857,46 +21132,157 @@ impl<'a> Lowerer<'a> {
                 span: for_stmt.span,
                 trap: ArithmeticTrap::None,
             },
-        });
+        };
+        // A lent element is selected by the index, which then advances only
+        // once the loan has ended. Any other loop advances here. Both keep
+        // `continue` correct: it goes through the safepoint block.
+        if !lends {
+            self.emit(advance.clone());
+        }
+        self.terminate(Terminator::Goto(self.label(body_block)));
+        self.switch_to(body_block);
 
-        let tuple_ty = Type::Tuple(element_types.clone());
-        let tuple_place = self.new_typed_temp(tuple_ty.clone());
-        self.emit(Instruction::Assign {
-            target: tuple_place.clone(),
-            value: Rvalue::TupleLiteral {
-                elements: element_operands,
-                element_types,
-            },
-        });
-
+        let loan_depth = self.loan_scopes.len();
+        if lends {
+            self.loan_scopes.push(Vec::new());
+        }
         self.loop_stack.push(LoopLabels {
             owner_depth: self.binding_blocks.len(),
             break_label: self.label(after_block),
             continue_label: self.label(safepoint_block),
             cleanup_depth: self.with_stack.len(),
-            loan_depth: self.loan_scopes.len(),
+            loan_depth,
             outer_loans: self.view_sources.keys().cloned().collect(),
         });
-        let target_scope = self.fresh_scoped_binding_target_slots(&for_stmt.target, &tuple_ty);
-        self.scoped_names.push(target_scope);
-        self.lower_scoped_binding_target_from_place(
-            &for_stmt.target,
-            &tuple_place,
-            &tuple_ty,
-            false,
-        );
+        self.scoped_names.push(target_scope.clone());
+        if let Some(parts) = parts {
+            for (position, part) in parts.iter().enumerate() {
+                match part {
+                    BindingTarget::Name { name, .. } => {
+                        let source = position.wrapping_sub(usize::from(enumerated));
+                        if lent.get(source) == Some(&true) {
+                            self.lend_iteration_element(
+                                iterables[source],
+                                &index,
+                                element_operands[position].clone(),
+                                name.clone(),
+                                false,
+                            );
+                        }
+                    }
+                    part => {
+                        let Type::Tuple(types) = &tuple_ty else {
+                            unreachable!("a lockstep loop yields a tuple");
+                        };
+                        self.lower_scoped_binding_target_from_place(
+                            part,
+                            &element_operands[position],
+                            &types[position],
+                            false,
+                        );
+                    }
+                }
+            }
+        } else {
+            let Type::Tuple(element_types) = &tuple_ty else {
+                unreachable!("a lockstep loop yields a tuple");
+            };
+            let tuple_place = self.new_typed_temp(tuple_ty.clone());
+            self.emit(Instruction::Assign {
+                target: tuple_place.clone(),
+                value: Rvalue::TupleLiteral {
+                    elements: element_operands.into_iter().map(Operand::Place).collect(),
+                    element_types: element_types.clone(),
+                },
+            });
+            self.lower_scoped_binding_target_from_place(
+                &for_stmt.target,
+                &tuple_place,
+                &tuple_ty,
+                false,
+            );
+        }
         lower_body(self);
         if !self.current_terminated() {
+            if lends {
+                self.emit_loan_cleanup_from(loan_depth, None);
+            }
             self.terminate(Terminator::Goto(self.label(safepoint_block)));
         }
         self.pop_scoped_names();
         self.loop_stack.pop();
+        if lends {
+            self.end_iteration_loans();
+        }
 
         self.switch_to(safepoint_block);
+        if lends {
+            self.emit(advance);
+        }
         self.emit(Instruction::Safepoint);
         self.terminate(Terminator::Goto(self.label(dispatch_block)));
 
         self.switch_to(after_block);
+    }
+
+    /// Lends element `index` of the list `iterable` to `binding` for one
+    /// iteration. The caller has tested the index against a length the loop
+    /// keeps fixed.
+    fn lend_iteration_element(
+        &mut self,
+        iterable: &Expr,
+        index: &str,
+        binding: String,
+        target_name: String,
+        mutable: bool,
+    ) {
+        let element = Expr {
+            kind: ExprKind::Index {
+                object: Box::new(iterable.clone()),
+                index: Box::new(Expr {
+                    kind: ExprKind::Name(index.to_string()),
+                    span: iterable.span,
+                }),
+            },
+            span: iterable.span,
+        };
+        let (collection, selector, projection, selector_span) = self
+            .element_loan_source(&element, mutable)
+            .expect("a lent list iterable is an element-loan source");
+        // The bound check, under a shape the loop freezes, keeps the
+        // selected element in range.
+        if let Operand::Place(selected) = &selector {
+            if projection.is_empty() && !self.view_sources.contains_key(&collection) {
+                self.emit(Instruction::IndexInRange {
+                    list: collection.clone(),
+                    index: selected.clone(),
+                });
+            }
+        }
+        self.emit_element_loan(
+            &binding,
+            &collection,
+            selector,
+            projection,
+            mutable,
+            selector_span,
+        );
+        self.view_sources.insert(binding.clone(), collection);
+        self.loan_source_names.insert(binding.clone(), target_name);
+        if let Some(scope) = self.loan_scopes.last_mut() {
+            scope.push(binding);
+        }
+    }
+
+    /// Forgets the loans of the iteration scope that a loop body has left.
+    fn end_iteration_loans(&mut self) {
+        let iteration_loans = self
+            .loan_scopes
+            .pop()
+            .unwrap_or_default()
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        self.remove_loans_from_lowering_state(&iteration_loans);
     }
 
     fn lower_for(&mut self, for_stmt: &crate::ast::ForStmt) {
@@ -21245,6 +21631,7 @@ impl<'a> Lowerer<'a> {
                 let binding = simple_binding
                     .clone()
                     .expect("tuple targets are rejected for Range iteration by sema");
+                let iterable = self.range_cursor(iterable);
                 self.terminate(Terminator::Goto(self.label(dispatch_block)));
                 self.switch_to(dispatch_block);
                 self.terminate(Terminator::ForRange {
@@ -21691,6 +22078,7 @@ impl<'a> Lowerer<'a> {
                 let binding = simple_binding
                     .clone()
                     .expect("tuple targets require a statically known iterable element type");
+                let iterable = self.range_cursor(iterable);
                 self.terminate(Terminator::Goto(self.label(dispatch_block)));
                 self.switch_to(dispatch_block);
                 self.terminate(Terminator::ForRange {
@@ -21793,6 +22181,21 @@ impl<'a> Lowerer<'a> {
         {
             return false;
         }
+        let BindingTarget::Name { name: binding, .. } = &for_stmt.target else {
+            return false;
+        };
+        self.lendable_list_element(&for_stmt.iterable, iterable_ty, binding, &for_stmt.body)
+    }
+
+    /// Whether each element of `iterable` can be lent to `binding` while a
+    /// loop runs `body`.
+    fn lendable_list_element(
+        &self,
+        iterable: &Expr,
+        iterable_ty: Option<&Type>,
+        binding: &str,
+        body: &[Stmt],
+    ) -> bool {
         let Some(Type::Named(name, args)) = iterable_ty else {
             return false;
         };
@@ -21804,10 +22207,7 @@ impl<'a> Lowerer<'a> {
         {
             return false;
         }
-        let BindingTarget::Name { name: binding, .. } = &for_stmt.target else {
-            return false;
-        };
-        let ExprKind::Name(iterable) = &grouped_mir_expr(&for_stmt.iterable).kind else {
+        let ExprKind::Name(iterable) = &grouped_mir_expr(iterable).kind else {
             return false;
         };
         if self.resolve_constant_info(iterable).is_some() {
@@ -21816,7 +22216,7 @@ impl<'a> Lowerer<'a> {
         let local = self.render_local_name(iterable);
         self.local_types.contains_key(&local)
             && !self.view_sources.contains_key(&local)
-            && crate::mir_copies::body_only_borrows(&for_stmt.body, binding, &args[0])
+            && crate::mir_copies::body_only_borrows(body, binding, &args[0])
     }
 
     /// `for x in mut items`, and a shared loop that only reads `x` in place:
@@ -21948,6 +22348,24 @@ impl<'a> Lowerer<'a> {
         self.terminate(Terminator::Goto(self.label(ready_block)));
         self.switch_to(ready_block);
         last
+    }
+
+    /// The place a `ForRange` over `iterable` steps. Native code keeps the
+    /// range that is left in this place, so a range the program can still
+    /// read, or that a caller owns, is held in a temporary of the loop's own.
+    fn range_cursor(&mut self, iterable: Operand) -> Operand {
+        let Operand::Place(place) = &iterable else {
+            return iterable;
+        };
+        if place.starts_with("%t") && !place.contains('.') {
+            return iterable;
+        }
+        let cursor = self.new_typed_temp(Type::named("Range"));
+        self.emit(Instruction::Assign {
+            target: cursor.clone(),
+            value: Rvalue::Use(iterable),
+        });
+        Operand::Place(cursor)
     }
 
     /// Ends a stepped range's iteration: advances the cursor while it is
@@ -22141,46 +22559,11 @@ impl<'a> Lowerer<'a> {
             outer_loans: self.view_sources.keys().cloned().collect(),
         });
         self.scoped_names.push(target_scope);
-        let element = Expr {
-            kind: ExprKind::Index {
-                object: Box::new(for_stmt.iterable.clone()),
-                index: Box::new(Expr {
-                    kind: ExprKind::Name(index.clone()),
-                    span: for_stmt.iterable.span,
-                }),
-            },
-            span: for_stmt.iterable.span,
-        };
-        let (collection, selector, projection, selector_span) = self
-            .element_loan_source(&element, mutable)
-            .expect("a lent list iterable is an element-loan source");
-        // The bound check above, under a shape the loop freezes, keeps the
-        // selected element in range.
-        if let Operand::Place(selected) = &selector {
-            if projection.is_empty() && !self.view_sources.contains_key(&collection) {
-                self.emit(Instruction::IndexInRange {
-                    list: collection.clone(),
-                    index: selected.clone(),
-                });
-            }
-        }
-        self.emit_element_loan(
-            &binding,
-            &collection,
-            selector,
-            projection,
-            mutable,
-            selector_span,
-        );
-        self.view_sources.insert(binding.clone(), collection);
         let target_name = match &for_stmt.target {
             BindingTarget::Name { name, .. } => name.clone(),
             BindingTarget::Tuple { .. } | BindingTarget::Rest { .. } => binding.clone(),
         };
-        self.loan_source_names.insert(binding.clone(), target_name);
-        if let Some(scope) = self.loan_scopes.last_mut() {
-            scope.push(binding);
-        }
+        self.lend_iteration_element(&for_stmt.iterable, &index, binding, target_name, mutable);
 
         lower_body(self);
         if !self.current_terminated() {
@@ -22189,13 +22572,7 @@ impl<'a> Lowerer<'a> {
         }
         self.pop_scoped_names();
         self.loop_stack.pop();
-        let iteration_loans = self
-            .loan_scopes
-            .pop()
-            .unwrap_or_default()
-            .into_iter()
-            .collect::<BTreeSet<_>>();
-        self.remove_loans_from_lowering_state(&iteration_loans);
+        self.end_iteration_loans();
 
         self.switch_to(continue_block);
         self.emit(Instruction::Assign {
@@ -23222,7 +23599,25 @@ impl<'a> Lowerer<'a> {
                         .and_then(|ty| sibling_literal_expected(right, ty))
                 });
                 let left = self.lower_expr_at_sequence_point(left, left_expected);
-                let right = self.lower_expr_with_expected(right, right_expected);
+                let mut lowered_right = self.lower_expr_with_expected(right, right_expected);
+                if let Some(ty) = left_ty.as_ref().filter(|ty| {
+                    is_integer_constant_expr(right)
+                        && !is_integer_literal_expr(right)
+                        && crate::sema::integer_type_bounds(ty).is_some()
+                }) {
+                    // `x >> (2 * 2)`: the constant takes the type of `x`.
+                    let typed = self.new_typed_temp(ty.clone());
+                    self.emit(Instruction::Assign {
+                        target: typed.clone(),
+                        value: Rvalue::Cast {
+                            value: lowered_right,
+                            ty: ty.clone(),
+                            span: right.span,
+                        },
+                    });
+                    lowered_right = Operand::Place(typed);
+                }
+                let right = lowered_right;
                 let temp = self.new_temp_for_expr(expr);
                 self.emit(Instruction::Assign {
                     target: temp.clone(),
@@ -23527,16 +23922,19 @@ impl<'a> Lowerer<'a> {
                 .infer_expr_type(&argument.value)
                 .expect("checked sort comparator should have a function type");
             let callback = self.lower_expr_at_sequence_point(&argument.value, Some(&callback_ty));
-            self.vec_callback_target(&argument.value, callback)
+            let lent = callback_borrows_arguments(&callback_ty);
+            (self.vec_callback_target(&argument.value, callback), lent)
         });
         let callback = key.map(|argument| {
             let callback_ty = self
                 .infer_expr_type(&argument.value)
                 .expect("checked list.sort key should have a function type");
             let callback = self.lower_expr_at_sequence_point(&argument.value, Some(&callback_ty));
+            let lent = callback_borrows_arguments(&callback_ty);
             let key_ty = callback_result_type(callback_ty)
                 .expect("checked list.sort key should have a callable type");
-            (self.vec_callback_target(&argument.value, callback), key_ty)
+            let target = self.vec_callback_target(&argument.value, callback);
+            (target, lent, key_ty)
         });
         let reverse = reverse
             .map(|argument| {
@@ -23544,17 +23942,17 @@ impl<'a> Lowerer<'a> {
             })
             .unwrap_or(Operand::Bool(false));
         let source = Operand::Place(receiver_place.clone());
-        if let Some(comparator) = comparator {
+        if let Some((comparator, lent)) = comparator {
             self.lower_compared_vec_sort(
                 source,
                 &receiver_place,
                 &element_ty,
-                comparator,
+                (comparator, lent),
                 reverse,
                 span,
                 result,
             );
-        } else if let Some((callback, key_ty)) = callback {
+        } else if let Some((callback, lent, key_ty)) = callback {
             let keys = self.new_typed_temp(Type::Named("list".to_string(), vec![key_ty.clone()]));
             self.emit(Instruction::Assign {
                 target: keys.clone(),
@@ -23567,7 +23965,7 @@ impl<'a> Lowerer<'a> {
                 source.clone(),
                 &receiver_place,
                 &element_ty,
-                callback,
+                (callback, lent),
                 &keys,
                 &key_ty,
                 span,
@@ -23944,8 +24342,17 @@ impl<'a> Lowerer<'a> {
             self.emit_list_member_call(&result, "extend", vec![Operand::MovePlace(other)]);
             return Some(Operand::Place(result));
         }
-        // `list * n`: copy the list once, then append its elements `n` times.
         let list_on_left = sequence_builtin_element_type(&left_ty, false).is_some();
+        if let (true, ExprKind::List(items)) = (list_on_left, &left.kind) {
+            if let ([item], true) = (
+                items.as_slice(),
+                type_is_copy_in_program(&element_ty, self.program),
+            ) {
+                self.lower_repeated_value(expr.span, item, &element_ty, right, &result);
+                return Some(Operand::Place(result));
+            }
+        }
+        // `list * n`: copy the list once, then append its elements `n` times.
         let (list_expr, list_expr_ty, count_expr) = if list_on_left {
             (left, &left_ty, right)
         } else {
@@ -24022,6 +24429,70 @@ impl<'a> Lowerer<'a> {
         self.lower_for_with_body(&for_stmt, None, &mut lower_body);
         self.scoped_names.pop();
         Some(Operand::Place(result))
+    }
+
+    /// `[item] * n` for a Copy item: `n` appends of one value, the loop a
+    /// comprehension over `range(n)` runs.
+    fn lower_repeated_value(
+        &mut self,
+        span: Span,
+        item: &Expr,
+        element_ty: &Type,
+        count: &Expr,
+        result: &str,
+    ) {
+        let value = self.new_typed_temp(element_ty.clone());
+        let lowered = self.lower_expr_for_owned_value(item, Some(element_ty));
+        self.emit(Instruction::Assign {
+            target: value.clone(),
+            value: Rvalue::Use(lowered),
+        });
+        let count = self.lower_index_domain_expr(count);
+        let count = self.materialize_int64(count);
+        self.emit(Instruction::Assign {
+            target: result.to_string(),
+            value: Rvalue::VecLiteral {
+                elements: Vec::new(),
+                element_type: element_ty.clone(),
+            },
+        });
+        const COUNT: &str = "%repeat_count";
+        self.scoped_names.push(std::collections::HashMap::from([(
+            COUNT.to_string(),
+            count,
+        )]));
+        let name = |name: &str| Expr {
+            kind: ExprKind::Name(name.to_string()),
+            span,
+        };
+        let for_stmt = crate::ast::ForStmt {
+            contracts: Vec::new(),
+            target: BindingTarget::Name {
+                name: "_".to_string(),
+                span,
+            },
+            iterable: Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(name("range")),
+                    args: vec![Argument {
+                        name: None,
+                        value: name(COUNT),
+                        span,
+                    }],
+                },
+                span,
+            },
+            borrow_mode: None,
+            body: Vec::new(),
+            span,
+        };
+        let result = result.to_string();
+        let mut lower_body = |lowerer: &mut Self| {
+            let value = Operand::Place(value.clone());
+            lowerer.emit_vec_push(Operand::Place(result.clone()), &result, value);
+        };
+        self.lower_for_with_body(&for_stmt, None, &mut lower_body);
+        self.scoped_names.pop();
     }
 
     /// `value` in an `int64` temporary of its own, so later code reads the
@@ -24631,6 +25102,11 @@ impl<'a> Lowerer<'a> {
         let Operand::Function { name, .. } = &callback else {
             return CallTarget::Value(callback);
         };
+        // A lambda that captures nothing is a function of the module, so it
+        // is called by name too.
+        if matches!(expr.kind, ExprKind::Lambda { .. }) {
+            return CallTarget::Name(name.clone());
+        }
         match self.resolve_function_value_target(expr) {
             Some((runtime_name, function))
                 if runtime_name == *name
@@ -24638,8 +25114,9 @@ impl<'a> Lowerer<'a> {
                     && function.decl.view_return.is_none()
                     && matches!(
                         function.decl.params.as_slice(),
-                        [param] if param.mode == crate::ast::ParamMode::Default
-                            && !param.keyword_only
+                        params if params.iter().all(|param| {
+                            param.mode == crate::ast::ParamMode::Default && !param.keyword_only
+                        })
                     ) =>
             {
                 CallTarget::Name(runtime_name)
@@ -24654,13 +25131,12 @@ impl<'a> Lowerer<'a> {
         source: Operand,
         receiver_place: &str,
         element_ty: &Type,
-        callback: CallTarget,
+        (callback, lent): (CallTarget, bool),
         keys: &str,
         key_ty: &Type,
         span: Span,
     ) {
-        let root = receiver_place.split('.').next().unwrap_or(receiver_place);
-        if matches!(callback, CallTarget::Name(_)) && !self.view_sources.contains_key(root) {
+        if lent {
             self.lower_lent_vec_key_collection_loop(
                 source,
                 receiver_place,
@@ -24798,16 +25274,14 @@ impl<'a> Lowerer<'a> {
 
         self.switch_to(body);
         let element = self.new_typed_temp(element_ty.clone());
-        self.emit(Instruction::BeginElementLoan {
-            loan: element.clone(),
-            source: receiver_place.to_string(),
-            selector: Operand::Place(index.clone()),
-            projection: String::new(),
-            mutable: false,
+        self.emit_element_loan(
+            &element,
+            receiver_place,
+            Operand::Place(index.clone()),
+            String::new(),
+            false,
             span,
-            checked: true,
-            proved: false,
-        });
+        );
         let key = self.new_typed_temp(key_ty.clone());
         self.emit(Instruction::Assign {
             target: key.clone(),
@@ -25503,6 +25977,30 @@ impl<'a> Lowerer<'a> {
             value: Rvalue::Use(value),
         });
         Operand::Place(temp)
+    }
+
+    /// The callee `function`, which the last instruction may have read from
+    /// a field of a temporary, as `rules[i].price(1)` reads the `def` of an
+    /// element. The call then names the field where the temporary keeps it,
+    /// with no copy of the `def`.
+    fn callee_in_its_field(&mut self, function: Operand) -> Operand {
+        let instructions = &mut self.blocks[self.current_block].instructions;
+        let place = match (instructions.last(), &function) {
+            (
+                Some(Instruction::Assign {
+                    target,
+                    value:
+                        Rvalue::Member {
+                            object: Operand::Place(object),
+                            field,
+                        },
+                }),
+                Operand::Place(callee),
+            ) if target == callee => format!("{object}.{field}"),
+            _ => return function,
+        };
+        instructions.pop();
+        Operand::Place(place)
     }
 
     /// Lowers one of the public index-domain positions. The checker admits
@@ -27758,14 +28256,17 @@ impl<'a> Lowerer<'a> {
             // checker inferred from this outer call.
             let hint = self.curried_callee_hint(callee, args, expected);
             let callee_ty = hint.clone().or_else(|| self.infer_expr_type(callee));
-            // A local `def` the arguments never name is called in place.
-            // A copy would retain a closure's shared environment for every
-            // call (ADR-0200).
+            // A `def` in a local, or in a field of one, that the arguments
+            // never name is called in place. A copy would retain a
+            // closure's shared environment for every call (ADR-0200). Any
+            // other callee is a temporary, which nothing else names.
             let call_in_place = matches!(callee_ty, Some(Type::Function { .. }))
-                && matches!(&callee.kind, ExprKind::Name(name)
-                if self.local_types.contains_key(&self.render_local_name(name))
-                    && !args.iter().any(|arg| {
-                        crate::sema::expr_references_name(&arg.value, name)
+                && (self.render_stable_place_expr_option(callee).is_none()
+                    || stable_place_root(callee).is_some_and(|name| {
+                        self.local_types.contains_key(&self.render_local_name(name))
+                            && !args
+                                .iter()
+                                .any(|arg| crate::sema::expr_references_name(&arg.value, name))
                     }));
             if let Some(params) = callee_ty.and_then(|ty| match ty {
                 Type::Function { params, .. } => Some(params),
@@ -27774,7 +28275,8 @@ impl<'a> Lowerer<'a> {
                 _ => None,
             }) {
                 let function = if call_in_place {
-                    self.lower_expr_with_expected(callee, hint.as_ref())
+                    let function = self.lower_expr_with_expected(callee, hint.as_ref());
+                    self.callee_in_its_field(function)
                 } else {
                     self.lower_expr_at_sequence_point(callee, hint.as_ref())
                 };
@@ -30956,6 +31458,7 @@ impl<'a> Lowerer<'a> {
                 projection,
                 mutable,
                 span,
+                proved: false,
             });
         } else {
             self.emit(Instruction::BeginElementLoan {
@@ -34018,6 +34521,18 @@ fn lower_callable_type_ref(
             return_type: *return_type,
         })),
         _ => Type::named("Unknown"),
+    }
+}
+
+/// Whether a callable of type `ty` only borrows each of its arguments, so a
+/// list may lend it elements in place instead of copying them out.
+fn callback_borrows_arguments(ty: &Type) -> bool {
+    let borrows = |param: &FunctionParamContract| param.passing == ReceiverKind::Borrow;
+    match ty {
+        Type::Function { params, .. } => params.iter().all(borrows),
+        Type::Closure { params, .. } => params.iter().all(borrows),
+        Type::Callable(callable) => callable.params.iter().all(borrows),
+        _ => false,
     }
 }
 

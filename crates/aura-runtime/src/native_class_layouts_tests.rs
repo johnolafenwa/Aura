@@ -601,6 +601,36 @@ fn typed_fields_change_where_they_lie() {
         .set_path(&["meta", "name"], text("n"))
         .expect("inside")
         .is_ok());
+    // A value moved out of a class held inline goes back in without a read
+    // of the class around it, which has no name meanwhile.
+    let name = ["meta", "name"];
+    assert_eq!(typed.exchange_path(&name, None), Ok(Ok(text("n"))));
+    assert_eq!(
+        typed.exchange_path(&name, Some(text("o"))),
+        Ok(Ok(Value::Unit))
+    );
+    let whole = typed.exchange_path(&["meta"], None);
+    assert_eq!(whole, Ok(Ok(meta(prefix, "o", 0))));
+    assert_eq!(
+        typed.exchange_path(&["meta"], Some(meta(prefix, "n", 0))),
+        Ok(Ok(Value::Unit))
+    );
+    assert!(typed
+        .exchange_path(&["meta"], Some(int64(1)))
+        .expect("inside")
+        .is_err());
+    // A box stays in its slot.
+    assert_eq!(typed.exchange_path(&["title"], None), Ok(Ok(text("u"))));
+    assert!(typed.contains_key("title"));
+    assert_eq!(
+        typed.exchange_path(&["title"], Some(text("u"))),
+        Ok(Ok(Value::Unit))
+    );
+    assert_eq!(
+        typed.exchange_path(&["items", "0"], Some(int64(1))),
+        Err(Some(int64(1)))
+    );
+
     // A path that goes on inside a box leaves the block.
     assert_eq!(typed.take_path(&["items", "0"]), None);
     assert_eq!(typed.set_path(&["items", "0"], int64(1)), Err(int64(1)));
@@ -617,6 +647,11 @@ fn typed_fields_change_where_they_lie() {
         .expect_err("moved out");
     assert!(moved.contains("used after it moved out"), "{moved}");
     assert_eq!(typed.take_path(&["title"]), Some(None));
+    let moved = typed
+        .exchange_path(&["title"], None)
+        .expect("inside")
+        .expect_err("moved out");
+    assert!(moved.contains("used after it moved out"), "{moved}");
     assert_eq!(typed.remove("missing"), None);
     let copy = typed.clone();
     assert!(!copy.contains_key("title"));

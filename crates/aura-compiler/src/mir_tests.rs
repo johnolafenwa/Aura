@@ -6178,7 +6178,7 @@ def every(xs: list[int64]) -> bool:
 }
 
 #[test]
-fn scalar_generator_reductions_keep_direct_scalar_calls_and_reject_other_calls() {
+fn generator_reductions_keep_their_calls_in_one_loop() {
     let source = r#"
 def times(x: int64, k: int64) -> int64:
     return x * k
@@ -6223,22 +6223,153 @@ def generic(n: int64) -> int64:
 "#;
     let module = crate::lower_source_to_mir(source).expect("generator helper calls");
     validate_loan_flow(&module).expect("the direct calls preserve loans");
-    for (name, direct) in [
-        ("sum_scaled", true),
-        ("nested", true),
-        ("filtered", true),
-        ("with_effects", false),
-        ("shadowed", false),
-        ("with_default", false),
-        ("generic", false),
+    for name in [
+        "sum_scaled",
+        "nested",
+        "filtered",
+        "with_effects",
+        "shadowed",
+        "with_default",
+        "generic",
     ] {
         let function = module.functions.iter().find(|f| f.name == name).unwrap();
         let adapter = function.blocks.iter().flat_map(|b| &b.instructions).any(|i| {
             matches!(i, Instruction::Assign { value: Rvalue::Call { callee, .. }, .. }
                 if callee.member_parts().is_some_and(|part| matches!(part.field, "map" | "filter" | "collect" | "all")))
         });
-        assert_eq!(!adapter, direct, "{name}");
+        assert!(!adapter, "{name}");
     }
+}
+
+/// The lazy adapters `function` still calls.
+fn adapter_calls(module: &MirModule, function: &str) -> usize {
+    let function = module
+        .functions
+        .iter()
+        .find(|f| f.name == function)
+        .unwrap();
+    function
+        .blocks
+        .iter()
+        .flat_map(|b| &b.instructions)
+        .filter(|i| {
+            matches!(i, Instruction::Assign { value: Rvalue::Call { callee, .. }, .. }
+                if callee.member_parts().is_some_and(|part| matches!(part.field, "map" | "filter" | "collect" | "any" | "all")))
+        })
+        .count()
+}
+
+#[test]
+fn generators_a_builtin_reads_at_once_become_loops() {
+    let module = crate::lower_source_to_mir(
+        r#"
+class Point:
+    x: int64
+    name: str
+
+def lengths(words: list[str]) -> int64:
+    return sum(w.len() for w in words if w.len() > 2)
+
+def found(words: list[str]) -> bool:
+    return any(w == "a" for w in words)
+
+def names(points: list[Point]) -> list[str]:
+    return list(p.name.clone() for p in points if p.x > 0)
+
+def kept(words: list[str]) -> list[str]:
+    return sorted(w for w in words if w.len() > 1)
+
+def unpacked(pairs: list[(int64, str)]) -> int64:
+    return max(a for a, _ in pairs)
+
+def nested(rows: list[list[int64]]) -> int64:
+    return sum(sum(v for v in row) for row in rows)
+
+def stepped(n: int64, step: int64) -> int64:
+    return sum(i for i in range(0, n, step))
+
+def uncloned(pairs: list[(int64, str)], words: list[str]) -> int64:
+    whole = list(p for p in pairs)
+    return whole.len() + sum(w.len() for w in words)
+"#,
+    )
+    .expect("the generators lower");
+    validate_loan_flow(&module).expect("the loops satisfy MIR validation");
+    for name in ["lengths", "found", "names", "kept", "unpacked", "nested"] {
+        assert_eq!(adapter_calls(&module, name), 0, "{name}");
+    }
+    // A step the checker cannot see is positive keeps the iterator's check,
+    // and an item that has no `clone` keeps its lazy copy. The other
+    // generator in that function still becomes a loop.
+    assert!(adapter_calls(&module, "stepped") > 0);
+    assert_eq!(adapter_calls(&module, "uncloned"), 1);
+}
+
+#[test]
+fn generators_with_one_reader_fold_into_its_loop() {
+    let source = include_str!("../tests/fixtures/run-pass/generator_folded_loops.au");
+    let module = crate::lower_source_to_mir(source).expect("the generators lower");
+    validate_loan_flow(&module).expect("the loops satisfy MIR validation");
+    for (name, folds) in [
+        ("direct", true),
+        ("stored", true),
+        ("summed", true),
+        ("lazily", true),
+        ("shared_name", true),
+        ("in_loops", true),
+        ("pairs", true),
+        ("main", true),
+        // The element reads a local the body or a later statement changes.
+        ("changing", false),
+        ("changing_later", false),
+        // The item is a class with no `clone`.
+        ("first_big", false),
+    ] {
+        assert_eq!(adapter_calls(&module, name) == 0, folds, "{name}");
+    }
+    assert_eq!(
+        crate::run_mir(&module).expect("the loops run").stdout,
+        include_str!("../tests/fixtures/run-pass/generator_folded_loops.stdout")
+    );
+}
+
+#[test]
+fn generators_with_several_readers_stay_lazy() {
+    let source = r#"
+def rest(n: int64) -> int64:
+    mut g = (i for i in range(n))
+    first = g.next()
+    mut total = 0
+    for v in g:
+        total += v
+    return total
+
+def moved(n: int64) -> int64:
+    source = [i for i in range(n)]
+    g = (i + 1 for i in source)
+    kept = source
+    return sum(g) + kept.len()
+
+def main():
+    print(rest(4))
+    print(moved(3))
+"#;
+    let module = crate::lower_source_to_mir(source).expect("the generators lower");
+    assert!(adapter_calls(&module, "moved") > 0);
+    assert_eq!(crate::run_mir(&module).unwrap().stdout, "6\n9\n");
+}
+
+#[test]
+fn generators_read_at_once_keep_the_capture_rules_of_closures() {
+    let source =
+        "def main():\n    mut xs = [1, 2]\n    print(list(xs.pop() + i for i in range(2)))\n";
+    let error = crate::run_source(source).expect_err("the element changes a capture");
+    assert_eq!(error.code, "AU2002");
+    assert!(
+        error.message.contains("changes its captures"),
+        "{}",
+        error.message
+    );
 }
 
 #[test]
@@ -6441,8 +6572,8 @@ def main():
         })
         .count();
     assert_eq!(
-        tuple_reads, 4,
-        "enumerate and zip bindings must project their shared or Copy elements"
+        tuple_reads, 0,
+        "enumerate and zip bind each element without building a tuple"
     );
 
     let lifted = module
@@ -8725,6 +8856,7 @@ fn namespace_from_program(name: &str, path: &str, program: &Program) -> ModuleNa
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: name.to_string(),
         path: path.to_string(),
         source_path: None,
@@ -8812,6 +8944,7 @@ def generic_helper[T](value: own T) -> T:
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "pkg".to_string(),
         path: "pkg".to_string(),
         source_path: None,
@@ -8849,6 +8982,7 @@ def generic_helper[T](value: own T) -> T:
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "main".to_string(),
         path: "pkg.main".to_string(),
         source_path: None,
@@ -9179,6 +9313,7 @@ fn lowerer_module_resolution_and_rendering_helpers_cover_imported_paths() {
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "pkg".to_string(),
         path: "pkg".to_string(),
         source_path: None,
@@ -14508,6 +14643,7 @@ def main():
             projection,
             mutable,
             span,
+            proved: false,
         };
     }
     assert_public_boundaries_reject(
@@ -14533,6 +14669,7 @@ def main():
             projection,
             mutable,
             span,
+            proved: false,
         };
     }
     assert_public_boundaries_reject(
@@ -17290,4 +17427,152 @@ fn host_contracts_of_modules_a_program_never_imports_are_not_lowered() {
     )
     .expect("the program lowers");
     assert!(clauses_in(&with, "image::__aura_encode") > 0);
+}
+
+fn known_callable(function: &str, returns: &str) -> ValidatedCallable {
+    ValidatedCallable {
+        function: Some(function.to_string()),
+        adapted: false,
+        signature: Type::Function {
+            params: Vec::new(),
+            return_type: Box::new(Type::named(returns)),
+        },
+    }
+}
+
+#[test]
+fn containers_that_name_different_elements_name_them_together() {
+    let map = |entries: &[(&str, &str)]| {
+        entries
+            .iter()
+            .map(|(place, function)| (place.to_string(), known_callable(function, "int64")))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let places = |map: &BTreeMap<String, ValidatedCallable>| {
+        map.iter()
+            .map(|(place, callable)| (place.clone(), callable.function.clone()))
+            .collect::<Vec<_>>()
+    };
+    let entry =
+        |place: &str, function: Option<&str>| (place.to_string(), function.map(str::to_string));
+    // A list written with its first elements meets the one its loop grew.
+    let written = map(&[("xs.0.f", "even"), ("xs.1.f", "even"), ("pair.0", "even")]);
+    let grown = map(&[("xs.__any_element.f", "odd"), ("pair.0", "even")]);
+    assert_eq!(
+        places(&merge_authoritative_callable_maps(&written, &grown)),
+        [
+            entry("pair.0", Some("even")),
+            entry("xs.__any_element.f", None),
+        ]
+    );
+    // A list inside an element is named after the element's new name.
+    let left = map(&[("xs.0.fs.0", "even"), ("xs.0.fs.1", "even")]);
+    let right = map(&[("xs.0.fs.0", "even"), ("xs.1.fs.0", "even")]);
+    assert_eq!(
+        places(&merge_authoritative_callable_maps(&left, &right)),
+        [entry("xs.__any_element.fs.__any_element", Some("even"))]
+    );
+    // Contracts that differ still have no single contract.
+    let other = [(
+        "xs.__any_element.f".to_string(),
+        known_callable("name", "str"),
+    )]
+    .into_iter()
+    .collect();
+    let merged = merge_authoritative_callable_maps(&written, &other);
+    assert_eq!(
+        merged["xs.__any_element.f"].signature,
+        Type::named("Unknown")
+    );
+}
+
+#[test]
+fn a_function_in_a_field_is_called_where_the_field_keeps_it() {
+    let module = crate::lower_source_to_mir(
+        r#"
+class Rule:
+    price: def(int64) -> int64
+    base: int64
+
+def total(rules: list[Rule], one: Rule, i: int64) -> int64:
+    return one.price(i) + rules[i].price(1) + one.price(one.base)
+"#,
+    )
+    .expect("the program lowers");
+    let callees = module
+        .functions
+        .iter()
+        .filter(|function| function.name == "total")
+        .flat_map(|function| &function.blocks)
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match instruction {
+            Instruction::Assign {
+                value:
+                    Rvalue::Call {
+                        callee: CallTarget::Value(Operand::Place(place)),
+                        ..
+                    },
+                ..
+            } => Some(place.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [first, second, third] = callees[..] else {
+        panic!("three calls of a value: {callees:?}");
+    };
+    assert_eq!(first, "one.price");
+    assert!(second.starts_with('%') && second.ends_with(".price"));
+    // An argument names the object, so the function is read out first.
+    assert!(third.starts_with('%') && !third.contains('.'));
+}
+
+#[test]
+fn a_lazy_generator_that_captures_a_local_keeps_its_item_type() {
+    let source = concat!(
+        "def summed(n: int64) -> int64:\n",
+        "    mut k = 2\n",
+        "    g = (i * k for i in range(n))\n",
+        "    k = 100\n",
+        "    return sum(g) + k\n\n",
+        "def collected(n: int64, k: int64) -> int64:\n",
+        "    g = (i * k for i in range(n) if i > 0)\n",
+        "    values = g.collect()\n",
+        "    return values[0] + k\n\n",
+        "def main():\n",
+        "    print(summed(4))\n",
+        "    print(collected(4, 3))\n",
+    );
+    let output = crate::run_source(source).expect("the program runs");
+    assert_eq!(output.stdout, "112\n6\n");
+}
+
+#[test]
+fn constant_operands_take_the_type_beside_them() {
+    let output = crate::run_source(
+        r#"
+class Tally:
+    counts: list[int64]
+
+def flip(on: bool, x: uint32) -> uint32:
+    return x ^ (0xEDB88320 if on else 0)
+
+def main():
+    print(flip(true, 1))
+    byte = 5 as uint8
+    print((byte as uint64) * (1 << 8) + (2 ** 3 - 1))
+    print((7 as int32) % (1 + 1))
+    print((300 as uint16) >> (2 * 2))
+    mut counts = [0] * 4
+    counts[1] += 1
+    print(counts)
+    mut tally = Tally(counts=2 * [0])
+    tally.counts[1] += 5
+    print(tally.counts)
+"#,
+    )
+    .expect("runs");
+    assert_eq!(
+        output.stdout,
+        "3988292385\n1287\n1\n18\n[0, 1, 0, 0]\n[0, 5]\n"
+    );
 }

@@ -1786,3 +1786,146 @@ fn a_row_only_shared_views_read_is_lent_and_never_copied() {
     *mutable = true;
     assert!(!lent(&function).lists.contains_key(&row));
 }
+
+/// Loops over a list in a lent element, and in a lent payload.
+const LENT_PARTS: &str = r#"
+class Chunk:
+    offset: int64
+    tags: list[int64]
+
+class Group:
+    chunks: list[Chunk]
+
+enum Holder:
+    Empty
+    Full(Group)
+
+def total(groups: list[Group]) -> int64:
+    mut sum = 0
+    for group in groups:
+        for chunk in group.chunks:
+            sum += chunk.offset
+    return sum
+
+def first(expr: Holder) -> int64:
+    match expr:
+        case Holder.Full(group):
+            return group.chunks[0].offset
+        case Holder.Empty:
+            return 0
+
+def one(group: Group) -> int64:
+    mut sum = 0
+    for chunk in group.chunks:
+        sum += chunk.offset
+    return sum
+
+def main():
+    chunks = [Chunk(offset = 1, tags = [2])]
+    print(total([Group(chunks = chunks)]))
+    print(first(Holder.Empty))
+    print(one(Group(chunks = [])))
+"#;
+
+/// The element of `function` lent from a temporary a `Lend` fills, where
+/// that lend ends, and whether the element copies itself there.
+fn element_of_a_part(function: &MirFunction, found: &LentElements) -> (String, bool) {
+    let (temp, list) = found
+        .lists
+        .iter()
+        .find(|(_, list)| list.starts_with("%t"))
+        .unwrap_or_else(|| panic!("an element of a part should be lent: {found:?}"));
+    let end = end_of_lend_after(function, temp, list);
+    let promoted = found
+        .promotions
+        .get(&end)
+        .is_some_and(|temps| temps.contains(temp));
+    (temp.clone(), promoted)
+}
+
+/// Where the lend that fills `list` ends in the block that reads `temp`.
+fn end_of_lend_after(function: &MirFunction, temp: &str, list: &str) -> (String, usize) {
+    let (block, position) = definition(function, temp);
+    let block = &function.blocks[block];
+    let after = block.instructions[position..]
+        .iter()
+        .position(
+            |instruction| matches!(instruction, Instruction::EndLend { temp, .. } if temp == list),
+        )
+        .expect("the lend should end");
+    (block.label.clone(), position + after)
+}
+
+#[test]
+fn an_element_of_a_lent_elements_part_is_copied_before_the_part_goes() {
+    let module = lower_source_to_mir(LENT_PARTS).expect("the source should lower");
+    let find = |name: &str| {
+        module
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .expect("the function should exist")
+    };
+    // `group` holds an element of `groups`, so the lend of its `chunks` is a
+    // copy the lend's end frees.
+    let total = find("total");
+    let found = lent(total);
+    assert!(found.lists.values().any(|list| list == "groups"));
+    assert!(element_of_a_part(total, &found).1, "{found:?}");
+    assert!(found.lent_places.is_empty(), "{found:?}");
+    // The caller of the analysis knows that `group` lends when it asks for
+    // the elements of its other lists only.
+    let group = found
+        .lists
+        .iter()
+        .find(|(_, list)| *list == "groups")
+        .map(|(temp, _)| temp.clone())
+        .expect("the outer element is lent");
+    for lends in [true, false] {
+        let found = lent_element_reads(
+            total,
+            |place| place.starts_with("%t") && place != group,
+            |_| false,
+            |_| Vec::new(),
+            |place| lends && place == group,
+        );
+        assert_eq!(element_of_a_part(total, &found).1, lends, "{found:?}");
+    }
+    // A field of a parameter is lent where it lies, and its element with it.
+    let one = find("one");
+    let found = lent(one);
+    assert!(!element_of_a_part(one, &found).1, "{found:?}");
+}
+
+#[test]
+fn an_element_of_a_lent_payloads_part_is_copied_before_the_part_goes() {
+    let module = lower_source_to_mir(LENT_PARTS).expect("the source should lower");
+    let mut first = module
+        .functions
+        .into_iter()
+        .find(|function| function.name == "first")
+        .expect("the function should exist");
+    // A payload is lent only while every lend of its parts is read-only.
+    for block in &mut first.blocks {
+        for instruction in &mut block.instructions {
+            if let Instruction::Lend { mutable, .. } | Instruction::EndLend { mutable, .. } =
+                instruction
+            {
+                *mutable = false;
+            }
+        }
+    }
+    let mut found = lent(&first);
+    // The element is copied at the release of the payload's local in any
+    // case, but not where its lend ends.
+    assert!(!element_of_a_part(&first, &found).1, "{found:?}");
+    lent_payload_reads(
+        &first,
+        &mut found,
+        |_| true,
+        |place| place == "expr",
+        |_| Vec::new(),
+    );
+    assert_eq!(found.payloads.len(), 1, "{found:?}");
+    assert!(element_of_a_part(&first, &found).1, "{found:?}");
+}

@@ -170,6 +170,7 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
         | crate::mir::BoundaryError::Checks(error) => error,
     })?;
     frozen::omit_initializers(&mut module);
+    constant_reads::read_once(&mut module);
     peeled_loops::peel_short_loops(&mut module);
     index_choices::forward(&mut module);
     caller_chains::delay_integer_captures(&mut module);
@@ -184,6 +185,8 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
 #[path = "native_codegen_index_choices.rs"]
 mod index_choices;
 
+#[path = "native_codegen_constant_reads.rs"]
+mod constant_reads;
 #[path = "native_codegen_peeled_loops.rs"]
 mod peeled_loops;
 
@@ -558,6 +561,28 @@ struct PlainClassType {
 struct PlainClassField {
     name: String,
     ty: DirectType,
+}
+
+impl PlainClassType {
+    /// Whether this is the layout of a tuple of numbers: a record whose
+    /// fields are named by position (see `native_codegen_plain_tuples.rs`).
+    fn is_tuple(&self) -> bool {
+        self.class_name.starts_with('(')
+    }
+
+    /// The Aura type the record lays out.
+    fn ty(&self) -> Type {
+        if self.is_tuple() {
+            Type::Tuple(
+                self.fields
+                    .iter()
+                    .map(|field| direct_type_to_type(&field.ty))
+                    .collect(),
+            )
+        } else {
+            Type::named(&self.class_name)
+        }
+    }
 }
 
 impl DirectType {
@@ -1136,6 +1161,12 @@ impl<'a> NativeCodegen<'a> {
         let mut classes = HashMap::new();
         for class in &module.classes {
             classes.insert(class.name.clone(), class.clone());
+        }
+        // A 128-bit integer lives in two words in generated code. The
+        // runtime's layouts do not see this record, so the value crosses in
+        // a box.
+        for class in wide_numbers::layouts() {
+            classes.entry(class.name.clone()).or_insert(class);
         }
         let mut method_receivers: HashMap<_, _> = module
             .classes
@@ -2874,10 +2905,28 @@ impl<'a> NativeCodegen<'a> {
             |instruction| self.call_borrows(instruction, self.shared_method_receiver(instruction)),
             |_| false,
         );
+        let callable_locals = function
+            .params
+            .iter()
+            .map(|param| (param.name.as_str(), &param.ty))
+            .chain(
+                function
+                    .local_types
+                    .iter()
+                    .map(|local| (local.name.as_str(), &local.ty)),
+            )
+            .filter(|(_, ty)| matches!(ty, Type::Function { .. } | Type::Closure { .. }))
+            .collect::<HashMap<_, _>>();
         let (native_loan_uses, element_lend_temps) = element_loans::native_element_loans(
             function,
             |instruction| {
-                self.call_borrows(instruction, self.dispatched_shared_receiver(instruction))
+                let receiver = self.dispatched_shared_receiver(instruction);
+                let mut borrowed = self.call_borrows(instruction, receiver);
+                borrowed.extend(element_loans::value_borrowed_operands(
+                    instruction,
+                    |name| callable_locals.get(name).copied(),
+                ));
+                borrowed
             },
             |method| match self.method_receivers.get(method).copied().flatten() {
                 Some(MirReceiverKind::Borrow) => true,
@@ -3767,6 +3816,14 @@ impl<'a> NativeCodegen<'a> {
             builder.def_var(variable, zero);
             inline_lend_boxes.extend(temps.into_iter().map(|temp| (temp, variable)));
         }
+        let mut lent_from = lent_element_reads
+            .lists
+            .iter()
+            .chain(&lent_element_reads.payloads)
+            .filter(|(local, _)| lent_elements.contains_key(*local))
+            .map(|(local, from)| (local.clone(), from.clone()))
+            .collect::<Vec<_>>();
+        lent_from.sort_unstable();
         let mut compiler = FunctionCompiler {
             debugged,
             dev: self.dev,
@@ -3880,6 +3937,7 @@ impl<'a> NativeCodegen<'a> {
             lend_lookup: false,
             lent_elements,
             viewed_elements,
+            lent_from,
             lent_payloads: lent_element_reads.payloads.into_keys().collect(),
             take_payload: false,
             share_payload: false,
@@ -4789,6 +4847,15 @@ impl<'a> NativeCodegen<'a> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct DirectViewPlace {
     alternatives: Vec<DirectViewAlternative>,
+}
+
+/// Whether a lend on the runtime path copies its place instead of taking it
+/// out (see `FunctionCompiler::lend_copy`).
+enum LendCopy {
+    Never,
+    Always,
+    /// It does when this word, which says the value is frozen, is not zero.
+    Frozen(Val),
 }
 
 /// A list element a loan lends, read in place by a runtime helper (see
@@ -5783,6 +5850,9 @@ struct FunctionCompiler<'a> {
     /// The locals of `lent_elements` that never take a box of their own (see
     /// `LentElements::viewed`).
     viewed_elements: HashSet<String>,
+    /// Each lent local, with the list or scrutinee its element or payload
+    /// lies in.
+    lent_from: Vec<(String, String)>,
     /// The locals of `lent_elements` that hold a lent payload, which take
     /// a reference to the box where a lent element copies it. See
     /// `elements::lent_payload_reads`.
@@ -7634,6 +7704,9 @@ impl<'a> FunctionCompiler<'a> {
                 self.deferred_element_retain = Some(place.clone());
                 return Ok(());
             }
+            if self.value_call_retains(place) {
+                return Ok(());
+            }
             if self.lent_places.contains(place.as_str()) {
                 let word = self.load_place(place)?.values[0];
                 self.retain_lent_word(word);
@@ -8453,9 +8526,10 @@ impl<'a> FunctionCompiler<'a> {
                 selector,
                 projection,
                 span,
+                proved,
                 ..
             } => {
-                self.begin_element_loan(loan, source, selector, projection, *span, true)?;
+                self.begin_element_loan(loan, source, selector, projection, *span, !*proved)?;
             }
             Instruction::BeginReturnedLoan {
                 loan,
@@ -9426,17 +9500,18 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     /// Lends `place` to `temp` on the runtime path: takes the place out,
-    /// as the lend's end puts it back. A read-only lend of a field of a
-    /// frozen instance, a module constant, copies the field instead, since
-    /// taking it out would change the constant.
+    /// as the lend's end puts it back. A read-only lend that
+    /// [`Self::lend_copy`] finds copies the place instead.
     pub(super) fn lend_on_runtime_path(
         &mut self,
         place: &str,
         temp: &str,
         mutable: bool,
     ) -> std::result::Result<(), String> {
-        let Some(frozen) = self.frozen_lend_root(place, mutable)? else {
-            return self.take_lent_place_into(place, temp);
+        let frozen = match self.lend_copy(place, mutable)? {
+            LendCopy::Never => return self.take_lent_place_into(place, temp),
+            LendCopy::Always => return self.copy_lent_place_into(place, temp),
+            LendCopy::Frozen(frozen) => frozen,
         };
         let copy_block = self.builder.create_block();
         let take_block = self.builder.create_block();
@@ -9446,29 +9521,7 @@ impl<'a> FunctionCompiler<'a> {
         self.builder.switch_to_block(copy_block);
         self.builder.seal_block(copy_block);
         let caller_owned = self.layout_scratch.clone();
-        // A frozen instance keeps no fields in place, so the runtime reads
-        // the field.
-        let value = if self
-            .view_places
-            .contains_key(place.split('.').next().unwrap_or_default())
-        {
-            self.load_view_place(place)?
-        } else {
-            self.load_static_place_slowly(place)?
-        };
-        let value = if self.temporary_owns_opaque(&value) {
-            value
-        } else {
-            let retained = self.retain_opaque_handle(value.values[0]);
-            let retained = ValueRef {
-                values: vec![retained],
-                ty: value.ty,
-            };
-            self.mark_temporary_opaque_owned(&retained);
-            retained
-        };
-        self.mark_emptied_store_root(temp);
-        self.store_root(temp, value)?;
+        self.copy_lent_place_into(place, temp)?;
         self.release_temporary_owned_since(&caller_owned);
         self.layout_scratch = caller_owned.clone();
         self.builder.jump(join_block, &[]);
@@ -9485,6 +9538,33 @@ impl<'a> FunctionCompiler<'a> {
         Ok(())
     }
 
+    fn copy_lent_place_into(&mut self, place: &str, temp: &str) -> std::result::Result<(), String> {
+        // A frozen instance keeps no fields in place, so the runtime reads
+        // the field.
+        let value = if self
+            .view_places
+            .contains_key(place.split('.').next().unwrap_or_default())
+        {
+            self.load_view_place(place)?
+        } else {
+            self.load_static_place_slowly(place)?
+        };
+        let value =
+            if !matches!(value.ty, DirectType::Opaque(_)) || self.temporary_owns_opaque(&value) {
+                value
+            } else {
+                let retained = self.retain_opaque_handle(value.values[0]);
+                let retained = ValueRef {
+                    values: vec![retained],
+                    ty: value.ty,
+                };
+                self.mark_temporary_opaque_owned(&retained);
+                retained
+            };
+        self.mark_emptied_store_root(temp);
+        self.store_root(temp, value)
+    }
+
     fn take_lent_place_into(&mut self, place: &str, temp: &str) -> std::result::Result<(), String> {
         let value = self.take_lent_place(place)?;
         self.mark_emptied_store_root(temp);
@@ -9499,9 +9579,13 @@ impl<'a> FunctionCompiler<'a> {
         temp: &str,
         mutable: bool,
     ) -> std::result::Result<(), String> {
-        let Some(frozen) = self.frozen_lend_root(place, mutable)? else {
-            let value = self.take_place(temp)?;
-            return self.store_place(place, value);
+        let frozen = match self.lend_copy(place, mutable)? {
+            LendCopy::Never => {
+                let value = self.take_place(temp)?;
+                return self.store_place(place, value);
+            }
+            LendCopy::Always => return self.release_lent_copy(temp),
+            LendCopy::Frozen(frozen) => frozen,
         };
         let copy_block = self.builder.create_block();
         let put_block = self.builder.create_block();
@@ -9510,7 +9594,7 @@ impl<'a> FunctionCompiler<'a> {
 
         self.builder.switch_to_block(copy_block);
         self.builder.seal_block(copy_block);
-        self.release_root(temp)?;
+        self.release_lent_copy(temp)?;
         self.builder.jump(join_block, &[]);
 
         self.builder.switch_to_block(put_block);
@@ -9527,43 +9611,80 @@ impl<'a> FunctionCompiler<'a> {
         Ok(())
     }
 
-    /// Whether the local instance, or the value a one-element view selects
-    /// from, that a read-only lend of `place` lends a field of is frozen, as
-    /// a word, or `None` for a lend that is not one of these and takes its
-    /// place out as before.
-    fn frozen_lend_root(
-        &mut self,
-        place: &str,
-        mutable: bool,
-    ) -> std::result::Result<Option<Val>, String> {
-        let Some((root, _)) = place.split_once('.') else {
-            return Ok(None);
+    /// Releases the copy a lend made in `temp`.
+    fn release_lent_copy(&mut self, temp: &str) -> std::result::Result<(), String> {
+        // An element lent out of the copy would go with it.
+        let lent = self
+            .lent_from
+            .iter()
+            .filter(|(_, from)| from == temp)
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>();
+        for name in lent {
+            self.own_lent_element(&name)?;
+        }
+        self.release_root(temp)
+    }
+
+    /// Whether a lend of `place` on the runtime path copies it.
+    ///
+    /// Taking a place out of a frozen value, a module constant, would change
+    /// the constant, so a read-only lend of one copies the place. Whether
+    /// the value is frozen is known when the program runs. The base of a
+    /// view is what it selects from: freezing a constant freezes everything
+    /// it holds.
+    ///
+    /// A read-only lend of a plain record in an element always copies. A
+    /// list of plain records keeps their bytes in its storage, and taking
+    /// one out would move the list to another form in new storage, while the
+    /// loan, and a loop that reads the list's view once, still hold the
+    /// address of the old.
+    ///
+    /// A read-only lend of a view that picks its place as the program runs
+    /// always copies too, since [`Self::take_lent_place`] takes no such
+    /// place.
+    fn lend_copy(&mut self, place: &str, mutable: bool) -> std::result::Result<LendCopy, String> {
+        let (root, field) = match place.split_once('.') {
+            Some((root, field)) => (root, Some(field)),
+            None => (place, None),
         };
-        // A view of one element checks the value it selects from: freezing
-        // a module constant freezes everything it holds.
-        let base = match self.view_places.get(root) {
-            Some(view) => match view.alternatives.as_slice() {
-                [alternative] => alternative
-                    .place
-                    .split(['.', '['])
-                    .next()
-                    .unwrap_or_default()
-                    .to_string(),
-                _ => return Ok(None),
-            },
-            None => root.to_string(),
+        if mutable {
+            return Ok(LendCopy::Never);
+        }
+        let base = if self.view_places.contains_key(root) {
+            let resolved = self.resolve_view_place(place)?;
+            let [alternative] = resolved.alternatives.as_slice() else {
+                return Ok(LendCopy::Always);
+            };
+            if !alternative.conditions.is_empty() || !alternative.union_payloads.is_empty() {
+                return Ok(LendCopy::Always);
+            }
+            if !alternative.elements.is_empty()
+                && matches!(self.type_of_place(place)?, DirectType::PlainClass(_))
+            {
+                return Ok(LendCopy::Always);
+            }
+            alternative
+                .place
+                .split(['.', '['])
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        } else if field.is_some() {
+            root.to_string()
+        } else {
+            return Ok(LendCopy::Never);
         };
-        if mutable
-            || self.view_places.contains_key(&base)
+        if self.view_places.contains_key(&base)
             || !matches!(self.variable_types.get(&base), Some(DirectType::Opaque(_)))
         {
-            return Ok(None);
+            return Ok(LendCopy::Never);
         }
         let object = self.load_root(&base)?.values[0];
         let frozen = self
             .builder
             .call(self.runtime[RuntimeFn::ValueIsFrozen], &[object]);
-        Ok(Some(frozen.results[0]))
+        Ok(LendCopy::Frozen(frozen.results[0]))
     }
 
     fn compile_rvalue_for_target_directly(
@@ -9838,6 +9959,9 @@ impl<'a> FunctionCompiler<'a> {
                 elements,
                 element_types,
             } => {
+                if let Some(tuple) = self.plain_tuple_literal(elements, element_types, target)? {
+                    return Ok(tuple);
+                }
                 let tuple_type = match target {
                     DirectType::Opaque(Type::Tuple(target_elements)) => {
                         Type::Tuple(target_elements.clone())
@@ -11442,6 +11566,13 @@ impl<'a> FunctionCompiler<'a> {
             {
                 return self.compile_integer_bitwise(kind, op, left, right, span);
             }
+            if op == BinaryOp::Pow && self.freestanding.is_none() {
+                let power =
+                    self.compile_scalar_power(kind, left.values[0], right.values[0], span)?;
+                if let Some(power) = power {
+                    return Ok(power);
+                }
+            }
         }
         if matches!(
             op,
@@ -11570,6 +11701,13 @@ impl<'a> FunctionCompiler<'a> {
                 ],
             );
             return Ok(self.owned_opaque_result(inst.results, Type::named("Unknown")));
+        }
+        if left.ty == right.ty
+            && is_comparison_op(op)
+            && !matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
+            && matches!(&left.ty, DirectType::PlainClass(class) if class.is_tuple())
+        {
+            return self.compile_plain_tuple_order(op, &left, &right, span);
         }
         if matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
             && left.ty == right.ty
@@ -12449,7 +12587,21 @@ impl<'a> FunctionCompiler<'a> {
         for (argument, index) in args.iter().zip(&binding.source_slots) {
             let index = *index;
             let expected = &param_types[index];
-            let loaded_value = self.load_operand_for_target(&argument.value, expected)?;
+            // A followed loan passes the box its list keeps, which the
+            // callable takes its own reference to.
+            let passed = match &argument.value {
+                Operand::Place(place)
+                    if params[index].passing == ReceiverKind::Borrow
+                        && argument.writeback_place.is_none() =>
+                {
+                    self.pass_native_element(place)?
+                }
+                _ => None,
+            };
+            let loaded_value = match passed {
+                Some(passed) => passed,
+                None => self.load_operand_for_target(&argument.value, expected)?,
+            };
             let value = self.coerce_value(loaded_value, expected)?;
             let transferred = self.transfer_values(&value);
             supplied[index] = Some(transferred);
@@ -13894,6 +14046,9 @@ impl<'a> FunctionCompiler<'a> {
                 values: call.results,
                 ty: DirectType::Scalar(ScalarKind::Int64),
             });
+        }
+        if let Some(value) = self.compile_float_math_call(name, args)? {
+            return Ok(value);
         }
         if lookups::is_str_from_bytes(builtin) {
             let slot = self.lookup_payload == Some(false);
@@ -16183,6 +16338,13 @@ impl<'a> FunctionCompiler<'a> {
                     ))
                 }
             };
+            // The callee boxed a key it holds as several words, such as a
+            // 128-bit integer (see `begin_element_loan`).
+            let selector_ty = if selector_ty.value_count() > 1 {
+                DirectType::Opaque(direct_type_to_type(&selector_ty))
+            } else {
+                selector_ty
+            };
             let fields = fields.trim_matches('.').to_string();
             ty = ensure_direct_type(&element, &self.classes, "returned element")?;
             for field in fields.split('.').filter(|part| !part.is_empty()) {
@@ -16739,6 +16901,9 @@ impl<'a> FunctionCompiler<'a> {
                 DirectType::Union(union) => {
                     let union = union.clone();
                     self.unbox_inline_union(&union, value.values[0])?
+                }
+                DirectType::PlainClass(_) if wide_numbers::signed(target).is_some() => {
+                    self.unbox_wide(value.values[0], target)
                 }
                 DirectType::PlainClass(_) if self.plain_record(target)?.is_some() => {
                     let record = self.plain_record(target)?.expect("checked above");
@@ -17821,12 +17986,14 @@ impl<'a> FunctionCompiler<'a> {
     /// place. Any other list, or an index out of range, calls `function`
     /// with `words`, which copies shared storage, converts the form, or
     /// reports the same diagnostic as before.
+    #[allow(clippy::too_many_arguments)]
     fn emit_scalar_list_write(
         &mut self,
         list: Val,
         index: Val,
         bits: Val,
         kind: ScalarElement,
+        proven: bool,
         function: FuncRef,
         words: &[Val],
     ) {
@@ -17842,7 +18009,11 @@ impl<'a> FunctionCompiler<'a> {
         self.emit_list_access_check(list, access, &layout, slow_block, fast_block);
         self.builder.switch_to_block(fast_block);
         self.builder.seal_block(fast_block);
-        let position = self.emit_list_view_bounds_check(list, index, &layout, slow_block);
+        let position = if proven {
+            index
+        } else {
+            self.emit_list_view_bounds_check(list, index, &layout, slow_block)
+        };
         // Room covers every element of unshared storage, and a list with
         // shared storage has none.
         let capacity = self.builder.uload32(
@@ -18863,9 +19034,18 @@ impl<'a> FunctionCompiler<'a> {
                 self.mark_temporary_opaque_owned(&boxed);
                 Ok(boxed)
             }
+            DirectType::PlainClass(_) if wide_numbers::signed(&value.ty).is_some() => {
+                Ok(self.box_wide(&value))
+            }
             DirectType::PlainClass(ref class) => {
                 if let Some(record) = self.plain_record(&value.ty)? {
-                    return self.box_plain_record(&record, &value, &class.class_name);
+                    return self.box_plain_record(&record, &value, class);
+                }
+                if class.is_tuple() {
+                    return Err(format!(
+                        "direct backend has no layout for tuple `{}`",
+                        class.class_name
+                    ));
                 }
                 let (class_ptr, class_len) = self.string_constant(class.class_name.as_bytes())?;
                 let init = self.builder.call(
@@ -19030,6 +19210,9 @@ impl<'a> FunctionCompiler<'a> {
             }
         }
         let tuple = self.load_operand(tuple)?;
+        if matches!(tuple.ty, DirectType::PlainClass(_)) {
+            return self.plain_tuple_element(tuple, index, element_type);
+        }
         let tuple = self.ensure_opaque(tuple)?;
         let index = self.builder.iconst(types::I64, index as i64);
         let inst = self.builder.call(
@@ -19058,6 +19241,9 @@ impl<'a> FunctionCompiler<'a> {
             return self.coerce_value(element, &direct_type);
         }
         let tuple = self.load_place(place)?;
+        if matches!(tuple.ty, DirectType::PlainClass(_)) {
+            return self.plain_tuple_element(tuple, index, element_type);
+        }
         let tuple = self.ensure_opaque(tuple)?;
         let index = self.builder.iconst(types::I64, index as i64);
         let inst = self.builder.call(
@@ -22350,7 +22536,8 @@ impl<'a> FunctionCompiler<'a> {
                 let column = self.load_word(args[3], int32, false)?;
                 let mut words = vec![list, index, bits, line, column];
                 self.push_runtime_call_words(call, &mut words);
-                self.emit_scalar_list_write(list, index, bits, kind, function, &words);
+                let proven = crate::mir::checks::is_proved_store(mir_args);
+                self.emit_scalar_list_write(list, index, bits, kind, proven, function, &words);
                 self.store_receiver_back(receiver_place, &object)?;
                 Ok(unit_value(&mut *self.builder))
             }
@@ -23488,6 +23675,9 @@ impl<'a> FunctionCompiler<'a> {
             None => self.builder.iconst(types::I64, 0),
         };
         words.push(value_operand);
+        if matches!(op, SpanOp::Start | SpanOp::Stop | SpanOp::Index) {
+            return Ok(self.emit_span_position(op, self.runtime[call.function], &words));
+        }
         let results = self.runtime_call_results(self.runtime[call.function], &words);
         if op.mutates_receiver() {
             self.store_receiver_back(receiver_place, &object)?;
@@ -23503,10 +23693,70 @@ impl<'a> FunctionCompiler<'a> {
                 let boxed = self.owned_opaque_result(results, Type::named("bool"));
                 self.coerce_value(boxed, &DirectType::Scalar(ScalarKind::Bool))
             }
-            SpanOp::Start | SpanOp::Stop | SpanOp::Index | SpanOp::Find | SpanOp::Count => {
+            SpanOp::Start | SpanOp::Stop | SpanOp::Index => {
+                unreachable!("a span position is worked out in place")
+            }
+            SpanOp::Find | SpanOp::Count => {
                 let boxed = self.owned_opaque_result(results, Type::named("int64"));
                 self.coerce_value(boxed, &DirectType::Scalar(ScalarKind::Int64))
             }
+        }
+    }
+
+    /// The absolute start or stop of a slice, or the absolute position of a
+    /// span's element, worked out in place as a plain word. `words` are the
+    /// ones `aura_direct_vec_span` takes: the list, the opcode, then the
+    /// operands. The tests here fail for exactly the operands that call
+    /// rejects, so a failing slice or index makes the call only for its
+    /// diagnostic.
+    fn emit_span_position(&mut self, op: SpanOp, helper: FuncRef, words: &[Val]) -> ValueRef {
+        let zero = self.builder.iconst(types::I64, 0);
+        let (outer_start, outer_len) = (words[2], words[3]);
+        // A negative position counts from the end, once.
+        let from_end = |this: &mut Self, position: Val| {
+            let wrapped = this.builder.iadd(outer_len, position);
+            let negative = this.builder.icmp(IntCC::SignedLessThan, position, zero);
+            this.builder.select(negative, wrapped, position)
+        };
+        let (position, fits) = if op == SpanOp::Index {
+            // The list is lent for as long as its span lives, so the range
+            // checked when the slice was made still fits.
+            let index = from_end(self, words[4]);
+            let fits = self.builder.icmp(IntCC::UnsignedLessThan, index, outer_len);
+            (index, fits)
+        } else {
+            let list_len = self.emit_list_len(words[0], false);
+            let start = from_end(self, words[4]);
+            let has_start = self.builder.icmp_imm(IntCC::NotEqual, words[5], 0);
+            let start = self.builder.select(has_start, start, zero);
+            let end = from_end(self, words[6]);
+            let has_end = self.builder.icmp_imm(IntCC::NotEqual, words[7], 0);
+            let end = self.builder.select(has_end, end, outer_len);
+            // Unsigned comparisons also reject anything below zero.
+            let after_outer = self.builder.isub(list_len, outer_start);
+            let mut fits = self
+                .builder
+                .icmp(IntCC::UnsignedLessThanOrEqual, outer_start, list_len);
+            for (low, high) in [(outer_len, after_outer), (end, outer_len), (start, end)] {
+                let ordered = self.builder.icmp(IntCC::UnsignedLessThanOrEqual, low, high);
+                fits = self.builder.band(fits, ordered);
+            }
+            (if op == SpanOp::Stop { end } else { start }, fits)
+        };
+        let ready = self.builder.create_block();
+        let failed = self.builder.create_block();
+        self.builder.set_cold_block(failed);
+        self.builder.brif(fits, ready, &[], failed, &[]);
+        self.builder.switch_to_block(failed);
+        self.builder.seal_block(failed);
+        self.builder.call(helper, words);
+        self.builder.trap(TrapCode::User(2));
+        self.builder.switch_to_block(ready);
+        self.builder.seal_block(ready);
+        let position = self.builder.iadd(outer_start, position);
+        ValueRef {
+            ty: DirectType::Scalar(ScalarKind::Int64),
+            values: vec![position],
         }
     }
 
@@ -27277,10 +27527,14 @@ fn direct_type_inner(
         Type::ReturnedView(_) => None,
         Type::Module(path) => Some(DirectType::Opaque(Type::Module(path.clone()))),
         Type::Tuple(elements) => {
+            let mut parts = Vec::with_capacity(elements.len());
             for element in elements {
-                direct_type_inner(element, classes, visiting)?;
+                parts.push(direct_type_inner(element, classes, visiting)?);
             }
-            Some(DirectType::Opaque(Type::Tuple(elements.clone())))
+            Some(
+                plain_tuples::plain_tuple(ty, parts)
+                    .unwrap_or_else(|| DirectType::Opaque(ty.clone())),
+            )
         }
         Type::Function { .. } | Type::Closure { .. } | Type::Callable(_) => {
             Some(DirectType::Callable(DirectCallableType::new(ty.clone())))
@@ -27758,6 +28012,18 @@ fn box_thunk_value(
             let inst = builder.call(box_unit, &[]);
             Ok(inst.results[0])
         }
+        DirectType::PlainClass(class) if class.is_tuple() => {
+            plain_tuples::box_thunk_tuple(codegen, builder, values, class)
+        }
+        DirectType::PlainClass(_) if wide_numbers::signed(ty).is_some() => {
+            let sign = builder.iconst(
+                types::I64,
+                i64::from(wide_numbers::signed(ty) == Some(true)),
+            );
+            let box_wide = builder.import_function(codegen.runtime[RuntimeFn::BoxWide]);
+            let inst = builder.call(box_wide, &[values[0], values[1], sign]);
+            Ok(inst.results[0])
+        }
         DirectType::PlainClass(class) => {
             let instance_empty = builder.import_function(codegen.runtime[RuntimeFn::InstanceEmpty]);
             let instance_set_field_owned =
@@ -27878,6 +28144,22 @@ fn unbox_thunk_value(
             Ok(inst.results)
         }
         DirectType::Scalar(ScalarKind::Unit) => Ok(vec![builder.iconst(types::I64, 0)]),
+        DirectType::PlainClass(class) if class.is_tuple() => {
+            plain_tuples::unbox_thunk_tuple(codegen, builder, raw, class)
+        }
+        DirectType::PlainClass(_) if wide_numbers::signed(ty).is_some() => {
+            let sign = builder.iconst(
+                types::I64,
+                i64::from(wide_numbers::signed(ty) == Some(true)),
+            );
+            let slot = builder.create_sized_stack_slot(16, 3);
+            let out = builder.stack_addr(types::I64, slot, 0);
+            let unbox_wide = builder.import_function(codegen.runtime[RuntimeFn::UnboxWide]);
+            builder.call(unbox_wide, &[raw, sign, out]);
+            Ok([0, 8]
+                .map(|offset| builder.load(types::I64, MemFlags::trusted(), out, offset))
+                .to_vec())
+        }
         DirectType::PlainClass(class) => {
             let instance_get_field =
                 builder.import_function(codegen.runtime[RuntimeFn::InstanceGetField]);
@@ -28231,7 +28513,7 @@ fn direct_type_to_type(ty: &DirectType) -> Type {
         DirectType::Fixed(layout) => layout.ty.clone(),
         DirectType::Scalar(ScalarKind::Unit) => Type::Unit,
         DirectType::Scalar(kind) => Type::named(kind.type_name()),
-        DirectType::PlainClass(class) => Type::named(&class.class_name),
+        DirectType::PlainClass(class) => class.ty(),
         DirectType::Union(union) => union.union_type.clone(),
         DirectType::Callable(callable) => callable.signature.clone(),
         DirectType::Opaque(ty) => ty.clone(),
@@ -28361,6 +28643,8 @@ mod json_walks;
 mod modular;
 #[path = "native_codegen_nested_reads.rs"]
 mod nested_reads;
+#[path = "native_codegen_plain_tuples.rs"]
+mod plain_tuples;
 #[path = "native_codegen_private_lists.rs"]
 mod private_lists;
 #[path = "native_codegen_private_rows.rs"]
