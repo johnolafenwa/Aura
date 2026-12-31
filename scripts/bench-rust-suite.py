@@ -3,13 +3,13 @@
 
 A suite is a directory with a suite.json, programs/<name>/<name>.au, and a
 Cargo project in rust/ that builds an ordinary and an expert version of each
-program. benchmarks/rust_suite is the public suite. The hidden suite has the
-same layout in a private repository, and --suite points here at a checkout.
+program. benchmarks/rust_suite is the public suite. Each fresh set has the same
+layout under benchmarks/rust_suite/fresh/<version>, chosen after that version's
+compiler was frozen by scripts/draw-rust-suite.py.
 
 --check runs every version at its check size and compares the output.
 Without it, each version is timed and the report is written to --report.
 --verdict reads finished reports and applies benchmarks/rust_suite/bar.json.
---redact leaves program names out of the output and the report.
 
 A ratio is Aura's median time divided by Rust's, so less than 1 favors Aura.
 """
@@ -54,8 +54,10 @@ class SuiteError(RuntimeError):
 def load_suite(directory):
     """The suite's manifest, checked."""
     suite = json.loads((directory / 'suite.json').read_text())
-    if suite['kind'] not in ('public', 'hidden'):
-        raise SuiteError('kind must be public or hidden')
+    if suite['kind'] not in ('public', 'fresh'):
+        raise SuiteError('kind must be public or fresh')
+    if suite['kind'] == 'fresh' and not suite.get('frozen_compilers'):
+        raise SuiteError('a fresh set names the SHA-256 of each frozen compiler')
     for name, program in suite['programs'].items():
         problem = program_problem(directory, name, program)
         if problem:
@@ -212,12 +214,6 @@ def cpu_vendor():
     return platform.machine()
 
 
-def redact(records):
-    return {f'program-{index:02}': record
-            for index, record in enumerate(sorted(records.values(),
-                                                  key=lambda item: json.dumps(item)), 1)}
-
-
 def ratio(record, variant):
     samples = record['samples_s']
     return statistics.median(samples['aura']) / statistics.median(samples[variant])
@@ -248,10 +244,10 @@ def headline(records):
     return [record for record in records if record['hot_code'] == 'aura']
 
 
-def missing_evidence(bar, public, hidden):
+def missing_evidence(bar, public, fresh):
     """Why these reports cannot support any claim yet."""
     problems = []
-    for report in (public, hidden):
+    for report in (public, fresh):
         kind = report['kind']
         counted = headline(report['programs'].values())
         if len(counted) < bar['minimum_programs'][kind]:
@@ -273,16 +269,18 @@ def missing_evidence(bar, public, hidden):
                if min(map(len, record['samples_s'].values())) < bar['minimum_repetitions']]
         if few:
             problems.append(f'{len(few)} {kind} programs have too few runs')
-    if public['commit'] != hidden['commit']:
+    if public['commit'] != fresh['commit']:
         problems.append('the reports are of different commits')
-    if public['compiler_sha256'] != hidden['compiler_sha256']:
+    if public['compiler_sha256'] != fresh['compiler_sha256']:
         problems.append('the reports are of different compiler builds')
+    if fresh['compiler_sha256'] not in fresh['frozen_compilers']:
+        problems.append('the compiler is not the one frozen before the draw')
     applications = [record for record in headline(public['programs'].values())
                     if record['tier'] == 'application']
     if len(applications) < bar['minimum_applications']:
         problems.append(f'{len(applications)} large applications of {bar["minimum_applications"]}')
     categories = {}
-    for report in (public, hidden):
+    for report in (public, fresh):
         for record in headline(report['programs'].values()):
             categories[record['category']] = categories.get(record['category'], 0) + 1
     covered = [name for name, count in categories.items()
@@ -292,14 +290,14 @@ def missing_evidence(bar, public, hidden):
     return problems
 
 
-def judge(bar, public, hidden, variant):
+def judge(bar, public, fresh, variant):
     """Apply the bar to one run; return the numbers and the rules it broke."""
-    unseen = headline(hidden['programs'].values())
-    everything = headline([*public['programs'].values(), *hidden['programs'].values()])
-    if not unseen:
-        return {'broken': ['there are no hidden programs']}
-    median = statistics.median(ratio(record, variant) for record in unseen)
-    low, high = interval(unseen, variant)
+    untuned = headline(fresh['programs'].values())
+    everything = headline([*public['programs'].values(), *fresh['programs'].values()])
+    if not untuned:
+        return {'broken': ['there are no fresh programs']}
+    median = statistics.median(ratio(record, variant) for record in untuned)
+    low, high = interval(untuned, variant)
     worst = max(ratio(record, variant) for record in everything)
     by_category = {}
     for record in everything:
@@ -307,14 +305,14 @@ def judge(bar, public, hidden, variant):
     won = sum(statistics.median(ratios) < 1 for ratios in by_category.values())
     broken = []
     if median > bar['median_ratio_at_most']:
-        broken.append(f'hidden median {median:.3f} is above {bar["median_ratio_at_most"]}')
+        broken.append(f'fresh median {median:.3f} is above {bar["median_ratio_at_most"]}')
     if high >= bar['interval_upper_below']:
-        broken.append(f'the hidden interval reaches {high:.3f}')
+        broken.append(f'the fresh interval reaches {high:.3f}')
     if worst > bar['worst_ratio_at_most']:
         broken.append(f'the worst program is {worst:.2f}')
     if won / len(by_category) <= bar['categories_won_above']:
         broken.append(f'Aura wins {won} of {len(by_category)} categories')
-    return {'hidden_median': median, 'hidden_interval': [low, high], 'worst': worst,
+    return {'fresh_median': median, 'fresh_interval': [low, high], 'worst': worst,
             'categories_won': won, 'categories': len(by_category),
             'losses': sum(ratio(record, variant) >= 1 for record in everything),
             'broken': broken}
@@ -336,14 +334,14 @@ def verdict(bar, reports):
                 pair[report['kind']] = report
         complete = {day: pair for day, pair in days.items() if len(pair) == 2}
         if len(complete) != len(days):
-            problems.append(f'{name}: a run lacks its public or hidden half')
+            problems.append(f'{name}: a run lacks its public or fresh half')
         if len(complete) < bar['runs_per_platform']:
             problems.append(f'{name}: {len(complete)} of {bar["runs_per_platform"]} runs')
         for day, pair in sorted(complete.items()):
             problems += [f'{name} {day}: {problem}' for problem in
-                         missing_evidence(bar, pair['public'], pair['hidden'])]
+                         missing_evidence(bar, pair['public'], pair['fresh'])]
             for variant in VARIANTS:
-                results[variant][f'{name} {day}'] = judge(bar, pair['public'], pair['hidden'],
+                results[variant][f'{name} {day}'] = judge(bar, pair['public'], pair['fresh'],
                                                           variant)
     claims = {}
     for variant, runs in results.items():
@@ -360,9 +358,9 @@ def print_verdict(result):
     for variant, outcome in result['claims'].items():
         print(f'faster than {variant} Rust: {outcome}')
         for run_name, details in result['runs'][variant].items():
-            if 'hidden_median' in details:
-                low, high = details['hidden_interval']
-                print(f'  {run_name}: hidden median {details["hidden_median"]:.3f} '
+            if 'fresh_median' in details:
+                low, high = details['fresh_interval']
+                print(f'  {run_name}: fresh median {details["fresh_median"]:.3f} '
                       f'({low:.3f} to {high:.3f}), worst {details["worst"]:.2f}, '
                       f'{details["losses"]} losses')
             for rule in details['broken']:
@@ -395,8 +393,6 @@ def main():
     parser.add_argument('--target-cpu', choices=('x86-64-v2', 'x86-64-v3', 'x86-64-v4'))
     parser.add_argument('--rust-target-dir', type=pathlib.Path)
     parser.add_argument('--report', type=pathlib.Path)
-    parser.add_argument('--redact', action='store_true',
-                        help='leave program names out of everything this prints and writes')
     parser.add_argument('programs', nargs='*')
     args = parser.parse_args()
     if args.verdict:
@@ -404,8 +400,6 @@ def main():
                          [json.loads(path.read_text()) for path in args.verdict])
         print_verdict(result)
         sys.exit(any(outcome != 'met' for outcome in result['claims'].values()))
-    if args.redact and args.check:
-        parser.error('--redact is for timed runs')
     suite = load_suite(args.suite)
     unknown = set(args.programs) - set(suite['programs'])
     if unknown:
@@ -426,7 +420,7 @@ def main():
                 check(programs, binaries, work / 'runs')
                 return
         except SuiteError as error:
-            sys.exit('a build failed' if args.redact else str(error))
+            sys.exit(str(error))
         print(f'{"program":<20} {"aura ms":>9} {"ordinary":>9} {"expert":>9} '
               f'{"/ordinary":>9} {"/expert":>9}', flush=True)
         records, failures = {}, []
@@ -436,23 +430,18 @@ def main():
                                  work / 'runs')
             except SuiteError as error:
                 failures.append(name)
-                print('a program failed' if args.redact else error, flush=True)
+                print(error, flush=True)
                 continue
             records[name] = {**{key: program[key] for key in ('tier', 'category', 'hot_code')},
                              **record}
-            if not args.redact:
-                print_row(name, record)
-    if args.redact:
-        records = redact(records)
-        failures = ['hidden'] * len(failures)
-        for name, record in records.items():
             print_row(name, record)
     report = {
         'schema_version': SCHEMA_VERSION, 'kind': suite['kind'], 'started': started,
         'platform': cpu_vendor(), 'machine': platform.platform(), 'cpus': os.cpu_count(),
         'commit': git(ROOT, 'rev-parse', 'HEAD'),
         'dirty': bool(git(ROOT, 'status', '--porcelain')),
-        'compiler_sha256': rust_baselines.digest(aura), 'target_cpu': args.target_cpu,
+        'compiler_sha256': rust_baselines.digest(aura),
+        'frozen_compilers': suite.get('frozen_compilers', []), 'target_cpu': args.target_cpu,
         'size': args.size, 'complete': not args.programs, 'failures': failures,
         'programs': records}
     if args.report:

@@ -32,14 +32,51 @@ claims. A result for one is never quoted for the other.
 A claim is met only when all of this holds, on Intel, AMD and Apple chips, in
 two runs on different days:
 
-- on the hidden programs, Aura's median time is at most 0.90 of Rust's
+- on the fresh programs, Aura's median time is at most 0.90 of Rust's
 - the 95% interval of that median stays below 1.0
-- no program, public or hidden, takes more than 1.5 times Rust's time
+- no program, public or fresh, takes more than 1.5 times Rust's time
 - Aura wins more than half of the categories
-- the suite has 100 public programs, 10 of them large applications, 30 hidden
+- the suite has 100 public programs, 10 of them large applications, 30 fresh
   programs and 8 categories
 
 With anything missing, the answer is "not enough evidence".
+
+The bar first named hidden programs. They became fresh programs on the same
+day, after `csv_report` and `hash_join` had been timed. No number changed.
+
+## Fresh programs
+
+Aura is tuned on the public programs, so the headline comes from programs
+chosen after the compiler is frozen. [draw-rule.json](draw-rule.json) is the
+rule. For each release that makes the claim:
+
+1. **Freeze.** Commit `fresh/<version>/pool.json`, written by
+   `python3 scripts/draw-rust-suite.py snapshot`, with the frozen commit and
+   the SHA-256 of each platform's compiler. The pool is the 50 crates with the
+   most recent downloads in each of ten crates.io categories.
+2. **Draw.** The public random value is the drand round named in the rule. It
+   does not exist yet at the freeze, and anyone can look it up afterwards.
+   `order` turns it into one order per category. Take crates in that order
+   until three are used. Skip one only for a reason in the rule, and write
+   down why. "Aura is slow at this" and "Aura cannot do this" are not reasons.
+3. **Specify.** The job is the first example in the crate's README, at its
+   newest version on the freeze date, that computes a result, scaled up by an
+   input size. Commit `draw.json` and one specification per program before
+   writing any of them.
+4. **Write.** The authors have not worked on Aura's speed. Expert Rust uses the
+   drawn crate. Check only output until every program is committed. The first
+   timing sets the `medium` sizes, from the Rust versions alone.
+5. **Measure.** Run the frozen compiler on every platform on two days. After
+   the first Aura timing, a program changes only to correct wrong output, and
+   both results are published.
+6. **Publish.** Every result is published, whether or not the claim is met.
+   There is one draw for each freeze. A changed compiler needs a new freeze
+   and a new draw.
+7. **Retire.** The programs join the public suite, and the next release draws
+   new ones.
+
+`draw-rust-suite.py check fresh/<version>` verifies steps 1 to 3. A program
+that Aura cannot build stays in the set as a failure, which blocks the claim.
 
 ## Running
 
@@ -47,7 +84,7 @@ With anything missing, the answer is "not enough evidence".
 cargo build --release -p aura
 python3 scripts/bench-rust-suite.py --check
 python3 scripts/bench-rust-suite.py --report intel-public.json
-python3 scripts/bench-rust-suite.py --suite ../hidden --redact --report intel-hidden.json
+python3 scripts/bench-rust-suite.py --suite benchmarks/rust_suite/fresh/0.20.0 --report intel-fresh.json
 python3 scripts/bench-rust-suite.py --verdict *.json
 ```
 

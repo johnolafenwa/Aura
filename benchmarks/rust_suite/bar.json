@@ -2,7 +2,7 @@
   "schema_version": 1,
   "fixed_on": "2026-12-31",
   "headline_size": "medium",
-  "minimum_programs": {"public": 100, "hidden": 30},
+  "minimum_programs": {"public": 100, "fresh": 30},
   "minimum_applications": 10,
   "minimum_categories": 8,
   "minimum_category_programs": 3,
