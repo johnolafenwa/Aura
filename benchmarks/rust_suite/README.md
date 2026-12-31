@@ -165,8 +165,8 @@ container with 4 CPUs at the `medium` size. Times are medians of 11 runs.
 
 \* One Aura run, with the three programs side by side on their own CPUs.
 
-Aura is ahead of ordinary Rust on 2 of 19 and level on another. The median
-program takes 3.2 times ordinary Rust's time and 15 times expert Rust's.
+Aura is 4% ahead of ordinary Rust on `rayon_sort`, level on `mandelbrot` and
+behind on the other 17. The median program takes 3.2 times ordinary Rust's time and 15 times expert Rust's.
 Nine programs take more than ten times as long as ordinary Rust. The
 [work note](../../work/2026-12-31-rust-comparison-suite.md) has the causes
 found so far.
