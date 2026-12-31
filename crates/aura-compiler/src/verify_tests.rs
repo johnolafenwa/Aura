@@ -6382,6 +6382,65 @@ def main():
     );
 }
 
+/// A loop that calls a method on an object keeps what is known of the object
+/// when the method only reads `self`, and forgets it when it may write.
+#[test]
+fn a_loop_keeps_an_object_that_its_calls_only_read() {
+    assert_proved(
+        r#"
+class Table:
+    size: int64
+    items: list[int64]
+    invariant 0 < self.size and len(self.items) == self.size
+
+    public def at(self, i: int64) -> int64:
+        requires 0 <= i and i < self.size
+        return self.items[i]
+
+    public def largest(self) -> int64:
+        mut found = self.at(0)
+        for i in range(self.size):
+            found = max(found, self.at(i))
+        return found
+
+def is_positive(table: Table, k: int64) -> bool:
+    requires 0 <= k and k < table.size
+    mut found = false
+    mut left = 3
+    while left > 0:
+        decreases left
+        found = table.at(k) > 0
+        left -= 1
+    return found
+
+def main():
+    table = Table(size=2, items=[3, 5])
+    assert table.largest() == 5 and is_positive(table, 1)
+"#,
+    );
+    assert_open(
+        r#"
+class Counter:
+    size: int64
+
+    public def grow(mut self):
+        ensures self.size >= 0
+        self.size = 0
+
+    public def read(self) -> int64:
+        requires self.size > 0
+        return self.size
+
+def use(counter: mut Counter):
+    requires counter.size > 0
+    for i in range(3):
+        print(counter.read())
+        counter.grow()
+"#,
+        &["16 requires failed"],
+    );
+}
+
 /// A write through a view of an element's field checks the contract of a
 /// callable field, writes a tuple item in place, and a view taken in either
 /// branch of an `if` is still a view into the same list after it.
