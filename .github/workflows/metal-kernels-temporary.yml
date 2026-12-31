@@ -32,10 +32,24 @@ jobs:
           components: clippy
       - name: Machine
         run: sw_vers; xcodebuild -version; sysctl -n machdep.cpu.brand_string
-      - name: Tests on the virtual GPU
+      - name: Build Aura
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
         run: |
-          cargo test --locked -p aura-runtime --lib tensor > usual.log 2>&1 || echo "usual: FAILED"
-          AURA_TENSOR_METAL_KERNELS=all cargo test --locked -p aura-runtime --lib tensor > all.log 2>&1 || echo "all: FAILED"
-          grep -hE "^test result|FAILED|^error" usual.log all.log
-          grep -hA3 "panicked at" usual.log all.log | cut -c1-300 || true
-          ! grep -q "FAILED\|^error" usual.log all.log
+          out="$(bash scripts/install-llvm.sh)"; echo "$out" | tail -3
+          eval "$(echo "$out" | grep '^export ')"
+          cargo build --release --locked -p aura -p aura-runtime 2>&1 | tail -3
+          target/release/aura build -o "$RUNNER_TEMP/engine" benchmarks/engine/src/main.au
+      - name: The engine on the virtual GPU
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o q4.gguf https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_K_M.gguf
+          sysctl -n hw.memsize
+          export AURA_TENSOR_METAL_KERNELS=all
+          AURA_TENSOR_TRACE=2 ./engine q4.gguf gpu tokens > tokens.log 2>&1 || true
+          grep -v "^aura tensor" tokens.log | head -20
+          grep "runs on the CPU" tokens.log | sort | uniq -c || true
+          grep "metal kernels=" tokens.log | tail -3
+          ./engine q4.gguf gpu speed=1x512 speed=8x256
+          AURA_TENSOR_TRACE=1 ./engine q4.gguf gpu speed=1x64 2>&1 | tail -20
