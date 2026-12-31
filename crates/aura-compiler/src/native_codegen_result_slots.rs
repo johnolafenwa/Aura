@@ -939,9 +939,13 @@ impl FunctionCompiler<'_> {
         let err_block = self.builder.create_block();
         let join_block = self.builder.create_block();
         self.builder.brif(is_ok, ok_block, &[], err_block, &[]);
+        // The call's arguments stay owned through both branches, and end
+        // with the instruction.
+        let caller_owned = self.layout_scratch.clone();
         for (block, ok) in [(ok_block, true), (err_block, false)] {
             self.builder.switch_to_block(block);
             self.builder.seal_block(block);
+            self.layout_scratch = caller_owned.clone();
             if owned {
                 self.mark_temporary_opaque_owned(&value);
             }
@@ -960,9 +964,10 @@ impl FunctionCompiler<'_> {
             let coerced = self.coerce_value(payload, &ty)?;
             let words = self.result_part_words(coerced)?;
             self.fill_result_slot(slot, ok, words);
-            self.release_all_temporary_owned();
+            self.release_temporary_owned_since(&caller_owned);
             self.builder.jump(join_block, &[]);
         }
+        self.restore_scratch_after_branches(caller_owned);
         self.builder.switch_to_block(join_block);
         self.builder.seal_block(join_block);
         Ok(())

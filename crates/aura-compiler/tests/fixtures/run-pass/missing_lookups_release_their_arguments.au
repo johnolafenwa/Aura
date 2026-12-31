@@ -1,0 +1,125 @@
+from collections import Deque
+from collections import Heap
+from collections import SortedMap
+from collections import SortedSet
+
+
+copy class Point:
+    x: int64
+    y: float64
+
+
+class Names:
+    table: SortedMap[int64, int64]
+    points: dict[(int64, int64), Point]
+    order: dict[str, int64]
+
+
+def show(found: Lookup[int64]):
+    match found:
+        case Lookup.Found(value):
+            print(value)
+        case Lookup.Missing:
+            print("missing")
+
+
+def direct(prices: SortedMap[int64, float64], key: int64) -> Lookup[float64]:
+    return prices.get(key)
+
+
+def parsed(text: str) -> int64:
+    match parse_int64(f"{text}x"):
+        case Result.Ok(value):
+            return value
+        case Result.Err(message):
+            print(message)
+            return -1
+
+
+def main():
+    mut prices = SortedMap[int64, float64]()
+    prices.set(1, 1.0)
+    for key in [5, 1, 0]:
+        match prices.get(key):
+            case Lookup.Found(price):
+                print(price)
+            case Lookup.Missing:
+                print("missing")
+        match direct(prices, key):
+            case Lookup.Found(price):
+                print(price)
+            case Lookup.Missing:
+                print("missing")
+    match prices.remove(7):
+        case Lookup.Found(price):
+            print(price)
+        case Lookup.Missing:
+            print("nothing to remove")
+    match prices.remove(1):
+        case Lookup.Found(price):
+            print(price)
+        case Lookup.Missing:
+            print("nothing to remove")
+    match prices.first():
+        case Lookup.Found(pair):
+            print(pair[0])
+        case Lookup.Missing:
+            print("no first")
+    match prices.floor(3):
+        case Lookup.Found(pair):
+            print(pair[0])
+        case Lookup.Missing:
+            print("no floor")
+    mut flags = SortedMap[int64, bool]()
+    flags.set(4, true)
+    match flags.get(3):
+        case Lookup.Found(flag):
+            print(flag)
+        case Lookup.Missing:
+            print("no flag")
+    mut words = SortedMap[str, int64]()
+    words.set("a", 1)
+    show(words.get("b"))
+    show(words.get("a"))
+    mut places = SortedMap[int64, Point]()
+    places.set(1, Point(x=1, y=2.0))
+    match places.get(2):
+        case Lookup.Found(point):
+            print(point.x)
+        case Lookup.Missing:
+            print("no place")
+    mut names = Names(table=SortedMap[int64, int64](), points={}, order={"a": 1})
+    names.table.set(1, 10)
+    names.points[(1, 2)] = Point(x=3, y=4.0)
+    show(names.table.get(2))
+    show(names.table.get(1))
+    show(names.order.get("b"))
+    show(names.order.get(f"{'a'}"))
+    match names.points.get((2, 2)):
+        case Lookup.Found(point):
+            print(point.x)
+        case Lookup.Missing:
+            print("no point")
+    match names.points.get((1, 2)):
+        case Lookup.Found(point):
+            print(point.x)
+        case Lookup.Missing:
+            print("no point")
+    numbers = [1, 2, 3]
+    show(numbers.get(9))
+    show(numbers.get(-1))
+    points = [Point(x=1, y=1.0)]
+    match points.get(4):
+        case Lookup.Found(point):
+            print(point.x)
+        case Lookup.Missing:
+            print("no element")
+    mut queue = Deque[int64]()
+    queue.push_back(8)
+    print(queue.at(0))
+    mut seen = SortedSet[int64]()
+    seen.add(2)
+    show(seen.first())
+    seen.remove(2)
+    show(seen.first())
+    print(parsed("12"))
