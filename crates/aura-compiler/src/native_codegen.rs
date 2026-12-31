@@ -26709,6 +26709,10 @@ fn validate_module(
     for class in &module.classes {
         classes.insert(class.name.clone(), class.clone());
     }
+    // The code generator lays 128-bit integers out as these records.
+    for class in wide_numbers::layouts() {
+        classes.entry(class.name.clone()).or_insert(class);
+    }
     for class in &module.classes {
         for field in &class.fields {
             ensure_direct_type(

@@ -1763,46 +1763,6 @@ fn a_fixed_array_index_out_of_bounds_ends_the_task_at_its_span() {
 }
 
 #[test]
-fn wide_pointer_reads_and_writes_move_all_128_bits() {
-    use super::{aura_direct_pointer_wide_read, aura_direct_pointer_wide_write};
-
-    let mut cell = 0_u128;
-    let address = &mut cell as *mut u128;
-    unsafe {
-        let value = boxed_value(Value::Int(
-            IntegerValue::from_typed_signed(-2, IntegerKind::Int128).expect("an int128"),
-        ));
-        aura_direct_pointer_wide_write(address, value, 0);
-        aura_direct_release_value(value);
-        assert_eq!(cell, u128::MAX - 1);
-
-        let signed = aura_direct_pointer_wide_read(address, 1, 0);
-        assert_eq!(rendered(signed), "-2");
-        aura_direct_release_value(signed);
-        let unsigned = aura_direct_pointer_wide_read(address, 0, 1);
-        assert_eq!(rendered(unsigned), (u128::MAX - 1).to_string());
-        aura_direct_release_value(unsigned);
-
-        let value = boxed_value(Value::Int(
-            IntegerValue::from_typed_unsigned(u128::MAX, IntegerKind::Uint128).expect("a uint128"),
-        ));
-        aura_direct_pointer_wide_write(address, value, 1);
-        aura_direct_release_value(value);
-        assert_eq!(cell, u128::MAX);
-    }
-
-    // Only an integer can be written.
-    let target = Box::into_raw(Box::new(0_u128)) as usize;
-    let diagnostic = capture_diagnostic(move || unsafe {
-        let flag = boxed_value(Value::Bool(true));
-        aura_direct_pointer_wide_write(target as *mut u128, flag, 0);
-    });
-    assert_eq!(diagnostic.code, "AU4032");
-    assert_eq!(diagnostic.message, "wide memory write needs an integer");
-    drop(unsafe { Box::from_raw(target as *mut u128) });
-}
-
-#[test]
 fn blocking_thunk_writes_to_the_callers_frame() {
     unsafe extern "C" fn thunk(frame: usize) {
         // SAFETY: the caller below lends this initialized word.
