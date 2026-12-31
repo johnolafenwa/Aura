@@ -2786,33 +2786,8 @@ impl<'a> NativeCodegen<'a> {
                     self.borrowing.get(name)
                 })
             },
+            |_| false,
         );
-        // `str` locals that hold a list element as words (see
-        // `str_slots::element_slots`), each with its `ptr` and `len`.
-        let str_elements = match self.freestanding.is_some()
-            || self.module.ownership != crate::mir::MirOwnership::Explicit
-        {
-            true => str_slots::ElementSlots::default(),
-            false => str_slots::element_slots(
-                function,
-                |place| explicit_locals.tracked.contains(place),
-                |instruction| {
-                    if let Some(receiver) = self.shared_method_receiver(instruction) {
-                        return vec![receiver];
-                    }
-                    crate::mir::ownership::callee_borrowed_operands(instruction, |name| {
-                        self.borrowing.get(name)
-                    })
-                },
-                &self.result_slot_plan.views,
-            ),
-        };
-        let mut str_slots = str_slots;
-        str_slots.extend(str_slots::declare_element_slots(
-            builder,
-            &str_elements,
-            &mut variable_index,
-        ));
         let (native_loan_uses, element_lend_temps) = element_loans::native_element_loans(
             function,
             |instruction| {
@@ -2933,6 +2908,36 @@ impl<'a> NativeCodegen<'a> {
                 })
             },
         );
+        // `str` locals that hold a list element as words (see
+        // `str_slots::element_slots`), each with its `ptr` and `len`.
+        let str_elements = match self.freestanding.is_some()
+            || self.module.ownership != crate::mir::MirOwnership::Explicit
+        {
+            true => str_slots::ElementSlots::default(),
+            false => str_slots::element_slots(
+                function,
+                |place| explicit_locals.tracked.contains(place),
+                |instruction| {
+                    if let Some(receiver) = self.shared_method_receiver(instruction) {
+                        return vec![receiver];
+                    }
+                    crate::mir::ownership::callee_borrowed_operands(instruction, |name| {
+                        self.borrowing.get(name)
+                    })
+                },
+                &self.result_slot_plan.views,
+                |place| {
+                    lent_element_reads.lists.contains_key(place)
+                        || lent_element_reads.payloads.contains_key(place)
+                },
+            ),
+        };
+        let mut str_slots = str_slots;
+        str_slots.extend(str_slots::declare_element_slots(
+            builder,
+            &str_elements,
+            &mut variable_index,
+        ));
         // A `json.Value` literal whose every part is spelled in place is
         // built as one tape (see `json_literals`). A debugger shows each
         // part as the source names it, so a debug build makes them all.

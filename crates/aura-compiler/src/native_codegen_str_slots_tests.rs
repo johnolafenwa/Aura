@@ -290,13 +290,13 @@ fn a_loop_variable_read_through_its_bytes_is_an_element_slot() {
     let borrowed = |instruction| {
         crate::mir::ownership::callee_borrowed_operands(instruction, |name| kept.get(name))
     };
-    let slots = element_slots(main, |_| true, borrowed, &views);
+    let slots = element_slots(main, |_| true, borrowed, &views, |_| false);
     // The variable passed to `kind` is a slot, the one only passed to
     // `shout`, which boxes it, is not, and the one compared with a literal
     // is a loan of the element already.
     assert_eq!(slots.lists.len(), 1, "{slots:?}");
     assert!(slots.lists.values().all(|list| list == "words"));
-    assert!(element_slots(main, |_| false, borrowed, &views)
+    assert!(element_slots(main, |_| false, borrowed, &views, |_| false)
         .lists
         .is_empty());
 }
