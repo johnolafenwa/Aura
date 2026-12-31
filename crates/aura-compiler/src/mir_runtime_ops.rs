@@ -696,9 +696,10 @@ pub(crate) fn bind_runtime_op_args(
         }
         Ok(())
     };
-    // The mark of an element read a proof put in range names no parameter.
-    let positional =
-        args.iter().all(|argument| argument.name.is_none()) || super::checks::is_proved_read(args);
+    // The mark of an element access a proof put in range names no parameter.
+    let positional = args.iter().all(|argument| argument.name.is_none())
+        || super::checks::is_proved_read(args)
+        || super::checks::is_proved_store(args);
     if args.len() == params.len() && positional {
         for (param, argument) in params.iter().zip(args) {
             check_default(param, argument)?;

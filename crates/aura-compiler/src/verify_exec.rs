@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{ObligationKind, VerifyContext};
 use crate::ast::{BinaryOp, UnaryOp};
+use crate::const_eval::FrozenValue;
 use crate::diag::Span;
 use crate::mir::{
     ArithmeticTrap, AssertKind, BasicBlock, CallTarget, CleanupCallee, Instruction, MethodDispatch,
@@ -4318,6 +4319,17 @@ impl<'a> Exec<'a> {
                 }
                 result
             }
+            // The program computed the constant before it started, and
+            // nothing writes to it.
+            Rvalue::ModuleConstant { key, .. } => match self.cx.frozen.get(key.as_str()).copied() {
+                Some(FrozenValue::List(element_type, items)) => {
+                    let Some(value) = self.frozen_list(element_type, items) else {
+                        return fresh_target(self);
+                    };
+                    value
+                }
+                _ => fresh_target(self),
+            },
             Rvalue::VecLiteral {
                 elements,
                 element_type,
@@ -5846,6 +5858,9 @@ impl<'a> Exec<'a> {
                         };
                         let value = arg(self, state, 1, elem_int);
                         self.oblige_index(state, span, &len, &index);
+                        if matches!(list_op, ListOp::SetIndexScalar(_)) {
+                            self.oblige_site(state, span, &len, &index);
+                        }
                         let index = self.normalize_index(&len, &index);
                         let previous = if list_op == ListOp::Set {
                             let list = Val::List {

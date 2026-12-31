@@ -2,7 +2,8 @@
 """Cross-language programs: Aura against Python and Rust on the same work; schema 1.
 
 Each program in benchmarks/cross_language/<name>/ is written three times, as
-<name>.au, <name>.py, and <name>.rs, and each version prints one summary line.
+<name>.au, <name>.py, and <name>.rs, and each version prints one summary line. A
+program that uses an Aura package is one itself, with src/main.au as its Aura version.
 benchmarks/cross_language/programs.json gives every program a small check size
 with the line it must print, and a larger bench size.
 
@@ -106,6 +107,12 @@ def build_rust(target, profile, names):
     return {name: target / directory / f'{name}{EXE}' for name in names}
 
 
+def aura_source(name):
+    """The Aura version's file: <name>.au, or src/main.au when it is a package."""
+    package = BENCH_DIR / name / 'src/main.au'
+    return package if package.is_file() else BENCH_DIR / name / f'{name}.au'
+
+
 def build_aura(aura, names, output, failures=None):
     """Build the Aura versions with `aura build`; return each program's binary.
 
@@ -116,7 +123,7 @@ def build_aura(aura, names, output, failures=None):
     for name in names:
         binary = output / f'{name}{EXE}'
         try:
-            run([str(aura), 'build', '-o', str(binary), str(BENCH_DIR / name / f'{name}.au')],
+            run([str(aura), 'build', '-o', str(binary), str(aura_source(name))],
                 f'aura build {name}', cwd=ROOT, timeout=RUN_TIMEOUT_S)
         except BenchmarkError as error:
             if failures is None:
