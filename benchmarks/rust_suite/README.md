@@ -120,6 +120,7 @@ nearest one that builds, say so in a comment, and report the defect.
 | `blake3_hash` | encoding | blake3 1.8.9, update_rayon() on every CPU |
 | `build_order` | collections | Written here; hashbrown 0.17.2 |
 | `churn_regression` | numeric | wide 1.8.0 |
+| `columnar_pipeline` | collections | Written here from SPEC.md with SIMD and packed keys; memchr 2.8.4, crc32fast 1.5.6, mimalloc 3.7.3 |
 | `csv_report` | text | csv 1.4.0, read_byte_record into one record; hashbrown 0.17.2 |
 | `decimal_invoices` | numeric | Written here, whole cents |
 | `edit_distance` | text | rapidfuzz 0.5.0 |
@@ -170,6 +171,7 @@ nearest one that builds, say so in a comment, and report the defect.
 | `score_tree` | memory | Written here, sorted blocks |
 | `shape_scene` | collections | Written here |
 | `spectral_norm` | numeric | Benchmarks Game, Rust entry by Matt Brubeck and others, adapted; rayon 1.12.0 |
+| `sql_database` | storage | Written here from SPEC.md with an arena; bumpalo 3.20.4, hashbrown 0.17.2, crc32fast 1.5.6, memmap2 0.9.12 |
 | `sql_parse` | parsing | sqlparser 0.64.0 with a reused token list and output |
 | `stock_report` | text | Written here |
 | `table_group` | collections | hashbrown 0.17.2 with foldhash, and 4 threads |
@@ -189,7 +191,7 @@ nearest one that builds, say so in a comment, and report the defect.
 
 Measured on 31 December 2026 with the released Aura 0.19.0, on Intel Linux
 containers with 4 CPUs at the `medium` size. Times are medians of 11 runs.
-Two containers were used, so compare ratios and not times between rows. Six
+Several containers were used, so compare ratios and not times between rows. Six
 programs were timed on both, and their ratios to ordinary Rust came within
 12%. These are first results, not evidence for a claim.
 
@@ -223,14 +225,14 @@ programs were timed on both, and their ratios to ordinary Rust came within
 | `grep_regex` | 1,219 | 200 | 141 | 6.1x | 8.6x |
 | `orbit_solver` † | 1,384 | 211 | 94 | 6.55x | 15x |
 | `unicode_clean` † | 1,298 | 180 | 96 | 7.22x | 14x |
-| `sql_parse` | 604 | 69 | 273 | 8.7x | 8.7x |
 | `json_write` | 547 | 63 | 53 | 8.8x | 10x |
+| `sql_parse` | 604 | 69 | 273 | 8.7x | 8.7x |
 | `grep_literal` | 2,185 | 239 | 87 | 9.2x | 25x |
 | `table_join` | 2,026 | 207 | 133 | 9.8x | 15x |
 | `markdown_html` | 741 | 72 | 130 | 10x | 10x |
 | `lu_solve` † | 4,403 | 419 | 87 | 11x | 51x |
-| `template_page` | 1,408 | 131 | 79 | 11x | 18x |
 | `csv_report` | 1,264 | 119 | 83 | 11x | 15x |
+| `template_page` | 1,408 | 131 | 79 | 11x | 18x |
 | `repeated_text` † | 4,830 | 413 | 93 | 12x | 52x |
 | `grep_tree` | 2,140 | 163 | 180 | 13x | 13x |
 | `fft_spectrum` † | 7,311 | 555 | 105 | 13x | 70x |
@@ -242,11 +244,13 @@ programs were timed on both, and their ratios to ordinary Rust came within
 | `order_sort` * | 11,312 | 451 | 109 | 25x | 103x |
 | `prime_sieve` * | 20,954 | 834 | 109 | 25x | 193x |
 | `formula_slope` * | 36,651 | 1,427 | 112 | 26x | 328x |
+| `columnar_pipeline` † | 22,836 | 704 | 129 | 32x | 177x |
 | `json_points` | 2,724 | 82 | 80 | 33x | 34x |
 | `image_qoi` | 3,082 | 91 | 66 | 34x | 47x |
 | `endless_life` * | 174,079 | 4,083 | 119 | 43x | 1,464x |
 | `rayon_nbody` | 7,963 | 182 | 88 | 44x | 91x |
 | `json_typed` | 4,037 | 92 | 73 | 44x | 55x |
+| `sql_database` † | 16,207 | 322 | 59 | 50x | 272x |
 | `table_group` | 7,381 | 126 | 78 | 59x | 95x |
 | `axum_json` | 3,685 | 57 | 56 | 64x | 65x |
 | `redb_store` | 4,014 | 61 | 96 | 66x | 66x |
@@ -267,12 +271,12 @@ programs were timed on both, and their ratios to ordinary Rust came within
 \* One Aura run, because it is slow, often with two other programs running on
 their own CPUs. A `>` marks a run that was stopped after 30 minutes.
 
-† Median of 5 runs.
+† Median of 5 runs, or 3 for `sql_database` and `columnar_pipeline`.
 
 Aura is 3% to 5% ahead of ordinary Rust on `heat_grid`, `rayon_sort` and
 `huffman_pack`, which is within the noise, level on `mandelbrot`, and behind on
-the other 64. It is behind expert Rust on all 68. The median program takes
-about 10.6 times ordinary Rust's time and 38 times expert Rust's. Thirty-six
+the other 66. It is behind expert Rust on all 70. The median program takes
+about 10.7 times ordinary Rust's time and 44 times expert Rust's. Thirty-eight
 programs take more than ten times as long as ordinary Rust. The
 [work note](../../work/2026-12-31-rust-comparison-suite.md) has the causes
 found so far.
@@ -295,3 +299,8 @@ its standard library: `bigdecimal` for `decimal_invoices`, `ndarray` for
 `heat_grid` and `churn_regression`, and `num-bigint` for `pi_digits`. Those do
 the same job in the same way. `pi_digits` and `log_scan` spend their time in Rust
 libraries that Aura links, so they don't count towards the bar.
+
+`sql_database` and `columnar_pipeline` are the first large applications, about
+7,000 and 6,400 lines of Aura. All versions follow the `SPEC.md` next to each
+one. `python3 programs/<name>/run_tests.py <binary>` runs their test scripts,
+which `--check` does not.

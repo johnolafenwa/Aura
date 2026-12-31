@@ -1,8 +1,42 @@
 # Rust Comparison Suite
 
 Started `benchmarks/rust_suite`: the pass bar, `scripts/bench-rust-suite.py`,
-34 well-known programs and 34
-wide-coverage programs. The bar was committed before anything was timed.
+34 well-known programs, 34 wide-coverage programs and 2 large applications. The
+bar was committed before anything was timed.
+
+## Wrong Results
+
+A finished program can read wrong memory in 0.19.0. This prints a different
+large number on each run, and `aura run` prints 10:
+
+```aura
+enum Limits:
+    None
+    Whole(low: int64)
+
+class Chunk:
+    offset: int64
+    limits: Limits
+
+class Group:
+    chunks: list[Chunk]
+
+def total(groups: list[Group]) -> int64:
+    mut sum = 0
+    for group in groups:
+        for chunk in group.chunks:
+            sum += chunk.offset
+    return sum
+
+def main():
+    mut chunks: list[Chunk] = []
+    for i in range(5):
+        chunks.append(Chunk(offset=i, limits=Limits.Whole(i)))
+    print(total([Group(chunks=chunks)]))
+```
+
+With `view group = groups[i]` in place of the outer loop it is right. All 70
+programs print the same line as Rust at the check size.
 
 ## Defects Found
 
@@ -95,6 +129,18 @@ The 34 wide-coverage programs show these:
 - Smaller: a generator that yields a class, a call to a `def` kept in a class,
   and returning a tuple.
 
+The two large applications add these:
+
+- Adding to a list inside an enum payload copies the list each time: 40,000
+  additions take 282 ms, against 0.2 ms for a list in a class.
+- int128 is boxed like uint128. It is most of the cost of bit packing.
+- `ensures len(x) == len(old(x))` copies the list on every call, even when it is
+  proved.
+- A `list[uint8]` made with `[0] * n` stays boxed, so copying a page takes 77 us
+  against 0.25.
+- Reading an enum field of a class in a list takes 100 ns, against 3 ns for an
+  integer. This hits the SQL parser.
+
 Fixing these is speed work, done elsewhere.
 
 ## Methods Compared
@@ -143,3 +189,13 @@ Each passes or gets past `aura check` and then fails or stalls in
 - `.abs()` on the `Complex` of a `mut` loop leaks about 32 bytes a call.
 - Three nested loops over a `list[list[float64]]` take 5 s to build, mostly in
   the proof step.
+- A view of a class in a dictionary, left by an early return or a failing `try`,
+  makes the finished program panic when it ends (AU4001).
+- `match mut column.cells` on a `mut` parameter fails with AU3002, and works in a
+  `mut self` method.
+- `for i in range(p.pages[r].count())` fails with AU2999 when the body changes
+  `p`.
+- An index narrowed from `int64 | None` fails in a view, with "unsupported value
+  coercion".
+- A constant imported by name fails outside the main module, with "does not know
+  local". `module.NAME` works.
