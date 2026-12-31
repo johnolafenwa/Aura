@@ -19610,12 +19610,18 @@ fn promote_element_path(
 /// misses for another reason, such as one of a list of strings, costs no
 /// edit.
 /// Whether an element a missed loan reads gains from a box of its own:
-/// a collection, an instance, or an enum value, which a read copies whole.
+/// a collection, an array, an instance, or an enum value, which a read copies
+/// whole.
 /// A string keeps its copying read, which its list view makes cheap.
 fn lends_element(value: &Value) -> bool {
     matches!(
         value,
-        Value::Vec(_) | Value::Instance(_) | Value::EnumVariant(_) | Value::Map(_) | Value::Set(_)
+        Value::Vec(_)
+            | Value::Instance(_)
+            | Value::EnumVariant(_)
+            | Value::Map(_)
+            | Value::Set(_)
+            | Value::Array(_)
     )
 }
 
