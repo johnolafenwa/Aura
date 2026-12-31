@@ -37,10 +37,13 @@ in the iterator.
 
 ## Checking time
 
-The pass checks a module again when it moves a chain, and asks a check of the
-module as written for the types it needs. Ordinary programs take about the
-same time. A generated program of 254 lines, with 40 `yield` statements and a
-chain in most of its loops, takes 1.35 s to check, and took 0.34 s before.
+`aura check` and the editor check a module as written, without the loop forms,
+because they build nothing. On 10 single-file programs of 200 to 800 lines the
+time is that of the branch before this work (median 1.00, worst 1.045).
+
+A build looks for the forms, which takes more passes. A generated program of
+254 lines, with 40 `yield` statements and a chain in most of its loops, takes
+about 1.2 s to check for a build, and took 0.25 s before.
 
 ## How it was tested
 
