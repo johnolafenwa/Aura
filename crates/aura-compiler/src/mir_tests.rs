@@ -2638,13 +2638,38 @@ fn adr0038_public_mir_rejects_suspended_locked_and_overlapping_loan_accesses() {
             loan: "child".to_string(),
             parent: "parent".to_string(),
             projection: "field".to_string(),
-            mutable: false,
+            mutable: true,
         },
         Instruction::Eval {
             value: Operand::Place("parent".to_string()),
         },
     ]);
     assert_public_boundaries_reject(&suspended_parent, "uses suspended parent loan `parent`");
+
+    let read_beside_shared_child = make_module(vec![
+        Instruction::BeginLoan {
+            loan: "parent".to_string(),
+            source: "origin".to_string(),
+            mutable: true,
+        },
+        Instruction::Reborrow {
+            loan: "child".to_string(),
+            parent: "parent".to_string(),
+            projection: "field".to_string(),
+            mutable: false,
+        },
+        Instruction::Eval {
+            value: Operand::Place("parent".to_string()),
+        },
+        Instruction::EndLoan {
+            loan: "child".to_string(),
+        },
+        Instruction::EndLoan {
+            loan: "parent".to_string(),
+        },
+    ]);
+    validate_loan_flow(&read_beside_shared_child)
+        .expect("a shared child lets its mutable parent be read");
 
     let mutate_shared = make_module(vec![
         Instruction::BeginLoan {
@@ -2840,7 +2865,12 @@ fn adr0038_malformed_mir_loan_instruction_diagnostics_are_specific() {
                 source: "other".to_string(),
                 mutable: true,
             },
-            reborrow_child(),
+            Instruction::Reborrow {
+                loan: "child".to_string(),
+                parent: "parent".to_string(),
+                projection: String::new(),
+                mutable: true,
+            },
             Instruction::ReadLoan {
                 target: "target".to_string(),
                 loan: "parent".to_string(),
@@ -9592,7 +9622,7 @@ fn lowerer_module_resolution_and_rendering_helpers_cover_imported_paths() {
         .expect("all-functions-only imported functions should resolve");
     assert_eq!(
         reexport_function_target.function_name.as_deref(),
-        Some("pkg.reexport::helper")
+        Some("pkg.helpers::helper")
     );
     let specialized_local_function = expr(ExprKind::Specialize {
         expr: Box::new(name_expr("local_helper")),
@@ -9604,7 +9634,10 @@ fn lowerer_module_resolution_and_rendering_helpers_cover_imported_paths() {
             .expect("specialized local functions should resolve as task targets")
             .function_name
             .as_deref(),
-        Some("local_helper")
+        // The name a task starts is the one the function is lowered under,
+        // which has its module for every module but the entry one. This
+        // helper's functions were checked in a module called `<main>`.
+        Some("<main>::local_helper")
     );
     let specialized_static_target = expr(ExprKind::Specialize {
         expr: Box::new(member_expr(name_expr("Thing"), "zero")),

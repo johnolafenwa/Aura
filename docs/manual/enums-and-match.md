@@ -143,6 +143,12 @@ Narrowing never changes the capability of the place:
 
 A fact ends when the place or an enclosing place is assigned, matched with `match mut`, or passed to a call with `mut` access. A later member use through that place is rejected with `AU2014`. The diagnostic labels the test and the invalidation. Test the current value again to fix it.
 
+A call ends the fact for everything that runs after it, also inside one statement:
+
+- In `point.x = clear(point)`, the value runs before the write, so the write needs a new test.
+- In `point is not None and clear(point) == 0`, the call ends the fact for later operands and for the branch.
+- A loop condition, a loop body, or a comprehension that ends a fact does not have it on any pass, the first included.
+
 Moving the place, including with `match own`, leaves it moved as usual, so a later use reports `AU3001`.
 
 These writes keep the fact, because none can change the member:

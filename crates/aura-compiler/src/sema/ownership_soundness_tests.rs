@@ -323,3 +323,193 @@ fn the_mir_validator_drops_a_tag_proof_after_a_mut_call() {
         "{error}"
     );
 }
+
+const HOLDER: &str = "class Part:
+    n: int64
+
+class Holder:
+    p: int64 | None
+    part: Part | None
+
+    def clear(mut self) -> int64:
+        self.p = None
+        self.part = None
+        return 0
+
+def drop_it(p: mut int64 | None) -> int64:
+    p = None
+    return 0
+
+def pick(k: int64) -> int64 | None:
+    return None
+
+";
+
+fn with_holder(lines: &[&str]) -> String {
+    let body = lines.join("\n    ");
+    format!(
+        "{HOLDER}def main():\n    mut h = Holder(p=1, part=Part(n=1))\n    mut p: int64 | None = 1\n    {body}\n"
+    )
+}
+
+#[test]
+fn a_value_that_ends_a_fact_is_refused_for_the_target_it_proved() {
+    let cases = [
+        vec!["if h.part is not None:", "    h.part.n = h.clear()"],
+        vec!["if h.part is not None:", "    h.part.n += h.clear()"],
+        vec!["if p is not None:", "    p += drop_it(p)"],
+        vec![
+            "view mut v = h",
+            "if v.part is not None:",
+            "    v.part.n = v.clear()",
+        ],
+    ];
+    for lines in &cases {
+        assert_rejected(&[("assignment", "AU2014", &with_holder(lines))]);
+    }
+    let kept = with_holder(&[
+        "if h.part is not None:",
+        "    h.part.n = drop_it(h.p)",
+        "    h.part.n += drop_it(h.p) + h.part.n",
+    ]);
+    assert_accepted(&[("a call on another field", &kept)]);
+}
+
+#[test]
+fn an_operand_that_ends_a_fact_ends_it_for_what_follows() {
+    let cases = [
+        vec!["if p is not None and drop_it(p) == 0:", "    print(p + 1)"],
+        vec![
+            "if p is not None and drop_it(p) == 0 and p > 0:",
+            "    pass",
+        ],
+        vec![
+            "if p is None or drop_it(p) == 5:",
+            "    return",
+            "print(p + 1)",
+        ],
+        vec![
+            "while p is not None and drop_it(p) == 0:",
+            "    print(p + 1)",
+        ],
+        vec!["x = p + 1 if p is not None and drop_it(p) == 0 else 3"],
+        vec![
+            "if p is not None:",
+            "    ok = h.p is None and drop_it(p) == 0",
+            "    print(p + 1)",
+        ],
+        vec![
+            "if h.p is not None and h.clear() == 0:",
+            "    print(h.p + 1)",
+        ],
+    ];
+    for lines in &cases {
+        assert_rejected(&[("later operand", "AU2003", &with_holder(lines))]);
+    }
+    let kept = with_holder(&[
+        "for i in range(3):",
+        "    if p is not None and p > 0:",
+        "        print(p + drop_it(h.p))",
+        "        print(drop_it(p))",
+        "    if drop_it(h.p) == 0 and p is not None:",
+        "        print(p + 1)",
+        "    p = 5",
+        "while p is not None and p > 0:",
+        "    print(p + 1)",
+        "    print(drop_it(p))",
+    ]);
+    assert_accepted(&[("tested again before each use", &kept)]);
+}
+
+#[test]
+fn a_repeated_part_starts_without_the_facts_it_ends() {
+    let cases = [
+        vec![
+            "if h.p is not None:",
+            "    print([h.p + h.clear() for i in range(3)])",
+        ],
+        vec![
+            "if h.p is not None:",
+            "    print([i for i in range(3) if h.p > 0 and h.clear() == 0])",
+        ],
+        vec![
+            "if p is not None:",
+            "    while p > 0 and drop_it(p) == 0:",
+            "        pass",
+        ],
+        // The body ends with a fact about `p` that is not the one it began
+        // with.
+        vec![
+            "if p is not None:",
+            "    for i in range(3):",
+            "        print(p + 1)",
+            "        p = pick(i)",
+            "        if p is not None:",
+            "            continue",
+        ],
+    ];
+    for lines in &cases {
+        assert_rejected(&[("repeated part", "AU2003", &with_holder(lines))]);
+    }
+    let kept = with_holder(&[
+        "if p is not None:",
+        "    print([p + h.clear() for i in range(p)])",
+    ]);
+    assert_accepted(&[("a call on another value", &kept)]);
+}
+
+#[test]
+fn a_test_of_a_list_element_proves_nothing_and_of_a_tuple_position_does() {
+    let element = with_holder(&[
+        "mut hs: list[int64 | None] = [p]",
+        "if hs[0] is not None:",
+        "    print(hs[0] + 1)",
+    ]);
+    let field = with_holder(&[
+        "mut hs = [Holder(p=1, part=None)]",
+        "if hs[0].p is not None:",
+        "    print(hs[0].p + 1)",
+    ]);
+    assert_rejected(&[
+        ("list element", "AU2003", &element),
+        ("field of a list element", "AU2003", &field),
+    ]);
+    let tuple = with_holder(&[
+        "pair: (int64 | None, str) = (4, \"a\")",
+        "if pair[0] is not None:",
+        "    print(pair[0] + 1)",
+    ]);
+    assert_accepted(&[("tuple position", &tuple)]);
+}
+
+#[test]
+fn a_mutable_view_is_suspended_whole_by_a_view_taken_from_it() {
+    let program = |lines: &[&str]| {
+        format!(
+            "class Box:\n    n: int64\n\nclass Shelf:\n    boxes: list[Box]\n    items: list[int64]\n\ndef main():\n    mut shelf = Shelf(boxes=[Box(n=1), Box(n=2)], items=[3])\n    view mut s = shelf\n    {}\n",
+            lines.join("\n    ")
+        )
+    };
+    for (use_of_parent, child) in [
+        ("print(s.items.len())", "view mut box = s.boxes[1]"),
+        ("s.items = []", "view mut box = s.boxes[1]"),
+        ("print(s.items.len())", "view box = s.boxes[1]"),
+    ] {
+        let source = program(&[child, use_of_parent, "print(box.n)"]);
+        let error = check_source(&source).expect_err("the parent view is suspended");
+        assert_eq!(error.code, "AU3002");
+        assert_eq!(
+            error.message,
+            "cannot use view `s` while `box`, taken from it, remains live"
+        );
+        assert!(error.help[0].contains("take a view of each part"));
+    }
+    let parts = program(&[
+        "view mut box = s.boxes[1]",
+        "view mut items = s.items",
+        "items.append(box.n)",
+        "box.n = items.len()",
+        "print(s)",
+    ]);
+    assert_accepted(&[("a view of each part", &parts)]);
+}

@@ -1,0 +1,5 @@
+error[AU2999]: cannot access field `n` on union `Part | None` without narrowing
+ --> crates/aura-compiler/tests/fixtures/check-fail/union_narrow_list_element_no_fact.au:17:31
+   |
+17 |         print(holders[0].part.n)
+   |                               ^

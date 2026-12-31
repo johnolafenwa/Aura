@@ -43,6 +43,11 @@ class Leaf:
     def bump(mut self, by: int64):
         self.n = (self.n + by) % 1000
 
+    def forget(mut self) -> int64:
+        self.opt = None
+        self.more = None
+        return self.n
+
     def twin(self) -> Leaf:
         return make_leaf(self.n % 10)
 
@@ -239,6 +244,10 @@ class Function:
             # The right operand uses what the left one proved.
             kind, use = self.random.choice([("Leaf?", ".size() > 2"), ("int?", " > 2")])
             place = self.place(scope, kind)
+            forgotten = self.place(scope, "Leaf", mutable=True)
+            if place and forgotten and self.random.random() < 0.3:
+                # A call that may end the proof.
+                return f"({place} is not None and {forgotten}.forget() > 2)"
             if place and "[" not in place:
                 return self.random.choice(
                     [
@@ -304,6 +313,8 @@ class Function:
             if self.loops:
                 self.emit(indent, self.random.choice(["break", "continue"]))
                 return True
+        elif choice < 0.47:
+            self.bind(scope, indent)
         elif choice < 0.58:
             self.view(scope, indent)
         elif choice < 0.70:
@@ -321,6 +332,7 @@ class Function:
                 ("int", "{place} += {value} % 9"),
                 ("list[int]", "t += push({place}, {value})"),
                 ("list[int]", "{place}[0] = {value}", "{place}[1] += {value} % 9"),
+                ("list[int]", "{place}[0] = {changed}.forget()"),
                 ("Leaf", "t += touch({place}, {value})", "{place}.bump({value})"),
                 ("Leaf", "t += mix({place}, {leaf})"),
                 (
@@ -329,6 +341,7 @@ class Function:
                     "t += touch({place}, {place}.size())",
                 ),
                 ("Leaf", "{place} = make_leaf(t)"),
+                ("Leaf", "t += {place}.forget()", "{place}.n = {place}.forget() % 5"),
                 ("list[Leaf]", "t += grow({place}, {value})"),
                 ("Kind", "{place} = make_kind(t % 5)"),
                 ("int?", "{place} = None", "{place} = {value}"),
@@ -340,6 +353,7 @@ class Function:
             values = {
                 "value": self.number_value(scope),
                 "leaf": self.place(scope, "Leaf"),
+                "changed": self.place(scope, "Leaf", mutable=True),
             }
             self.emit(indent, write.format(place=place, **values))
 
@@ -381,6 +395,21 @@ class Function:
             self.emit(indent, f"view {'mut ' if mutable else ''}{name} = {place}")
             scope.append(Name(name, kind, mutable))
 
+    def bind(self, scope: list[Name], indent: int) -> None:
+        """A local that shares a field of a place the function only reads."""
+        kind = self.random.choice(["Leaf", "Leaf?", "list[int]", "list[int]?", "str", "Node"])
+        shared = [name for name in scope if not name.mutable]
+        place = self.place(shared, kind)
+        if not place:
+            return
+        name = self.new_name()
+        self.emit(indent, f"{name} = {place}")
+        scope.append(Name(name, kind, False))
+        if kind.endswith("?") and self.loops and self.random.random() < 0.5:
+            self.emit(indent, f"if {name} is None:")
+            self.emit(indent + 1, "continue")
+            scope.append(Name(name, kind[:-1], False))
+
     def conditional(self, scope: list[Name], indent: int, depth: int) -> None:
         inner = scope
         test = self.condition(scope)
@@ -410,11 +439,15 @@ class Function:
         if kind == "Kind":
             arms = [("Whole", "list[int]"), ("Text", "str"), ("Held", "Leaf")]
             self.random.shuffle(arms)
-            for variant, held in arms[: self.random.randint(1, 3)]:
+            arms = arms[: self.random.randint(1, 3)]
+            for variant, held in arms:
                 name = self.new_name()
                 self.emit(indent + 1, f"case Kind.{variant}({name}):")
                 bound = Name(name, held, mutable and held != "str")
                 self.block([*scope, bound], indent + 2, depth + 1)
+            # Three arms cover the enum and need no other.
+            if len(arms) == 3 and self.random.random() < 0.7:
+                return
             self.emit(indent + 1, "case _:")
         else:
             name = self.new_name()

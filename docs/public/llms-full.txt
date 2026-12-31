@@ -12353,6 +12353,12 @@ Narrowing never changes the capability of the place:
 
 A fact ends when the place or an enclosing place is assigned, matched with `match mut`, or passed to a call with `mut` access. A later member use through that place is rejected with `AU2014`. The diagnostic labels the test and the invalidation. Test the current value again to fix it.
 
+A call ends the fact for everything that runs after it, also inside one statement:
+
+- In `point.x = clear(point)`, the value runs before the write, so the write needs a new test.
+- In `point is not None and clear(point) == 0`, the call ends the fact for later operands and for the branch.
+- A loop condition, a loop body, or a comprehension that ends a fact does not have it on any pass, the first included.
+
 Moving the place, including with `match own`, leaves it moved as usual, so a later use reports `AU3001`.
 
 These writes keep the fact, because none can change the member:
@@ -25896,6 +25902,7 @@ Views follow these access and overlap rules:
 
 - A shared view permits reads.
 - A mutable view is exclusive. It blocks every overlapping source access except through itself or a contained reborrow.
+- While a view taken from a mutable view is live, the mutable view it came from is suspended whole, other fields included. After `view mut box = shelf.boxes[1]`, take `view mut items = shelf.items` to use the items beside `box`.
 - Ancestors overlap descendants. Distinct fixed fields and tuple positions are disjoint.
 - Two element or entry views of one collection are disjoint only when both selectors are literals of different values. A selector read from a variable overlaps every element. An element inside another element, such as `rows[0].cells[1]`, overlaps every other element of `rows[0].cells`.
 - A structural mutation of the collection overlaps every element view.
@@ -26517,6 +26524,12 @@ from helpers.text import normalize
 An import path maps to a `.au` file below the selected source root. Import
 traversal cannot escape that root, including through canonicalized filesystem
 paths. Cyclic source imports are rejected.
+
+A standard library module wins over a local file of the same name. With a
+`src/metrics.au` in the package, `import metrics` still means the standard
+library's `metrics`, and the file can't be imported. When a program uses a name
+that the standard module lacks, the error says that the file was not read. Give
+the file another name.
 
 Imported modules contribute declarations, not runtime initialization. Their
 top-level executable statements do not run on import in Aura 0.19.

@@ -391,6 +391,23 @@ fn builtin_imports_with(
     Ok(bindings)
 }
 
+/// Says why a name of a local module was looked for in the standard library,
+/// where `error` is about a module in `unread`.
+fn explain_unread_modules(error: Diagnostic, unread: &[(String, PathBuf)]) -> Diagnostic {
+    let named = unread.iter().find(|(module, _)| {
+        error.message.contains(&format!("module `{module}`"))
+            || error.message.contains(&format!("`{module}."))
+    });
+    let Some((module, file)) = named else {
+        return error;
+    };
+    let file = file.file_name().unwrap_or(file.as_os_str());
+    error.with_help(format!(
+        "`{module}` is a module of the standard library, so the import does not read the local file `{}`; rename the file to import it",
+        file.to_string_lossy()
+    ))
+}
+
 fn builtin_module_registry_with_user(
     source_parts: &BTreeSet<String>,
     user_modules: impl IntoIterator<Item = (String, ModuleNamespace)>,
@@ -947,10 +964,12 @@ impl ModuleLoader {
             }
         }
         let module_name = self.module_name_for_path(&path);
+        let unread = self.unread_local_modules(&module, &path);
         let imported_bindings = if self.diagnostics.is_some() {
             self.collect_imports(&module, &path, &source, &mut poisoned)
         } else {
-            self.resolve_imports(&module, &path)?
+            self.resolve_imports(&module, &path)
+                .map_err(|error| explain_unread_modules(error, &unread))?
         };
         let context = ModuleContext {
             module_name,
@@ -970,12 +989,13 @@ impl ModuleLoader {
                 reports.limit,
             );
             for error in errors {
-                reports.push(error, &path, &source);
+                reports.push(explain_unread_modules(error, &unread), &path, &source);
             }
             result
         } else {
             sema::check_with_profile(module, context, self.freestanding, self.checked_for)
         }
+        .map_err(|error| explain_unread_modules(error, &unread))
         .map_err(|error| error.with_render_context(display_path, source.clone()))?;
         // A recovered module can contribute local errors. Publishing its
         // partial namespace would turn dropped declarations into bogus
@@ -992,6 +1012,15 @@ impl ModuleLoader {
                     "typed raw pointers require a manifest-rooted package with allow_ffi = true",
                 )),
             }
+        }
+        // A check imports the prelude when the module needs it. The modules
+        // that import this one build its calls, so they need it as well.
+        if program
+            .module_registry
+            .get("prelude")
+            .is_some_and(|prelude| !prelude.trait_impls.is_empty())
+        {
+            self.source_parts.insert("prelude".to_string());
         }
         self.qualify_program_imported_modules(&path, &mut program);
         program.source_path = Some(path.display().to_string());
@@ -1261,6 +1290,24 @@ impl ModuleLoader {
             ));
         }
         self.load_program(&path)
+    }
+
+    /// The standard library modules `module` imports whose name a local file
+    /// has as well. The file can't be imported under that name.
+    fn unread_local_modules(&self, module: &ast::Module, path: &Path) -> Vec<(String, PathBuf)> {
+        module
+            .imports
+            .iter()
+            .map(|import| match &import.kind {
+                ImportKind::Module { path, .. } => path,
+                ImportKind::From { module_path, .. } => module_path,
+            })
+            .filter(|imported| builtin_modules::builtin_module_namespace(imported).is_some())
+            .filter_map(|imported| {
+                let file = self.resolve_import_path(path, imported).ok()?;
+                (file.is_file() && file != path).then(|| (imported.join("."), file))
+            })
+            .collect()
     }
 
     fn resolve_import_path(&self, current_path: &Path, module_path: &[String]) -> Result<PathBuf> {
@@ -2149,7 +2196,22 @@ fn exported_namespace(path: &[String], program: &Program) -> ModuleNamespace {
         .unwrap_or_else(|| program.module_name.clone());
     let mut namespace = ModuleNamespace {
         union_injections: program.type_definitions.union_injections.borrow().clone(),
-        narrowed_reads: program.type_definitions.narrowed_reads.borrow().clone(),
+        // A read is recorded with the names its module writes, and lowering
+        // compares it with qualified types.
+        narrowed_reads: program
+            .type_definitions
+            .narrowed_reads
+            .borrow()
+            .iter()
+            .map(|(id, read)| {
+                let read = sema::NarrowedRead {
+                    union_type: qualify_export_type(program, &read.union_type),
+                    member_type: qualify_export_type(program, &read.member_type),
+                    member_index: read.member_index,
+                };
+                (id.clone(), read)
+            })
+            .collect(),
         type_param_calls: program
             .type_definitions
             .type_param_calls
