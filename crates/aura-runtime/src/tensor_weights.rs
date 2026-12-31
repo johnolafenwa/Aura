@@ -162,6 +162,9 @@ fn read_header(path: &str) -> std::result::Result<(std::fs::File, Vec<Entry>, u6
 
 /// The names of the tensors in the file at `path`, in the file's order.
 pub(super) fn names(path: &str) -> std::result::Result<Vec<String>, String> {
+    if tensor_gguf::is_gguf(path) {
+        return tensor_gguf::open(path).map(|header| header.names());
+    }
     read_header(path).map(|(_, entries, _)| entries.into_iter().map(|entry| entry.name).collect())
 }
 
@@ -195,24 +198,24 @@ impl Stored {
     }
 }
 
-/// The tensor `name` of the file at `path`, as the file stores it.
+/// The tensor `name` of the file at `path`, as the file stores it. The file
+/// is a safetensors or a GGUF one, whichever its first bytes say. A packed
+/// matrix of a GGUF file is given as floats.
 pub(super) fn read(path: &str, name: &str) -> std::result::Result<Stored, String> {
+    if tensor_gguf::is_gguf(path) {
+        let (dtype, shape, bytes) = tensor_gguf::load_plain(path, name)?;
+        return Ok(Stored {
+            dtype: dtype.to_owned(),
+            shape,
+            bytes,
+        });
+    }
     let (mut file, entries, data) = read_header(path)?;
     let entry = entries
         .iter()
         .find(|entry| entry.name == name)
         .ok_or_else(|| format!("`{path}` has no tensor `{name}`"))?;
-    let width = match entry.dtype.as_str() {
-        "F64" | "I64" => 8,
-        "F32" | "I32" => 4,
-        "F16" | "BF16" | "I16" => 2,
-        "I8" | "U8" | "BOOL" => 1,
-        other => {
-            return Err(format!(
-                "tensor `{name}` has dtype {other}, which is not read"
-            ))
-        }
-    };
+    let width = element_width(name, &entry.dtype)?;
     let wrongly = || format!("`{path}` describes tensor `{name}` wrongly");
     // The byte range lies inside the file, so a size that matches it is
     // one the file backs.
@@ -246,6 +249,22 @@ fn load(path: &str, name: &str, dtype: ArrayDType) -> std::result::Result<ArrayV
     decode(&read(path, name)?, name, dtype)
 }
 
+/// The bytes of one element of tensor `name`, whose dtype in the file is
+/// `kept`.
+fn element_width(name: &str, kept: &str) -> std::result::Result<usize, String> {
+    Ok(match kept {
+        "F64" | "I64" => 8,
+        "F32" | "I32" => 4,
+        "F16" | "BF16" | "I16" => 2,
+        "I8" | "U8" | "BOOL" => 1,
+        other => {
+            return Err(format!(
+                "tensor `{name}` has dtype {other}, which is not read"
+            ))
+        }
+    })
+}
+
 /// The elements of tensor `name`, which a file stores as `entry`, in
 /// `dtype`. A float tensor of any width converts to either float dtype,
 /// and an integer tensor to either integer dtype.
@@ -254,12 +273,13 @@ pub(super) fn decode(
     name: &str,
     dtype: ArrayDType,
 ) -> std::result::Result<ArrayValue, String> {
-    let float_source = matches!(entry.dtype.as_str(), "F64" | "F32" | "F16" | "BF16");
+    let kept = entry.dtype.as_str();
+    let float_source = matches!(kept, "F64" | "F32" | "F16" | "BF16");
     let float_target = matches!(dtype, ArrayDType::Float32 | ArrayDType::Float64);
-    if float_source != float_target || dtype == ArrayDType::Bool || entry.dtype == "BOOL" {
+    if float_source != float_target || dtype == ArrayDType::Bool || kept == "BOOL" {
         return Err(format!(
             "tensor `{name}` has dtype {}, which does not load as `{}`",
-            entry.dtype,
+            kept,
             dtype.runtime_type_name()
         ));
     }
@@ -268,7 +288,7 @@ pub(super) fn decode(
     let width = entry.bytes.len().checked_div(count).unwrap_or(1).max(1);
     let chunks = entry.bytes.chunks_exact(width);
     let floats = || {
-        chunks.clone().map(|chunk| match entry.dtype.as_str() {
+        chunks.clone().map(|chunk| match kept {
             "F64" => f64::from_le_bytes(chunk.try_into().expect("eight bytes")),
             "F32" => f32::from_le_bytes(chunk.try_into().expect("four bytes")).into(),
             "F16" => {
@@ -278,7 +298,7 @@ pub(super) fn decode(
         })
     };
     let integers = || {
-        chunks.clone().map(|chunk| match entry.dtype.as_str() {
+        chunks.clone().map(|chunk| match kept {
             "I64" => i64::from_le_bytes(chunk.try_into().expect("eight bytes")),
             "I32" => i32::from_le_bytes(chunk.try_into().expect("four bytes")).into(),
             "I16" => i16::from_le_bytes([chunk[0], chunk[1]]).into(),

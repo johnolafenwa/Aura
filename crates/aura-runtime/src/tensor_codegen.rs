@@ -14,6 +14,7 @@
 //! NVRTC and runs the actions.
 
 use super::tensor_paged::Paged;
+use super::tensor_quant::{PackedKind, PackedOp};
 use super::{
     tensor_paged_codegen, Narrow, Operation, Plan, Slot, ERF_OPERATION, NEGATE_OPERATION,
     PAIR_OPERATION_BASE, SIGMOID_OPERATION, TANH_OPERATION,
@@ -21,6 +22,9 @@ use super::{
 use crate::diag::{Diagnostic, Result};
 use crate::runtime_value::ArrayDType;
 use std::fmt::Write;
+
+#[path = "tensor_quant_codegen.rs"]
+mod tensor_quant_codegen;
 
 /// One step of running a compiled plan. A buffer number below the plan's
 /// slot count is that slot's memory. Higher numbers are scratch.
@@ -618,6 +622,7 @@ fn fuses(operation: &Operation) -> bool {
             | Operation::Matmul
             | Operation::IndexAdd { .. }
             | Operation::ArgReduce { .. }
+            | Operation::Packed(_)
             | Operation::Paged(_)
             | Operation::Sample
     )
@@ -844,7 +849,7 @@ impl<'a> Generator<'a> {
                 // The queries and the entries of a paged operation are
                 // read once, by one kernel, which can compute them.
                 let whole = |place: usize| match operation {
-                    Operation::Matmul | Operation::Sample => true,
+                    Operation::Matmul | Operation::Sample | Operation::Packed(_) => true,
                     Operation::Paged(Paged::Write(_)) => place != 1,
                     Operation::Paged(Paged::Attend(_)) => place != 0,
                     _ => false,
@@ -1050,21 +1055,38 @@ impl<'a> Generator<'a> {
             in_lane,
             held: Vec::new(),
             maps: Vec::new(),
-            source: {
-                let has = |kind| plan.slots.iter().any(|slot| slot_dtype(slot) == kind);
-                let mut source = PREAMBLE.to_string();
-                if has(Kind::Float16) {
-                    source.push_str(HALF_PREAMBLE);
-                }
-                if has(Kind::Bfloat16) {
-                    source.push_str(BRAIN_PREAMBLE);
-                }
-                source.push_str(&tensor_paged_codegen::preamble(&plan.slots));
-                source
-            },
+            source: Self::preamble(plan),
             actions: Vec::new(),
             buffers: count,
         })
+    }
+
+    /// The helpers the kernels of `plan` may call.
+    fn preamble(plan: &Plan) -> String {
+        let packed = plan.slots.iter().any(|slot| {
+            matches!(
+                slot,
+                Slot::Step {
+                    operation: Operation::Packed(_),
+                    ..
+                }
+            )
+        });
+        let mut source = PREAMBLE.to_string();
+        let has = |kind| plan.slots.iter().any(|slot| slot_dtype(slot) == kind);
+        // The scales of a packed matrix are halves, and its functions
+        // read every dtype.
+        if packed || has(Kind::Float16) {
+            source.push_str(HALF_PREAMBLE);
+        }
+        if packed || has(Kind::Bfloat16) {
+            source.push_str(BRAIN_PREAMBLE);
+        }
+        source.push_str(&tensor_paged_codegen::preamble(&plan.slots));
+        if packed {
+            source.push_str(tensor_quant_codegen::PACKED_PREAMBLE);
+        }
+        source
     }
 
     /// Finds the elementwise steps that read reductions of their own
@@ -1455,6 +1477,7 @@ impl<'a> Generator<'a> {
             | Operation::Matmul
             | Operation::IndexAdd { .. }
             | Operation::ArgReduce { .. }
+            | Operation::Packed(_)
             | Operation::Paged(_)
             | Operation::Sample => {
                 unreachable!("a reduction, a product and an indexed sum are never fused")
@@ -2468,6 +2491,79 @@ impl<'a> Generator<'a> {
         Ok(())
     }
 
+    /// The actions of an operation on a packed matrix.
+    fn packed(&mut self, slot: usize, op: &PackedOp, inputs: &[usize]) -> Result<()> {
+        let layout = op.layout;
+        let first = inputs[0];
+        let kind = self.dtype(slot);
+        let count = len(self.shape(first))?;
+        if op.kind == PackedKind::Product
+            && self.dtype(first) == kind
+            && tensor_quant_codegen::unpacks(count / layout.inner)
+        {
+            let whole = PackedOp {
+                kind: PackedKind::Unpack,
+                ..*op
+            };
+            let unpacked = self.scratch();
+            self.packed_kernel(format!("u{slot}"), unpacked, &whole, &inputs[1..], kind)?;
+            self.actions.push(Action::Matmul {
+                left: first,
+                right: unpacked,
+                output: slot,
+                bytes: checked_byte_len(len(self.shape(slot))?, kind_bytes(kind), "buffer size")?,
+                double: false,
+                narrow: match kind {
+                    Kind::Float16 => Some(Narrow::Half),
+                    Kind::Bfloat16 => Some(Narrow::Brain),
+                    _ => None,
+                },
+                rows: count / layout.inner,
+                inner: layout.inner,
+                columns: layout.rows,
+                pairs: vec![(0, 0)],
+                swapped: (false, true),
+                spread: None,
+                wide: (None, None),
+            });
+            return Ok(());
+        }
+        self.packed_kernel(format!("k{slot}"), slot, op, inputs, kind)
+    }
+
+    /// The kernel `name` that writes `op` over `inputs` into the new
+    /// buffer `output`, as elements of `kind`.
+    fn packed_kernel(
+        &mut self,
+        name: String,
+        output: usize,
+        op: &PackedOp,
+        inputs: &[usize],
+        kind: Kind,
+    ) -> Result<()> {
+        let first = self.shape(inputs[0]);
+        let kernel = tensor_quant_codegen::kernel(
+            &name,
+            op,
+            len(first)?,
+            c_type(self.dtype(inputs[0])),
+            c_type(kind),
+        )
+        .ok_or_else(|| size_overflow("packed matrix"))?;
+        self.source.push_str(&kernel.source);
+        self.actions.push(Action::Kernel {
+            name,
+            output,
+            bytes: checked_byte_len(len(&op.shape(first))?, kind_bytes(kind), "buffer size")?,
+            threads: kernel.threads,
+            inputs: inputs.to_vec(),
+            clear: false,
+            onto: None,
+            more: Vec::new(),
+        });
+        Ok(())
+    }
+
     fn generate(mut self) -> Result<Program> {
         for slot in 0..self.plan.slots.len() {
             let Slot::Step {
@@ -2495,6 +2591,7 @@ impl<'a> Generator<'a> {
                 Operation::ArgReduce { largest, axis } => {
                     self.arg_reduce(slot, *largest, *axis, inputs[0])?;
                 }
+                Operation::Packed(op) => self.packed(slot, op, inputs)?,
                 Operation::Sample => self.sample(slot, inputs)?,
                 Operation::Paged(paged) => self.paged(slot, *paged, inputs)?,
                 Operation::Reshape(_) if self.materialized[inputs[0]] => {

@@ -442,6 +442,9 @@ impl Graph {
                             vec![*axis as i64, shape_of(inputs[0])[*axis] as i64],
                         ),
                         Operation::Random { fill, .. } => (16, *fill, Vec::new()),
+                        Operation::Packed(_) => {
+                            unreachable!("a packed matrix runs in host memory on this device")
+                        }
                         Operation::Paged(_) | Operation::Sample => {
                             unreachable!(
                                 "paged caches and picks of tokens run in host memory on Metal"

@@ -20,6 +20,7 @@
 use super::*;
 use host_builtins::HostBuiltinFn;
 use std::sync::Mutex;
+use tensor_quant::{Format, Layout, PackedKind, PackedOp};
 
 #[cfg(target_os = "macos")]
 #[path = "tensor_metal.rs"]
@@ -45,6 +46,12 @@ mod tensor_grad;
 
 #[path = "tensor_weights.rs"]
 mod tensor_weights;
+
+#[path = "tensor_quant.rs"]
+pub(crate) mod tensor_quant;
+
+#[path = "tensor_gguf.rs"]
+mod tensor_gguf;
 
 #[path = "tensor_sample.rs"]
 pub(crate) mod tensor_sample;
@@ -177,6 +184,8 @@ pub(crate) enum Operation {
         dtype: i64,
         shape: Vec<usize>,
     },
+    /// An operation on a packed matrix of 4 to 8 bits an element.
+    Packed(tensor_quant::PackedOp),
     /// An operation on a key-value cache in pages.
     Paged(tensor_paged::Paged),
     /// The next token of each row of scores.
@@ -1366,6 +1375,10 @@ fn planned_result_candidate(
             (random && counted && !shape.contains(&0) && (dtype == Float32 || double))
                 .then(|| (dtype, shape.clone().into()))
         }
+        // Metal has no kernels for packed matrices yet.
+        Operation::Packed(packed) => {
+            (!metal).then(|| (Float32, packed.shape(inputs[0].shape()).into()))
+        }
     })
 }
 
@@ -1598,6 +1611,7 @@ fn apply(operation: &Operation, inputs: &[&ArrayValue]) -> Result<ArrayValue> {
                 },
             )
         }
+        Operation::Packed(packed) => packed.apply(inputs),
     }
 }
 
@@ -1792,6 +1806,7 @@ fn narrow_result(operation: &Operation, inputs: &[&TensorValue]) -> Result<Optio
     Ok(match operation {
         Operation::Cast(target) => Narrow::from_code(*target),
         Operation::Random { dtype, .. } => Narrow::from_code(*dtype),
+        Operation::Packed(packed) => Narrow::from_code(packed.dtype),
         Operation::Compare(_) | Operation::ArgReduce { .. } | Operation::Sample => None,
         _ => together[0].narrow(),
     })
@@ -2548,8 +2563,72 @@ pub fn host_tensor_node_op(args: Vec<Value>, _: Option<&[String]>) -> Result<Val
             let window = parameters::<6>(&args, 2, name)?;
             window_indices(operand.device(), window, name).map(Value::Tensor)
         }
+        30 => {
+            let name = "tensor::PackedTensor.to_float32";
+            let [format, rows, inner, dtype] = parameters(&args, 2, name)?;
+            let layout = packed_arg(operand, [format, rows, inner], name)?;
+            packed(PackedKind::Unpack, layout, dtype, &[operand])
+        }
+        31 => {
+            // The words of a float matrix rounded to a packed format.
+            let name = "tensor::pack";
+            let [format] = parameters(&args, 2, name)?;
+            let format = Format::from_code(format)
+                .ok_or_else(|| tensor_error(name, "was given an unknown format"))?;
+            let refused = |error: &str| tensor_error(name, error);
+            let &[rows, inner] = operand.shape() else {
+                return Err(refused("expects a tensor of two axes"));
+            };
+            let layout = Layout::new(format, rows, inner).map_err(|error| refused(&error))?;
+            let elements = operand.elements()?;
+            let elements = elements.elements()?;
+            let ArrayStorage::Float32(elements) = &*elements else {
+                return Err(refused("expects a tensor of 32 bits an element or fewer"));
+            };
+            let blocks = tensor_quant::quantize(format, elements).map_err(refused)?;
+            let words = layout.pack(&blocks).map_err(|error| refused(&error))?;
+            place_words(operand.device(), words)
+        }
         _ => Err(tensor_error(name, "was given an unknown operation")),
     }
+}
+
+/// The layout the numbers `[format, rows, inner]` name, for the packed
+/// matrix `words`.
+fn packed_arg(words: &TensorValue, numbers: [i64; 3], name: &str) -> Result<Layout> {
+    let [format, rows, inner] = numbers;
+    let layout = Format::from_code(format)
+        .zip(usize::try_from(rows).ok().zip(usize::try_from(inner).ok()))
+        .and_then(|(format, (rows, inner))| Layout::new(format, rows, inner).ok())
+        .filter(|layout| {
+            words.dtype() == ArrayDType::Int32 && words.shape() == [layout.words()].as_slice()
+        });
+    layout.ok_or_else(|| tensor_error(name, "was given words of another matrix"))
+}
+
+/// An operation on the packed matrix that is the last of `inputs`.
+fn packed(kind: PackedKind, layout: Layout, dtype: i64, inputs: &[&TensorValue]) -> Result<Value> {
+    if dtype != ArrayDType::Float32 as i64 && Narrow::from_code(dtype).is_none() {
+        return Err(tensor_error(
+            "tensor::PackedTensor",
+            "gives elements of 32 bits or fewer",
+        ));
+    }
+    let op = PackedOp {
+        kind,
+        layout,
+        dtype,
+    };
+    operate(Operation::Packed(op), inputs)
+}
+
+/// The tensor of the words of a packed matrix.
+fn place_words(device: TensorDevice, words: Box<[i32]>) -> Result<Value> {
+    let shape = Box::new([words.len()]);
+    place(
+        device,
+        ArrayValue::new(shape, ArrayStorage::Int32(words.into()))?,
+    )
 }
 
 /// The start of a slice as the tensor of one `int64` its operation
@@ -2667,6 +2746,31 @@ pub fn host_tensor_pair_op(args: Vec<Value>, _: Option<&[String]>) -> Result<Val
             } else {
                 operate(Operation::Cast(right.code()), &[left])
             }
+        }
+        6 => {
+            let name = "tensor::PackedTensor.linear";
+            let layout = packed_arg(right, parameters(&args, 3, name)?, name)?;
+            let shape = left.shape();
+            if left.dtype() != ArrayDType::Float32 || shape.last() != Some(&layout.inner) {
+                return Err(tensor_error(
+                    name,
+                    format!(
+                        "expects a tensor of 32 bits an element or fewer whose last axis is {}, found {} of shape {shape:?}",
+                        layout.inner,
+                        left.dtype_name()
+                    ),
+                ));
+            }
+            packed(PackedKind::Product, layout, left.code(), &[left, right])
+        }
+        7 => {
+            let name = "tensor::PackedTensor.rows";
+            let [format, rows, inner, dtype] = parameters(&args, 3, name)?;
+            let layout = packed_arg(right, [format, rows, inner], name)?;
+            if !integer(left) {
+                return Err(tensor_error(name, "expects integer indices"));
+            }
+            packed(PackedKind::Rows, layout, dtype, &[left, right])
         }
         4 => {
             let name = "tensor::Parameter.assign";
@@ -2865,6 +2969,105 @@ pub fn host_tensor_weights_names(args: Vec<Value>, _: Option<&[String]>) -> Resu
     ))
 }
 
+/// `tensor::__aura_weights_packed`: the words of a packed matrix of a
+/// GGUF file, on a device.
+pub fn host_tensor_weights_packed(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
+    let name = "tensor::__aura_weights_packed";
+    host_expect_arity(name, &args, 3)?;
+    let device = device_arg(&args, 2, name)?;
+    let loaded = tensor_gguf::load_packed(string_arg(&args, 0, name)?, string_arg(&args, 1, name)?);
+    Ok(result_of(loaded.and_then(|(_, words)| {
+        place_words(device, words).map_err(|error| error.message)
+    })))
+}
+
+/// `tensor::__aura_weights_layout`: the numbers `[format, rows, inner]`
+/// of a packed matrix of a GGUF file.
+pub fn host_tensor_weights_layout(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
+    let name = "tensor::__aura_weights_layout";
+    host_expect_arity(name, &args, 2)?;
+    let layout =
+        tensor_gguf::packed_layout(string_arg(&args, 0, name)?, string_arg(&args, 1, name)?);
+    Ok(result_of(layout.map(|layout| {
+        let numbers = [
+            layout.format as i64,
+            layout.rows as i64,
+            layout.inner as i64,
+        ];
+        list_value("int64", numbers.into_iter().map(int_value))
+    })))
+}
+
+/// A list of `values`, whose type is named `element`.
+fn list_value(element: &'static str, values: impl Iterator<Item = Value>) -> Value {
+    Value::Vec(VecValue {
+        element_type: SharedType::named(element),
+        elements: values.collect(),
+        str_view: Default::default(),
+    })
+}
+
+/// The value named `key` in the GGUF file at `path`, both arguments of a
+/// host function, as a list of `element`. `read` gives the list, or
+/// `None` for a value of another type.
+fn gguf_value(
+    args: &[Value],
+    name: &str,
+    element: &'static str,
+    read: impl FnOnce(tensor_gguf::Entry) -> Option<Vec<Value>>,
+) -> Result<Value> {
+    host_expect_arity(name, args, 2)?;
+    let (path, key) = (string_arg(args, 0, name)?, string_arg(args, 1, name)?);
+    Ok(result_of(tensor_gguf::entry(path, key).and_then(|entry| {
+        read(entry)
+            .map(|values| list_value(element, values.into_iter()))
+            .ok_or_else(|| format!("value `{key}` of `{path}` does not hold `{element}` values"))
+    })))
+}
+
+/// `tensor::__aura_gguf_ints`: integers, or flags as one and zero.
+pub fn host_tensor_gguf_ints(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
+    gguf_value(
+        &args,
+        "tensor::__aura_gguf_ints",
+        "int64",
+        |entry| match entry {
+            tensor_gguf::Entry::Ints(values) => Some(values.into_iter().map(int_value).collect()),
+            _ => None,
+        },
+    )
+}
+
+/// `tensor::__aura_gguf_floats`: floats.
+pub fn host_tensor_gguf_floats(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
+    gguf_value(
+        &args,
+        "tensor::__aura_gguf_floats",
+        "float64",
+        |entry| match entry {
+            tensor_gguf::Entry::Floats(values) => {
+                Some(values.into_iter().map(Value::Float).collect())
+            }
+            _ => None,
+        },
+    )
+}
+
+/// `tensor::__aura_gguf_strings`: texts.
+pub fn host_tensor_gguf_strings(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
+    gguf_value(
+        &args,
+        "tensor::__aura_gguf_strings",
+        "str",
+        |entry| match entry {
+            tensor_gguf::Entry::Texts(values) => {
+                Some(values.into_iter().map(Value::string).collect())
+            }
+            _ => None,
+        },
+    )
+}
+
 /// `tensor::__aura_weights_load`: one tensor of a safetensors file, as
 /// elements of the dtype asked for, on a device.
 pub fn host_tensor_weights_load(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
@@ -2981,6 +3184,11 @@ pub fn tensor_host_function(name: &str) -> Option<HostBuiltinFn> {
         "tensor::__aura_filled" => host_tensor_filled,
         "tensor::__aura_weights_names" => host_tensor_weights_names,
         "tensor::__aura_weights_load" => host_tensor_weights_load,
+        "tensor::__aura_weights_packed" => host_tensor_weights_packed,
+        "tensor::__aura_weights_layout" => host_tensor_weights_layout,
+        "tensor::__aura_gguf_ints" => host_tensor_gguf_ints,
+        "tensor::__aura_gguf_floats" => host_tensor_gguf_floats,
+        "tensor::__aura_gguf_strings" => host_tensor_gguf_strings,
         "tensor::__aura_weights_put" => host_tensor_weights_put,
         "tensor::__aura_weights_write" => host_tensor_weights_write,
         _ => return None,
