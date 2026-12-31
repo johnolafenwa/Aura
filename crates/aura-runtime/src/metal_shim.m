@@ -728,10 +728,11 @@ int32_t aura_metal_graph_run(void *handle, int32_t feeds, const int32_t *placeho
 // The kernels Aura writes itself. See `tensor_metal_run.rs`.
 
 // Whether the device runs them. They need the matrix instructions and the
-// groups of 32 threads of an M1 or a later chip.
-int32_t aura_metal_kernels(void) {
+// groups of 32 threads of an M1 or a later chip. `untested` skips the
+// question about the chip, which a virtual machine answers with no.
+int32_t aura_metal_kernels(int32_t untested) {
     return aura_metal_available() && aura_string_class != Nil && aura_compile_class != Nil &&
-           aura_pipeline_class != Nil && [aura_device supportsFamily:MTLGPUFamilyApple7];
+           aura_pipeline_class != Nil && (untested || [aura_device supportsFamily:MTLGPUFamilyApple7]);
 }
 
 static void aura_explain(NSError *error, char *text, size_t room) {
