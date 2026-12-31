@@ -35,6 +35,24 @@ versions must print the same line. `--callgrind` also counts the instructions
 the Aura and Rust versions execute under valgrind, and `--raw-json` saves
 every sample with the commit.
 
+## Build times
+
+A program with `"build_times": true` in `programs.json` is also a subject of
+the build-time check:
+
+```sh
+cargo build --release -p aura -p aura-runtime
+npm run check:build-times
+python3 scripts/bench-compile-time.py --check --repetitions 3 sql_engine
+```
+
+The check times a first build and a build after an edit, with `aura build`
+and with `aura build --dev`. Each edit adds a line that prints to `main`, and
+the edited program must print that line and the expected one. The check fails
+when an edit compiles more than four units with `--dev`, or when that rebuild
+takes longer than 2 s, a limit for shared CI machines. `--raw-json` saves
+every sample.
+
 ## Programs
 
 | Program | What it does |

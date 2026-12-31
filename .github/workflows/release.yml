@@ -477,7 +477,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ needs.release_identity.outputs.implementation_commit }}
+          # Only the publishing tools come from this checkout, so a manual run
+          # from main can publish an older release with corrected tools.
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Confirm existing GitHub Release
@@ -561,7 +563,7 @@ jobs:
       - name: Publish to Visual Studio Marketplace
         id: marketplace
         shell: bash
-        run: ./packaging/vscode/node_modules/.bin/vsce publish --oidc --packagePath "$VSIX_PATH"
+        run: ./packaging/vscode/node_modules/.bin/vsce publish --oidc --skip-duplicate --packagePath "$VSIX_PATH"
 
       # A Marketplace failure fails the job but does not hold back Open VSX.
       - name: Publish to Open VSX
@@ -574,7 +576,7 @@ jobs:
         shell: bash
         env:
           OVSX_PAT: ${{ secrets.OVSX_TOKEN }}
-        run: ./packaging/vscode/node_modules/.bin/ovsx publish "$VSIX_PATH"
+        run: ./packaging/vscode/node_modules/.bin/ovsx publish --skip-duplicate "$VSIX_PATH"
 
       - name: Skip Open VSX publish
         if: env.HAS_OVSX_TOKEN != 'true'

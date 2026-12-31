@@ -1,0 +1,36 @@
+import spec
+from spec import Meeting
+
+
+def clashes(busy: list[Meeting], start: int64, minutes: int64) -> bool:
+    requires 0 <= start and start <= 1440 and 0 < minutes and minutes <= 1440
+    ensures result == (not spec.free(busy, start, minutes))
+    for i in range(len(busy)):
+        invariant forall(
+            j in range(i),
+            start + minutes <= busy[j].start or busy[j].end <= start,
+        )
+        if start >= busy[i].start and start < busy[i].end:
+            return true
+    return false
+
+
+public def free_slot(
+    busy: list[Meeting],
+    minutes: int64,
+    opens: int64,
+    closes: int64,
+) -> int64:
+    requires 0 < minutes and minutes <= 1440
+    requires 0 <= opens and opens <= closes and closes <= 1440
+    ensures result == -1 or (opens <= result and result + minutes <= closes)
+    ensures result == -1 or spec.free(busy, result, minutes)
+    ensures forall(
+        t in range(opens, closes - minutes + 1),
+        not spec.free(busy, t, minutes) or (result != -1 and result <= t),
+    )
+    for start in range(opens, closes - minutes + 1):
+        invariant forall(t in range(opens, start), not spec.free(busy, t, minutes))
+        if not clashes(busy, start, minutes):
+            return start
+    return -1

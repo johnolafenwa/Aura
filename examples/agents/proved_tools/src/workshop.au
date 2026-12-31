@@ -1,0 +1,353 @@
+"""The steps around one tool: ask for code, prove it, build it, call it."""
+
+import fs
+import gate
+import io
+import json
+import process
+import random
+import sys
+
+
+public enum Agent:
+    """Who writes the code."""
+
+    # A command that gets the request as its last argument and prints code.
+    Command(command: list[str])
+    # A directory with one file for each attempt: `1.au`, `2.au`.
+    Recorded(directory: str)
+
+
+public class Problem:
+    """One reason to refuse the code."""
+
+    public message: str
+    # Inputs that show it, or "".
+    public example: str
+
+
+public class Reply:
+    """What a call gave back."""
+
+    public answer: str
+    public printed: str
+
+
+@allow("missing-contract")
+def aura() -> str:
+    match own sys.env("AURA_BIN"):
+        case str as path:
+            return path
+        case None:
+            return "aura"
+
+
+def failed(step: str, error: io.Error) -> str:
+    return f"{step}: {error}"
+
+
+@allow("missing-contract")
+public def open_shop(package: str, out: str) -> Result[None, str]:
+    """Copies the host's part of a tool to a new directory, without any code
+    for the tool itself."""
+    if fs.exists(out):
+        return Err(f"{out} exists already; name a new directory")
+    match fs.create_dir_all(out):
+        case Ok(_):
+            pass
+        case Err(error):
+            return Err(failed(f"cannot make {out}", error))
+    match fs.copy_dir(package, f"{out}/package"):
+        case Ok(_):
+            pass
+        case Err(error):
+            return Err(failed(f"cannot copy {package}", error))
+    code = f"{out}/package/src/tool.au"
+    if fs.exists(code):
+        match fs.remove_file(code):
+            case Ok(_):
+                pass
+            case Err(error):
+                return Err(failed(f"cannot remove {code}", error))
+    return Ok(None)
+
+
+@allow("missing-contract")
+def request(out: str, refusal: str) -> Result[str, str]:
+    """The text an agent gets: the host's files, the rules, and why the last
+    attempt was refused."""
+    mut text = "Write the Aura module `tool.au` that this program calls.\n"
+    text += "The program proves that your code meets the contract of `checked`.\n"
+    text += "Give each function you write its own `requires`, `ensures` and loop `invariant`.\n"
+    text += "Use imports, functions, classes and enums only, and no `@trusted`.\n"
+    text += "Reply with the module in one ```aura block and nothing else.\n"
+    directory = f"{out}/package/src"
+    match own fs.read_dir(directory):
+        case Ok(names):
+            for name in names:
+                if name == "tool.au":
+                    continue
+                match own fs.read_to_string(f"{directory}/{name}"):
+                    case Ok(source):
+                        text += f"\n{name}:\n```aura\n{source}```\n"
+                    case Err(error):
+                        return Err(failed(f"cannot read {name}", error))
+        case Err(error):
+            return Err(failed(f"cannot read {directory}", error))
+    if refusal != "":
+        text += f"\nYour last attempt was refused:\n{refusal}\n"
+    return Ok(text)
+
+
+@allow("missing-contract")
+def code_of(reply: str) -> str:
+    """The code in a reply, which may stand in a ``` block."""
+    match own reply.split_once("```aura\n"):
+        case None:
+            return reply.clone()
+        case (str, str) as parts:
+            (before, rest) = parts
+            _ = before
+            match own rest.split_once("```"):
+                case None:
+                    return rest
+                case (str, str) as inner:
+                    (code, after) = inner
+                    _ = after
+                    return code
+
+
+@allow("missing-contract")
+public def ask(
+    agent: Agent,
+    out: str,
+    attempt: int64,
+    refusal: str,
+) -> Result[str, str]:
+    """Gets the next attempt from the agent."""
+    match agent:
+        case Agent.Recorded(directory):
+            match own fs.read_to_string(f"{directory}/{attempt}.au"):
+                case Ok(source):
+                    return Ok(source)
+                case Err(error):
+                    return Err(failed("the recording has ended", error))
+        case Agent.Command(command):
+            words = command + [try request(out, refusal)]
+            match own process.run(words, cwd=out, timeout=600s, group=true):
+                case Ok(done):
+                    if not done.success():
+                        said = text_of(done.stderr_bytes()) + text_of(
+                            done.stdout_bytes()
+                        )
+                        return Err(f"the agent failed: {said.trim()}")
+                    return Ok(code_of(text_of(done.stdout_bytes())))
+                case Err(error):
+                    return Err(f"cannot run the agent: {error}")
+
+
+@allow("missing-contract")
+def text_of(bytes: list[uint8]) -> str:
+    match own str.from_bytes(bytes):
+        case Ok(text):
+            return text
+        case Err(_):
+            return "(not text)"
+
+
+@allow("missing-contract")
+def refuse(message: own str) -> Result[str, list[Problem]]:
+    return Err([Problem(message=message, example="")])
+
+
+@allow("missing-contract")
+public def explain(problems: list[Problem]) -> str:
+    """The problems as text for the agent."""
+    mut text = ""
+    for problem in problems:
+        text += f"- {problem.message}\n"
+        if problem.example != "":
+            text += f"  for example {problem.example}\n"
+    return text
+
+
+@allow("missing-contract")
+public def admit(out: str, source: str) -> Result[str, list[Problem]]:
+    """Builds the tool when its code is proved, and says why when it is not."""
+    if source.contains("\r"):
+        return refuse("tool.au: lines must end with a line feed alone")
+    lines = source.split("\n")
+    bad = gate.runs_on_import(lines, gate.STARTS)
+    if bad != -1:
+        return refuse(
+            f"tool.au:{bad + 1}: `{lines[bad]}` could run outside the sandbox; only imports, functions, classes and enums may start at the left margin"
+        )
+    package = f"{out}/package"
+    match fs.write_string(f"{package}/src/tool.au", source):
+        case Ok(_):
+            pass
+        case Err(error):
+            return refuse(failed("cannot write tool.au", error))
+    count = try prove(package)
+    # Relative to `out`, which is where the build runs.
+    words = [aura(), "build", "-o", "tool", "package/src/main.au"]
+    match own process.run(words, cwd=out, timeout=600s, group=true):
+        case Ok(done):
+            if not done.success():
+                return refuse(f"the build failed: {text_of(done.stderr_bytes())}")
+            return Ok(f"proved {count} checks, and built")
+        case Err(error):
+            return refuse(f"cannot run aura build: {error}")
+
+
+@allow("missing-contract")
+def prove(package: str) -> Result[int64, list[Problem]]:
+    """Proves the host's contract and the agent's code. Gives the number of
+    checks proved."""
+    words = [aura(), "verify", "--deny", "all", "--no-lints", "--format", "json"]
+    match own process.run(words, cwd=package, timeout=300s, group=true):
+        case Ok(done):
+            return judge(done.success(), text_of(done.stdout_bytes()))
+        case Err(error):
+            return Err(
+                [Problem(message=f"cannot run aura verify: {error}", example="")]
+            )
+
+
+@allow("missing-contract")
+def judge(success: bool, text: str) -> Result[int64, list[Problem]]:
+    """Reads the report of `aura verify`. Success is not enough: a trusted
+    function passes there, and nobody proved it."""
+    match own json.parse(text):
+        case Ok(value):
+            mut report = fields_of(value)
+            mut problems: list[Problem] = []
+            mut proved: list[bool] = []
+            for entry in own items(report, "files"):
+                mut file = fields_of(entry)
+                parts = text_at(file, "path").split("/")
+                name = parts[len(parts) - 1].clone()
+                if "error" in file:
+                    problems.append(problem(name, take(file, "error")))
+                    continue
+                for diagnostic in own items(file, "diagnostics"):
+                    problems.append(problem(name, diagnostic))
+                for function in own items(file, "function_statuses"):
+                    mut fields = fields_of(function)
+                    status = text_at(fields, "status")
+                    if status == "trusted":
+                        line = int_at(fields, "line")
+                        marked = text_at(fields, "name")
+                        problems.append(
+                            Problem(
+                                message=f"{name}:{line}: `{marked}` is marked `@trusted`, so nothing proves it",
+                                example="",
+                            )
+                        )
+                    proved.append(status == "proved")
+            if len(problems) == 0 and success and gate.all_true(proved):
+                mut totals = fields_of(take(report, "totals"))
+                return Ok(int_at(totals, "proved"))
+            if len(problems) == 0:
+                problems.append(
+                    Problem(message="not every function is proved", example="")
+                )
+            return Err(problems)
+        case Err(error):
+            return Err(
+                [Problem(message=f"cannot read the report: {error}", example="")]
+            )
+
+
+@allow("missing-contract")
+def problem(file: str, diagnostic: own json.Value) -> Problem:
+    mut fields = fields_of(diagnostic)
+    mut span = fields_of(take(fields, "primary_span"))
+    mut start = fields_of(take(span, "start"))
+    line = int_at(start, "line")
+    mut example = ""
+    for note in own items(fields, "notes"):
+        match own json.into_string(note):
+            case str as text:
+                match own text.strip_prefix("counterexample: "):
+                    case str as inputs:
+                        example = inputs
+                    case None:
+                        pass
+            case None:
+                pass
+    return Problem(
+        message=f"{file}:{line}: {text_at(fields, "message")}",
+        example=example,
+    )
+
+
+@allow("missing-contract")
+def fields_of(value: own json.Value) -> dict[str, json.Value]:
+    match own json.into_object(value):
+        case dict[str, json.Value] as fields:
+            return fields
+        case None:
+            return {}
+
+
+@allow("missing-contract")
+def take(fields: mut dict[str, json.Value], name: str) -> json.Value:
+    """Moves a field out of an object. A missing one is `null`."""
+    match own fields.remove(name):
+        case Lookup.Found(value):
+            return value
+        case Lookup.Missing:
+            return json.Value.Null
+
+
+@allow("missing-contract")
+def items(fields: mut dict[str, json.Value], name: str) -> list[json.Value]:
+    match own json.into_array(take(fields, name)):
+        case list[json.Value] as found:
+            return found
+        case None:
+            return []
+
+
+@allow("missing-contract")
+def text_at(fields: mut dict[str, json.Value], name: str) -> str:
+    match own json.into_string(take(fields, name)):
+        case str as text:
+            return text
+        case None:
+            return ""
+
+
+@allow("missing-contract")
+def int_at(fields: mut dict[str, json.Value], name: str) -> int64:
+    match json.as_int(take(fields, name)):
+        case int64 as number:
+            return number
+        case None:
+            return 0
+
+
+@allow("missing-contract")
+public def call(out: str, arguments: str) -> Result[Reply, str]:
+    """Runs a tool that `admit` built. The answer comes through a file that
+    the sandbox cannot write, so text the tool prints cannot pass for one."""
+    file = f"{out}/answer-{random.secure_int(0, 1_000_000_000_000)}.json"
+    match own process.run(
+        [f"{out}/tool", arguments.clone(), file.clone()],
+        timeout=60s,
+        group=true,
+    ):
+        case Ok(done):
+            if not done.success():
+                return Err(f"the tool failed: {text_of(done.stderr_bytes())}")
+            match own fs.read_to_string(file):
+                case Ok(answer):
+                    _ = fs.remove_file(file)
+                    return Ok(
+                        Reply(answer=answer, printed=text_of(done.stdout_bytes()))
+                    )
+                case Err(error):
+                    return Err(failed("the tool gave no answer", error))
+        case Err(error):
+            return Err(f"cannot run the tool: {error}")

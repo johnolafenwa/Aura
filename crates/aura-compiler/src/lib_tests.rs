@@ -1139,10 +1139,13 @@ where
     run_corpus_case_with_timeout_duration(operation, path, timeout, action)
 }
 
+/// How long a case may run before it counts as hung. The slowest example
+/// takes 20 s in an unoptimized compiler on an idle machine, and a hosted
+/// runner shares its cores with the rest of the tests.
 fn corpus_case_timeout_for_environment(coverage: bool, hosted_ci: bool) -> StdDuration {
     let local = StdDuration::from_secs(10);
     if coverage || hosted_ci {
-        local.saturating_mul(4)
+        local.saturating_mul(12)
     } else {
         local
     }
@@ -1224,15 +1227,15 @@ fn corpus_case_timeout_scales_for_coverage_and_hosted_ci() {
     );
     assert_eq!(
         corpus_case_timeout_for_environment(true, false),
-        StdDuration::from_secs(40)
+        StdDuration::from_secs(120)
     );
     assert_eq!(
         corpus_case_timeout_for_environment(false, true),
-        StdDuration::from_secs(40)
+        StdDuration::from_secs(120)
     );
     assert_eq!(
         corpus_case_timeout_for_environment(true, true),
-        StdDuration::from_secs(40)
+        StdDuration::from_secs(120)
     );
 }
 

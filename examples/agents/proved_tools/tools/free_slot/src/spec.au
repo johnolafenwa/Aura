@@ -1,0 +1,17 @@
+"""What `free_slot` works with. The host writes this file."""
+
+import json
+
+
+public class Meeting:
+    """A busy time, in minutes since midnight. `end` is not part of it."""
+
+    public start: int64
+    public end: int64
+
+
+impl json.Codec for Meeting
+
+
+public spec def free(busy: list[Meeting], start: int64, minutes: int64) -> bool:
+    return forall(m in busy, start + minutes <= m.start or m.end <= start)

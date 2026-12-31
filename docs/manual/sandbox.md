@@ -276,5 +276,8 @@ file from a stranger. For small steps, call the function directly or use
 - `cpu` and `wall` are checked every few milliseconds, so a function can run
   slightly longer than the limit.
 - The function starts with fresh module state.
+- A module binding such as `users = fs.read_to_string("users.txt")` is computed
+  when your program starts, before any `sandbox.run`. Keep such work out of a
+  module whose code you do not trust.
 - [`aura verify`](/manual/verification) proves the function's `requires` at
   the call and checks its body as usual. It assumes nothing about the result.

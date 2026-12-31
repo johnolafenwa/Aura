@@ -1,0 +1,86 @@
+"""Finds the first free time in a day that is long enough for a meeting."""
+
+import fs
+import json
+import sandbox
+import spec
+import sys
+import tool
+from spec import Meeting
+
+
+class Args:
+    """Finds the first free time in a day. All times are minutes since midnight."""
+
+    busy: list[Meeting]
+    minutes: int64
+    opens: int64
+    closes: int64
+
+
+impl json.Codec for Args
+
+
+def checked(busy: list[Meeting], minutes: int64, opens: int64, closes: int64) -> int64:
+    requires 0 < minutes and minutes <= 1440
+    requires 0 <= opens and opens <= closes and closes <= 1440
+    # The slot lies inside the day and overlaps no meeting.
+    ensures result == -1 or (opens <= result and result + minutes <= closes)
+    ensures result == -1 or spec.free(busy, result, minutes)
+    # No earlier slot is free, and -1 means that none is.
+    ensures forall(
+        t in range(opens, closes - minutes + 1),
+        not spec.free(busy, t, minutes) or (result != -1 and result <= t),
+    )
+    return tool.free_slot(busy, minutes, opens, closes)
+
+
+def answer(text: str) -> Result[json.Value, str]:
+    match own json.decode_text[Args](text):
+        case Ok(args):
+            if args.minutes <= 0 or args.minutes > 1440:
+                return Err("minutes must be from 1 to 1440")
+            if args.opens < 0 or args.opens > args.closes or args.closes > 1440:
+                return Err("opens and closes must be in order, from 0 to 1440")
+            limits = sandbox.Limits(
+                memory="256MB",
+                cpu=2s,
+                wall=10s,
+                allow_partial=true,
+            )
+            match sandbox.run(
+                limits,
+                checked,
+                args.busy,
+                args.minutes,
+                args.opens,
+                args.closes,
+            ):
+                case Ok(start):
+                    return Ok(json.Value.Int(start))
+                case Err(error):
+                    return Err(f"{error}")
+        case Err(error):
+            return Err(f"{error}")
+
+
+def reply(outcome: own Result[json.Value, str]) -> json.Value:
+    match own outcome:
+        case Ok(value):
+            return json.Value.Object({"ok": value})
+        case Err(error):
+            return json.Value.Object({"error": json.Value.String(error)})
+
+
+def main() -> int32:
+    arguments = sys.args()
+    if len(arguments) != 2:
+        print("usage: tool <json arguments> <answer file>")
+        return 2
+    # The answer goes to a file, because the tool's own code can print.
+    match fs.write_string(arguments[1], json.dumps(reply(answer(arguments[0])))):
+        case Ok(_):
+            return 0
+        case Err(error):
+            print(error)
+            return 1

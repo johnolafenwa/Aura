@@ -301,6 +301,10 @@ impl Exec<'_> {
             let at = made_at(symbol);
             if symbol == pass.counter {
                 out.push_str(bound);
+            } else if self.is_spec_name(symbol) {
+                // The name of an opaque or recursive `spec def` is one
+                // function through every pass; only its arguments change.
+                out.push_str(symbol);
             } else if !symbol.contains('!')
                 || symbol.starts_with("k!q")
                 || at.is_some_and(|at| at <= pass.mark)

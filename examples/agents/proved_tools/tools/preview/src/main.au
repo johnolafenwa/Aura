@@ -1,0 +1,69 @@
+"""Shortens a text to fit in a notification."""
+
+import fs
+import json
+import sandbox
+import sys
+import tool
+
+
+class Args:
+    """Gives the start of a text, at most `limit` characters long."""
+
+    text: str
+    limit: int64
+
+
+impl json.Codec for Args
+
+
+def checked(text: str, limit: int64) -> str:
+    requires limit >= 0
+    # Fits the limit, and is the start of the text word for word.
+    ensures len(result) <= limit
+    ensures text.starts_with(result)
+    # Leaves a text that fits as it is.
+    ensures len(text) > limit or result == text
+    return tool.preview(text, limit)
+
+
+def answer(text: str) -> Result[json.Value, str]:
+    match own json.decode_text[Args](text):
+        case Ok(args):
+            if args.limit < 0:
+                return Err("limit must not be negative")
+            limits = sandbox.Limits(
+                memory="256MB",
+                cpu=1s,
+                wall=10s,
+                allow_partial=true,
+            )
+            match own sandbox.run(limits, checked, args.text, args.limit):
+                case Ok(value):
+                    return Ok(json.Value.String(value))
+                case Err(error):
+                    return Err(f"{error}")
+        case Err(error):
+            return Err(f"{error}")
+
+
+def reply(outcome: own Result[json.Value, str]) -> json.Value:
+    match own outcome:
+        case Ok(value):
+            return json.Value.Object({"ok": value})
+        case Err(error):
+            return json.Value.Object({"error": json.Value.String(error)})
+
+
+def main() -> int32:
+    arguments = sys.args()
+    if len(arguments) != 2:
+        print("usage: tool <json arguments> <answer file>")
+        return 2
+    # The answer goes to a file, because the tool's own code can print.
+    match fs.write_string(arguments[1], json.dumps(reply(answer(arguments[0])))):
+        case Ok(_):
+            return 0
+        case Err(error):
+            print(error)
+            return 1

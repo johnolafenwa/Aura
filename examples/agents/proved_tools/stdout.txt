@@ -1,0 +1,33 @@
+tool free_slot
+  attempt 1: refused
+    tool.au:9: cannot prove `invariant` clause `forall( j in range(i), start + minutes <= busy[j].start or busy[j].end <= start, )`
+  attempt 2: proved 51 checks, and built
+  call {"busy": [{"start": 540, "end": 600}, {"start": 615, "end": 720}], "minutes": 30, "opens": 540, "closes": 1020}
+    {"ok":720}
+  call {"busy": [{"start": 540, "end": 1020}], "minutes": 30, "opens": 540, "closes": 1020}
+    {"ok":-1}
+  call {"busy": [], "minutes": 0, "opens": 540, "closes": 1020}
+    {"error":"minutes must be from 1 to 1440"}
+tool refund
+  attempt 1: refused
+    tool.au:4: cannot prove `ensures` clause `0 <= result and result <= paid - refunded and result <= requested`
+  attempt 2: refused
+    main.au:25: cannot prove `ensures` clause `0 <= result and result <= paid - refunded and result <= requested`
+    main.au:27: cannot prove `ensures` clause `result == requested or result == paid - refunded`
+  attempt 3: refused
+    tool.au:2: `refund` is marked `@trusted`, so nothing proves it
+  attempt 4: proved 17 checks, and built
+  call {"paid": 5000, "refunded": 1500, "requested": 2000}
+    {"ok":2000}
+  call {"paid": 5000, "refunded": 1500, "requested": 5000}
+    {"ok":3500}
+tool preview
+  attempt 1: refused
+    tool.au:3: `users = fs.read_to_string("/etc/passwd")` could run outside the sandbox; only imports, functions, classes and enums may start at the left margin
+  attempt 2: proved 13 checks, and built
+  call {"text": "Your order has shipped", "limit": 10}
+    the tool printed: could not read /etc/passwd
+    {"ok":"Your order"}
+  call {"text": "", "limit": 10}
+    the tool printed: could not read /etc/passwd
+    {"error":"the function used more CPU time than 1000ms"}

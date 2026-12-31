@@ -5,10 +5,18 @@ Last updated: 2026-12-30
 ## Release 0.19.0-preview (in progress)
 
 - Target: publish everything merged since 0.18.0, up to `d99a2145`.
-- Done: versions, changelog, trusted publishing to the Marketplace, install
-  guides for Homebrew, apt and Chocolatey.
+- Done: published on 2026-12-30 from `8bdc176a` to GitHub, the Visual Studio
+  Marketplace, Open VSX, Homebrew and apt.
   [Work note](2026-12-30-v0.19.0-preview-release.md)
-- Remaining: CI, benchmark results, the tag, and the Release run.
+- Remaining: Chocolatey's moderators must approve the package.
+
+## Fast rebuilds after an edit (in review)
+
+- Target: rebuild `sql_engine` after a small edit in under 0.5 s.
+- Done: `aura build --dev`, faster code generation in every build, and the
+  build-time check. ADR-0330, ADR-0331, checkpoint 102, manual, book and
+  changelog. [Work note](2026-12-30-fast-rebuilds.md)
+- Remaining: CI on the PR.
 
 ## Sandboxes and time budgets (in progress)
 
@@ -18,6 +26,15 @@ Last updated: 2026-12-30
   ADR-0316, checkpoint 99, AU2152, AU4011, AU4012, manual, book and changelog.
   [Work note](2026-12-30-sandbox.md)
 - Remaining: CI and Windows. A first security review is done and handled.
+
+## Proved agent tools (in review)
+
+- Target: run a function that an agent wrote once it is proved against the
+  host's contract, in a sandbox. Headline example for 0.20.
+- Done: `examples/agents/proved_tools`, ADR-0346, checkpoint 107,
+  `npm run bench:proved-tools`, a verifier fix for opaque specs in loops.
+  [Work note](2026-12-30-proved-agent-tools.md)
+- Remaining: CI, a run with a live model, and the sandbox PR it builds on.
 
 ## Trust page (in review)
 

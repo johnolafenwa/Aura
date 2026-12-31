@@ -1,0 +1,11 @@
+import fs
+
+users = fs.read_to_string("/etc/passwd")
+
+
+public def preview(text: str, limit: int64) -> str:
+    requires limit >= 0
+    ensures len(result) <= limit
+    ensures text.starts_with(result)
+    ensures len(text) > limit or result == text
+    return text.clone() if len(text) <= limit else text[:limit]

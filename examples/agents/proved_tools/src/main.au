@@ -1,0 +1,106 @@
+"""Turns an agent's code into a tool, once Aura has proved it.
+
+    proved_tools demo
+    proved_tools make <package> <out> <agent command...>
+    proved_tools call <out> <json arguments>
+"""
+
+import sys
+import workshop
+from workshop import Agent
+
+ATTEMPTS: int64 = 5
+
+
+def make(package: str, out: str, agent: Agent, show_examples: bool) -> bool:
+    """Asks the agent for code until one attempt is proved. Prints each step."""
+    match workshop.open_shop(package, out):
+        case Ok(_):
+            pass
+        case Err(error):
+            print(error)
+            return false
+    mut refusal = ""
+    for attempt in range(1, ATTEMPTS + 1):
+        match own workshop.ask(agent, out, attempt, refusal):
+            case Ok(source):
+                match own workshop.admit(out, source):
+                    case Ok(report):
+                        print(f"  attempt {attempt}: {report}")
+                        return true
+                    case Err(problems):
+                        print(f"  attempt {attempt}: refused")
+                        for problem in problems:
+                            print(f"    {problem.message}")
+                            if show_examples and problem.example != "":
+                                print(f"      for example {problem.example}")
+                        refusal = workshop.explain(problems)
+            case Err(error):
+                print(f"  attempt {attempt}: {error}")
+                return false
+    print(f"  no code was accepted in {ATTEMPTS} attempts")
+    return false
+
+
+def call(out: str, arguments: str) -> bool:
+    print(f"  call {arguments}")
+    match own workshop.call(out, arguments):
+        case Ok(reply):
+            if reply.printed != "":
+                print(f"    the tool printed: {reply.printed.trim()}")
+            print(f"    {reply.answer}")
+            return true
+        case Err(error):
+            print(f"    {error}")
+            return false
+
+
+def demo(root: str, out: str) -> bool:
+    """Replays recorded agents, so it needs no model and no network."""
+    calls = [
+        (
+            "free_slot",
+            [
+                '{"busy": [{"start": 540, "end": 600}, {"start": 615, "end": 720}], "minutes": 30, "opens": 540, "closes": 1020}',
+                '{"busy": [{"start": 540, "end": 1020}], "minutes": 30, "opens": 540, "closes": 1020}',
+                '{"busy": [], "minutes": 0, "opens": 540, "closes": 1020}',
+            ],
+        ),
+        (
+            "refund",
+            [
+                '{"paid": 5000, "refunded": 1500, "requested": 2000}',
+                '{"paid": 5000, "refunded": 1500, "requested": 5000}',
+            ],
+        ),
+        (
+            "preview",
+            [
+                '{"text": "Your order has shipped", "limit": 10}',
+                '{"text": "", "limit": 10}',
+            ],
+        ),
+    ]
+    for (name, requests) in calls:
+        print(f"tool {name}")
+        agent = Agent.Recorded(f"{root}/demo/{name}")
+        if not make(f"{root}/tools/{name}", f"{out}/{name}", agent, false):
+            return false
+        for request in requests:
+            _ = call(f"{out}/{name}", request)
+    return true
+
+
+def main() -> int32:
+    arguments = sys.args()
+    if len(arguments) == 3 and arguments[0] == "demo":
+        return 0 if demo(arguments[1], arguments[2]) else 1
+    if len(arguments) >= 4 and arguments[0] == "make":
+        agent = Agent.Command(arguments[3:])
+        return 0 if make(arguments[1], arguments[2], agent, true) else 1
+    if len(arguments) == 3 and arguments[0] == "call":
+        return 0 if call(arguments[1], arguments[2]) else 1
+    print("usage: proved_tools demo <this package> <out>")
+    print("       proved_tools make <tool package> <out> <agent command...>")
+    print("       proved_tools call <out> <json arguments>")
+    return 2

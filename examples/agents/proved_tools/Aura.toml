@@ -1,0 +1,7 @@
+[package]
+name = "proved_tools"
+version = "0.0.0"
+edition = "2026"
+
+[verify]
+level = "strict"

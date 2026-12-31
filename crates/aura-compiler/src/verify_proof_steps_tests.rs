@@ -382,3 +382,19 @@ fn stability_report_reaches_json_and_text() {
         assert!(!unstable.variants.is_empty());
     }
 }
+
+/// An opaque spec named in what a loop appends under. Its name used to be
+/// taken for a value the pass made, and the solver refused the query.
+#[test]
+fn opaque_spec_keeps_its_name_through_the_passes_of_a_loop() {
+    let source = |test: &str| {
+        format!(
+            "opaque spec def small(x: int64) -> bool:\n    return x < 10\n\ndef is_small(x: int64) -> bool:\n    ensures result == small(x)\n    reveal small\n    return x < 10\n\ndef kept(xs: list[int64]) -> list[int64]:\n    ensures forall(y in result, small(y))\n    mut out: list[int64] = []\n    for x in xs:\n        invariant forall(y in out, small(y))\n        if {test}:\n            out.append(x)\n    return out\n"
+        )
+    };
+    let report = run(&source("is_small(x)"));
+    assert!(all_proved(&report, "kept"), "{:?}", checks(&report, "kept"));
+    // The test of another value says nothing about the one appended.
+    let report = run(&source("is_small(len(out))"));
+    assert!(any_open(&report, "kept"), "{:?}", checks(&report, "kept"));
+}
