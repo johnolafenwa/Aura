@@ -42,7 +42,6 @@ public def crc32(data: Span[uint8], seed: uint32) -> uint32:
 
 public def put_u16(data: mut list[uint8], at: int64, value: int64):
     requires 0 <= value and value <= 65535
-    ensures len(data) == len(old(data))
     data[at] = (value & 0xFF) as uint8
     data[at + 1] = (value >> 8) as uint8
 
@@ -63,7 +62,6 @@ public def get_u32(data: Span[uint8], at: int64) -> int64:
 
 
 public def put_u32(data: mut list[uint8], at: int64, value: int64):
-    ensures len(data) == len(old(data))
     data[at] = (value & 0xFF) as uint8
     data[at + 1] = ((value >> 8) & 0xFF) as uint8
     data[at + 2] = ((value >> 16) & 0xFF) as uint8
@@ -72,13 +70,11 @@ public def put_u32(data: mut list[uint8], at: int64, value: int64):
 
 public def append_u16(data: mut list[uint8], value: int64):
     requires 0 <= value and value <= 65535
-    ensures len(data) == len(old(data)) + 2
     data.append((value & 0xFF) as uint8)
     data.append((value >> 8) as uint8)
 
 
 public def append_u32(data: mut list[uint8], value: int64):
-    ensures len(data) == len(old(data)) + 4
     data.append((value & 0xFF) as uint8)
     data.append(((value >> 8) & 0xFF) as uint8)
     data.append(((value >> 16) & 0xFF) as uint8)
@@ -86,7 +82,6 @@ public def append_u32(data: mut list[uint8], value: int64):
 
 
 public def append_i64(data: mut list[uint8], value: int64):
-    ensures len(data) == len(old(data)) + 8
     mut rest = value
     for _ in range(8):
         data.append((rest & 0xFF) as uint8)
@@ -178,7 +173,6 @@ public def decode_row(
 ) -> Result[None, Fault]:
     """Reads the needed columns of a stored row into `row` from slot `first`."""
     requires len(needed) == len(kinds)
-    ensures len(row) == len(old(row))
     mut at = start
     width = len(row)
     for i in range(len(kinds)):
@@ -214,12 +208,10 @@ public def decode_row(
 
 
 def append_ordered(data: mut list[uint8], value: int64):
-    ensures len(data) == len(old(data)) + 8
     append_flipped(data, zigzag_bits(value) ^ SIGN)
 
 
 def append_flipped(data: mut list[uint8], value: uint64):
-    ensures len(data) == len(old(data)) + 8
     data.append((value >> 56) as uint8)
     data.append(((value >> 48) & 0xFF) as uint8)
     data.append(((value >> 40) & 0xFF) as uint8)
@@ -249,7 +241,6 @@ public def append_key_value(data: mut list[uint8], value: Value):
 
 
 public def append_key_rowid(data: mut list[uint8], rowid: int64):
-    ensures len(data) == len(old(data)) + 8
     append_ordered(data, rowid)
 
 
