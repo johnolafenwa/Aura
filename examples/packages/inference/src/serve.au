@@ -1,4 +1,4 @@
-"""An HTTP server in front of the worker.
+"""An HTTP server in front of the engine.
 
 Every request runs in a task of its own. It turns the prompt into tokens,
 sends them to the engine, and writes the answer while it grows.

@@ -1,5 +1,6 @@
 """Turns text into tokens and back for the server."""
 
+import sync
 from text.chat import Error, Message, Options, prompt
 from text.tokenizer import Tokenizer
 
@@ -43,6 +44,13 @@ impl Words for Text:
     def append(self, id: int64, out: mut list[uint8]):
         if 0 <= id and id < self.tokenizers[0].size() and not self.tokenizers[0].is_special(id):
             self.tokenizers[0].append_bytes(id, out)
+
+
+@trusted("text.load proved what the class of the tokenizer promises")
+@allow("missing-contract")
+public def loaded(tokenizer: own Tokenizer) -> sync.Mutex[Text]:
+    """A tokenizer that every task can use, one at a time."""
+    return sync.Mutex(Text(tokenizers=[tokenizer]))
 
 
 public class Bytes:

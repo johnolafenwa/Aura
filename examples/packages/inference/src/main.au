@@ -1,12 +1,13 @@
 """Serves a language model over HTTP.
 
-    inference serve --stand-in --port 8000
+    inference serve --model Qwen3-8B --port 8000 --max-requests 64
+    inference serve --stand-in
 
 `--stand-in` runs the server with a model that answers random letters, to try
 the server and measure the scheduler without a GPU.
 """
 
-import worker
+import engine
 import guess
 import io
 import schedule
@@ -16,10 +17,16 @@ import step
 import sync
 import sys
 import time
-from words import Bytes, Words
+import worker
+from tensor import Device
+from text.load import load
+from words import Bytes, Words, loaded
 
 USAGE: str = """usage: inference serve [options]
 
+  --model <folder>     a Hugging Face folder of a Qwen3 or Llama 3 model
+  --name <text>        the model's name in answers (the folder)
+  --device <name>      gpu or cpu (gpu)
   --stand-in           use a model of random letters
   --host <address>     listen here (127.0.0.1)
   --port <number>      listen on this port (8000)
@@ -36,6 +43,10 @@ class Options:
     """The command line."""
 
     host: str
+    # The folder of the model, the name clients see, and `gpu` or `cpu`.
+    model: str
+    name: str
+    device: str
     port: int64 where 0 <= self and self <= 65535
     rows: int64 where 1 <= self and self <= 256
     pages: int64 where 16 <= self and self <= 0x1000000
@@ -68,7 +79,7 @@ def number(text: str, low: int64, high: int64, name: str) -> Result[int64, str]:
 @allow("missing-contract")
 def options_of(args: list[str]) -> Result[Options, str]:
     """Reads the command line."""
-    mut o = Options(host="127.0.0.1", port=8000, rows=64, pages=4096, context=4096, guess=0, share=true, stand_in=false, pause=5)
+    mut o = Options(host="127.0.0.1", model="", name="", device="gpu", port=8000, rows=64, pages=4096, context=4096, guess=0, share=true, stand_in=false, pause=5)
     if len(args) == 0 or args[0] != "serve":
         return Result.Err("the first word must be 'serve'")
     mut at = 1
@@ -88,6 +99,14 @@ def options_of(args: list[str]) -> Result[Options, str]:
             at += 1
             if name == "--host":
                 o.host = value
+            elif name == "--model":
+                o.model = value
+            elif name == "--name":
+                o.name = value
+            elif name == "--device":
+                if value != "gpu" and value != "cpu":
+                    return Result.Err("--device must be gpu or cpu")
+                o.device = value
             elif name == "--port":
                 o.port = try number(value, 0, 65535, name)
             elif name == "--max-requests":
@@ -102,15 +121,30 @@ def options_of(args: list[str]) -> Result[Options, str]:
                 o.pause = try number(value, 0, 60000, name)
             else:
                 return Result.Err(f"unknown option {name}")
+    if not o.stand_in and o.model == "":
+        return Result.Err("name a model folder with --model, or use --stand-in")
     return Result.Ok(o)
 
 
-def sizes(o: Options) -> step.Limits:
-    """The shapes of the stand-in, as a real model would have them."""
-    ensures 0 < result.row_count and result.row_count <= 256 and 0 < result.page_count and result.page_count <= 0x1000000
-    ensures 0 < result.pages_per_row and result.pages_per_row <= 4096 and result.vocabulary == 256
-    ensures len(result.token_sizes) == 11 and result.token_sizes[10] == 1024 and len(result.wanted_sizes) == 3 and result.wanted_sizes[2] == 256
-    return step.Limits(vocabulary=256, page_count=o.pages, page_tokens=16, longest_context=o.context, ends=[0], token_sizes=[1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024], wanted_sizes=[8, 64, 256], row_count=o.rows, pages_per_row=(o.context + 15) // 16)
+def token_sizes(rows: int64) -> list[int64]:
+    """The numbers of tokens a step can have: small ones for few requests,
+    one place for each request, and large ones for prompts. Each size is
+    compiled before the first request, so there are few."""
+    requires 1 <= rows and rows <= 256
+    ensures len(result) >= 1 and result[len(result) - 1] == 1024 and forall(size in result, 1 <= size and size <= 1024)
+    if rows == 1 or rows == 8 or rows == 256:
+        return [1, 8, 256, 1024]
+    if rows < 8:
+        return [1, 8, 64, 256, 1024]
+    return [1, 8, rows, 256, 1024]
+
+
+def wanted_sizes(rows: int64) -> list[int64]:
+    """The numbers of tokens a step can give."""
+    ensures len(result) >= 1 and result[len(result) - 1] == 256 and forall(size in result, 1 <= size and size <= 256)
+    if rows > 8 and rows < 256:
+        return [1, 8, rows, 256]
+    return [1, 8, 256]
 
 
 def today() -> str:
@@ -125,12 +159,49 @@ def attend[W: Words](address: str, front: serve.Front[W], bound: Queue[str]) -> 
     return result
 
 
-def serve_with[W: Words](o: Options, model: own str, words: sync.Mutex[W]) -> Result[None, str]:
-    """Runs the server until it fails."""
+def usable(l: step.Limits) -> bool:
+    """Whether the scheduler can work with these sizes."""
+    ensures result == (0 < l.row_count and l.row_count <= 0x10000 and 0 < l.page_count and l.page_count <= 0x10000000 and 0 < l.pages_per_row and l.pages_per_row <= 4096 and 0 < l.vocabulary and 0 < len(l.token_sizes) and l.token_sizes[len(l.token_sizes) - 1] <= 0x100000 and 0 < l.token_sizes[len(l.token_sizes) - 1] and 0 < len(l.wanted_sizes) and l.wanted_sizes[len(l.wanted_sizes) - 1] <= 0x100000 and 0 < l.wanted_sizes[len(l.wanted_sizes) - 1])
+    if len(l.token_sizes) == 0 or len(l.wanted_sizes) == 0:
+        return false
+    tokens = l.token_sizes[len(l.token_sizes) - 1]
+    wanted = l.wanted_sizes[len(l.wanted_sizes) - 1]
+    return 0 < l.row_count and l.row_count <= 0x10000 and 0 < l.page_count and l.page_count <= 0x10000000 and 0 < l.pages_per_row and l.pages_per_row <= 4096 and 0 < l.vocabulary and 0 < tokens and tokens <= 0x100000 and 0 < wanted and wanted <= 0x100000
+
+
+def drive[R: step.Runner](o: Options, runner: mut R, work: Queue[worker.Work], counts: worker.Counters) -> Result[None, str]:
+    """Runs the requests of the queue on a model."""
+    limits = runner.limits()
+    if not usable(limits):
+        return Result.Err("the model has sizes the scheduler cannot use")
+    mut s = schedule.schedule(limits, schedule.Settings(share=o.share, guess_rows=2 if o.guess > 0 else 0, guess_most=o.guess))
+    mut guesser = guess.Repeats(match_length=3, window=1024)
+    return worker.run(s, runner, guesser, work, counts)
+
+
+def run_stand_in(o: Options, work: Queue[worker.Work], counts: worker.Counters) -> Result[None, str]:
+    """Runs the model of random letters."""
+    limits = step.Limits(vocabulary=256, page_count=o.pages, page_tokens=16, longest_context=o.context, ends=[0], token_sizes=token_sizes(o.rows), wanted_sizes=wanted_sizes(o.rows), row_count=o.rows, pages_per_row=(o.context + 15) // 16)
+    mut runner = standin.stand_in(limits, Duration.ms(o.pause), true, 200)
+    return drive(o, runner, work, counts)
+
+
+@trusted("the verifier does not model the optional object in a model's configuration; every method of the engine checks its own sizes")
+def run_model(o: Options, work: Queue[worker.Work], counts: worker.Counters) -> Result[None, str]:
+    """Loads the model of a folder and runs it."""
+    device = Device.default() if o.device == "gpu" else Device.cpu()
+    settings = engine.Settings(page_count=o.pages, page_tokens=16, longest_context=o.context, token_sizes=token_sizes(o.rows), wanted_sizes=wanted_sizes(o.rows), row_count=o.rows)
+    mut runner = try engine.make_engine(o.model, settings, device)
+    return drive(o, runner, work, counts)
+
+
+def serve_with[W: Words](o: Options, name: own str, words: sync.Mutex[W]) -> Result[None, str]:
+    """Runs the server until it fails. It listens at once, and says that it is
+    not ready until the model is loaded."""
     counts = worker.counters()
     work = Queue[worker.Work]()
     bound = Queue[str]()
-    front = serve.Front(model=model, date=today(), words=words, work=work, counts=counts, next=sync.AtomicInt(0))
+    front = serve.Front(model=name, date=today(), words=words, work=work, counts=counts, next=sync.AtomicInt(0))
     with TaskGroup() as group:
         _ = group.start(attend, f"{o.host}:{o.port}", front, bound)
         match own bound.get():
@@ -138,23 +209,28 @@ def serve_with[W: Words](o: Options, model: own str, words: sync.Mutex[W]) -> Re
                 print(f"listening on http://{address}")
             case _:
                 return Result.Err(f"cannot listen on {o.host}:{o.port}")
-        limits = sizes(o)
-        mut runner = standin.stand_in(sizes(o), Duration.ms(o.pause), true, 200)
-        mut s = schedule.schedule(limits, schedule.Settings(share=o.share, guess_rows=2 if o.guess > 0 else 0, guess_most=o.guess))
-        mut guesser = guess.Repeats(match_length=3, window=1024)
-        result = worker.run(s, runner, guesser, work, counts)
+        result = run_model(o, work, counts) if not o.stand_in else run_stand_in(o, work, counts)
         group.cancel()
         return result
+
+
+def start(o: Options) -> Result[None, str]:
+    """Loads the tokenizer and runs the server."""
+    if o.stand_in:
+        return serve_with(o, "stand-in", sync.Mutex(Bytes()))
+    match own load(o.model + "/tokenizer.json"):
+        case Result.Ok(tokenizer):
+            words = loaded(tokenizer)
+            return serve_with(o, o.name.clone() if o.name != "" else o.model.clone(), words)
+        case Result.Err(error):
+            return Result.Err(f"cannot load {o.model}/tokenizer.json: {error}")
 
 
 def main() -> int32:
     ensures 0 <= result and result <= 2
     match own options_of(sys.args()):
         case Result.Ok(o):
-            if not o.stand_in:
-                print("only --stand-in works until the model code is part of this package")
-                return 2
-            match serve_with(o, "stand-in", sync.Mutex(Bytes())):
+            match start(o):
                 case Result.Ok(_):
                     return 0
                 case Result.Err(reason):

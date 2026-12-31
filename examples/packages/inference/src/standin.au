@@ -34,6 +34,7 @@ public class StandIn:
 @trusted("stands in for the GPU, whose kernels are trusted as well; the scheduler's tests compare its answers")
 public def stand_in(sizes: own step.Limits, pace: Duration, quick: bool, ending: int64) -> StandIn:
     """A stand-in with an empty cache."""
+    ensures result.steps == 0 and len(result.results) == 0
     cells = [-1 for _ in range(sizes.page_count * 16)]
     return StandIn(sizes=sizes, cells=cells, pace=pace, quick=quick, ending=ending, results=[], due=[], last=[], steps=0, fault="")
 
@@ -50,6 +51,7 @@ public def mix(digest: int64, value: int64) -> int64:
 public def pick(digest: int64, position: int64, sampling: step.Sampling, vocabulary: int64, ending: int64) -> int64:
     """The token that follows a text with this digest: a letter, or the end
     id 0."""
+    ensures result < max(vocabulary, 1)
     mut h = digest
     if sampling.temperature > 0.0:
         h = mix(mix(h, sampling.seed), position)
