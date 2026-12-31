@@ -6572,8 +6572,8 @@ def main():
         })
         .count();
     assert_eq!(
-        tuple_reads, 4,
-        "enumerate and zip bindings must project their shared or Copy elements"
+        tuple_reads, 0,
+        "enumerate and zip bind each element without building a tuple"
     );
 
     let lifted = module

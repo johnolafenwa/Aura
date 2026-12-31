@@ -61,6 +61,15 @@ Last updated: 2026-12-31
   [Work note](2026-12-31-csv-and-dict-speed.md)
 - Remaining: CI. Then class values in dicts, tuple keys and `dict.get`.
 
+## Loops with positions, JSON into classes, slices as arguments (in review)
+
+- Target: remove three general causes of slowness that the Rust comparison
+  suite found.
+- Done: `enumerate` and `zip` without boxes, derived codecs that read a
+  document in one pass, and span bounds worked out in place. ADR-0406 to
+  ADR-0408. [Work note](2026-12-31-enumerate-json-and-slice-speed.md)
+- Remaining: CI. Then lists of tuples and searches in a span.
+
 ## Release 0.19.0-preview (in progress)
 
 - Target: publish everything merged since 0.18.0, up to `d99a2145`.

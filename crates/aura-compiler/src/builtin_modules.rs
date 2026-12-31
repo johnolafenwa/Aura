@@ -3455,6 +3455,26 @@ fn json_namespace() -> ModuleNamespace {
                 vec![type_ref("str", Vec::new()), json_value()],
             )),
         ),
+        // The parts of a value that fits the type a derived codec decodes
+        // (see `aura_runtime::json_typed_parts`).
+        function_info(
+            "json",
+            "__aura_typed_parts",
+            vec![
+                borrow_param("value", json_value()),
+                borrow_param("shape", type_ref("str", Vec::new())),
+            ],
+            TypeRef::tuple(
+                vec![
+                    type_ref("list", vec![type_ref("int64", Vec::new())]),
+                    type_ref("list", vec![type_ref("float64", Vec::new())]),
+                    type_ref("list", vec![type_ref("str", Vec::new())]),
+                    type_ref("list", vec![json_value()]),
+                ],
+                false,
+                builtin_span(),
+            ),
+        ),
     ];
 
     let mut functions = serialization_namespace("json").functions;

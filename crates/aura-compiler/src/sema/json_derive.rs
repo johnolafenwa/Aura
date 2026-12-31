@@ -9,6 +9,8 @@
 //! span-keyed checker tables. A checker error inside generated code is
 //! reported at the `impl` line instead.
 
+mod parts;
+
 use super::std_derive::{rename, render as render_type};
 use super::{BTreeMap, BTreeSet, Diagnostic, ImportedBinding, Item, Module, ModuleContext, Result};
 use crate::ast::{
@@ -115,6 +117,7 @@ pub(super) fn expand(module: &mut Module, context: &mut ModuleContext) -> Result
     for (_, class, span, trait_name, header) in &targets {
         generator.derive(class, *span, trait_name, header)?;
     }
+    generator.finish();
     let Generator {
         functions,
         impls,
@@ -469,6 +472,17 @@ struct Chunk {
     span: Span,
 }
 
+/// A derived implementation without the body of its `decode`.
+struct PendingImpl {
+    before: String,
+    after: String,
+    ty: String,
+    /// The type's helper, unless the type is generic.
+    helper: Option<usize>,
+    owner: String,
+    span: Span,
+}
+
 struct Generator<'a> {
     module: &'a Module,
     context: &'a ModuleContext,
@@ -481,6 +495,10 @@ struct Generator<'a> {
     classes_done: BTreeSet<String>,
     functions: Vec<Chunk>,
     impls: Vec<Chunk>,
+    /// The implementations whose `decode` is still to be written.
+    pending: Vec<PendingImpl>,
+    /// The line of each helper that [`parts`] can read at once.
+    lines: BTreeMap<usize, parts::Line>,
     /// Field default helpers, by function name, with the default expression.
     defaults: BTreeMap<String, crate::ast::Expr>,
     owner: String,
@@ -515,6 +533,8 @@ impl<'a> Generator<'a> {
             classes_done: BTreeSet::new(),
             functions: Vec::new(),
             impls: Vec::new(),
+            pending: Vec::new(),
+            lines: BTreeMap::new(),
             defaults: BTreeMap::new(),
             owner: String::new(),
             span: Span::new(0, 0),
@@ -590,16 +610,20 @@ impl<'a> Generator<'a> {
             .unwrap_or(&index)
             .to_string();
         let decl = self.decl.clone();
-        self.impls.push(Chunk {
-            text: format!(
+        self.pending.push(PendingImpl {
+            before: format!(
                 "impl{decl} {trait_name} for {ty}:\n\
                  \x20   def encode(self) -> {JSON}.Value:\n\
                  \x20       return __aura_json_encode_{index}(self)\n\n\
-                 \x20   def decode(value: own {JSON}.Value) -> Result[{ty}, {JSON}.DecodeError]:\n\
-                 \x20       return __aura_json_decode_{index}(value)\n\n\
+                 \x20   def decode(value: own {JSON}.Value) -> Result[{ty}, {JSON}.DecodeError]:\n"
+            ),
+            after: format!(
+                "\x20       return __aura_json_decode_{index}(value)\n\n\
                  \x20   def schema() -> {JSON}.Value:\n\
                  \x20       return __aura_json_root_schema_{index}()"
             ),
+            ty: ty.clone(),
+            helper: index.parse().ok(),
             owner: name.to_string(),
             span,
         });
@@ -610,6 +634,62 @@ impl<'a> Generator<'a> {
              \x20   return {JSON}.__with_defs(body, defs)"
         ));
         Ok(())
+    }
+
+    /// Writes each implementation, with the reader of its parts where the
+    /// whole type has one.
+    fn finish(&mut self) {
+        let mut written = BTreeSet::new();
+        for pending in std::mem::take(&mut self.pending) {
+            self.owner = pending.owner.clone();
+            self.span = pending.span;
+            let reader = pending
+                .helper
+                .and_then(|root| parts::table(&self.lines, root).map(|table| (root, table)));
+            let start = match reader {
+                Some((root, (shape, helpers))) => {
+                    for helper in helpers {
+                        if written.insert(helper) {
+                            for text in parts::readers(&self.lines, helper) {
+                                self.emit(text);
+                            }
+                        }
+                    }
+                    self.emit(parts::root_reader(root, &pending.ty));
+                    format!(
+                        "\x20       match own {JSON}.__typed_parts(value, {}):\n\
+                         \x20           case (ints, floats, texts, values):\n\
+                         \x20               if ints.len() > 0:\n\
+                         \x20                   return Result.Ok(__aura_json_root_{root}(ints, floats, texts, values))\n",
+                        literal(&shape)
+                    )
+                }
+                None => String::new(),
+            };
+            self.impls.push(Chunk {
+                text: format!("{}{start}{}", pending.before, pending.after),
+                owner: pending.owner,
+                span: pending.span,
+            });
+        }
+    }
+
+    /// The fields of a class or variant as [`parts`] reads them, or `None`
+    /// when one is generic.
+    fn part_fields(defaults: &str, fields: &[Field]) -> Option<Vec<parts::PartField>> {
+        fields
+            .iter()
+            .map(|field| {
+                Some(parts::PartField {
+                    name: field.name.clone(),
+                    helper: field.helper.parse().ok()?,
+                    default: field
+                        .default
+                        .as_ref()
+                        .map(|_| format!("__aura_json_default_{defaults}_{}", field.name)),
+                })
+            })
+            .collect()
     }
 
     /// Whether `shape` names a type parameter of the generic type being
@@ -851,6 +931,17 @@ impl<'a> Generator<'a> {
         let call = format!("{index}{suffix}");
         let def = format!("{index}{decl}");
         self.helpers.insert(key, call.clone());
+        if !generic {
+            if let Some(line) = self.part_line(shape)? {
+                self.lines.insert(
+                    index,
+                    parts::Line {
+                        ty: ty.clone(),
+                        line,
+                    },
+                );
+            }
+        }
         let value = format!("{JSON}.Value");
         let error = format!("{JSON}.DecodeError");
         let (encode, decode, schema) = match shape {
@@ -1182,6 +1273,16 @@ impl<'a> Generator<'a> {
             .map(|doc| normalize_docstring(&doc.text));
         let (encode, decode, schema) = if let Some(decl) = self.enum_decl(name) {
             if is_unit_enum(decl) {
+                if suffix.is_empty() {
+                    let names = decl.variants.iter().map(|variant| variant.name.clone());
+                    self.lines.insert(
+                        index,
+                        parts::Line {
+                            ty: name.to_string(),
+                            line: parts::Part::Names(names.collect()),
+                        },
+                    );
+                }
                 self.unit_enum_helpers(decl)
             } else {
                 self.payload_enum_helpers(decl, index)?
@@ -1237,6 +1338,46 @@ impl<'a> Generator<'a> {
         Ok(result)
     }
 
+    /// How [`parts`] reads a shape other than a derived class or enum,
+    /// whose line is written with its helpers.
+    fn part_line(&mut self, shape: &Shape) -> Result<Option<parts::Part>> {
+        let mut item = |shape: &Shape| Ok(self.helper(shape)?.parse::<usize>().ok());
+        Ok(match shape {
+            Shape::Bool => Some(parts::Part::Bool),
+            Shape::Int { name, low, high } => Some(parts::Part::Int {
+                name,
+                low: *low,
+                high: *high,
+            }),
+            Shape::Int64 => Some(parts::Part::Int {
+                name: "int64",
+                low: i64::MIN,
+                high: i64::MAX,
+            }),
+            Shape::Float64 => Some(parts::Part::Float64),
+            Shape::Float32 => Some(parts::Part::Float32),
+            Shape::Str => Some(parts::Part::Str),
+            Shape::Value => Some(parts::Part::Value),
+            Shape::List(element) => item(element)?.map(parts::Part::List),
+            Shape::Dict(element) => item(element)?.map(parts::Part::Dict),
+            Shape::Optional(element) => item(element)?.map(parts::Part::Optional),
+            Shape::Tuple(items) => items
+                .iter()
+                .map(item)
+                .collect::<Result<Option<Vec<_>>>>()?
+                .map(parts::Part::Tuple),
+            Shape::Union { members, nullable } => members
+                .iter()
+                .map(item)
+                .collect::<Result<Option<Vec<_>>>>()?
+                .map(|members| parts::Part::Union {
+                    members,
+                    nullable: *nullable,
+                }),
+            Shape::Derived(_) | Shape::Codec(_) => None,
+        })
+    }
+
     fn class_helpers(
         &mut self,
         class: &ClassDecl,
@@ -1244,6 +1385,7 @@ impl<'a> Generator<'a> {
     ) -> Result<(String, String, String)> {
         let name = class.name.clone();
         let value = format!("{JSON}.Value");
+        let plain = self.class_suffix.is_empty();
         let fields = self.fields(
             &name,
             class
@@ -1270,6 +1412,17 @@ impl<'a> Generator<'a> {
         }
         encode.push_str(&format!("return {value}.Object(fields)"));
 
+        if plain {
+            if let Some(fields) = Self::part_fields(&format!("{index}"), &fields) {
+                self.lines.insert(
+                    index,
+                    parts::Line {
+                        ty: name.clone(),
+                        line: parts::Part::Class(fields),
+                    },
+                );
+            }
+        }
         let arguments = fields
             .iter()
             .map(|field| format!("{0}=field_{0}.pop()", field.name))
@@ -1336,6 +1489,7 @@ impl<'a> Generator<'a> {
         let name = decl.name.clone();
         let value = format!("{JSON}.Value");
         let error = format!("{JSON}.DecodeError");
+        let plain = self.class_suffix.is_empty();
         let mut encode = "match value:\n".to_string();
         let mut decode = format!(
             "match own {JSON}.__tagged(value):\n\
@@ -1346,6 +1500,7 @@ impl<'a> Generator<'a> {
              \x20           case (tag, entries):\n"
         );
         let mut schema = format!("mut variants: list[{value}] = []\n");
+        let mut part_variants = Some(Vec::new());
         for (position, variant) in decl.variants.iter().enumerate() {
             let variant_name = &variant.name;
             let fields = self.fields(
@@ -1360,6 +1515,13 @@ impl<'a> Generator<'a> {
                     })
                     .collect(),
             )?;
+            part_variants =
+                part_variants
+                    .zip(Self::part_fields("", &fields))
+                    .map(|(mut variants, fields)| {
+                        variants.push((variant_name.clone(), fields));
+                        variants
+                    });
 
             let tag = format!("{value}.String(\"{variant_name}\")");
             if fields.is_empty() {
@@ -1415,6 +1577,15 @@ impl<'a> Generator<'a> {
                 "{}\nvariants.append({properties})\n",
                 object_schema(&properties, &fields, Some(variant_name))
             ));
+        }
+        if let Some(variants) = part_variants.filter(|_| plain) {
+            self.lines.insert(
+                index,
+                parts::Line {
+                    ty: name.clone(),
+                    line: parts::Part::Variants(variants),
+                },
+            );
         }
         decode.push_str(&format!(
             "\x20               return Result.Err(\n\
