@@ -74,3 +74,22 @@ slow builds. This work fixes four of them for every program.
   `integer_wide_products` took 0.36 s before and 0.02 s after.
 - About 18,000 results on edge values equal the interpreter's. A shift count out of
   range stops with the same report.
+
+## Follow-Up: SIMD Lanes
+
+ADR-0420. Time for 256 numbers through a dot product, in ns:
+
+| Class | Before | After |
+| --- | --- | --- |
+| `F32x8` | 255 | 35 |
+| `F32x8`, a store | 432 | 24 |
+
+- After the change `F32x4` takes 39 ns, `F64x2` 61, `F64x4` 44, `I64x2` 135, and
+  `I64x4` 154.
+- A dot product over a list in a field took about 13 times as long as Rust before, and
+  about 3 times after.
+- Checked against the interpreter for all six classes: loads and stores out of range,
+  at negative and very large indexes, on shared, nested, field and growing lists, and
+  with steps of 1, 2, 3, 6 and 8. For the float classes also NaN, infinities, signed
+  zeros and the smallest numbers.
+- Open: integer lanes check each sum for overflow, one lane at a time.

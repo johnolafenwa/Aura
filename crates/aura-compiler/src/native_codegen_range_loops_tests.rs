@@ -284,12 +284,13 @@ fn a_while_loop_covers_accesses_before_and_after_its_advance() {
     let xs = proof("counted", "xs");
     assert_eq!(xs.covered.len(), 1);
     assert_eq!(
-        (at_least(&xs.guards), within(&xs.guards)),
-        (vec![0], vec![0])
+        (at_least(&xs.guards), within_steps(&xs.guards)),
+        (vec![0], vec![(2, 0)])
     );
     assert!(xs.guards.iter().any(|guard| matches!(
         guard,
-        RangeGuard::Within { bound: RangeBound::Place(place), .. } if place == "n"
+        RangeGuard::WithinSteps { bound: RangeBound::Place(place), counter, .. }
+            if place == "n" && counter == "i"
     )));
 
     // After `i += 1` the index is one past the counter the branch proved.
@@ -392,9 +393,87 @@ fn a_stepped_range_loop_covers_its_accesses_and_its_advance() {
     // it. Every later one follows the test against the last value, two
     // below `stop`, and an advance by 2.
     assert_eq!(at_least(&xs.guards), vec![0]);
-    assert_eq!(within(&xs.guards), vec![2, 3]);
+    assert_eq!(within(&xs.guards), vec![2]);
+    assert_eq!(within_steps(&xs.guards), vec![(2, 3)]);
     // The index sum `i + 1` and the advance by 2 where the iteration ends.
     assert_eq!(xs.exact.len(), 2, "{xs:?}");
+}
+
+/// The greatest distance a guard asks for at the last value a counter
+/// reaches in steps, with the step.
+fn within_steps(guards: &[RangeGuard]) -> Vec<(i64, i64)> {
+    guards
+        .iter()
+        .filter_map(|guard| match guard {
+            RangeGuard::WithinSteps { step, distance, .. } => Some((*step, *distance)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_counter_that_advances_in_steps_is_guarded_at_the_last_one_it_reaches() {
+    let source = "\
+def loads(xs: list[int64], n: int64) -> int64:
+    mut total: int64 = 0
+    mut i: int64 = 0
+    while i < n:
+        total += xs[i] + xs[i + 7]
+        i += 8
+    return total
+
+def sixes(xs: list[int64], n: int64) -> int64:
+    mut total: int64 = 0
+    mut i: int64 = 0
+    while i < n:
+        total += xs[i + 1]
+        i += 6
+    return total
+
+def threes(xs: list[int64], n: int64) -> int64:
+    mut total: int64 = 0
+    mut i: int64 = 0
+    while i < n:
+        total += xs[i + 2]
+        i += 3
+    return total
+
+def restarts(xs: list[int64], n: int64) -> int64:
+    mut total: int64 = 0
+    mut i: int64 = 0
+    while i < n:
+        total += xs[i + 1]
+        i += 2
+        if total > 100:
+            i = 1
+    return total
+
+def main():
+    xs: list[int64] = [1, 2, 3, 4, 5, 6, 7, 8]
+    print(loads(xs, 8) + sixes(xs, 6) + threes(xs, 6) + restarts(xs, 6))
+";
+    let guards = |name: &str| {
+        let function = lower_source_to_mir(source)
+            .expect("the source should lower")
+            .functions
+            .into_iter()
+            .find(|function| function.name == name)
+            .expect("the function should exist");
+        let proof = proofs_of(function)
+            .into_iter()
+            .find(|(list, _)| list == "xs")
+            .and_then(|(_, proof)| proof)
+            .expect("the loop should prove its accesses");
+        (within(&proof.guards), within_steps(&proof.guards))
+    };
+    // `xs[i + 7]` is inside a list of `n` when `n` is a multiple of 8.
+    assert_eq!(guards("loads"), (vec![], vec![(8, 7)]));
+    // Steps of 6 reach only even values from an even one.
+    assert_eq!(guards("sixes"), (vec![], vec![(2, 1)]));
+    // A step of an odd number, or a counter that starts again elsewhere,
+    // may reach every value below the bound.
+    assert_eq!(guards("threes"), (vec![2], vec![]));
+    assert_eq!(guards("restarts"), (vec![1], vec![]));
 }
 
 #[test]
@@ -404,7 +483,8 @@ fn a_lane_load_asks_for_one_guard_of_each_kind() {
     // Four lanes need the counter at least 0 once, and the furthest lane
     // inside the list from the entry and from the advance.
     assert_eq!(at_least(&xs.guards), vec![0]);
-    assert_eq!(within(&xs.guards), vec![4, 7]);
+    assert_eq!(within(&xs.guards), vec![4]);
+    assert_eq!(within_steps(&xs.guards), vec![(4, 7)]);
 }
 
 #[test]

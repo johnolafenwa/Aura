@@ -238,3 +238,4 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 418. [ADR-0418: Programs the checker accepts are built from random seeds](0418-generated-programs-must-build.md) — Accepted; `scripts/generated_programs.py`, six fixed seeds in CI
 419. [ADR-0419: A loop finds each row of a nested list once](0419-rows-found-once-before-a-loop.md) — Accepted; native code finds rows at indexes that a loop does not change
      before the loop, and runs a copy of the loop on them as flat lists when nothing shares them
+420. [ADR-0420: Lane values run as vectors, and their range is checked once](0420-simd-lanes-as-vectors.md) — Accepted; one test per lane load or store, vector instructions for lane methods and for totals a loop carries

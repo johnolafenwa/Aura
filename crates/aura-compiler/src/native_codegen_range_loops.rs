@@ -35,6 +35,11 @@
 //! as it always has, and an index out of range stops the program at the
 //! access that reaches it.
 //!
+//! A counter that only advances, in steps of a power of two or a multiple of
+//! one, reaches from its value at the entry only every such value. The guard
+//! then takes the greatest of them below the bound in place of `bound - 1`,
+//! so `for i in range(0, n, 8)` may read `xs[i + 7]` of a list of `n`.
+//!
 //! The same guards bound the counter: it stays below `len(list)` less the
 //! distance of a covered access, and a list holds fewer than 2^32
 //! elements. So a checked sum or difference of a place in range and a
@@ -71,6 +76,15 @@ pub(super) enum RangeGuard {
     AtLeast { place: String, least: i64 },
     /// `bound + distance` is at most the list's length.
     Within { bound: RangeBound, distance: i64 },
+    /// `greatest + 1 + distance` is at most the list's length, where
+    /// `greatest` is the greatest value below `bound` that `counter` reaches
+    /// from its value at the entry in steps of `step`, a power of two.
+    WithinSteps {
+        bound: RangeBound,
+        counter: String,
+        step: i64,
+        distance: i64,
+    },
     /// The local holds less than `bound` (see
     /// `native_codegen_bounded_indexes`).
     Below { place: String, bound: RangeBound },
@@ -98,6 +112,20 @@ fn strongest(guards: Vec<RangeGuard>) -> Vec<RangeGuard> {
                     distance: more,
                 },
             ) if bound == other => Some((distance, *more)),
+            (
+                RangeGuard::WithinSteps {
+                    bound,
+                    counter,
+                    step,
+                    distance,
+                },
+                RangeGuard::WithinSteps {
+                    bound: other,
+                    counter: named,
+                    step: by,
+                    distance: more,
+                },
+            ) if (&*bound, &*counter, &*step) == (other, named, by) => Some((distance, *more)),
             _ => None,
         });
         match same {
@@ -353,6 +381,9 @@ struct Counter {
     /// each block and position. The counter is one only while that local
     /// is in range there (see `range_proof`).
     derived: Vec<(String, usize)>,
+    /// The greatest power of two that divides every step the loop advances
+    /// the counter by.
+    step: i64,
     limit: Limit,
     header: String,
     then_label: String,
@@ -455,6 +486,7 @@ fn counters(
         // The loop only advances the counter or sets it to a constant.
         let mut least_reset = None;
         let mut derived = Vec::new();
+        let mut steps = 0i64;
         let steady = in_region().all(|block| {
             block
                 .instructions
@@ -474,7 +506,10 @@ fn counters(
                             );
                             true
                         }
-                        Some((Some(base), step)) if base == counter => step > 0,
+                        Some((Some(base), step)) if base == counter => {
+                            steps |= step;
+                            step > 0
+                        }
                         // The start of an inner loop, such as
                         // `range(i + 1, n)`.
                         Some((Some(_), _)) => {
@@ -574,6 +609,8 @@ fn counters(
             name: counter.to_string(),
             least_reset,
             derived,
+            // The lowest bit that is set in any step.
+            step: steps & steps.wrapping_neg(),
             limit,
             header: block.label.clone(),
             then_label: then_label.clone(),
@@ -904,6 +941,21 @@ fn proof_with(
                                 });
                                 needed.push(RangeGuard::Within {
                                     bound: RangeBound::Place(place.clone()),
+                                    distance,
+                                });
+                            }
+                            // A loop such as `range(0, n, 8)` that loads
+                            // the elements `i` to `i + 7` ends at `n`, not
+                            // at `n + 7`.
+                            (Source::Test(_), Limit::Fixed(bound))
+                                if counter.step > 1
+                                    && counter.least_reset.is_none()
+                                    && counter.derived.is_empty() =>
+                            {
+                                needed.push(RangeGuard::WithinSteps {
+                                    bound: bound.clone(),
+                                    counter: counter.name.clone(),
+                                    step: counter.step,
                                     distance,
                                 });
                             }

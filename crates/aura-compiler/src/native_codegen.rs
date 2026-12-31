@@ -180,6 +180,7 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
         nested_reads::borrow_nested_reads(&mut module);
         inline_lends::lend_inline_objects(&mut module);
     }
+    lane_checks::check_lanes_once(&mut module);
     Ok(module)
 }
 
@@ -188,6 +189,8 @@ mod index_choices;
 
 #[path = "native_codegen_constant_reads.rs"]
 mod constant_reads;
+#[path = "native_codegen_lane_checks.rs"]
+mod lane_checks;
 #[path = "native_codegen_peeled_loops.rs"]
 mod peeled_loops;
 #[path = "native_codegen_row_loops.rs"]
@@ -994,6 +997,11 @@ fn bind_member_call_args(
     op: RuntimeOp,
     args: &[MirArg],
 ) -> std::result::Result<std::borrow::Cow<'_, [MirArg]>, String> {
+    // The marks of a lane test and of the accesses it covers name no
+    // parameter.
+    if lane_checks::is_marked(args) {
+        return Ok(std::borrow::Cow::Borrowed(args));
+    }
     match crate::mir::bind_runtime_op_args(op, args) {
         Ok(None) => Ok(std::borrow::Cow::Borrowed(args)),
         Ok(Some(bound)) => Ok(std::borrow::Cow::Owned(bound)),
@@ -3693,6 +3701,18 @@ impl<'a> NativeCodegen<'a> {
                             .find(|param| param.name == root)
                             .is_none_or(|param| param.passing == MirReceiverKind::BorrowMut),
                     }
+            },
+            |root| {
+                let passing = match root {
+                    "self" => function.receiver,
+                    _ => function
+                        .params
+                        .iter()
+                        .find(|param| param.name == root)
+                        .map(|param| param.passing),
+                };
+                !dev && !explicit_locals.loans.contains(root)
+                    && passing == Some(MirReceiverKind::Borrow)
             },
             &list_snapshots::FieldListRules {
                 lend_temps: &field_lend_temps,
@@ -8759,6 +8779,10 @@ impl<'a> FunctionCompiler<'a> {
                     let key = self.builder.use_var(variable);
                     self.release_opaque_handle(key);
                 }
+            }
+            Instruction::Assign { target, value } if lane_checks::tested_lane(value).is_some() => {
+                let access = lane_checks::tested_lane(value).expect("checked above");
+                self.compile_tested_lane(target, &access)?;
             }
             Instruction::Assign { target, value }
                 if row_loops::is_row_local(target) && row_loops::row_find(value).is_some() =>
@@ -17747,6 +17771,23 @@ impl<'a> FunctionCompiler<'a> {
 
         self.builder.switch_to_block(slow_block);
         self.builder.seal_block(slow_block);
+        let bits = self.emit_scalar_list_read_call(list, index, kind, line, column)?;
+        self.builder.jump(join_block, &[bits]);
+
+        self.builder.switch_to_block(join_block);
+        self.builder.seal_block(join_block);
+        Ok(self.builder.block_params(join_block)[0])
+    }
+
+    /// [`Self::emit_scalar_list_read`] by the runtime call alone.
+    fn emit_scalar_list_read_call(
+        &mut self,
+        list: Val,
+        index: Val,
+        kind: ScalarElement,
+        line: Val,
+        column: Val,
+    ) -> std::result::Result<Val, String> {
         let normalized = self.emit_vec_index_failure_guard(list, index, line, column)?;
         let kind = self
             .builder
@@ -17755,12 +17796,7 @@ impl<'a> FunctionCompiler<'a> {
             self.runtime[RuntimeFn::VecIndexScalar],
             &[list, normalized, kind],
         );
-        let bits = inst.results[0];
-        self.builder.jump(join_block, &[bits]);
-
-        self.builder.switch_to_block(join_block);
-        self.builder.seal_block(join_block);
-        Ok(self.builder.block_params(join_block)[0])
+        Ok(inst.results[0])
     }
 
     /// Lends element `index` of `list`, a list of handles: the element's
@@ -22267,7 +22303,7 @@ impl<'a> FunctionCompiler<'a> {
                         ty: DirectType::Scalar(int64),
                     });
                 }
-                ListOp::IndexScalar(_) | ListOp::IndexScalarUnchecked(_) => {
+                ListOp::Index | ListOp::IndexScalar(_) | ListOp::IndexScalarUnchecked(_) => {
                     self.publish_stack(stack, list)
                 }
                 _ => {}
@@ -22450,6 +22486,17 @@ impl<'a> FunctionCompiler<'a> {
             | ListOp::IndexScalar(_)
             | ListOp::IndexUnchecked
             | ListOp::IndexScalarUnchecked(_) => {
+                if let Some(test) = lane_checks::lane_test(mir_args) {
+                    let kind = ScalarElement::of(&element_ty)
+                        .ok_or_else(|| format!("a lane test of a list of `{element_ty}`"))?;
+                    let sink = receiver_place
+                        .and_then(|place| self.mutable_param_indices.get(place))
+                        .copied();
+                    let holds = self.emit_lane_test(list, &test, kind, sink)?;
+                    let zero = self.builder.iconst(types::I64, 0);
+                    let word = self.builder.uextend(types::I64, holds);
+                    return Ok(self.boolean_from_icmp(IntCC::NotEqual, word, zero));
+                }
                 let index = self.load_word(args[0], int64, false)?;
                 let line = self.load_word(args[1], int32, false)?;
                 let column = self.load_word(args[2], int32, false)?;
@@ -22473,8 +22520,11 @@ impl<'a> FunctionCompiler<'a> {
                     };
                 if let ListOp::IndexScalar(kind) | ListOp::IndexScalarUnchecked(kind) = op {
                     // A scalar element comes back as raw bits, with no box.
-                    let bits =
-                        self.emit_scalar_list_read(list, index, kind, proven, line, column)?;
+                    let bits = if lane_checks::is_missed(mir_args) {
+                        self.emit_scalar_list_read_call(list, index, kind, line, column)?
+                    } else {
+                        self.emit_scalar_list_read(list, index, kind, proven, line, column)?
+                    };
                     let value = if kind.is_float() {
                         self.builder.bitcast(types::F64, bits)
                     } else {
@@ -22566,7 +22616,11 @@ impl<'a> FunctionCompiler<'a> {
                 let mut words = vec![list, index, bits, line, column];
                 self.push_runtime_call_words(call, &mut words);
                 let proven = crate::mir::checks::is_proved_store(mir_args);
-                self.emit_scalar_list_write(list, index, bits, kind, proven, function, &words);
+                if lane_checks::is_missed(mir_args) {
+                    self.builder.call(function, &words);
+                } else {
+                    self.emit_scalar_list_write(list, index, bits, kind, proven, function, &words);
+                }
                 self.store_receiver_back(receiver_place, &object)?;
                 Ok(unit_value(&mut *self.builder))
             }

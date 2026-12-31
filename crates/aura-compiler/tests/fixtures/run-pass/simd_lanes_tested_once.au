@@ -1,0 +1,159 @@
+# Lane loads and stores test their range once, and a load that leaves its
+# list still stops at the first lane outside it, with the report and the
+# elements an unchecked lane before it wrote.
+from simd import F32x8
+import control
+
+
+class Hold:
+    v: list[float32]
+    w: int64
+
+    def dot(self, row: int64, q: list[float32]) -> float32:
+        mut t = F32x8.splat(0.0)
+        for i in range(0, self.w, 8):
+            t = t + F32x8.load(self.v, row * self.w + i) * F32x8.load(q, i)
+        return t.sum()
+
+    def scale(mut self, row: int64, by: float32):
+        for i in range(0, self.w, 8):
+            (F32x8.load(self.v, row * self.w + i) * F32x8.splat(by)).store(
+                self.v,
+                row * self.w + i,
+            )
+
+    def one(self, at: int64) -> list[float32]:
+        return F32x8.load(self.v, at).to_list()
+
+    def grow(mut self, at: int64):
+        for i in range(0, 3):
+            F32x8.splat(0.0).store(self.v, at + i)
+            self.v.append(1.0)
+
+
+def one(xs: list[float32], at: int64) -> list[float32]:
+    return F32x8.load(xs, at).to_list()
+
+
+def nested(xs: list[list[float32]], r: int64, at: int64) -> list[float32]:
+    return F32x8.load(xs[r], at).to_list()
+
+
+def put(xs: mut list[float32], at: int64, x: float32):
+    F32x8.splat(x).store(xs, at)
+
+
+def put_all(xs: mut list[float32], start: int64, stop: int64, step: int64, off: int64):
+    mut k: float32 = 1.0
+    for i in range(start, stop, step):
+        F32x8.splat(k).store(xs, i + off)
+        k = k + 1.0
+
+
+def shared_put(xs: list[float32], at: int64) -> list[float32]:
+    mut ys = xs.copy()
+    zs = ys.copy()
+    F32x8.splat(1.0).store(ys, at)
+    F32x8.splat(1.0).store(ys, at)
+    return ys + zs
+
+
+def run(
+    xs: list[float32],
+    start: int64,
+    stop: int64,
+    step: int64,
+    off: int64,
+) -> float32:
+    mut t = F32x8.splat(1.0)
+    for i in range(start, stop, step):
+        t = t + F32x8.load(xs, i + off)
+        if i % 3 == 2:
+            t = t.max(F32x8.load(xs, i))
+    return t.sum()
+
+
+def shift(xs: mut list[float32]):
+    for i in range(0, len(xs) - 8, 8):
+        F32x8.load(xs, i + 1).store(xs, i)
+
+
+def show(name: str, at: int64, got: Result[list[float32], control.Trap]):
+    match got:
+        case Result.Ok(v):
+            print(f"{name} {at} {v}")
+        case Result.Err(t):
+            print(f"{name} {at} {t.describe()} {t.frames}")
+
+
+def tail(xs: list[float32], a: int64, b: int64, c: int64, d: int64) -> list[float32]:
+    return [run(xs, a, b, c, d)]
+
+
+def put_copy(xs: list[float32], at: int64) -> list[float32]:
+    mut ys = [x for x in xs]
+    put(ys, at, 1.0)
+    return ys
+
+
+def put_loop(
+    xs: list[float32],
+    a: int64,
+    b: int64,
+    c: int64,
+    d: int64,
+) -> list[float32]:
+    mut ys = [x for x in xs]
+    put_all(ys, a, b, c, d)
+    return ys
+
+
+def field_ops(xs: list[float32], at: int64) -> list[float32]:
+    mut h = Hold(v=[x for x in xs], w=8)
+    a = h.one(at)
+    h.scale(at, 2.5)
+    b = h.dot(at, a)
+    h.grow(at)
+    return a + h.v + [b]
+
+
+def data() -> list[float32]:
+    return [((i * 7) % 11) as float32 / 4.0 for i in range(19)]
+
+
+def none() -> list[float32]:
+    return []
+
+
+@trusted("traps on purpose")
+def main():
+    size = 19
+    for at in [-20, -19, -5, -1, 0, 1, 10, 11, 12, 18, 19]:
+        show("one", at, control.recover(lambda: one(data(), at)))
+        show("put", at, control.recover(lambda: put_copy(data(), at)))
+        show("nested", at, control.recover(lambda: nested([data(), data()], 1, at)))
+        show("shared", at, control.recover(lambda: shared_put(data(), at)))
+        show("field", at, control.recover(lambda: field_ops(data(), at)))
+    show("big", 0, control.recover(lambda: one(data(), 9223372036854775807)))
+    show("big", 1, control.recover(lambda: one(data(), -9223372036854775807)))
+    for start in [0, -3]:
+        for stop in [size - 8, size - 8 + 1, size]:
+            for step in [1, 6, 8]:
+                for off in [0, 1]:
+                    show(
+                        f"run {start} {stop} {step}",
+                        off,
+                        control.recover(lambda: tail(data(), start, stop, step, off)),
+                    )
+                    show(
+                        f"fill {start} {stop} {step}",
+                        off,
+                        control.recover(
+                            lambda: put_loop(data(), start, stop, step, off)
+                        ),
+                    )
+    mut ys = data()
+    shift(ys)
+    print(ys)
+    show("empty", 0, control.recover(lambda: one(none(), 0)))
+    show("empty", 1, control.recover(lambda: tail(none(), 0, 0, 8, 0)))

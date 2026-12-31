@@ -836,9 +836,14 @@ fn keeps_field_list(
 /// it. So while the instance is in its typed layout and the field holds
 /// its box alone when the loop is entered, both stay so, and the box's
 /// view stays as the reads left it.
+///
+/// An instance the function only borrows, which `borrowed` tells, may have
+/// other readers, and nothing can change it before they are all done. A
+/// loop that only reads the field's list keeps its view too.
 pub(super) fn field_list_snapshot_regions(
     function: &MirFunction,
     exclusive: impl Fn(&str) -> bool,
+    borrowed: impl Fn(&str) -> bool,
     rules: &FieldListRules<'_>,
 ) -> Vec<ListSnapshotRegion> {
     let mut lists = Vec::<&str>::new();
@@ -848,7 +853,7 @@ pub(super) fn field_list_snapshot_regions(
                 if !place.contains('[')
                     && place.matches('.').count() == 1
                     && rules.lend_temps.contains(temp)
-                    && exclusive(root(place))
+                    && (exclusive(root(place)) || borrowed(root(place)))
                     && (rules.candidate)(place, temp)
                     && !lists.contains(&place.as_str())
                 {
@@ -982,11 +987,15 @@ pub(super) fn field_list_snapshot_regions(
             {
                 continue;
             }
+            let writes = component.iter().any(|label| clean[label].1);
+            if writes && !exclusive(instance) {
+                continue;
+            }
             regions.push(ListSnapshotRegion {
                 list: list.to_string(),
                 blocks: component.iter().map(|label| label.to_string()).collect(),
                 entries,
-                writes: component.iter().any(|label| clean[label].1),
+                writes,
                 lends: false,
                 temps,
                 method: false,
@@ -2033,6 +2042,28 @@ impl FunctionCompiler<'_> {
                         let limit = self.builder.iadd_imm(len, -*distance);
                         self.builder
                             .icmp(IntCC::SignedLessThanOrEqual, bound, limit)
+                    }
+                    RangeGuard::WithinSteps {
+                        bound,
+                        counter,
+                        step,
+                        distance,
+                    } => {
+                        let bound = match bound {
+                            RangeBound::Place(place) => self.range_word(place)?,
+                            RangeBound::Int(value) => self.builder.iconst(types::I64, *value),
+                        };
+                        let first = self.range_word(counter)?;
+                        // How far the greatest value reached lies below
+                        // `bound - 1`. When the bound is not above the first
+                        // value the counter never passes the test, and the
+                        // guard decides nothing.
+                        let last = self.builder.iadd_imm(bound, -1);
+                        let ahead = self.builder.isub(last, first);
+                        let short = self.builder.band_imm(ahead, *step - 1);
+                        let end = self.builder.isub(bound, short);
+                        let limit = self.builder.iadd_imm(len, -*distance);
+                        self.builder.icmp(IntCC::SignedLessThanOrEqual, end, limit)
                     }
                     RangeGuard::Below { place, bound } => {
                         let value = self.range_word(place)?;

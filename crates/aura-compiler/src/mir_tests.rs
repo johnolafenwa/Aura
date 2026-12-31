@@ -5439,8 +5439,12 @@ def wide(xs: mut list[float32]):
 def kept(buffer: Buffer, xs: list[float64]) -> float64:
     loader = F64x4.load
     named = F64x4.load(values=xs, at=0)
-    field = F64x4.load(buffer.data, 0)
-    return loader(xs, 0).sum() + named.sum() + field.sum()
+    copied = F64x4.load(buffer.data.copy(), 0)
+    return loader(xs, 0).sum() + named.sum() + copied.sum()
+
+def fields(buffer: mut Buffer, at: int64) -> float64:
+    F64x4.load(buffer.data, at).store(buffer.data, 0)
+    return F64x4.load(buffer.data, 0).sum()
 
 def main():
     mut out = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
@@ -5448,7 +5452,9 @@ def main():
     direct(xs, out, 0)
     mut small: list[float32] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
     wide(small)
-    print(kept(Buffer(data=[1.0, 2.0, 3.0, 4.0]), xs))
+    mut buffer = Buffer(data=[1.0, 2.0, 3.0, 4.0])
+    print(kept(buffer, xs))
+    print(fields(buffer, 0))
 "#,
     )
     .expect("lane loads and stores should lower");
@@ -5473,7 +5479,12 @@ def main():
     assert_eq!(reads(wide), 8);
     assert_eq!(writes(wide), 8);
 
-    // A function value, named arguments, and a list that is not a local
+    // A list in a field of a local is lent to each access.
+    let fields = function("fields");
+    assert_eq!((reads(fields), writes(fields)), (8, 4));
+    assert_eq!(calls_naming(fields, "load"), 0);
+
+    // A function value, named arguments, and a list that a call returns
     // all call the method.
     let kept = function("kept");
     assert_eq!(reads(kept), 0);

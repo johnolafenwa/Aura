@@ -30191,13 +30191,13 @@ def main():
 A `store` at index 2 of that list would trap, because the fourth lane has no
 element to go to.
 
-When the list is a local variable or a parameter and the arguments are
-positional, the compiler treats the call as the element reads or writes it
-stands for. A [counted loop](/manual/performance#counted-loops-over-number-lists)
-then checks the range of every load and store once, before the loop starts,
-and a trap reports the line of the call. Any other call, such as
-`F64x4.load(self.samples, i)`, runs the method and checks each element.
-Bind the list to a local first to get the fast form.
+When the list is a local variable, a parameter, or a field of one, such as
+`self.samples`, and the arguments are positional, the compiler treats the call
+as the element reads or writes it stands for. It checks the range once for all
+the lanes, and a trap reports the line of the call. A
+[counted loop](/manual/performance#counted-loops-over-number-lists) checks the
+range of every load and store once, before the loop starts. Any other call,
+such as `F64x4.load(row_of(i), 0)`, runs the method.
 
 A value read from a list and written back to the same list needs no
 temporary:

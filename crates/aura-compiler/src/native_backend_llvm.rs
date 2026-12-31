@@ -674,7 +674,12 @@ impl LlvmModule {
         let context = Context::create();
         let module = self.lower_unit(&context, machine, partition, unit)?;
         if optimize {
-            if let Err(error) = run_object_passes(&module, machine, &self.frame_stack_takers()) {
+            if let Err(error) = run_object_passes(
+                &module,
+                machine,
+                &self.frame_stack_takers(),
+                self.freestanding.is_none(),
+            ) {
                 return Err(format!("LLVM failed to optimize the module: {error}"));
             }
         }
@@ -710,15 +715,22 @@ impl LlvmModule {
 /// task's frame stack sees the reads they make (see
 /// [`frame_stacks::share_frame_stacks`]), and LLVM's passes then start
 /// from the shared reads, which [`frame_args::pass_frame_stacks`] has made
-/// arguments where a caller holds the address.
+/// arguments where a caller holds the address. A hosted object also gets
+/// its `simd` lane values as vectors (see [`lanes`]); a freestanding one
+/// may run where vector registers are not set up.
 fn run_object_passes(
     module: &Module<'_>,
     machine: &TargetMachine,
     frame_stack_takers: &HashSet<String>,
+    hosted: bool,
 ) -> Result<(), inkwell::support::LLVMString> {
+    let lanes = hosted && lanes::join_results(module, machine)?;
     module.run_passes(INLINE_PIPELINE, machine, PassBuilderOptions::create())?;
     frame_stacks::share_frame_stacks(module);
     frame_args::pass_frame_stacks(module, frame_stack_takers);
+    if lanes {
+        lanes::join_phis(module, machine)?;
+    }
     module.run_passes(PASS_PIPELINE, machine, PassBuilderOptions::create())
 }
 
@@ -4778,6 +4790,9 @@ mod slow_paths;
 
 #[path = "native_backend_llvm_frame_stacks.rs"]
 mod frame_stacks;
+
+#[path = "native_backend_llvm_lanes.rs"]
+mod lanes;
 
 #[path = "native_backend_llvm_frame_args.rs"]
 mod frame_args;
