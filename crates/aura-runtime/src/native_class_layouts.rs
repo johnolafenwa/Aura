@@ -42,6 +42,7 @@ use super::nested_boxes::release_nested_box;
 use super::typed_layout::{self, FieldOps, TypedLayout};
 use super::union_payloads::{FieldRead, LentUnion};
 use super::ElementBox;
+use crate::key_words::KeyPlan;
 use crate::runtime_value::{shared_union_value, InstanceFields, InstanceValue, Value};
 
 /// The access code of the first class layout a program registers. Plain
@@ -90,6 +91,9 @@ pub struct ClassLayout {
     /// instance with through a cell. A new instance takes it at once, so
     /// that tag finds the shape it records and makes no call.
     type_tag: Arc<super::RuntimeTypeTag>,
+    /// How to read an instance as the words of a key, when it is one of
+    /// scalars.
+    key: Option<KeyPlan>,
     /// How values move in and out of the block.
     ops: &'static FieldOps,
     /// For the form of a layout whose instances borrow their block from the
@@ -117,6 +121,10 @@ impl ClassLayout {
 
     pub fn class_name(&self) -> &str {
         &self.class_name
+    }
+
+    pub fn key_plan(&self) -> Option<&KeyPlan> {
+        self.key.as_ref()
     }
 
     pub(super) fn type_tag(&self) -> &super::RuntimeTypeTag {
@@ -167,6 +175,8 @@ impl ClassLayout {
                 inline: false,
                 in_list: self.in_list,
                 type_tag: self.type_tag.clone(),
+                // An instance names the lender's (see `TypedFields::layout`).
+                key: None,
                 ops: self.ops,
                 lender: Some(self),
                 lent: OnceLock::new(),
@@ -515,8 +525,10 @@ impl ClassLayout {
         let type_tag =
             super::shared_runtime_type_tag(super::canonical_runtime_type_name(&root.ty).as_bytes());
         let class_name = class_name.clone();
+        let key = KeyPlan::of(table, layout.root());
         Ok(Self {
             access,
+            key,
             layout,
             class_name,
             generic,

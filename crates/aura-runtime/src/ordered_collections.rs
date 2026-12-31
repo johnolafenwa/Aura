@@ -210,7 +210,8 @@ fn pair(left: Value, right: Value) -> Value {
         element_types: vec![
             crate::native_runtime::inferred_collection_type(&left),
             crate::native_runtime::inferred_collection_type(&right),
-        ],
+        ]
+        .into(),
         elements: vec![left, right],
     })
 }

@@ -43,7 +43,7 @@ impl FrozenValue {
             }),
             Value::String(value) => Self::Str(value.as_str().to_string()),
             Value::Tuple(tuple) => Self::Tuple(
-                tuple.element_types.clone(),
+                tuple.element_types.to_vec(),
                 tuple
                     .elements
                     .iter()
@@ -132,7 +132,7 @@ impl FrozenValue {
                 ListElements::from_uint8(bytes.clone()),
             )),
             Self::Tuple(types, items) => Value::Tuple(TupleValue {
-                element_types: types.clone(),
+                element_types: types.as_slice().into(),
                 elements: values(items),
             }),
             Self::List(ty, items) => Value::Vec(VecValue::new(ty.clone(), values(items).into())),

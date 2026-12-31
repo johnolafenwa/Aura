@@ -45,9 +45,12 @@ pub(super) struct ScalarTuples {
     /// The dicts whose entries are read into `locals`. A tuple stored in one
     /// most likely replaces an entry, so it is written in place when it does.
     updated: HashSet<String>,
+    /// The place each lend lends, by its temporary, so that `updated` names
+    /// a dict in a field by its place.
+    lent: HashMap<String, String>,
     /// The words of the tuples open entry loans were begun with, by the
     /// variable the loan's selector names.
-    selectors: HashMap<Var, Vec<Element>>,
+    selectors: HashMap<Var, KeyWords>,
     /// Whether the function returns a loan, whose key its caller takes as a
     /// box.
     returns_loan: bool,
@@ -60,6 +63,12 @@ impl ScalarTuples {
 
     pub(super) fn has_local(&self, name: &str) -> bool {
         self.locals.contains_key(name)
+    }
+
+    /// Whether the function reads entries of the dict `map` into locals.
+    fn updates(&self, map: &str) -> bool {
+        self.updated
+            .contains(self.lent.get(map).map_or(map, String::as_str))
     }
 
     /// Whether `selector` names a key kept as words.
@@ -140,15 +149,45 @@ fn tuple_kinds(class: &PlainClassType) -> Option<Vec<ScalarKind>> {
         .filter(|kinds| !kinds.is_empty())
 }
 
-/// The kinds of the elements of a key of type `ty` when the runtime takes
-/// it as words.
-fn key_kinds(ty: &DirectType) -> Option<Vec<ScalarKind>> {
+/// A key of scalars that generated code passes without a box.
+#[derive(Clone, Debug)]
+struct KeyWords {
+    elements: Vec<Element>,
+    /// The type of a class key, whose elements are the scalars of its
+    /// fields. A tuple's are its elements.
+    class: Option<DirectType>,
+}
+
+/// The scalars of `ty`, a record of numbers, in the order of its words.
+fn record_scalars(ty: &DirectType, kinds: &mut Vec<ScalarKind>) {
     match ty {
+        DirectType::Scalar(kind) => kinds.push(*kind),
         DirectType::PlainClass(class) => {
-            tuple_kinds(class).filter(|kinds| kinds.len() <= MAX_KEY_WORDS)
+            for field in &class.fields {
+                record_scalars(&field.ty, kinds);
+            }
         }
-        _ => None,
+        _ => {}
     }
+}
+
+/// The kinds of the scalars of a key of type `ty`, a tuple of scalars or a
+/// class of them, when the runtime takes it without a box.
+fn key_kinds(ty: &DirectType) -> Option<Vec<ScalarKind>> {
+    let DirectType::PlainClass(class) = ty else {
+        return None;
+    };
+    let kinds = if class.is_tuple() {
+        tuple_kinds(class)?
+    } else if is_entry_record(ty) {
+        let mut kinds = Vec::new();
+        record_scalars(ty, &mut kinds);
+        kinds
+    } else {
+        return None;
+    };
+    (kinds.len() <= MAX_KEY_WORDS && kinds.iter().all(|kind| kind.direct_kind().is_some()))
+        .then_some(kinds)
 }
 
 /// Whether a dict's value or key of type `ty` is a record of numbers that
@@ -496,51 +535,91 @@ impl FunctionCompiler<'_> {
         }
         self.scalar_tuples.loans = loans;
         for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
+            if let Instruction::Lend { place, temp, .. } = instruction {
+                self.scalar_tuples.lent.insert(temp.clone(), place.clone());
+            }
+        }
+        for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
             let Instruction::Assign { target, value } = instruction else {
                 continue;
             };
             if let Some((map, _)) = entry_read(value) {
                 if self.scalar_tuples.has_local(target) {
-                    self.scalar_tuples.updated.insert(map.to_string());
+                    let lent = self.scalar_tuples.lent.get(map);
+                    let map = lent.map_or(map, String::as_str).to_string();
+                    self.scalar_tuples.updated.insert(map);
                 }
             }
         }
     }
 
-    /// The words of `key`, a tuple held as words: their address, their
-    /// count, and their kinds, as the runtime takes them.
+    /// `key`, a tuple held as words or a class of numbers, as the runtime
+    /// takes it: the address of its words, their count, and their kinds, or
+    /// the address of its layout's bytes, its layout's cell, and
+    /// `CLASS_KEY`.
     pub(super) fn tuple_key_words(
         &mut self,
         key: &Operand,
     ) -> std::result::Result<Option<[Val; 3]>, String> {
-        let elements = self.tuple_key_elements(key)?;
-        Ok(elements.map(|elements| self.spill_scalar_tuple(&elements)))
+        let words = self.tuple_key_elements(key)?;
+        words.map(|words| self.spill_key(&words)).transpose()
+    }
+
+    /// Whether a value of type `ty` is a key
+    /// [`FunctionCompiler::tuple_key_words`] gives without a box.
+    fn is_words_key(&mut self, ty: &DirectType) -> std::result::Result<bool, String> {
+        let DirectType::PlainClass(class) = ty else {
+            return Ok(false);
+        };
+        let kinds = key_kinds(ty);
+        Ok(kinds.is_some() && (class.is_tuple() || self.record_class_leaves(ty)?.is_some()))
     }
 
     /// Whether [`FunctionCompiler::tuple_key_words`] gives the words of
     /// `key`.
-    pub(super) fn is_tuple_key(&self, key: &Operand) -> std::result::Result<bool, String> {
+    pub(super) fn is_tuple_key(&mut self, key: &Operand) -> std::result::Result<bool, String> {
         let (Operand::Place(name) | Operand::MovePlace(name)) = key else {
             return Ok(false);
         };
-        Ok(self.scalar_tuples.has_local(name) || key_kinds(&self.type_of_place(name)?).is_some())
+        if self.scalar_tuples.has_local(name) {
+            return Ok(true);
+        }
+        let ty = self.type_of_place(name)?;
+        self.is_words_key(&ty)
     }
 
-    /// The elements of `key` when it is a tuple of scalars generated code
-    /// holds as words: one of this function's scalar tuples, or any other
-    /// place that keeps such a tuple as a plain record, such as a
+    /// Whether [`FunctionCompiler::tuple_key_words`] gives the words of
+    /// `element`, stored in a set of `ty`s as it is.
+    pub(super) fn is_words_element(
+        &mut self,
+        element: &Operand,
+        ty: &DirectType,
+    ) -> std::result::Result<bool, String> {
+        Ok(self.is_words_key(ty)? && self.is_tuple_key(element)?)
+    }
+
+    /// The scalars of `key` when it is a tuple or class of scalars generated
+    /// code holds as words: one of this function's scalar tuples, or any
+    /// other place that keeps such a key as a plain record, such as a
     /// parameter, a field, or a local a call also takes.
     fn tuple_key_elements(
         &mut self,
         key: &Operand,
-    ) -> std::result::Result<Option<Vec<Element>>, String> {
+    ) -> std::result::Result<Option<KeyWords>, String> {
         let (Operand::Place(name) | Operand::MovePlace(name)) = key else {
             return Ok(None);
         };
         if let Some(elements) = self.scalar_tuples.locals.get(name) {
-            return Ok(Some(elements.clone()));
+            return Ok(Some(KeyWords {
+                elements: elements.clone(),
+                class: None,
+            }));
         }
-        let Some(kinds) = key_kinds(&self.type_of_place(name)?) else {
+        let ty = self.type_of_place(name)?;
+        if !self.is_words_key(&ty)? {
+            return Ok(None);
+        }
+        let Some(kinds) = key_kinds(&ty) else {
             return Ok(None);
         };
         let held = self.load_operand(key)?;
@@ -557,7 +636,46 @@ impl FunctionCompiler<'_> {
                 }
             })
             .collect();
-        Ok(Some(elements))
+        let is_class = matches!(&ty, DirectType::PlainClass(class) if !class.is_tuple());
+        Ok(Some(KeyWords {
+            elements,
+            class: is_class.then_some(ty),
+        }))
+    }
+
+    /// Stores `key` where the runtime reads it (see
+    /// [`FunctionCompiler::tuple_key_words`]).
+    fn spill_key(&mut self, key: &KeyWords) -> std::result::Result<[Val; 3], String> {
+        let Some(ty) = &key.class else {
+            return Ok(self.spill_scalar_tuple(&key.elements));
+        };
+        let (class, leaves) = self
+            .record_class_leaves(ty)?
+            .ok_or("direct backend has no layout for a class key")?;
+        let size = class.size();
+        let slot = self
+            .builder
+            .create_sized_stack_slot(size.next_multiple_of(8) as u32, 3);
+        let address = self.builder.stack_addr(types::I64, slot, 0);
+        // The runtime copies the bytes into a new key, padding included.
+        let filled: u64 = leaves.iter().map(|leaf| plain::leaf_bytes(leaf.kind)).sum();
+        if size != filled {
+            let zero = self.builder.iconst(types::I64, 0);
+            for offset in (0..size as i32).step_by(8) {
+                self.builder
+                    .store(MemFlags::trusted(), zero, address, offset);
+            }
+        }
+        for (leaf, element) in leaves.iter().zip(&key.elements) {
+            let word = self.scalar_tuple_word(*element).values[0];
+            self.store_leaf(*leaf, word, address);
+        }
+        let cell = self.builder.import_data(class.cell());
+        let cell = self.builder.symbol_value(types::I64, cell);
+        let kinds = self
+            .builder
+            .iconst(types::I64, aura_runtime::native_runtime::CLASS_KEY);
+        Ok([address, cell, kinds])
     }
 
     fn spill_scalar_tuple(&mut self, elements: &[Element]) -> [Val; 3] {
@@ -636,10 +754,11 @@ impl FunctionCompiler<'_> {
         if self.scalar_tuples.returns_loan && !self.scalar_tuples.has_local(name) {
             return Ok(None);
         }
-        let Some(elements) = self.tuple_key_elements(selector)? else {
+        let Some(key) = self.tuple_key_elements(selector)? else {
             return Ok(None);
         };
-        let held = elements
+        let held = key
+            .elements
             .into_iter()
             .map(|element| {
                 let word = self.scalar_tuple_word(element).values[0];
@@ -654,15 +773,22 @@ impl FunctionCompiler<'_> {
         let variable = self.declare_word_var();
         let none = self.builder.iconst(types::I64, 0);
         self.builder.def_var(variable, none);
+        let held = KeyWords {
+            elements: held,
+            class: key.class,
+        };
         self.scalar_tuples.selectors.insert(variable, held);
         Ok(Some(variable))
     }
 
     /// The words of the key `selector` names, when
     /// [`FunctionCompiler::hold_tuple_selector`] keeps it.
-    pub(super) fn tuple_selector_words(&mut self, selector: Var) -> Option<[Val; 3]> {
-        let elements = self.scalar_tuples.selectors.get(&selector)?.clone();
-        Some(self.spill_scalar_tuple(&elements))
+    pub(super) fn tuple_selector_words(
+        &mut self,
+        selector: Var,
+    ) -> std::result::Result<Option<[Val; 3]>, String> {
+        let key = self.scalar_tuples.selectors.get(&selector).cloned();
+        key.map(|key| self.spill_key(&key)).transpose()
     }
 
     /// The key `selector` names, of type `ty`, when
@@ -672,8 +798,8 @@ impl FunctionCompiler<'_> {
         selector: Var,
         ty: &DirectType,
     ) -> Option<ValueRef> {
-        let elements = self.scalar_tuples.selectors.get(&selector)?.clone();
-        Some(self.scalar_tuple_record(&elements, ty.clone()))
+        let key = self.scalar_tuples.selectors.get(&selector)?.clone();
+        Some(self.scalar_tuple_record(&key.elements, ty.clone()))
     }
 
     fn declare_scalar_var(&mut self, kind: ScalarKind) -> Var {
@@ -936,7 +1062,7 @@ impl FunctionCompiler<'_> {
         value_ty: Type,
     ) -> std::result::Result<(), String> {
         let baseline = self.layout_scratch.clone();
-        let join = self.scalar_tuples.updated.contains(store.map).then(|| {
+        let join = self.scalar_tuples.updates(store.map).then(|| {
             let fast_block = self.builder.create_block();
             let slow_block = self.builder.create_block();
             let join_block = self.builder.create_block();
@@ -1102,7 +1228,7 @@ impl FunctionCompiler<'_> {
             let key = self.load_operand_as_opaque_direct(store.key, &key_ty)?;
             self.transfer_owned_opaque_value(&key)
         };
-        let join = self.scalar_tuples.updated.contains(store.map).then(|| {
+        let join = self.scalar_tuples.updates(store.map).then(|| {
             let fast_block = self.builder.create_block();
             let slow_block = self.builder.create_block();
             let join_block = self.builder.create_block();

@@ -406,7 +406,7 @@ impl HttpExchangeValue {
                 .into_iter()
                 .map(|(k, v)| {
                     Value::Tuple(TupleValue {
-                        element_types: types.clone(),
+                        element_types: types.clone().into(),
                         elements: vec![Value::string(k), Value::string(v)],
                     })
                 })

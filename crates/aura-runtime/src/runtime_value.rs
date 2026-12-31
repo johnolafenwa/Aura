@@ -66,6 +66,7 @@ use crate::runtime_reactor::{
     IdHashMap, IoInterest, ReactorHandle, ReactorSubscription, ReactorSubscriptionKey,
     RuntimeReactor, WaitKey,
 };
+use crate::tuple_types::TupleTypes;
 use aura_core::types::Type;
 
 #[path = "class_drop.rs"]
@@ -2147,6 +2148,15 @@ impl<'a> QueueValues<'a> {
 
 impl PartialEq for InstanceValue {
     fn eq(&self, other: &Self) -> bool {
+        // Two instances of one layout made of scalars are compared as words.
+        if let (Some(left), Some(right)) = (self.fields.typed(), other.fields.typed()) {
+            if std::ptr::eq(left.layout(), right.layout()) {
+                if let Some(plan) = left.layout().key_plan() {
+                    // SAFETY: an instance's block holds its layout.
+                    return unsafe { plan.words(left.data()).equals(&plan.words(right.data())) };
+                }
+            }
+        }
         if nominal_runtime_base_name(&self.class_name)
             != nominal_runtime_base_name(&other.class_name)
         {
@@ -2167,6 +2177,11 @@ impl PartialEq for InstanceValue {
 
 impl PartialEq for EnumVariantValue {
     fn eq(&self, other: &Self) -> bool {
+        if self.payloads.is_empty() && other.payloads.is_empty() {
+            return self.variant_name == other.variant_name
+                && nominal_runtime_base_name(&self.enum_name)
+                    == nominal_runtime_base_name(&other.enum_name);
+        }
         let mut pending = vec![(self, other)];
         while let Some((left, right)) = pending.pop() {
             if nominal_runtime_base_name(&left.enum_name)
@@ -4944,7 +4959,7 @@ pub fn tuple_ordering(
 
 #[derive(Clone, Debug)]
 pub struct TupleValue {
-    pub element_types: Vec<Type>,
+    pub element_types: TupleTypes,
     pub elements: Vec<Value>,
 }
 
@@ -5175,7 +5190,7 @@ pub fn try_clone_array_containing_value(value: &Value) -> Result<Value> {
         Tuple {
             tuple: &'a TupleValue,
             next_index: usize,
-            element_types: Vec<Type>,
+            element_types: TupleTypes,
             elements: Vec<Value>,
         },
         Instance {
@@ -5290,11 +5305,7 @@ pub fn try_clone_array_containing_value(value: &Value) -> Result<Value> {
                 Value::Vec(_) | Value::Map(_) | Value::Set(_) => Some(value.clone()),
                 Value::Array(array) => Some(Value::Array(array.try_clone()?)),
                 Value::Tuple(tuple) => {
-                    let mut element_types = try_array_buffer(
-                        tuple.element_types.len(),
-                        "Array-containing tuple type copy",
-                    )?;
-                    element_types.extend(tuple.element_types.iter().cloned());
+                    let element_types = tuple.element_types.clone();
                     let elements =
                         try_array_buffer(tuple.elements.len(), "Array-containing tuple copy")?;
                     if tuple.elements.is_empty() {
@@ -13292,7 +13303,7 @@ pub fn divmod_numeric_values(left: &Value, right: &Value, operand_type: &Type) -
         }
     };
     Ok(Value::Tuple(TupleValue {
-        element_types: vec![operand_type.clone(), operand_type.clone()],
+        element_types: vec![operand_type.clone(), operand_type.clone()].into(),
         elements: vec![quotient, remainder],
     }))
 }

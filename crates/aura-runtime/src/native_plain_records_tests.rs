@@ -771,7 +771,7 @@ fn tuples_with_small_integers_and_unions_lay_out_plain() {
     };
     let tuple = |small: i128, member: usize, payload: Value| {
         Value::Tuple(TupleValue {
-            element_types: element_types.clone(),
+            element_types: element_types.clone().into(),
             elements: vec![
                 int(small, crate::integer::IntegerKind::Int8),
                 int(300 + small, crate::integer::IntegerKind::Uint16),

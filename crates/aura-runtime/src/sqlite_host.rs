@@ -1047,7 +1047,8 @@ fn unit_outcome(outcome: std::result::Result<(), SqliteHostError>) -> Value {
             Type::named("int64"),
             Type::named("int64"),
             Type::named("str"),
-        ],
+        ]
+        .into(),
         elements: vec![
             int_val(status),
             int_val(code),
@@ -1072,7 +1073,8 @@ fn int_outcome(outcome: std::result::Result<i64, SqliteHostError>) -> Value {
             Type::named("int64"),
             Type::named("int64"),
             Type::named("str"),
-        ],
+        ]
+        .into(),
         elements: vec![
             int_val(status),
             int_val(code),
@@ -1098,7 +1100,8 @@ fn string_list_outcome(outcome: std::result::Result<Vec<String>, SqliteHostError
             Type::named("int64"),
             Type::Named("list".to_string(), vec![Type::named("str")]),
             Type::named("str"),
-        ],
+        ]
+        .into(),
         elements: vec![
             int_val(status),
             int_val(code),
@@ -1157,7 +1160,8 @@ fn pack_rows_tuple(
             Type::Named("list".to_string(), vec![Type::named("float64")]),
             Type::Named("list".to_string(), vec![Type::named("str")]),
             Type::Named("list".to_string(), vec![blob_type()]),
-        ],
+        ]
+        .into(),
         elements: vec![
             int_val(status),
             int_val(code),

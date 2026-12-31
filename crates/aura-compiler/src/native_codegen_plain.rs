@@ -362,7 +362,7 @@ fn scalar_layout(kind: ScalarKind) -> Option<ScalarLayout> {
 }
 
 /// The bytes a leaf of `kind` takes.
-fn leaf_bytes(kind: ScalarKind) -> u64 {
+pub(super) fn leaf_bytes(kind: ScalarKind) -> u64 {
     scalar_layout(kind).map_or(0, ScalarLayout::size)
 }
 

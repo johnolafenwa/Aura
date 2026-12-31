@@ -68,6 +68,8 @@ pub mod json_typed_encode;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod json_typed_parts;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod key_words;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod list_elements;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod list_sort;
@@ -106,6 +108,8 @@ pub mod toml_values;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod toml_values_tests;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod tuple_types;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tz_host;
 #[cfg(not(target_arch = "wasm32"))]

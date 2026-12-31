@@ -114,7 +114,7 @@ fn failure(error: &ImageError) -> (i64, i64, String) {
 
 fn tuple(element_types: Vec<Type>, elements: Vec<Value>) -> Value {
     Value::Tuple(TupleValue {
-        element_types,
+        element_types: element_types.into(),
         elements,
     })
 }

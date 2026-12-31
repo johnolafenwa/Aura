@@ -74,6 +74,26 @@ fn copied_from<'a>(instructions: &'a [Instruction], local: &'a str) -> &'a str {
     }
 }
 
+/// `instructions` without an `EndLend` at their end, and the place and the
+/// temporary it names.
+fn without_lend(instructions: &[Instruction]) -> (&[Instruction], Option<(&str, &str)>) {
+    match instructions {
+        [before @ .., Instruction::EndLend { place, temp, .. }] => {
+            (before, Some((place.as_str(), temp.as_str())))
+        }
+        _ => (instructions, None),
+    }
+}
+
+/// The dict an operation on `map` reads: `map`, or the place `lent` lends
+/// to it.
+fn lent_place<'a>(map: &'a str, lent: Option<(&'a str, &str)>) -> Option<&'a str> {
+    match lent {
+        Some((place, temp)) => (temp == map).then_some(place),
+        None => Some(map),
+    }
+}
+
 /// The `contains_key` tests of `function` whose found side begins with a
 /// read of the same entry, each with the local that read assigns. The found
 /// side is reached from the test alone, so nothing runs between the two.
@@ -100,13 +120,16 @@ pub(super) fn entry_read_tests(function: &MirFunction) -> HashMap<String, String
         else {
             continue;
         };
-        let Some((Instruction::Assign { target, value }, before)) = block.instructions.split_last()
-        else {
+        let (tail, lent) = without_lend(&block.instructions);
+        let Some((Instruction::Assign { target, value }, before)) = tail.split_last() else {
             continue;
         };
         let Some((DictOp::ContainsKey | DictOp::ContainsKeyInt64, map, Operand::Place(tested))) =
             dict_call(value)
         else {
+            continue;
+        };
+        let Some(map) = lent_place(map, lent) else {
             continue;
         };
         if target != test || predecessors.get(then_label.as_str()) != Some(&1) {
@@ -116,16 +139,22 @@ pub(super) fn entry_read_tests(function: &MirFunction) -> HashMap<String, String
             continue;
         };
         // An `int64` key is copied to a temporary for each of the two.
-        let (copy, read) = match found.instructions.as_slice() {
+        let (copy, rest) = match found.instructions.as_slice() {
             [copy @ Instruction::Assign {
                 target,
                 value: Rvalue::Use(Operand::Place(_)),
-            }, read, ..]
+            }, rest @ ..]
                 if target.starts_with("%t") =>
             {
-                (std::slice::from_ref(copy), read)
+                (std::slice::from_ref(copy), rest)
             }
-            [read, ..] => (&[][..], read),
+            rest => (&[][..], rest),
+        };
+        let (read, lent) = match rest {
+            [Instruction::Lend { place, temp, .. }, read, ..] => {
+                (read, Some((place.as_str(), temp.as_str())))
+            }
+            [read, ..] => (read, None),
             [] => continue,
         };
         let Instruction::Assign {
@@ -138,7 +167,9 @@ pub(super) fn entry_read_tests(function: &MirFunction) -> HashMap<String, String
         let Some((read_map, Operand::Place(key))) = entry_read(read) else {
             continue;
         };
-        if read_map == map && copied_from(copy, key) == copied_from(before, tested) {
+        if lent_place(read_map, lent) == Some(map)
+            && copied_from(copy, key) == copied_from(before, tested)
+        {
             tests.insert(test.clone(), assigned.clone());
         }
     }
@@ -153,8 +184,10 @@ impl FunctionCompiler<'_> {
     /// The type of the keys of the dict local `map`, when generated code may
     /// follow its entries.
     fn followed_dict_key(&self, map: &str) -> Option<Type> {
+        // A field's dict is lent where it lies, or moved to a box of its own
+        // for the lend.
         let borrowed = self.lent_elements.contains_key(map)
-            || self.lent_temps.contains_key(map)
+            || (self.lent_temps.contains_key(map) && !self.field_lends.contains_key(map))
             || self.lookup_slots.contains(map)
             || self.lent_places.contains(map);
         match self.variable_types.get(map) {
@@ -219,7 +252,7 @@ impl FunctionCompiler<'_> {
         mutable: bool,
     ) -> std::result::Result<Option<Val>, String> {
         let mutable = self.builder.iconst(types::I64, i64::from(mutable));
-        if matches!(self.followed_dict_key(map), Some(Type::Tuple(_))) {
+        if self.followed_dict_key(map).is_some() {
             if let Some([key, count, kinds]) = self.tuple_key_words(key)? {
                 let map = self.load_root(map)?.values[0];
                 let probe = self.runtime[RuntimeFn::MapProbeSlotWords];
@@ -233,6 +266,21 @@ impl FunctionCompiler<'_> {
             RuntimeFn::MapProbeSlot,
         ];
         self.call_entry_lookup(map, key, probes, &[mutable])
+    }
+
+    /// What a probe of the dict local `map` found, as code after the lend of
+    /// `map` may use it. A lend of the field's own box leaves the entry where
+    /// it is. Any other lends a copy, or takes the dict out, so an address
+    /// becomes 1.
+    pub(super) fn slot_after_lend(&mut self, map: &str, slot: Val) -> Val {
+        let Some(lend) = self.field_lends.get(map) else {
+            return slot;
+        };
+        let lent = self.builder.use_var(lend.lent);
+        let found = self.builder.icmp_imm(IntCC::NotEqual, slot, 0);
+        let found = self.builder.uextend(types::I64, found);
+        let in_place = self.builder.icmp_imm(IntCC::NotEqual, lent, 0);
+        self.builder.select(in_place, slot, found)
     }
 
     /// Lowers the test `target = value` to a lookup that also finds what the
@@ -252,8 +300,9 @@ impl FunctionCompiler<'_> {
             let Some(slot) = self.probe_entry(map, key, false)? else {
                 return Ok(None);
             };
+            let followed = self.slot_after_lend(map, slot);
             let variable = self.declare_word_var();
-            self.builder.def_var(variable, slot);
+            self.builder.def_var(variable, followed);
             self.entry_reads.found.insert(read, Found::Slot(variable));
             slot
         } else if self.type_of_place(&read)? == DirectType::Scalar(ScalarKind::Int64) {

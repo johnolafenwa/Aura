@@ -3654,7 +3654,7 @@ impl MirRuntime {
             Value::Float(_) => Some(Type::named("float64")),
             Value::Bool(_) => Some(Type::named("bool")),
             Value::String(_) => Some(Type::named("str")),
-            Value::Tuple(tuple) => Some(Type::Tuple(tuple.element_types.clone())),
+            Value::Tuple(tuple) => Some(Type::Tuple(tuple.element_types.to_vec())),
             Value::Vec(vector) => Some(Type::Named(
                 "list".to_string(),
                 vec![Type::clone(&vector.element_type)],
@@ -3901,7 +3901,7 @@ impl MirRuntime {
                     })
                     .collect::<Result<Vec<_>>>()?;
                 Value::Tuple(TupleValue {
-                    element_types: element_types.clone(),
+                    element_types: element_types.clone().into(),
                     elements,
                 })
             }
@@ -5749,7 +5749,7 @@ impl MirRuntime {
                     values.push(self.evaluate_owned_operand(operand, env)?);
                 }
                 Ok(RvalueOutcome::Value(Value::Tuple(TupleValue {
-                    element_types: element_types.clone(),
+                    element_types: element_types.clone().into(),
                     elements: values,
                 })))
             }
@@ -9401,7 +9401,8 @@ impl MirRuntime {
                         element_types: vec![
                             Type::clone(&map.key_type),
                             Type::clone(&map.value_type),
-                        ],
+                        ]
+                        .into(),
                         elements: vec![try_clone_mir_value(key)?, try_clone_mir_value(value)?],
                     }));
                 }

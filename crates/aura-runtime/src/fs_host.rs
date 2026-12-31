@@ -642,7 +642,8 @@ fn watcher_event_tuple(event: Option<(i64, Vec<String>)>) -> Value {
             Type::named("bool"),
             Type::named("int64"),
             Type::Named("list".to_string(), vec![Type::named("str")]),
-        ],
+        ]
+        .into(),
         elements: vec![
             Value::Bool(has_event),
             i64_val(kind_code),
@@ -727,7 +728,8 @@ pub fn host_fs_metadata(args: Vec<Value>, _: Option<&[String]>) -> Result<Value>
                     Type::named("int64"),
                     Type::named("bool"),
                     Type::named("int64"),
-                ],
+                ]
+                .into(),
                 elements: vec![
                     i64_val(size),
                     i64_val(kind),
@@ -756,7 +758,7 @@ pub fn host_fs_permissions(args: Vec<Value>, _: Option<&[String]>) -> Result<Val
     });
     Ok(io_result_value(outcome.map(|(readonly, mode)| {
         Value::Tuple(TupleValue {
-            element_types: vec![Type::named("bool"), Type::named("int64")],
+            element_types: vec![Type::named("bool"), Type::named("int64")].into(),
             elements: vec![Value::Bool(readonly), i64_val(mode)],
         })
     })))
@@ -904,7 +906,8 @@ pub fn host_fs_walk(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
                 list_of("int64"),
                 list_of("int64"),
                 list_of("bool"),
-            ],
+            ]
+            .into(),
             elements: vec![
                 str_list_val(out.paths),
                 str_list_val(out.names),

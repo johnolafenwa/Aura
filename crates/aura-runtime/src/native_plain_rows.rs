@@ -58,7 +58,7 @@ pub extern "C-unwind" fn aura_direct_rows_new(width: usize) -> *mut OpaqueValue 
         let mut data = vec![0; HEADER];
         data[0] = width as u64;
         boxed_value(Value::Tuple(TupleValue {
-            element_types: vec![Type::Named("list".into(), vec![Type::named("uint64")]); 2],
+            element_types: vec![Type::Named("list".into(), vec![Type::named("uint64")]); 2].into(),
             elements: vec![buffer(Vec::new()), buffer(data)],
         }))
     })

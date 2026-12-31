@@ -168,11 +168,14 @@ impl<'m> Program<'m> {
             })
     }
 
-    /// The type of the value a field path names, through generic classes
-    /// too, unless it is a builtin collection or a Copy value.
-    fn held_object_type(&self, function: &MirFunction, place: &str) -> Option<Type> {
-        let (root, path) = place.split_once('.')?;
-        let mut ty = self.root_type(function, root)?;
+    pub(super) fn classes(&self) -> &HashMap<String, MirClass> {
+        &self.classes
+    }
+
+    /// The type of the value the field path `path` reaches in a `ty` value,
+    /// through generic classes too.
+    pub(super) fn field_type(&self, ty: &Type, path: &str) -> Option<Type> {
+        let mut ty = ty.clone();
         for field in path.split('.') {
             let Type::Named(name, args) = &ty else {
                 return None;
@@ -194,6 +197,22 @@ impl<'m> Program<'m> {
                 .collect();
             ty = substitute_type(declared, &arguments);
         }
+        Some(ty)
+    }
+
+    /// The type of the value at `place`, a local or a field path from one.
+    pub(super) fn place_type(&self, function: &MirFunction, place: &str) -> Option<Type> {
+        match place.split_once('.') {
+            Some((root, path)) => self.field_type(&self.root_type(function, root)?, path),
+            None => self.root_type(function, place),
+        }
+    }
+
+    /// The type of the value a field path names, through generic classes
+    /// too, unless it is a builtin collection or a Copy value.
+    fn held_object_type(&self, function: &MirFunction, place: &str) -> Option<Type> {
+        let (root, path) = place.split_once('.')?;
+        let ty = self.field_type(&self.root_type(function, root)?, path)?;
         match &ty {
             Type::Named(name, _) => !self.classes.get(name)?.copy,
             Type::TypeParam(name) => !name.starts_with("dyn "),

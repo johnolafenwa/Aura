@@ -121,7 +121,8 @@ pub extern "C-unwind" fn aura_direct_join_buffer_begin(
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
         boxed_value(Value::Tuple(TupleValue {
-            element_types: vec![Type::named("str"), Type::named("str"), Type::named("int64")],
+            element_types: vec![Type::named("str"), Type::named("str"), Type::named("int64")]
+                .into(),
             elements: vec![
                 Value::String(Text::default()),
                 Value::String(literal_text(separator, len)),

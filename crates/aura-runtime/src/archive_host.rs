@@ -248,7 +248,7 @@ fn int_list_val(items: Vec<i64>) -> Value {
 
 fn tuple(types: Vec<Type>, elements: Vec<Value>) -> Value {
     Value::Tuple(TupleValue {
-        element_types: types,
+        element_types: types.into(),
         elements,
     })
 }

@@ -513,6 +513,11 @@ pub(super) fn instance_element_locals(
 }
 
 impl ClassRecord {
+    /// The bytes one instance's block takes.
+    pub(super) fn size(&self) -> u64 {
+        self.table.get(self.root).size
+    }
+
     pub(super) fn cell(&self) -> DataHandle {
         self.cell
     }

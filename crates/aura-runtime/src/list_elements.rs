@@ -266,6 +266,12 @@ impl TypedElements {
         words
     }
 
+    /// The words of an element equal to `needle`, when equal elements have
+    /// equal words and `needle` has this layout.
+    fn needle_words(&self, needle: &Value) -> Option<Vec<u64>> {
+        (self.layout.is_exact() && self.layout.fits(needle)).then(|| self.encoded(needle))
+    }
+
     fn push(&mut self, value: &Value) {
         let encoded = self.encoded(value);
         self.words.extend_from_slice(&encoded);
@@ -2196,7 +2202,56 @@ impl ListElements {
             Self::Values(_) | Self::Boxes(_) | Self::Typed(_) | Self::Instances(_) => None,
             Self::Texts(values) => Some(matches!(needle, Value::String(s) if values.contains(s))),
         );
-        found.unwrap_or_else(|| self.iter().any(|element| *element == *needle))
+        found.unwrap_or_else(|| self.position_of(needle).is_some())
+    }
+
+    /// The index of the first element equal to `needle`.
+    pub fn position_of(&self, needle: &Value) -> Option<usize> {
+        each_scalar_form!(
+            self,
+            values => first_equal(values, &Element::equal_to(needle)?),
+            Self::Texts(values) => match needle {
+                Value::String(text) => values.iter().position(|value| value == text),
+                _ => None,
+            },
+            Self::Typed(typed) => match typed.needle_words(needle) {
+                Some(words) => typed
+                    .words
+                    .chunks_exact(words.len())
+                    .position(|element| *element == *words),
+                None => self.iter().position(|element| *element == *needle),
+            },
+            Self::Values(_) | Self::Boxes(_) | Self::Instances(_) => {
+                self.iter().position(|element| *element == *needle)
+            },
+        )
+    }
+
+    /// How many elements equal `needle`.
+    pub fn count_of(&self, needle: &Value) -> usize {
+        let count = each_scalar_form!(
+            self,
+            values => Element::equal_to(needle).map(|needle| count_equal(values, &needle)),
+            Self::Texts(values) => match needle {
+                Value::String(text) => Some(count_equal(values, text)),
+                _ => None,
+            },
+            Self::Typed(typed) => {
+                return match typed.needle_words(needle) {
+                    Some(words) => typed
+                        .words
+                        .chunks_exact(words.len())
+                        .filter(|element| **element == *words)
+                        .count(),
+                    None => self.iter().filter(|element| **element == *needle).count(),
+                };
+            },
+            Self::Values(_) | Self::Boxes(_) | Self::Instances(_) => {
+                return self.iter().filter(|element| **element == *needle).count();
+            },
+        );
+        // A scalar of another kind equals no element.
+        count.unwrap_or(0)
     }
 }
 
@@ -2225,6 +2280,29 @@ impl std::ops::DerefMut for ElementRefMut<'_> {
             Self::Boxed(element) => element,
         }
     }
+}
+
+/// The index of the first element equal to `needle`. A block is tested
+/// without a branch for each element, so the compiler compares several at
+/// once.
+fn first_equal<T: PartialEq>(values: &[T], needle: &T) -> Option<usize> {
+    const BLOCK: usize = 64;
+    let block = values.chunks(BLOCK).position(|block| {
+        block
+            .iter()
+            .fold(false, |found, value| found | (value == needle))
+    })?;
+    let start = block * BLOCK;
+    let within = values[start..].iter().position(|value| value == needle)?;
+    Some(start + within)
+}
+
+/// How many of `values` equal `needle`.
+fn count_equal<T: PartialEq>(values: &[T], needle: &T) -> usize {
+    values
+        .iter()
+        .map(|value| usize::from(value == needle))
+        .sum()
 }
 
 impl Default for ListElements {

@@ -1,0 +1,41 @@
+{(-2, 250): 1, (-1, 251): 1, (0, 252): 1, (1, 250): 1, (2, 251): 1, (-2, 252): 0, (-1, 250): 0, (0, 251): 0, (1, 252): 0, (2, 250): 0, (-2, 251): 0, (-1, 252): 0, (0, 250): 0, (1, 251): 0, (2, 252): 0}
+top
+false
+one
+{(0.0, 1.5): 2, (0.1, 0.1): 3}
+true
+true
+false
+{(true, 0, 0), (false, 1, -1), (true, 2, -2), (false, 3, 0), (true, 0, -1), (false, 1, -2), (true, 2, 0), (false, 3, -1), (true, 0, -2), (false, 1, 0), (true, 2, -1), (false, 3, -2)}
+true
+11
+false
+6
+true
+false
+Card(rank=0, suit=Suit.Clubs)
+2
+Card(rank=1, suit=Suit.Hearts)
+2
+Card(rank=2, suit=Suit.Clubs)
+2
+Card(rank=0, suit=Suit.Hearts)
+2
+Card(rank=1, suit=Suit.Clubs)
+1
+Card(rank=2, suit=Suit.Hearts)
+1
+{Weight(unit=9223372036854775808, value=0.5): 2, Weight(unit=1, value=-0.0): 4}
+same
+2
+[10, 11, 12]
+100
+3267
+1
+98
+{Cell(on=true, x=0, y=0): 1, Cell(on=false, x=1, y=1): 2, Cell(on=true, x=2, y=2): 1, Cell(on=false, x=3, y=0): 1, Cell(on=true, x=4, y=1): 1, Cell(on=false, x=0, y=0): 1, Cell(on=true, x=1, y=1): 1, Cell(on=false, x=2, y=2): 1, Cell(on=true, x=3, y=0): 1, Cell(on=false, x=4, y=1): 1}
+{(0, true), (1, false), (2, true), (0, false), (1, true), (2, false)}
+{0: (3, 2.0), 1: (3, 2.0), 2: (2, 1.0), 3: (2, 1.0), 4: (2, 1.0)}
+5.0
+3.0
+-1.0

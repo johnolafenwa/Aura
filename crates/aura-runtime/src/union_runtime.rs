@@ -49,7 +49,7 @@ pub fn runtime_member_type(value: &Value) -> Option<Type> {
         Value::Float(_) => Some(Type::named("float64")),
         Value::Bool(_) => Some(Type::named("bool")),
         Value::String(_) => Some(Type::named("str")),
-        Value::Tuple(tuple) => Some(Type::Tuple(tuple.element_types.clone())),
+        Value::Tuple(tuple) => Some(Type::Tuple(tuple.element_types.to_vec())),
         Value::Vec(vector) => Some(Type::Named(
             "list".to_string(),
             vec![Type::clone(&vector.element_type)],

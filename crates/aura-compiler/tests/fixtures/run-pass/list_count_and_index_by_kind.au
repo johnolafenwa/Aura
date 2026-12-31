@@ -1,0 +1,87 @@
+# list.count and list.index over each way a list keeps its elements.
+
+import control
+
+
+enum Color:
+    Red
+    Green
+    Mixed(int64)
+
+
+copy class Dot:
+    x: int64
+    y: float64
+
+
+class Tag:
+    name: str
+    size: int64
+
+
+def missing(kind: int64) -> int64:
+    if kind == 0:
+        numbers = [1, 2, 3]
+        return numbers.index(4)
+    words = ["a", "b"]
+    return words.index("c")
+
+
+def numbers():
+    mut wide: list[int64] = []
+    mut small: list[uint8] = []
+    mut floats: list[float32] = []
+    mut flags: list[bool] = []
+    for i in range(300):
+        wide.append(i % 100)
+        small.append((i % 250) as uint8)
+        floats.append((i % 7).to_float() as float32)
+        flags.append(i == 299)
+    print(wide.count(99))
+    print(wide.count(100))
+    print(wide.count(-1))
+    print(wide.index(99))
+    print(small.count(249))
+    print(small.index(249))
+    print(small.count(255))
+    print(floats.count(6.0))
+    print(floats.index(-0.0))
+    print(floats.count(0.5))
+    print(flags.count(true))
+    print(flags.index(true))
+    print(flags.count(false))
+
+
+def others():
+    words = ["a", "b", "a", "", "c"]
+    print(words.count("a"))
+    print(words.index("c"))
+    print(words.count(""))
+    dots = [Dot(x=1, y=0.0), Dot(x=2, y=1.5), Dot(x=1, y=-0.0)]
+    print(dots.count(Dot(x=1, y=0.0)))
+    print(dots.index(Dot(x=2, y=1.5)))
+    colors = [Color.Red, Color.Mixed(3), Color.Green, Color.Mixed(3), Color.Mixed(4)]
+    print(colors.count(Color.Mixed(3)))
+    print(colors.index(Color.Green))
+    pairs = [(1, true), (2, false), (1, true)]
+    print(pairs.count((1, true)))
+    print(pairs.index((2, false)))
+    tags = [Tag(name="x", size=1), Tag(name="y", size=1)]
+    print(tags.index(Tag(name="y", size=1)))
+    print(tags.count(Tag(name="x", size=2)))
+    rows = [[1, 2], [], [1, 2]]
+    print(rows.count([1, 2]))
+    print(rows.index([]))
+    empty: list[int64] = []
+    print(empty.count(1))
+
+
+def main():
+    numbers()
+    others()
+    for kind in range(2):
+        match control.recover(missing, kind):
+            case Result.Ok(value):
+                print(value)
+            case Result.Err(trap):
+                print(f"{trap.code} {trap.message} line {trap.line}")

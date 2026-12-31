@@ -294,7 +294,7 @@ fn runtime_member_type_identifies_every_backend_independent_payload_kind() {
     );
     assert_eq!(
         runtime_member_type(&Value::Tuple(TupleValue {
-            element_types: vec![Type::named("int64"), Type::named("str")],
+            element_types: vec![Type::named("int64"), Type::named("str")].into(),
             elements: vec![int(1), Value::String("a".to_string().into())],
         })),
         Some(Type::Tuple(vec![Type::named("int64"), Type::named("str")]))

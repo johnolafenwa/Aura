@@ -1348,6 +1348,9 @@ enum LoanTarget {
     /// address, which the loan only appends scalars to (see
     /// [`push_entry_loans`]).
     EntryList,
+    /// The value of a dict entry, at the address, which a local holds while
+    /// the loan lives (see `native_codegen_entry_boxes.rs`).
+    HeldEntry,
 }
 
 #[derive(Clone, Debug)]
@@ -1523,8 +1526,20 @@ impl FunctionCompiler<'_> {
         &mut self,
         loan: &str,
     ) -> std::result::Result<bool, String> {
-        let Some(usage) = self.native_loan_uses.get(loan).cloned() else {
-            return Ok(false);
+        let held = self.held_entry_loans.contains(loan);
+        let usage = if held {
+            LoanUse {
+                lends: true,
+                projects: false,
+                keeps: true,
+                mutable: true,
+                parent: None,
+            }
+        } else {
+            let Some(usage) = self.native_loan_uses.get(loan).cloned() else {
+                return Ok(false);
+            };
+            usage
         };
         let parent = match &usage.parent {
             Some(parent) => match self.native_loans.get(parent) {
@@ -1598,7 +1613,8 @@ impl FunctionCompiler<'_> {
         let index = self.builder.use_var(selector.variable);
         let place_address = match &target {
             LoanTarget::Place(LoanPlace::MapValue | LoanPlace::MapTuple | LoanPlace::Fields(_))
-            | LoanTarget::EntryList => {
+            | LoanTarget::EntryList
+            | LoanTarget::HeldEntry => {
                 return Err(format!(
                     "direct backend followed list loan `{loan}` to a dict entry"
                 ));
@@ -1787,7 +1803,7 @@ impl FunctionCompiler<'_> {
             return Ok(None);
         };
         let (loan, mutable, lent) = (probe.loan.clone(), probe.mutable, probe.lent);
-        let zero_seeded = probe.zero_seeded;
+        let (zero_seeded, projected) = (probe.zero_seeded, probe.projected);
         let Rvalue::Call {
             callee:
                 CallTarget::Runtime {
@@ -1809,8 +1825,9 @@ impl FunctionCompiler<'_> {
         {
             return self.compile_fused_entry_copy(loan, *op, map, &args[0].value);
         }
-        // The entry loans below follow only a local dict.
-        if lent || map.contains('.') {
+        // The entry loans below follow a local dict, and one a field of an
+        // object lends.
+        if lent != self.field_lends.contains_key(map) || map.contains('.') {
             return Ok(None);
         }
         // An `int64` key is looked up as a word, any other as a box of
@@ -1822,9 +1839,11 @@ impl FunctionCompiler<'_> {
             _ => None,
         };
         if (!tuple
+            && !projected
+            && !self.held_entry_loans.contains(&loan)
             && self.local_type(&loan)? != DirectType::Scalar(ScalarKind::Int64)
             && self.entry_class_place(&loan, None, "")?.is_none())
-            || !matches!(self.loan_list(map, "dict")?, Some(LoanList::Local(_)))
+            || !(lent || matches!(self.loan_list(map, "dict")?, Some(LoanList::Local(_))))
             || (key_ty.is_none() && *op != DictOp::ContainsKeyInt64)
         {
             return Ok(None);
@@ -1888,7 +1907,8 @@ impl FunctionCompiler<'_> {
             }
         };
         let variable = self.declare_word_var();
-        self.builder.def_var(variable, slot);
+        let followed = self.slot_after_lend(map, slot);
+        self.builder.def_var(variable, followed);
         self.fused_entry_slots.insert(loan, (variable, word));
         let found = self.builder.icmp_imm(IntCC::NotEqual, slot, 0);
         Ok(Some(ValueRef {
@@ -2221,6 +2241,7 @@ impl FunctionCompiler<'_> {
         let pushes = usage.lends && usage.mutable && self.push_entry_loans.contains(loan);
         let mut class_access = None;
         let reached = match self.local_type(loan)? {
+            _ if self.held_entry_loans.contains(loan) => LoanTarget::HeldEntry,
             DirectType::Scalar(ScalarKind::Int64)
                 if !usage.lends && selector.projection.is_empty() =>
             {
@@ -2277,7 +2298,7 @@ impl FunctionCompiler<'_> {
             None => {
                 let map_box = self.load_loan_list(&map, slow_block)?;
                 let mutable = self.builder.iconst(types::I64, i64::from(usage.mutable));
-                match self.tuple_selector_words(selector.variable) {
+                match self.tuple_selector_words(selector.variable)? {
                     Some([key, count, kinds]) => {
                         let slot = self
                             .builder
@@ -2691,6 +2712,15 @@ impl FunctionCompiler<'_> {
 
         self.builder.switch_to_block(other_block);
         self.builder.seal_block(other_block);
+    }
+
+    /// The variable that holds the address of the entry's value, 0 when the
+    /// loan missed, for a followed loan whose value a local holds.
+    pub(super) fn entry_slot(&self, loan: &str) -> Option<Var> {
+        self.native_loans
+            .get(loan)
+            .filter(|loan| matches!(loan.target, LoanTarget::HeldEntry))
+            .map(|loan| loan.address)
     }
 
     /// Whether `loan` was followed to the slot of an element's box, as
@@ -3998,8 +4028,10 @@ pub(super) struct FusedEntryProbe {
     pub(super) loan: String,
     pub(super) mutable: bool,
     zero_seeded: bool,
-    /// Whether the test reads a field lent to its receiver temporary,
-    /// which only an entry copy follows.
+    /// Whether the loan is of a place inside the entry's value.
+    projected: bool,
+    /// Whether the test reads a field lent to its receiver temporary. Its
+    /// slot is kept only when the lend read the field in place.
     pub(super) lent: bool,
 }
 
@@ -4342,14 +4374,16 @@ pub(super) fn fused_entry_probes(function: &MirFunction) -> HashMap<String, Fuse
                 _ => None,
             });
         let same_key = selected == key || copied_from == Some(selected.as_str());
-        if source == tested && same_key && projection.is_empty() {
+        if source == tested && same_key {
             probes.insert(
                 test.clone(),
                 FusedEntryProbe {
                     loan: loan.clone(),
                     mutable: *mutable,
                     lent: lent_field.is_some(),
+                    projected: !projection.is_empty(),
                     zero_seeded: *mutable
+                        && projection.is_empty()
                         && lent_field.is_none()
                         && blocks.get(else_label.as_str()).is_some_and(|missing| {
                             zero_seeded_counter(

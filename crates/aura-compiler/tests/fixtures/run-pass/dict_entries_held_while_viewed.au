@@ -1,0 +1,170 @@
+# Dict entries that are lists, dicts, sets and objects, changed through
+# views that live for several uses, nested ones, and views a failure or an
+# early return leaves.
+
+import control
+
+
+class Series:
+    points: list[int64]
+    names: dict[str, int64]
+    peak: int64
+    label: str
+
+    def note(mut self, value: int64) -> int64:
+        self.points.append(value)
+        self.peak = max(self.peak, value)
+        return len(self.points)
+
+    def total(self) -> int64:
+        mut sum = 0
+        for point in self.points:
+            sum += point
+        return sum
+
+
+class Store:
+    rows: dict[int64, Series]
+    tables: dict[str, dict[int64, list[int64]]]
+    seen: dict[(int64, int64), set[int64]]
+
+    def __enter__(mut self):
+        print("enter")
+
+    def __exit__(mut self):
+        print(f"exit {self.rows[1].points} {self.rows[1].label} {self.tables}")
+
+    def grow(mut self, key: int64, value: int64):
+        view mut row = self.rows[key]
+        row.points.append(value)
+        row.label = f"{row.label}{value}"
+        view mut table = self.tables["a"]
+        view mut cells = table[1]
+        cells.append(value)
+        cells.append(row.points[0])
+        assert value < 3, "too big"
+        cells.append(100)
+
+    def first_big(mut self, key: int64, limit: int64) -> int64:
+        view mut row = self.rows[key]
+        for i in range(len(row.points)):
+            row.points[i] += 1
+            if row.points[i] > limit:
+                return i
+        row.points.append(-1)
+        return -1
+
+
+def new_series(label: str) -> Series:
+    return Series(points=[], names={}, peak=0, label=label.clone())
+
+
+def nested():
+    mut groups: dict[str, dict[str, list[int64]]] = {}
+    regions = ["north", "south", "north", "east", "south", "north"]
+    products = ["tea", "tea", "tea", "ink", "ink", "ink"]
+    for i in range(len(regions)):
+        if regions[i] not in groups:
+            groups[regions[i].clone()] = {}
+        view mut inner = groups[regions[i]]
+        product = products[i].clone()
+        match mut inner.lookup(product):
+            case Lookup.Found(prices):
+                prices.append(i)
+                prices[0] += 10
+            case Lookup.Missing:
+                inner[product.clone()] = [i]
+    print(groups)
+
+
+def counts():
+    mut table: dict[int64, dict[int64, int64]] = {}
+    for i in range(40):
+        a = i % 3
+        b = i % 7
+        if a not in table:
+            table[a] = {}
+        view mut row = table[a]
+        if b in row:
+            row[b] += 1
+        else:
+            row[b] = 1
+    print(table)
+
+
+def fields():
+    mut table: dict[str, Series] = {"x": new_series("x"), "y": new_series("y")}
+    keys = ["x", "y"]
+    for i in range(6):
+        view mut series = table[keys[i % 2]]
+        print(series.note(i * i))
+        series.names[f"n{i}"] = i
+        series.points[0] += 1
+        if i == 4:
+            series.points = [7, 8]
+        table[keys[i % 2]].points.append(i)
+        table[keys[i % 2]].names["last"] = i
+    for key in keys:
+        view series = table[key]
+        print(f"{key} {series.points} {series.names} {series.peak} {series.total()}")
+    copied = table["x"].points.copy()
+    table["x"].points.append(99)
+    print(f"{copied} {table["x"].points}")
+
+
+def sets():
+    mut table: dict[(int64, int64), set[int64]] = {}
+    for i in range(12):
+        key = (i % 2, i % 3)
+        if key not in table:
+            table[key] = {i}
+        else:
+            view mut members = table[key]
+            members.add(i)
+            members.discard(1)
+            if i == 9:
+                members.clear()
+    print(table)
+
+
+def missing(table: mut dict[int64, Series], key: int64) -> int64:
+    view mut series = table[key]
+    series.points.append(1)
+    return series.peak
+
+
+def missing_key(key: int64) -> int64:
+    mut table = {1: new_series("m")}
+    return missing(table, key)
+
+
+def failing(n: int64) -> int64:
+    with store = Store(rows={1: new_series("s")}, tables={"a": {1: [5]}}, seen={}):
+        for i in range(n):
+            store.grow(1, i)
+    return n
+
+
+def main():
+    nested()
+    counts()
+    fields()
+    sets()
+    mut store = Store(rows={1: new_series("r")}, tables={"a": {1: []}}, seen={})
+    store.grow(1, 2)
+    store.grow(1, 1)
+    print(store.first_big(1, 2))
+    print(store.first_big(1, 50))
+    print(store.rows[1].points)
+    print(store.tables)
+    for n in [2, 6]:
+        match control.recover(failing, n):
+            case Result.Ok(value):
+                print(f"ok {value}")
+            case Result.Err(trap):
+                print(f"{trap.code} {trap.message}")
+    match control.recover(missing_key, 5):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(trap):
+            print(trap.code)

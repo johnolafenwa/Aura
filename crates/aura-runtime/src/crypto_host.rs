@@ -161,7 +161,8 @@ fn cipher(op: Operation, args: &[Value]) -> Result<Value> {
         element_types: vec![
             Type::named("bool"),
             Type::Named("list".into(), vec![Type::named("uint8")]),
-        ],
+        ]
+        .into(),
         elements: vec![Value::Bool(valid), host_bytes_value(output, name)?],
     }))
 }

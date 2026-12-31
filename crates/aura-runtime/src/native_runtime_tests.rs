@@ -673,7 +673,7 @@ fn adr0038_direct_nested_place_assignment_helper_covers_tuple_and_class_paths() 
         fields: BTreeMap::from([(
             "inner".to_string(),
             Value::Tuple(TupleValue {
-                element_types: vec![Type::named("int64")],
+                element_types: vec![Type::named("int64")].into(),
                 elements: vec![Value::Int(IntegerValue::from_signed(1))],
             }),
         )])
@@ -688,7 +688,7 @@ fn adr0038_direct_nested_place_assignment_helper_covers_tuple_and_class_paths() 
     .expect("nested instance and tuple assignment should succeed");
     assert!(nested.render().contains("(7,)"));
     let mut tuple_then_instance = Value::Tuple(TupleValue {
-        element_types: vec![Type::named("Inner")],
+        element_types: vec![Type::named("Inner")].into(),
         elements: vec![Value::Instance(InstanceValue {
             class_name: crate::runtime_value::RuntimeName::from("Inner".to_string()),
             fields: BTreeMap::from([(
@@ -722,7 +722,7 @@ fn adr0038_direct_nested_place_assignment_helper_covers_tuple_and_class_paths() 
     .contains("has no field `missing`"));
 
     let mut tuple = Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int64")],
+        element_types: vec![Type::named("int64")].into(),
         elements: vec![Value::Int(IntegerValue::from_signed(1))],
     });
     assert!(
@@ -1669,7 +1669,7 @@ fn direct_array_public_abi_rejects_invalid_codes_and_runtime_values_exactly() {
     );
 
     let wrong_tuple_coordinate = boxed_value(Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int32")],
+        element_types: vec![Type::named("int32")].into(),
         elements: vec![Value::Int(IntegerValue::from_i32(0))],
     }));
     let wrong_tuple_coordinate_address = wrong_tuple_coordinate as usize;
@@ -1690,7 +1690,7 @@ fn direct_array_public_abi_rejects_invalid_codes_and_runtime_values_exactly() {
     );
 
     let tuple_coordinate = boxed_value(Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int64")],
+        element_types: vec![Type::named("int64")].into(),
         elements: vec![Value::Int(IntegerValue::from_i64(0))],
     }));
     let indexed = super::aura_direct_array_index(array, tuple_coordinate, 151, 157);
@@ -2115,7 +2115,7 @@ fn direct_nested_array_collection_reads_and_clones_use_fallible_copy() {
         .contains("Array shape could not allocate"));
 
     let clone_source = boxed_value(Value::Tuple(TupleValue {
-        element_types: vec![Type::Named("Array".to_string(), vec![Type::named("int32")])],
+        element_types: vec![Type::Named("Array".to_string(), vec![Type::named("int32")])].into(),
         elements: vec![array_value(13)],
     }));
     let clone_source_address = clone_source as usize;
@@ -2172,7 +2172,7 @@ fn duration_nanoseconds_value(value: i128) -> *mut OpaqueValue {
 
 fn select_sources(element_types: Vec<Type>, elements: Vec<Value>) -> *mut OpaqueValue {
     boxed_value(Value::Tuple(TupleValue {
-        element_types,
+        element_types: element_types.into(),
         elements,
     }))
 }
@@ -2209,7 +2209,7 @@ fn direct_runtime_tuple_type_names_parse_and_match_structurally() {
     ));
 
     let value = Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int64"), Type::named("str")],
+        element_types: vec![Type::named("int64"), Type::named("str")].into(),
         elements: vec![
             Value::Int(IntegerValue::from_signed(1)),
             Value::String("one".to_string().into()),
@@ -8905,7 +8905,7 @@ fn direct_runtime_round_and_divmod_use_shared_checked_numeric_contracts() {
     assert_eq!(
         pair_value,
         Value::Tuple(TupleValue {
-            element_types: vec![Type::named("int64"), Type::named("int64")],
+            element_types: vec![Type::named("int64"), Type::named("int64")].into(),
             elements: vec![
                 Value::Int(IntegerValue::from_i64(-3)),
                 Value::Int(IntegerValue::from_i64(2)),
@@ -23244,7 +23244,8 @@ fn direct_numeric_abis_preserve_every_integer_width_across_modes_power_round_and
                 element_types: vec![
                     Type::named(kind.runtime_type_name()),
                     Type::named(kind.runtime_type_name()),
-                ],
+                ]
+                .into(),
                 elements: vec![Value::Int(typed(kind, 2)), Value::Int(typed(kind, 1))],
             }),
             "{} divmod",
@@ -23485,7 +23486,7 @@ fn coverage_native_runtime_decodes_closure_patterns_and_uses_type_fallbacks() {
     assert_eq!(super::aura_direct_value_has_runtime_type(malformed_tag), 0);
 
     let tuple = boxed_value(Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int64"), Type::named("int64")],
+        element_types: vec![Type::named("int64"), Type::named("int64")].into(),
         elements: vec![
             Value::Int(IntegerValue::from_i64(1)),
             Value::Int(IntegerValue::from_i64(2)),
@@ -23617,7 +23618,7 @@ fn coverage_native_runtime_classifies_power_bitwise_unary_and_divmod_paths() {
     assert_eq!(
         unsafe { value_ref(pair) },
         Value::Tuple(TupleValue {
-            element_types: vec![Type::named("Unknown"), Type::named("Unknown")],
+            element_types: vec![Type::named("Unknown"), Type::named("Unknown")].into(),
             elements: vec![
                 Value::Int(IntegerValue::from_signed(2)),
                 Value::Int(IntegerValue::from_signed(1)),
@@ -26766,7 +26767,7 @@ fn adr0061_direct_element_path_helpers_read_and_write_inside_elements() {
             Type::named("str"),
         ])),
         elements: vec![Value::Tuple(TupleValue {
-            element_types: vec![Type::named("int64"), Type::named("str")],
+            element_types: vec![Type::named("int64"), Type::named("str")].into(),
             elements: vec![
                 Value::Int(IntegerValue::from_i64(1)),
                 Value::String("one".to_string().into()),
@@ -27010,7 +27011,7 @@ fn adr0061_direct_element_paths_keep_collection_field_and_tuple_storage() {
         fields: BTreeMap::from([(
             "pairs".to_string(),
             Value::Tuple(TupleValue {
-                element_types: vec![list_type.clone(), list_type],
+                element_types: vec![list_type.clone(), list_type].into(),
                 elements: vec![
                     Value::Vec(VecValue {
                         element_type: crate::runtime_value::SharedType::from(Type::named("int64")),
@@ -32118,7 +32119,7 @@ fn direct_retags_skip_values_that_already_have_the_shape() {
     assert!(changes(&map, &named("list", vec![int64()])));
     let tuple = Value::Tuple(TupleValue {
         elements: vec![Value::Bool(true), Value::Bool(false)],
-        element_types: vec![Type::named("bool"), Type::named("bool")],
+        element_types: vec![Type::named("bool"), Type::named("bool")].into(),
     });
     let pair = |ty: Type| Type::Tuple(vec![ty.clone(), ty]);
     assert!(!changes(&tuple, &pair(Type::named("bool"))));
@@ -39767,7 +39768,8 @@ fn the_elements_of_a_tuple_in_a_dict_are_read_and_written_where_they_lie() {
             Type::named("int64"),
             Type::named("float64"),
             Type::named("bool"),
-        ],
+        ]
+        .into(),
         elements: vec![
             Value::Int(IntegerValue::from_i64(7)),
             Value::Float(1.5),

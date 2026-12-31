@@ -331,7 +331,7 @@ mod tests {
             payloads: vec![choice].into(),
         });
         let tuple = Value::Tuple(TupleValue {
-            element_types: vec![ty.clone()],
+            element_types: vec![ty.clone()].into(),
             elements: vec![tagged],
         });
         let list = Value::Vec(VecValue::new(ty.clone(), vec![tuple].into()));

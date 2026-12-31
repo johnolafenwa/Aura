@@ -313,7 +313,7 @@ pub fn evaluate_regex_builtin(
                     let start = offsets.at(found.start());
                     let end = offsets.at(found.end());
                     Value::Tuple(TupleValue {
-                        element_types: vec![Type::named("str"), int64(), int64()],
+                        element_types: vec![Type::named("str"), int64(), int64()].into(),
                         elements: vec![
                             Value::string(found.as_str()),
                             Value::Int(IntegerValue::from_i64(start)),
@@ -594,7 +594,7 @@ pub fn host_regex_compile(args: Vec<Value>, _program_args: Option<&[String]>) ->
         Err(message) => (-1, message),
     };
     Ok(Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int64"), Type::named("str")],
+        element_types: vec![Type::named("int64"), Type::named("str")].into(),
         elements: vec![
             Value::Int(IntegerValue::from_i64(number)),
             Value::string(message),

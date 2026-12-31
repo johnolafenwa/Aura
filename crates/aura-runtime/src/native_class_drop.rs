@@ -108,6 +108,7 @@ fn drain_task_owners(release_references: bool) {
 }
 
 fn release_abandoned_references() {
+    close_open_entries();
     let refs = with_direct_task_runtime_state(|state| state.owned_values_mut().take_all());
     without_generator_drop_close(|| {
         for (address, count) in refs {

@@ -33,6 +33,7 @@ use crate::ffi::FfiType;
 use crate::integer::{
     IntegerKind, IntegerPowerError, IntegerRepresentation, IntegerShiftError, IntegerValue,
 };
+use crate::key_words::{KeyPlan, KeyWords};
 use crate::list_elements::{ElementRefMut, ListElements};
 use crate::randomness::{self, SecureRandomError};
 use crate::runtime_reactor::IdHashMap;
@@ -82,6 +83,7 @@ use crate::runtime_value::{
     DIRECT_GENERATOR_STACK_BYTES, DIRECT_RUNTIME_TYPE_FIELD, DIRECT_RUNTIME_TYPE_SEPARATOR,
 };
 use crate::text_methods;
+use crate::tuple_types::TupleTypes;
 use aura_core::ops::{BinaryOp, ReceiverKind, UnaryOp};
 use aura_core::types::Type;
 
@@ -153,6 +155,7 @@ mod typed_layout;
 #[path = "native_wide_integers.rs"]
 pub mod wide_integers;
 
+pub(crate) use typed_layout::read_tag as layout_tag;
 use typed_layout::{celled_plain_layout, registered_plain_layout};
 pub use typed_layout::{
     plain_layout_for_descriptor, plain_layout_for_value, register_plain_layout, PlainLayout,
@@ -2974,7 +2977,7 @@ fn embedded_runtime_type_name(value: &Value) -> Option<String> {
     match value {
         Value::Int(value) => value.runtime_type_name().map(str::to_string),
         Value::Tuple(tuple) => Some(canonical_runtime_type_name(&Type::Tuple(
-            tuple.element_types.clone(),
+            tuple.element_types.to_vec(),
         ))),
         Value::Vec(vector) => Some(canonical_runtime_type_name(&Type::Named(
             "list".to_string(),
@@ -3882,7 +3885,7 @@ fn retag_value(value: &mut Value, tag: &RuntimeTypeTag) {
                 if element_types.len() == tuple.elements.len()
                     && tuple.element_types != *element_types
                 {
-                    tuple.element_types = element_types.clone();
+                    tuple.element_types = element_types.as_slice().into();
                 }
             }
         }
@@ -6318,6 +6321,14 @@ fn drain_direct_cleanup_registrations(key: u64) -> bool {
         return false;
     }
     let _guard = DirectCleanupDrainGuard { key };
+    let in_callback = with_direct_task_runtime_state_for_key(key, |state| {
+        state.foreign_callback_cleanup_base.is_some()
+    });
+    // A failure in a callback ends in the call around it, whose own drain
+    // closes the entries.
+    if !in_callback {
+        close_open_entries();
+    }
     close_suspended_generators_with_exits(key);
     let previous_depth = with_direct_task_runtime_state_for_key(key, |state| {
         let previous = state.call_depth();
@@ -6904,7 +6915,7 @@ pub(crate) fn inferred_collection_type(value: &Value) -> Type {
         Value::String(_) => Type::named("str"),
         Value::Bool(_) => Type::named("bool"),
         Value::Float(_) => Type::named("float64"),
-        Value::Tuple(tuple) => Type::Tuple(tuple.element_types.clone()),
+        Value::Tuple(tuple) => Type::Tuple(tuple.element_types.to_vec()),
         Value::Vec(vector) => {
             Type::Named("list".to_string(), vec![Type::clone(&vector.element_type)])
         }
@@ -14018,21 +14029,10 @@ pub extern "C-unwind" fn aura_direct_collection_operation(
         1..=3 => {
             let needle = unsafe { value_ref(arg) };
             if opcode == 3 {
-                let count = with_vector(collection, |vector| {
-                    vector
-                        .elements
-                        .iter()
-                        .filter(|candidate| **candidate == needle)
-                        .count()
-                });
+                let count = with_vector(collection, |vector| vector.elements.count_of(&needle));
                 return boxed_value(Value::Int(IntegerValue::from_literal(count as u128)));
             }
-            let index = with_vector(collection, |vector| {
-                vector
-                    .elements
-                    .iter()
-                    .position(|candidate| *candidate == needle)
-            });
+            let index = with_vector(collection, |vector| vector.elements.position_of(&needle));
             let Some(index) = index else {
                 runtime_diagnostic_error(
                     Diagnostic::coded("AU4008", "collection value was not found").with_help(
@@ -18487,7 +18487,8 @@ pub extern "C-unwind" fn aura_direct_map_items(map: *mut OpaqueValue) -> *mut Op
                 try_array_buffer(map.entries.len(), "Array-containing Map items copy")?;
             for (key, value) in &map.entries {
                 elements.push(Value::Tuple(TupleValue {
-                    element_types: vec![Type::clone(&map.key_type), Type::clone(&map.value_type)],
+                    element_types: vec![Type::clone(&map.key_type), Type::clone(&map.value_type)]
+                        .into(),
                     elements: vec![
                         try_clone_array_containing_value(key)?,
                         try_clone_array_containing_value(value)?,
@@ -19771,6 +19772,44 @@ pub extern "C-unwind" fn aura_direct_element_path_take(
     })
 }
 
+/// [`aura_direct_entry_open`] of the entry an element path reaches inside
+/// `collection`, whose last selection is one of a dict.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_element_path_open(
+    collection: *mut OpaqueValue,
+    path_ptr: *const u8,
+    path_len: usize,
+    selectors_ptr: *const i64,
+    selector_count: usize,
+    line: i64,
+    column: i64,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        let path = literal_str(path_ptr, path_len);
+        let steps =
+            direct_element_path_steps(path).unwrap_or_else(|message| runtime_error(message));
+        let mut selectors = DirectElementSelectors {
+            words: direct_element_selector_words(selectors_ptr, selector_count),
+            cursor: 0,
+            path,
+        };
+        let slot = unsafe {
+            value_mut(collection, |value| {
+                direct_element_walk_mut(value, &steps, &mut selectors, |current, selectors| {
+                    selectors.finish()?;
+                    Ok(std::ptr::from_mut(current))
+                })?
+            })
+        };
+        match slot {
+            // SAFETY: the walk ended at a dict's entry, which stays where
+            // it is until the loan that made it ends.
+            Ok(slot) => unsafe { open_entry(slot) },
+            Err(error) => direct_element_path_failure(error, line, column),
+        }
+    })
+}
+
 /// Replaces the value an element path reaches inside `collection` in place:
 /// an element or entry loan's write-through on the direct backend. Neither
 /// the collection nor any element on the path is cloned, and a loan never
@@ -20009,6 +20048,78 @@ pub unsafe extern "C-unwind" fn aura_direct_value_slot_push_scalar(
     })
 }
 
+/// Moves the value of the dict entry at `slot`, which a mutable
+/// [`aura_direct_map_value_slot`] found, into a box a local holds while the
+/// loan of the entry lives. [`aura_direct_entry_close`] moves it back.
+///
+/// The task's ledger lists the entry meanwhile. A failure, or a
+/// cancellation, leaves the loan without closing it, so the runtime closes
+/// every listed entry before it runs an exit or a drop hook, which may read
+/// the dict (see [`close_open_entries`]).
+///
+/// # Safety
+///
+/// As for [`aura_direct_value_slot_int64`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_entry_open(slot: *mut Value) -> *mut OpaqueValue {
+    // SAFETY: the caller's contract.
+    task_runtime_boundary(|| unsafe { open_entry(slot) })
+}
+
+/// # Safety
+///
+/// As for [`aura_direct_entry_open`].
+unsafe fn open_entry(slot: *mut Value) -> *mut OpaqueValue {
+    // SAFETY: the caller's contract.
+    let held = boxed_value(unsafe { std::mem::replace(&mut *slot, Value::Unit) });
+    if let Some(stack) = current_direct_frame_stack() {
+        // SAFETY: the stack belongs to the running task.
+        unsafe { (*stack.as_ptr()).owned_values.open_entry(held, slot) };
+    }
+    held
+}
+
+/// Moves the value of the box `held`, which [`aura_direct_entry_open`]
+/// made, back into its entry, and frees the box.
+///
+/// # Safety
+///
+/// `held` is a box the caller owns one reference to, and its entry is still
+/// where it was.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_entry_close(held: *mut OpaqueValue) {
+    task_runtime_boundary(|| {
+        let slot = current_direct_frame_stack().and_then(|stack| {
+            // SAFETY: the stack belongs to the running task.
+            unsafe { (*stack.as_ptr()).owned_values.close_entry(held) }
+        });
+        let Some(slot) = slot else {
+            runtime_error("a dictionary entry was closed that is not open");
+        };
+        // SAFETY: the caller's contract. The entry holds `Unit`, so the
+        // write drops nothing.
+        unsafe { slot.write(consume_owned_value(held)) };
+    })
+}
+
+/// Moves the values that open entries of the running task have out back
+/// into them, innermost first, and leaves each box empty for the ledger to
+/// release. A task that fails or is cancelled calls this before its exits
+/// and drop hooks run.
+fn close_open_entries() {
+    let Some(stack) = current_direct_frame_stack() else {
+        return;
+    };
+    // SAFETY: the stack belongs to the running task, and each listed box and
+    // entry is live: the ledger still holds the box, and only the end of its
+    // loan, which the failure skipped, lets the dict change.
+    unsafe {
+        while let Some((held, slot)) = (*stack.as_ptr()).owned_values.close_last_entry() {
+            slot.write(take_owned_contents(held));
+        }
+    }
+}
+
 /// The value `map` keeps under `key`, for an entry loan generated code
 /// follows (see `native_codegen_element_loans.rs` in the compiler), or null
 /// when the map is shared with another thread or holds no such key, so the
@@ -20101,62 +20212,154 @@ pub extern "C-unwind" fn aura_direct_map_probe_slot_view(
     })
 }
 
-/// The most elements a tuple key generated code passes as words has.
-pub const MAX_KEY_WORDS: usize = 8;
+pub use crate::key_words::MAX_KEY_WORDS;
 
-/// The scalars of a tuple generated code passes as `count` words at `words`.
-/// `kinds` holds the code of each one's [`DirectScalarKind`] in four bits,
-/// the first in the lowest.
-///
-/// # Safety
-///
-/// `words` points to `count` words, at most [`MAX_KEY_WORDS`].
-unsafe fn with_key_words<T>(
-    words: *const i64,
-    count: usize,
-    kinds: i64,
-    body: impl FnOnce(&[Value]) -> T,
-) -> T {
-    // Most keys are pairs, which then write and drop no unused elements.
-    // SAFETY: the caller's contract.
-    unsafe {
-        match count {
-            0..=2 => body(&key_elements::<2>(words, count, kinds)[..count]),
-            3..=4 => body(&key_elements::<4>(words, count, kinds)[..count]),
-            _ => {
-                assert!(count <= MAX_KEY_WORDS, "a tuple key has at most 8 words");
-                body(&key_elements::<MAX_KEY_WORDS>(words, count, kinds)[..count])
+/// What generated code passes as the kinds of a key that is a class
+/// instance (see [`PlainKey::read`]).
+pub const CLASS_KEY: i64 = -1;
+
+/// A key of scalars generated code holds without a box: a tuple as words,
+/// or a class instance as its layout's bytes.
+struct PlainKey<'a> {
+    words: KeyWords,
+    form: PlainKeyForm<'a>,
+}
+
+enum PlainKeyForm<'a> {
+    /// The words as generated code holds them, and their kinds.
+    Tuple { raw: &'a [i64], kinds: i64 },
+    Class {
+        layout: &'static ClassLayout,
+        plan: &'static KeyPlan,
+        bytes: *const u8,
+    },
+}
+
+impl<'a> PlainKey<'a> {
+    /// The key at `key`. A tuple of scalars is `about` words there, and
+    /// `kinds` holds the code of each one's [`DirectScalarKind`] in four
+    /// bits, the first in the lowest. For a class instance `kinds` is
+    /// [`CLASS_KEY`], `key` holds the bytes of its layout, and `about` is
+    /// the address of the layout's [`ClassLayoutCell`].
+    ///
+    /// # Safety
+    ///
+    /// `key` and `about` are as above and live as long as the result.
+    #[inline(always)]
+    unsafe fn read(key: *const i64, about: usize, kinds: i64) -> Self {
+        if kinds == CLASS_KEY {
+            // SAFETY: the caller's contract.
+            let layout = unsafe { registered_class_layout(about as *const ClassLayoutCell) }
+                .unwrap_or_else(|error| runtime_error(error));
+            let plan = layout
+                .key_plan()
+                .unwrap_or_else(|| runtime_error("a class key is not made of scalars"));
+            let bytes = key.cast::<u8>();
+            return Self {
+                // SAFETY: the caller's contract.
+                words: unsafe { plan.words(bytes) },
+                form: PlainKeyForm::Class {
+                    layout,
+                    plan,
+                    bytes,
+                },
+            };
+        }
+        assert!(about <= MAX_KEY_WORDS, "a tuple key has at most 8 words");
+        // SAFETY: the caller's contract.
+        let raw = unsafe { std::slice::from_raw_parts(key, about) };
+        const FLOAT64: i64 = DirectScalarKind::Float64 as i64;
+        const FLOAT32: i64 = DirectScalarKind::Float32 as i64;
+        Self {
+            words: KeyWords::of_scalars(raw, |index| {
+                matches!((kinds >> (4 * index)) & 0xf, FLOAT64 | FLOAT32)
+            }),
+            form: PlainKeyForm::Tuple { raw, kinds },
+        }
+    }
+
+    /// Whether `candidate` equals the key.
+    #[inline(always)]
+    fn matches(&self, candidate: &Value) -> bool {
+        let mut candidate = candidate;
+        while let Value::Union(union) = candidate {
+            candidate = &union.payload;
+        }
+        match (&self.form, candidate) {
+            (PlainKeyForm::Tuple { raw, kinds }, Value::Tuple(tuple)) => {
+                let elements = &tuple.elements[..];
+                if elements.len() != raw.len() {
+                    return false;
+                }
+                // Written as a loop, so the few compares are made here.
+                for index in 0..raw.len() {
+                    let kind = (kinds >> (4 * index)) & 0xf;
+                    if !scalar_is_word(&elements[index], kind, raw[index]) {
+                        return false;
+                    }
+                }
+                true
             }
+            (PlainKeyForm::Class { layout, plan, .. }, Value::Instance(instance)) => {
+                match instance.fields.typed() {
+                    Some(typed) if std::ptr::eq(typed.layout(), *layout) => {
+                        // SAFETY: an instance's block holds its layout.
+                        unsafe { plan.words(typed.data()) }.equals(&self.words)
+                    }
+                    _ => *candidate == self.value(),
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// The key as a value.
+    fn value(&self) -> Value {
+        match self.form {
+            PlainKeyForm::Tuple { raw, kinds } => scalar_tuple(raw, kinds),
+            PlainKeyForm::Class { layout, bytes, .. } => Value::Instance(InstanceValue {
+                class_name: layout.runtime_name(),
+                // SAFETY: `read` took the bytes of a live block.
+                fields: InstanceFields::Typed(unsafe {
+                    TypedFields::from_element(layout, bytes, true)
+                }),
+            }),
         }
     }
 }
 
-/// The scalars [`with_key_words`] reads, and `Value::Unit` after them.
-///
-/// # Safety
-///
-/// `words` points to `count` words.
+/// Whether `held` is the scalar generated code holds as `word`, of the
+/// [`DirectScalarKind`] `code`.
 #[inline(always)]
-unsafe fn key_elements<const N: usize>(words: *const i64, count: usize, kinds: i64) -> [Value; N] {
-    std::array::from_fn(|index| {
-        if index >= count {
-            return Value::Unit;
+fn scalar_is_word(held: &Value, code: i64, word: i64) -> bool {
+    let mut held = held;
+    while let Value::Union(union) = held {
+        held = &union.payload;
+    }
+    match held {
+        Value::Int(integer) => {
+            const UINT64: i64 = DirectScalarKind::Uint64 as i64;
+            let wide = match code {
+                UINT64 => i128::from(word as u64),
+                _ => i128::from(word),
+            };
+            match integer.representation() {
+                IntegerRepresentation::Signed(held) => held == wide,
+                IntegerRepresentation::Unsigned(held) => wide >= 0 && held == wide as u128,
+            }
         }
-        // SAFETY: the caller's contract.
-        let bits = unsafe { *words.add(index) };
-        match (kinds >> (4 * index)) & 0xf {
-            0 => Value::Int(IntegerValue::from_i64(bits)),
-            code => DirectScalarKind::of_code(code).value(bits),
-        }
-    })
+        Value::Float(held) => *held == f64::from_bits(word as u64),
+        Value::Bool(held) => *held == (word != 0),
+        _ => false,
+    }
 }
 
-/// [`aura_direct_map_probe_slot`] for a key that is a tuple of scalars (see
-/// [`with_key_words`]).
+/// [`aura_direct_map_probe_slot`] for a key of scalars (see
+/// [`PlainKey::read`]).
 ///
 /// # Safety
 ///
-/// As for [`with_key_words`].
+/// As for [`PlainKey::read`].
 #[cfg_attr(not(coverage), no_mangle)]
 pub unsafe extern "C-unwind" fn aura_direct_map_probe_slot_words(
     map: *mut OpaqueValue,
@@ -20169,21 +20372,19 @@ pub unsafe extern "C-unwind" fn aura_direct_map_probe_slot_words(
         if let Some(words) = integer_words(words, count, kinds) {
             return map_probe_slot(map, mutable != 0, |entries| entries.position_words(words));
         }
-        with_key_words(words, count, kinds, |key| {
-            map_probe_slot(map, mutable != 0, |entries| {
-                entries.position_scalar_tuple(key)
-            })
+        let key = PlainKey::read(words, count, kinds);
+        map_probe_slot(map, mutable != 0, |entries| {
+            entries.position_key(key.words.words(), |candidate| key.matches(candidate))
         })
     })
 }
 
-/// `map[key] = value` for a key that is a tuple of scalars (see
-/// [`with_key_words`]). A tuple is made only for a key the dict does not
-/// hold yet.
+/// `map[key] = value` for a key of scalars (see [`PlainKey::read`]). A
+/// value is made for the key only when the dict does not hold it yet.
 ///
 /// # Safety
 ///
-/// As for [`with_key_words`].
+/// As for [`PlainKey::read`].
 #[cfg_attr(not(coverage), no_mangle)]
 pub unsafe extern "C-unwind" fn aura_direct_map_set_index_words(
     map: *mut OpaqueValue,
@@ -20194,18 +20395,58 @@ pub unsafe extern "C-unwind" fn aura_direct_map_set_index_words(
 ) {
     task_runtime_boundary(|| unsafe {
         let value = consume_owned_value(value);
+        set_index_words(map, words, count, kinds, value);
+    })
+}
+
+/// [`aura_direct_map_set_index_words`] of an `int64` value.
+///
+/// # Safety
+///
+/// As for [`PlainKey::read`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_map_set_index_int64_words(
+    map: *mut OpaqueValue,
+    words: *const i64,
+    count: usize,
+    kinds: i64,
+    value: i64,
+) {
+    let value = Value::Int(IntegerValue::from_i64(value));
+    // SAFETY: the caller's contract.
+    task_runtime_boundary(|| unsafe { set_index_words(map, words, count, kinds, value) })
+}
+
+/// `map[key] = value` for the key [`PlainKey::read`] reads.
+///
+/// # Safety
+///
+/// As for [`PlainKey::read`].
+unsafe fn set_index_words(
+    map: *mut OpaqueValue,
+    words: *const i64,
+    count: usize,
+    kinds: i64,
+    value: Value,
+) {
+    // SAFETY: the caller's contract.
+    unsafe {
         if let Some(words) = integer_words(words, count, kinds) {
             with_map_entries_mut(map, |entries| {
                 entries.insert_words(words, || integer_tuple(words), value);
             });
             return;
         }
-        with_key_words(words, count, kinds, |key| {
-            with_map_entries_mut(map, |entries| {
-                entries.insert_scalar_tuple(key, || scalar_tuple(key), value);
-            })
-        })
-    })
+        let key = PlainKey::read(words, count, kinds);
+        with_map_entries_mut(map, |entries| {
+            entries.insert_key(
+                key.words.words(),
+                |candidate| key.matches(candidate),
+                || key.value(),
+                value,
+            );
+        });
+    }
 }
 
 /// The key (`part` 0) or the value (`part` 1) in `slot` of `map`, which
@@ -20245,12 +20486,12 @@ pub unsafe extern "C-unwind" fn aura_direct_value_slot_read_plain(
     })
 }
 
-/// [`aura_direct_set_contains`] for a tuple of scalars (see
-/// [`with_key_words`]).
+/// [`aura_direct_set_contains`] for a key of scalars (see
+/// [`PlainKey::read`]).
 ///
 /// # Safety
 ///
-/// As for [`with_key_words`].
+/// As for [`PlainKey::read`].
 #[cfg_attr(not(coverage), no_mangle)]
 pub unsafe extern "C-unwind" fn aura_direct_set_contains_words(
     set: *mut OpaqueValue,
@@ -20264,19 +20505,49 @@ pub unsafe extern "C-unwind" fn aura_direct_set_contains_words(
                 set.elements.position_words(words).is_some()
             }));
         }
-        with_key_words(words, count, kinds, |key| {
-            i64::from(with_set(set, |set| {
-                set.elements.position_scalar_tuple(key).is_some()
-            }))
-        })
+        let key = PlainKey::read(words, count, kinds);
+        i64::from(with_set(set, |set| {
+            set.elements
+                .position_key(key.words.words(), |candidate| key.matches(candidate))
+                .is_some()
+        }))
     })
 }
 
-/// A box of the tuple of scalars at `words` (see [`with_key_words`]).
+/// [`aura_direct_set_insert_in_place`] for a key of scalars (see
+/// [`PlainKey::read`]). A value is made for it only when it is new.
 ///
 /// # Safety
 ///
-/// As for [`with_key_words`].
+/// As for [`PlainKey::read`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_set_insert_words(
+    set: *mut OpaqueValue,
+    words: *const i64,
+    count: usize,
+    kinds: i64,
+) -> i64 {
+    task_runtime_boundary(|| unsafe {
+        let key = PlainKey::read(words, count, kinds);
+        let inserted = with_set_mut(set, |set| {
+            if is_unknown_runtime_type(&set.element_type) {
+                set.element_type = SharedType::from(inferred_collection_type(&key.value()));
+            }
+            set.elements.insert_key(
+                key.words.words(),
+                |candidate| key.matches(candidate),
+                || key.value(),
+            )
+        });
+        i64::from(inserted)
+    })
+}
+
+/// A box of the tuple of scalars at `words` (see [`PlainKey::read`]).
+///
+/// # Safety
+///
+/// As for [`PlainKey::read`].
 #[cfg_attr(not(coverage), no_mangle)]
 pub unsafe extern "C-unwind" fn aura_direct_tuple_from_words(
     words: *const i64,
@@ -20287,18 +20558,16 @@ pub unsafe extern "C-unwind" fn aura_direct_tuple_from_words(
         if let Some(words) = integer_words(words, count, kinds) {
             return boxed_value(integer_tuple(words));
         }
-        with_key_words(words, count, kinds, |elements| {
-            boxed_value(scalar_tuple(elements))
-        })
+        boxed_value(PlainKey::read(words, count, kinds).value())
     })
 }
 
-/// The words of a key [`with_key_words`] would read when every one is an
+/// The words of a key [`PlainKey::read`] would read when every one is an
 /// `int64`.
 ///
 /// # Safety
 ///
-/// As for [`with_key_words`], and the words live as long as the result.
+/// As for [`PlainKey::read`], and the words live as long as the result.
 #[inline(always)]
 unsafe fn integer_words<'a>(words: *const i64, count: usize, kinds: i64) -> Option<&'a [i64]> {
     // SAFETY: the caller's contract.
@@ -20309,7 +20578,7 @@ unsafe fn integer_words<'a>(words: *const i64, count: usize, kinds: i64) -> Opti
 /// The tuple of the `int64`s `words`.
 fn integer_tuple(words: &[i64]) -> Value {
     Value::Tuple(TupleValue {
-        element_types: words.iter().map(|_| Type::named("int64")).collect(),
+        element_types: scalar_types(words.len(), 0),
         elements: words
             .iter()
             .map(|word| Value::Int(IntegerValue::from_i64(*word)))
@@ -20317,11 +20586,29 @@ fn integer_tuple(words: &[i64]) -> Value {
     })
 }
 
-/// The tuple of the scalars `elements`.
-fn scalar_tuple(elements: &[Value]) -> Value {
+/// The tuple of the scalars `raw`, of `kinds` as [`PlainKey::read`] takes
+/// them.
+fn scalar_tuple(raw: &[i64], kinds: i64) -> Value {
+    let kind = |index: usize| DirectScalarKind::of_code((kinds >> (4 * index)) & 0xf);
     Value::Tuple(TupleValue {
-        element_types: elements.iter().map(inferred_collection_type).collect(),
-        elements: elements.to_vec(),
+        element_types: scalar_types(raw.len(), kinds),
+        elements: raw
+            .iter()
+            .enumerate()
+            .map(|(index, word)| kind(index).value(*word))
+            .collect(),
+    })
+}
+
+/// The types of a tuple of `count` scalars of `kinds`.
+fn scalar_types(count: usize, kinds: i64) -> TupleTypes {
+    TupleTypes::interned((count, kinds), || {
+        (0..count)
+            .map(|index| {
+                let kind = DirectScalarKind::of_code((kinds >> (4 * index)) & 0xf);
+                Type::named(kind.type_name())
+            })
+            .collect()
     })
 }
 
@@ -21762,7 +22049,7 @@ pub extern "C-unwind" fn aura_direct_value_type_matches(
                 Type::Tuple(_) => match &actual {
                     Value::Tuple(tuple) => runtime_type_pattern_matches(
                         &pattern,
-                        &Type::Tuple(tuple.element_types.clone()),
+                        &Type::Tuple(tuple.element_types.to_vec()),
                         &mut BTreeMap::new(),
                     ),
                     _ => false,
@@ -21790,7 +22077,7 @@ pub extern "C-unwind" fn aura_direct_value_type_matches(
             Value::String(_) => expected == "str",
             Value::Tuple(tuple) => {
                 expected == "tuple"
-                    || Type::Tuple(tuple.element_types.clone()).to_string() == expected
+                    || Type::Tuple(tuple.element_types.to_vec()).to_string() == expected
             }
             Value::Vec(_) => expected == "list",
             Value::Array(array) => {
@@ -32136,6 +32423,9 @@ pub extern "C-unwind" fn aura_direct_fail_integer_overflow(
 #[cfg(test)]
 #[path = "native_plain_records_tests.rs"]
 mod plain_records_tests;
+#[cfg(test)]
+#[path = "native_scalar_keys_tests.rs"]
+mod scalar_keys_tests;
 #[path = "native_runtime_tests.rs"]
 mod tests;
 #[cfg(test)]

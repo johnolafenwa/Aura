@@ -18,7 +18,7 @@ use std::ptr;
 use std::sync::atomic::Ordering;
 
 use super::{AddressHasher, DirectFrameStack, OpaqueValue};
-use crate::runtime_value::representation_stats;
+use crate::runtime_value::{representation_stats, Value};
 
 type OtherReferences = HashMap<usize, usize, BuildHasherDefault<AddressHasher>>;
 
@@ -31,6 +31,10 @@ pub(super) struct DirectOwnedValues {
     linked: Vec<*mut OpaqueValue>,
     /// References to values this ledger does not link, by address.
     others: OtherReferences,
+    /// The dict entries whose values are out in boxes of this task, in the
+    /// order they were opened: each box with the entry's value (see
+    /// `aura_direct_entry_open`).
+    open_entries: Vec<(*mut OpaqueValue, *mut Value)>,
 }
 
 impl DirectOwnedValues {
@@ -39,7 +43,28 @@ impl DirectOwnedValues {
             tracking: false,
             linked: Vec::new(),
             others: OtherReferences::default(),
+            open_entries: Vec::new(),
         }
+    }
+
+    /// Records that the value of the entry at `slot` is out in `held`.
+    pub(super) fn open_entry(&mut self, held: *mut OpaqueValue, slot: *mut Value) {
+        self.open_entries.push((held, slot));
+    }
+
+    /// Forgets the entry whose value is out in `held`, and returns where
+    /// the value goes. Loans nearly always end innermost first.
+    pub(super) fn close_entry(&mut self, held: *mut OpaqueValue) -> Option<*mut Value> {
+        let index = self
+            .open_entries
+            .iter()
+            .rposition(|(open, _)| *open == held)?;
+        Some(self.open_entries.remove(index).1)
+    }
+
+    /// Forgets the entry opened last and returns it.
+    pub(super) fn close_last_entry(&mut self) -> Option<(*mut OpaqueValue, *mut Value)> {
+        self.open_entries.pop()
     }
 
     pub(super) fn tracking(&self) -> bool {
@@ -52,7 +77,7 @@ impl DirectOwnedValues {
 
     /// Whether the task owns no reference.
     pub(super) fn is_empty(&self) -> bool {
-        self.linked.is_empty() && self.others.is_empty()
+        self.linked.is_empty() && self.others.is_empty() && self.open_entries.is_empty()
     }
 
     /// The references the task owns to `value`.
