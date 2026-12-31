@@ -1,0 +1,231 @@
+# Prepares training batches ahead of the model, as PyTorch's DataLoader does with workers.
+#
+# One task reads packed images from disk. Several workers unpack, smooth and normalise
+# them, and the main task puts the results back in order and builds batches. Bounded
+# queues keep any stage from getting too far ahead.
+import fs
+import io
+import sys
+
+WORKERS = 4
+AHEAD: int32 = 64
+BATCH = 32
+SIDE = 48
+CHANNELS = 3
+VALUES = SIDE * SIDE * CHANNELS
+SHARD_RECORDS = 256
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def shard_path(directory: str, number: int64) -> str:
+    return f"{directory}/images-{number:04d}.bin"
+
+
+# A record is a label, the length of the image in bytes, and the image as pairs of a run
+# length and a value.
+def write_shards(
+    directory: str,
+    records: int64,
+    rng: mut Rng,
+) -> Result[None, io.Error]:
+    for first in range(0, records, SHARD_RECORDS):
+        with file = try fs.create(shard_path(directory, first // SHARD_RECORDS)):
+            for _ in range(first, min(first + SHARD_RECORDS, records)):
+                mut image: list[uint8] = []
+                mut left = VALUES
+                while left > 0:
+                    r = rng.next()
+                    run = min(1 + r % 24, left)
+                    image.append(run as uint8)
+                    image.append((r >> 8 & 255) as uint8)
+                    left -= run
+                label = rng.next() % 10
+                header = [
+                    label as uint8,
+                    (image.len() & 255) as uint8,
+                    (image.len() >> 8) as uint8,
+                ]
+                try file.write_bytes(header)
+                try file.write_bytes(image)
+    return Result.Ok(None)
+
+
+class Packed:
+    index: int64
+    label: int64
+    image: list[uint8]
+
+
+class Prepared:
+    index: int64
+    label: int64
+    brightness: int64
+    pixels: list[float32]
+
+
+def read_shard(path: str, first: int64, out: Queue[Packed]) -> Result[int64, io.Error]:
+    mut index = first
+    with file = try fs.open(path):
+        while true:
+            header = try file.read_chunk(3)
+            if header is None:
+                break
+            length = (header[1] as int64) | (header[2] as int64) << 8
+            image = try file.read_chunk(length)
+            if image is None:
+                return Result.Err(io.Error.InvalidData)
+            _ = out.put(Packed(index=index, label=header[0] as int64, image=image))
+            index += 1
+    return Result.Ok(index)
+
+
+def read_all(directory: own str, shards: int64, epochs: int64, out: Queue[Packed]):
+    mut index = 0
+    for _epoch in range(epochs):
+        for number in range(shards):
+            match read_shard(shard_path(directory, number), index, out):
+                case Result.Ok(next):
+                    index = next
+                case Result.Err(error):
+                    print(error)
+    out.close()
+
+
+def unpack(image: list[uint8]) -> list[int64]:
+    mut values = list[int64].with_capacity(VALUES)
+    for i in range(0, image.len(), 2):
+        value = image[i + 1] as int64
+        for _ in range(image[i] as int64):
+            values.append(value)
+    return values
+
+
+# Blends each pixel with its neighbours in the row. The ends of a row stay as they are.
+def smooth(values: list[int64]) -> list[int64]:
+    mut result = values.copy()
+    row = SIDE * CHANNELS
+    for start in range(0, VALUES, row):
+        for i in range(start + CHANNELS, start + row - CHANNELS):
+            result[i] = (
+                values[i - CHANNELS] + 2 * values[i] + values[i + CHANNELS]
+            ) // 4
+    return result
+
+
+def prepare(packed: Packed) -> Prepared:
+    values = smooth(unpack(packed.image))
+    mut sum = 0
+    mut squares = 0
+    for value in values:
+        sum += value
+        squares += value * value
+    mean = sum.to_float() / VALUES.to_float()
+    variance = squares.to_float() / VALUES.to_float() - mean * mean
+    scale = 1.0 / max(variance ** 0.5, 1.0)
+    return Prepared(
+        index=packed.index,
+        label=packed.label,
+        brightness=sum,
+        pixels=[((value.to_float() - mean) * scale) as float32 for value in values],
+    )
+
+
+def work(jobs: Queue[Packed], out: Queue[Prepared]):
+    for packed in jobs:
+        _ = out.put(prepare(packed))
+
+
+class Batch:
+    labels: list[int64]
+    brightness: list[int64]
+    pixels: list[float32]
+
+
+class Totals:
+    batches: int64
+    images: int64
+    contrast: float64
+    checksum: int64
+
+    def add(mut self, batch: Batch):
+        for i in range(batch.labels.len()):
+            self.checksum = (
+                self.checksum * 31 + batch.brightness[i] * 10 + batch.labels[i]
+            ) % 1000000007
+        mut sum = 0.0
+        for pixel in batch.pixels:
+            sum += abs(pixel as float64)
+        self.contrast += sum
+        self.images += batch.labels.len()
+        self.batches += 1
+
+
+# Holds results that came early until the ones before them are here.
+def collect(count: int64, results: Queue[Prepared]) -> Totals:
+    mut totals = Totals(batches=0, images=0, contrast=0.0, checksum=0)
+    mut waiting: dict[int64, Prepared] = {}
+    mut batch = Batch(labels=[], brightness=[], pixels=[])
+    mut next = 0
+    while next < count:
+        match own results.get():
+            case QueueReceive.Item(item):
+                index = item.index
+                waiting[index] = item
+            case _:
+                break
+        while next in waiting:
+            match own waiting.remove(next):
+                case Lookup.Found(item):
+                    batch.labels.append(item.label)
+                    batch.brightness.append(item.brightness)
+                    batch.pixels.extend(item.pixels)
+                case Lookup.Missing:
+                    pass
+            next += 1
+            if batch.labels.len() == BATCH or next == count:
+                totals.add(batch)
+                batch = Batch(labels=[], brightness=[], pixels=[])
+    return totals
+
+
+def run(directory: str, records: int64, epochs: int64) -> Result[None, io.Error]:
+    mut rng = Rng(state=311)
+    try write_shards(directory, records, rng)
+    shards = (records + SHARD_RECORDS - 1) // SHARD_RECORDS
+    with group = TaskGroup():
+        jobs = Queue[Packed](capacity=AHEAD)
+        results = Queue[Prepared](capacity=AHEAD)
+        group.start_soon(read_all, directory.clone(), shards, epochs, jobs)
+        for _ in range(WORKERS):
+            group.start_soon(work, jobs, results)
+        totals = collect(records * epochs, results)
+        pixels = (totals.images * VALUES).to_float()
+        print(
+            f"prefetch_pipeline images={totals.images} batches={totals.batches} contrast={totals.contrast / pixels:.5f} checksum={totals.checksum}"
+        )
+    return Result.Ok(None)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    args = sys.args()
+    match run(args[0].clone(), to_int(args[1]), to_int(args[2])):
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(error)

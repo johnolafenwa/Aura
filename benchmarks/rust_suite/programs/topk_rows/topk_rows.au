@@ -1,0 +1,117 @@
+# Picks the best items for every person from a table of scores: the k largest of each
+# row in order, their places, and how the chosen items spread.
+import sys
+import time
+from collections import Heap
+
+STEPS = 32768
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+# Every row holds different whole numbers, so that there are no ties.
+def make_scores(rows: int64, columns: int64, rng: mut Rng) -> Array[float32]:
+    mut values = list[float32].with_capacity(rows * columns)
+    for _ in range(rows):
+        factor = 2 * (rng.next() % (STEPS // 2)) + 1
+        for column in range(columns):
+            score = rng.next() % 512 * STEPS + column * factor % STEPS
+            values.append(score.to_float() as float32)
+    return Array[float32].from_list(values, [rows, columns])
+
+
+class Top:
+    values: Array[float32]
+    places: Array[int64]
+
+
+copy class Entry:
+    score: float32
+    place: int64
+
+
+impl Eq for Entry
+
+
+# Orders by score first.
+impl Ord for Entry
+
+
+# Keeps the k best of each row in a heap with the least of them on top.
+def top_rows(scores: Array[float32], k: int64) -> Top:
+    rows = scores.shape()[0]
+    columns = scores.shape()[1]
+    mut values = Array[float32].zeros([rows, k])
+    mut places = Array[int64].zeros([rows, k])
+    for row in range(rows):
+        mut best = Heap[Entry]()
+        for column in range(columns):
+            entry = Entry(score=scores[row, column], place=column)
+            if best.len() < k:
+                best.push(entry)
+            elif entry.score > least(best):
+                best.pop()
+                best.push(entry)
+        for at in reversed(range(k)):
+            next = best.pop()
+            values[row, at] = next.score
+            places[row, at] = next.place
+    return Top(values=values, places=places)
+
+
+def least(best: Heap[Entry]) -> float32:
+    match best.peek():
+        case Lookup.Found(entry):
+            return entry.score
+        case Lookup.Missing:
+            return 0.0
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    rows = to_int(sys.args()[0])
+    columns = to_int(sys.args()[1])
+    k = to_int(sys.args()[2])
+    mut rng = Rng(state=12713)
+    scores = make_scores(rows, columns, rng)
+    started = time.monotonic()
+    top = top_rows(scores, k)
+    # How often each item was chosen.
+    mut chosen = [0 for _ in range(columns)]
+    for row in range(rows):
+        for at in range(k):
+            chosen[top.places[row, at]] += 1
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    mut checksum = 0
+    for row in range(rows):
+        for at in range(k):
+            checksum = (
+                checksum * 31 + top.places[row, at] + (top.values[row, at] as int64)
+            ) % 1000000007
+    mut items = 0
+    mut most = 0
+    for count in chosen:
+        if count > 0:
+            items += 1
+        most = max(most, count)
+    print(
+        f"topk_rows rows={rows} columns={columns} k={k} items={items} most={most} first={top.values[:, 0].mean() / 16777216.0:.6f} last={top.values[:, -1].mean() / 16777216.0:.6f} checksum={checksum}"
+    )

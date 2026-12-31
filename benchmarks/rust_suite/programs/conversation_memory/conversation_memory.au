@@ -1,0 +1,315 @@
+# Keeps the memory of long agent conversations so that every prompt fits a token budget.
+#
+# The newest messages stay word for word. Old tool results are cut short first, then
+# the oldest messages leave: each adds its most telling sentence to a short summary
+# and goes to an archive. Each question also brings back the archived messages that
+# match it best, ranked with BM25.
+import math
+import sys
+
+RECENT_BUDGET = 700
+SUMMARY_BUDGET = 150
+LOOKUP_BUDGET = 250
+CUT_WORDS = 12
+COMMON = ["the", "a", "to", "and", "is", "of", "it", "for", "in", "we", "with", "that"]
+STARTS = [
+    "b",
+    "br",
+    "c",
+    "d",
+    "f",
+    "gl",
+    "h",
+    "k",
+    "l",
+    "m",
+    "n",
+    "p",
+    "s",
+    "st",
+    "t",
+    "w",
+]
+MIDDLES = ["a", "e", "i", "o", "u", "ai", "ee", "ou"]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+enum Role:
+    User
+    Assistant
+    Tool
+
+
+class Message:
+    number: int64
+    role: Role
+    text: str
+
+
+def make_word(id: int64) -> str:
+    return STARTS[id % 16] + MIDDLES[id // 16 % 8] + STARTS[id // 128 % 16] + MIDDLES[
+        id // 7 % 8
+    ]
+
+
+# Half of the words are common ones, the others belong to the topic.
+def make_text(count: int64, topic: int64, rng: mut Rng) -> str:
+    mut text = ""
+    for i in range(count):
+        if i > 0:
+            text += " "
+        if rng.next() % 2 == 0:
+            text += COMMON[rng.next() % 12]
+        else:
+            text += make_word(topic * 37 + rng.next() % (1 + rng.next() % 60))
+        if i == count - 1 or rng.next() % 9 == 0:
+            text += "."
+    return text
+
+
+# The topic changes now and then, and earlier topics come back.
+def make_conversation(rng: mut Rng) -> list[Message]:
+    mut messages: list[Message] = []
+    first_topic = rng.next() % 40
+    mut topic = first_topic
+    mut number = 0
+    for _ in range(40 + rng.next() % 120):
+        if rng.next() % 8 == 0:
+            topic = first_topic + rng.next() % 12
+        question_words = 6 + rng.next() % 20
+        question = make_text(question_words, topic, rng)
+        messages.append(Message(number=number, role=Role.User, text=question))
+        number += 1
+        if rng.next() % 3 == 0:
+            result_words = 40 + rng.next() % 160
+            result = make_text(result_words, topic, rng)
+            messages.append(Message(number=number, role=Role.Tool, text=result))
+            number += 1
+        answer_words = 20 + rng.next() % 60
+        answer = make_text(answer_words, topic, rng)
+        messages.append(Message(number=number, role=Role.Assistant, text=answer))
+        number += 1
+    return messages
+
+
+# About one token for every four letters.
+def count_tokens(text: str) -> int64:
+    mut tokens = 0
+    for word in text.split(" "):
+        tokens += (word.byte_len() + 3) // 4
+    return tokens
+
+
+# The words worth looking up.
+def key_words(text: str) -> list[str]:
+    mut words: list[str] = []
+    for part in text.split(" "):
+        word = part.replace(".", "")
+        if word != "" and word not in COMMON:
+            words.append(word)
+    return words
+
+
+copy class Posting:
+    place: int64
+    times: int64
+
+
+class Archive:
+    messages: list[Message]
+    lengths: list[int64]
+    total_length: int64
+    index: dict[str, list[Posting]]
+
+    def add(mut self, message: own Message):
+        words = key_words(message.text)
+        mut counts: dict[str, int64] = {}
+        for word in words:
+            if word in counts:
+                counts[word.clone()] += 1
+            else:
+                counts[word.clone()] = 1
+        place = self.messages.len()
+        for word, times in counts.items():
+            if word not in self.index:
+                self.index[word.clone()] = []
+            self.index[word].append(Posting(place=place, times=times))
+        self.lengths.append(words.len())
+        self.total_length += words.len()
+        self.messages.append(message)
+
+    # How rare a word is in the archive.
+    def weight(self, word: str) -> float64:
+        mut found = 0
+        if word in self.index:
+            found = self.index[word].len()
+        return math.log(
+            (self.messages.len().to_float() + 1.0) / (found.to_float() + 0.5)
+        )
+
+    # The places of the messages that match best, best first.
+    def search(self, question: str) -> list[int64]:
+        if self.messages.is_empty():
+            return []
+        average = self.total_length.to_float() / self.messages.len().to_float()
+        mut scores: dict[int64, float64] = {}
+        mut seen = set[str]()
+        for word in key_words(question):
+            if word in seen or word not in self.index:
+                continue
+            weight = self.weight(word)
+            for posting in self.index[word]:
+                times = posting.times.to_float()
+                length = self.lengths[posting.place].to_float()
+                score = weight * times * 2.2 / (
+                    times + 1.2 * (0.25 + 0.75 * length / average)
+                )
+                if posting.place in scores:
+                    scores[posting.place] += score
+                else:
+                    scores[posting.place] = score
+            seen.add(word.clone())
+        mut ranked = [(-score, place) for place, score in scores.items()]
+        ranked.sort()
+        return [place for _, place in ranked[:min(5, ranked.len())]]
+
+
+class Line:
+    text: str
+    tokens: int64
+    score: float64
+
+
+class Memory:
+    recent: list[Message]
+    recent_tokens: int64
+    summary: list[Line]
+    summary_tokens: int64
+    archive: Archive
+
+    def add(mut self, message: Message):
+        self.recent_tokens += count_tokens(message.text)
+        self.recent.append(
+            Message(number=message.number, role=message.role, text=message.text.clone())
+        )
+        if self.recent_tokens > RECENT_BUDGET:
+            self.cut_tool_results()
+        while self.recent_tokens > RECENT_BUDGET and self.recent.len() > 1:
+            oldest = self.recent.pop(0)
+            self.recent_tokens -= count_tokens(oldest.text)
+            self.summarise(oldest.text)
+            self.archive.add(oldest)
+
+    # Shortens the tool results before the last four messages.
+    def cut_tool_results(mut self):
+        for i in range(self.recent.len() - 4):
+            if self.recent[i].role != Role.Tool:
+                continue
+            words = self.recent[i].text.split(" ")
+            if words.len() <= CUT_WORDS + 1:
+                continue
+            short = " ".join(words[:CUT_WORDS]) + " ..."
+            self.recent_tokens += count_tokens(short) - count_tokens(
+                self.recent[i].text
+            )
+            self.recent[i].text = short
+
+    # Keeps the sentence with the rarest words, and drops the weakest lines that no longer fit.
+    def summarise(mut self, text: str):
+        mut best = Line(text="", tokens=0, score=-1.0)
+        for sentence in text.split(". "):
+            words = key_words(sentence)
+            if words.len() < 2:
+                continue
+            mut sum = 0.0
+            for word in words:
+                sum += self.archive.weight(word)
+            score = sum / (words.len() + 2).to_float()
+            if score > best.score:
+                best = Line(
+                    text=sentence.clone(),
+                    tokens=count_tokens(sentence),
+                    score=score,
+                )
+        if best.tokens == 0:
+            return
+        self.summary_tokens += best.tokens
+        self.summary.append(best)
+        while self.summary_tokens > SUMMARY_BUDGET:
+            mut weakest = 0
+            for i, line in enumerate(self.summary):
+                if line.score < self.summary[weakest].score:
+                    weakest = i
+            self.summary_tokens -= self.summary[weakest].tokens
+            _ = self.summary.pop(weakest)
+
+    def prompt(self, question: str) -> str:
+        mut parts = ["system: Use the notes and earlier messages below."]
+        for line in self.summary:
+            parts.append(f"note: {line.text}")
+        mut left = LOOKUP_BUDGET
+        for place in self.archive.search(question):
+            view message = self.archive.messages[place]
+            tokens = count_tokens(message.text)
+            if tokens <= left:
+                left -= tokens
+                parts.append(f"earlier {message.number}: {message.text}")
+        for message in self.recent:
+            name = match message.role:
+                case Role.User: "user"
+                case Role.Assistant: "assistant"
+                case Role.Tool: "tool"
+            parts.append(f"{name}: {message.text}")
+        return "\n".join(parts)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=389)
+    conversations = [make_conversation(rng) for _ in range(count)]
+    mut messages = 0
+    mut prompts = 0
+    mut size = 0
+    mut longest = 0
+    mut archived = 0
+    mut checksum = 0
+    for conversation in conversations:
+        mut memory = Memory(
+            recent=[],
+            recent_tokens=0,
+            summary=[],
+            summary_tokens=0,
+            archive=Archive(messages=[], lengths=[], total_length=0, index={}),
+        )
+        for message in conversation:
+            memory.add(message)
+            if message.role == Role.User:
+                prompt = memory.prompt(message.text)
+                prompts += 1
+                size += prompt.byte_len()
+                longest = max(longest, count_tokens(prompt))
+                for word in prompt.split(" "):
+                    checksum = (checksum * 31 + word.byte_len()) % 1000000007
+        messages += conversation.len()
+        archived += memory.archive.messages.len()
+        for byte in memory.prompt("").to_bytes():
+            checksum = (checksum * 31 + byte as int64) % 1000000007
+    print(
+        f"conversation_memory conversations={count} messages={messages} prompts={prompts} bytes={size} longest={longest} archived={archived} checksum={checksum}"
+    )

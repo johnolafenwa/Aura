@@ -1,0 +1,164 @@
+# Updates a transformer's worth of parameter lists with AdamW, as training does after
+# each batch: clip the slopes, follow a warm-up schedule, decay the weights, take a step.
+import math
+import sys
+import time
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+class Parameter:
+    values: list[float32]
+    slopes: list[float32]
+    # Running means of the slopes and of their squares.
+    means: list[float32]
+    squares: list[float32]
+    # Only matrices shrink a little each step.
+    decays: bool
+    # The best values, and how steep the way to them is.
+    targets: list[float32]
+    steepness: float32
+
+    # Works out the slopes of 0.5 * steepness * distance^2 and returns the loss.
+    def backward(mut self) -> float64:
+        mut loss = 0.0
+        for i in range(self.values.len()):
+            distance = self.values[i] - self.targets[i]
+            slope = self.steepness * distance
+            self.slopes[i] = slope
+            loss += 0.5 * ((slope * distance) as float64)
+        return loss
+
+    def slope_square(self) -> float64:
+        mut total = 0.0
+        for slope in self.slopes:
+            total += (slope as float64) * (slope as float64)
+        return total
+
+    def scale_slopes(mut self, factor: float32):
+        for i in range(self.slopes.len()):
+            self.slopes[i] *= factor
+
+
+def make_parameter(size: int64, decays: bool, rng: mut Rng) -> Parameter:
+    values = [(rng.unit() - 0.5) as float32 for _ in range(size)]
+    targets = [(rng.unit() * 2.0 - 1.0) as float32 for _ in range(size)]
+    return Parameter(
+        values=values,
+        slopes=[0.0 as float32 for _ in range(size)],
+        means=[0.0 as float32 for _ in range(size)],
+        squares=[0.0 as float32 for _ in range(size)],
+        decays=decays,
+        targets=targets,
+        steepness=(0.01 + rng.unit() * 0.2) as float32,
+    )
+
+
+# The lists of a transformer: a table of tokens, then for each layer the attention and
+# feed-forward matrices with their biases and norms.
+def make_parameters(width: int64, layers: int64, rng: mut Rng) -> list[Parameter]:
+    mut parameters = [make_parameter(200 * width, true, rng)]
+    for _ in range(layers):
+        for size in [width * width, width * width, width * width, width * width]:
+            parameters.append(make_parameter(size, true, rng))
+            parameters.append(make_parameter(width, false, rng))
+        parameters.append(make_parameter(4 * width * width, true, rng))
+        parameters.append(make_parameter(4 * width, false, rng))
+        parameters.append(make_parameter(4 * width * width, true, rng))
+        parameters.append(make_parameter(width, false, rng))
+    return parameters
+
+
+class AdamW:
+    first: float64
+    second: float64
+    epsilon: float64
+    decay: float64
+
+    # `count` is the number of this step, from 1.
+    def step(self, parameter: mut Parameter, speed: float64, count: int64):
+        mean_share = (1.0 - self.first) as float32
+        square_share = (1.0 - self.second) as float32
+        kept_square = self.second as float32
+        # Both means start at zero, so early ones are too small.
+        reach = (speed / (1.0 - self.first ** count.to_float())) as float32
+        spread = (1.0 / math.sqrt(1.0 - self.second ** count.to_float())) as float32
+        epsilon = self.epsilon as float32
+        kept = (
+            1.0 - speed * self.decay
+        ) as float32 if parameter.decays else 1.0 as float32
+        for i in range(parameter.values.len()):
+            slope = parameter.slopes[i]
+            mean = parameter.means[i] + mean_share * (slope - parameter.means[i])
+            square = kept_square * parameter.squares[i] + square_share * slope * slope
+            parameter.means[i] = mean
+            parameter.squares[i] = square
+            size = (math.sqrt(square as float64) as float32) * spread + epsilon
+            value = parameter.values[i]
+            parameter.values[i] = value * kept - reach * mean / size
+
+
+# Rises in a line, then falls along half a cosine.
+def speed_at(step: int64, steps: int64) -> float64:
+    warm_up = max(steps // 10, 1)
+    if step <= warm_up:
+        return 0.02 * step.to_float() / warm_up.to_float()
+    done = (step - warm_up).to_float() / (steps - warm_up).to_float()
+    return 0.01 * (1.0 + math.cos(math.pi * done)) + 0.0002
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    width = to_int(sys.args()[0])
+    layers = to_int(sys.args()[1])
+    steps = to_int(sys.args()[2])
+    mut rng = Rng(state=20011)
+    mut parameters = make_parameters(width, layers, rng)
+    optimizer = AdamW(first=0.9, second=0.999, epsilon=0.00000001, decay=0.01)
+    started = time.monotonic()
+    mut first_loss = 0.0
+    mut loss = 0.0
+    mut clipped = 0
+    for step in range(1, steps + 1):
+        loss = 0.0
+        mut square = 0.0
+        for parameter in mut parameters:
+            loss += parameter.backward()
+            square += parameter.slope_square()
+        if step == 1:
+            first_loss = loss
+        factor = 1.0 / (math.sqrt(square) + 0.000001)
+        if factor < 1.0:
+            clipped += 1
+            for parameter in mut parameters:
+                parameter.scale_slopes(factor as float32)
+        for parameter in mut parameters:
+            optimizer.step(parameter, speed_at(step, steps), step)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    mut count = 0
+    mut size = 0.0
+    for parameter in parameters:
+        count += parameter.values.len()
+        for value in parameter.values:
+            size += (value as float64) * (value as float64)
+    print(
+        f"adamw_steps lists={parameters.len()} numbers={count} steps={steps} clipped={clipped} first={first_loss:.3f} last={loss:.4f} size={size / count.to_float():.6f}"
+    )

@@ -1,0 +1,184 @@
+# Describes a cloud of points as a mix of a few normal distributions, each with its own
+# middle, width and tilt. Finds them by expectation-maximisation.
+import math
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+# Numbers between -scale / 2 and scale / 2.
+def random_array(shape: list[int64], scale: float64, rng: mut Rng) -> Array[float64]:
+    mut count = 1
+    for size in shape:
+        count *= size
+    return Array[float64].from_list(
+        [(rng.unit() - 0.5) * scale for _ in range(count)],
+        shape,
+    )
+
+
+# Each group has a middle, and a matrix that stretches and turns its points.
+def make_points(
+    count: int64,
+    size: int64,
+    groups: int64,
+    rng: mut Rng,
+) -> Array[float64]:
+    middles = random_array([groups, size], 12.0, rng)
+    stretches = [random_array([size, size], 4.0, rng) for _ in range(groups)]
+    mut points = random_array([count, size], 2.0, rng)
+    for row in range(count):
+        limit = 1 + rng.next() % groups
+        group = rng.next() % limit
+        points[row, :] = points[row:row + 1, :].matmul(stretches[group])[
+            0,
+            :,
+        ] + middles[group, :]
+    return points
+
+
+# The lower triangle L with L times its transpose equal to `a`.
+def cholesky(a: Array[float64]) -> Array[float64]:
+    size = a.shape()[0]
+    mut lower = Array[float64].zeros([size, size])
+    for i in range(size):
+        for j in range(i + 1):
+            mut total = a[i, j]
+            for k in range(j):
+                total -= lower[i, k] * lower[j, k]
+            value = math.sqrt(total) if i == j else total / lower[j, j]
+            lower[i, j] = value
+    return lower
+
+
+# The inverse of a lower triangle.
+def invert(lower: Array[float64]) -> Array[float64]:
+    size = lower.shape()[0]
+    mut inverse = Array[float64].zeros([size, size])
+    for column in range(size):
+        inverse[column, column] = 1.0 / lower[column, column]
+        for i in range(column + 1, size):
+            mut total = 0.0
+            for k in range(column, i):
+                total -= lower[i, k] * inverse[k, column]
+            inverse[i, column] = total / lower[i, i]
+    return inverse
+
+
+class Normal:
+    share: float64
+    middle: Array[float64]
+    # How the numbers of a point vary together.
+    spread: Array[float64]
+
+    # The logarithm of the share times the density at every point.
+    def log_density(self, points: Array[float64]) -> Array[float64]:
+        size = self.middle.len()
+        lower = cholesky(self.spread)
+        mut log_size = 0.0
+        for i in range(size):
+            log_size += math.log(lower[i, i])
+        steps = (points - self.middle).matmul(invert(lower).transpose())
+        top = math.log(self.share) - log_size - 0.5 * size.to_float() * math.log(
+            2.0 * math.pi
+        )
+        return (steps * steps).fast_sum(1) * -0.5 + top
+
+
+# How much every point belongs to every normal, and how well the mix fits on average.
+class Belongings:
+    parts: Array[float64]
+    fit: float64
+
+
+def expect(points: Array[float64], mix: list[Normal]) -> Belongings:
+    mut logs = Array[float64].zeros([points.shape()[0], mix.len()])
+    for group, normal in enumerate(mix):
+        logs[:, group] = normal.log_density(points)
+    peaks = logs.max(1).reshape([-1, 1])
+    powers = (logs - peaks).exp()
+    totals = powers.fast_sum(1).reshape([-1, 1])
+    fit = (totals.log() + peaks).mean()
+    return Belongings(parts=powers / totals, fit=fit)
+
+
+# Fits every normal to the points again, each point counted by how much it belongs to it.
+def maximise(points: Array[float64], parts: Array[float64]) -> list[Normal]:
+    count = points.shape()[0]
+    size = points.shape()[1]
+    mut mix: list[Normal] = []
+    for group in range(parts.shape()[1]):
+        weights = parts[:, group:group + 1].clone()
+        weight = weights.sum()
+        middle = (points * weights).fast_sum(0) / weight
+        gaps = points - middle
+        mut spread = (gaps * weights).transpose().matmul(gaps) / weight
+        # Keeps a normal from shrinking to a single point.
+        for i in range(size):
+            spread[i, i] += 0.000001
+        mix.append(
+            Normal(share=weight / count.to_float(), middle=middle, spread=spread)
+        )
+    return mix
+
+
+# Normals of the same round shape, each around one of the points.
+def start(points: Array[float64], groups: int64, rng: mut Rng) -> list[Normal]:
+    count = points.shape()[0]
+    size = points.shape()[1]
+    mut spread = Array[float64].zeros([size, size])
+    for i in range(size):
+        spread[i, i] = 9.0
+    return [
+        Normal(
+            share=1.0 / groups.to_float(),
+            middle=points[rng.next() % count, :].clone(),
+            spread=spread.clone(),
+        ) for _ in range(groups)
+    ]
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    size = to_int(sys.args()[1])
+    groups = to_int(sys.args()[2])
+    rounds = to_int(sys.args()[3])
+    mut rng = Rng(state=28019)
+    points = make_points(count, size, groups, rng)
+    mut mix = start(points, groups, rng)
+    mut fits: list[float64] = []
+    for _ in range(rounds):
+        found = expect(points, mix)
+        fits.append(found.fit)
+        mix = maximise(points, found.parts)
+    fits.append(expect(points, mix).fit)
+    mut least = 1.0
+    mut most = 0.0
+    mut width = 0.0
+    for normal in mix:
+        least = min(least, normal.share)
+        most = max(most, normal.share)
+        for i in range(size):
+            width += normal.share * normal.spread[i, i]
+    print(
+        f"gaussian_mixture points={count} size={size} groups={groups} rounds={rounds} first={fits[0]:.6f} last={fits[-1]:.6f} least={least:.5f} most={most:.5f} width={width:.5f}"
+    )

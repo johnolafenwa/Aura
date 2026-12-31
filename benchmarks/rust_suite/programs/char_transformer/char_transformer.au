@@ -1,0 +1,256 @@
+# Trains a transformer with one block to guess the next letter of a text. The slopes of
+# every step are written out by hand.
+import math
+import sys
+import time
+
+LETTERS = 27
+LENGTH = 32
+HEADS = 4
+SPEED: float32 = 0.2
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+# Numbers between -scale / 2 and scale / 2.
+def random_array(shape: list[int64], scale: float64, rng: mut Rng) -> Array[float32]:
+    mut count = 1
+    for size in shape:
+        count *= size
+    mut values = list[float32].with_capacity(count)
+    for _ in range(count):
+        values.append(((rng.unit() - 0.5) * scale) as float32)
+    return Array[float32].from_list(values, shape)
+
+
+# A text of made-up words. Letter 0 is the space.
+def make_text(count: int64, rng: mut Rng) -> list[int64]:
+    mut words: list[list[int64]] = []
+    for _ in range(60):
+        words.append([1 + rng.next() % 26 for _letter in range(2 + rng.next() % 5)])
+    mut text: list[int64] = []
+    while text.len() < count:
+        text.extend(words[rng.next() % (1 + rng.next() % 60)].copy())
+        text.append(0)
+    return text
+
+
+class Normal:
+    values: Array[float32]
+    spread: Array[float32]
+
+
+# Gives every row a mean of 0 and a spread of 1. Array has sqrt for float64 only.
+def normalise(x: Array[float32]) -> Normal:
+    width = x.shape()[1].to_float() as float32
+    centered = x - (x.fast_sum(1) / width).reshape([-1, 1])
+    variance = (centered * centered).fast_sum(1) / width + 0.00001
+    spread = ((variance as Array[float64]).sqrt() as Array[float32]).reshape([-1, 1])
+    return Normal(values=centered / spread, spread=spread)
+
+
+def normalise_back(normal: Normal, slope: Array[float32]) -> Array[float32]:
+    width = slope.shape()[1].to_float() as float32
+    mean = (slope.fast_sum(1) / width).reshape([-1, 1])
+    along = ((slope * normal.values).fast_sum(1) / width).reshape([-1, 1])
+    return (slope - mean - normal.values * along) / normal.spread
+
+
+# Softmax over the last axis. Array has exp for float64 only.
+def softmax(scores: Array[float32]) -> Array[float32]:
+    mut kept = scores.shape()
+    kept[-1] = 1
+    shifted = scores - scores.max(-1).reshape(kept)
+    weights = (shifted as Array[float64]).exp() as Array[float32]
+    return weights / weights.fast_sum(-1).reshape(kept)
+
+
+# From [token, width] to [text, head, token, width / HEADS], and back.
+def split_heads(x: Array[float32]) -> Array[float32]:
+    return x.reshape([-1, LENGTH, HEADS, x.shape()[1] // HEADS]).permute([0, 2, 1, 3])
+
+
+def join_heads(x: Array[float32]) -> Array[float32]:
+    return x.permute([0, 2, 1, 3]).reshape([-1, HEADS * x.shape()[3]])
+
+
+def flip(x: Array[float32]) -> Array[float32]:
+    return x.permute([0, 1, 3, 2])
+
+
+# weight -= SPEED * inputs turned * slope
+def learn(weight: mut Array[float32], inputs: Array[float32], slope: Array[float32]):
+    weight[:, :] -= inputs.transpose().matmul(slope) * SPEED
+
+
+class Transformer:
+    letters: Array[float32]
+    places: Array[float32]
+    query: Array[float32]
+    key: Array[float32]
+    value: Array[float32]
+    output: Array[float32]
+    widen: Array[float32]
+    bias: Array[float32]
+    narrow: Array[float32]
+    scores: Array[float32]
+
+    # One step of training on a batch of letters. Returns the mean loss.
+    def train(
+        mut self,
+        inputs: list[int64],
+        targets: list[int64],
+        allowed: Array[bool],
+    ) -> float64:
+        rows = inputs.len()
+        width = self.letters.shape()[1]
+        mut x0 = Array[float32].zeros([rows, width])
+        for row in range(rows):
+            for column in range(width):
+                x0[row, column] = (
+                    self.letters[inputs[row], column] + self.places[
+                        row % LENGTH,
+                        column,
+                    ]
+                )
+        n1 = normalise(x0)
+        q = split_heads(n1.values.matmul(self.query))
+        k = split_heads(n1.values.matmul(self.key))
+        v = split_heads(n1.values.matmul(self.value))
+        scale = (1.0 / math.sqrt((width // HEADS).to_float())) as float32
+        raw = q.matmul(flip(k)) * scale
+        attention = softmax(allowed.choose(raw, (-math.inf) as float32))
+        mixed = join_heads(attention.matmul(v))
+        x1 = x0 + mixed.matmul(self.output)
+        n2 = normalise(x1)
+        hidden = (n2.values.matmul(self.widen) + self.bias).maximum(0.0)
+        x2 = x1 + hidden.matmul(self.narrow)
+        n3 = normalise(x2)
+        chances = softmax(n3.values.matmul(self.scores))
+
+        mut loss = 0.0
+        mut d_scores = chances.clone()
+        for row in range(rows):
+            loss -= math.log(chances[row, targets[row]] as float64)
+            d_scores[row, targets[row]] -= 1.0
+        d_scores = d_scores / (rows.to_float() as float32)
+        d_n3 = d_scores.matmul(self.scores.transpose())
+        d_x2 = normalise_back(n3, d_n3)
+        active = hidden.greater(0.0)
+        d_hidden = active.choose(d_x2.matmul(self.narrow.transpose()), 0.0)
+        d_n2 = d_hidden.matmul(self.widen.transpose())
+        back2 = normalise_back(n2, d_n2)
+        d_x1 = d_x2 + back2
+        d_mixed = split_heads(d_x1.matmul(self.output.transpose()))
+        d_v = join_heads(flip(attention).matmul(d_mixed))
+        d_attention = d_mixed.matmul(flip(v))
+        mut kept = attention.shape()
+        kept[-1] = 1
+        average = (attention * d_attention).fast_sum(-1).reshape(kept)
+        d_raw = attention * (d_attention - average) * scale
+        d_q = join_heads(d_raw.matmul(k))
+        d_k = join_heads(flip(d_raw).matmul(q))
+        d_n1 = d_q.matmul(self.query.transpose()) + d_k.matmul(
+            self.key.transpose()
+        ) + d_v.matmul(self.value.transpose())
+        back1 = normalise_back(n1, d_n1)
+        d_x0 = d_x1 + back1
+
+        learn(self.scores, n3.values, d_scores)
+        learn(self.narrow, hidden, d_x2)
+        learn(self.widen, n2.values, d_hidden)
+        self.bias = self.bias - d_hidden.fast_sum(0).reshape([1, -1]) * SPEED
+        learn(self.output, mixed, d_x1)
+        learn(self.query, n1.values, d_q)
+        learn(self.key, n1.values, d_k)
+        learn(self.value, n1.values, d_v)
+        for row in range(rows):
+            for column in range(width):
+                change = SPEED * d_x0[row, column]
+                self.letters[inputs[row], column] -= change
+                self.places[row % LENGTH, column] -= change
+        return loss / rows.to_float()
+
+    def size(self) -> float64:
+        mut total = 0.0
+        for part in [
+            self.letters.clone(),
+            self.places.clone(),
+            self.query.clone(),
+            self.key.clone(),
+            self.value.clone(),
+            self.output.clone(),
+            self.widen.clone(),
+            self.bias.clone(),
+            self.narrow.clone(),
+            self.scores.clone(),
+        ]:
+            total += (part * part).mean() * part.len().to_float()
+        return total
+
+
+def make_transformer(width: int64, rng: mut Rng) -> Transformer:
+    scale = 3.4 / math.sqrt(width.to_float())
+    return Transformer(
+        letters=random_array([LETTERS, width], 2.0, rng),
+        places=random_array([LENGTH, width], 1.0, rng),
+        query=random_array([width, width], scale, rng),
+        key=random_array([width, width], scale, rng),
+        value=random_array([width, width], scale, rng),
+        output=random_array([width, width], scale, rng),
+        widen=random_array([width, 4 * width], scale, rng),
+        bias=Array[float32].zeros([1, 4 * width]),
+        narrow=random_array([4 * width, width], 0.5 * scale, rng),
+        scores=random_array([width, LETTERS], scale, rng),
+    )
+
+
+# true where the column is not after the row.
+def causal_mask(length: int64) -> Array[bool]:
+    mut allowed = Array[bool].full([length, length], false)
+    for row in range(length):
+        allowed[row, :row + 1] = true
+    return allowed
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    width = to_int(sys.args()[0])
+    batch = to_int(sys.args()[1])
+    steps = to_int(sys.args()[2])
+    mut rng = Rng(state=21013)
+    text = make_text(20000, rng)
+    mut model = make_transformer(width, rng)
+    started = time.monotonic()
+    allowed = causal_mask(LENGTH)
+    mut losses: list[float64] = []
+    for _ in range(steps):
+        mut inputs: list[int64] = []
+        mut targets: list[int64] = []
+        for _text in range(batch):
+            start = rng.next() % (20000 - LENGTH - 1)
+            inputs.extend(text[start:start + LENGTH])
+            targets.extend(text[start + 1:start + LENGTH + 1])
+        losses.append(model.train(inputs, targets, allowed))
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    print(
+        f"char_transformer width={width} batch={batch} steps={steps} first={losses[0]:.4f} last={losses[-1]:.3f} mean={sum(losses) / steps.to_float():.3f} size={model.size():.1f}"
+    )

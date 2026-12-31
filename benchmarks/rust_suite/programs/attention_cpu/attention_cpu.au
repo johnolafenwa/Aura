@@ -1,0 +1,113 @@
+# Runs layers of multi-head attention over a batch of token vectors. Each token looks
+# only at itself and the tokens before it.
+import math
+import sys
+import time
+
+HEADS = 8
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+# Numbers between -scale / 2 and scale / 2.
+def random_array(shape: list[int64], scale: float64, rng: mut Rng) -> Array[float32]:
+    mut count = 1
+    for size in shape:
+        count *= size
+    mut values = list[float32].with_capacity(count)
+    for _ in range(count):
+        values.append(((rng.unit() - 0.5) * scale) as float32)
+    return Array[float32].from_list(values, shape)
+
+
+class Attention:
+    query: Array[float32]
+    key: Array[float32]
+    value: Array[float32]
+    output: Array[float32]
+
+    def forward(self, x: Array[float32], allowed: Array[bool]) -> Array[float32]:
+        shape = x.shape()
+        size = shape[2] // HEADS
+        q = split_heads(x.matmul(self.query))
+        k = split_heads(x.matmul(self.key))
+        v = split_heads(x.matmul(self.value))
+        scale = (1.0 / math.sqrt(size.to_float())) as float32
+        scores = q.matmul(k.permute([0, 1, 3, 2])) * scale
+        weights = softmax(allowed.choose(scores, (-math.inf) as float32))
+        joined = weights.matmul(v).permute([0, 2, 1, 3]).reshape(shape)
+        return joined.matmul(self.output)
+
+
+# From [batch, token, width] to [batch, head, token, width / HEADS].
+def split_heads(x: Array[float32]) -> Array[float32]:
+    shape = x.shape()
+    return x.reshape([shape[0], shape[1], HEADS, shape[2] // HEADS]).permute(
+        [0, 2, 1, 3]
+    )
+
+
+# Softmax over the last axis. Array has exp for float64 only.
+def softmax(scores: Array[float32]) -> Array[float32]:
+    mut kept = scores.shape()
+    kept[-1] = 1
+    shifted = scores - scores.max(-1).reshape(kept)
+    weights = (shifted as Array[float64]).exp() as Array[float32]
+    return weights / weights.fast_sum(-1).reshape(kept)
+
+
+# true where the column is not after the row.
+def causal_mask(length: int64) -> Array[bool]:
+    mut allowed = Array[bool].full([length, length], false)
+    for row in range(length):
+        allowed[row, :row + 1] = true
+    return allowed
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    batch = to_int(sys.args()[0])
+    length = to_int(sys.args()[1])
+    width = to_int(sys.args()[2])
+    layers = to_int(sys.args()[3])
+    mut rng = Rng(state=5519)
+    scale = 3.0 / math.sqrt(width.to_float())
+    mut blocks: list[Attention] = []
+    for _ in range(layers):
+        blocks.append(
+            Attention(
+                query=random_array([width, width], scale, rng),
+                key=random_array([width, width], scale, rng),
+                value=random_array([width, width], scale, rng),
+                output=random_array([width, width], scale, rng),
+            )
+        )
+    mut x = random_array([batch, length, width], 4.0, rng)
+    started = time.monotonic()
+    allowed = causal_mask(length)
+    for block in blocks:
+        change = block.forward(x, allowed)
+        x = x + change
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    last = x[:, -1, :]
+    print(
+        f"attention_cpu tokens={batch * length} width={width} layers={layers} size={(x * x).mean():.4f} last={(last * last).mean():.4f} peak={x.abs().max() as float64:.3f}"
+    )

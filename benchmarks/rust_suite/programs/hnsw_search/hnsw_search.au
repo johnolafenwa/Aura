@@ -1,0 +1,226 @@
+# Builds a layered graph of close vectors (HNSW) and finds the nearest ones for each
+# question with a walk through the graph.
+#
+# Each vector is linked to close vectors that lie in different directions. The upper
+# layers hold fewer vectors, so a walk starts with long steps. The answers are compared
+# with an exact search. The numbers are whole, as in vectors stored with 8 bits.
+import sys
+from collections import Heap
+
+TOP = 10
+# Links of a vector in the upper layers. The lowest layer has twice as many.
+LINKS = 12
+# How many close vectors a walk keeps while it builds the graph.
+BUILD_WIDTH = 60
+TOPICS = 200
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A whole number between -limit and limit.
+    def step(mut self, limit: int64) -> int64:
+        return self.next() % (2 * limit + 1) - limit
+
+
+# A vector and its distance from the one that is looked for.
+copy class Near:
+    far: int64
+    id: int64
+
+
+impl Ord for Near
+
+
+class Graph:
+    vectors: Array[float32]
+    # The links of each vector in each of its layers.
+    links: list[list[list[int64]]]
+    top: int64
+    entry: int64
+
+    # Adds the next vector, which has this many layers above the lowest.
+    def add(mut self, id: int64, height: int64):
+        self.links.append([[] for _ in range(height + 1)])
+        if id == 0:
+            self.top = height
+            return
+        vector = self.vectors[id, :].clone()
+        mut start = self.descend(vector, height)
+        for layer in range(min(height, self.top), -1, -1):
+            nearest = self.walk(vector, start, BUILD_WIDTH, layer)
+            chosen = choose(self.vectors, nearest, LINKS)
+            for near in chosen:
+                self.links[id][layer].append(near.id)
+                self.links[near.id][layer].append(id)
+                self.trim(near.id, layer)
+            start = nearest[0]
+        if height > self.top:
+            self.top = height
+            self.entry = id
+
+    # Drops links of a vector that has too many.
+    def trim(mut self, id: int64, layer: int64):
+        limit = 2 * LINKS if layer == 0 else LINKS
+        if self.links[id][layer].len() <= limit:
+            return
+        vector = self.vectors[id, :].clone()
+        mut linked: list[Near] = []
+        for other in self.links[id][layer]:
+            linked.append(Near(far=distance(self.vectors, other, vector), id=other))
+        linked.sort()
+        kept = [near.id for near in choose(self.vectors, linked, limit)]
+        self.links[id][layer] = kept
+
+    # Goes from the top to the layer above this one, always to the closest neighbor.
+    def descend(self, vector: Array[float32], height: int64) -> Near:
+        far = distance(self.vectors, self.entry, vector)
+        mut best = Near(far=far, id=self.entry)
+        for layer in range(self.top, height, -1):
+            mut is_better = true
+            while is_better:
+                is_better = false
+                for id in self.links[best.id][layer].copy():
+                    near = Near(far=distance(self.vectors, id, vector), id=id)
+                    if near < best:
+                        best = near
+                        is_better = true
+        return best
+
+    # Follows links from close vectors until none of them can improve the result.
+    # Gives the closest vectors, best first.
+    def walk(
+        self,
+        vector: Array[float32],
+        start: Near,
+        width: int64,
+        layer: int64,
+    ) -> list[Near]:
+        mut seen: set[int64] = {start.id}
+        mut waiting = Heap[Near]()
+        waiting.push(start)
+        mut best = [start]
+        while waiting.len() > 0:
+            near = waiting.pop()
+            if best.len() == width and near > best[width - 1]:
+                break
+            for id in self.links[near.id][layer]:
+                if id in seen:
+                    continue
+                seen.add(id)
+                next = Near(far=distance(self.vectors, id, vector), id=id)
+                if best.len() < width or next < best[width - 1]:
+                    waiting.push(next)
+                    offer(best, width, next)
+        return best
+
+
+# Picks close vectors, but skips those that are closer to a picked one.
+def choose(vectors: Array[float32], nearest: list[Near], limit: int64) -> list[Near]:
+    mut chosen: list[Near] = []
+    for near in nearest:
+        if chosen.len() == limit:
+            break
+        vector = vectors[near.id, :]
+        mut is_new_direction = true
+        for other in chosen:
+            if distance(vectors, other.id, vector) < near.far:
+                is_new_direction = false
+                break
+        if is_new_direction:
+            chosen.append(near)
+    return chosen
+
+
+# Keeps the closest vectors in order.
+def offer(best: mut list[Near], limit: int64, near: Near):
+    if best.len() == limit and near >= best[limit - 1]:
+        return
+    mut place = best.len()
+    while place > 0 and near < best[place - 1]:
+        place -= 1
+    best.insert(place, near)
+    if best.len() > limit:
+        best.pop()
+
+
+# The squared distance between a row and a vector.
+def distance(vectors: Array[float32], row: int64, vector: Array[float32]) -> int64:
+    mut total: float32 = 0.0
+    for i in range(vector.len()):
+        gap = vectors[row, i] - vector[i]
+        total += gap * gap
+    return total as int64
+
+
+# Vectors that lie around some topics.
+def make_vectors(
+    count: int64,
+    dim: int64,
+    topics: list[int64],
+    rng: mut Rng,
+) -> Array[float32]:
+    mut values = list[float32].with_capacity(count * dim)
+    for _ in range(count):
+        topic = rng.next() % TOPICS
+        for i in range(dim):
+            value = topics[topic * dim + i] + rng.step(45)
+            values.append(value as float32)
+    return Array[float32].from_list(values, [count, dim])
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    dim = to_int(sys.args()[1])
+    width = to_int(sys.args()[2])
+    question_count = to_int(sys.args()[3])
+    mut rng = Rng(state=8301)
+    topics = [rng.step(60) for _ in range(TOPICS * dim)]
+    vectors = make_vectors(count, dim, topics, rng)
+    questions = make_vectors(question_count, dim, topics, rng)
+    mut graph = Graph(vectors=vectors, links=[], top=0, entry=0)
+    for id in range(count):
+        mut height = 0
+        while rng.next() % LINKS == 0:
+            height += 1
+        graph.add(id, height)
+    mut link_count = 0
+    for layers in graph.links:
+        link_count += layers[0].len()
+    mut found = 0
+    mut sum = 0
+    mut checksum = 0
+    for i in range(question_count):
+        question = questions[i, :]
+        best = graph.walk(question, graph.descend(question, 0), width, 0)[:TOP]
+        for near in best:
+            sum += near.far
+            checksum = (checksum * 31 + near.id) % 1000000007
+        if i % 10 == 0:
+            mut exact: list[Near] = []
+            for id in range(count):
+                offer(
+                    exact,
+                    TOP,
+                    Near(far=distance(graph.vectors, id, question), id=id),
+                )
+            for near in best:
+                if near.id in [other.id for other in exact]:
+                    found += 1
+    recall = found.to_float() / ((question_count + 9) // 10 * TOP).to_float()
+    print(
+        f"hnsw_search vectors={count} layers={graph.top + 1} links={link_count} questions={question_count} recall={recall:.4f} sum={sum} checksum={checksum}"
+    )
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1

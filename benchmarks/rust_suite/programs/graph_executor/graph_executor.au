@@ -1,0 +1,379 @@
+# Runs an image model that is stored as a graph of small steps, as ONNX Runtime does,
+# with all results in one block of memory that is planned before the first run.
+#
+# The plan finds when each result is last read, lets simple steps write over their
+# input, and gives the same place to results that are never needed together.
+import math
+import sys
+
+SIDE = 32
+CLASSES = 10
+
+
+enum Op:
+    Input
+    # A 1x1 or 3x3 filter with zeros around the image.
+    Conv
+    # A scale and a shift for each channel.
+    Normalize
+    Relu
+    # The largest of each 2x2 square.
+    Pool
+    Add
+    Concat
+    # The mean of each channel.
+    Mean
+    Linear
+    Softmax
+
+
+impl Eq for Op
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # Evenly spread numbers around a middle value.
+    def values(
+        mut self,
+        count: int64,
+        middle: float64,
+        spread: float64,
+    ) -> Array[float32]:
+        mut values = list[float32].with_capacity(count)
+        for _ in range(count):
+            unit = (self.next() % 2001 - 1000).to_float() / 1000.0
+            values.append((middle + unit * spread) as float32)
+        return Array[float32].from_list(values, [count])
+
+
+# The result of a node has channels * side * side numbers.
+class Node:
+    op: Op
+    inputs: list[int64]
+    channels: int64
+    side: int64
+    kernel: int64
+    weights: Array[float32]
+    bias: Array[float32]
+
+    def size(self) -> int64:
+        return self.channels * self.side * self.side
+
+
+class Graph:
+    nodes: list[Node]
+    rng: Rng
+
+    # Adds a step without weights.
+    def step(
+        mut self,
+        op: Op,
+        inputs: own list[int64],
+        channels: int64,
+        side: int64,
+    ) -> int64:
+        self.nodes.append(
+            Node(
+                op=op,
+                inputs=inputs,
+                channels=channels,
+                side=side,
+                kernel=0,
+                weights=Array[float32].zeros([0]),
+                bias=Array[float32].zeros([0]),
+            )
+        )
+        return self.nodes.len() - 1
+
+    def conv(mut self, input: int64, channels: int64, kernel: int64) -> int64:
+        side = self.nodes[input].side
+        reads = self.nodes[input].channels * kernel * kernel
+        spread = math.sqrt(6.0 / reads.to_float())
+        id = self.step(Op.Conv, [input], channels, side)
+        weights = self.rng.values(channels * reads, 0.0, spread)
+        bias = self.rng.values(channels, 0.0, 0.1)
+        self.nodes[id].weights = weights
+        self.nodes[id].bias = bias
+        self.nodes[id].kernel = kernel
+        return id
+
+    def normalize(mut self, input: int64) -> int64:
+        channels = self.nodes[input].channels
+        side = self.nodes[input].side
+        id = self.step(Op.Normalize, [input], channels, side)
+        weights = self.rng.values(channels, 0.7, 0.2)
+        bias = self.rng.values(channels, 0.0, 0.2)
+        self.nodes[id].weights = weights
+        self.nodes[id].bias = bias
+        return id
+
+    def relu(mut self, input: int64) -> int64:
+        channels = self.nodes[input].channels
+        side = self.nodes[input].side
+        return self.step(Op.Relu, [input], channels, side)
+
+    def linear(mut self, input: int64, channels: int64) -> int64:
+        reads = self.nodes[input].channels
+        id = self.step(Op.Linear, [input], channels, 1)
+        weights = self.rng.values(channels * reads, 0.0, 1.0)
+        bias = self.rng.values(channels, 0.0, 0.1)
+        self.nodes[id].weights = weights
+        self.nodes[id].bias = bias
+        return id
+
+
+# Makes a model with blocks that add their input, blocks with two branches, and
+# blocks that make the image smaller.
+def make_graph(blocks: int64, channels: int64) -> Graph:
+    mut graph = Graph(nodes=[], rng=Rng(state=7301))
+    image = graph.step(Op.Input, [], 3, SIDE)
+    stem = graph.conv(image, channels, 3)
+    mut x = graph.relu(stem)
+    for i in range(blocks):
+        side = graph.nodes[x].side
+        if i % 3 == 0:
+            first = graph.conv(x, channels, 3)
+            normed = graph.normalize(first)
+            active = graph.relu(normed)
+            second = graph.conv(active, channels, 3)
+            sum = graph.step(Op.Add, [x, second], channels, side)
+            x = graph.relu(sum)
+        elif i % 3 == 1:
+            left = graph.conv(x, channels // 4, 1)
+            right = graph.conv(x, channels - channels // 4, 3)
+            both = graph.step(Op.Concat, [left, right], channels, side)
+            normed = graph.normalize(both)
+            x = graph.relu(normed)
+        elif side > 4:
+            x = graph.step(Op.Pool, [x], channels, side // 2)
+    mean = graph.step(Op.Mean, [x], channels, 1)
+    scores = graph.linear(mean, CLASSES)
+    graph.step(Op.Softmax, [scores], CLASSES, 1)
+    return graph
+
+
+class Plan:
+    # The first place of each result.
+    starts: list[int64]
+    size: int64
+
+
+# Gives each result a place. Large results choose first and take the lowest gap that
+# is free for as long as they are needed.
+def plan_memory(nodes: list[Node]) -> Plan:
+    count = nodes.len()
+    mut last_use = list(range(count))
+    for i, node in enumerate(nodes):
+        for input in node.inputs:
+            last_use[input] = i
+    # Results that share a place belong to the first of them.
+    mut owner = list(range(count))
+    for i, node in enumerate(nodes):
+        if node.op == Op.Relu or node.op == Op.Normalize or node.op == Op.Softmax:
+            input = node.inputs[0]
+            if last_use[input] == i:
+                first = owner[input]
+                owner[i] = first
+    mut until = last_use.copy()
+    for i in range(count):
+        later = max(until[owner[i]], last_use[i])
+        until[owner[i]] = later
+
+    mut order = [(-nodes[i].size(), i) for i in range(count) if owner[i] == i]
+    order.sort()
+    mut starts = [0] * count
+    # The start and the node of each place given so far, lowest first.
+    mut placed: list[(int64, int64)] = []
+    mut size = 0
+    for _, i in order:
+        mut start = 0
+        for taken, other in placed:
+            if other <= until[i] and i <= until[other]:
+                if taken - start >= nodes[i].size():
+                    break
+                start = max(start, taken + nodes[other].size())
+        starts[i] = start
+        size = max(size, start + nodes[i].size())
+        placed.append((start, i))
+        placed.sort()
+    for i in range(count):
+        first = starts[owner[i]]
+        starts[i] = first
+    return Plan(starts=starts, size=size)
+
+
+def run(nodes: list[Node], plan: Plan, memory: mut Array[float32]):
+    for i, node in enumerate(nodes):
+        to = plan.starts[i]
+        if node.op == Op.Input:
+            continue
+        start = plan.starts[node.inputs[0]]
+        view input = nodes[node.inputs[0]]
+        match node.op:
+            case Op.Conv:
+                conv(node, input.channels, start, to, node.weights, node.bias, memory)
+            case Op.Normalize:
+                normalize(node, start, to, node.weights, node.bias, memory)
+            case Op.Relu:
+                for j in range(node.size()):
+                    value = max(memory[start + j], 0.0)
+                    memory[to + j] = value
+            case Op.Pool:
+                pool(node, start, to, memory)
+            case Op.Add:
+                other = plan.starts[node.inputs[1]]
+                for j in range(node.size()):
+                    value = memory[start + j] + memory[other + j]
+                    memory[to + j] = value
+            case Op.Concat:
+                other = plan.starts[node.inputs[1]]
+                for j in range(input.size()):
+                    value = memory[start + j]
+                    memory[to + j] = value
+                for j in range(input.size(), node.size()):
+                    value = memory[other + j - input.size()]
+                    memory[to + j] = value
+            case Op.Mean:
+                area = input.side * input.side
+                for channel in range(node.channels):
+                    mut total: float32 = 0.0
+                    for j in range(area):
+                        total += memory[start + channel * area + j]
+                    memory[to + channel] = total / (area as float32)
+            case Op.Linear:
+                linear(node, input.channels, start, to, node.weights, node.bias, memory)
+            case _:
+                softmax(node.channels, start, to, memory)
+
+
+def conv(
+    node: Node,
+    channels: int64,
+    start: int64,
+    to: int64,
+    weights: Array[float32],
+    bias: Array[float32],
+    memory: mut Array[float32],
+):
+    side = node.side
+    kernel = node.kernel
+    mut next_weight = 0
+    for out in range(node.channels):
+        out_start = to + out * side * side
+        for j in range(side * side):
+            memory[out_start + j] = bias[out]
+        for channel in range(channels):
+            in_start = start + channel * side * side
+            for down in range(-(kernel // 2), kernel // 2 + 1):
+                for right in range(-(kernel // 2), kernel // 2 + 1):
+                    weight = weights[next_weight]
+                    next_weight += 1
+                    for y in range(max(0, -down), min(side, side - down)):
+                        out_row = out_start + y * side
+                        in_row = in_start + (y + down) * side + right
+                        for x in range(max(0, -right), min(side, side - right)):
+                            value = memory[in_row + x]
+                            memory[out_row + x] += weight * value
+
+
+def normalize(
+    node: Node,
+    start: int64,
+    to: int64,
+    weights: Array[float32],
+    bias: Array[float32],
+    memory: mut Array[float32],
+):
+    area = node.side * node.side
+    for channel in range(node.channels):
+        for j in range(channel * area, (channel + 1) * area):
+            value = memory[start + j] * weights[channel] + bias[channel]
+            memory[to + j] = value
+
+
+def pool(node: Node, start: int64, to: int64, memory: mut Array[float32]):
+    side = node.side
+    for channel in range(node.channels):
+        for y in range(side):
+            above = start + (channel * side + y) * 4 * side
+            below = above + 2 * side
+            out = to + (channel * side + y) * side
+            for x in range(side):
+                top = max(memory[above + 2 * x], memory[above + 2 * x + 1])
+                bottom = max(memory[below + 2 * x], memory[below + 2 * x + 1])
+                memory[out + x] = max(top, bottom)
+
+
+def linear(
+    node: Node,
+    count: int64,
+    start: int64,
+    to: int64,
+    weights: Array[float32],
+    bias: Array[float32],
+    memory: mut Array[float32],
+):
+    for row in range(node.channels):
+        mut total = bias[row]
+        for column in range(count):
+            total += weights[row * count + column] * memory[start + column]
+        memory[to + row] = total
+
+
+def softmax(count: int64, start: int64, to: int64, memory: mut Array[float32]):
+    mut largest = memory[start]
+    for i in range(count):
+        largest = max(largest, memory[start + i])
+    mut total = 0.0
+    for i in range(count):
+        power = math.exp((memory[start + i] - largest) as float64)
+        memory[to + i] = power as float32
+        total += power
+    for i in range(count):
+        memory[to + i] /= total as float32
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    requests = to_int(sys.args()[0])
+    blocks = to_int(sys.args()[1])
+    channels = to_int(sys.args()[2])
+    graph = make_graph(blocks, channels)
+    plan = plan_memory(graph.nodes)
+    mut separate = 0
+    mut checksum = 0
+    for i, node in enumerate(graph.nodes):
+        separate += node.size()
+        checksum = (checksum * 31 + plan.starts[i]) % 1000000007
+    mut memory = Array[float32].zeros([plan.size])
+    mut rng = Rng(state=7302)
+    image = plan.starts[0]
+    answer = plan.starts[graph.nodes.len() - 1]
+    mut sure = 0.0
+    for _ in range(requests):
+        pixels = rng.values(3 * SIDE * SIDE, 0.0, 1.0)
+        for i in range(pixels.len()):
+            memory[image + i] = pixels[i]
+        run(graph.nodes, plan, memory)
+        mut best = 0
+        for i in range(CLASSES):
+            if memory[answer + i] > memory[answer + best]:
+                best = i
+        sure += memory[answer + best] as float64
+        checksum = (checksum * 31 + best) % 1000000007
+    print(
+        f"graph_executor requests={requests} nodes={graph.nodes.len()} planned={plan.size} separate={separate} sure={sure:.4f} checksum={checksum}"
+    )

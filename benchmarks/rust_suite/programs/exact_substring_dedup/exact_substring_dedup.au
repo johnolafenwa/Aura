@@ -1,0 +1,160 @@
+# Removes passages of 50 tokens or more that appeared earlier in a training set.
+#
+# A rolling hash moves over every window of 50 tokens. A window whose hash is known
+# is compared with the place it was first seen, and its tokens are dropped if equal.
+import sys
+
+WINDOW = 50
+PRIME = 2147483647
+FIRST_BASE = 1000003
+SECOND_BASE = 754974721
+SHORTEST = 20
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def make_tokens(count: int64, rng: mut Rng) -> list[int64]:
+    return [rng.next() % (1 + rng.next() % 32000) for _ in range(count)]
+
+
+# Some documents hold a notice that many share, and some quote an earlier document.
+def make_documents(count: int64, rng: mut Rng) -> list[list[int64]]:
+    mut notices: list[list[int64]] = []
+    for _ in range(24):
+        length = 40 + rng.next() % 160
+        notices.append(make_tokens(length, rng))
+    mut documents: list[list[int64]] = []
+    for i in range(count):
+        opening = 1 + rng.next() % 200
+        mut tokens = make_tokens(opening, rng)
+        style = rng.next() % 10
+        if style < 2:
+            tokens.extend(notices[rng.next() % 24].copy())
+        elif style < 5 and i > 0:
+            view source = documents[rng.next() % i]
+            start = rng.next() % source.len()
+            end = min(source.len(), start + rng.next() % 200)
+            tokens.extend(source[start:end])
+        ending = 1 + rng.next() % 200
+        tokens.extend(make_tokens(ending, rng))
+        documents.append(tokens)
+    return documents
+
+
+# Hashes a window as a number in some base, modulo a prime.
+class RollingHash:
+    base: int64
+    # The weight of the token that leaves the window.
+    top: int64
+    value: int64
+
+    def push(mut self, token: int64):
+        self.value = (self.value * self.base + token) % PRIME
+
+    def roll(mut self, leaving: int64, entering: int64):
+        rest = (self.value - leaving * self.top) % PRIME
+        self.value = (rest * self.base + entering) % PRIME
+
+
+def rolling_hash(base: int64) -> RollingHash:
+    mut top = 1
+    for _ in range(WINDOW - 1):
+        top = top * base % PRIME
+    return RollingHash(base=base, top=top, value=0)
+
+
+copy class Place:
+    document: int64
+    start: int64
+
+
+def same_window(
+    left: list[int64],
+    left_start: int64,
+    right: list[int64],
+    right_start: int64,
+) -> bool:
+    for i in range(WINDOW):
+        if left[left_start + i] != right[right_start + i]:
+            return false
+    return true
+
+
+# Returns which tokens of a document belong to a window seen before, and records new windows.
+def find_repeats(
+    documents: list[list[int64]],
+    document: int64,
+    seen: mut dict[int64, Place],
+) -> list[bool]:
+    view tokens = documents[document]
+    mut repeated = [false] * tokens.len()
+    if tokens.len() < WINDOW:
+        return repeated
+    mut first = rolling_hash(FIRST_BASE)
+    mut second = rolling_hash(SECOND_BASE)
+    for i in range(WINDOW):
+        first.push(tokens[i])
+        second.push(tokens[i])
+    # Everything before this place is marked already.
+    mut marked = 0
+    for start in range(tokens.len() - WINDOW + 1):
+        if start > 0:
+            first.roll(tokens[start - 1], tokens[start + WINDOW - 1])
+            second.roll(tokens[start - 1], tokens[start + WINDOW - 1])
+        key = first.value * PRIME + second.value
+        match seen.lookup(key):
+            case Lookup.Found(place):
+                if same_window(documents[place.document], place.start, tokens, start):
+                    for i in range(max(marked, start), start + WINDOW):
+                        repeated[i] = true
+                    marked = start + WINDOW
+            case Lookup.Missing:
+                seen[key] = Place(document=document, start=start)
+    return repeated
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=347)
+    documents = make_documents(count, rng)
+    mut seen: dict[int64, Place] = {}
+    mut tokens = 0
+    mut spans = 0
+    mut removed = 0
+    mut kept: list[list[int64]] = []
+    for document in range(count):
+        repeated = find_repeats(documents, document, seen)
+        view source = documents[document]
+        tokens += source.len()
+        mut rest: list[int64] = []
+        for i in range(source.len()):
+            if not repeated[i]:
+                rest.append(source[i])
+            elif i == 0 or not repeated[i - 1]:
+                spans += 1
+        removed += source.len() - rest.len()
+        if rest.len() >= SHORTEST:
+            kept.append(rest)
+    mut checksum = 0
+    for rest in kept:
+        for token in rest:
+            checksum = (checksum * 31 + token) % 1000000007
+        checksum = (checksum * 31 + rest.len()) % 1000000007
+    print(
+        f"exact_substring_dedup documents={count} tokens={tokens} windows={seen.len()} spans={spans} removed={removed} kept={kept.len()} checksum={checksum}"
+    )

@@ -1,0 +1,107 @@
+# Runs quantized layers, as small devices do: int8 numbers times int8 weights, summed in
+# int32, then scaled back to int8 with whole-number arithmetic.
+import math
+import sys
+import time
+
+SHIFT = 24
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Layer:
+    inputs: int64
+    outputs: int64
+    # One row of `inputs` weights for each output.
+    weights: list[int8]
+    bias: list[int32]
+    # Each output is multiplied by multiplier / 2^SHIFT.
+    multipliers: list[int64]
+
+    # Runs `rows` rows of `inputs` numbers. Results below zero become zero.
+    def forward(self, x: list[int8], rows: int64) -> list[int8]:
+        mut result = list[int8].with_capacity(rows * self.outputs)
+        for row in range(rows):
+            for output in range(self.outputs):
+                mut total = self.bias[output]
+                for i in range(self.inputs):
+                    total += (x[row * self.inputs + i] as int32) * (
+                        self.weights[output * self.inputs + i] as int32
+                    )
+                result.append(rescale(total, self.multipliers[output]))
+        return result
+
+
+def rescale(total: int32, multiplier: int64) -> int8:
+    scaled = ((total as int64) * multiplier + (1 << (SHIFT - 1))) >> SHIFT
+    return min(max(scaled, 0), 127) as int8
+
+
+def make_layer(inputs: int64, outputs: int64, rng: mut Rng) -> Layer:
+    mut weights = list[int8].with_capacity(inputs * outputs)
+    for _ in range(inputs * outputs):
+        weights.append((rng.next() % 255 - 127) as int8)
+    # Keeps the results of a layer about as large as its inputs.
+    usual = (1 << SHIFT) // (50 * (math.isqrt(inputs) + 1))
+    mut bias: list[int32] = []
+    mut multipliers: list[int64] = []
+    for _ in range(outputs):
+        bias.append((rng.next() % 20001 - 10000) as int32)
+        multipliers.append(usual // 2 + rng.next() % usual)
+    return Layer(
+        inputs=inputs,
+        outputs=outputs,
+        weights=weights,
+        bias=bias,
+        multipliers=multipliers,
+    )
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    rows = to_int(sys.args()[0])
+    width = to_int(sys.args()[1])
+    depth = to_int(sys.args()[2])
+    mut rng = Rng(state=11117)
+    mut layers: list[Layer] = []
+    for i in range(depth):
+        # Wide and narrow layers take turns.
+        if i % 2 == 0:
+            layers.append(make_layer(width, width // 2, rng))
+        else:
+            layers.append(make_layer(width // 2, width, rng))
+    mut x = list[int8].with_capacity(rows * width)
+    for _ in range(rows * width):
+        x.append((rng.next() % 128) as int8)
+    started = time.monotonic()
+    for layer in layers:
+        x = layer.forward(x, rows)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    mut sum = 0
+    mut zeros = 0
+    mut full = 0
+    mut checksum = 0
+    for value in x:
+        sum += value as int64
+        if value == 0:
+            zeros += 1
+        elif value == 127:
+            full += 1
+        checksum = (checksum * 31 + (value as int64)) % 1000000007
+    print(
+        f"int8_matmul rows={rows} width={width} depth={depth} sum={sum} zeros={zeros} full={full} checksum={checksum}"
+    )

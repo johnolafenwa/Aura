@@ -1,0 +1,337 @@
+# Turns chat conversations with tools into the prompt text a language model reads.
+#
+# The layout is the one Qwen models use. System, user, assistant and tool turns
+# get their markers, tool definitions and calls are written as JSON, and old
+# reasoning is left out. Only the rendering is timed as work.
+import sys
+import time
+
+WORDS = [
+    "model",
+    "data",
+    "tensor",
+    "please",
+    "check",
+    "the",
+    "weather",
+    "in",
+    "a",
+    "file",
+    "for",
+    "every",
+    "batch",
+    "loss",
+    "and",
+    "tokens",
+]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+enum Value:
+    Text(str)
+    Number(int64)
+    Flag(bool)
+    Items(list[str])
+
+
+class Parameter:
+    name: str
+    kind: str
+    description: str
+    required: bool
+
+
+class Tool:
+    name: str
+    description: str
+    parameters: list[Parameter]
+
+
+class Argument:
+    name: str
+    value: Value
+
+
+class ToolCall:
+    name: str
+    arguments: list[Argument]
+
+
+class Message:
+    role: str
+    content: str
+    calls: list[ToolCall]
+
+
+class Conversation:
+    messages: list[Message]
+    # How many of the known tools the model may call.
+    tools: int64
+
+
+def make_text(count: int64, rng: mut Rng) -> str:
+    mut parts: list[str] = []
+    for _ in range(count):
+        word = WORDS[rng.next() % 16].clone()
+        style = rng.next() % 24
+        if style == 0:
+            parts.append(word + ".\n")
+        elif style == 1:
+            parts.append(f"\"{word}\"")
+        elif style == 2:
+            parts.append("café")
+        elif style == 3:
+            parts.append("C:\\" + word)
+        elif style == 4:
+            parts.append(f"<b>{word}</b>")
+        elif style == 5:
+            parts.append((rng.next() % 10000).to_string())
+        else:
+            parts.append(word)
+    return " ".join(parts)
+
+
+def text_parameter(name: str, required: bool) -> Parameter:
+    return Parameter(
+        name=name.clone(),
+        kind="string",
+        description=f"The {name} to use.",
+        required=required,
+    )
+
+
+def make_tools() -> list[Tool]:
+    return [
+        Tool(
+            name="get_weather",
+            description="Current weather for a city, as \"degrees, sky\".",
+            parameters=[
+                text_parameter("city", true),
+                Parameter(
+                    name="days",
+                    kind="integer",
+                    description="Days ahead.",
+                    required=false,
+                ),
+            ],
+        ),
+        Tool(
+            name="search_files",
+            description="Finds files by content.",
+            parameters=[
+                text_parameter("query", true),
+                Parameter(
+                    name="folders",
+                    kind="array",
+                    description="Where to look.\nAll folders if empty.",
+                    required=true,
+                ),
+                Parameter(
+                    name="hidden",
+                    kind="boolean",
+                    description="Hidden files too.",
+                    required=false,
+                ),
+            ],
+        ),
+        Tool(
+            name="run_code",
+            description="Runs a script and returns what it prints.",
+            parameters=[text_parameter("source", true)],
+        ),
+    ]
+
+
+def make_call(tool: Tool, rng: mut Rng) -> ToolCall:
+    mut arguments: list[Argument] = []
+    for parameter in tool.parameters:
+        mut value = Value.Flag(rng.next() % 2 == 0)
+        if parameter.kind == "string":
+            length = 1 + rng.next() % 12
+            value = Value.Text(make_text(length, rng))
+        elif parameter.kind == "integer":
+            value = Value.Number(rng.next() % 14)
+        elif parameter.kind == "array":
+            value = Value.Items([make_text(1, rng) for _ in range(rng.next() % 4)])
+        arguments.append(Argument(name=parameter.name.clone(), value=value))
+    return ToolCall(name=tool.name.clone(), arguments=arguments)
+
+
+def make_conversation(tools: list[Tool], rng: mut Rng) -> Conversation:
+    mut messages: list[Message] = []
+    if rng.next() % 4 != 0:
+        messages.append(Message(role="system", content=make_text(20, rng), calls=[]))
+    offered = rng.next() % 4
+    for _ in range(1 + rng.next() % 8):
+        length = 5 + rng.next() % 40
+        messages.append(
+            Message(role="user", content=make_text(length, rng) + "\n", calls=[])
+        )
+        if offered > 0 and rng.next() % 2 == 0:
+            mut calls: list[ToolCall] = []
+            for _call in range(1 + rng.next() % 2):
+                tool = rng.next() % offered
+                calls.append(make_call(tools[tool], rng))
+            answers = calls.len()
+            opening = make_text(4, rng) if rng.next() % 2 == 0 else ""
+            messages.append(Message(role="assistant", content=opening, calls=calls))
+            for _answer in range(answers):
+                answer_length = rng.next() % 60
+                messages.append(
+                    Message(
+                        role="tool",
+                        content=make_text(answer_length, rng),
+                        calls=[],
+                    )
+                )
+        answer_length = 10 + rng.next() % 80
+        mut answer = make_text(answer_length, rng)
+        if rng.next() % 3 == 0:
+            answer = f"<think>\n{make_text(30, rng)}\n</think>\n\n{answer}"
+        messages.append(Message(role="assistant", content=answer, calls=[]))
+    # Most chats wait for an answer to the last question.
+    if rng.next() % 8 != 0:
+        _ = messages.pop()
+    return Conversation(messages=messages, tools=offered)
+
+
+def quote(text: str) -> str:
+    mut out = "\""
+    for letter in text.chars():
+        if letter == "\"":
+            out += "\\\""
+        elif letter == "\\":
+            out += "\\\\"
+        elif letter == "\n":
+            out += "\\n"
+        else:
+            out += letter
+    return out + "\""
+
+
+def value_json(value: Value) -> str:
+    match value:
+        case Value.Text(text):
+            return quote(text)
+        case Value.Number(number):
+            return number.to_string()
+        case Value.Flag(flag):
+            return "true" if flag else "false"
+        case Value.Items(items):
+            return "[" + ", ".join([quote(item) for item in items]) + "]"
+
+
+def tool_json(tool: Tool) -> str:
+    mut properties: list[str] = []
+    mut required: list[str] = []
+    for parameter in tool.parameters:
+        properties.append(
+            f"{quote(parameter.name)}: {{\"type\": {quote(parameter.kind)}, \"description\": {quote(parameter.description)}}}"
+        )
+        if parameter.required:
+            required.append(quote(parameter.name))
+    return (
+        f"{{\"type\": \"function\", \"function\": {{\"name\": {quote(tool.name)}, \"description\": {quote(tool.description)}, \"parameters\": {{\"type\": \"object\", \"properties\": {{{', '.join(properties)}}}, \"required\": [{', '.join(required)}]}}}}}}"
+    )
+
+
+def call_json(call: ToolCall) -> str:
+    arguments = [
+        quote(argument.name) + ": " + value_json(
+            argument.value
+        ) for argument in call.arguments
+    ]
+    return f"{{\"name\": {quote(call.name)}, \"arguments\": {{{', '.join(arguments)}}}}}"
+
+
+# Drops the reasoning before the answer.
+def without_thoughts(content: str) -> str:
+    match own content.rsplit_once("</think>"):
+        case (str, str) as sides:
+            _, answer = sides
+            return answer.trim_start()
+        case None:
+            return content.clone()
+
+
+def render(conversation: Conversation, tools: list[Tool]) -> str:
+    view messages = conversation.messages
+    mut out = ""
+    mut first = 0
+    mut system = "You are a helpful assistant."
+    if messages[0].role == "system":
+        system = messages[0].content.trim()
+        first = 1
+    out += f"<|im_start|>system\n{system}"
+    if conversation.tools > 0:
+        out += "\n\n# Tools\n\nYou may call one or more functions.\n<tools>"
+        for i in range(conversation.tools):
+            out += "\n" + tool_json(tools[i])
+        out += "\n</tools>\nPut each call between <tool_call></tool_call> tags."
+    out += "<|im_end|>\n"
+    mut last_question = 0
+    for i in range(messages.len()):
+        if messages[i].role == "user":
+            last_question = i
+    for i in range(first, messages.len()):
+        view message = messages[i]
+        if message.role == "tool":
+            # Answers in a row share one turn.
+            if messages[i - 1].role != "tool":
+                out += "<|im_start|>user"
+            out += f"\n<tool_response>\n{message.content}\n</tool_response>"
+            if i + 1 == messages.len() or messages[i + 1].role != "tool":
+                out += "<|im_end|>\n"
+        elif message.role == "assistant":
+            out += "<|im_start|>assistant"
+            if message.content != "":
+                content = without_thoughts(
+                    message.content
+                ) if i < last_question else message.content.clone()
+                out += "\n" + content
+            for call in message.calls:
+                out += f"\n<tool_call>\n{call_json(call)}\n</tool_call>"
+            out += "<|im_end|>\n"
+        else:
+            out += f"<|im_start|>{message.role}\n{message.content.trim()}<|im_end|>\n"
+    if messages[-1].role != "assistant":
+        out += "<|im_start|>assistant\n"
+    return out
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=331)
+    tools = make_tools()
+    conversations = [make_conversation(tools, rng) for _ in range(count)]
+    started = time.monotonic()
+    prompts = [render(conversation, tools) for conversation in conversations]
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    mut messages = 0
+    for conversation in conversations:
+        messages += conversation.messages.len()
+    mut size = 0
+    mut checksum = 0
+    for prompt in prompts:
+        size += prompt.byte_len()
+        for byte in prompt.to_bytes():
+            checksum = (checksum * 31 + byte as int64) % 1000000007
+    print(
+        f"chat_template conversations={count} messages={messages} bytes={size} checksum={checksum}"
+    )

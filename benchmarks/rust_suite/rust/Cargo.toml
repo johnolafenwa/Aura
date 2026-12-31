@@ -13,13 +13,17 @@ axum = "=0.8.9"
 bigdecimal = "=0.4.11"
 blake3 = { version = "=1.8.9", features = ["rayon"] }
 bumpalo = { version = "=3.20.4", features = ["allocator-api2", "collections"] }
+bytemuck = "=1.25.2"
 crc32fast = "=1.5.6"
+crossbeam-channel = "=0.5.17"
 csv = "=1.4.0"
 dashu-int = "=0.6.5"
 divsufsort = "=2.0.0"
 fast_image_resize = "=6.2.0"
+gemm = { version = "=0.19.0", features = ["x86-v4"] }
 grep-regex = "=0.1.14"
 grep-searcher = "=0.1.17"
+half = "=2.7.1"
 hashbrown = "=0.17.2"
 ignore = "=0.4.35"
 itoa = "=1.0.19"
@@ -28,6 +32,7 @@ memchr = "=2.8.4"
 memmap2 = "=0.9.12"
 mimalloc = { version = "=3.7.3", default-features = false }
 minijinja = { version = "=3.1.0", features = ["serde", "speedups"] }
+multiversion = "=0.9.2"
 ndarray = "=0.17.2"
 num-bigint = "=0.4.8"
 num-complex = "=0.4.6"
@@ -38,15 +43,19 @@ rapid-qoi = "=0.6.3"
 rapidfuzz = "=0.5.0"
 rapier2d = "=0.36.1"
 rayon = "=1.12.0"
+realfft = "=3.5.1"
 redb = "=5.0.1"
 regex = "=1.13.2"
 rhai = { version = "=1.28.0", features = ["grain"] }
 rustfft = "=6.4.1"
+safetensors = "=0.8.0"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.158"
+serde_path_to_error = "=0.1.20"
 simd-json = "=0.19.0"
 sqlparser = "=0.64.0"
 tantivy = "=0.27.0"
+tar = "=0.4.47"
 tokio = { version = "=1.55.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync"] }
 wide = "=1.8.0"
 
@@ -614,6 +623,743 @@ path = "../programs/photo_turn/ordinary.rs"
 [[bin]]
 name = "photo_turn_expert"
 path = "../programs/photo_turn/expert.rs"
+
+# ML systems.
+[[bin]]
+name = "bpe_encode_ordinary"
+path = "../programs/bpe_encode/ordinary.rs"
+
+[[bin]]
+name = "bpe_encode_expert"
+path = "../programs/bpe_encode/expert.rs"
+
+[[bin]]
+name = "bpe_train_ordinary"
+path = "../programs/bpe_train/ordinary.rs"
+
+[[bin]]
+name = "bpe_train_expert"
+path = "../programs/bpe_train/expert.rs"
+
+[[bin]]
+name = "bpe_stream_decode_ordinary"
+path = "../programs/bpe_stream_decode/ordinary.rs"
+
+[[bin]]
+name = "bpe_stream_decode_expert"
+path = "../programs/bpe_stream_decode/expert.rs"
+
+[[bin]]
+name = "wordpiece_encode_ordinary"
+path = "../programs/wordpiece_encode/ordinary.rs"
+
+[[bin]]
+name = "wordpiece_encode_expert"
+path = "../programs/wordpiece_encode/expert.rs"
+
+[[bin]]
+name = "unigram_encode_ordinary"
+path = "../programs/unigram_encode/ordinary.rs"
+
+[[bin]]
+name = "unigram_encode_expert"
+path = "../programs/unigram_encode/expert.rs"
+
+[[bin]]
+name = "chat_template_ordinary"
+path = "../programs/chat_template/ordinary.rs"
+
+[[bin]]
+name = "chat_template_expert"
+path = "../programs/chat_template/expert.rs"
+
+[[bin]]
+name = "near_duplicates_ordinary"
+path = "../programs/near_duplicates/ordinary.rs"
+
+[[bin]]
+name = "near_duplicates_expert"
+path = "../programs/near_duplicates/expert.rs"
+
+[[bin]]
+name = "exact_substring_dedup_ordinary"
+path = "../programs/exact_substring_dedup/ordinary.rs"
+
+[[bin]]
+name = "exact_substring_dedup_expert"
+path = "../programs/exact_substring_dedup/expert.rs"
+
+[[bin]]
+name = "quality_filter_ordinary"
+path = "../programs/quality_filter/ordinary.rs"
+
+[[bin]]
+name = "quality_filter_expert"
+path = "../programs/quality_filter/expert.rs"
+
+[[bin]]
+name = "ngram_model_ordinary"
+path = "../programs/ngram_model/ordinary.rs"
+
+[[bin]]
+name = "ngram_model_expert"
+path = "../programs/ngram_model/expert.rs"
+
+[[bin]]
+name = "text_scores_ordinary"
+path = "../programs/text_scores/ordinary.rs"
+
+[[bin]]
+name = "text_scores_expert"
+path = "../programs/text_scores/expert.rs"
+
+[[bin]]
+name = "json_grammar_mask_ordinary"
+path = "../programs/json_grammar_mask/ordinary.rs"
+
+[[bin]]
+name = "json_grammar_mask_expert"
+path = "../programs/json_grammar_mask/expert.rs"
+
+[[bin]]
+name = "jsonl_to_shards_ordinary"
+path = "../programs/jsonl_to_shards/ordinary.rs"
+
+[[bin]]
+name = "jsonl_to_shards_expert"
+path = "../programs/jsonl_to_shards/expert.rs"
+
+[[bin]]
+name = "token_windows_ordinary"
+path = "../programs/token_windows/ordinary.rs"
+
+[[bin]]
+name = "token_windows_expert"
+path = "../programs/token_windows/expert.rs"
+
+[[bin]]
+name = "tar_shards_ordinary"
+path = "../programs/tar_shards/ordinary.rs"
+
+[[bin]]
+name = "tar_shards_expert"
+path = "../programs/tar_shards/expert.rs"
+
+[[bin]]
+name = "shuffle_buffer_ordinary"
+path = "../programs/shuffle_buffer/ordinary.rs"
+
+[[bin]]
+name = "shuffle_buffer_expert"
+path = "../programs/shuffle_buffer/expert.rs"
+
+[[bin]]
+name = "length_buckets_ordinary"
+path = "../programs/length_buckets/ordinary.rs"
+
+[[bin]]
+name = "length_buckets_expert"
+path = "../programs/length_buckets/expert.rs"
+
+[[bin]]
+name = "sequence_packing_ordinary"
+path = "../programs/sequence_packing/ordinary.rs"
+
+[[bin]]
+name = "sequence_packing_expert"
+path = "../programs/sequence_packing/expert.rs"
+
+[[bin]]
+name = "image_batches_ordinary"
+path = "../programs/image_batches/ordinary.rs"
+
+[[bin]]
+name = "image_batches_expert"
+path = "../programs/image_batches/expert.rs"
+
+[[bin]]
+name = "csv_features_ordinary"
+path = "../programs/csv_features/ordinary.rs"
+
+[[bin]]
+name = "csv_features_expert"
+path = "../programs/csv_features/expert.rs"
+
+[[bin]]
+name = "mel_spectrogram_ordinary"
+path = "../programs/mel_spectrogram/ordinary.rs"
+
+[[bin]]
+name = "mel_spectrogram_expert"
+path = "../programs/mel_spectrogram/expert.rs"
+
+[[bin]]
+name = "weighted_sampler_ordinary"
+path = "../programs/weighted_sampler/ordinary.rs"
+
+[[bin]]
+name = "weighted_sampler_expert"
+path = "../programs/weighted_sampler/expert.rs"
+
+[[bin]]
+name = "prefetch_pipeline_ordinary"
+path = "../programs/prefetch_pipeline/ordinary.rs"
+
+[[bin]]
+name = "prefetch_pipeline_expert"
+path = "../programs/prefetch_pipeline/expert.rs"
+
+[[bin]]
+name = "feature_join_ordinary"
+path = "../programs/feature_join/ordinary.rs"
+
+[[bin]]
+name = "feature_join_expert"
+path = "../programs/feature_join/expert.rs"
+
+[[bin]]
+name = "safetensors_load_ordinary"
+path = "../programs/safetensors_load/ordinary.rs"
+
+[[bin]]
+name = "safetensors_load_expert"
+path = "../programs/safetensors_load/expert.rs"
+
+[[bin]]
+name = "safetensors_save_ordinary"
+path = "../programs/safetensors_save/ordinary.rs"
+
+[[bin]]
+name = "safetensors_save_expert"
+path = "../programs/safetensors_save/expert.rs"
+
+[[bin]]
+name = "gguf_index_ordinary"
+path = "../programs/gguf_index/ordinary.rs"
+
+[[bin]]
+name = "gguf_index_expert"
+path = "../programs/gguf_index/expert.rs"
+
+[[bin]]
+name = "quantize_int8_ordinary"
+path = "../programs/quantize_int8/ordinary.rs"
+
+[[bin]]
+name = "quantize_int8_expert"
+path = "../programs/quantize_int8/expert.rs"
+
+[[bin]]
+name = "quantize_q4_ordinary"
+path = "../programs/quantize_q4/ordinary.rs"
+
+[[bin]]
+name = "quantize_q4_expert"
+path = "../programs/quantize_q4/expert.rs"
+
+[[bin]]
+name = "half_floats_ordinary"
+path = "../programs/half_floats/ordinary.rs"
+
+[[bin]]
+name = "half_floats_expert"
+path = "../programs/half_floats/expert.rs"
+
+[[bin]]
+name = "lora_merge_ordinary"
+path = "../programs/lora_merge/ordinary.rs"
+
+[[bin]]
+name = "lora_merge_expert"
+path = "../programs/lora_merge/expert.rs"
+
+[[bin]]
+name = "checkpoint_average_ordinary"
+path = "../programs/checkpoint_average/ordinary.rs"
+
+[[bin]]
+name = "checkpoint_average_expert"
+path = "../programs/checkpoint_average/expert.rs"
+
+[[bin]]
+name = "shard_planner_ordinary"
+path = "../programs/shard_planner/ordinary.rs"
+
+[[bin]]
+name = "shard_planner_expert"
+path = "../programs/shard_planner/expert.rs"
+
+[[bin]]
+name = "tensor_rename_ordinary"
+path = "../programs/tensor_rename/ordinary.rs"
+
+[[bin]]
+name = "tensor_rename_expert"
+path = "../programs/tensor_rename/expert.rs"
+
+[[bin]]
+name = "matmul_f32_ordinary"
+path = "../programs/matmul_f32/ordinary.rs"
+
+[[bin]]
+name = "matmul_f32_expert"
+path = "../programs/matmul_f32/expert.rs"
+
+[[bin]]
+name = "softmax_rows_ordinary"
+path = "../programs/softmax_rows/ordinary.rs"
+
+[[bin]]
+name = "softmax_rows_expert"
+path = "../programs/softmax_rows/expert.rs"
+
+[[bin]]
+name = "layer_norm_ordinary"
+path = "../programs/layer_norm/ordinary.rs"
+
+[[bin]]
+name = "layer_norm_expert"
+path = "../programs/layer_norm/expert.rs"
+
+[[bin]]
+name = "attention_cpu_ordinary"
+path = "../programs/attention_cpu/ordinary.rs"
+
+[[bin]]
+name = "attention_cpu_expert"
+path = "../programs/attention_cpu/expert.rs"
+
+[[bin]]
+name = "rotary_positions_ordinary"
+path = "../programs/rotary_positions/ordinary.rs"
+
+[[bin]]
+name = "rotary_positions_expert"
+path = "../programs/rotary_positions/expert.rs"
+
+[[bin]]
+name = "conv2d_ordinary"
+path = "../programs/conv2d/ordinary.rs"
+
+[[bin]]
+name = "conv2d_expert"
+path = "../programs/conv2d/expert.rs"
+
+[[bin]]
+name = "pooling_ordinary"
+path = "../programs/pooling/ordinary.rs"
+
+[[bin]]
+name = "pooling_expert"
+path = "../programs/pooling/expert.rs"
+
+[[bin]]
+name = "embedding_bag_ordinary"
+path = "../programs/embedding_bag/ordinary.rs"
+
+[[bin]]
+name = "embedding_bag_expert"
+path = "../programs/embedding_bag/expert.rs"
+
+[[bin]]
+name = "cross_entropy_ordinary"
+path = "../programs/cross_entropy/ordinary.rs"
+
+[[bin]]
+name = "cross_entropy_expert"
+path = "../programs/cross_entropy/expert.rs"
+
+[[bin]]
+name = "int8_matmul_ordinary"
+path = "../programs/int8_matmul/ordinary.rs"
+
+[[bin]]
+name = "int8_matmul_expert"
+path = "../programs/int8_matmul/expert.rs"
+
+[[bin]]
+name = "topk_rows_ordinary"
+path = "../programs/topk_rows/ordinary.rs"
+
+[[bin]]
+name = "topk_rows_expert"
+path = "../programs/topk_rows/expert.rs"
+
+[[bin]]
+name = "cholesky_solve_ordinary"
+path = "../programs/cholesky_solve/ordinary.rs"
+
+[[bin]]
+name = "cholesky_solve_expert"
+path = "../programs/cholesky_solve/expert.rs"
+
+[[bin]]
+name = "scatter_reduce_ordinary"
+path = "../programs/scatter_reduce/ordinary.rs"
+
+[[bin]]
+name = "scatter_reduce_expert"
+path = "../programs/scatter_reduce/expert.rs"
+
+[[bin]]
+name = "moe_routing_ordinary"
+path = "../programs/moe_routing/ordinary.rs"
+
+[[bin]]
+name = "moe_routing_expert"
+path = "../programs/moe_routing/expert.rs"
+
+[[bin]]
+name = "scalar_autograd_ordinary"
+path = "../programs/scalar_autograd/ordinary.rs"
+
+[[bin]]
+name = "scalar_autograd_expert"
+path = "../programs/scalar_autograd/expert.rs"
+
+[[bin]]
+name = "tape_autograd_ordinary"
+path = "../programs/tape_autograd/ordinary.rs"
+
+[[bin]]
+name = "tape_autograd_expert"
+path = "../programs/tape_autograd/expert.rs"
+
+[[bin]]
+name = "logistic_regression_ordinary"
+path = "../programs/logistic_regression/ordinary.rs"
+
+[[bin]]
+name = "logistic_regression_expert"
+path = "../programs/logistic_regression/expert.rs"
+
+[[bin]]
+name = "adamw_steps_ordinary"
+path = "../programs/adamw_steps/ordinary.rs"
+
+[[bin]]
+name = "adamw_steps_expert"
+path = "../programs/adamw_steps/expert.rs"
+
+[[bin]]
+name = "char_transformer_ordinary"
+path = "../programs/char_transformer/ordinary.rs"
+
+[[bin]]
+name = "char_transformer_expert"
+path = "../programs/char_transformer/expert.rs"
+
+[[bin]]
+name = "lstm_train_ordinary"
+path = "../programs/lstm_train/ordinary.rs"
+
+[[bin]]
+name = "lstm_train_expert"
+path = "../programs/lstm_train/expert.rs"
+
+[[bin]]
+name = "cnn_train_ordinary"
+path = "../programs/cnn_train/ordinary.rs"
+
+[[bin]]
+name = "cnn_train_expert"
+path = "../programs/cnn_train/expert.rs"
+
+[[bin]]
+name = "word_vectors_ordinary"
+path = "../programs/word_vectors/ordinary.rs"
+
+[[bin]]
+name = "word_vectors_expert"
+path = "../programs/word_vectors/expert.rs"
+
+[[bin]]
+name = "matrix_factorization_ordinary"
+path = "../programs/matrix_factorization/ordinary.rs"
+
+[[bin]]
+name = "matrix_factorization_expert"
+path = "../programs/matrix_factorization/expert.rs"
+
+[[bin]]
+name = "boosted_trees_ordinary"
+path = "../programs/boosted_trees/ordinary.rs"
+
+[[bin]]
+name = "boosted_trees_expert"
+path = "../programs/boosted_trees/expert.rs"
+
+[[bin]]
+name = "kmeans_ordinary"
+path = "../programs/kmeans/ordinary.rs"
+
+[[bin]]
+name = "kmeans_expert"
+path = "../programs/kmeans/expert.rs"
+
+[[bin]]
+name = "gaussian_mixture_ordinary"
+path = "../programs/gaussian_mixture/ordinary.rs"
+
+[[bin]]
+name = "gaussian_mixture_expert"
+path = "../programs/gaussian_mixture/expert.rs"
+
+[[bin]]
+name = "policy_gradient_ordinary"
+path = "../programs/policy_gradient/ordinary.rs"
+
+[[bin]]
+name = "policy_gradient_expert"
+path = "../programs/policy_gradient/expert.rs"
+
+[[bin]]
+name = "ring_allreduce_ordinary"
+path = "../programs/ring_allreduce/ordinary.rs"
+
+[[bin]]
+name = "ring_allreduce_expert"
+path = "../programs/ring_allreduce/expert.rs"
+
+[[bin]]
+name = "llama_generate_ordinary"
+path = "../programs/llama_generate/ordinary.rs"
+
+[[bin]]
+name = "llama_generate_expert"
+path = "../programs/llama_generate/expert.rs"
+
+[[bin]]
+name = "sampling_filters_ordinary"
+path = "../programs/sampling_filters/ordinary.rs"
+
+[[bin]]
+name = "sampling_filters_expert"
+path = "../programs/sampling_filters/expert.rs"
+
+[[bin]]
+name = "beam_search_ordinary"
+path = "../programs/beam_search/ordinary.rs"
+
+[[bin]]
+name = "beam_search_expert"
+path = "../programs/beam_search/expert.rs"
+
+[[bin]]
+name = "speculative_decode_ordinary"
+path = "../programs/speculative_decode/ordinary.rs"
+
+[[bin]]
+name = "speculative_decode_expert"
+path = "../programs/speculative_decode/expert.rs"
+
+[[bin]]
+name = "continuous_batching_ordinary"
+path = "../programs/continuous_batching/ordinary.rs"
+
+[[bin]]
+name = "continuous_batching_expert"
+path = "../programs/continuous_batching/expert.rs"
+
+[[bin]]
+name = "block_allocator_ordinary"
+path = "../programs/block_allocator/ordinary.rs"
+
+[[bin]]
+name = "block_allocator_expert"
+path = "../programs/block_allocator/expert.rs"
+
+[[bin]]
+name = "prefix_cache_ordinary"
+path = "../programs/prefix_cache/ordinary.rs"
+
+[[bin]]
+name = "prefix_cache_expert"
+path = "../programs/prefix_cache/expert.rs"
+
+[[bin]]
+name = "completions_api_ordinary"
+path = "../programs/completions_api/ordinary.rs"
+
+[[bin]]
+name = "completions_api_expert"
+path = "../programs/completions_api/expert.rs"
+
+[[bin]]
+name = "sse_stream_ordinary"
+path = "../programs/sse_stream/ordinary.rs"
+
+[[bin]]
+name = "sse_stream_expert"
+path = "../programs/sse_stream/expert.rs"
+
+[[bin]]
+name = "request_router_ordinary"
+path = "../programs/request_router/ordinary.rs"
+
+[[bin]]
+name = "request_router_expert"
+path = "../programs/request_router/expert.rs"
+
+[[bin]]
+name = "rate_limits_ordinary"
+path = "../programs/rate_limits/ordinary.rs"
+
+[[bin]]
+name = "rate_limits_expert"
+path = "../programs/rate_limits/expert.rs"
+
+[[bin]]
+name = "graph_optimizer_ordinary"
+path = "../programs/graph_optimizer/ordinary.rs"
+
+[[bin]]
+name = "graph_optimizer_expert"
+path = "../programs/graph_optimizer/expert.rs"
+
+[[bin]]
+name = "graph_executor_ordinary"
+path = "../programs/graph_executor/ordinary.rs"
+
+[[bin]]
+name = "graph_executor_expert"
+path = "../programs/graph_executor/expert.rs"
+
+[[bin]]
+name = "latency_metrics_ordinary"
+path = "../programs/latency_metrics/ordinary.rs"
+
+[[bin]]
+name = "latency_metrics_expert"
+path = "../programs/latency_metrics/expert.rs"
+
+[[bin]]
+name = "flat_search_ordinary"
+path = "../programs/flat_search/ordinary.rs"
+
+[[bin]]
+name = "flat_search_expert"
+path = "../programs/flat_search/expert.rs"
+
+[[bin]]
+name = "ivf_search_ordinary"
+path = "../programs/ivf_search/ordinary.rs"
+
+[[bin]]
+name = "ivf_search_expert"
+path = "../programs/ivf_search/expert.rs"
+
+[[bin]]
+name = "hnsw_search_ordinary"
+path = "../programs/hnsw_search/ordinary.rs"
+
+[[bin]]
+name = "hnsw_search_expert"
+path = "../programs/hnsw_search/expert.rs"
+
+[[bin]]
+name = "product_quantization_ordinary"
+path = "../programs/product_quantization/ordinary.rs"
+
+[[bin]]
+name = "product_quantization_expert"
+path = "../programs/product_quantization/expert.rs"
+
+[[bin]]
+name = "bm25_search_ordinary"
+path = "../programs/bm25_search/ordinary.rs"
+
+[[bin]]
+name = "bm25_search_expert"
+path = "../programs/bm25_search/expert.rs"
+
+[[bin]]
+name = "binary_search_rerank_ordinary"
+path = "../programs/binary_search_rerank/ordinary.rs"
+
+[[bin]]
+name = "binary_search_rerank_expert"
+path = "../programs/binary_search_rerank/expert.rs"
+
+[[bin]]
+name = "rank_fusion_ordinary"
+path = "../programs/rank_fusion/ordinary.rs"
+
+[[bin]]
+name = "rank_fusion_expert"
+path = "../programs/rank_fusion/expert.rs"
+
+[[bin]]
+name = "document_chunks_ordinary"
+path = "../programs/document_chunks/ordinary.rs"
+
+[[bin]]
+name = "document_chunks_expert"
+path = "../programs/document_chunks/expert.rs"
+
+[[bin]]
+name = "tool_call_parser_ordinary"
+path = "../programs/tool_call_parser/ordinary.rs"
+
+[[bin]]
+name = "tool_call_parser_expert"
+path = "../programs/tool_call_parser/expert.rs"
+
+[[bin]]
+name = "schema_validator_ordinary"
+path = "../programs/schema_validator/ordinary.rs"
+
+[[bin]]
+name = "schema_validator_expert"
+path = "../programs/schema_validator/expert.rs"
+
+[[bin]]
+name = "workflow_graph_ordinary"
+path = "../programs/workflow_graph/ordinary.rs"
+
+[[bin]]
+name = "workflow_graph_expert"
+path = "../programs/workflow_graph/expert.rs"
+
+[[bin]]
+name = "conversation_memory_ordinary"
+path = "../programs/conversation_memory/ordinary.rs"
+
+[[bin]]
+name = "conversation_memory_expert"
+path = "../programs/conversation_memory/expert.rs"
+
+[[bin]]
+name = "arena_ratings_ordinary"
+path = "../programs/arena_ratings/ordinary.rs"
+
+[[bin]]
+name = "arena_ratings_expert"
+path = "../programs/arena_ratings/expert.rs"
+
+[[bin]]
+name = "eval_report_ordinary"
+path = "../programs/eval_report/ordinary.rs"
+
+[[bin]]
+name = "eval_report_expert"
+path = "../programs/eval_report/expert.rs"
+
+[[bin]]
+name = "tree_search_ordinary"
+path = "../programs/tree_search/ordinary.rs"
+
+[[bin]]
+name = "tree_search_expert"
+path = "../programs/tree_search/expert.rs"
+
+[[bin]]
+name = "trace_analysis_ordinary"
+path = "../programs/trace_analysis/ordinary.rs"
+
+[[bin]]
+name = "trace_analysis_expert"
+path = "../programs/trace_analysis/expert.rs"
 
 # Not a member of the Aura workspace.
 [workspace]

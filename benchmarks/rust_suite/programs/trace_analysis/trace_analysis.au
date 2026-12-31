@@ -1,0 +1,258 @@
+# Finds where the time goes in the traces of agent runs.
+#
+# The calls of all runs arrive mixed, as lines of JSON. Some arrive twice and some never.
+# They are put together into one tree for each run. The report says how long each
+# kind of call took by itself, how much of the longest chain it holds, and which calls
+# took far longer than usual.
+import json
+import sys
+
+NAMES = [
+    "agent.run",
+    "llm.plan",
+    "tool.search",
+    "tool.read",
+    "tool.code",
+    "http.get",
+    "db.query",
+    "llm.summarise",
+]
+# The kinds of calls that each kind makes, and its own time in milliseconds.
+INSIDE = [[1, 2, 3, 4], [], [5, 6], [5, 7], [6, 7], [], [], []]
+LENGTHS = [40, 800, 50, 30, 100, 120, 20, 900]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# Writes a call and all calls inside it, and returns when it ended.
+def make_call(
+    trace: str,
+    parent: str,
+    kind: int64,
+    start: int64,
+    lines: mut list[str],
+    rng: mut Rng,
+) -> int64:
+    id = f"{rng.next():08x}"
+    calls = 6 + rng.next() % 20 if kind == 0 else rng.next() % 4
+    mut now = start
+    mut latest = start
+    inside = [child for child in INSIDE[kind]]
+    if inside.len() > 0:
+        for _ in range(calls):
+            # Half of the calls wait for the ones before them.
+            if rng.next() % 2 == 0:
+                now = latest
+            child = inside[rng.next() % inside.len()]
+            begin = now + rng.next() % 5
+            end = make_call(trace, f"\"{id}\"", child, begin, lines, rng)
+            latest = max(latest, end)
+    mut alone = LENGTHS[kind] // 2 + rng.next() % LENGTHS[kind]
+    if rng.next() % 40 == 0:
+        alone *= 10
+    end = latest + alone
+    tokens = rng.next() % 2000 if kind == 1 or kind == 7 else 0
+    ok = "false" if rng.next() % 25 == 0 else "true"
+    line = f"{{\"trace\":\"{trace}\",\"id\":\"{id}\",\"parent\":{parent},\"name\":\"{NAMES[kind]}\",\"start\":{start},\"end\":{end},\"ok\":{ok},\"tokens\":{tokens}}}"
+    luck = rng.next() % 60
+    if luck == 1:
+        lines.append(line.clone())
+    if luck != 0:
+        lines.append(line)
+    return end
+
+
+def make_lines(traces: int64, rng: mut Rng) -> list[str]:
+    mut lines: list[str] = []
+    for _ in range(traces):
+        trace = f"{rng.next():08x}{rng.next():08x}"
+        start = 1700000000000 + rng.next() % 1000000
+        _ = make_call(trace, "null", 0, start, lines, rng)
+    for i in range(lines.len() - 1, 0, -1):
+        lines.swap(i, i - rng.next() % min(i + 1, 500))
+    return lines
+
+
+class Call:
+    trace: str
+    id: str
+    parent: str | None
+    name: str
+    start: int64
+    end: int64
+    ok: bool
+    tokens: int64
+
+
+impl json.Codec for Call
+
+
+class Trace:
+    spans: list[Call]
+    # The place of each span by its id.
+    places: dict[str, int64]
+    root: int64
+    children: list[list[int64]]
+
+    # Finds the children of each span. Calls whose parent never arrived go under the root.
+    def link(mut self) -> int64:
+        mut lost = 0
+        self.children = [[] for _ in range(self.spans.len())]
+        for place in range(self.spans.len()):
+            if place == self.root:
+                continue
+            mut parent = self.root
+            match self.spans[place].parent:
+                case str as id:
+                    if id in self.places:
+                        parent = self.places[id]
+                    else:
+                        lost += 1
+                case None:
+                    pass
+            self.children[parent].append(place)
+        return lost
+
+    # The time in which none of the calls inside a span ran.
+    def time_alone(self, place: int64) -> int64:
+        # Pairs, because a sort key can't look into self.
+        order = sorted(
+            [(self.spans[child].start, child) for child in self.children[place]]
+        )
+        mut covered = 0
+        mut reached = self.spans[place].start
+        for began, child in order:
+            start = max(reached, began)
+            end = self.spans[child].end
+            if end > start:
+                covered += end - start
+                reached = end
+        return self.spans[place].end - self.spans[place].start - covered
+
+    # Walks back from the end of a span through the calls that it waited for last, and
+    # adds the time in between to the span itself.
+    def follow(self, place: int64, waited: mut list[int64]):
+        mut time = self.spans[place].end
+        order = sorted(
+            [(-self.spans[child].end, child) for child in self.children[place]]
+        )
+        for _, child in order:
+            if self.spans[child].end > time:
+                continue
+            waited[place] += time - self.spans[child].end
+            self.follow(child, waited)
+            time = self.spans[child].start
+        waited[place] += time - self.spans[place].start
+
+
+class Kind:
+    errors: int64
+    tokens: int64
+    alone: int64
+    # Time on the longest chain of its run.
+    waited: int64
+    lengths: list[int64]
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=419)
+    lines = make_lines(count, rng)
+    mut traces: dict[str, Trace] = {}
+    mut twice = 0
+    mut bad = 0
+    for line in lines:
+        match own json.decode_text[Call](line):
+            case Result.Ok(span):
+                if span.trace not in traces:
+                    traces[span.trace.clone()] = Trace(
+                        spans=[],
+                        places={},
+                        root=-1,
+                        children=[],
+                    )
+                view mut trace = traces[span.trace]
+                if span.id in trace.places:
+                    twice += 1
+                    continue
+                place = trace.spans.len()
+                trace.places[span.id.clone()] = place
+                if span.parent is None:
+                    trace.root = place
+                trace.spans.append(span)
+            case Result.Err(_):
+                bad += 1
+    mut kinds: dict[str, Kind] = {}
+    mut spans = 0
+    mut lost = 0
+    mut rootless = 0
+    mut checksum = 0
+    for id in traces.keys():
+        view mut trace = traces[id]
+        spans += trace.spans.len()
+        if trace.root < 0:
+            rootless += 1
+            continue
+        lost += trace.link()
+        mut waited = [0] * trace.spans.len()
+        trace.follow(trace.root, waited)
+        for place in range(trace.spans.len()):
+            alone = trace.time_alone(place)
+            view span = trace.spans[place]
+            if span.name not in kinds:
+                kinds[span.name.clone()] = Kind(
+                    errors=0,
+                    tokens=0,
+                    alone=0,
+                    waited=0,
+                    lengths=[],
+                )
+            view mut kind = kinds[span.name]
+            if not span.ok:
+                kind.errors += 1
+            kind.tokens += span.tokens
+            kind.alone += alone
+            kind.waited += waited[place]
+            kind.lengths.append(span.end - span.start)
+            checksum = (checksum * 31 + alone * 7 + waited[place]) % 1000000007
+    mut usual: dict[str, int64] = {}
+    mut report: list[str] = []
+    for name, kind in sorted(kinds.items(), key=lambda pair: -pair[1].waited):
+        lengths = sorted(kind.lengths)
+        usual[name.clone()] = lengths[lengths.len() // 2]
+        late = lengths[lengths.len() * 95 // 100]
+        report.append(
+            f"{name}: {lengths.len()} calls, {kind.errors} failed, {kind.tokens} tokens, {kind.alone} ms alone, {kind.waited} ms waited for, half under {usual[name]} ms, 95% under {late} ms"
+        )
+    mut slow: list[(int64, str)] = []
+    for trace in traces.values():
+        # Looping over trace.spans itself crashes the built program today.
+        view all = trace.spans
+        for span in all:
+            length = span.end - span.start
+            if span.name in usual and length > 4 * usual[span.name]:
+                slow.append((-length, f"{span.name} {span.id}"))
+    slow.sort()
+    for length, name in slow[:min(10, slow.len())]:
+        report.append(f"slow: {name} took {-length} ms")
+    text = "\n".join(report)
+    for byte in text.to_bytes():
+        checksum = (checksum * 31 + byte as int64) % 1000000007
+    print(
+        f"trace_analysis traces={count} lines={lines.len()} spans={spans} twice={twice} bad={bad} lost={lost} rootless={rootless} slow={slow.len()} report={text.byte_len()} checksum={checksum}"
+    )

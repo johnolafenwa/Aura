@@ -1,0 +1,120 @@
+# Packs training samples of different lengths into fixed windows, so few tokens are padding.
+#
+# Within each group the longest samples are placed first, each in the first window with
+# room. Every window then gets token ids, positions that restart at each sample, and the
+# number of the sample that each token belongs to, which an attention mask needs.
+import sys
+
+WINDOW = 512
+GROUP = 20000
+VOCABULARY = 32000
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# Short samples are common, and some fill a whole window.
+def make_sample(rng: mut Rng) -> list[int32]:
+    limit = 32 << rng.next() % 5
+    length = 8 + rng.next() % (limit - 7)
+    mut tokens = list[int32].with_capacity(length)
+    for _ in range(length):
+        tokens.append((1 + rng.next() % (VOCABULARY - 1)) as int32)
+    return tokens
+
+
+class Bin:
+    room: int64
+    members: list[int64]
+
+
+# First-fit decreasing. Samples of the same length keep their order.
+def pack(samples: list[list[int32]]) -> list[Bin]:
+    mut order = [number for number in range(samples.len())]
+    order.sort(key=lambda [samples] number: samples[number].len(), reverse=true)
+    mut bins: list[Bin] = []
+    for number in order:
+        length = samples[number].len()
+        mut placed = false
+        for bin in mut bins:
+            if bin.room >= length:
+                bin.room -= length
+                bin.members.append(number)
+                placed = true
+                break
+        if not placed:
+            bins.append(Bin(room=WINDOW - length, members=[number]))
+    return bins
+
+
+class Window:
+    tokens: list[int32]
+    positions: list[int32]
+    segments: list[int32]
+
+
+def build_window(bin: Bin, samples: list[list[int32]]) -> Window:
+    mut window = Window(tokens=[], positions=[], segments=[])
+    for segment, number in enumerate(bin.members):
+        for position, token in enumerate(samples[number]):
+            window.tokens.append(token)
+            window.positions.append(position as int32)
+            window.segments.append((segment + 1) as int32)
+    while window.tokens.len() < WINDOW:
+        window.tokens.append(0)
+        window.positions.append(0)
+        window.segments.append(0)
+    return window
+
+
+class Totals:
+    windows: int64
+    padding: int64
+    most: int64
+    pairs: int64
+    checksum: int64
+
+    # Counts the pairs of tokens that may attend to each other, as well as the checksum.
+    def add(mut self, window: Window):
+        mut sum = 0
+        for i in range(WINDOW):
+            segment = window.segments[i] as int64
+            position = window.positions[i] as int64
+            if segment == 0:
+                self.padding += 1
+            else:
+                self.pairs += position + 1
+                self.most = max(self.most, segment)
+            sum += (window.tokens[i] as int64) * (position + 1) + segment * i
+        self.windows += 1
+        self.checksum = (self.checksum * 31 + sum) % 1000000007
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=306)
+    mut totals = Totals(windows=0, padding=0, most=0, pairs=0, checksum=0)
+    for first in range(0, count, GROUP):
+        samples = [make_sample(rng) for _ in range(min(GROUP, count - first))]
+        for bin in pack(samples):
+            totals.add(build_window(bin, samples))
+    fill = 100.0 - 100.0 * totals.padding.to_float() / (
+        totals.windows * WINDOW
+    ).to_float()
+    print(
+        f"sequence_packing samples={count} windows={totals.windows} fill={fill:.3f} most={totals.most} pairs={totals.pairs} checksum={totals.checksum}"
+    )

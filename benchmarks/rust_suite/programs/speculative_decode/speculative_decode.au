@@ -1,0 +1,157 @@
+# Speeds up a large language model with a small one: the small model guesses a few
+# tokens, and the large model checks all of them in one batch.
+#
+# The large model looks at the last four tokens with a hidden layer, and the small
+# model is a table for the last token. The random draws keep the exact odds of the
+# large model, as in the paper by Leviathan and others.
+import math
+import sys
+
+VOCAB = 512
+CONTEXT = 4
+WIDTH = 32
+HIDDEN = 256
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+    # Evenly spread numbers around zero.
+    def matrix(mut self, rows: int64, columns: int64, scale: float64) -> Array[float64]:
+        values = [(self.unit() * 2.0 - 1.0) * scale for _ in range(rows * columns)]
+        return Array[float64].from_list(values, [rows, columns])
+
+
+class LargeModel:
+    embedding: Array[float64]
+    hidden: Array[float64]
+    output: Array[float64]
+    pairs: Array[float64]
+
+    # One row of chances for each position from `first` to the end.
+    def chances(self, tokens: list[int64], first: int64) -> Array[float64]:
+        count = tokens.len() - first
+        mut inputs = Array[float64].zeros([count, CONTEXT * WIDTH])
+        for row in range(count):
+            for back in range(CONTEXT):
+                token = tokens[first + row - back]
+                inputs[row, back * WIDTH:(back + 1) * WIDTH] = self.embedding[token, :]
+        hidden = inputs.matmul(self.hidden).maximum(0.0)
+        mut scores = hidden.matmul(self.output)
+        for row in range(count):
+            scores[row, :] += self.pairs[tokens[first + row], :]
+        return softmax(scores)
+
+
+# Turns each row of scores into chances that add up to one.
+def softmax(scores: Array[float64]) -> Array[float64]:
+    rows = scores.shape()[0]
+    powers = (scores - scores.max(1).reshape([rows, 1])).exp()
+    return powers / powers.sum(1).reshape([rows, 1])
+
+
+# Walks along the weights until they pass the drawn part of their total.
+def draw(weights: Array[float64], part: float64) -> int64:
+    mut left = weights.sum() * part
+    for i in range(weights.len()):
+        left -= weights[i]
+        if left < 0.0:
+            return i
+    return weights.len() - 1
+
+
+class Counts:
+    rounds: int64
+    guessed: int64
+    accepted: int64
+    # The sum of the logarithms of the chances of all tokens.
+    likelihood: float64
+
+
+class Decoder:
+    large: LargeModel
+    small: Array[float64]
+    depth: int64
+    counts: Counts
+
+    # Adds between one token and depth + 1 tokens.
+    def step(mut self, tokens: mut list[int64], rng: mut Rng):
+        start = tokens.len()
+        for _ in range(self.depth):
+            guess = draw(self.small[tokens[-1], :], rng.unit())
+            tokens.append(guess)
+        chances = self.large.chances(tokens, start - 1)
+        self.counts.rounds += 1
+        self.counts.guessed += self.depth
+        for i in range(self.depth):
+            guess = tokens[start + i]
+            wanted = chances[i, :]
+            offered = self.small[tokens[start + i - 1], :].clone()
+            if rng.unit() * offered[guess] >= wanted[guess]:
+                # Draw again from what the small model left out.
+                missing = (wanted - offered).maximum(0.0)
+                token = draw(missing, rng.unit())
+                while tokens.len() > start + i:
+                    tokens.pop()
+                tokens.append(token)
+                self.counts.likelihood += math.log(wanted[token])
+                return
+            self.counts.accepted += 1
+            self.counts.likelihood += math.log(wanted[guess])
+        extra = chances[self.depth, :]
+        token = draw(extra, rng.unit())
+        tokens.append(token)
+        self.counts.likelihood += math.log(extra[token])
+
+
+def new_decoder(depth: int64, rng: mut Rng) -> Decoder:
+    raw = rng.matrix(VOCAB, VOCAB, 1.0)
+    pairs = raw * raw * raw * 8.0
+    small = softmax(pairs)
+    large = LargeModel(
+        embedding=rng.matrix(VOCAB, WIDTH, 1.0),
+        hidden=rng.matrix(CONTEXT * WIDTH, HIDDEN, 0.1),
+        output=rng.matrix(HIDDEN, VOCAB, 0.2),
+        pairs=pairs,
+    )
+    counts = Counts(rounds=0, guessed=0, accepted=0, likelihood=0.0)
+    return Decoder(large=large, small=small, depth=depth, counts=counts)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    requests = to_int(sys.args()[0])
+    length = to_int(sys.args()[1])
+    depth = to_int(sys.args()[2])
+    mut rng = Rng(state=6401)
+    mut decoder = new_decoder(depth, rng)
+    mut total = 0
+    mut checksum = 0
+    for _request in range(requests):
+        mut tokens: list[int64] = []
+        for _ in range(CONTEXT):
+            tokens.append(rng.next() % VOCAB)
+        while tokens.len() < CONTEXT + length:
+            decoder.step(tokens, rng)
+        total += tokens.len() - CONTEXT
+        for token in tokens:
+            checksum = (checksum * 31 + token) % 1000000007
+    view counts = decoder.counts
+    print(
+        f"speculative_decode requests={requests} tokens={total} rounds={counts.rounds} guessed={counts.guessed} accepted={counts.accepted} likelihood={counts.likelihood:.5f} checksum={checksum}"
+    )

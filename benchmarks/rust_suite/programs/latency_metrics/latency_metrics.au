@@ -1,0 +1,284 @@
+# Keeps the numbers that a serving system shows about itself: requests by route and
+# code, latency histograms and percentiles of the last minute, as Prometheus text.
+#
+# Each second the oldest second leaves the window and slow routes raise an alert. Every
+# 15 seconds a scraper asks for the text.
+import sys
+
+WINDOW = 60
+SCRAPE_EVERY = 15
+# Each doubling of the latency has this many buckets in the window.
+FINE = 16
+FINE_BUCKETS = 400
+
+# The routes, their usual latency and the limit for the slowest 1% in microseconds.
+ROUTES: list[str] = [
+    "/v1/chat/completions",
+    "/v1/completions",
+    "/v1/embeddings",
+    "/v1/rerank",
+    "/v1/models",
+    "/v1/files/\"raw\"",
+    "/v1/batches",
+    "/health",
+]
+USUAL: list[int64] = [90000, 60000, 7000, 12000, 700, 25000, 3000, 90]
+LIMITS: list[int64] = [1900000, 1270000, 148000, 255000, 14700, 530000, 63500, 1900]
+
+# The upper ends of the histogram buckets in microseconds, and as Prometheus writes them.
+BOUNDS: list[int64] = [
+    1000,
+    2500,
+    5000,
+    10000,
+    25000,
+    50000,
+    100000,
+    250000,
+    500000,
+    1000000,
+    2500000,
+]
+BOUND_NAMES: list[str] = [
+    "0.001",
+    "0.0025",
+    "0.005",
+    "0.01",
+    "0.025",
+    "0.05",
+    "0.1",
+    "0.25",
+    "0.5",
+    "1",
+    "2.5",
+]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# Counts since the start. The last bucket has no upper end.
+class Histogram:
+    buckets: list[int64]
+    total: int64
+    count: int64
+
+    def observe(mut self, value: int64):
+        mut low = 0
+        mut high = BOUNDS.len()
+        while low < high:
+            middle = (low + high) // 2
+            if BOUNDS[middle] < value:
+                low = middle + 1
+            else:
+                high = middle
+        self.buckets[low] += 1
+        self.total += value
+        self.count += 1
+
+
+# Fine counts for each of the last seconds, and their sum.
+class Window:
+    seconds: list[list[int64]]
+    sum: list[int64]
+    count: int64
+
+    def observe(mut self, second: int64, value: int64):
+        bucket = fine_bucket(value)
+        self.seconds[second % WINDOW][bucket] += 1
+        self.sum[bucket] += 1
+        self.count += 1
+
+    # Clears the place of a new second.
+    def advance(mut self, second: int64):
+        for bucket in range(FINE_BUCKETS):
+            old = self.seconds[second % WINDOW][bucket]
+            if old > 0:
+                self.sum[bucket] -= old
+                self.count -= old
+                self.seconds[second % WINDOW][bucket] = 0
+
+    # The upper end of the bucket that holds this share of all requests.
+    def percentile(self, percent: int64) -> int64:
+        wanted = (self.count * percent + 99) // 100
+        mut seen = 0
+        for bucket in range(FINE_BUCKETS):
+            seen += self.sum[bucket]
+            if seen >= wanted and seen > 0:
+                return fine_end(bucket)
+        return 0
+
+
+# Small values have a bucket each. Above that, a bucket holds values that share their
+# highest five bits.
+def fine_bucket(value: int64) -> int64:
+    mut top = value
+    mut halvings = 0
+    while top >= 2 * FINE:
+        top = top // 2
+        halvings += 1
+    return halvings * FINE + top
+
+
+def fine_end(bucket: int64) -> int64:
+    if bucket < 2 * FINE:
+        return bucket
+    halvings = bucket // FINE - 1
+    top = bucket % FINE + FINE
+    return ((top + 1) << halvings) - 1
+
+
+class Route:
+    name: str
+    limit: int64
+    histogram: Histogram
+    window: Window
+
+    def observe(mut self, second: int64, latency: int64):
+        self.histogram.observe(latency)
+        self.window.observe(second, latency)
+
+    # Moves to a new second and tells if the last minute was too slow.
+    def advance(mut self, second: int64) -> bool:
+        slow = self.window.count >= 100 and self.window.percentile(99) > self.limit
+        self.window.advance(second)
+        return slow
+
+
+class Metrics:
+    routes: list[Route]
+    # How often each route answered with each code.
+    codes: dict[(int64, int64), int64]
+    alerts: int64
+
+    def observe(mut self, second: int64, route: int64, code: int64, latency: int64):
+        self.routes[route].observe(second, latency)
+        key = (route, code)
+        if key in self.codes:
+            self.codes[key] += 1
+        else:
+            self.codes[key] = 1
+
+    def advance(mut self, second: int64):
+        for route in mut self.routes:
+            if route.advance(second):
+                self.alerts += 1
+
+    # Writes everything in the Prometheus text format.
+    def render(self) -> str:
+        mut text = ""
+        text += "# HELP requests_total Requests by route and code.\n"
+        text += "# TYPE requests_total counter\n"
+        for route, code in sorted(self.codes.keys()):
+            name = escape(self.routes[route].name)
+            count = self.codes[(route, code)]
+            text += f"requests_total{{route=\"{name}\",code=\"{code}\"}} {count}\n"
+        text += "# HELP latency_seconds Time to answer a request.\n"
+        text += "# TYPE latency_seconds histogram\n"
+        for route in self.routes:
+            name = escape(route.name)
+            mut below = 0
+            for i, bound in enumerate(BOUND_NAMES):
+                below += route.histogram.buckets[i]
+                text += f"latency_seconds_bucket{{route=\"{name}\",le=\"{bound}\"}} {below}\n"
+            count = route.histogram.count
+            text += f"latency_seconds_bucket{{route=\"{name}\",le=\"+Inf\"}} {count}\n"
+            text += f"latency_seconds_sum{{route=\"{name}\"}} {seconds(route.histogram.total)}\n"
+            text += f"latency_seconds_count{{route=\"{name}\"}} {count}\n"
+        text += "# HELP recent_latency_seconds Time to answer in the last minute.\n"
+        text += "# TYPE recent_latency_seconds gauge\n"
+        for route in self.routes:
+            name = escape(route.name)
+            for percent in [50, 95, 99]:
+                value = seconds(route.window.percentile(percent))
+                text += f"recent_latency_seconds{{route=\"{name}\",quantile=\"0.{percent}\"}} {value}\n"
+        return text
+
+
+# Microseconds as seconds with six digits.
+def seconds(microseconds: int64) -> str:
+    return f"{microseconds // 1000000}.{microseconds % 1000000:06}"
+
+
+def escape(label: str) -> str:
+    return label.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+
+
+def new_metrics() -> Metrics:
+    mut routes: list[Route] = []
+    for i, name in enumerate(ROUTES):
+        routes.append(
+            Route(
+                name=name.clone(),
+                limit=LIMITS[i],
+                histogram=Histogram(buckets=[0] * (BOUNDS.len() + 1), total=0, count=0),
+                window=Window(
+                    seconds=[[0] * FINE_BUCKETS for _ in range(WINDOW)],
+                    sum=[0] * FINE_BUCKETS,
+                    count=0,
+                ),
+            )
+        )
+    return Metrics(routes=routes, codes={}, alerts=0)
+
+
+# A few requests take much longer than usual.
+def make_latency(route: int64, rng: mut Rng) -> int64:
+    chance = rng.next() % 1000
+    slow = chance * chance // 1000 * chance // 1000 * chance // 1000
+    return USUAL[route] * (500 + chance + slow * 20) // 1000
+
+
+def make_code(rng: mut Rng) -> int64:
+    chance = rng.next() % 100
+    if chance < 95:
+        return 200
+    if chance < 98:
+        return 429
+    return 400 if chance == 98 else 500
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    requests = to_int(sys.args()[0])
+    rate = to_int(sys.args()[1])
+    mut rng = Rng(state=7401)
+    mut metrics = new_metrics()
+    mut now = 0
+    mut second = 0
+    mut scrapes = 0
+    mut bytes = 0
+    mut checksum = 0
+    for _ in range(requests):
+        now += rng.next() % (2000000 // rate)
+        while now // 1000000 > second:
+            second += 1
+            if second % SCRAPE_EVERY == 0:
+                text = metrics.render()
+                scrapes += 1
+                bytes += text.len()
+                for byte in text.to_bytes():
+                    checksum = (checksum * 31 + byte as int64) % 1000000007
+            metrics.advance(second)
+        spread = rng.next() % 64
+        # Some routes get far more requests than others.
+        route = spread % 8 if spread < 32 else spread % 3
+        latency = make_latency(route, rng)
+        code = make_code(rng)
+        metrics.observe(second, route, code, latency)
+    print(
+        f"latency_metrics requests={requests} seconds={second} scrapes={scrapes} bytes={bytes} alerts={metrics.alerts} checksum={checksum}"
+    )
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1

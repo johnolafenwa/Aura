@@ -1,0 +1,170 @@
+# Turns the float32 weights of a model into int8, with one scale for each row, and
+# measures how much is lost.
+#
+# The scale of a row covers its largest weight, or a little less when cutting off the
+# largest weights gives a smaller error. One scale for the whole matrix is tried as well.
+import math
+import sys
+import time
+
+# Parts of the largest weight that a scale may cover.
+COVERS: list[float32] = [1.0, 0.998, 0.996, 0.994, 0.99, 0.985, 0.98, 0.97]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Matrix:
+    rows: int64
+    columns: int64
+    values: list[float32]
+
+
+class Quantized:
+    columns: int64
+    codes: list[int8]
+    # One for each row.
+    scales: list[float32]
+    cut_rows: int64
+
+
+class Loss:
+    signal: float64
+    error: float64
+    largest: float32
+
+    # The size of the weights against the size of the error, in decibels.
+    def ratio(self) -> float64:
+        return 10.0 * math.log10(self.signal / self.error)
+
+
+# Weights close to a bell curve, where rows differ in size and a few weights stand out.
+def random_matrix(rows: int64, columns: int64, rng: mut Rng) -> Matrix:
+    mut values = list[float32].with_capacity(rows * columns)
+    for _ in range(rows):
+        spread = (1 + rng.next() % 15) as float32 / 262144.0
+        for _column in range(columns):
+            draw = rng.next()
+            mut noise = draw % 1024 + draw // 1024 % 1024 + draw // 1048576 % 1024 - 1534
+            if draw % 499 == 0:
+                noise *= 3
+            values.append(noise as float32 * spread)
+    return Matrix(rows=rows, columns=columns, values=values)
+
+
+def largest_size(values: Span[float32]) -> float32:
+    mut largest: float32 = 0.0
+    for value in values:
+        largest = max(largest, abs(value))
+    return largest
+
+
+def quantize(value: float32, scale: float32) -> int64:
+    return min(max(round(value / scale), -127), 127)
+
+
+def squared_error(values: Span[float32], scale: float32) -> float64:
+    mut total = 0.0
+    for value in values:
+        error = (value - quantize(value, scale) as float32 * scale) as float64
+        total += error * error
+    return total
+
+
+# Returns the best scale and whether it cuts off the largest weights.
+def choose_scale(values: Span[float32]) -> (float32, bool):
+    largest = largest_size(values)
+    mut best = largest / 127.0
+    mut cut = false
+    mut least = squared_error(values, best)
+    for cover in COVERS[1:]:
+        scale = largest * cover / 127.0
+        error = squared_error(values, scale)
+        if error < least:
+            least = error
+            best = scale
+            cut = true
+    return (best, cut)
+
+
+def quantize_rows(matrix: Matrix) -> Quantized:
+    mut codes = list[int8].with_capacity(matrix.values.len())
+    mut scales = list[float32].with_capacity(matrix.rows)
+    mut cut_rows = 0
+    for row in range(matrix.rows):
+        start = row * matrix.columns
+        view values = matrix.values[start:start + matrix.columns]
+        scale, cut = choose_scale(values)
+        for value in values:
+            codes.append(quantize(value, scale) as int8)
+        scales.append(scale)
+        if cut:
+            cut_rows += 1
+    return Quantized(
+        columns=matrix.columns,
+        codes=codes,
+        scales=scales,
+        cut_rows=cut_rows,
+    )
+
+
+def restore(quantized: Quantized) -> list[float32]:
+    mut values = list[float32].with_capacity(quantized.codes.len())
+    for row, scale in enumerate(quantized.scales):
+        start = row * quantized.columns
+        for code in quantized.codes[start:start + quantized.columns]:
+            values.append(code as float32 * scale)
+    return values
+
+
+def compare(loss: mut Loss, before: list[float32], after: list[float32]):
+    for old, new in zip(before, after):
+        error = abs(old - new)
+        loss.largest = max(loss.largest, error)
+        loss.signal += old as float64 * old as float64
+        loss.error += error as float64 * error as float64
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    layers = to_int(sys.args()[0])
+    width = to_int(sys.args()[1])
+    mut rng = Rng(state=316)
+    mut model: list[Matrix] = []
+    for _ in range(layers):
+        model.append(random_matrix(width, width, rng))
+        model.append(random_matrix(width * 2, width, rng))
+        model.append(random_matrix(width, width * 2, rng))
+
+    started = time.monotonic()
+    mut by_row = Loss(signal=0.0, error=0.0, largest=0.0)
+    mut whole = Loss(signal=0.0, error=0.0, largest=0.0)
+    mut cut_rows = 0
+    mut checksum = 0
+    for matrix in model:
+        quantized = quantize_rows(matrix)
+        compare(by_row, matrix.values, restore(quantized))
+        scale = largest_size(matrix.values) / 127.0
+        whole.error += squared_error(matrix.values, scale)
+        cut_rows += quantized.cut_rows
+        for code in quantized.codes:
+            checksum = (checksum * 31 + (code as int64) + 128) % 1000000007
+    whole.signal = by_row.signal
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    largest = by_row.largest as float64
+    print(
+        f"quantize_int8 matrices={model.len()} cut_rows={cut_rows} row_db={by_row.ratio():.3f} whole_db={whole.ratio():.3f} largest={largest:.6f} checksum={checksum}"
+    )

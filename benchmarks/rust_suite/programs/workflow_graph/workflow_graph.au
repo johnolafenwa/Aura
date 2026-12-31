@@ -1,0 +1,289 @@
+# Runs agent workflows: steps that wait for each other, fail and are tried again, on a budget.
+#
+# Time is simulated. Four workers take the ready step with the longest path of work
+# behind it. A step that keeps failing blocks everything that needs it, and steps
+# that no longer fit in the budget are skipped. Each workflow runs several times with
+# different luck.
+import sys
+from collections import Deque, Heap
+
+WORKERS = 4
+MOST_TRIES = 3
+ACTIONS = ["search", "read", "plan", "write", "test", "review", "merge", "notify"]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Step:
+    name: str
+    needs: list[str]
+    minutes: int64
+    cost: int64
+    # How often a try fails, in percent.
+    flaky: int64
+
+
+class Workflow:
+    budget: int64
+    steps: list[Step]
+
+
+def step_name(number: int64) -> str:
+    return f"{ACTIONS[number % 8]}-{number}"
+
+
+# A few workflows wait on themselves in a circle by mistake.
+def make_workflow(rng: mut Rng) -> Workflow:
+    count = 50 + rng.next() % 200
+    mut steps: list[Step] = []
+    mut total = 0
+    for number in range(count):
+        mut needs: list[str] = []
+        if number > 4:
+            for _ in range(rng.next() % 4):
+                # Mostly recent steps.
+                name = step_name(number - 1 - rng.next() % min(number, 12))
+                if name not in needs:
+                    needs.append(name)
+        cost = 1 + rng.next() % 50
+        total += cost
+        steps.append(
+            Step(
+                name=step_name(number),
+                needs=needs,
+                minutes=1 + rng.next() % 30,
+                cost=cost,
+                flaky=[0, 0, 5, 20][rng.next() % 4],
+            )
+        )
+    if rng.next() % 16 == 0:
+        steps[1].needs.append(step_name(count - 1))
+        steps[count - 1].needs.append(step_name(1))
+    # The file lists the steps in no useful order.
+    for i in range(count - 1, 0, -1):
+        steps.swap(i, rng.next() % (i + 1))
+    return Workflow(budget=total * (80 + rng.next() % 60) // 100, steps=steps)
+
+
+enum Status:
+    Waiting
+    Done
+    Failed
+    Blocked
+    Skipped
+
+
+# The ready step with the most work behind it comes first, then the one listed first.
+copy class Ready:
+    minus_work: int64
+    step: int64
+
+
+impl Ord for Ready
+
+
+copy class Event:
+    time: int64
+    step: int64
+
+
+impl Ord for Event
+
+
+class Run:
+    # Decides which tries fail.
+    seed: int64
+    needs: list[list[int64]]
+    # The steps that need each step.
+    followers: list[list[int64]]
+    # Minutes from the start of each step to the end of the workflow.
+    work: list[int64]
+    status: list[Status]
+    # How many needs are still open.
+    open: list[int64]
+    tries: list[int64]
+    # Whether the step's next event is the end of its pause and not of a try.
+    paused: list[bool]
+    results: list[int64]
+    ready: Heap[Ready]
+    minutes: int64
+    spent: int64
+
+    # Everything that needs this step, directly or not, can't run any more.
+    def block_followers(mut self, step: int64):
+        mut stack = [step]
+        while stack.len() > 0:
+            at = stack.pop()
+            for follower in self.followers[at].copy():
+                if self.status[follower] == Status.Waiting:
+                    self.status[follower] = Status.Blocked
+                    stack.append(follower)
+
+    def finish(mut self, step: int64, name: str):
+        self.status[step] = Status.Done
+        mut result = name.byte_len()
+        for need in self.needs[step]:
+            result = (result * 31 + self.results[need]) % 1000003
+        self.results[step] = (result * 31 + self.tries[step]) % 1000003
+        for follower in self.followers[step].copy():
+            self.open[follower] -= 1
+            if self.open[follower] == 0 and self.status[follower] == Status.Waiting:
+                self.ready.push(Ready(minus_work=-self.work[follower], step=follower))
+
+
+# Links the steps by name and finds the work behind each. Returns None if they form a circle.
+def plan(workflow: Workflow, seed: int64) -> Run | None:
+    count = workflow.steps.len()
+    mut places: dict[str, int64] = {}
+    for i, step in enumerate(workflow.steps):
+        places[step.name.clone()] = i
+    mut needs: list[list[int64]] = []
+    mut followers: list[list[int64]] = [[] for _ in range(count)]
+    for i, step in enumerate(workflow.steps):
+        mut own_needs: list[int64] = []
+        for name in step.needs:
+            place = places[name]
+            own_needs.append(place)
+            followers[place].append(i)
+        needs.append(own_needs)
+    mut open = [list.len() for list in needs]
+    mut queue = Deque[int64]()
+    for i in range(count):
+        if open[i] == 0:
+            queue.push_back(i)
+    mut order: list[int64] = []
+    while queue.len() > 0:
+        step = queue.pop_front()
+        order.append(step)
+        for follower in followers[step]:
+            open[follower] -= 1
+            if open[follower] == 0:
+                queue.push_back(follower)
+    if order.len() < count:
+        return None
+    mut work = [0] * count
+    for step in reversed(order):
+        mut longest = 0
+        for follower in followers[step]:
+            longest = max(longest, work[follower])
+        work[step] = longest + workflow.steps[step].minutes
+    mut ready = Heap[Ready]()
+    for i in range(count):
+        if needs[i].is_empty():
+            ready.push(Ready(minus_work=-work[i], step=i))
+    open_needs = [list.len() for list in needs]
+    return Run(
+        seed=seed,
+        needs=needs,
+        followers=followers,
+        work=work,
+        status=[Status.Waiting] * count,
+        open=open_needs,
+        tries=[0] * count,
+        paused=[false] * count,
+        results=[0] * count,
+        ready=ready,
+        minutes=0,
+        spent=0,
+    )
+
+
+def fails(seed: int64, step: int64, tries: int64, flaky: int64) -> bool:
+    mut value = seed + step * 7919
+    for _ in range(tries + 1):
+        value = value * 48271 % 2147483647
+    return value % 100 < flaky
+
+
+def execute(workflow: Workflow, run: mut Run):
+    mut events = Heap[Event]()
+    mut free = WORKERS
+    while true:
+        while free > 0 and run.ready.len() > 0:
+            step = run.ready.pop().step
+            view task = workflow.steps[step]
+            if run.spent + task.cost > workflow.budget:
+                run.status[step] = Status.Skipped
+                run.block_followers(step)
+                continue
+            run.spent += task.cost
+            run.tries[step] += 1
+            free -= 1
+            events.push(Event(time=run.minutes + task.minutes, step=step))
+        if events.len() == 0:
+            return
+        event = events.pop()
+        run.minutes = event.time
+        if run.paused[event.step]:
+            run.paused[event.step] = false
+            run.ready.push(Ready(minus_work=-run.work[event.step], step=event.step))
+            continue
+        free += 1
+        tries = run.tries[event.step]
+        if not fails(run.seed, event.step, tries, workflow.steps[event.step].flaky):
+            run.finish(event.step, workflow.steps[event.step].name)
+        elif tries < MOST_TRIES:
+            # Wait longer after each failure.
+            run.paused[event.step] = true
+            events.push(Event(time=event.time + 5 * tries * tries, step=event.step))
+        else:
+            run.status[event.step] = Status.Failed
+            run.block_followers(event.step)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    runs = to_int(sys.args()[1])
+    mut rng = Rng(state=383)
+    workflows = [make_workflow(rng) for _ in range(count)]
+    mut circles = 0
+    mut done = 0
+    mut failed = 0
+    mut blocked = 0
+    mut skipped = 0
+    mut tries = 0
+    mut minutes = 0
+    mut spent = 0
+    mut checksum = 0
+    for workflow in workflows:
+        for _ in range(runs):
+            seed = rng.next()
+            match own plan(workflow, seed):
+                case Run as planned:
+                    mut run = planned
+                    execute(workflow, run)
+                    minutes += run.minutes
+                    spent += run.spent
+                    tries += sum(run.tries)
+                    for i in range(workflow.steps.len()):
+                        match run.status[i]:
+                            case Status.Done:
+                                done += 1
+                            case Status.Failed:
+                                failed += 1
+                            case Status.Blocked:
+                                blocked += 1
+                            case _:
+                                skipped += 1
+                        checksum = (checksum * 31 + run.results[i]) % 1000000007
+                    checksum = (checksum * 31 + run.minutes) % 1000000007
+                case None:
+                    circles += 1
+    print(
+        f"workflow_graph workflows={count} runs={runs} circles={circles} done={done} failed={failed} blocked={blocked} skipped={skipped} tries={tries} minutes={minutes} spent={spent} checksum={checksum}"
+    )

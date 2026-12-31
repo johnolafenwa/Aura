@@ -1,0 +1,195 @@
+# Joins training events with the feature values that were known at the time of each event.
+#
+# Taking a later value would leak the future into the training set. For every event this
+# finds the last update of the same user that is not newer, unless it is too old. Making
+# the events and updates is not timed as work.
+import sys
+import time
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+copy class Event:
+    user: int64
+    time: int64
+    label: int64
+
+
+copy class Update:
+    user: int64
+    time: int64
+    cents: int64
+
+
+# Some users are far more active than others.
+def pick_user(users: int64, rng: mut Rng) -> int64:
+    return rng.next() % (1 + rng.next() % users)
+
+
+# Both logs are in order of time, with about `gap` seconds between lines.
+def make_events(count: int64, users: int64, gap: int64, rng: mut Rng) -> list[Event]:
+    mut events: list[Event] = []
+    mut now = 0
+    for _ in range(count):
+        now += rng.next() % (2 * gap + 1)
+        events.append(Event(user=pick_user(users, rng), time=now, label=rng.next() % 2))
+    return events
+
+
+def make_updates(count: int64, users: int64, gap: int64, rng: mut Rng) -> list[Update]:
+    mut updates: list[Update] = []
+    mut now = 0
+    for _ in range(count):
+        now += rng.next() % (2 * gap + 1)
+        updates.append(
+            Update(
+                user=pick_user(users, rng),
+                time=now,
+                cents=rng.next() % 100000 - 20000,
+            )
+        )
+    return updates
+
+
+# The updates of each user, still in order of time.
+def by_user(updates: list[Update]) -> dict[int64, list[Update]]:
+    mut table: dict[int64, list[Update]] = {}
+    for update in updates:
+        match mut table.lookup(update.user):
+            case Lookup.Found(history):
+                history.append(update)
+            case Lookup.Missing:
+                table[update.user] = [update]
+    return table
+
+
+# The place after the last update that is not newer than `time`.
+def end_at(history: list[Update], time: int64) -> int64:
+    mut low = 0
+    mut high = history.len()
+    while low < high:
+        middle = (low + high) // 2
+        if history[middle].time <= time:
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+
+def latest(
+    table: dict[int64, list[Update]],
+    event: Event,
+    max_age: int64,
+) -> Update | None:
+    match table.lookup(event.user):
+        case Lookup.Found(history):
+            end = end_at(history, event.time)
+            if end == 0:
+                return None
+            update = history[end - 1]
+            if event.time - update.time > max_age:
+                return None
+            return update
+        case Lookup.Missing:
+            return None
+
+
+# One training row. A missing feature is None.
+copy class Row:
+    label: int64
+    spend: int64 | None
+    spend_age: int64
+    score: int64 | None
+
+
+def join(
+    events: list[Event],
+    spends: list[Update],
+    scores: list[Update],
+    max_age: int64,
+) -> list[Row]:
+    spend_table = by_user(spends)
+    score_table = by_user(scores)
+    mut rows: list[Row] = []
+    for event in events:
+        mut row = Row(label=event.label, spend=None, spend_age=0, score=None)
+        spend = latest(spend_table, event, max_age)
+        if spend is not None:
+            row.spend = spend.cents
+            row.spend_age = event.time - spend.time
+        # Scores change rarely, so they stay valid for longer.
+        score = latest(score_table, event, max_age * 10)
+        if score is not None:
+            row.score = score.cents
+        rows.append(row)
+    return rows
+
+
+class Totals:
+    spends: int64
+    scores: int64
+    age: int64
+    positive: int64
+    positive_cents: int64
+    weighted: int64
+
+
+def summarise(rows: list[Row]) -> Totals:
+    mut totals = Totals(
+        spends=0,
+        scores=0,
+        age=0,
+        positive=0,
+        positive_cents=0,
+        weighted=0,
+    )
+    mut place = 0
+    for row in rows:
+        spend = row.spend
+        mut cents = 0
+        if spend is not None:
+            totals.spends += 1
+            totals.age += row.spend_age
+            cents = spend
+        score = row.score
+        if score is not None:
+            totals.scores += 1
+            totals.weighted += score * (place % 97)
+        if row.label == 1:
+            totals.positive += 1
+            totals.positive_cents += cents
+        totals.weighted += cents * (place % 1000 + 1)
+        place += 1
+    return totals
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    users = to_int(sys.args()[1])
+    mut rng = Rng(state=312)
+    events = make_events(count, users, 10, rng)
+    spends = make_updates(count * 2, users, 5, rng)
+    scores = make_updates(count // 5, users, 50, rng)
+    started = time.monotonic()
+    rows = join(events, spends, scores, users * 20)
+    totals = summarise(rows)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    mean = totals.positive_cents.to_float() / (100 * totals.positive).to_float()
+    print(
+        f"feature_join events={rows.len()} spends={totals.spends} scores={totals.scores} mean_age={totals.age // totals.spends} positive_mean={mean:.4f} weighted={totals.weighted}"
+    )

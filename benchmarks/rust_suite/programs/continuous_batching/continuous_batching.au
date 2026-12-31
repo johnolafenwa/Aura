@@ -1,0 +1,236 @@
+# Predicts how fast a group of language model servers answers, by playing through
+# their batching schedule event by event.
+#
+# Every server runs one step at a time. A step reads part of the new prompts and
+# adds one token to every running answer. Tokens take up memory blocks, and when a
+# server runs out of them, the youngest answer gives its blocks back and starts
+# again later. New requests go to the server with the least work.
+import sys
+from collections import Deque, Heap
+
+REPLICAS = 4
+BLOCK_TOKENS = 16
+BLOCKS = 1200
+MAX_RUNNING = 48
+# The most prompt tokens that one step reads.
+PROMPT_BUDGET = 512
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Request:
+    arrival: int64
+    prompt: int64
+    wanted: int64
+    # Tokens written so far.
+    written: int64
+    # Tokens that the server must still read before it can write.
+    unread: int64
+    blocks: int64
+    first_token: int64
+    finish: int64
+
+
+# Arrivals come before the ends of steps at the same time.
+copy class Event:
+    time: int64
+    replica: int64
+    request: int64
+
+
+impl Ord for Event
+
+
+class Replica:
+    waiting: Deque[int64]
+    running: list[int64]
+    free: int64
+    busy: bool
+    load: int64
+    steps: int64
+    preempted: int64
+
+    def add(mut self, id: int64, request: Request):
+        self.waiting.push_back(id)
+        self.load += request.prompt + request.wanted
+
+    def has_work(self) -> bool:
+        return self.running.len() > 0 or self.waiting.len() > 0
+
+    # Moves waiting requests into the batch while there is room.
+    def admit(mut self, requests: mut list[Request]):
+        mut budget = PROMPT_BUDGET
+        while self.waiting.len() > 0 and self.running.len() < MAX_RUNNING and budget > 0:
+            id = self.waiting.at(0)
+            tokens = requests[id].prompt + requests[id].written
+            blocks = blocks_for(tokens)
+            if blocks > self.free:
+                break
+            _ = self.waiting.pop_front()
+            self.free -= blocks
+            requests[id].blocks = blocks
+            requests[id].unread = tokens
+            self.running.append(id)
+            budget -= tokens
+
+    # Takes the youngest request out of the batch.
+    def preempt(mut self, requests: mut list[Request]):
+        id = self.running.pop()
+        self.free += requests[id].blocks
+        requests[id].blocks = 0
+        self.waiting.push_front(id)
+        self.preempted += 1
+
+    # Runs one step and returns how long it takes, in microseconds.
+    def step(mut self, requests: mut list[Request]) -> int64:
+        self.admit(requests)
+        mut budget = PROMPT_BUDGET
+        mut read = 0
+        mut wrote = 0
+        mut i = 0
+        while i < self.running.len():
+            id = self.running[i]
+            if requests[id].unread > 0:
+                part = min(requests[id].unread, budget)
+                requests[id].unread -= part
+                budget -= part
+                read += part
+                if requests[id].unread > 0:
+                    i += 1
+                    continue
+            tokens = requests[id].prompt + requests[id].written + 1
+            if blocks_for(tokens) > requests[id].blocks:
+                while self.free == 0 and self.running.len() > i:
+                    self.preempt(requests)
+                if self.running.len() <= i:
+                    break
+                self.free -= 1
+                requests[id].blocks += 1
+            requests[id].written += 1
+            wrote += 1
+            i += 1
+        self.steps += 1
+        return 3000 + read * 25 + wrote * 60
+
+    # Notes the tokens that the step made and lets go of finished requests.
+    def finish_step(mut self, now: int64, requests: mut list[Request]):
+        mut left: list[int64] = []
+        for id in self.running:
+            view mut request = requests[id]
+            if request.written > 0 and request.first_token == 0:
+                request.first_token = now
+            if request.written == request.wanted:
+                request.finish = now
+                self.free += request.blocks
+                self.load -= request.prompt + request.wanted
+            else:
+                left.append(id)
+        self.running = left
+
+
+def blocks_for(tokens: int64) -> int64:
+    return (tokens + BLOCK_TOKENS - 1) // BLOCK_TOKENS
+
+
+# Requests come in waves: a busy stretch, then a quiet one.
+def make_requests(count: int64) -> list[Request]:
+    mut rng = Rng(state=6501)
+    mut time = 0
+    mut requests: list[Request] = []
+    for i in range(count):
+        gap = 10000 if i // 500 % 2 == 0 else 22000
+        time += rng.next() % gap
+        long = rng.next() % 10 == 0
+        requests.append(
+            Request(
+                arrival=time,
+                prompt=20 + rng.next() % (3000 if long else 400),
+                wanted=1 + rng.next() % 300,
+                written=0,
+                unread=0,
+                blocks=0,
+                first_token=0,
+                finish=0,
+            )
+        )
+    return requests
+
+
+def least_loaded(replicas: list[Replica]) -> int64:
+    mut best = 0
+    for i in range(replicas.len()):
+        if replicas[i].load < replicas[best].load:
+            best = i
+    return best
+
+
+def simulate(requests: mut list[Request]) -> list[Replica]:
+    mut replicas: list[Replica] = []
+    for _ in range(REPLICAS):
+        replicas.append(
+            Replica(
+                waiting=Deque[int64](),
+                running=[],
+                free=BLOCKS,
+                busy=false,
+                load=0,
+                steps=0,
+                preempted=0,
+            )
+        )
+    mut events = Heap[Event]()
+    for id, request in enumerate(requests):
+        events.push(Event(time=request.arrival, replica=-1, request=id))
+    while events.len() > 0:
+        event = events.pop()
+        mut chosen = event.replica
+        if event.replica < 0:
+            chosen = least_loaded(replicas)
+            replicas[chosen].add(event.request, requests[event.request])
+            if replicas[chosen].busy:
+                continue
+        else:
+            replicas[chosen].finish_step(event.time, requests)
+        busy = replicas[chosen].has_work()
+        replicas[chosen].busy = busy
+        if busy:
+            end = event.time + replicas[chosen].step(requests)
+            events.push(Event(time=end, replica=chosen, request=0))
+    return replicas
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut requests = make_requests(count)
+    replicas = simulate(requests)
+    mut steps = 0
+    mut preempted = 0
+    for replica in replicas:
+        steps += replica.steps
+        preempted += replica.preempted
+    mut waits: list[int64] = []
+    mut checksum = 0
+    mut end = 0
+    for request in requests:
+        waits.append(request.first_token - request.arrival)
+        checksum = (checksum * 31 + request.finish) % 1000000007
+        end = max(end, request.finish)
+    waits.sort()
+    print(
+        f"continuous_batching requests={count} steps={steps} preempted={preempted} wait_p50={waits[count // 2]} wait_p99={waits[count * 99 // 100]} end={end} checksum={checksum}"
+    )
