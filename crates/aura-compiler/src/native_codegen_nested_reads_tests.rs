@@ -160,6 +160,20 @@ fn a_row_of_a_list_of_lists_is_left_alone() {
 }
 
 #[test]
+fn a_row_a_loop_changes_is_lent_to_the_read_of_its_length() {
+    let run = |body: &str| lends(&world(body), "run").len();
+    assert_eq!(
+        run("def run(rows: mut list[list[int64]]):\n    for row in mut rows:\n        for value in mut row:\n            value += 1"),
+        1
+    );
+    // Each list on the way to the innermost one is lent once.
+    assert_eq!(
+        run("def run(cubes: mut list[list[list[int64]]]):\n    for plane in mut cubes:\n        for row in mut plane:\n            for value in mut row:\n                value += 1"),
+        2
+    );
+}
+
+#[test]
 fn a_call_that_keeps_a_row_takes_it_where_it_lies() {
     let run = |callee: &str, call: &str| {
         let source = world(&format!(

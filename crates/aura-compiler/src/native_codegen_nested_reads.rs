@@ -248,8 +248,8 @@ struct Reads<'p, 'm, 'f> {
     /// one, by whether they may change it.
     views: HashSet<&'f str>,
     elements: HashMap<&'f str, bool>,
-    /// The loans of a field of an element. A row of a list of lists is not
-    /// one: generated code has forms of its own for those.
+    /// The loans of a field of an element. A row of a list of lists that is
+    /// only read is not one: generated code has forms of its own for those.
     fields: HashSet<&'f str>,
     locals: Vec<crate::mir::MirLocalType>,
     changed: bool,
@@ -877,14 +877,17 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
         })
     }
 
-    /// An operation on a collection inside an element a loan selects, or on
-    /// an `Array` in a field of a local object, which the operation would
+    /// An operation on a collection inside an element a loan selects, on a
+    /// whole collection a loan that may change it selects, such as the row of
+    /// `for row in mut rows`, or on an `Array` in a field of a local object, which the operation would
     /// take a copy of.
     fn held_operation(&mut self, instructions: &[Instruction], index: usize) -> Option<Rewrite> {
         let operation = operation(&instructions[index])?;
         let place = operation.receiver;
         if place.contains('[')
-            || !(place.contains('.') || self.fields.contains(place))
+            || !(place.contains('.')
+                || self.fields.contains(place)
+                || self.elements.get(place) == Some(&true))
             || !operation.stays_away_from(place)
         {
             return None;
