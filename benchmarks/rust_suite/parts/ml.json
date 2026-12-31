@@ -1,0 +1,36 @@
+{
+  "programs": {
+    "bpe_encode": {
+      "tier": "coverage",
+      "category": "tokenizers",
+      "field": "ml",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": ["100"],
+        "small": ["20000"],
+        "medium": ["1000000"],
+        "large": ["5000000"]
+      },
+      "expected": "bpe_encode words=100 bytes=791 tokens=146 checksum=160938666",
+      "rust": {
+        "ordinary": {
+          "bin": "bpe_encode_ordinary",
+          "source": "Written here, standard library HashMap",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "bpe_encode_expert",
+          "source": "Written here, remembers each piece; hashbrown 0.17.2; itoa 1.0.19",
+          "licence": "MIT OR Apache-2.0"
+        }
+      },
+      "tool": {
+        "script": "tool.py",
+        "packages": ["tokenizers==1.0.1"],
+        "source": "Hugging Face tokenizers, byte-level BPE with GPT-2's pattern",
+        "licence": "Apache-2.0"
+      }
+    }
+  }
+}

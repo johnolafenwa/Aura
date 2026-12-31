@@ -1,0 +1,126 @@
+# Finds the loss of a classifier's scores and its slope for every score, then moves the
+# scores down the slope, as the last step of training does.
+import math
+import sys
+import time
+
+SMOOTHING: float32 = 0.1
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+class Batch:
+    logits: Array[float32]
+    # The right class of each row. Rows marked -1 are padding and don't count.
+    targets: list[int64]
+
+
+def make_batch(rows: int64, classes: int64, rng: mut Rng) -> Batch:
+    mut logits = list[float32].with_capacity(rows * classes)
+    mut targets: list[int64] = []
+    for row in range(rows):
+        for _ in range(classes):
+            logits.append((rng.unit() * 10.0 - 5.0) as float32)
+        target = rng.next() % classes
+        if rng.next() % 8 == 0:
+            targets.append(-1)
+        else:
+            logits[row * classes + target] += 4.0
+            targets.append(target)
+    return Batch(
+        logits=Array[float32].from_list(logits, [rows, classes]),
+        targets=targets,
+    )
+
+
+class Slope:
+    loss: float64
+    right: int64
+    gradient: Array[float32]
+
+
+# Cross-entropy with label smoothing: the right class should get 0.9 of the chance and
+# all classes share the rest. The slope is the chance less that target.
+def cross_entropy(logits: Array[float32], targets: list[int64]) -> Slope:
+    rows = logits.shape()[0]
+    classes = logits.shape()[1]
+    mut used = 0
+    for target in targets:
+        if target >= 0:
+            used += 1
+    share = 1.0 / (used.to_float() as float32)
+    even = SMOOTHING / (classes.to_float() as float32)
+    mut gradient = Array[float32].zeros([rows, classes])
+    mut loss = 0.0
+    mut right = 0
+    for row in range(rows):
+        target = targets[row]
+        if target < 0:
+            continue
+        mut best = 0
+        for column in range(1, classes):
+            if logits[row, column] > logits[row, best]:
+                best = column
+        if best == target:
+            right += 1
+        top = logits[row, best]
+        mut total: float32 = 0.0
+        mut shifted_sum: float32 = 0.0
+        for column in range(classes):
+            shifted = logits[row, column] - top
+            weight = math.exp(shifted as float64) as float32
+            gradient[row, column] = weight
+            total += weight
+            shifted_sum += shifted
+        log_total = math.log(total as float64) as float32
+        hit = log_total - (logits[row, target] - top)
+        average = log_total - shifted_sum / (classes.to_float() as float32)
+        loss += ((1.0 - SMOOTHING) * hit + SMOOTHING * average) as float64
+        for column in range(classes):
+            chance = gradient[row, column] / total
+            gradient[row, column] = (chance - even) * share
+        gradient[row, target] -= (1.0 - SMOOTHING) * share
+    return Slope(loss=loss / used.to_float(), right=right, gradient=gradient)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    rows = to_int(sys.args()[0])
+    classes = to_int(sys.args()[1])
+    rounds = to_int(sys.args()[2])
+    mut rng = Rng(state=10007)
+    batch = make_batch(rows, classes, rng)
+    mut logits = batch.logits.clone()
+    speed = (2.0 * rows.to_float()) as float32
+    started = time.monotonic()
+    mut losses: list[float64] = []
+    mut right = 0
+    mut size = 0.0
+    for _ in range(rounds):
+        slope = cross_entropy(logits, batch.targets)
+        losses.append(slope.loss)
+        right += slope.right
+        size = math.sqrt(slope.gradient.dot(slope.gradient) as float64)
+        logits = logits - slope.gradient * speed
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    print(
+        f"cross_entropy rows={rows} classes={classes} rounds={rounds} first={losses[0]:.4f} last={losses[-1]:.4f} right={right} slope={size:.6f} square={(logits * logits).mean():.4f}"
+    )

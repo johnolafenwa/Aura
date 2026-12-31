@@ -1,0 +1,230 @@
+# Writes text with a small Llama-style model on the CPU, one token at a time,
+# with a key/value cache and the most likely token each time.
+#
+# The weights are random numbers from a seed. The model has RMS norms, rotary
+# positions, several attention heads and a gated feed-forward part.
+import math
+import sys
+import time
+
+VOCAB = 1024
+HEAD_SIZE = 32
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # Evenly spread numbers around zero.
+    def matrix(mut self, rows: int64, columns: int64, scale: float64) -> Array[float32]:
+        mut values = list[float32].with_capacity(rows * columns)
+        for _ in range(rows * columns):
+            unit = (self.next() % 20001 - 10000).to_float() / 10000.0
+            values.append((unit * scale) as float32)
+        return Array[float32].from_list(values, [rows, columns])
+
+
+class Layer:
+    query: Array[float32]
+    key: Array[float32]
+    value: Array[float32]
+    output: Array[float32]
+    gate: Array[float32]
+    up: Array[float32]
+    down: Array[float32]
+    attention_norm: Array[float32]
+    feed_norm: Array[float32]
+    # One row for each position seen so far.
+    keys: Array[float32]
+    values: Array[float32]
+
+
+class Model:
+    dim: int64
+    embedding: Array[float32]
+    layers: list[Layer]
+    final_norm: Array[float32]
+    head: Array[float32]
+    # The turn of each pair of numbers at each position.
+    cosines: Array[float32]
+    sines: Array[float32]
+
+    # Runs one token at one position and returns a score for each next token.
+    def forward(mut self, token: int64, position: int64) -> Array[float32]:
+        mut x = self.embedding[token, :].clone()
+        for layer in mut self.layers:
+            normed = rms_norm(x, layer.attention_norm)
+            attended = attend(layer, normed, position, self.cosines, self.sines)
+            x = x + attended
+            fed = feed_forward(layer, rms_norm(x, layer.feed_norm))
+            x = x + fed
+        return self.head.matmul(rms_norm(x, self.final_norm))
+
+
+def new_model(dim: int64, layer_count: int64, length: int64) -> Model:
+    mut rng = Rng(state=6101)
+    hidden = dim * 8 // 3 // 32 * 32
+    spread = 1.7 / dim.to_float().sqrt()
+    embedding = rng.matrix(VOCAB, dim, 1.0)
+    mut layers: list[Layer] = []
+    for _ in range(layer_count):
+        layers.append(
+            Layer(
+                query=rng.matrix(dim, dim, spread),
+                key=rng.matrix(dim, dim, spread),
+                value=rng.matrix(dim, dim, spread),
+                output=rng.matrix(dim, dim, spread),
+                gate=rng.matrix(hidden, dim, spread),
+                up=rng.matrix(hidden, dim, spread),
+                down=rng.matrix(dim, hidden, spread),
+                attention_norm=norm_weights(rng, dim),
+                feed_norm=norm_weights(rng, dim),
+                keys=Array[float32].zeros([length, dim]),
+                values=Array[float32].zeros([length, dim]),
+            )
+        )
+    final_norm = norm_weights(rng, dim)
+    head = rng.matrix(VOCAB, dim, spread)
+    half = HEAD_SIZE // 2
+    mut cosines = Array[float32].zeros([length, half])
+    mut sines = Array[float32].zeros([length, half])
+    for position in range(length):
+        for i in range(half):
+            rate = math.pow(10000.0, -(i.to_float()) / half.to_float())
+            angle = position.to_float() * rate
+            cosines[position, i] = math.cos(angle) as float32
+            sines[position, i] = math.sin(angle) as float32
+    return Model(
+        dim=dim,
+        embedding=embedding,
+        layers=layers,
+        final_norm=final_norm,
+        head=head,
+        cosines=cosines,
+        sines=sines,
+    )
+
+
+def norm_weights(rng: mut Rng, dim: int64) -> Array[float32]:
+    return rng.matrix(1, dim, 0.1).flatten() + 1.0
+
+
+def rms_norm(x: Array[float32], weights: Array[float32]) -> Array[float32]:
+    mean = x.dot(x) / (x.len() as float32)
+    scale = 1.0 / math.sqrt(mean as float64 + 0.00001)
+    return x * (scale as float32) * weights
+
+
+# Turns pairs of numbers by an angle that depends on the position.
+def rotate(
+    x: mut Array[float32],
+    position: int64,
+    cosines: Array[float32],
+    sines: Array[float32],
+):
+    half = HEAD_SIZE // 2
+    for start in range(0, x.len(), HEAD_SIZE):
+        for i in range(half):
+            left = x[start + 2 * i]
+            right = x[start + 2 * i + 1]
+            x[start + 2 * i] = left * cosines[position, i] - right * sines[position, i]
+            x[start + 2 * i + 1] = left * sines[position, i] + right * cosines[
+                position,
+                i,
+            ]
+
+
+def attend(
+    layer: mut Layer,
+    x: Array[float32],
+    position: int64,
+    cosines: Array[float32],
+    sines: Array[float32],
+) -> Array[float32]:
+    mut query = layer.query.matmul(x)
+    mut key = layer.key.matmul(x)
+    rotate(query, position, cosines, sines)
+    rotate(key, position, cosines, sines)
+    layer.keys[position, :] = key
+    layer.values[position, :] = layer.value.matmul(x)
+    mut mixed = Array[float32].zeros([x.len()])
+    root = (1.0 / HEAD_SIZE.to_float().sqrt()) as float32
+    mut weights = Array[float64].zeros([position + 1])
+    for start in range(0, x.len(), HEAD_SIZE):
+        for earlier in range(position + 1):
+            mut score: float32 = 0.0
+            for i in range(start, start + HEAD_SIZE):
+                score += query[i] * layer.keys[earlier, i]
+            weights[earlier] = (score * root) as float64
+        softmax(weights)
+        for earlier in range(position + 1):
+            weight = weights[earlier] as float32
+            for i in range(start, start + HEAD_SIZE):
+                mixed[i] += weight * layer.values[earlier, i]
+    return layer.output.matmul(mixed)
+
+
+def softmax(scores: mut Array[float64]):
+    top = scores.max()
+    mut total = 0.0
+    for i in range(scores.len()):
+        weight = math.exp(scores[i] - top)
+        scores[i] = weight
+        total += weight
+    for i in range(scores.len()):
+        scores[i] /= total
+
+
+# A gated layer: the gate goes through SiLU and scales the other path.
+def feed_forward(layer: Layer, x: Array[float32]) -> Array[float32]:
+    mut hidden = layer.gate.matmul(x)
+    up = layer.up.matmul(x)
+    for i in range(hidden.len()):
+        gate = hidden[i] as float64
+        hidden[i] = (gate / (1.0 + math.exp(-gate))) as float32 * up[i]
+    return layer.down.matmul(hidden)
+
+
+def best_token(scores: Array[float32]) -> int64:
+    mut best = 0
+    for i in range(scores.len()):
+        if scores[i] > scores[best]:
+            best = i
+    return best
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    dim = to_int(sys.args()[0])
+    layers = to_int(sys.args()[1])
+    prompt = to_int(sys.args()[2])
+    count = to_int(sys.args()[3])
+    mut model = new_model(dim, layers, prompt + count)
+    mut rng = Rng(state=6102)
+    tokens = [rng.next() % VOCAB for _ in range(prompt)]
+    started = time.monotonic()
+    mut scores = Array[float32].zeros([VOCAB])
+    for i, token in enumerate(tokens):
+        scores = model.forward(token, i)
+    mut checksum = 0
+    mut total = 0.0
+    for i in range(count):
+        token = best_token(scores)
+        checksum = (checksum * 31 + token) % 1000000007
+        total += scores[token] as float64
+        scores = model.forward(token, prompt + i)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    print(
+        f"llama_generate dim={dim} layers={layers} prompt={prompt} new={count} checksum={checksum} scores={total:.1f}"
+    )

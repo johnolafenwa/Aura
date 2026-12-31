@@ -1,0 +1,143 @@
+# Packs float32 weights into 4-bit blocks in the Q4_0 layout of ggml, and unpacks them.
+#
+# A block holds 32 weights in 18 bytes: a float16 scale, then two codes in each byte. The
+# weights are unpacked again to measure the error of each tensor.
+import math
+import sys
+import time
+
+BLOCK = 32
+BLOCK_BYTES = 18
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# Weights close to a bell curve, larger in some blocks.
+def random_weights(count: int64, rng: mut Rng) -> list[float32]:
+    mut values = list[float32].with_capacity(count)
+    for _ in range(count // BLOCK):
+        spread = (1 + rng.next() % 40) as float32 / 262144.0
+        for _column in range(BLOCK):
+            draw = rng.next()
+            noise = draw % 1024 + draw // 1024 % 1024 + draw // 1048576 % 1024 - 1534
+            values.append(noise as float32 * spread)
+    return values
+
+
+# The nearest float16 as bits. Ties go to the even one.
+def half_bits(value: float32) -> int64:
+    sign = 32768 if value < 0.0 else 0
+    size = abs(value) as float64
+    if size < math.pow(2.0, -14.0):
+        return sign | round(size * math.pow(2.0, 24.0))
+    exponent = math.floor(math.log2(size))
+    fraction = round(size / math.pow(2.0, (exponent - 10).to_float()))
+    # A fraction that rounds up to 2048 carries into the exponent, as it should.
+    return sign | min((exponent + 15) * 1024 + fraction - 1024, 31744)
+
+
+def half_value(bits: int64) -> float32:
+    exponent = bits >> 10 & 31
+    fraction = bits & 1023
+    mut size = fraction.to_float() * math.pow(2.0, -24.0)
+    if exponent > 0:
+        size = (1024 + fraction).to_float() * math.pow(2.0, (exponent - 25).to_float())
+    return (-size if bits & 32768 != 0 else size) as float32
+
+
+# The weight furthest from zero gets code 0, and code 8 stands for zero.
+def pack_block(values: Span[float32], packed: mut list[uint8]):
+    mut furthest: float32 = 0.0
+    for value in values:
+        if abs(value) > abs(furthest):
+            furthest = value
+    scale = furthest / -8.0
+    mut inverse: float32 = 0.0
+    if scale != 0.0:
+        inverse = 1.0 / scale
+    bits = half_bits(scale)
+    packed.append((bits & 255) as uint8)
+    packed.append((bits >> 8) as uint8)
+    half = BLOCK // 2
+    for i in range(half):
+        low = min((values[i] * inverse + 8.5) as int64, 15)
+        high = min((values[half + i] * inverse + 8.5) as int64, 15)
+        packed.append((low | high << 4) as uint8)
+
+
+def pack(values: list[float32]) -> list[uint8]:
+    mut packed = list[uint8].with_capacity(values.len() // BLOCK * BLOCK_BYTES)
+    for start in range(0, values.len(), BLOCK):
+        pack_block(values[start:start + BLOCK], packed)
+    return packed
+
+
+def unpack(packed: list[uint8]) -> list[float32]:
+    mut values = list[float32].with_capacity(packed.len() // BLOCK_BYTES * BLOCK)
+    for start in range(0, packed.len(), BLOCK_BYTES):
+        view block = packed[start:start + BLOCK_BYTES]
+        scale = half_value((block[1] as int64) << 8 | block[0] as int64)
+        for byte in block[2:]:
+            values.append(((byte & 15) as int64 - 8) as float32 * scale)
+        for byte in block[2:]:
+            values.append(((byte >> 4) as int64 - 8) as float32 * scale)
+    return values
+
+
+class Totals:
+    signal: float64
+    error: float64
+    largest: float32
+    checksum: int64
+
+    def add(
+        mut self,
+        values: list[float32],
+        packed: list[uint8],
+        restored: list[float32],
+    ):
+        for value, other in zip(values, restored):
+            error = abs(value - other)
+            self.largest = max(self.largest, error)
+            self.signal += value as float64 * value as float64
+            self.error += error as float64 * error as float64
+        for byte in packed:
+            self.checksum = (self.checksum * 263 + byte as int64) % 1000000007
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    tensors = to_int(sys.args()[0])
+    blocks = to_int(sys.args()[1])
+    mut rng = Rng(state=317)
+    mut model: list[list[float32]] = []
+    for _ in range(tensors):
+        model.append(random_weights(blocks * BLOCK, rng))
+
+    started = time.monotonic()
+    mut totals = Totals(signal=0.0, error=0.0, largest=0.0, checksum=0)
+    mut size = 0
+    for values in model:
+        packed = pack(values)
+        totals.add(values, packed, unpack(packed))
+        size += packed.len()
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    decibels = 10.0 * math.log10(totals.signal / totals.error)
+    largest = totals.largest as float64
+    print(
+        f"quantize_q4 tensors={tensors} bytes={size} db={decibels:.3f} largest={largest:.6f} checksum={totals.checksum}"
+    )

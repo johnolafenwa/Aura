@@ -1,0 +1,221 @@
+# Remembers the starts of past prompts in a tree, so that a language model server
+# does not work them out again, as SGLang's radix cache does.
+#
+# Each node holds a run of tokens. When the tree is too large, the leaves that were
+# used longest ago go first, but never the ones that a running answer needs.
+import sys
+from collections import Deque, Heap
+
+CHATS = 400
+SYSTEM_PROMPTS = 12
+LONGEST = 3000
+RUNNING = 24
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    def tokens(mut self, least: int64, spread: int64) -> list[int64]:
+        return [self.next() % 32000 for _ in range(least + self.next() % spread)]
+
+
+class Node:
+    tokens: list[int64]
+    # Finds a child by its first token.
+    children: dict[int64, int64]
+    parent: int64
+    # How many running answers need this node.
+    users: int64
+    last_used: int64
+
+
+copy class Leaf:
+    last_used: int64
+    node: int64
+
+
+impl Ord for Leaf
+
+
+# Where a walk down the tree ended, and how many tokens it found.
+copy class Place:
+    node: int64
+    found: int64
+
+
+class Tree:
+    nodes: list[Node]
+    # Numbers of removed nodes that can be used again.
+    spare: list[int64]
+    size: int64
+    capacity: int64
+    clock: int64
+    evicted: int64
+
+    # Follows the tokens as far as they are known. A node that fits only in part is
+    # split in two.
+    def walk(mut self, tokens: list[int64]) -> Place:
+        self.clock += 1
+        mut node = 0
+        mut found = 0
+        while found < tokens.len():
+            mut child = -1
+            match self.nodes[node].children.get(tokens[found]):
+                case Lookup.Found(id):
+                    child = id
+                case Lookup.Missing:
+                    break
+            same = common_start(self.nodes[child].tokens, tokens[found:])
+            if same < self.nodes[child].tokens.len():
+                self.split(child, same)
+                child = self.nodes[child].parent
+            self.nodes[child].last_used = self.clock
+            node = child
+            found += same
+        return Place(node=node, found=found)
+
+    # Puts a new node with the first tokens between a node and its parent.
+    def split(mut self, node: int64, count: int64):
+        start = self.nodes[node].tokens[:count]
+        rest = self.nodes[node].tokens[count:]
+        parent = self.nodes[node].parent
+        first = start[0]
+        users = self.nodes[node].users
+        last_used = self.nodes[node].last_used
+        upper = self.add(
+            Node(
+                tokens=start,
+                children={rest[0]: node},
+                parent=parent,
+                users=users,
+                last_used=last_used,
+            )
+        )
+        self.nodes[parent].children[first] = upper
+        self.nodes[node].parent = upper
+        self.nodes[node].tokens = rest
+
+    def add(mut self, node: own Node) -> int64:
+        if self.spare.len() > 0:
+            id = self.spare.pop()
+            self.nodes[id] = node
+            return id
+        self.nodes.append(node)
+        return self.nodes.len() - 1
+
+    # Stores the tokens and returns the node where they end.
+    def insert(mut self, tokens: list[int64]) -> Place:
+        place = self.walk(tokens)
+        if place.found == tokens.len():
+            return place
+        rest = tokens[place.found:]
+        first = rest[0]
+        self.size += rest.len()
+        clock = self.clock
+        leaf = self.add(
+            Node(tokens=rest, children={}, parent=place.node, users=0, last_used=clock)
+        )
+        self.nodes[place.node].children[first] = leaf
+        return Place(node=leaf, found=place.found)
+
+    # Adds to the number of users of a node and of all nodes above it.
+    def use(mut self, start: int64, change: int64):
+        mut node = start
+        while node > 0:
+            self.nodes[node].users += change
+            node = self.nodes[node].parent
+
+    # Drops the leaves that were used longest ago until a tenth of the room is free.
+    def evict(mut self):
+        if self.size <= self.capacity:
+            return
+        mut leaves = Heap[Leaf]()
+        for id in range(1, self.nodes.len()):
+            if self.is_free_leaf(id):
+                leaves.push(Leaf(last_used=self.nodes[id].last_used, node=id))
+        while self.size > self.capacity * 9 // 10 and leaves.len() > 0:
+            leaf = leaves.pop()
+            parent = self.nodes[leaf.node].parent
+            count = self.nodes[leaf.node].tokens.len()
+            first = self.nodes[leaf.node].tokens[0]
+            _ = self.nodes[parent].children.remove(first)
+            self.nodes[leaf.node].tokens.clear()
+            self.spare.append(leaf.node)
+            self.size -= count
+            self.evicted += count
+            if parent > 0 and self.is_free_leaf(parent):
+                leaves.push(Leaf(last_used=self.nodes[parent].last_used, node=parent))
+
+    def is_free_leaf(self, id: int64) -> bool:
+        view node = self.nodes[id]
+        return node.children.len() == 0 and node.users == 0 and node.tokens.len() > 0
+
+
+def common_start(left: list[int64], right: Span[int64]) -> int64:
+    shorter = min(left.len(), right.len())
+    for i in range(shorter):
+        if left[i] != right[i]:
+            return i
+    return shorter
+
+
+class Running:
+    chat: int64
+    node: int64
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    requests = to_int(sys.args()[0])
+    capacity = to_int(sys.args()[1])
+    mut rng = Rng(state=6701)
+    systems = [rng.tokens(100, 500) for _ in range(SYSTEM_PROMPTS)]
+    mut chats = [systems[i % SYSTEM_PROMPTS].copy() for i in range(CHATS)]
+    root = Node(tokens=[], children={}, parent=-1, users=0, last_used=0)
+    mut tree = Tree(
+        nodes=[root],
+        spare=[],
+        size=0,
+        capacity=capacity,
+        clock=0,
+        evicted=0,
+    )
+    mut running = Deque[Running]()
+    mut asked = 0
+    mut found = 0
+    mut checksum = 0
+    for _ in range(requests):
+        if running.len() == RUNNING:
+            # The oldest answer is done: store it too.
+            done = running.pop_front()
+            chats[done.chat].extend(rng.tokens(20, 100))
+            _ = tree.insert(chats[done.chat])
+            tree.use(done.node, -1)
+        limit = 1 + rng.next() % CHATS
+        chat = rng.next() % limit
+        if chats[chat].len() > LONGEST:
+            chats[chat] = systems[rng.next() % SYSTEM_PROMPTS].copy()
+        chats[chat].extend(rng.tokens(10, 60))
+        place = tree.insert(chats[chat])
+        tree.use(place.node, 1)
+        running.push_back(Running(chat=chat, node=place.node))
+        asked += chats[chat].len()
+        found += place.found
+        checksum = (checksum * 31 + place.found) % 1000000007
+        tree.evict()
+    live = tree.nodes.len() - tree.spare.len()
+    print(
+        f"prefix_cache requests={requests} asked={asked} found={found} evicted={tree.evicted} nodes={live} size={tree.size} checksum={checksum}"
+    )

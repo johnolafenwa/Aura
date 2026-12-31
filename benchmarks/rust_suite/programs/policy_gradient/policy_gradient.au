@@ -1,0 +1,199 @@
+# Teaches a small network to balance a pole on a cart. It plays whole games, and then makes
+# the moves that led to long games more likely (REINFORCE).
+import math
+import sys
+
+INPUTS = 4
+MOST_STEPS = 200
+FADE = 0.99
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+# A cart on a track with a pole on top, as in the classic control problem.
+class CartPole:
+    place: float64
+    speed: float64
+    angle: float64
+    turn: float64
+
+    # Pushes the cart for a fiftieth of a second. Returns false once the pole has fallen
+    # or the cart has left the track.
+    def push(mut self, right: bool) -> bool:
+        force = 10.0 if right else -10.0
+        sine = math.sin(self.angle)
+        cosine = math.cos(self.angle)
+        pull = (force + 0.05 * self.turn * self.turn * sine) / 1.1
+        fall = (9.8 * sine - cosine * pull) / (
+            0.5 * (4.0 / 3.0 - 0.1 * cosine * cosine / 1.1)
+        )
+        rush = pull - 0.05 * fall * cosine / 1.1
+        self.place += 0.02 * self.speed
+        self.speed += 0.02 * rush
+        self.angle += 0.02 * self.turn
+        self.turn += 0.02 * fall
+        return abs(self.place) < 2.4 and abs(self.angle) < 0.2094
+
+    # What the network sees, each number about as large as the others.
+    def view_state(self) -> list[float64]:
+        return [self.place, self.speed * 0.5, self.angle * 10.0, self.turn * 0.5]
+
+
+def new_game(rng: mut Rng) -> CartPole:
+    return CartPole(
+        place=(rng.unit() - 0.5) * 0.1,
+        speed=(rng.unit() - 0.5) * 0.1,
+        angle=(rng.unit() - 0.5) * 0.1,
+        turn=(rng.unit() - 0.5) * 0.1,
+    )
+
+
+# One step of a game: what the network saw, and how it chose.
+class Move:
+    state: list[float64]
+    hidden: list[float64]
+    chance: float64
+    right: bool
+
+
+# One hidden layer with tanh, then the chance to push right.
+class Policy:
+    hidden: int64
+    # One row of inputs for each hidden number, with the bias last.
+    first: list[float64]
+    # One weight for each hidden number, with the bias last.
+    last: list[float64]
+
+    def choose(self, state: list[float64], rng: mut Rng) -> Move:
+        mut hidden = list[float64].with_capacity(self.hidden)
+        mut score = self.last[self.hidden]
+        for i in range(self.hidden):
+            start = i * (INPUTS + 1)
+            mut total = self.first[start + INPUTS]
+            for j in range(INPUTS):
+                total += self.first[start + j] * state[j]
+            value = math.tanh(total)
+            hidden.append(value)
+            score += value * self.last[i]
+        chance = 1.0 / (1.0 + math.exp(-score))
+        return Move(
+            state=state.copy(),
+            hidden=hidden,
+            chance=chance,
+            right=rng.unit() < chance,
+        )
+
+    # Adds the slope of the logarithm of the chance of a move, times its worth.
+    def add_slope(self, move: Move, worth: float64, slopes: mut Policy):
+        error = ((1.0 if move.right else 0.0) - move.chance) * worth
+        for i in range(self.hidden):
+            value = move.hidden[i]
+            slopes.last[i] += error * value
+            back = error * self.last[i] * (1.0 - value * value)
+            start = i * (INPUTS + 1)
+            for j in range(INPUTS):
+                slopes.first[start + j] += back * move.state[j]
+            slopes.first[start + INPUTS] += back
+        slopes.last[self.hidden] += error
+
+    def climb(mut self, slopes: Policy, step: float64):
+        for i in range(self.first.len()):
+            self.first[i] += slopes.first[i] * step
+        for i in range(self.last.len()):
+            self.last[i] += slopes.last[i] * step
+
+
+def make_policy(hidden: int64, rng: mut Rng) -> Policy:
+    return Policy(
+        hidden=hidden,
+        first=[(rng.unit() - 0.5) * 0.5 for _ in range(hidden * (INPUTS + 1))],
+        last=[(rng.unit() - 0.5) * 0.5 for _ in range(hidden + 1)],
+    )
+
+
+def play(policy: Policy, rng: mut Rng) -> list[Move]:
+    mut game = new_game(rng)
+    mut moves: list[Move] = []
+    mut standing = true
+    while standing and moves.len() < MOST_STEPS:
+        move = policy.choose(game.view_state(), rng)
+        standing = game.push(move.right)
+        moves.append(move)
+    return moves
+
+
+# The worth of every move: the steps that came after it, later ones counting less. The mean
+# is taken away and the spread made 1 over all games of a round.
+def rate_moves(games: list[list[Move]]) -> list[list[float64]]:
+    mut worths: list[list[float64]] = []
+    mut total = 0.0
+    mut square = 0.0
+    mut count = 0
+    for moves in games:
+        mut worth = [0.0 for _ in moves]
+        mut after = 0.0
+        for place in reversed(range(moves.len())):
+            after = 1.0 + FADE * after
+            worth[place] = after
+            total += after
+            square += after * after
+        count += moves.len()
+        worths.append(worth)
+    mean = total / count.to_float()
+    spread = math.sqrt(square / count.to_float() - mean * mean) + 0.000001
+    for worth in mut worths:
+        for place in range(worth.len()):
+            worth[place] -= mean
+            worth[place] /= spread
+    return worths
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    hidden = to_int(sys.args()[0])
+    game_count = to_int(sys.args()[1])
+    rounds = to_int(sys.args()[2])
+    mut rng = Rng(state=29009)
+    mut policy = make_policy(hidden, rng)
+    mut lengths: list[float64] = []
+    mut steps = 0
+    for _round in range(rounds):
+        games = [play(policy, rng) for _ in range(game_count)]
+        worths = rate_moves(games)
+        mut slopes = Policy(
+            hidden=hidden,
+            first=[0.0 for _ in policy.first],
+            last=[0.0 for _ in policy.last],
+        )
+        mut count = 0
+        for moves, worth in zip(games, worths):
+            for move, value in zip(moves, worth):
+                policy.add_slope(move, value, slopes)
+            count += moves.len()
+        policy.climb(slopes, 8.0 / (hidden * count).to_float())
+        steps += count
+        lengths.append(count.to_float() / game_count.to_float())
+    mut size = 0.0
+    for weight in policy.first:
+        size += weight * weight
+    print(
+        f"policy_gradient hidden={hidden} games={game_count} rounds={rounds} steps={steps} first={lengths[0]:.2f} last={lengths[-1]:.2f} best={max(lengths):.2f} size={size:.4f}"
+    )

@@ -1,0 +1,187 @@
+# Packs training samples into tar shards and streams them back, in the WebDataset layout.
+#
+# A sample is three files that share a key: an image, its metadata as JSON and its class.
+# Making the samples is not timed as work.
+import json
+import sys
+import tar
+import time
+
+SHARD_SAMPLES = 500
+CLASSES = 100
+NOUNS = ["cat", "harbour", "bicycle", "tree", "bridge", "teapot", "mountain", "violin"]
+PLACES = [
+    "at night",
+    "in the snow",
+    "by a river",
+    "on a table",
+    "in fog",
+    "under a \"sale\" sign",
+]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Metadata:
+    caption: str
+    height: int64
+    width: int64
+
+
+impl json.Codec for Metadata
+
+
+class Sample:
+    key: str
+    image: list[uint8]
+    metadata: Metadata
+    label: int64
+
+
+def make_sample(number: int64, rng: mut Rng) -> Sample:
+    noun = NOUNS[rng.next() % 8].clone()
+    place = PLACES[rng.next() % 6].clone()
+    height = 16 + rng.next() % 40
+    width = 16 + rng.next() % 40
+    mut image = list[uint8].with_capacity(height * width * 3)
+    for _ in range(height * width * 3):
+        image.append((rng.next() >> 9 & 255) as uint8)
+    return Sample(
+        key=f"{number:09d}",
+        image=image,
+        metadata=Metadata(caption=f"a {noun} {place}", height=height, width=width),
+        label=rng.next() % CLASSES,
+    )
+
+
+def shard_path(directory: str, number: int64) -> str:
+    return f"{directory}/train-{number:06d}.tar"
+
+
+def write_shards(directory: str, samples: list[Sample]) -> Result[int64, tar.Error]:
+    mut shards = 0
+    for first in range(0, samples.len(), SHARD_SAMPLES):
+        mut writer = try tar.create(shard_path(directory, shards))
+        for number in range(first, min(first + SHARD_SAMPLES, samples.len())):
+            view sample = samples[number]
+            try writer.add_bytes(
+                f"{sample.key}.cls",
+                sample.label.to_string().to_bytes(),
+            )
+            try writer.add_bytes(
+                f"{sample.key}.json",
+                json.dumps(sample.metadata.encode()).to_bytes(),
+            )
+            try writer.add_bytes(f"{sample.key}.rgb", sample.image)
+        try writer.finish()
+        shards += 1
+    return Result.Ok(shards)
+
+
+class Totals:
+    samples: int64
+    files: int64
+    bytes: int64
+    checksum: int64
+    label_counts: list[int64]
+
+    # Uses one sample as a training loop would: every byte and the caption are read.
+    def add(mut self, files: dict[str, list[uint8]]) -> Result[None, tar.Error]:
+        self.files += files.len()
+        label = parse_int64(try text_of(files, "cls")).unwrap_or(-1)
+        match json.decode_text[Metadata](try text_of(files, "json")):
+            case Result.Ok(metadata):
+                view image = files["rgb"]
+                if image.len() != metadata.height * metadata.width * 3:
+                    return Result.Err(
+                        tar.Error.InvalidArchive("an image has the wrong size")
+                    )
+                mut sum = metadata.caption.len() * 7 + metadata.width
+                for byte in image:
+                    sum += byte as int64
+                self.bytes += image.len()
+                self.checksum = (self.checksum * 31 + sum + label) % 1000000007
+            case Result.Err(_):
+                return Result.Err(tar.Error.InvalidArchive("the metadata is not valid"))
+        self.label_counts[label] += 1
+        self.samples += 1
+        return Result.Ok(None)
+
+
+def text_of(files: dict[str, list[uint8]], kind: str) -> Result[str, tar.Error]:
+    match files.lookup(kind):
+        case Lookup.Found(data):
+            match own str.from_bytes(data):
+                case Result.Ok(text):
+                    return Result.Ok(text)
+                case Result.Err(_):
+                    return Result.Err(tar.Error.InvalidArchive("a file is not text"))
+        case Lookup.Missing:
+            return Result.Err(tar.Error.NotFound(kind.clone()))
+
+
+# Files of one sample are next to each other, so a new key ends the sample before it.
+def read_shard(path: str, totals: mut Totals) -> Result[None, tar.Error]:
+    mut reader = try tar.open(path)
+    mut key = ""
+    mut files: dict[str, list[uint8]] = {}
+    while true:
+        found = try reader.next_entry()
+        if found is None:
+            break
+        mut entry = found
+        parts = entry.path.split(".")
+        if parts[0] != key:
+            if not files.is_empty():
+                try totals.add(files)
+            files = {}
+            key = parts[0].clone()
+        data = try entry.read_all()
+        files[parts[1].clone()] = data
+    if not files.is_empty():
+        try totals.add(files)
+    return Result.Ok(None)
+
+
+def run(directory: str, count: int64) -> Result[None, tar.Error]:
+    mut rng = Rng(state=303)
+    samples = [make_sample(number, rng) for number in range(count)]
+    started = time.monotonic()
+    shards = try write_shards(directory, samples)
+    mut totals = Totals(
+        samples=0,
+        files=0,
+        bytes=0,
+        checksum=0,
+        label_counts=[0] * CLASSES,
+    )
+    for number in range(shards):
+        try read_shard(shard_path(directory, number), totals)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    print(
+        f"tar_shards samples={totals.samples} shards={shards} files={totals.files} bytes={totals.bytes} top_class={max(totals.label_counts)} checksum={totals.checksum}"
+    )
+    return Result.Ok(None)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    match run(sys.args()[0].clone(), to_int(sys.args()[1])):
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(error)

@@ -1,0 +1,226 @@
+# Scores a model's answers against the right ones with BLEU, ROUGE-L and edit distance.
+#
+# BLEU counts shared runs of one to four words. ROUGE-L uses the longest common
+# subsequence of words, and the edit distance works on letters. Only the scoring
+# is timed as work.
+import math
+import sys
+import time
+
+STARTS = [
+    "b",
+    "br",
+    "c",
+    "d",
+    "f",
+    "gl",
+    "h",
+    "k",
+    "l",
+    "m",
+    "n",
+    "p",
+    "s",
+    "st",
+    "t",
+    "w",
+]
+MIDDLES = ["a", "e", "i", "o", "u", "ai", "ee", "ou"]
+LONGEST_RUN = 4
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def make_word(id: int64) -> str:
+    mut word = ""
+    mut left = id
+    while true:
+        word += STARTS[left % 16] + MIDDLES[left // 16 % 8]
+        left = left // 128
+        if left == 0:
+            return word
+
+
+class Pair:
+    answer: str
+    reference: str
+
+
+# The answer is the reference with words changed, left out, added and misspelled.
+def make_pair(words: list[str], rng: mut Rng) -> Pair:
+    mut answer: list[str] = []
+    mut reference: list[str] = []
+    changes = rng.next() % 12
+    for _ in range(8 + rng.next() % 40):
+        word = words[rng.next() % (1 + rng.next() % words.len())].clone()
+        other = words[rng.next() % 200].clone()
+        style = rng.next() % 32 if rng.next() % 12 < changes else 32
+        if style < 8:
+            answer.append(other)
+        elif style < 12:
+            answer.append(other)
+            answer.append(word.clone())
+        elif style < 18:
+            answer.append(word[1:] + "a")
+        elif style < 22:
+            answer.append(word.to_upper())
+        elif style >= 26:
+            answer.append(word.clone())
+        reference.append(word)
+    return Pair(answer=" ".join(answer), reference=" ".join(reference))
+
+
+class BleuCounts:
+    answer_words: int64
+    reference_words: int64
+    # How many runs of each length the answer has, and how many are in the reference.
+    total: list[int64]
+    shared: list[int64]
+
+
+def count_runs(words: list[str], length: int64) -> dict[str, int64]:
+    mut counts: dict[str, int64] = {}
+    for i in range(words.len() - length + 1):
+        run = " ".join(words[i:i + length])
+        match mut counts.lookup(run):
+            case Lookup.Found(count):
+                count += 1
+            case Lookup.Missing:
+                counts[run] = 1
+    return counts
+
+
+def bleu_counts(answer: list[str], reference: list[str]) -> BleuCounts:
+    mut result = BleuCounts(
+        answer_words=answer.len(),
+        reference_words=reference.len(),
+        total=[],
+        shared=[],
+    )
+    for length in range(1, LONGEST_RUN + 1):
+        known = count_runs(reference, length)
+        mut shared = 0
+        for run, count in count_runs(answer, length).items():
+            match known.lookup(run):
+                case Lookup.Found(limit):
+                    shared += min(count, limit)
+                case Lookup.Missing:
+                    pass
+        result.total.append(max(answer.len() - length + 1, 0))
+        result.shared.append(shared)
+    return result
+
+
+# The score from 0 to 100, with the smoothing sacreBLEU uses for lengths without a match.
+def bleu(counts: BleuCounts) -> float64:
+    if sum(counts.shared) == 0:
+        return 0.0
+    mut logs = 0.0
+    mut lengths = 0
+    mut smooth = 1.0
+    for i in range(LONGEST_RUN):
+        if counts.total[i] == 0:
+            break
+        lengths += 1
+        total = counts.total[i].to_float()
+        if counts.shared[i] == 0:
+            smooth *= 2.0
+            logs += math.log(100.0 / (smooth * total))
+        else:
+            logs += math.log(100.0 * counts.shared[i].to_float() / total)
+    mut penalty = 1.0
+    if counts.answer_words < counts.reference_words:
+        penalty = math.exp(
+            1.0 - counts.reference_words.to_float() / counts.answer_words.to_float()
+        )
+    return penalty * math.exp(logs / lengths.to_float())
+
+
+def common_words(left: list[str], right: list[str]) -> int64:
+    mut row = [0] * (right.len() + 1)
+    for word in left:
+        mut corner = 0
+        for j in range(right.len()):
+            above = row[j + 1]
+            best = corner + 1 if word == right[j] else max(above, row[j])
+            row[j + 1] = best
+            corner = above
+    return row[-1]
+
+
+def edit_distance(left: list[uint8], right: list[uint8]) -> int64:
+    mut row = list(range(right.len() + 1))
+    for i in range(left.len()):
+        mut corner = row[0]
+        row[0] = i + 1
+        for j in range(right.len()):
+            above = row[j + 1]
+            change = corner if left[i] == right[j] else corner + 1
+            best = min(change, min(above, row[j]) + 1)
+            row[j + 1] = best
+            corner = above
+    return row[-1]
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=359)
+    words = [make_word(id) for id in range(5000)]
+    pairs = [make_pair(words, rng) for _ in range(count)]
+
+    started = time.monotonic()
+    mut corpus = BleuCounts(
+        answer_words=0,
+        reference_words=0,
+        total=[0] * 4,
+        shared=[0] * 4,
+    )
+    mut bleu_sum = 0.0
+    mut rouge_sum = 0.0
+    mut edits_sum = 0.0
+    mut checksum = 0
+    for pair in pairs:
+        answer = pair.answer.to_lower()
+        reference = pair.reference.to_lower()
+        answer_words = answer.split_whitespace()
+        reference_words = reference.split_whitespace()
+        counts = bleu_counts(answer_words, reference_words)
+        bleu_sum += bleu(counts)
+        corpus.answer_words += counts.answer_words
+        corpus.reference_words += counts.reference_words
+        for i in range(LONGEST_RUN):
+            corpus.total[i] += counts.total[i]
+            corpus.shared[i] += counts.shared[i]
+        common = common_words(answer_words, reference_words)
+        both = answer_words.len() + reference_words.len()
+        rouge_sum += 2.0 * common.to_float() / both.to_float()
+        edits = edit_distance(answer.to_bytes(), reference.to_bytes())
+        edits_sum += edits.to_float() / max(
+            answer.byte_len(),
+            reference.byte_len(),
+        ).to_float()
+        checksum = (checksum * 31 + common) % 1000000007
+        checksum = (checksum * 31 + edits) % 1000000007
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+
+    for i in range(LONGEST_RUN):
+        checksum = (checksum * 31 + corpus.shared[i]) % 1000000007
+    n = count.to_float()
+    print(
+        f"text_scores pairs={count} words={corpus.reference_words} corpus_bleu={bleu(corpus):.4f} mean_bleu={bleu_sum / n:.4f} rouge_l={rouge_sum / n:.5f} edits={edits_sum / n:.5f} checksum={checksum}"
+    )

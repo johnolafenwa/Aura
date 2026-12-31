@@ -1,0 +1,372 @@
+# Grades the answers of two models on the same questions and writes a report that compares them.
+#
+# Each answer is first dug out of the model's reply. Choices and numbers must match, and
+# free text is scored by the words it shares with an accepted answer. The report has a
+# table by task, and tests whether the difference between the models could be luck.
+import math
+import regex
+import sys
+
+TASKS = [
+    "algebra",
+    "biology",
+    "coding",
+    "geography",
+    "history",
+    "law",
+    "medicine",
+    "trivia",
+]
+WORDS = [
+    "red",
+    "river",
+    "old",
+    "bridge",
+    "north",
+    "city",
+    "silver",
+    "king",
+    "first",
+    "garden",
+    "iron",
+    "tower",
+    "small",
+    "island",
+    "white",
+    "horse",
+]
+FILLER = [
+    "we",
+    "know",
+    "that",
+    "this",
+    "gives",
+    "so",
+    "then",
+    "because",
+    "of",
+    "it",
+    "must",
+    "be",
+    "adding",
+    "both",
+    "sides",
+    "first",
+]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+enum Gold:
+    Choice(str)
+    Number(float64)
+    Texts(list[str])
+
+
+class Question:
+    task: int64
+    gold: Gold
+    # What each of the two models replied.
+    replies: list[str]
+
+
+def make_words(count: int64, rng: mut Rng) -> list[str]:
+    return [WORDS[rng.next() % 16].clone() for _ in range(count)]
+
+
+def write_number(value: int64, rng: mut Rng) -> str:
+    match rng.next() % 3:
+        case 0:
+            return f"{value}"
+        case 1:
+            if value >= 1000:
+                return f"{value // 1000},{value % 1000:03}"
+            return f"{value}.0"
+        case _:
+            return f"${value}.00"
+
+
+def write_reply(answer: str, rng: mut Rng) -> str:
+    mut thought: list[str] = []
+    for _ in range(5 + rng.next() % 40):
+        if rng.next() % 8 == 0:
+            thought.append(f"{rng.next() % 500}")
+        else:
+            thought.append(FILLER[rng.next() % 16].clone())
+    reasoning = " ".join(thought)
+    match rng.next() % 12:
+        case 0:
+            return "I am not sure."
+        case 1 | 2:
+            return answer.clone()
+        case 3 | 4:
+            return f"{reasoning}. So we get {answer}."
+        case 5 | 6 | 7:
+            return f"{reasoning}.\n\nAnswer: {answer}"
+        case _:
+            return f"{reasoning}. The answer is {answer}."
+
+
+def make_question(rng: mut Rng) -> Question:
+    task = rng.next() % 8
+    kind = rng.next() % 3
+    value = rng.next() % 5 if kind == 0 else rng.next() % 20000
+    golds = [" ".join(make_words(1 + value % 4, rng)), " ".join(make_words(2, rng))]
+    mut replies: list[str] = []
+    for model in range(2):
+        right = rng.next() % 100 < 45 + task * 4 + model * 3
+        mut answer = ""
+        if kind == 0:
+            picked = value if right else rng.next() % 5
+            letter = "ABCDE"[picked]
+            match rng.next() % 3:
+                case 0:
+                    answer = letter
+                case 1:
+                    answer = f"({letter})"
+                case _:
+                    answer = f"{letter})"
+        elif kind == 1:
+            picked = value if right else value + rng.next() % 9
+            answer = write_number(picked, rng)
+        else:
+            mut words = golds[rng.next() % 2].split(" ")
+            if not right:
+                words[0] = WORDS[rng.next() % 16].clone()
+                words.append(WORDS[rng.next() % 16].clone())
+            answer = ["", "the ", "The "][rng.next() % 3] + " ".join(words)
+        replies.append(write_reply(answer, rng))
+    gold = Gold.Texts(golds)
+    if kind == 0:
+        return Question(task=task, gold=Gold.Choice("ABCDE"[value]), replies=replies)
+    if kind == 1:
+        return Question(task=task, gold=Gold.Number(value.to_float()), replies=replies)
+    return Question(task=task, gold=gold, replies=replies)
+
+
+class Grader:
+    choice: regex.Regex
+    number: regex.Regex
+    punctuation: regex.Regex
+
+    # Lower case, without punctuation and articles.
+    def plain_words(self, text: str) -> list[str]:
+        clean = self.punctuation.replace_all(text.to_lower(), " ")
+        return [
+            word.clone() for word in clean.split_whitespace() if word not in [
+                "a",
+                "an",
+                "the",
+            ]
+        ]
+
+    # Twice the shared words over all words, in thousandths.
+    def overlap(self, answer: list[str], gold: str) -> int64:
+        gold_words = self.plain_words(gold)
+        mut left: dict[str, int64] = {}
+        for word in gold_words:
+            if word in left:
+                left[word.clone()] += 1
+            else:
+                left[word.clone()] = 1
+        mut shared = 0
+        for word in answer:
+            if word in left and left[word] > 0:
+                left[word.clone()] -= 1
+                shared += 1
+        return 2000 * shared // (answer.len() + gold_words.len())
+
+    # The score in thousandths, or None if the reply holds no answer.
+    def score(self, gold: Gold, reply: str) -> int64 | None:
+        answer = final_part(reply)
+        match gold:
+            case Gold.Choice(letter):
+                found = self.choice.find_all(answer)
+                if found.is_empty():
+                    return None
+                return 1000 if found[-1] == letter else 0
+            case Gold.Number(value):
+                found = self.number.find_all(answer)
+                if found.is_empty():
+                    return None
+                match parse_float64(found[-1].replace("$", "").replace(",", "")):
+                    case Result.Ok(number):
+                        return 1000 if abs(number - value) < 0.000001 else 0
+                    case Result.Err(_):
+                        return None
+            case Gold.Texts(golds):
+                words = self.plain_words(answer)
+                if words.is_empty():
+                    return None
+                return max([self.overlap(words, text) for text in golds])
+
+
+# What follows the last "answer is" or "Answer:", or the whole reply.
+def final_part(reply: str) -> str:
+    mut rest = reply.clone()
+    for marker in ["answer is", "Answer:"]:
+        match own rest.rsplit_once(marker):
+            case (str, str) as parts:
+                _, after = parts
+                rest = after
+            case None:
+                pass
+    return rest
+
+
+def make_grader() -> Result[Grader, regex.Error]:
+    choice = try regex.compile(r"\b[A-E]\b")
+    number = try regex.compile(r"-?\$?[0-9][0-9,]*(?:\.[0-9]+)?")
+    punctuation = try regex.compile(r"[^a-z0-9 ]")
+    return Result.Ok(Grader(choice=choice, number=number, punctuation=punctuation))
+
+
+class Tally:
+    questions: int64
+    # For each model.
+    right: list[int64]
+    points: list[int64]
+    unanswered: list[int64]
+
+
+# The 95 percent interval of Wilson for a share of right answers, in percent.
+def share_interval(right: int64, questions: int64) -> (float64, float64):
+    z = 1.96
+    n = questions.to_float()
+    share = right.to_float() / n
+    middle = share + z * z / (2.0 * n)
+    spread = z * math.sqrt(share * (1.0 - share) / n + z * z / (4.0 * n * n))
+    scale = 100.0 / (1.0 + z * z / n)
+    return ((middle - spread) * scale, (middle + spread) * scale)
+
+
+def task_line(name: str, tally: Tally) -> str:
+    mut line = f"| {name} | {tally.questions} |"
+    for model in range(2):
+        low, high = share_interval(tally.right[model], tally.questions)
+        mean = tally.points[model].to_float() / tally.questions.to_float() / 10.0
+        line += f" {mean:.1f} | {low:.1f} to {high:.1f} | {tally.unanswered[model]} |"
+    return line
+
+
+# The middle 95 percent of the total difference over questions drawn at random.
+def difference_interval(
+    changes: list[int64],
+    rounds: int64,
+    rng: mut Rng,
+) -> (int64, int64):
+    mut totals: list[int64] = []
+    for _round in range(rounds):
+        mut total = 0
+        for _ in range(changes.len()):
+            total += changes[rng.next() % changes.len()]
+        totals.append(total)
+    totals.sort()
+    cut = rounds * 25 // 1000
+    return (totals[cut], totals[rounds - 1 - cut])
+
+
+# How often a random swap of the two models gives at least as big a difference.
+def swap_test(changes: list[int64], rounds: int64, rng: mut Rng) -> float64:
+    seen = abs(sum(changes))
+    mut as_big = 1
+    for _round in range(rounds):
+        mut total = 0
+        for change in changes:
+            if rng.next() % 2 == 0:
+                total += change
+            else:
+                total -= change
+        if abs(total) >= seen:
+            as_big += 1
+    return as_big.to_float() / (rounds + 1).to_float()
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+def compare(questions: list[Question], grader: Grader, rounds: int64, rng: mut Rng):
+    count = questions.len()
+    mut tallies = [
+        Tally(
+            questions=0,
+            right=[0, 0],
+            points=[0, 0],
+            unanswered=[0, 0],
+        ) for _ in range(9)
+    ]
+    mut changes: list[int64] = []
+    mut lost: list[str] = []
+    mut only_first = 0
+    mut only_second = 0
+    mut checksum = 0
+    for number, question in enumerate(questions):
+        mut scores = [0, 0]
+        for model in range(2):
+            match grader.score(question.gold, question.replies[model]):
+                case int64 as score:
+                    scores[model] = score
+                case None:
+                    tallies[question.task].unanswered[model] += 1
+                    tallies[8].unanswered[model] += 1
+            checksum = (checksum * 31 + scores[model]) % 1000000007
+        for place in [question.task, 8]:
+            tallies[place].questions += 1
+            for model in range(2):
+                tallies[place].points[model] += scores[model]
+                if scores[model] == 1000:
+                    tallies[place].right[model] += 1
+        if scores[0] == 1000 and scores[1] < 1000:
+            only_first += 1
+            if lost.len() < 10:
+                lost.append(f"{TASKS[question.task]}-{number}")
+        elif scores[1] == 1000 and scores[0] < 1000:
+            only_second += 1
+        changes.append(scores[1] - scores[0])
+    low, high = difference_interval(changes, rounds, rng)
+    chance = swap_test(changes, rounds, rng)
+    scale = 10.0 * count.to_float()
+    mut lines = [
+        "| task | questions | first | 95% | none | second | 95% | none |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for task in range(8):
+        if tallies[task].questions > 0:
+            lines.append(task_line(TASKS[task], tallies[task]))
+    lines.append(task_line("all", tallies[8]))
+    change = sum(changes).to_float() / scale
+    lines.append(
+        f"The second model gains {change:.2f} points, from {low.to_float() / scale:.2f} to {high.to_float() / scale:.2f}."
+    )
+    lines.append(f"A swap at random does as much with a chance of {chance:.4f}.")
+    lines.append(f"Only the first is right on: {', '.join(lost)}")
+    report = "\n".join(lines)
+    for byte in report.to_bytes():
+        checksum = (checksum * 31 + byte as int64) % 1000000007
+    print(
+        f"eval_report questions={count} rounds={rounds} right={tallies[8].right[0]},{tallies[8].right[1]} only={only_first},{only_second} change={change:.2f} chance={chance:.4f} report={report.byte_len()} checksum={checksum}"
+    )
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    rounds = to_int(sys.args()[1])
+    mut rng = Rng(state=401)
+    questions = [make_question(rng) for _ in range(count)]
+    match own make_grader():
+        case Result.Ok(grader):
+            compare(questions, grader, rounds, rng)
+        case Result.Err(_):
+            print("a pattern is wrong")

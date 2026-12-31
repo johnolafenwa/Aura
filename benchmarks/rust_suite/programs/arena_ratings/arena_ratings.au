@@ -1,0 +1,181 @@
+# Rates chat models from votes on pairs of answers, with an interval for each rating.
+#
+# Elo ratings go through the votes in order. Bradley-Terry ratings are fitted to all
+# votes at once. The interval comes from fitting them again to votes drawn at random
+# from the real ones, many times over.
+import math
+import sys
+import time
+
+MODELS = 40
+ELO_STEP = 4.0
+FIT_STEPS = 60
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+enum Outcome:
+    First
+    Second
+    Tie
+
+
+copy class Vote:
+    first: int64
+    second: int64
+    outcome: Outcome
+
+
+# Models with a higher number are better, and popular models get more votes.
+def make_votes(count: int64, rng: mut Rng) -> list[Vote]:
+    mut votes: list[Vote] = []
+    while votes.len() < count:
+        first = rng.next() % MODELS
+        second = rng.next() % (1 + rng.next() % MODELS)
+        if first == second:
+            continue
+        draw = rng.next() % 100
+        lead = first - second
+        mut outcome = Outcome.Tie
+        if draw < 40 + lead:
+            outcome = Outcome.First
+        elif draw >= 60 + lead // 2:
+            outcome = Outcome.Second
+        votes.append(Vote(first=first, second=second, outcome=outcome))
+    return votes
+
+
+# The points that the first model gets. The second gets the rest of 1.
+def points(outcome: Outcome) -> float64:
+    return match outcome:
+        case Outcome.First: 1.0
+        case Outcome.Second: 0.0
+        case Outcome.Tie: 0.5
+
+
+def elo_ratings(votes: list[Vote]) -> list[float64]:
+    mut ratings = [1000.0] * MODELS
+    for vote in votes:
+        gap = ratings[vote.second] - ratings[vote.first]
+        expected = 1.0 / (1.0 + math.pow(10.0, gap / 400.0))
+        change = ELO_STEP * (points(vote.outcome) - expected)
+        ratings[vote.first] += change
+        ratings[vote.second] -= change
+    return ratings
+
+
+class Table:
+    # Votes between each two models.
+    games: Array[float64]
+    wins: Array[float64]
+
+
+# Every pair starts with a tenth of a tie, so that no rating runs off to infinity.
+def empty_table() -> Table:
+    mut games = Array[float64].full([MODELS, MODELS], 0.1)
+    for i in range(MODELS):
+        games[i, i] = 0.0
+    wins = Array[float64].full([MODELS], 0.05 * (MODELS - 1).to_float())
+    return Table(games=games, wins=wins)
+
+
+def add_vote(table: mut Table, vote: Vote):
+    table.games[vote.first, vote.second] += 1.0
+    table.games[vote.second, vote.first] += 1.0
+    score = points(vote.outcome)
+    table.wins[vote.first] += score
+    table.wins[vote.second] += 1.0 - score
+
+
+# Finds the strengths under which each model would win as often as it did.
+def fit(table: Table) -> Array[float64]:
+    mut strength = Array[float64].full([MODELS], 1.0)
+    for _ in range(FIT_STEPS):
+        both = strength.reshape([MODELS, 1]) + strength
+        strength = table.wins / (table.games / both).sum(1)
+        strength = strength / strength.mean()
+    ratings = strength.log10() * 400.0
+    return ratings - ratings.mean() + 1000.0
+
+
+class Interval:
+    low: float64
+    high: float64
+
+
+# The range that holds the middle 95 percent of the ratings of each model.
+def intervals(votes: list[Vote], rounds: int64, rng: mut Rng) -> list[Interval]:
+    mut samples: list[list[float64]] = [[] for _ in range(MODELS)]
+    for _round in range(rounds):
+        mut table = empty_table()
+        for _ in range(votes.len()):
+            add_vote(table, votes[rng.next() % votes.len()])
+        ratings = fit(table)
+        for model in range(MODELS):
+            samples[model].append(ratings[model])
+    mut found: list[Interval] = []
+    for sample in samples:
+        ordered = sorted(sample)
+        cut = rounds * 25 // 1000
+        found.append(Interval(low=ordered[cut], high=ordered[rounds - 1 - cut]))
+    return found
+
+
+# One more than the number of models that are better beyond doubt.
+def place(model: int64, found: list[Interval]) -> int64:
+    mut better = 0
+    for other in found:
+        if other.low > found[model].high:
+            better += 1
+    return better + 1
+
+
+def hundredths(value: float64) -> int64:
+    return math.floor(value * 100.0 + 0.5)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    rounds = to_int(sys.args()[1])
+    mut rng = Rng(state=397)
+    votes = make_votes(count, rng)
+    started = time.monotonic()
+    elo = elo_ratings(votes)
+    mut table = empty_table()
+    for vote in votes:
+        add_vote(table, vote)
+    ratings = fit(table)
+    found = intervals(votes, rounds, rng)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    mut best = 0
+    mut widest = 0.0
+    mut shared = 0
+    mut checksum = 0
+    for model in range(MODELS):
+        if ratings[model] > ratings[best]:
+            best = model
+        widest = max(widest, found[model].high - found[model].low)
+        rank = place(model, found)
+        if rank == 1:
+            shared += 1
+        for value in [elo[model], ratings[model], found[model].low, found[model].high]:
+            checksum = (checksum * 31 + hundredths(value)) % 1000000007
+        checksum = (checksum * 31 + rank) % 1000000007
+    print(
+        f"arena_ratings votes={count} rounds={rounds} best={best} rating={ratings[best]:.2f} elo={elo[best]:.2f} widest={widest:.2f} first_place={shared} checksum={checksum}"
+    )

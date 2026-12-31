@@ -1,0 +1,217 @@
+# Turns token ids into text one at a time, as a chat server does while a model writes.
+#
+# A token can end in the middle of a character. The text is held back until the
+# character is whole, so that every piece sent out is valid text. Only the
+# decoding is timed as work.
+import bytes
+import sys
+import time
+
+STARTS = [
+    "b",
+    "br",
+    "c",
+    "d",
+    "f",
+    "gl",
+    "h",
+    "k",
+    "l",
+    "m",
+    "n",
+    "p",
+    "s",
+    "st",
+    "t",
+    "w",
+]
+MIDDLES = ["a", "e", "i", "o", "u", "ai", "ee", "ou"]
+LETTERS = [
+    "é",
+    "ü",
+    "ñ",
+    "ß",
+    "д",
+    "ж",
+    "я",
+    "λ",
+    "π",
+    "你",
+    "好",
+    "世",
+    "界",
+    "語",
+    "の",
+    "ん",
+    "한",
+    "국",
+    "€",
+    "…",
+    "🎉",
+    "🚀",
+    "😀",
+    "🌍",
+    "👍",
+    "🔥",
+]
+WORDS = 4000
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def make_word(rng: mut Rng) -> str:
+    mut word = ""
+    for _ in range(1 + rng.next() % 3):
+        r = rng.next()
+        word += STARTS[r % 16] + MIDDLES[r // 16 % 8]
+    return word
+
+
+class Vocabulary:
+    tokens: list[list[uint8]]
+    # The id of each token, by its bytes in hexadecimal.
+    ids: dict[str, int64]
+
+    def add(mut self, token: own list[uint8]) -> int64:
+        key = bytes.hex_encode(token)
+        match self.ids.lookup(key):
+            case Lookup.Found(id):
+                return id
+            case Lookup.Missing:
+                pass
+        id = self.tokens.len()
+        self.ids[key] = id
+        self.tokens.append(token)
+        return id
+
+
+# The ways to write one letter as tokens.
+def spellings(vocabulary: mut Vocabulary, letter: str) -> list[list[int64]]:
+    whole = letter.to_bytes()
+    mut ways = [[vocabulary.add(whole.copy())], [byte as int64 for byte in whole]]
+    for cut in range(1, whole.len()):
+        rest = vocabulary.add(whole[cut:])
+        ways.append([vocabulary.add(whole[:cut]), rest])
+        # A space often shares a token with the start of the next letter.
+        ways.append([vocabulary.add(b" " + whole[:cut]), rest])
+    return ways
+
+
+# Ids for one reply: words, punctuation, and runs of letters cut in various ways.
+def make_reply(
+    count: int64,
+    words: list[int64],
+    letters: list[list[list[int64]]],
+    rng: mut Rng,
+) -> list[int64]:
+    mut ids: list[int64] = []
+    while ids.len() < count:
+        style = rng.next() % 8
+        if style < 5:
+            ids.append(words[rng.next() % (1 + rng.next() % words.len())])
+        elif style == 5:
+            ids.append([44, 46, 33, 10][rng.next() % 4])
+        else:
+            for _ in range(1 + rng.next() % 4):
+                view ways = letters[rng.next() % letters.len()]
+                ids.extend(ways[rng.next() % ways.len()].copy())
+    return ids
+
+
+# Whether the bytes stop between two characters.
+def is_whole(text: list[uint8]) -> bool:
+    mut at = text.len() - 1
+    while at > 0 and text[at] & 0xC0 == 0x80:
+        at -= 1
+    first = text[at]
+    mut size = 1
+    if first >= 0xF0:
+        size = 4
+    elif first >= 0xE0:
+        size = 3
+    elif first >= 0xC0:
+        size = 2
+    return text.len() - at >= size
+
+
+class Stream:
+    held: list[uint8]
+    pieces: list[str]
+
+    # Adds a token, and returns the new text if it ends with a whole character.
+    def step(mut self, token: list[uint8]) -> str | None:
+        for byte in token:
+            self.held.append(byte)
+        if not is_whole(self.held):
+            return None
+        text = str.from_bytes(self.held)
+        self.held.clear()
+        match own text:
+            case Result.Ok(piece):
+                return piece
+            case Result.Err(_):
+                return "\u{fffd}"
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    args = sys.args()
+    count = to_int(args[0])
+    length = to_int(args[1])
+    mut rng = Rng(state=311)
+    mut vocabulary = Vocabulary(tokens=[], ids={})
+    for byte in range(256):
+        _ = vocabulary.add([byte as uint8])
+    letters = [spellings(vocabulary, letter) for letter in LETTERS]
+    words = [vocabulary.add((" " + make_word(rng)).to_bytes()) for _ in range(WORDS)]
+    replies = [make_reply(length, words, letters, rng) for _ in range(count)]
+
+    # Every reply gets its next token in turn, as when a server runs them as one batch.
+    started = time.monotonic()
+    mut streams = [Stream(held=[], pieces=[]) for _ in range(count)]
+    mut held = 0
+    mut at = 0
+    mut open = count
+    while open > 0:
+        open = 0
+        for i in range(count):
+            if at < replies[i].len():
+                open += 1
+                piece = streams[i].step(vocabulary.tokens[replies[i][at]])
+                if piece is not None:
+                    streams[i].pieces.append(piece)
+                else:
+                    held += 1
+        at += 1
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+
+    mut tokens = 0
+    for reply in replies:
+        tokens += reply.len()
+    mut pieces = 0
+    mut size = 0
+    mut checksum = 0
+    for stream in streams:
+        pieces += stream.pieces.len()
+        for piece in stream.pieces:
+            size += piece.byte_len()
+            for byte in piece.to_bytes():
+                checksum = (checksum * 31 + byte as int64) % 1000000007
+            checksum = (checksum * 31 + 256) % 1000000007
+    print(
+        f"bpe_stream_decode streams={count} tokens={tokens} vocabulary={vocabulary.tokens.len()} pieces={pieces} held={held} bytes={size} checksum={checksum}"
+    )

@@ -1,0 +1,207 @@
+# Joins the results of a keyword search and a vector search into one short list for a
+# language model, with little repetition in it.
+#
+# Places in both lists count (reciprocal rank fusion), new passages get a small bonus,
+# and a document gives at most two passages. Then passages are picked one by one: each
+# must fit the question and differ from those already picked (MMR). The numbers in the
+# vectors are whole, so all sums are exact.
+import math
+import sys
+
+TOPICS = 50
+# How many results each search gives, and how many go on to the last step.
+RESULTS = 60
+CANDIDATES = 40
+PICKS = 10
+PASSAGES_FOR_EACH = 2
+RANK_SHIFT = 60.0
+KEYWORD_WEIGHT = 0.8
+VECTOR_WEIGHT = 1.0
+# How much a fit counts against a difference.
+FIT = 0.6
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A whole number between -limit and limit.
+    def step(mut self, limit: int64) -> int64:
+        return self.next() % (2 * limit + 1) - limit
+
+
+copy class Passage:
+    document: int64
+    # Days since the last change.
+    age: int64
+    # The length of its vector.
+    length: float64
+
+
+copy class Hit:
+    score: float64
+    id: int64
+
+
+# Adds a share for each place in one list.
+def add_places(scores: mut dict[int64, float64], results: list[int64], weight: float64):
+    for place, id in enumerate(results):
+        share = weight / (RANK_SHIFT + (place + 1).to_float())
+        if id in scores:
+            scores[id] += share
+        else:
+            scores[id] = share
+
+
+# Joins two lists of results, best first.
+def fuse(
+    keyword: list[int64],
+    vector: list[int64],
+    passages: list[Passage],
+) -> list[Hit]:
+    mut scores: dict[int64, float64] = {}
+    add_places(scores, keyword, KEYWORD_WEIGHT)
+    add_places(scores, vector, VECTOR_WEIGHT)
+    mut results: list[Hit] = []
+    for id, score in scores.items():
+        bonus = 1.0 + 0.2 / (1.0 + passages[id].age.to_float() / 30.0)
+        results.append(Hit(score=score * bonus, id=id))
+    results.sort(key=lambda result: (-result.score, result.id))
+
+    mut taken: dict[int64, int64] = {}
+    mut kept: list[Hit] = []
+    for result in results:
+        document = passages[result.id].document
+        count = taken[document] if document in taken else 0
+        if count < PASSAGES_FOR_EACH and kept.len() < CANDIDATES:
+            taken[document] = count + 1
+            kept.append(result)
+    return kept
+
+
+# The cosine of the angle between two vectors.
+def similarity(
+    vectors: Array[float32],
+    passages: list[Passage],
+    a: int64,
+    b: int64,
+) -> float64:
+    mut total: float32 = 0.0
+    for i in range(vectors.shape()[1]):
+        total += vectors[a, i] * vectors[b, i]
+    return total as float64 / (passages[a].length * passages[b].length)
+
+
+# Picks results that fit well and are not close to those picked before.
+def diversify(
+    results: list[Hit],
+    vectors: Array[float32],
+    passages: list[Passage],
+) -> list[int64]:
+    highest = results[0].score
+    mut left = results.copy()
+    # The highest similarity of each result to a picked one.
+    mut closest = [0.0] * left.len()
+    mut picked: list[int64] = []
+    while left.len() > 0 and picked.len() < PICKS:
+        mut best = 0
+        mut best_value = -2.0
+        for i, result in enumerate(left):
+            value = FIT * result.score / highest - (1.0 - FIT) * closest[i]
+            if value > best_value:
+                best_value = value
+                best = i
+        chosen = left.pop(best).id
+        _ = closest.pop(best)
+        picked.append(chosen)
+        for i, result in enumerate(left):
+            near = similarity(vectors, passages, chosen, result.id)
+            if near > closest[i]:
+                closest[i] = near
+    return picked
+
+
+# The mean similarity of all pairs in a list.
+def repetition(
+    ids: list[int64],
+    vectors: Array[float32],
+    passages: list[Passage],
+) -> float64:
+    mut total = 0.0
+    mut pairs = 0
+    for i in range(ids.len()):
+        for j in range(i):
+            total += similarity(vectors, passages, ids[i], ids[j])
+            pairs += 1
+    return total / pairs.to_float()
+
+
+# Results of one search: most are about the topic. Each passage comes once.
+def make_results(topic: int64, count: int64, rng: mut Rng) -> list[int64]:
+    mut seen: set[int64] = {}
+    mut results: list[int64] = []
+    while results.len() < RESULTS:
+        mut id = rng.next() % count
+        if rng.next() % 4 > 0:
+            id = id // TOPICS * TOPICS + topic
+        if id < count and id not in seen:
+            seen.add(id)
+            results.append(id)
+    return results
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    dim = to_int(sys.args()[1])
+    question_count = to_int(sys.args()[2])
+    mut rng = Rng(state=8701)
+    topics = [rng.step(60) for _ in range(TOPICS * dim)]
+    mut values = list[float32].with_capacity(count * dim)
+    mut passages: list[Passage] = []
+    for id in range(count):
+        mut squares = 0
+        for i in range(dim):
+            value = topics[id % TOPICS * dim + i] + rng.step(60)
+            squares += value * value
+            values.append(value as float32)
+        document = rng.next() % (count // 5)
+        age = rng.next() % 1000
+        length = math.sqrt(squares.to_float())
+        passages.append(Passage(document=document, age=age, length=length))
+    vectors = Array[float32].from_list(values, [count, dim])
+
+    mut fused_repetition = 0.0
+    mut picked_repetition = 0.0
+    mut results = 0
+    mut sum = 0.0
+    mut checksum = 0
+    for _ in range(question_count):
+        topic = rng.next() % TOPICS
+        keyword = make_results(topic, count, rng)
+        vector = make_results(topic, count, rng)
+        fused = fuse(keyword, vector, passages)
+        picked = diversify(fused, vectors, passages)
+        first = [result.id for result in fused[:PICKS]]
+        fused_repetition += repetition(first, vectors, passages)
+        picked_repetition += repetition(picked, vectors, passages)
+        results += fused.len()
+        for result in fused:
+            sum += result.score
+        for id in picked:
+            checksum = (checksum * 31 + id) % 1000000007
+    questions = question_count.to_float()
+    print(
+        f"rank_fusion passages={count} questions={question_count} results={results} sum={sum:.4f} repetition={fused_repetition / questions:.4f} picked={picked_repetition / questions:.4f} checksum={checksum}"
+    )
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1

@@ -1,0 +1,148 @@
+# Averages the best checkpoints of a training run, and keeps a moving average of all of them.
+#
+# Both averages are sets of weights by name. The program reports how far the kept
+# checkpoints lie from their average, and how far the two averages lie apart.
+import math
+import sys
+import time
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Checkpoint:
+    step: int64
+    loss: float64
+    weights: dict[str, list[float32]]
+
+
+def tensor_sizes(layers: int64, width: int64) -> dict[str, int64]:
+    mut sizes: dict[str, int64] = {"embedding.weight": 1000 * width}
+    for layer in range(layers):
+        for name in ["query", "key", "value", "output"]:
+            sizes[f"layers.{layer}.attention.{name}.weight"] = width * width
+            sizes[f"layers.{layer}.attention.{name}.bias"] = width
+        sizes[f"layers.{layer}.mlp.up.weight"] = 4 * width * width
+        sizes[f"layers.{layer}.mlp.down.weight"] = 4 * width * width
+        sizes[f"layers.{layer}.norm.weight"] = width
+    return sizes
+
+
+def add_noise(values: mut list[float32], rng: mut Rng):
+    for i in range(values.len()):
+        values[i] += (rng.next() % 4001 - 2000) as float32 / 1048576.0
+
+
+# Every checkpoint is the one before it with a small random change to each weight.
+def train(sizes: dict[str, int64], count: int64, rng: mut Rng) -> list[Checkpoint]:
+    mut weights: dict[str, list[float32]] = {}
+    for name, size in sizes.items():
+        weights[name.clone()] = [
+            (rng.next() % 200001 - 100000) as float32 / 1048576.0 for _ in range(size)
+        ]
+    mut checkpoints: list[Checkpoint] = []
+    for i in range(count):
+        for name in sizes.keys():
+            add_noise(weights[name], rng)
+        loss = 3.0 - i.to_float() * 0.05 + (rng.next() % 1000).to_float() / 2000.0
+        checkpoints.append(
+            Checkpoint(step=1000 * (i + 1), loss=loss, weights=weights.copy())
+        )
+    return checkpoints
+
+
+# The checkpoints with the lowest loss, best first.
+def choose(checkpoints: list[Checkpoint], keep: int64) -> list[int64]:
+    mut order = list(range(checkpoints.len()))
+    order.sort(key=lambda [checkpoints] i: checkpoints[i].loss)
+    return [order[i] for i in range(keep)]
+
+
+# Sums in float64, so that the order of the checkpoints does not matter.
+def average(
+    checkpoints: list[Checkpoint],
+    chosen: list[int64],
+) -> dict[str, list[float32]]:
+    mut result: dict[str, list[float32]] = {}
+    for name, first in checkpoints[chosen[0]].weights.items():
+        mut sums = [0.0] * first.len()
+        for i in chosen:
+            view values = checkpoints[i].weights[name]
+            for j in range(values.len()):
+                sums[j] += values[j] as float64
+        count = chosen.len().to_float()
+        result[name.clone()] = [(sum / count) as float32 for sum in sums]
+    return result
+
+
+def blend(average: mut list[float32], values: list[float32], part: float32):
+    for i in range(values.len()):
+        change = values[i] - average[i]
+        average[i] += change * part
+
+
+# The first checkpoints count for more, so that the start of the run is soon forgotten.
+def moving_average(
+    checkpoints: list[Checkpoint],
+    decay: float64,
+) -> dict[str, list[float32]]:
+    mut result = checkpoints[0].weights.copy()
+    for i in range(1, checkpoints.len()):
+        kept = min(decay, (1 + i).to_float() / (10 + i).to_float())
+        part = (1.0 - kept) as float32
+        for name, values in checkpoints[i].weights.items():
+            blend(result[name], values, part)
+    return result
+
+
+def distance(a: dict[str, list[float32]], b: dict[str, list[float32]]) -> float64:
+    mut total = 0.0
+    for name, values in a.items():
+        view others = b[name]
+        for i in range(values.len()):
+            difference = (values[i] - others[i]) as float64
+            total += difference * difference
+    return math.sqrt(total)
+
+
+def checksum(weights: dict[str, list[float32]], start: int64) -> int64:
+    mut sum = start
+    for values in weights.values():
+        for value in values:
+            sum = (sum * 31 + (value * 16777216.0) as int64 + 1000000007) % 1000000007
+    return sum
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    layers = to_int(sys.args()[0])
+    width = to_int(sys.args()[1])
+    count = to_int(sys.args()[2])
+    mut rng = Rng(state=320)
+    checkpoints = train(tensor_sizes(layers, width), count, rng)
+    started = time.monotonic()
+    chosen = choose(checkpoints, count // 2)
+    mean = average(checkpoints, chosen)
+    moving = moving_average(checkpoints, 0.9)
+    mut spread = 0.0
+    for i in chosen:
+        spread += distance(checkpoints[i].weights, mean)
+    apart = distance(mean, moving)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    steps = ",".join([str(checkpoints[i].step) for i in chosen])
+    print(
+        f"checkpoint_average tensors={mean.len()} kept={steps} spread={spread / chosen.len().to_float():.4f} apart={apart:.4f} checksum={checksum(moving, checksum(mean, 0))}"
+    )

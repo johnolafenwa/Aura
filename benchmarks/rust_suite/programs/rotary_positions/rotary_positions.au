@@ -1,0 +1,111 @@
+# Gives queries and keys their places in a text with rotary embeddings: each pair of
+# numbers is turned by an angle that grows with the position.
+import math
+import sys
+import time
+
+BASE = 10000.0
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+# Numbers between -scale / 2 and scale / 2.
+def random_array(shape: list[int64], scale: float64, rng: mut Rng) -> Array[float32]:
+    mut count = 1
+    for size in shape:
+        count *= size
+    mut values = list[float32].with_capacity(count)
+    for _ in range(count):
+        values.append(((rng.unit() - 0.5) * scale) as float32)
+    return Array[float32].from_list(values, shape)
+
+
+# The cosine and sine of every position and pair of numbers.
+class Turns:
+    cosines: Array[float32]
+    sines: Array[float32]
+
+
+# Longer contexts than the model was trained on are squeezed by `stretch`.
+def make_turns(length: int64, size: int64, stretch: float64) -> Turns:
+    pairs = size // 2
+    mut cosines = Array[float32].zeros([length, pairs])
+    mut sines = Array[float32].zeros([length, pairs])
+    for pair in range(pairs):
+        speed = BASE ** (-2.0 * pair.to_float() / size.to_float()) / stretch
+        for position in range(length):
+            angle = position.to_float() * speed
+            cosines[position, pair] = math.cos(angle) as float32
+            sines[position, pair] = math.sin(angle) as float32
+    return Turns(cosines=cosines, sines=sines)
+
+
+# Turns [text, head, token, size] in place of the pairs (0, 1), (2, 3) and so on.
+# Token t of the block stands at position first + t.
+def rotate(x: Array[float32], turns: Turns, first: int64) -> Array[float32]:
+    shape = x.shape()
+    cosines = turns.cosines[first:first + shape[2], :]
+    sines = turns.sines[first:first + shape[2], :]
+    even = x[:, :, :, ::2]
+    odd = x[:, :, :, 1::2]
+    mut turned = Array[float32].zeros(shape)
+    turned[:, :, :, ::2] = even * cosines - odd * sines
+    turned[:, :, :, 1::2] = even * sines + odd * cosines
+    return turned
+
+
+# The score of each query with the key `distance` tokens before it. It depends on the
+# distance and not on the position.
+def score_at(q: Array[float32], k: Array[float32], distance: int64) -> float64:
+    length = q.shape()[2]
+    return (q[:, :, distance:, :] * k[:, :, :length - distance, :]).fast_sum(-1).mean()
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    texts = to_int(sys.args()[0])
+    heads = to_int(sys.args()[1])
+    length = to_int(sys.args()[2])
+    size = to_int(sys.args()[3])
+    steps = 4
+    mut rng = Rng(state=6151)
+    q = random_array([texts, heads, length, size], 3.0, rng)
+    k = random_array([texts, heads, length, size], 3.0, rng)
+    started = time.monotonic()
+    turns = make_turns(length * steps, size, 2.0)
+    mut first_sum = 0.0
+    mut near = 0.0
+    mut far = 0.0
+    # The text arrives in blocks, as it does while a model writes.
+    for step in range(steps):
+        turned_q = rotate(q, turns, step * length)
+        turned_k = rotate(k, turns, step * length)
+        first_sum += turned_q.mean() + turned_k.mean()
+        near += score_at(turned_q, turned_q, 1)
+        far += score_at(turned_q, turned_k, 0) + score_at(
+            turned_k,
+            turned_k,
+            length // 2,
+        )
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    print(
+        f"rotary_positions tokens={texts * length * steps} heads={heads} size={size} mean={first_sum:.5f} near={near:.4f} far={far:.4f}"
+    )

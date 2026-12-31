@@ -1,0 +1,112 @@
+# Fits many small Gaussian processes: it makes a covariance matrix for each group of
+# samples, factors it with Cholesky, and solves for the weights of the targets.
+import math
+import sys
+import time
+
+TARGETS = 3
+NOISE = 0.05
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+# Numbers between -1 and 1.
+def random_array(shape: list[int64], rng: mut Rng) -> Array[float64]:
+    mut count = 1
+    for size in shape:
+        count *= size
+    return Array[float64].from_list(
+        [rng.unit() * 2.0 - 1.0 for _ in range(count)],
+        shape,
+    )
+
+
+# Every matrix is samples times samples turned, with noise on the diagonal.
+def covariances(samples: Array[float64]) -> Array[float64]:
+    shape = samples.shape()
+    mut result = samples.matmul(samples.permute([0, 2, 1])) / shape[2].to_float()
+    for system in range(shape[0]):
+        for i in range(shape[1]):
+            result[system, i, i] += NOISE
+    return result
+
+
+# The lower triangles whose product with themselves turned gives each matrix.
+def factor(matrices: Array[float64]) -> Array[float64]:
+    count = matrices.shape()[0]
+    size = matrices.shape()[1]
+    mut lower = Array[float64].zeros([count, size, size])
+    for system in range(count):
+        for i in range(size):
+            for j in range(i + 1):
+                mut total = matrices[system, i, j]
+                for k in range(j):
+                    total -= lower[system, i, k] * lower[system, j, k]
+                if i == j:
+                    lower[system, i, i] = math.sqrt(total)
+                else:
+                    side = lower[system, j, j]
+                    lower[system, i, j] = total / side
+    return lower
+
+
+# Solves forwards with the triangle, then backwards with the triangle turned.
+def solve(lower: Array[float64], targets: Array[float64]) -> Array[float64]:
+    shape = targets.shape()
+    size = shape[1]
+    mut x = Array[float64].zeros(shape)
+    for system in range(shape[0]):
+        for target in range(shape[2]):
+            for i in range(size):
+                mut total = targets[system, i, target]
+                for k in range(i):
+                    total -= lower[system, i, k] * x[system, k, target]
+                x[system, i, target] = total / lower[system, i, i]
+            for i in reversed(range(size)):
+                mut total = x[system, i, target]
+                for k in range(i + 1, size):
+                    total -= lower[system, k, i] * x[system, k, target]
+                x[system, i, target] = total / lower[system, i, i]
+    return x
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    systems = to_int(sys.args()[0])
+    size = to_int(sys.args()[1])
+    mut rng = Rng(state=14057)
+    samples = random_array([systems, size, size + 4], rng)
+    targets = random_array([systems, size, TARGETS], rng)
+    started = time.monotonic()
+    matrices = covariances(samples)
+    lower = factor(matrices)
+    weights = solve(lower, targets)
+    # The log of the determinants, and how well the targets fit.
+    mut log_sizes = 0.0
+    for system in range(systems):
+        for i in range(size):
+            log_sizes += 2.0 * math.log(lower[system, i, i])
+    fit = (weights * targets).sum() / systems.to_float()
+    error = (matrices.matmul(weights) - targets).abs().max()
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    print(
+        f"cholesky_solve systems={systems} size={size} log_size={log_sizes / systems.to_float():.6f} fit={fit:.5f} weight={weights.abs().max():.5f} exact={error < 0.00000001}"
+    )

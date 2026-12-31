@@ -1,0 +1,133 @@
+# Passes messages over a graph, as graph neural networks do: every link sends a vector
+# to a node, and each node takes the mean and the maximum of what it received.
+import math
+import sys
+import time
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+# Numbers between -scale / 2 and scale / 2.
+def random_array(shape: list[int64], scale: float64, rng: mut Rng) -> Array[float32]:
+    mut count = 1
+    for size in shape:
+        count *= size
+    mut values = list[float32].with_capacity(count)
+    for _ in range(count):
+        values.append(((rng.unit() - 0.5) * scale) as float32)
+    return Array[float32].from_list(values, shape)
+
+
+class Graph:
+    nodes: int64
+    sources: list[int64]
+    targets: list[int64]
+    # How strong each link is.
+    weights: list[float32]
+
+
+# Nodes with low numbers have more links. Some nodes receive nothing.
+def make_graph(nodes: int64, links: int64, rng: mut Rng) -> Graph:
+    mut graph = Graph(nodes=nodes, sources=[], targets=[], weights=[])
+    for _ in range(links):
+        limit = 1 + rng.next() % nodes
+        graph.sources.append(rng.next() % nodes)
+        graph.targets.append(rng.next() % limit)
+        graph.weights.append((rng.unit() * 2.0 - 0.5) as float32)
+    return graph
+
+
+# The vector that each link carries: its source's vector times its weight.
+def messages(graph: Graph, x: Array[float32]) -> Array[float32]:
+    size = x.shape()[1]
+    links = graph.sources.len()
+    mut result = Array[float32].zeros([links, size])
+    for link in range(links):
+        source = graph.sources[link]
+        weight = graph.weights[link]
+        for column in range(size):
+            result[link, column] = x[source, column] * weight
+    return result
+
+
+class Reduced:
+    sums: Array[float32]
+    largest: Array[float32]
+    counts: list[int64]
+
+
+# Reduces the rows by group. A group without rows has zeros.
+def scatter(rows: Array[float32], groups: list[int64], count: int64) -> Reduced:
+    size = rows.shape()[1]
+    mut sums = Array[float32].zeros([count, size])
+    mut largest = Array[float32].full([count, size], (-math.inf) as float32)
+    mut counts = [0 for _ in range(count)]
+    for row in range(groups.len()):
+        group = groups[row]
+        counts[group] += 1
+        for column in range(size):
+            value = rows[row, column]
+            sums[group, column] += value
+            if value > largest[group, column]:
+                largest[group, column] = value
+    for group in range(count):
+        if counts[group] == 0:
+            largest[group, :] = 0.0
+    return Reduced(sums=sums, largest=largest, counts=counts)
+
+
+# Mixes each node's own vector with what it received.
+def update(x: Array[float32], reduced: Reduced) -> Array[float32]:
+    shape = x.shape()
+    mut result = Array[float32].zeros(shape)
+    for node in range(shape[0]):
+        share = (0.3 / max(reduced.counts[node], 1).to_float()) as float32
+        for column in range(shape[1]):
+            result[node, column] = (
+                0.5 * x[node, column] + share * reduced.sums[node, column] + 0.3 * reduced.largest[
+                    node,
+                    column,
+                ]
+            )
+    return result
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    nodes = to_int(sys.args()[0])
+    links = to_int(sys.args()[1])
+    size = to_int(sys.args()[2])
+    rounds = to_int(sys.args()[3])
+    mut rng = Rng(state=15073)
+    graph = make_graph(nodes, links, rng)
+    mut x = random_array([nodes, size], 2.0, rng)
+    started = time.monotonic()
+    mut most = 0
+    mut alone = 0
+    for _ in range(rounds):
+        reduced = scatter(messages(graph, x), graph.targets, graph.nodes)
+        most = max(reduced.counts)
+        alone = reduced.counts.count(0)
+        x = update(x, reduced)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    print(
+        f"scatter_reduce nodes={nodes} links={links} size={size} most={most} alone={alone} mean={x.mean():.5f} square={(x * x).mean():.5f} peak={x.max() as float64:.4f}"
+    )

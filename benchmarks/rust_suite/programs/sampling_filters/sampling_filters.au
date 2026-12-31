@@ -1,0 +1,176 @@
+# Picks the next token for many chat requests, each with its own temperature,
+# repetition penalty, top-k, top-p and min-p.
+#
+# The scores come from a seed, in place of a language model. The filters run in the
+# order that Hugging Face Transformers uses.
+import math
+import sys
+import time
+
+ROWS = 16
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+copy class Settings:
+    temperature: float64
+    penalty: float64
+    # Zero keeps every token.
+    top_k: int64
+    top_p: float64
+    min_p: float64
+
+
+copy class Candidate:
+    token: int64
+    score: float64
+    share: float64
+
+
+class Request:
+    settings: Settings
+    seen: set[int64]
+
+
+copy class Pick:
+    token: int64
+    share: float64
+    kept: int64
+
+
+def presets() -> list[Settings]:
+    return [
+        Settings(temperature=0.7, penalty=1.1, top_k=40, top_p=0.95, min_p=0.0),
+        Settings(temperature=1.0, penalty=1.0, top_k=0, top_p=0.9, min_p=0.0),
+        Settings(temperature=0.8, penalty=1.2, top_k=0, top_p=1.0, min_p=0.05),
+        Settings(temperature=1.2, penalty=1.05, top_k=100, top_p=0.9, min_p=0.02),
+        Settings(temperature=0.3, penalty=1.0, top_k=50, top_p=1.0, min_p=0.0),
+        Settings(temperature=1.5, penalty=1.3, top_k=0, top_p=0.95, min_p=0.1),
+    ]
+
+
+# A few tokens score high and most score near zero.
+def make_row(vocab: int64, rng: mut Rng) -> list[float64]:
+    mut row = list[float64].with_capacity(vocab)
+    for _ in range(vocab):
+        x = rng.unit() * 2.0 - 1.0
+        row.append(20.0 * x * x * x)
+    return row
+
+
+# Tokens that were used before score lower.
+def penalize(scores: mut list[float64], seen: set[int64], penalty: float64):
+    for token in seen:
+        score = scores[token]
+        scores[token] = score / penalty if score > 0.0 else score * penalty
+
+
+# Fills in the share of each candidate. The best candidate comes first.
+def fill_shares(candidates: mut list[Candidate]):
+    top = candidates[0].score
+    mut total = 0.0
+    for candidate in mut candidates:
+        candidate.share = math.exp(candidate.score - top)
+        total += candidate.share
+    for candidate in mut candidates:
+        candidate.share /= total
+
+
+# Keeps the best tokens until their shares add up to top_p.
+def nucleus(candidates: list[Candidate], top_p: float64) -> list[Candidate]:
+    mut kept: list[Candidate] = []
+    mut before = 0.0
+    for candidate in candidates:
+        if before >= top_p:
+            break
+        before += candidate.share
+        kept.append(candidate)
+    return kept
+
+
+def choose(scores: list[float64], request: Request, draw: float64) -> Pick:
+    settings = request.settings
+    mut adjusted = scores.copy()
+    if settings.penalty != 1.0:
+        penalize(adjusted, request.seen, settings.penalty)
+    mut candidates = list[Candidate].with_capacity(adjusted.len())
+    for token, score in enumerate(adjusted):
+        candidates.append(
+            Candidate(token=token, score=score / settings.temperature, share=0.0)
+        )
+    candidates.sort(key=lambda candidate: candidate.score, reverse=true)
+    if settings.top_k > 0 and settings.top_k < candidates.len():
+        candidates = candidates[:settings.top_k]
+    fill_shares(candidates)
+    if settings.top_p < 1.0:
+        candidates = nucleus(candidates, settings.top_p)
+    if settings.min_p > 0.0:
+        least = candidates[0].share * settings.min_p
+        candidates = [candidate for candidate in candidates if candidate.share >= least]
+    return sample(candidates, draw)
+
+
+# Walks down the shares until they pass the drawn number.
+def sample(candidates: list[Candidate], draw: float64) -> Pick:
+    mut total = 0.0
+    for candidate in candidates:
+        total += candidate.share
+    mut left = draw * total
+    for candidate in candidates:
+        left -= candidate.share
+        if left < 0.0:
+            return Pick(
+                token=candidate.token,
+                share=candidate.share / total,
+                kept=candidates.len(),
+            )
+    last = candidates[-1]
+    return Pick(token=last.token, share=last.share / total, kept=candidates.len())
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    vocab = to_int(sys.args()[1])
+    steps = to_int(sys.args()[2])
+    mut rng = Rng(state=6201)
+    rows = [make_row(vocab, rng) for _ in range(ROWS)]
+    settings = presets()
+    mut requests: list[Request] = []
+    for i in range(count):
+        requests.append(
+            Request(settings=settings[i % settings.len()], seen=set[int64]())
+        )
+    started = time.monotonic()
+    mut checksum = 0
+    mut kept = 0
+    mut shares = 0.0
+    for _ in range(steps):
+        for request in mut requests:
+            row = rng.next() % ROWS
+            pick = choose(rows[row], request, rng.unit())
+            request.seen.add(pick.token)
+            checksum = (checksum * 31 + pick.token) % 1000000007
+            kept += pick.kept
+            shares += pick.share
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    print(
+        f"sampling_filters requests={count} vocab={vocab} steps={steps} kept={kept} shares={shares:.6f} checksum={checksum}"
+    )

@@ -1,0 +1,409 @@
+# Pulls tool calls out of the text a language model streams, as an agent runtime does.
+#
+# Text outside <tool_call> tags goes to the user as it arrives. The JSON inside is
+# repaired where models often slip, then its arguments are checked against the
+# tool's parameters and turned into a call.
+import json
+import sys
+
+WORDS = [
+    "let",
+    "me",
+    "check",
+    "the",
+    "weather",
+    "for",
+    "you",
+    "a < b",
+    "first",
+    "then",
+    "<b>now</b>",
+    "search",
+    "files",
+    "<tool",
+    "and",
+    "done",
+]
+OPENING = "<tool_call>"
+CLOSING = "</tool_call>"
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Parameter:
+    name: str
+    kind: str
+    required: bool
+
+
+class Tool:
+    name: str
+    parameters: list[Parameter]
+
+
+def make_tools() -> list[Tool]:
+    return [
+        Tool(
+            name="get_weather",
+            parameters=[
+                Parameter(name="city", kind="string", required=true),
+                Parameter(name="days", kind="integer", required=false),
+            ],
+        ),
+        Tool(
+            name="search_files",
+            parameters=[
+                Parameter(name="query", kind="string", required=true),
+                Parameter(name="folders", kind="array", required=true),
+                Parameter(name="hidden", kind="boolean", required=false),
+            ],
+        ),
+        Tool(
+            name="set_alarm",
+            parameters=[
+                Parameter(name="hour", kind="integer", required=true),
+                Parameter(name="minute", kind="integer", required=true),
+                Parameter(name="label", kind="string", required=false),
+                Parameter(name="repeat", kind="boolean", required=false),
+            ],
+        ),
+        Tool(
+            name="convert",
+            parameters=[
+                Parameter(name="amount", kind="number", required=true),
+                Parameter(name="unit", kind="string", required=true),
+            ],
+        ),
+    ]
+
+
+def make_text(count: int64, rng: mut Rng) -> str:
+    return " ".join([WORDS[rng.next() % 16].clone() for _ in range(count)])
+
+
+def make_value(kind: str, rng: mut Rng) -> str:
+    if kind == "integer":
+        # Models sometimes write a number as text.
+        number = rng.next() % 60
+        return f"\"{number}\"" if rng.next() % 8 == 0 else number.to_string()
+    if kind == "number":
+        return f"{rng.next() % 500}.25"
+    if kind == "boolean":
+        return ["true", "false", "True", "False"][rng.next() % 4].clone()
+    if kind == "array":
+        items = [f"\"{make_text(1, rng)}\"" for _ in range(rng.next() % 4)]
+        return "[" + ", ".join(items) + "]"
+    length = 1 + rng.next() % 6
+    return "\"" + make_text(length, rng) + ["", "\\n", " \\\"now\\\"", "}"][
+        rng.next() % 4
+    ] + "\""
+
+
+# About half of the calls have a mistake in them.
+def make_call(tools: list[Tool], rng: mut Rng) -> str:
+    view tool = tools[rng.next() % tools.len()]
+    mistake = rng.next() % 20
+    mut arguments: list[str] = []
+    for i, parameter in enumerate(tool.parameters):
+        if (parameter.required or rng.next() % 2 == 0) and not (
+            mistake == 0 and i == 0
+        ):
+            kind = "array" if mistake == 1 and i == 0 else parameter.kind.clone()
+            arguments.append(f"\"{parameter.name}\": {make_value(kind, rng)}")
+    if mistake == 2:
+        arguments.append("\"extra\": null")
+    name = "make_coffee" if mistake == 3 else tool.name.clone()
+    inner = ", ".join(arguments)
+    if mistake == 4:
+        return f"{{\"name\": \"{name}\", \"arguments\": {{{inner},}}}}"
+    if mistake == 5:
+        return f"{{\"name\": \"{name}\", \"arguments\": {{{inner}}}"
+    if mistake == 6:
+        return f"{{\"name\": \"{name}\" \"arguments\": {{{inner}}}}}"
+    if mistake == 7:
+        return f"{{\"tool\": \"{name}\"}}"
+    return f"{{\"name\": \"{name}\", \"arguments\": {{{inner}}}}}"
+
+
+def make_response(tools: list[Tool], rng: mut Rng) -> list[str]:
+    length = 5 + rng.next() % 30
+    mut text = make_text(length, rng)
+    for _ in range(rng.next() % 4):
+        text += f"\n{OPENING}\n{make_call(tools, rng)}\n{CLOSING}\n"
+        length_after = rng.next() % 10
+        text += make_text(length_after, rng)
+    if rng.next() % 10 == 0:
+        # The model ran out of tokens in the middle of a call.
+        call = make_call(tools, rng)
+        text += OPENING + call[:call.len() - rng.next() % 20]
+    mut chunks: list[str] = []
+    mut at = 0
+    while at < text.len():
+        end = min(text.len(), at + 1 + rng.next() % 10)
+        chunks.append(text[at:end])
+        at = end
+    return chunks
+
+
+# Fixes the mistakes that models make most: commas before a closing bracket, Python's
+# words for true, false and null, and brackets that are never closed.
+def repair(text: str) -> str:
+    mut out = ""
+    mut open: list[str] = []
+    mut in_string = false
+    mut escaped = false
+    mut comma = false
+    mut word = ""
+    for letter in text.chars():
+        if in_string:
+            out += letter
+            if escaped:
+                escaped = false
+            elif letter == "\\":
+                escaped = true
+            elif letter == "\"":
+                in_string = false
+            continue
+        if letter >= "A" and letter <= "z" and letter != "[" and letter != "]":
+            word += letter
+            continue
+        if word != "":
+            out += plain_word(word)
+            word = ""
+        if letter == ",":
+            comma = true
+            continue
+        if letter == " " or letter == "\n":
+            continue
+        if letter == "}" or letter == "]":
+            comma = false
+            if open.len() > 0:
+                _ = open.pop()
+        elif letter == "{":
+            open.append("}")
+        elif letter == "[":
+            open.append("]")
+        elif letter == "\"":
+            in_string = true
+        if comma:
+            out += ","
+            comma = false
+        out += letter
+    if in_string:
+        out += "\""
+    out += plain_word(word)
+    open.reverse()
+    return out + "".join(open)
+
+
+def plain_word(word: str) -> str:
+    if word == "True":
+        return "true"
+    if word == "False":
+        return "false"
+    if word == "None":
+        return "null"
+    return word.clone()
+
+
+# The value as text for the call, or None if it is of another kind.
+def convert(value: json.Value, kind: str) -> str | None:
+    match value:
+        case json.Value.String(text):
+            if kind == "string":
+                return text.clone()
+            if kind == "integer":
+                match parse_int64(text):
+                    case Result.Ok(number):
+                        return number.to_string()
+                    case Result.Err(_):
+                        return None
+        case json.Value.Int(number):
+            if kind == "integer" or kind == "number":
+                return number.to_string()
+        case json.Value.Float(number):
+            if kind == "number":
+                return number.to_string()
+        case json.Value.Bool(flag):
+            if kind == "boolean":
+                return "yes" if flag else "no"
+        case json.Value.Array(items):
+            if kind == "array":
+                mut texts: list[str] = []
+                for item in items:
+                    text = convert(item, "string")
+                    if text is None:
+                        return None
+                    texts.append(text)
+                return "[" + ";".join(texts) + "]"
+        case _:
+            pass
+    return None
+
+
+class Runtime:
+    tools: list[Tool]
+    calls: list[str]
+    repaired: int64
+    problems: dict[str, int64]
+
+    def problem(mut self, name: str):
+        match mut self.problems.lookup(name):
+            case Lookup.Found(count):
+                count += 1
+            case Lookup.Missing:
+                self.problems[name.clone()] = 1
+
+    def accept(mut self, body: str):
+        mut parsed = json.parse(body)
+        if parsed.is_err():
+            parsed = json.parse(repair(body))
+            if parsed.is_ok():
+                self.repaired += 1
+        match own parsed:
+            case Result.Ok(json.Value.Object(fields)):
+                match own self.read_call(fields):
+                    case Result.Ok(call):
+                        self.calls.append(call)
+                    case Result.Err(name):
+                        self.problem(name)
+            case _:
+                self.problem("malformed")
+
+    # Checks a call and writes it as name(parameter=value, ...).
+    def read_call(self, fields: dict[str, json.Value]) -> Result[str, str]:
+        match fields.lookup("name"):
+            case Lookup.Found(name):
+                match fields.lookup("arguments"):
+                    case Lookup.Found(arguments):
+                        return self.check_call(name, arguments)
+                    case Lookup.Missing:
+                        return Result.Err("malformed")
+            case Lookup.Missing:
+                return Result.Err("malformed")
+
+    def check_call(self, name: json.Value, arguments: json.Value) -> Result[str, str]:
+        match name:
+            case json.Value.String(called):
+                match arguments:
+                    case json.Value.Object(given):
+                        for tool in self.tools:
+                            if tool.name == called:
+                                return write_call(tool, given)
+                        return Result.Err("unknown_tool")
+                    case _:
+                        return Result.Err("malformed")
+            case _:
+                return Result.Err("malformed")
+
+
+def write_call(tool: Tool, arguments: dict[str, json.Value]) -> Result[str, str]:
+    mut parts: list[str] = []
+    for parameter in tool.parameters:
+        match arguments.lookup(parameter.name):
+            case Lookup.Found(value):
+                text = convert(value, parameter.kind)
+                if text is None:
+                    return Result.Err("wrong_type")
+                parts.append(f"{parameter.name}={text}")
+            case Lookup.Missing:
+                if parameter.required:
+                    return Result.Err("missing_argument")
+    if parts.len() < arguments.len():
+        return Result.Err("unknown_argument")
+    return Result.Ok(f"{tool.name}({', '.join(parts)})")
+
+
+# Follows one response as it arrives.
+class StreamParser:
+    # What has arrived but may still be part of a tag, or the body of an open call.
+    held: str
+    in_call: bool
+
+    # Takes the next chunk and returns the text that is safe to show.
+    def feed(mut self, chunk: str, runtime: mut Runtime) -> str:
+        self.held += chunk
+        mut shown = ""
+        while true:
+            match own self.held.split_once(CLOSING if self.in_call else OPENING):
+                case (str, str) as sides:
+                    before, after = sides
+                    if self.in_call:
+                        runtime.accept(before)
+                    else:
+                        shown += before
+                    self.held = after
+                    self.in_call = not self.in_call
+                case None:
+                    break
+        if not self.in_call:
+            keep = start_of_tag(self.held)
+            cut = self.held.len() - keep
+            shown += self.held[:cut]
+            self.held = self.held[cut:]
+        return shown
+
+    # Handles what is left when the response ends.
+    def finish(mut self, runtime: mut Runtime) -> str:
+        if self.in_call:
+            runtime.accept(self.held)
+            return ""
+        return self.held.clone()
+
+
+# How many letters at the end of the text could be the start of a tag.
+def start_of_tag(text: str) -> int64:
+    mut length = min(OPENING.len() - 1, text.len())
+    while length > 0 and not text.ends_with(OPENING[:length]):
+        length -= 1
+    return length
+
+
+def add_text(checksum: int64, text: str) -> int64:
+    mut sum = checksum
+    for byte in text.to_bytes():
+        sum = (sum * 31 + byte as int64) % 1000000007
+    return sum
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=373)
+    tools = make_tools()
+    responses = [make_response(tools, rng) for _ in range(count)]
+    mut runtime = Runtime(tools=tools, calls=[], repaired=0, problems={})
+    mut chunks = 0
+    mut shown = 0
+    mut size = 0
+    mut checksum = 0
+    for response in responses:
+        mut parser = StreamParser(held="", in_call=false)
+        for chunk in response:
+            text = parser.feed(chunk, runtime)
+            chunks += 1
+            if text != "":
+                shown += 1
+                size += text.len()
+                checksum = add_text(checksum, text)
+        checksum = add_text(checksum, parser.finish(runtime))
+    for call in runtime.calls:
+        checksum = add_text(checksum, call)
+    problems = [f"{name}:{times}" for name, times in sorted(runtime.problems.items())]
+    print(
+        f"tool_call_parser responses={count} chunks={chunks} shown={shown} bytes={size} calls={runtime.calls.len()} repaired={runtime.repaired} problems={','.join(problems)} checksum={checksum}"
+    )

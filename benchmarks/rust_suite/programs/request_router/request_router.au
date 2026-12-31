@@ -1,0 +1,201 @@
+# Sends requests to the copies of a model that serve them. Requests of one user go
+# to the same copy, whose cache knows the conversation, unless it is too busy. Copies
+# fail and come back, and what they were doing then moves to other copies.
+#
+# Users find their copy on a hash ring, as consistent hashing with bounded loads
+# does. Other requests take the less busy of two random copies.
+import sys
+
+SPOTS = 100
+# One more than the longest answer, in ticks.
+WHEEL = 1200
+TICKS_TO_CHANGE = 2000
+SPREAD: uint64 = 11400714819323198485
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+copy class Spot:
+    position: uint64
+    replica: int64
+
+
+class Replica:
+    up: bool
+    # The user of each request that runs here, by request number.
+    active: dict[int64, str]
+    served: int64
+
+
+copy class Finish:
+    request: int64
+    replica: int64
+
+
+class Router:
+    replicas: list[Replica]
+    # Where each copy sits on the ring, in order.
+    ring: list[Spot]
+    up: int64
+    active: int64
+    # Where each user was sent last.
+    homes: dict[str, int64]
+    kept: int64
+    moved: int64
+    retried: int64
+
+    def add(mut self, replica: int64):
+        self.replicas[replica].up = true
+        self.up += 1
+        for spot in range(SPOTS):
+            position = hash_text(f"replica-{replica}#{spot}")
+            self.ring.append(Spot(position=position, replica=replica))
+        self.ring.sort(key=lambda spot: spot.position as int128)
+
+    def remove(mut self, replica: int64):
+        self.replicas[replica].up = false
+        self.up -= 1
+        left = [spot for spot in self.ring if spot.replica != replica]
+        self.ring = left
+
+    def load(self, replica: int64) -> int64:
+        return self.replicas[replica].active.len()
+
+    # Chooses the copy for a request. An empty user name means any copy will do.
+    def choose(self, user: str, rng: mut Rng) -> int64:
+        if user.byte_len() == 0:
+            first = self.random_up(rng)
+            second = self.random_up(rng)
+            return second if self.load(second) < self.load(first) else first
+        # A copy may hold a quarter more than its fair part.
+        limit = (self.active + 1) * 5 // (self.up * 4) + 1
+        start = self.find(hash_text(user))
+        for step in range(self.ring.len()):
+            replica = self.ring[(start + step) % self.ring.len()].replica
+            if self.load(replica) < limit:
+                return replica
+        return self.ring[start % self.ring.len()].replica
+
+    def random_up(self, rng: mut Rng) -> int64:
+        while true:
+            replica = rng.next() % self.replicas.len()
+            if self.replicas[replica].up:
+                return replica
+
+    # The first spot at or after a position.
+    def find(self, position: uint64) -> int64:
+        mut low = 0
+        mut high = self.ring.len()
+        while low < high:
+            middle = (low + high) // 2
+            if self.ring[middle].position < position:
+                low = middle + 1
+            else:
+                high = middle
+        return low
+
+    def start(mut self, request: int64, user: own str, rng: mut Rng) -> int64:
+        replica = self.choose(user, rng)
+        if user.byte_len() > 0:
+            match self.homes.get(user):
+                case Lookup.Found(home):
+                    if home == replica:
+                        self.kept += 1
+                    else:
+                        self.moved += 1
+                case Lookup.Missing:
+                    pass
+            self.homes[user.clone()] = replica
+        self.replicas[replica].active[request] = user
+        self.active += 1
+        return replica
+
+    def finish(mut self, finish: Finish):
+        match self.replicas[finish.replica].active.remove(finish.request):
+            case Lookup.Found(_):
+                self.replicas[finish.replica].served += 1
+                self.active -= 1
+            case Lookup.Missing:
+                # The copy failed in the meantime.
+                pass
+
+    # Takes a copy down and gives back the requests it was working on.
+    def fail(mut self, replica: int64) -> dict[int64, str]:
+        self.remove(replica)
+        lost = self.replicas[replica].active.copy()
+        self.replicas[replica].active.clear()
+        self.active -= lost.len()
+        self.retried += lost.len()
+        return lost
+
+
+# FNV-1a, with a last step that spreads names which differ only at the end.
+def hash_text(text: str) -> uint64:
+    mut hash: uint64 = 14695981039346656037
+    for byte in text.to_bytes():
+        hash = (hash ^ (byte as uint64)).wrapping_mul(1099511628211)
+    hash = (hash ^ (hash >> 32)).wrapping_mul(SPREAD)
+    return hash ^ (hash >> 29)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    copies = to_int(sys.args()[0])
+    requests = to_int(sys.args()[1])
+    users = to_int(sys.args()[2])
+    mut rng = Rng(state=7001)
+    mut router = Router(
+        replicas=[],
+        ring=[],
+        up=0,
+        active=0,
+        homes={},
+        kept=0,
+        moved=0,
+        retried=0,
+    )
+    for i in range(copies):
+        router.replicas.append(Replica(up=false, active={}, served=0))
+        router.add(i)
+    mut wheel: list[list[Finish]] = [[] for _ in range(WHEEL)]
+    mut checksum = 0
+    mut busiest = 0
+    for tick in range(requests):
+        for finish in wheel[tick % WHEEL]:
+            router.finish(finish)
+        wheel[tick % WHEEL].clear()
+        if tick % TICKS_TO_CHANGE == TICKS_TO_CHANGE - 1:
+            replica = rng.next() % copies
+            if not router.replicas[replica].up:
+                router.add(replica)
+            elif router.up > copies // 2:
+                lost = router.fail(replica)
+                for request in sorted(lost.keys()):
+                    chosen = router.start(request, lost[request].clone(), rng)
+                    end = tick + 100 + rng.next() % 1000
+                    wheel[end % WHEEL].append(Finish(request=request, replica=chosen))
+        user = "" if rng.next() % 5 == 0 else f"user-{rng.next() % (1 + rng.next() % users)}"
+        chosen = router.start(tick, user, rng)
+        end = tick + 100 + rng.next() % 1000
+        wheel[end % WHEEL].append(Finish(request=tick, replica=chosen))
+        busiest = max(busiest, router.load(chosen))
+        checksum = (checksum * 31 + chosen) % 1000000007
+    for replica in router.replicas:
+        checksum = (checksum * 31 + replica.served) % 1000000007
+    print(
+        f"request_router copies={copies} requests={requests} up={router.up} kept={router.kept} moved={router.moved} retried={router.retried} busiest={busiest} checksum={checksum}"
+    )

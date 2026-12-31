@@ -1,0 +1,211 @@
+# Guards a language model service: every customer has a limit on requests and one on
+# tokens, and the requests that pass wait in one line for each customer, so that no
+# customer can crowd out the others.
+#
+# The limits are token buckets, and the lines take turns by deficit round robin,
+# where customers of a higher plan get more in each turn.
+import sys
+from collections import Deque
+
+LONGEST_LINE = 40
+QUANTUM = 500
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# Holds up to `burst` units and gains `rate` units a second. Levels are in
+# thousandths, so that every millisecond counts.
+class Bucket:
+    rate: int64
+    burst: int64
+    level: int64
+    updated: int64
+
+    def new(rate: int64, burst: int64) -> Bucket:
+        return Bucket(rate=rate, burst=burst, level=burst * 1000, updated=0)
+
+    def refill(mut self, now: int64):
+        gained = self.level + (now - self.updated) * self.rate
+        self.level = min(self.burst * 1000, gained)
+        self.updated = now
+
+    # How many milliseconds it takes until there is enough, or 0 if there is now.
+    def wait_for(self, amount: int64) -> int64:
+        missing = amount * 1000 - self.level
+        return 0 if missing <= 0 else (missing + self.rate - 1) // self.rate
+
+    def take(mut self, amount: int64):
+        self.level -= amount * 1000
+
+
+copy class Job:
+    number: int64
+    tokens: int64
+    arrival: int64
+
+
+class Customer:
+    plan: int64
+    requests: Bucket
+    tokens: Bucket
+    line: Deque[Job]
+    # Tokens this customer may still use in its turn.
+    credit: int64
+
+    # Lets a request into the line, or says how long to wait before the next try.
+    def admit(mut self, job: Job) -> int64:
+        self.requests.refill(job.arrival)
+        self.tokens.refill(job.arrival)
+        wait = max(self.requests.wait_for(1), self.tokens.wait_for(job.tokens))
+        if wait == 0:
+            self.requests.take(1)
+            self.tokens.take(job.tokens)
+        return wait
+
+    # Puts a job at the end of the line and returns the new length.
+    def join(mut self, job: Job) -> int64:
+        self.line.push_back(job)
+        return self.line.len()
+
+    def waiting(self) -> int64:
+        return self.line.len()
+
+    def next_job(self) -> Job:
+        return self.line.at(0)
+
+    def leave(mut self) -> Job:
+        job = self.line.pop_front()
+        self.credit -= job.tokens
+        return job
+
+
+class Stats:
+    limited: int64
+    delay: int64
+    full: int64
+    served: int64
+    tokens: int64
+    checksum: int64
+    # The total wait and the number of jobs for each plan.
+    waits: list[int64]
+    jobs: list[int64]
+
+
+class Gate:
+    keys: dict[str, int64]
+    customers: list[Customer]
+    # Customers with a line, in the order of their turns.
+    turns: Deque[int64]
+    stats: Stats
+
+    def add_customer(mut self, key: own str, plan: int64):
+        speed = [10, 50, 300][plan]
+        self.keys[key] = self.customers.len()
+        self.customers.append(
+            Customer(
+                plan=plan,
+                requests=Bucket.new(speed // 5, speed),
+                tokens=Bucket.new(speed * 100, speed * 400),
+                line=Deque[Job](),
+                credit=0,
+            )
+        )
+
+    def receive(mut self, key: str, job: Job):
+        id = self.keys[key]
+        if self.customers[id].waiting() >= LONGEST_LINE:
+            self.stats.full += 1
+            return
+        wait = self.customers[id].admit(job)
+        if wait > 0:
+            self.stats.limited += 1
+            self.stats.delay += wait
+            return
+        length = self.customers[id].join(job)
+        if length == 1:
+            self.turns.push_back(id)
+
+    # Serves lines in turn until the tokens of this millisecond are used up. Returns
+    # what is left over, which is below zero when the last job was too long.
+    def serve(mut self, now: int64, room: int64) -> int64:
+        mut left = room
+        while left > 0 and self.turns.len() > 0:
+            id = self.turns.pop_front()
+            plan = self.customers[id].plan
+            self.customers[id].credit += QUANTUM * (1 + plan * 2)
+            while left > 0 and self.customers[id].waiting() > 0:
+                if self.customers[id].next_job().tokens > self.customers[id].credit:
+                    break
+                job = self.customers[id].leave()
+                left -= job.tokens
+                self.note(job, plan, now)
+            if self.customers[id].waiting() > 0:
+                self.turns.push_back(id)
+            else:
+                self.customers[id].credit = 0
+        return min(left, 0)
+
+    def note(mut self, job: Job, plan: int64, now: int64):
+        self.stats.served += 1
+        self.stats.tokens += job.tokens
+        self.stats.checksum = (self.stats.checksum * 31 + job.number) % 1000000007
+        self.stats.waits[plan] += now - job.arrival
+        self.stats.jobs[plan] += 1
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    millis = to_int(sys.args()[1])
+    mut rng = Rng(state=7101)
+    stats = Stats(
+        limited=0,
+        delay=0,
+        full=0,
+        served=0,
+        tokens=0,
+        checksum=0,
+        waits=[0, 0, 0],
+        jobs=[0, 0, 0],
+    )
+    mut gate = Gate(keys={}, customers=[], turns=Deque[int64](), stats=stats)
+    mut keys: list[str] = []
+    for i in range(count):
+        key = f"sk-{rng.next():010}-{i}"
+        keys.append(key.clone())
+        gate.add_customer(key, max(rng.next() % 6 - 3, 0))
+    mut number = 0
+    mut room = 0
+    for now in range(millis):
+        for _ in range(rng.next() % 9):
+            # A few customers send most requests.
+            id = rng.next() % (1 + rng.next() % count)
+            long = rng.next() % 8 == 0
+            tokens = 20 + rng.next() % (4000 if long else 600)
+            gate.receive(keys[id], Job(number=number, tokens=tokens, arrival=now))
+            number += 1
+        room = gate.serve(now, room + 1800)
+    report(count, number, gate.stats)
+
+
+def report(count: int64, number: int64, stats: Stats):
+    mut means: list[str] = []
+    for i, wait in enumerate(stats.waits):
+        means.append(f"{wait // max(stats.jobs[i], 1)}")
+    print(
+        f"rate_limits customers={count} requests={number} limited={stats.limited} delay={stats.delay} full={stats.full} served={stats.served} tokens={stats.tokens} waits={"/".join(means)} checksum={stats.checksum}"
+    )

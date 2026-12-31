@@ -1,0 +1,257 @@
+# Trains a small convolutional network to read noisy pictures of digits, then counts how
+# many new pictures it reads right.
+import math
+import sys
+import time
+
+SIDE = 16
+CLASSES = 10
+SPEED: float32 = 0.05
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+# Numbers between -scale / 2 and scale / 2.
+def random_array(shape: list[int64], scale: float64, rng: mut Rng) -> Array[float32]:
+    mut count = 1
+    for size in shape:
+        count *= size
+    mut values = list[float32].with_capacity(count)
+    for _ in range(count):
+        values.append(((rng.unit() - 0.5) * scale) as float32)
+    return Array[float32].from_list(values, shape)
+
+
+class Pictures:
+    # [picture, row, column, 1]
+    pixels: Array[float32]
+    labels: list[int64]
+
+
+# Which bars of a seven bar display light up for a digit. Bit 0 is the top bar, the next
+# ones go round clockwise, and bit 6 is the middle bar.
+BARS = [63, 6, 91, 79, 102, 109, 125, 7, 127, 111]
+
+
+def is_lit(digit: int64, row: int64, column: int64) -> bool:
+    if row < 0 or row > 8 or column < 0 or column > 4:
+        return false
+    bars = BARS[digit]
+    if row == 0 and bars & 1 != 0:
+        return true
+    if row == 8 and bars & 8 != 0:
+        return true
+    if row == 4 and bars & 64 != 0:
+        return true
+    upper = row <= 4
+    lower = row >= 4
+    if column == 4:
+        return (upper and bars & 2 != 0) or (lower and bars & 4 != 0)
+    if column == 0:
+        return (lower and bars & 16 != 0) or (upper and bars & 32 != 0)
+    return false
+
+
+# Digits at random places, with noise on every pixel.
+def make_pictures(count: int64, rng: mut Rng) -> Pictures:
+    mut pixels = Array[float32].zeros([count, SIDE, SIDE, 1])
+    mut labels: list[int64] = []
+    for picture in range(count):
+        digit = rng.next() % CLASSES
+        top = rng.next() % 4
+        left = rng.next() % 4
+        for row in range(SIDE):
+            for column in range(SIDE):
+                light = 1.0 if is_lit(digit, row - top, column - left) else 0.0
+                pixels[picture, row, column, 0] = (light + 0.5 * rng.unit()) as float32
+        labels.append(digit)
+    return Pictures(pixels=pixels, labels=labels)
+
+
+# A convolution with a 3 by 3 window and one ring of zeros around the picture.
+class Conv:
+    weights: Array[float32]
+    bias: Array[float32]
+
+    def forward(self, windows: Array[float32], shape: list[int64]) -> Array[float32]:
+        flat = windows.matmul(self.weights) + self.bias
+        return flat.maximum(0.0).reshape([shape[0], shape[1], shape[2], -1])
+
+    # Returns the slopes of the inputs and moves the weights.
+    def backward(
+        mut self,
+        windows: Array[float32],
+        shape: list[int64],
+        values: Array[float32],
+        slopes: Array[float32],
+    ) -> Array[float32]:
+        flat = values.greater(0.0).choose(slopes, 0.0).reshape([-1, self.bias.len()])
+        before = add_windows(flat.matmul(self.weights.transpose()), shape)
+        self.weights = self.weights - windows.transpose().matmul(flat) * SPEED
+        self.bias = self.bias - flat.fast_sum(0) * SPEED
+        return before
+
+
+# One row for each place, with the 9 pixels around it.
+def take_windows(x: Array[float32]) -> Array[float32]:
+    shape = x.shape()
+    height = shape[1]
+    width = shape[2]
+    mut padded = Array[float32].zeros([shape[0], height + 2, width + 2, shape[3]])
+    padded[:, 1:-1, 1:-1, :] = x.clone()
+    mut windows = Array[float32].zeros([shape[0], height, width, 9, shape[3]])
+    for i in range(3):
+        for j in range(3):
+            windows[:, :, :, 3 * i + j, :] = padded[
+                :,
+                i:i + height,
+                j:j + width,
+                :,
+            ].clone()
+    return windows.reshape([-1, 9 * shape[3]])
+
+
+# Adds the slopes of the windows up into the slopes of the pixels.
+def add_windows(slopes: Array[float32], shape: list[int64]) -> Array[float32]:
+    height = shape[1]
+    width = shape[2]
+    windows = slopes.reshape([shape[0], height, width, 9, shape[3]])
+    mut padded = Array[float32].zeros([shape[0], height + 2, width + 2, shape[3]])
+    for i in range(3):
+        for j in range(3):
+            padded[:, i:i + height, j:j + width, :] += windows[:, :, :, 3 * i + j, :]
+    return padded[:, 1:-1, 1:-1, :].clone()
+
+
+# The largest of every 2 by 2 square.
+def pool(x: Array[float32]) -> Array[float32]:
+    shape = x.shape()
+    squares = x.reshape([shape[0], shape[1] // 2, 2, shape[2] // 2, 2, shape[3]])
+    return squares.max(4).max(2)
+
+
+# Only the largest pixel of a square gets a slope.
+def pool_back(
+    x: Array[float32],
+    best: Array[float32],
+    slopes: Array[float32],
+) -> Array[float32]:
+    shape = x.shape()
+    single = [shape[0], shape[1] // 2, 1, shape[2] // 2, 1, shape[3]]
+    squares = x.reshape([shape[0], shape[1] // 2, 2, shape[2] // 2, 2, shape[3]])
+    hit = squares.equal(best.reshape(single))
+    return hit.choose(slopes.reshape(single), 0.0).reshape(shape)
+
+
+class Network:
+    first: Conv
+    second: Conv
+    weights: Array[float32]
+    bias: Array[float32]
+
+    def scores(self, pixels: Array[float32]) -> Array[float32]:
+        a = pool(self.first.forward(take_windows(pixels), pixels.shape()))
+        b = pool(self.second.forward(take_windows(a), a.shape()))
+        return b.reshape([pixels.shape()[0], -1]).matmul(self.weights) + self.bias
+
+    # One step on one batch. Returns the mean cross-entropy.
+    def learn(mut self, pixels: Array[float32], labels: list[int64]) -> float64:
+        count = labels.len()
+        windows_a = take_windows(pixels)
+        a = self.first.forward(windows_a, pixels.shape())
+        pooled_a = pool(a)
+        windows_b = take_windows(pooled_a)
+        b = self.second.forward(windows_b, pooled_a.shape())
+        pooled_b = pool(b)
+        flat = pooled_b.reshape([count, -1])
+        mut slopes = softmax(flat.matmul(self.weights) + self.bias)
+        mut loss = 0.0
+        for row in range(count):
+            loss -= math.log(slopes[row, labels[row]] as float64)
+            slopes[row, labels[row]] -= 1.0
+        slopes /= count.to_float() as float32
+
+        d_flat = slopes.matmul(self.weights.transpose())
+        self.weights = self.weights - flat.transpose().matmul(slopes) * SPEED
+        self.bias = self.bias - slopes.fast_sum(0) * SPEED
+        d_b = pool_back(b, pooled_b, d_flat)
+        d_a = self.second.backward(windows_b, pooled_a.shape(), b, d_b)
+        self.first.backward(windows_a, pixels.shape(), a, pool_back(a, pooled_a, d_a))
+        return loss / count.to_float()
+
+
+def softmax(scores: Array[float32]) -> Array[float32]:
+    peak = scores.max(1).reshape([-1, 1])
+    powers = ((scores - peak) as Array[float64]).exp()
+    return (powers / powers.fast_sum(1).reshape([-1, 1])) as Array[float32]
+
+
+def count_right(scores: Array[float32], labels: list[int64]) -> int64:
+    mut right = 0
+    for row in range(labels.len()):
+        mut best = 0
+        for label in range(1, CLASSES):
+            if scores[row, label] > scores[row, best]:
+                best = label
+        if best == labels[row]:
+            right += 1
+    return right
+
+
+def square_sum(x: Array[float32]) -> float64:
+    return (x * x).mean() * x.len().to_float()
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    batches = to_int(sys.args()[1])
+    epochs = to_int(sys.args()[2])
+    mut rng = Rng(state=23011)
+    training = [make_pictures(count, rng) for _ in range(batches)]
+    tests = make_pictures(128, rng)
+    mut network = Network(
+        first=Conv(
+            weights=random_array([9, 8], 1.0, rng),
+            bias=Array[float32].zeros([8]),
+        ),
+        second=Conv(
+            weights=random_array([72, 16], 0.4, rng),
+            bias=Array[float32].zeros([16]),
+        ),
+        weights=random_array([256, CLASSES], 0.2, rng),
+        bias=Array[float32].zeros([CLASSES]),
+    )
+    started = time.monotonic()
+    mut losses: list[float64] = []
+    for _ in range(epochs):
+        mut total = 0.0
+        for batch in training:
+            total += network.learn(batch.pixels, batch.labels)
+        losses.append(total / batches.to_float())
+    right = count_right(network.scores(tests.pixels), tests.labels)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    size = square_sum(network.first.weights) + square_sum(
+        network.second.weights
+    ) + square_sum(network.weights)
+    print(
+        f"cnn_train pictures={count} batches={batches} epochs={epochs} first={losses[0]:.4f} last={losses[-1]:.3f} right={right} size={size:.2f}"
+    )

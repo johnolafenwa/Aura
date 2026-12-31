@@ -1,0 +1,107 @@
+# Builds training batches from a file of 16-bit tokens, as nanoGPT's get_batch does.
+#
+# Each row is a random window of the mapped file, and its targets are one token later.
+# The token after the end of a document is not a target. Only the batches are timed as work.
+import fs
+import io
+import sys
+import time
+
+ROWS = 16
+WINDOW = 256
+VOCABULARY = 50257
+END_OF_TEXT = 50256
+IGNORE = -100
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# Documents are about 300 tokens long.
+def write_tokens(path: str, count: int64, rng: mut Rng) -> Result[None, io.Error]:
+    mut data = list[uint8].with_capacity(count * 2)
+    for _ in range(count):
+        r = rng.next()
+        token = END_OF_TEXT if r % 307 == 0 else r % (VOCABULARY - 1)
+        data.append((token & 255) as uint8)
+        data.append((token >> 8) as uint8)
+    return fs.write_bytes(path, data)
+
+
+class Batch:
+    inputs: Array[int64]
+    targets: Array[int64]
+
+
+def get_batch(data: Span[uint8], starts: list[int64]) -> Batch:
+    mut inputs = Array[int64].zeros([starts.len(), WINDOW])
+    mut targets = Array[int64].zeros([starts.len(), WINDOW])
+    for row, start in enumerate(starts):
+        view window = data[start * 2:(start + WINDOW + 1) * 2]
+        for column in range(WINDOW):
+            at = column * 2
+            token = (window[at] as int64) | (window[at + 1] as int64) << 8
+            following = (window[at + 2] as int64) | (window[at + 3] as int64) << 8
+            inputs[row, column] = token
+            targets[row, column] = IGNORE if token == END_OF_TEXT else following
+    return Batch(inputs=inputs, targets=targets)
+
+
+class Totals:
+    ignored: int64
+    input_sum: int64
+    checksum: int64
+
+    def add(mut self, batch: Batch):
+        self.input_sum += batch.inputs.sum()
+        mut weighted = 0
+        for row in range(ROWS):
+            for column in range(WINDOW):
+                target = batch.targets[row, column]
+                if target == IGNORE:
+                    self.ignored += 1
+                else:
+                    weighted += target * (row * WINDOW + column + 1)
+        self.checksum = (self.checksum * 31 + weighted) % 1000000007
+
+
+def run(directory: str, count: int64, batches: int64) -> Result[None, io.Error]:
+    mut rng = Rng(state=302)
+    path = f"{directory}/train.bin"
+    try write_tokens(path, count, rng)
+    mut totals = Totals(ignored=0, input_sum=0, checksum=0)
+    started = time.monotonic()
+    with data = try fs.mmap_read(path):
+        tokens = data.len() // 2
+        for _step in range(batches):
+            starts = [rng.next() % (tokens - WINDOW) for _ in range(ROWS)]
+            batch = get_batch(data, starts)
+            totals.add(batch)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    print(
+        f"token_windows tokens={count} batches={batches} ignored={totals.ignored} input_sum={totals.input_sum} checksum={totals.checksum}"
+    )
+    return Result.Ok(None)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    args = sys.args()
+    match run(args[0].clone(), to_int(args[1]), to_int(args[2])):
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(error)

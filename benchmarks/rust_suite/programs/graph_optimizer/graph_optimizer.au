@@ -1,0 +1,342 @@
+# Makes model graphs smaller before they run, as ONNX Runtime does: it works out
+# constant parts, drops steps that change nothing, shares equal steps, joins steps
+# into one, and removes what nobody uses.
+#
+# Every graph is run before and after to show that the answer stays the same.
+import sys
+
+WIDTH = 16
+
+
+enum Op:
+    Input
+    Constant
+    MatMul
+    Add
+    Multiply
+    Relu
+    Flip
+    # A matrix product and a sum, with or without Relu after it.
+    Dense
+    DenseRelu
+    # A product and a sum.
+    ScaleShift
+
+
+impl Eq for Op
+
+
+impl Hash for Op
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # Evenly spread numbers between -scale and scale.
+    def values(mut self, count: int64, scale: float64) -> list[float64]:
+        return [
+            (self.next() % 2001 - 1000).to_float() / 1000.0 * scale for _ in range(
+                count
+            )
+        ]
+
+
+# Nodes come after their inputs.
+class Node:
+    op: Op
+    inputs: list[int64]
+
+
+impl Eq for Node
+
+
+impl Hash for Node
+
+
+class Graph:
+    nodes: list[Node]
+    # The numbers of each constant. Other nodes have an empty list.
+    values: list[list[float64]]
+    output: int64
+
+    def add(mut self, op: own Op, inputs: own list[int64]) -> int64:
+        self.nodes.append(Node(op=op, inputs=inputs))
+        self.values.append([])
+        return self.nodes.len() - 1
+
+    def constant(mut self, values: own list[float64]) -> int64:
+        self.nodes.append(Node(op=Op.Constant, inputs=[]))
+        self.values.append(values)
+        return self.nodes.len() - 1
+
+    def is_constant(self, id: int64) -> bool:
+        return self.nodes[id].op == Op.Constant
+
+    # True when a node is a constant with this number in every place.
+    def is_all(self, id: int64, wanted: float64) -> bool:
+        if not self.is_constant(id):
+            return false
+        return all([value == wanted for value in self.values[id]])
+
+
+def new_graph() -> Graph:
+    return Graph(nodes=[], values=[], output=0)
+
+
+# Works out one node from the values of its inputs.
+@trusted("only called for nodes that have inputs")
+def compute(node: Node, values: list[list[float64]]) -> list[float64]:
+    view first = values[node.inputs[0]]
+    match node.op:
+        case Op.Add:
+            return [a + b for a, b in zip(first, values[node.inputs[1]])]
+        case Op.Multiply:
+            return [a * b for a, b in zip(first, values[node.inputs[1]])]
+        case Op.Relu:
+            return [max(a, 0.0) for a in first]
+        case Op.Flip:
+            return reversed(first)
+        case Op.MatMul:
+            return multiply(first, values[node.inputs[1]])
+        case Op.Dense:
+            product = multiply(first, values[node.inputs[1]])
+            return [a + b for a, b in zip(product, values[node.inputs[2]])]
+        case Op.DenseRelu:
+            product = multiply(first, values[node.inputs[1]])
+            return [max(a + b, 0.0) for a, b in zip(product, values[node.inputs[2]])]
+        case Op.ScaleShift:
+            mut result: list[float64] = []
+            for i in range(first.len()):
+                result.append(
+                    first[i] * values[node.inputs[1]][i] + values[node.inputs[2]][i]
+                )
+            return result
+        case _:
+            assert false, "inputs and constants are not computed"
+            return []
+
+
+def multiply(x: list[float64], matrix: list[float64]) -> list[float64]:
+    mut result: list[float64] = []
+    for row in range(WIDTH):
+        mut total = 0.0
+        for column in range(WIDTH):
+            total += x[column] * matrix[row * WIDTH + column]
+        result.append(total)
+    return result
+
+
+def run(graph: Graph, input: list[float64]) -> list[float64]:
+    mut values: list[list[float64]] = []
+    for i, node in enumerate(graph.nodes):
+        if node.op == Op.Input:
+            values.append(input.copy())
+        elif node.op == Op.Constant:
+            values.append(graph.values[i].copy())
+        else:
+            result = compute(node, values)
+            values.append(result)
+    return values[graph.output].copy()
+
+
+# Copies the graph and leaves out all that can be known or shared already.
+def simplify(graph: Graph) -> Graph:
+    mut result = new_graph()
+    mut places: list[int64] = []
+    mut known: dict[Node, int64] = {}
+    for i, old in enumerate(graph.nodes):
+        if old.op == Op.Constant:
+            places.append(result.constant(graph.values[i].copy()))
+            continue
+        mut inputs = [places[input] for input in old.inputs]
+        if old.op == Op.Add or old.op == Op.Multiply:
+            # Constants go second, and equal sums look the same.
+            if result.is_constant(inputs[0]) == result.is_constant(inputs[1]):
+                inputs.sort()
+            elif result.is_constant(inputs[0]):
+                inputs.reverse()
+        node = Node(op=old.op, inputs=inputs)
+        place = replacement(result, node, known)
+        if place >= 0:
+            places.append(place)
+            continue
+        id = result.add(node.op, node.inputs.copy())
+        known[node] = id
+        places.append(id)
+    result.output = places[graph.output]
+    return result
+
+
+# Finds a node that already gives the answer of a new node, or returns -1.
+def replacement(graph: mut Graph, node: Node, known: dict[Node, int64]) -> int64:
+    if node.op == Op.Input:
+        return -1
+    if all([graph.is_constant(input) for input in node.inputs]):
+        values = compute(node, graph.values)
+        return graph.constant(values)
+    first = node.inputs[0]
+    if node.op == Op.Add and graph.is_all(node.inputs[1], 0.0):
+        return first
+    if node.op == Op.Multiply and graph.is_all(node.inputs[1], 1.0):
+        return first
+    if node.op == Op.Flip and graph.nodes[first].op == Op.Flip:
+        return graph.nodes[first].inputs[0]
+    match known.get(node):
+        case Lookup.Found(id):
+            return id
+        case Lookup.Missing:
+            return -1
+
+
+# Joins a node with its first input when nothing else needs that input. The input
+# stays behind unused.
+def fuse(graph: mut Graph) -> int64:
+    mut uses = [0] * graph.nodes.len()
+    for node in graph.nodes:
+        for input in node.inputs:
+            uses[input] += 1
+    uses[graph.output] += 1
+    mut fused = 0
+    for i in range(graph.nodes.len()):
+        if graph.nodes[i].inputs.len() == 0:
+            continue
+        first = graph.nodes[i].inputs[0]
+        if uses[first] != 1:
+            continue
+        mut inputs = graph.nodes[first].inputs.copy()
+        mut op = Op.Input
+        if graph.nodes[i].op == Op.Relu and graph.nodes[first].op == Op.Dense:
+            op = Op.DenseRelu
+        elif graph.nodes[i].op == Op.Add and graph.is_constant(
+            graph.nodes[i].inputs[1]
+        ):
+            if graph.nodes[first].op == Op.MatMul:
+                op = Op.Dense
+            elif graph.nodes[first].op == Op.Multiply and graph.is_constant(inputs[1]):
+                op = Op.ScaleShift
+            inputs.append(graph.nodes[i].inputs[1])
+        if op != Op.Input:
+            graph.nodes[i] = Node(op=op, inputs=inputs)
+            fused += 1
+    return fused
+
+
+# Copies only the nodes that the output needs.
+def remove_unused(graph: Graph) -> Graph:
+    mut needed = [false] * graph.nodes.len()
+    needed[graph.output] = true
+    for i in range(graph.nodes.len() - 1, -1, -1):
+        if needed[i]:
+            for input in graph.nodes[i].inputs:
+                needed[input] = true
+    mut result = new_graph()
+    mut places = [-1] * graph.nodes.len()
+    for i, node in enumerate(graph.nodes):
+        if needed[i]:
+            if node.op == Op.Constant:
+                places[i] = result.constant(graph.values[i].copy())
+            else:
+                inputs = [places[input] for input in node.inputs]
+                places[i] = result.add(node.op, inputs)
+    result.output = places[graph.output]
+    return result
+
+
+# Repeats all steps until none of them helps.
+def optimize(graph: Graph) -> Graph:
+    mut best = remove_unused(graph)
+    while true:
+        mut smaller = simplify(best)
+        fused = fuse(smaller)
+        smaller = remove_unused(smaller)
+        if fused == 0 and smaller.nodes.len() == best.nodes.len():
+            return smaller
+        best = smaller
+
+
+# Strings together layers with the kinds of waste that exported models have.
+def make_graph(layers: int64, rng: mut Rng) -> Graph:
+    mut graph = new_graph()
+    mut x = graph.add(Op.Input, [])
+    mut earlier = x
+    for _ in range(layers):
+        kind = rng.next() % 6
+        if kind == 0:
+            weights = graph.constant(rng.values(WIDTH * WIDTH, 0.4))
+            bias = graph.constant(rng.values(WIDTH, 1.0))
+            product = graph.add(Op.MatMul, [x, weights])
+            sum = graph.add(Op.Add, [bias, product])
+            x = graph.add(Op.Relu, [sum])
+        elif kind == 1:
+            # The factor is written as a small sum of its own.
+            a = graph.constant(rng.values(WIDTH, 0.5))
+            b = graph.constant(rng.values(WIDTH, 0.5))
+            factor = graph.add(Op.Add, [a, b])
+            turned = graph.add(Op.Flip, [factor])
+            scaled = graph.add(Op.Multiply, [turned, x])
+            shift = graph.constant(rng.values(WIDTH, 1.0))
+            x = graph.add(Op.Add, [scaled, shift])
+        elif kind == 2:
+            once = graph.add(Op.Flip, [x])
+            x = graph.add(Op.Flip, [once])
+        elif kind == 3:
+            ones = graph.constant([1.0] * WIDTH)
+            zeros = graph.constant([0.0] * WIDTH)
+            scaled = graph.add(Op.Multiply, [x, ones])
+            x = graph.add(Op.Add, [scaled, zeros])
+        elif kind == 4:
+            left = graph.add(Op.Relu, [x])
+            right = graph.add(Op.Relu, [x])
+            sum = graph.add(Op.Add, [left, right])
+            half = graph.constant([0.5] * WIDTH)
+            scaled = graph.add(Op.Multiply, [sum, half])
+            x = graph.add(Op.Add, [scaled, earlier])
+            earlier = scaled
+        else:
+            # A branch that was only needed for training.
+            weights = graph.constant(rng.values(WIDTH * WIDTH, 0.4))
+            extra = graph.add(Op.MatMul, [x, weights])
+            _ = graph.add(Op.Relu, [extra])
+    graph.output = x
+    return graph
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    layers = to_int(sys.args()[1])
+    mut rng = Rng(state=7201)
+    mut before = 0
+    mut after = 0
+    mut same = 0
+    mut total = 0.0
+    mut checksum = 0
+    for _ in range(count):
+        graph = make_graph(layers, rng)
+        smaller = optimize(graph)
+        before += graph.nodes.len()
+        after += smaller.nodes.len()
+        input = rng.values(WIDTH, 1.0)
+        wanted = run(graph, input)
+        found = run(smaller, input)
+        if all([(a - b) * (a - b) < 0.000001 for a, b in zip(wanted, found)]):
+            same += 1
+        total += sum(found)
+        for node in smaller.nodes:
+            for id in node.inputs:
+                checksum = (checksum * 31 + id) % 1000000007
+    print(
+        f"graph_optimizer graphs={count} layers={layers} before={before} after={after} same={same} sum={total:.4f} checksum={checksum}"
+    )

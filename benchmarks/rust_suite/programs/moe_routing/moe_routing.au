@@ -1,0 +1,138 @@
+# Runs a mixture-of-experts layer: a gate picks two experts for each token, tokens are
+# grouped by expert, and the weighted answers go back to their tokens.
+import math
+import sys
+import time
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+# Numbers between -scale / 2 and scale / 2.
+def random_array(shape: list[int64], scale: float64, rng: mut Rng) -> Array[float32]:
+    mut count = 1
+    for size in shape:
+        count *= size
+    mut values = list[float32].with_capacity(count)
+    for _ in range(count):
+        values.append(((rng.unit() - 0.5) * scale) as float32)
+    return Array[float32].from_list(values, shape)
+
+
+class Expert:
+    widen: Array[float32]
+    narrow: Array[float32]
+
+    def forward(self, x: Array[float32]) -> Array[float32]:
+        return x.matmul(self.widen).maximum(0.0).matmul(self.narrow)
+
+
+# One token sent to one expert.
+copy class Visit:
+    token: int64
+    weight: float32
+
+
+# The two best experts of each token, with weights that add up to one. Each expert gets
+# the list of its tokens.
+def route(scores: Array[float32], experts: int64) -> list[list[Visit]]:
+    mut visits: list[list[Visit]] = [[] for _ in range(experts)]
+    for token in range(scores.shape()[0]):
+        mut first = 0
+        mut second = 1
+        if scores[token, 1] > scores[token, 0]:
+            first = 1
+            second = 0
+        for expert in range(2, experts):
+            if scores[token, expert] > scores[token, first]:
+                second = first
+                first = expert
+            elif scores[token, expert] > scores[token, second]:
+                second = expert
+        gap = (scores[token, second] - scores[token, first]) as float64
+        share = 1.0 / (1.0 + math.exp(gap))
+        visits[first].append(Visit(token=token, weight=share as float32))
+        visits[second].append(Visit(token=token, weight=(1.0 - share) as float32))
+    return visits
+
+
+class MixtureLayer:
+    gate: Array[float32]
+    experts: list[Expert]
+    # How many visits each expert had.
+    loads: list[int64]
+
+    def forward(mut self, x: Array[float32]) -> Array[float32]:
+        width = x.shape()[1]
+        visits = route(x.matmul(self.gate), self.experts.len())
+        mut result = Array[float32].zeros(x.shape())
+        for number in range(self.experts.len()):
+            view group = visits[number]
+            if group.len() == 0:
+                continue
+            self.loads[number] += group.len()
+            mut inputs = Array[float32].zeros([group.len(), width])
+            for row in range(group.len()):
+                token = group[row].token
+                for column in range(width):
+                    inputs[row, column] = x[token, column]
+            outputs = self.experts[number].forward(inputs)
+            for row in range(group.len()):
+                visit = group[row]
+                for column in range(width):
+                    result[visit.token, column] += visit.weight * outputs[row, column]
+        return result
+
+
+def make_layer(width: int64, count: int64, rng: mut Rng) -> MixtureLayer:
+    scale = 3.0 / math.sqrt(width.to_float())
+    mut experts: list[Expert] = []
+    for _ in range(count):
+        experts.append(
+            Expert(
+                widen=random_array([width, 2 * width], scale, rng),
+                narrow=random_array([2 * width, width], scale, rng),
+            )
+        )
+    gate = random_array([width, count], scale, rng)
+    return MixtureLayer(gate=gate, experts=experts, loads=[0 for _ in range(count)])
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    tokens = to_int(sys.args()[0])
+    width = to_int(sys.args()[1])
+    experts = to_int(sys.args()[2])
+    mut rng = Rng(state=16087)
+    mut layers = [make_layer(width, experts, rng) for _ in range(3)]
+    mut x = random_array([tokens, width], 2.0, rng)
+    started = time.monotonic()
+    for i in range(layers.len()):
+        change = layers[i].forward(x)
+        x = x + change * 0.5
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    mut least = tokens
+    mut most = 0
+    for layer in layers:
+        least = min(least, min(layer.loads))
+        most = max(most, max(layer.loads))
+    print(
+        f"moe_routing tokens={tokens} width={width} experts={experts} least={least} most={most} square={(x * x).mean():.4f} mean={x.mean():.5f} peak={x.abs().max() as float64:.3f}"
+    )
