@@ -424,7 +424,43 @@ class Function:
             self.emit(indent + 1, "case None:")
         self.block(scope, indent + 2, depth + 1)
 
+    def nested_loops(self, scope: list[Name], indent: int, depth: int) -> None:
+        """`mut` loops in each other, and a use of a field beside the one held."""
+        place = self.place(scope, "list[Node]", mutable=True)
+        if not place:
+            return
+        node, leaf, number = self.new_name(), self.new_name(), self.new_name()
+        self.emit(indent, f"for {node} in mut {place}:")
+        self.emit(indent + 1, f"for {leaf} in mut {node}.leaves:")
+        inner = [*scope, Name(node, "Node", True), Name(leaf, "Leaf", True)]
+        uses = [
+            f"{leaf}.n += {node}.leaf.xs.len()",
+            f"{leaf}.n += len({node}.leaf.xs)",
+            f"{node}.leaf.n = ({node}.leaf.n + {leaf}.n) % 1000",
+            f"t += push({node}.leaf.xs, {leaf}.n)",
+            f"t += mix({leaf}, {node}.leaf)",
+            f"{node}.kind = make_kind({leaf}.n % 5)",
+        ]
+        numbers = [
+            f"{number} += {node}.leaf.xs.len() + {leaf}.n",
+            f"{leaf}.n = ({leaf}.n + {number}) % 1000",
+            f"{node}.leaf.n = ({number} + t) % 1000",
+        ]
+        self.loops += 1
+        self.emit(indent + 2, self.random.choice(uses))
+        if self.random.random() < 0.5:
+            self.emit(indent + 2, f"for {number} in mut {leaf}.xs:")
+            self.emit(indent + 3, self.random.choice(numbers))
+        # Most random statements name what the loops hold, which the checker
+        # refuses.
+        if self.random.random() < 0.4:
+            self.block(inner, indent + 2, depth + 2)
+        self.loops -= 1
+
     def loop(self, scope: list[Name], indent: int, depth: int) -> None:
+        if self.random.random() < 0.25:
+            self.nested_loops(scope, indent, depth)
+            return
         name = self.new_name()
         choice = self.random.random()
         bound = [Name(name, "int", False)]

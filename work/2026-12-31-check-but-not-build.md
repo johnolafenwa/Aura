@@ -61,6 +61,11 @@ the generator in
 - `names[1].starts_with("b") and longer(names) == 4`, and the same with a
   conditional or `match` expression. The first operand's loan ends before the
   branch when a call in it changes the list.
+- `shelf.items.len()` in `for box in mut shelf.boxes`, where `shelf` is itself
+  the element of a `mut` loop or a mutable view, and a second `mut` loop over
+  `shelf.items` there. The loan rules compared the collection the element came
+  from, so two fields of one element looked the same. They now compare paths
+  through the element.
 
 ## The Build That Did Not End
 

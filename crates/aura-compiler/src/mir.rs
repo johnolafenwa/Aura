@@ -6820,14 +6820,19 @@ fn validated_place_is_suspended(
     if !validated_loan_is_suspended(root, state) {
         return Ok(false);
     }
-    let sources = validated_loan_sources(place, state)?;
+    // An element loan's plain sources name its whole collection, where two
+    // fields of the selected element look the same.
+    validated_loan_sources(place, state)?;
+    let sources = validated_typed_sources(place, state);
     Ok(state.values().any(|child| {
         let mut parent = child.parent.as_deref();
         while let Some(name) = parent {
             if name == root {
                 return sources.iter().any(|source| {
                     child
-                        .sources
+                        .typed_sources
+                        .as_deref()
+                        .unwrap_or(&child.sources)
                         .iter()
                         .any(|held| mir_place_paths_overlap(source, held))
                 });
@@ -9674,8 +9679,22 @@ fn validate_loan_instruction(
             // An element or entry loan's sources are its whole collection, so
             // a projection inside the selected element is typed and checked
             // relative to the loan itself, and the child keeps the parent's
-            // sources and slot footprint (ADR-0061, 2026-09-21 section).
-            let element_parent = parent_loan.footprints.clone();
+            // sources (ADR-0061, 2026-09-21 section).
+            // The child's footprint names the projection, so two fields of one
+            // element are apart.
+            let element_parent: Option<std::sync::Arc<[String]>> =
+                parent_loan.footprints.as_deref().map(|footprints| {
+                    footprints
+                        .iter()
+                        .map(|footprint| {
+                            if projection.is_empty() {
+                                footprint.clone()
+                            } else {
+                                format!("{footprint}.{projection}")
+                            }
+                        })
+                        .collect()
+                });
             let parent_typed = parent_loan.typed_sources.clone();
             let mut sources = parent_loan
                 .sources
