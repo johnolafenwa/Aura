@@ -579,10 +579,15 @@ impl Planner<'_, '_> {
         {
             return None;
         }
+        // An object kept as words is passed as those words and written back.
+        let ty = self
+            .program
+            .held_object_type(function, place)
+            .filter(|ty| !self.program.is_words(ty))?;
         Some(PlannedLend {
             slot: None,
             place: place.clone(),
-            ty: self.program.held_object_type(function, place)?,
+            ty,
             mutable: true,
         })
     }
