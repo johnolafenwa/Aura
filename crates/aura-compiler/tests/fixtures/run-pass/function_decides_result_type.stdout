@@ -1,0 +1,4 @@
+Result.Err(cannot read the file: io.Error.NotFound)
+Result.Ok(<3>)
+Result.Ok(3)
+Result.Err(3)

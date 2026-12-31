@@ -27,6 +27,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 PRELUDE = """\
+LEAST = 3
+
+
 class Leaf:
     n: int64
     name: str
@@ -211,6 +214,13 @@ class Function:
             return f"len({place('str')})"
         if choice < 0.74:
             return f"sum([v % 7 for v in {place('list[int]')}])"
+        if choice < 0.77:
+            return f"len({place('list[int]')}.filter(lambda v: v > LEAST))"
+        changed = self.place(scope, "list[int]", mutable=True)
+        if choice < 0.82 and changed:
+            # An element read, then a call that changes a list.
+            first = self.random.choice([f"{place('Leaf')}.size()", f"{changed}[0]"])
+            return f"({first} + push({changed}, {self.random.randint(0, 9)}))"
         return place("int") or "0"
 
     def condition(self, scope: list[Name]) -> str:
@@ -221,6 +231,17 @@ class Function:
             return f'{self.place(scope, "str")} == "l{self.random.randint(0, 5)}"'
         if choice < 0.50:
             return f"{self.place(scope, 'Leaf?')} is None"
+        if choice < 0.60:
+            # The right operand uses what the left one proved.
+            kind, use = self.random.choice([("Leaf?", ".size() > 2"), ("int?", " > 2")])
+            place = self.place(scope, kind)
+            if place and "[" not in place:
+                return self.random.choice(
+                    [
+                        f"({place} is not None and {place}{use})",
+                        f"({place} is None or {place}{use})",
+                    ]
+                )
         divisor, rest = self.random.randint(2, 4), self.random.randint(0, 1)
         return f"{self.place(scope, 'int')} % {divisor} == {rest}"
 

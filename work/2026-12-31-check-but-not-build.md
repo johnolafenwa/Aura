@@ -29,6 +29,38 @@ the generator in
 - `view leaf = node.leaf`, then a loop, slice, `sum`, `max` or `sorted` over
   `node.leaf.xs` while `leaf` is in use.
 
+## Found by the Machine Learning Programs
+
+- A lambda or local function that names a constant of its module captured it
+  as if it were a local. It now names it as any function does.
+- `try fs.read_bytes(path).map_err(message)` kept the result type open. The
+  named function decides it.
+- `record["a"].clone()` on a `dict[str, str] | None` proved not `None`. The
+  element is lent from the payload of the union.
+- `return rule.pattern is not None and rule.pattern.fits(text)`. The left side
+  of `and` and `or` used as a value now branches as a condition does, so the
+  right side keeps the proof. The checker had the same gap for
+  `names is not None and names[1].len() > 0`.
+- `names[1].len() + longer(names)`, where `longer` changes the list, and
+  `leaves[0].size() + push(leaves[0].xs, 3)`. The loan the first operand took
+  ends before the call.
+- `leaf.opt is None or leaf.opt > 2` on a matched or viewed `leaf`, in an `if`.
+- `view values = shelf.boxes[0].values` and then `return view values[best]`.
+  The callers' contract left out the index, since it did not know that
+  `values` is a list.
+- Statements after a `match` or `if` whose arms all leave. The checker gives
+  them no types, so the build no longer lowers them.
+
+## The Build That Did Not End
+
+LLVM inlines a function the compiler marked at every call, whatever its size,
+and Aura looked at each function alone. In the neural network program five
+marked methods call each other in loops, and `main` grew to two million
+instructions. A mark is now taken off where a function, with the marked ones it
+calls, would bring more than 16,384 instructions. The largest in the 90
+benchmark programs brings 9,400, so none of them changes. The program builds
+in 14 seconds with a debug compiler.
+
 ## Known and Not Fixed
 
 - `match whole.maybe:` with `case Leaf as leaf`, where one arm uses `whole`
@@ -36,6 +68,13 @@ the generator in
   The build still holds all of `whole` there.
 - `take(parts[0].copy(), parts)` with two owned parameters is refused by the
   checker, which reserves `parts` for the whole call. Name the copy first.
+- `n[1].starts_with("b") and longer(n) == 4`, and the same with a conditional
+  expression on the right: the loan the first operand took is held until both
+  paths meet.
+- `NAMES[kind].len()` with an upper-case constant and a plain name as index is
+  read as a type (AU2001). `NAMES[kind + 0]` works.
+- `cells[0] = value` on an optional list proved not `None` is refused (AU2999).
+- `clone()` on a `Result` passes the checker and does not build.
 
 ## Slow Builds of Nested Loops
 

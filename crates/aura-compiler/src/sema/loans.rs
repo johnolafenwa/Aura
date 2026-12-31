@@ -2685,6 +2685,16 @@ impl<'a> FunctionChecker<'a> {
             ExprKind::Member { object, .. } => {
                 self.reject_mutable_returned_view_value(object, locals, allow_root)?;
             }
+            ExprKind::Binary {
+                op: op @ (crate::ast::BinaryOp::And | crate::ast::BinaryOp::Or),
+                left,
+                right,
+            } => {
+                self.reject_mutable_returned_view_value(left, locals, false)?;
+                let outcome = *op == crate::ast::BinaryOp::And;
+                let mut right_locals = self.locals_after_test(left, outcome, locals)?.into_owned();
+                self.reject_mutable_returned_view_value(right, &mut right_locals, false)?;
+            }
             ExprKind::Binary { left, right, .. }
             | ExprKind::Membership {
                 value: left,
@@ -2700,8 +2710,12 @@ impl<'a> FunctionChecker<'a> {
                 else_expr,
             } => {
                 self.reject_mutable_returned_view_value(condition, locals, false)?;
-                self.reject_mutable_returned_view_value(then_expr, locals, false)?;
-                self.reject_mutable_returned_view_value(else_expr, locals, false)?;
+                for (outcome, arm) in [(true, then_expr), (false, else_expr)] {
+                    let mut arm_locals = self
+                        .locals_after_test(condition, outcome, locals)?
+                        .into_owned();
+                    self.reject_mutable_returned_view_value(arm, &mut arm_locals, false)?;
+                }
             }
             ExprKind::Index { object, index } => {
                 self.reject_mutable_returned_view_value(object, locals, allow_root)?;
@@ -3568,9 +3582,14 @@ impl<'a> FunctionChecker<'a> {
             ExprKind::Unary { expr: inner, .. } | ExprKind::IsNone { value: inner, .. } => {
                 self.collect_expr_call_places(inner, locals, places, include_consumed)
             }
-            ExprKind::Binary { left, right, .. } => {
+            ExprKind::Binary { op, left, right } => {
                 self.collect_expr_call_places(left, locals, places, include_consumed)?;
-                self.collect_expr_call_places(right, locals, places, include_consumed)
+                let right_locals = match op {
+                    crate::ast::BinaryOp::And => self.locals_after_test(left, true, locals)?,
+                    crate::ast::BinaryOp::Or => self.locals_after_test(left, false, locals)?,
+                    _ => std::borrow::Cow::Borrowed(locals),
+                };
+                self.collect_expr_call_places(right, &right_locals, places, include_consumed)
             }
             ExprKind::Conditional {
                 then_expr,
@@ -3578,8 +3597,10 @@ impl<'a> FunctionChecker<'a> {
                 else_expr,
             } => {
                 self.collect_expr_call_places(condition, locals, places, include_consumed)?;
-                self.collect_expr_call_places(then_expr, locals, places, include_consumed)?;
-                self.collect_expr_call_places(else_expr, locals, places, include_consumed)
+                let then_locals = self.locals_after_test(condition, true, locals)?;
+                self.collect_expr_call_places(then_expr, &then_locals, places, include_consumed)?;
+                let else_locals = self.locals_after_test(condition, false, locals)?;
+                self.collect_expr_call_places(else_expr, &else_locals, places, include_consumed)
             }
             ExprKind::Call { callee, args } => {
                 self.collect_expr_call_places(callee, locals, places, include_consumed)?;
