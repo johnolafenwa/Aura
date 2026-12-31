@@ -3218,6 +3218,37 @@ impl FunctionCompiler<'_> {
         Ok(true)
     }
 
+    /// The address of the box slot that `place`, a followed loan or a field
+    /// of the class element one reaches, has its value in, with a jump to
+    /// `missed` when the loan missed. `None` for any other place.
+    pub(super) fn native_append_slot(
+        &mut self,
+        place: &str,
+        missed: Blk,
+    ) -> std::result::Result<Option<Val>, String> {
+        if let Some(NativeLoan {
+            address,
+            target: LoanTarget::Slot,
+        }) = self.native_loans.get(place)
+        {
+            let address = *address;
+            let slot_block = self.builder.create_block();
+            let address = self.builder.use_var(address);
+            self.builder.brif(address, slot_block, &[], missed, &[]);
+            self.builder.switch_to_block(slot_block);
+            self.builder.seal_block(slot_block);
+            return Ok(Some(address));
+        }
+        let Some((slot, _)) = self.native_loan_projection(place)? else {
+            return Ok(None);
+        };
+        if !matches!(slot.kind, SlotKind::Handle) {
+            return Ok(None);
+        }
+        let element = self.native_loan_element(place, missed)?;
+        self.class_append_slot(element, &slot, missed).map(Some)
+    }
+
     /// Stores `value` in `loan`, a followed loan of a scalar or
     /// plain-record place or a place by name inside one of a plain record,
     /// where the place lies, or through its view when the loan missed.

@@ -14096,9 +14096,7 @@ pub extern "C-unwind" fn aura_direct_collection_operation(
         }
         5 | 6 => {
             let needle = unsafe { value_ref(arg) };
-            let removed = with_set_mut(collection, |set| {
-                set.elements.shift_remove(&needle).is_some()
-            });
+            let removed = with_set_mut(collection, |set| set.elements.remove(&needle).is_some());
             if opcode == 5 && !removed {
                 runtime_diagnostic_error(
                     Diagnostic::coded("AU4008", "collection value was not found").with_help(
@@ -19852,6 +19850,120 @@ pub extern "C-unwind" fn aura_direct_element_path_push_scalar(
     })
 }
 
+/// Appends the text at `ptr` to the `str` an element path reaches inside
+/// `collection`, in place: `logs[i].text += piece`, or `item += piece`
+/// through a `view mut`. Nothing is moved out of the collection, a text
+/// another value shares is copied, and a missing position or key traps. A
+/// result over the string limit stops the program at `at`, the line and the
+/// column of the `+` in the two halves of the word, or 0 for an f-string.
+#[cfg_attr(not(coverage), no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C-unwind" fn aura_direct_element_path_append_str(
+    collection: *mut OpaqueValue,
+    path_ptr: *const u8,
+    path_len: usize,
+    selectors_ptr: *const i64,
+    selector_count: usize,
+    ptr: *const u8,
+    len: usize,
+    at: i64,
+    line: i64,
+    column: i64,
+) {
+    task_runtime_boundary(|| {
+        let path = literal_str(path_ptr, path_len);
+        let steps =
+            direct_element_path_steps(path).unwrap_or_else(|message| runtime_error(message));
+        let mut selectors = DirectElementSelectors {
+            words: direct_element_selector_words(selectors_ptr, selector_count),
+            cursor: 0,
+            path,
+        };
+        // The added text may lie in the collection itself, whose storage the
+        // walk can replace: it is read from a copy.
+        let mut short = [0u8; 64];
+        let long;
+        let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+        let added = match short.get_mut(..len) {
+            Some(copy) => {
+                copy.copy_from_slice(bytes);
+                &*copy
+            }
+            None => {
+                long = bytes.to_vec();
+                long.as_slice()
+            }
+        };
+        let (added, ascii) = literal_part(added);
+        let result = unsafe {
+            value_mut(collection, |value| {
+                direct_element_walk_mut(value, &steps, &mut selectors, |current, selectors| {
+                    selectors.finish()?;
+                    Ok(append_to_str(current, added, ascii))
+                })?
+            })
+        };
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => runtime_diagnostic_error_at(error, packed_span(at)),
+            Err(error) => direct_element_path_failure(error, line, column),
+        }
+    })
+}
+
+/// [`aura_direct_element_path_append_str`] for the `str` in the box slot at
+/// `slot`, which generated code found in an instance or a list whose view it
+/// checked.
+///
+/// # Safety
+///
+/// `slot` is a filled box slot of a live value confined to this thread.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_str_slot_append(
+    slot: *mut ElementBox,
+    ptr: *const u8,
+    len: usize,
+    at: i64,
+) {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller's contract.
+        let held = unsafe { &mut *slot };
+        let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+        let copy;
+        let (added, ascii) = match held.value() {
+            // Bytes of the text itself move when it grows.
+            Value::String(text) if text.as_bytes().as_ptr_range().contains(&ptr) => {
+                copy = bytes.to_vec();
+                literal_part(&copy)
+            }
+            _ => literal_part(bytes),
+        };
+        let appended = append_to_str(&mut held.value_mut(), added, ascii);
+        if let Err(error) = appended {
+            runtime_diagnostic_error_at(error, packed_span(at));
+        }
+    })
+}
+
+/// The span whose line and column are the two halves of `at`.
+fn packed_span(at: i64) -> Option<Span> {
+    runtime_span(at >> 32, at & 0xffff_ffff)
+}
+
+fn append_to_str(
+    value: &mut Value,
+    added: &str,
+    ascii: bool,
+) -> std::result::Result<(), Diagnostic> {
+    match value {
+        Value::String(text) => append_text_checked_with(text, added, ascii),
+        other => runtime_error(format!(
+            "expected `str`, found `{}`",
+            value_type_name(other)
+        )),
+    }
+}
+
 /// Appends a scalar given as its bits to the list `value` holds, which
 /// lies inside a collection: an element path or an entry loan reached it.
 fn push_scalar_to_list(value: &mut Value, kind: DirectScalarKind, bits: i64) {
@@ -20681,7 +20793,7 @@ pub extern "C-unwind" fn aura_direct_set_take_index_in_place(
         // Every supported Aura release target is 64-bit, so a validated
         // non-negative int64 index always fits usize.
         let index = index as usize;
-        let value = with_set_mut(set, |set| set.elements.shift_remove_index(index));
+        let value = with_set_mut(set, |set| set.elements.remove_index(index));
         boxed_value(value.map(lookup_found).unwrap_or_else(lookup_missing))
     })
 }

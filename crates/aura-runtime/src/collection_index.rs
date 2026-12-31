@@ -1013,6 +1013,42 @@ struct Large<T> {
     cursor: LookupCursor,
     /// Candidates for integer and short string queries. Always compare the key.
     hint_slots: Option<SlotHints>,
+    /// Where the last read of an entry by its position found it.
+    place: PlaceHint,
+}
+
+/// [`Large::place`]: a slot, in the low half, and how many entries lie before
+/// it. Every write that moves entries keeps the two in step, so a loop that
+/// reads entries by position goes on from the last one instead of counting
+/// from the start. Threads that share the entries only read them, and each
+/// pair any of them stores is right for all.
+#[derive(Debug, Default)]
+struct PlaceHint(std::sync::atomic::AtomicU64);
+
+impl Clone for PlaceHint {
+    fn clone(&self) -> Self {
+        let (before, slot) = self.get();
+        let copy = Self::default();
+        copy.set(before, slot);
+        copy
+    }
+}
+
+impl PlaceHint {
+    /// How many entries lie before a slot, and that slot.
+    fn get(&self) -> (usize, usize) {
+        let word = self.0.load(std::sync::atomic::Ordering::Relaxed);
+        ((word >> 32) as usize, (word & 0xffff_ffff) as usize)
+    }
+
+    fn set(&self, before: usize, slot: usize) {
+        // Entries past the range of a half are counted from the last place
+        // that fits.
+        if let (Ok(before), Ok(slot)) = (u32::try_from(before), u32::try_from(slot)) {
+            let word = u64::from(before) << 32 | u64::from(slot);
+            self.0.store(word, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
 
 /// [`Large::cursor`]: a word any thread may overwrite, since a wrong hint
@@ -1312,6 +1348,12 @@ impl<T> Large<T> {
             self.slots.pop();
             self.holes -= 1;
         }
+        let (before, place) = self.place.get();
+        if place > self.slots.len() {
+            self.place = PlaceHint::default();
+        } else if slot < place {
+            self.place.set(before - 1, place);
+        }
         if self.holes * 2 > self.slots.len() {
             self.pack();
         }
@@ -1327,6 +1369,7 @@ impl<T> Large<T> {
         // Packing renumbers slots. Drop the shortcut in a table with
         // heavy deletion instead of probing stale candidates after every pack.
         self.hint_slots = None;
+        self.place = PlaceHint::default();
         self.holes = 0;
     }
 
@@ -1352,12 +1395,23 @@ impl<T> Large<T> {
         if self.holes == 0 {
             return (index < self.slots.len()).then_some(index);
         }
-        self.slots
+        let len = self.slots.len() - self.holes;
+        if index + 1 >= len {
+            // The last slot is never a hole.
+            return (index + 1 == len).then(|| self.slots.len() - 1);
+        }
+        let (mut before, mut start) = self.place.get();
+        if index < before {
+            (before, start) = (0, 0);
+        }
+        let slot = self.slots[start..]
             .iter()
             .enumerate()
             .filter(|(_, slot)| slot.is_some())
-            .nth(index)
-            .map(|(slot, _)| slot)
+            .nth(index - before)
+            .map(|(offset, _)| start + offset)?;
+        self.place.set(index, slot);
+        Some(slot)
     }
 }
 
@@ -1711,7 +1765,7 @@ impl<T> IndexedEntries<T> {
 
     /// The entry `index` entries from the start. Dense collections use direct
     /// indexing. Ordered unions scan the selection bitmap for right-hand entries,
-    /// and collections with removed entries may scan their slots.
+    /// and collections with removed entries go on from the last place read.
     pub fn get(&self, index: usize) -> Option<&T> {
         if let Storage::Union(union) = &self.storage {
             return union.ordinal(index);
@@ -1905,6 +1959,7 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
                         holes: 0,
                         cursor: LookupCursor::default(),
                         hint_slots: None,
+                        place: PlaceHint::default(),
                     })),
                 }
             }
@@ -2132,7 +2187,8 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
 
     /// Removes the entry whose key equals `key` in expected constant time,
     /// and keeps the order of the rest. A large collection may keep a hole
-    /// where the entry was, which makes [`Self::get`] scan.
+    /// where the entry was. [`Self::get`] then counts entries from the last
+    /// place it read, so reads in order stay constant time on average.
     pub fn remove(&mut self, key: &Value) -> Option<T> {
         if let (Value::Int(n), Storage::Large(large)) = (key, &self.storage) {
             if matches!(large.index, KeyIndex::Consecutive { .. }) {
@@ -2140,7 +2196,7 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
             }
         }
         let (slot, hash) = self.probe(|| hash_value(key), |candidate| key_equals(candidate, key));
-        Some(self.remove_slot(slot?, hash, false))
+        Some(self.remove_slot(slot?, hash))
     }
 
     /// [`Self::remove`] of the entry under an integer key equal to
@@ -2149,54 +2205,37 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
         if let Storage::Large(large) = &self.storage {
             if matches!(large.index, KeyIndex::Consecutive { .. }) {
                 let (slot, _) = large.lookup_i64(integer)?;
-                return Some(self.remove_slot(slot, None, false));
+                return Some(self.remove_slot(slot, None));
             }
         }
         let (slot, hash) = self.probe(
             || hash_i64(integer),
             |candidate| key_is_i64(candidate, integer),
         );
-        Some(self.remove_slot(slot?, hash, false))
+        Some(self.remove_slot(slot?, hash))
     }
 
     /// [`Self::remove`] of a `str` key holding `text`, without building it.
     pub fn remove_str(&mut self, text: &str) -> Option<T> {
         let (slot, hash) = self.probe(|| hash_str(text), |candidate| key_is_str(candidate, text));
-        Some(self.remove_slot(slot?, hash, false))
-    }
-
-    /// Removes the entry whose key equals `key` and keeps the order of the
-    /// rest without leaving a hole, so [`Self::get`] stays constant time.
-    /// It takes time proportional to the collection's size, unless the
-    /// entry is the last one.
-    pub fn shift_remove(&mut self, key: &Value) -> Option<T> {
-        let (slot, hash) = self.probe(|| hash_value(key), |candidate| key_equals(candidate, key));
-        Some(self.remove_slot(slot?, hash, true))
+        Some(self.remove_slot(slot?, hash))
     }
 
     /// Removes the entry `index` entries from the start, as
-    /// [`Self::shift_remove`] does.
-    pub fn shift_remove_index(&mut self, index: usize) -> Option<T> {
+    /// [`Self::remove`] does.
+    pub fn remove_index(&mut self, index: usize) -> Option<T> {
         let slot = match self.eager() {
             EagerRef::Small(entries) => (index < entries.len()).then_some(index)?,
             EagerRef::Large(large) => large.slot_of(index)?,
         };
-        Some(self.remove_slot(slot, None, true))
+        Some(self.remove_slot(slot, None))
     }
 
-    /// Removes the entry in `slot`, and closes every hole when `pack` is
-    /// set. `hash` is its key's hash when a probe already has it.
-    fn remove_slot(&mut self, slot: usize, hash: Option<u64>, pack: bool) -> T {
+    /// Removes the entry in `slot`. `hash` is its key's hash when a probe already has it.
+    fn remove_slot(&mut self, slot: usize, hash: Option<u64>) -> T {
         let removed = match self.eager_mut() {
             EagerMut::Small(entries) => return EntriesArc::make_mut(entries).remove(slot),
-            EagerMut::Large(large) => {
-                let large = EntriesArc::make_mut(large);
-                let removed = large.take_slot(slot, hash);
-                if pack && large.holes > 0 {
-                    large.pack();
-                }
-                removed
-            }
+            EagerMut::Large(large) => EntriesArc::make_mut(large).take_slot(slot, hash),
         };
         if self.len() <= INDEX_THRESHOLD {
             self.rebuild_index();
@@ -2247,7 +2286,7 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
     /// Removes and returns the last entry.
     pub fn pop(&mut self) -> Option<T> {
         let index = self.len().checked_sub(1)?;
-        self.shift_remove_index(index)
+        self.remove_index(index)
     }
 
     /// Picks the storage that fits the current length and rebuilds the
@@ -2291,6 +2330,7 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
             holes: 0,
             cursor: LookupCursor::default(),
             hint_slots: None,
+            place: PlaceHint::default(),
         }));
     }
 }

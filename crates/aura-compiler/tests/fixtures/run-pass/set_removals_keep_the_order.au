@@ -1,0 +1,55 @@
+def members(count: int64) -> set[str]:
+    mut result: set[str] = set[str]()
+    for i in range(count):
+        result.add(f"m{i}")
+    for i in range(0, count, 2):
+        result.discard(f"m{i}")
+    return result
+
+
+def main():
+    mut seen: set[int64] = set[int64]()
+    for i in range(40):
+        seen.add(i)
+    for i in range(0, 40, 3):
+        seen.discard(i)
+    seen.discard(100)
+    seen.add(0)
+    print(seen)
+    for value in seen:
+        if value > 30:
+            print(value)
+    print([value for value in seen if value % 5 == 0])
+
+    # A loop walks the members the set had when the loop began.
+    mut left = seen.copy()
+    for value in seen:
+        if value % 2 == 0:
+            left.remove(value)
+    print(left)
+    print(len(seen))
+
+    for name in members(24):
+        print(name)
+    print(sorted(members(30)))
+
+    mut pairs: set[(int64, int64)] = set[(int64, int64)]()
+    for i in range(20):
+        pairs.add((i, i * i))
+    for i in range(10):
+        pairs.discard((i, i * i))
+    print(pairs)
+
+    # Emptying a large set takes one step for each member.
+    mut large: set[int64] = set[int64]()
+    for i in range(2000):
+        large.add(i)
+    mut total = 0
+    for i in range(1500):
+        large.discard(i)
+    for value in large:
+        total += value
+    print(total)
+    for i in range(1500, 2000):
+        large.remove(i)
+    print(len(large))

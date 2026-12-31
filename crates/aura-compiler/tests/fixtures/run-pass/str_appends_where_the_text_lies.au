@@ -1,0 +1,114 @@
+class Log:
+    text: str
+    name: str
+    count: int64
+
+    def add(mut self, piece: str):
+        self.text += piece
+        self.count += 1
+
+    def add_name(mut self):
+        self.text += self.name
+
+    def twice(mut self):
+        self.text += self.text
+
+    def add_number(mut self, number: int64):
+        self.text += f"{number},"
+
+
+class Outer:
+    log: Log
+    logs: list[Log]
+    names: list[str]
+
+
+def make(number: int64) -> str:
+    return f"<{number}>"
+
+
+def extend(text: mut str, piece: str):
+    text += piece
+
+
+def long_text(count: int64) -> int64:
+    mut log = Log(text="", name="é", count=0)
+    for i in range(count):
+        log.add("abcdefgh")
+        log.add_name()
+    return log.text.byte_len()
+
+
+def main():
+    mut log = Log(text="", name="log", count=0)
+    log.add("a")
+    log.add_name()
+    log.twice()
+    log.add_number(12)
+    log.text += make(3)
+    log.text += "é"
+    print(log.text)
+    print(log.count)
+
+    # A copy keeps the text it was made with.
+    kept = log.text.clone()
+    log.text += "!"
+    print(kept)
+    print(log.text)
+    copied = Log(text=log.text.clone(), name="copy", count=0)
+    log.text += "?"
+    print(copied.text)
+    print(log.text)
+
+    view mut text = log.text
+    text += "v"
+    text += f"{1}{make(2)}"
+    print(log.text)
+
+    mut outer = Outer(log=Log(text="in", name="n", count=0), logs=[], names=["x", ""])
+    outer.log.text += "ner"
+    outer.log.add("s")
+    outer.logs.append(Log(text="", name="first", count=0))
+    outer.logs.append(Log(text="long enough to need a buffer of its own", name="second", count=0))
+    for i in range(3):
+        outer.logs[0].text += make(i)
+        outer.logs[-1].text += f"{i}"
+        outer.logs[1].text += outer.logs[0].text
+        outer.names[1] = make(i)
+        view mut name = outer.names[0]
+        name += "-"
+        name += make(i)
+        name += f"{name}"
+    print(outer.log.text)
+    print(outer.logs[0].text)
+    print(outer.logs[1].text)
+    print(outer.names)
+
+    mut names = ["one", "two"]
+    others = names.copy()
+    for i in range(2):
+        view mut name = names[i]
+        name += "+"
+    extend(names[0], "e")
+    extend(log.text, "x")
+    print(names)
+    print(others)
+    print(log.text)
+
+    mut table: dict[str, str] = {"k": ""}
+    mut logs = {(1, 2): Log(text="", name="entry", count=0)}
+    for i in range(3):
+        view mut entry = table["k"]
+        entry += f"{i};"
+        logs[(1, 2)].text += "z"
+        logs[(1, 2)].add_name()
+    print(table)
+    print(logs[(1, 2)].text)
+
+    match mut table.lookup("k"):
+        case Found(value):
+            value += "found"
+        case Missing:
+            print("missing")
+    print(table["k"])
+    print(long_text(2000))

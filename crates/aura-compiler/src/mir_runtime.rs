@@ -9724,7 +9724,7 @@ impl MirRuntime {
                 let values = evaluate_named_args(args, env)?;
                 let bound = bind_builtin_args(&["value"], values)?;
                 let mut updated = set;
-                let removed = updated.elements.shift_remove(&bound[0].value).is_some();
+                let removed = updated.elements.remove(&bound[0].value).is_some();
                 if !removed && field == "remove" {
                     return Err(
                         Diagnostic::coded("AU4008", "collection value was not found").with_help(
@@ -9823,7 +9823,7 @@ impl MirRuntime {
                 let bound = bind_builtin_args(&["index"], values)?;
                 let index = self.mir_index_from_value(bound[0].value.clone())?;
                 let mut updated = set;
-                let value = updated.elements.shift_remove_index(index);
+                let value = updated.elements.remove_index(index);
                 let Some(place) = receiver_place else {
                     return Err(Diagnostic::new(
                         "owned set iteration requires its private source place",

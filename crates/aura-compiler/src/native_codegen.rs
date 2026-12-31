@@ -4010,6 +4010,7 @@ impl<'a> NativeCodegen<'a> {
             lookup_word_found: None,
             emptied_store_root: None,
             str_append_root: None,
+            append_reads: str_places::AppendReads::new(),
             appended_slice: false,
             owned_string_receiver: None,
             owned_clone_receiver: None,
@@ -5990,6 +5991,9 @@ struct FunctionCompiler<'a> {
     /// The `str` root that the current instruction appends to, as
     /// [`str_append_root`] finds it.
     str_append_root: Option<String>,
+    /// The reads of a `str` left out because the text is only appended to
+    /// (see `str_places`).
+    append_reads: str_places::AppendReads,
     /// The next instruction moves the current slice into a collection.
     appended_slice: bool,
     /// The string whose box the current instruction can take over.
@@ -7396,6 +7400,10 @@ impl<'a> FunctionCompiler<'a> {
             }
             self.current_snapshot_instruction = instruction_index;
             if self.compile_split_part_step(&block.label, instruction_index)? {
+                continue;
+            }
+            if let Some(covered) = self.compile_str_place_append(block, instruction_index)? {
+                skipped = covered - 1;
                 continue;
             }
             if self.freestanding.is_some() && self.compile_scale_offset(block, instruction_index)? {
@@ -29097,6 +29105,8 @@ mod rows;
 mod shadow_reads;
 #[path = "native_codegen_str_chains.rs"]
 mod str_chains;
+#[path = "native_codegen_str_places.rs"]
+mod str_places;
 
 #[path = "native_codegen_fixed_arrays.rs"]
 mod fixed_arrays;

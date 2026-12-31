@@ -26475,6 +26475,49 @@ fn direct_element_path_take_and_probe_lend_entries_without_cloning() {
     assert!(not_list.contains("expected `list`"), "{not_list}");
     element_path_store(table, "[k]", &[key as i64], bucket(&[1, 2, 3, 4]));
 
+    // Text appends to a `str` where the dict keeps it, and a copy of the
+    // text stays as it was.
+    let append = |text: &str| {
+        super::aura_direct_element_path_append_str(
+            table as *mut OpaqueValue,
+            "[k]".as_ptr(),
+            3,
+            [key as i64].as_ptr(),
+            1,
+            text.as_ptr(),
+            text.len(),
+            (4 << 32) | 6,
+            3,
+            9,
+        );
+    };
+    element_path_store(table, "[k]", &[key as i64], Value::String("ab".into()));
+    let kept = element_path_load(table, "[k]", &[key as i64]);
+    append("cd");
+    append(&"é".repeat(40));
+    assert_eq!(
+        element_path_load(table, "[k]", &[key as i64]),
+        Value::String(format!("abcd{}", "é".repeat(40)).as_str().into())
+    );
+    assert_eq!(kept, Value::String("ab".into()));
+    element_path_store(table, "[k]", &[key as i64], Value::Unit);
+    let not_str = element_trap_message(move || {
+        super::aura_direct_element_path_append_str(
+            table as *mut OpaqueValue,
+            "[k]".as_ptr(),
+            3,
+            [key as i64].as_ptr(),
+            1,
+            "x".as_ptr(),
+            1,
+            0,
+            3,
+            9,
+        );
+    });
+    assert!(not_str.contains("expected `str`"), "{not_str}");
+    element_path_store(table, "[k]", &[key as i64], bucket(&[1, 2, 3, 4]));
+
     // A missing key traps at the index expression for both helpers.
     let missing = string_value("missing") as usize;
     let missing_probe = element_trap(move || {
@@ -39939,4 +39982,25 @@ fn a_tuple_key_passed_as_words_is_stored_and_its_entry_read_in_place() {
             }
         }
     }
+}
+
+#[test]
+fn a_text_grows_in_its_box_slot() {
+    let mut slot = super::ElementBox::new(Value::String("ab".into()));
+    let boxed = slot.as_ptr();
+    let append = |slot: &mut super::ElementBox, text: &str| {
+        // SAFETY: the slot is filled and confined to this thread.
+        unsafe { super::aura_direct_str_slot_append(slot, text.as_ptr(), text.len(), 0) };
+    };
+    append(&mut slot, "cd");
+    assert_eq!(slot.value(), &Value::String("abcd".into()));
+    assert_eq!(slot.as_ptr(), boxed);
+    // Bytes of the text itself are read before it grows.
+    let own = match slot.value() {
+        Value::String(text) => (text.as_str().as_ptr(), text.len()),
+        _ => unreachable!(),
+    };
+    // SAFETY: as above, and the words are those of the text.
+    unsafe { super::aura_direct_str_slot_append(&mut slot, own.0, own.1, 0) };
+    assert_eq!(slot.value(), &Value::String("abcdabcd".into()));
 }
