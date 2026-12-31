@@ -20,7 +20,7 @@ use std::process::{self, Command};
 
 use aura_compiler::format::{format_source_with_settings, FormatError, FormatSettings};
 use aura_compiler::{
-    analyze_path_source, check_path, check_path_with_source, complete_path_source,
+    analyze_path_source, check_path, check_path_for_errors, complete_path_source,
     emit_host_native_debug_objects_with_metadata, emit_host_native_objects_with_metadata,
     lower_path_to_checked_mir, lower_path_to_mir, lower_path_to_mir_with_source_locations,
     lower_path_with_source_to_mir, lower_path_with_source_to_mir_with_source_locations,
@@ -151,12 +151,8 @@ fn main() {
                 checked_freestanding_program(&input, diagnostic_format);
             } else {
                 // The diagnostic pass never publishes a program or a lockfile.
-                let result = if input.from_stdin {
-                    check_path_with_source(Path::new(&input.path), &input.source)
-                } else {
-                    check_path(Path::new(&input.path))
-                };
-                if let Err(error) = result {
+                let source = input.from_stdin.then_some(input.source.as_str());
+                if let Err(error) = check_path_for_errors(Path::new(&input.path), source) {
                     emit_diagnostic(diagnostic_format, &input.path, &input.source, &error);
                     process::exit(1);
                 }
