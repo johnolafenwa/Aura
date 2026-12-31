@@ -1,0 +1,7 @@
+error[AU3002]: cannot mutate `leaves` while shared view `last` remains live
+ --> crates/aura-compiler/tests/fixtures/check-fail/view_live_across_mut_loop.au:8:21
+  |
+8 |     for leaf in mut leaves:
+  |                     ^
+  = related crates/aura-compiler/tests/fixtures/check-fail/view_live_across_mut_loop.au:7:5: view `last` starts here
+  = related crates/aura-compiler/tests/fixtures/check-fail/view_live_across_mut_loop.au:10:11: last use of view `last` keeps this loan live

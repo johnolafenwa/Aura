@@ -191,6 +191,9 @@ impl FunctionCompiler<'_> {
                 && !self.loan_locals.contains(&append.list)
                 && !self.lent_elements.contains_key(&append.list)
                 && !self.private_lists.contains_key(&append.list)
+                // A list that is only appended to and joined holds the text
+                // joined so far, not a list the call could append to.
+                && !self.private_joins.contains_key(&append.list)
         });
         self.cut_appends = appends;
     }

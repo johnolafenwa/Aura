@@ -1,0 +1,10 @@
+class Leaf:
+    n: int64
+
+
+def main():
+    mut leaves = [Leaf(n=1), Leaf(n=2)]
+    view last = leaves[1]
+    for leaf in mut leaves:
+        leaf.n += 1
+    print(last.n)

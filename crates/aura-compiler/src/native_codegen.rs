@@ -4207,8 +4207,8 @@ impl<'a> NativeCodegen<'a> {
             compiler.plan_private_lists(function);
             compiler.plan_scalar_tuples(function);
             compiler.plan_entry_reads(function);
-            compiler.plan_cut_appends(function);
             compiler.plan_joins(function, &self.join_plan);
+            compiler.plan_cut_appends(function);
             if !self.safepoints_enabled {
                 compiler.plan_map_joins(function);
             }

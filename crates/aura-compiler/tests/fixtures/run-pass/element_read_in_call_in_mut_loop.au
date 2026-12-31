@@ -1,0 +1,38 @@
+# An element passed as `mut` can be read for another argument of the same call,
+# also where a `mut` loop or a mutable view holds what it lies in.
+class Leaf:
+    n: int64
+
+    def twin(self) -> Leaf:
+        return Leaf(n=self.n)
+
+
+class Node:
+    leaf: Leaf
+    leaves: list[Leaf]
+    by: dict[str, Leaf]
+
+
+def mix(leaf: mut Leaf, extra: int64, other: Leaf) -> int64:
+    leaf.n += extra + other.n
+    return leaf.n
+
+
+def node(n: int64) -> Node:
+    return Node(leaf=Leaf(n=n), leaves=[Leaf(n=n), Leaf(n=n + 1)], by={"b": Leaf(n=n)})
+
+
+def main():
+    mut nodes = [node(1), node(2)]
+    for item in mut nodes:
+        print(mix(item.by["b"], 1, item.by["b"].twin()))
+        for i in range(2):
+            print(mix(item.leaves[i], item.leaves[i].twin().n, item.leaves[i].twin()))
+        for leaf in mut item.leaves:
+            print(mix(leaf, 0, item.leaf))
+    view mut first = nodes[0]
+    print(mix(first.leaves[1], first.leaves[1].twin().n, first.leaves[1].twin()))
+    # A loop through the view that holds the list.
+    for leaf in mut first.leaves:
+        leaf.n += 1
+    print([leaf.n for leaf in first.leaves])
