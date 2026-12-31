@@ -1,0 +1,97 @@
+# Makes a weight file with random numbers from a seed, SPEC.md section 4. The
+# numbers are small integers times a power of two, so every version of
+# this program writes the same bits.
+import fs
+import binary
+import safetensors
+import shapes
+from config import Config
+from faults import Fault
+from minstd import Rng
+from minstd import new_rng
+from safetensors import Entry
+from shapes import Scale
+from shapes import Tensor
+from tokenizer import SPECIAL_COUNT
+
+
+public class Made:
+    """What was written."""
+    public tensors: int64
+    public parameters: int64
+    public data: list[uint8]
+
+
+public def make_model(config: Config, seed: int64) -> Made:
+    """The bytes of the weight file."""
+    mut rng = new_rng(seed)
+    mut parts: dict[str, list[uint8]] = {}
+    mut entries: list[Entry] = []
+    for tensor in shapes.tensors_of(config):
+        parts[tensor.name.clone()] = tensor_bytes(tensor, config, rng)
+        entries.append(
+            Entry(name=tensor.name.clone(), shape=tensor.shape.copy(), start=0, end=0)
+        )
+    entries.sort(key=lambda entry: entry.name.clone())
+    mut size = 0
+    for entry in mut entries:
+        entry.start = size
+        size += len(parts[entry.name])
+        entry.end = size
+    mut data = safetensors.file_start(config.metadata(), entries)
+    data.reserve(size)
+    for entry in entries:
+        data.extend(parts[entry.name].copy())
+    return Made(tensors=len(entries), parameters=size // 4, data=data)
+
+
+def tensor_bytes(tensor: Tensor, config: Config, rng: mut Rng) -> list[uint8]:
+    count = safetensors.element_count(tensor.shape)
+    mut data = list[uint8].with_capacity(count * 4)
+    for i in range(count):
+        number = rng.next() % 16385 - 8192
+        binary.append_number(data, number_bits(number, i, tensor, config), 4)
+    return data
+
+
+def number_bits(number: int64, place: int64, tensor: Tensor, config: Config) -> int64:
+    """The bits of the float32 for one random number."""
+    requires -8192 <= number and number <= 8192
+    match tensor.scale:
+        case Scale.Norm:
+            return binary.bits_of(65536 + number, 16)
+        case Scale.Head:
+            return head_bits(number, place // config.dim, config)
+        case Scale.Shift(bits):
+            return scaled_bits(number, bits)
+
+
+def head_bits(number: int64, row: int64, config: Config) -> int64:
+    """Single bytes get smaller numbers, so that the model prefers words, and
+    the end of an answer gets larger ones."""
+    requires -8192 <= number and number <= 8192
+    shift = shapes.shift_for(config.dim)
+    if row < 256:
+        return scaled_bits(number, shift)
+    if row == config.vocab - SPECIAL_COUNT + 1:
+        return scaled_bits(number * 3, shift - 1)
+    return scaled_bits(number, shift - 2)
+
+
+def scaled_bits(number: int64, shift: int64) -> int64:
+    """The bits of `number * 2^(-13 - shift)`. Shifts are from -2 to 12."""
+    requires -24576 <= number and number <= 24576
+    return binary.bits_of(number, max(0, min(100, 13 + shift)))
+
+
+public def write_model(
+    path: str,
+    config: Config,
+    seed: int64,
+) -> Result[Made, Fault]:
+    made = make_model(config, seed)
+    match fs.write_bytes(path, made.data):
+        case Result.Ok(_):
+            return Result.Ok(made)
+        case Result.Err(_):
+            return Result.Err(Fault.Io)

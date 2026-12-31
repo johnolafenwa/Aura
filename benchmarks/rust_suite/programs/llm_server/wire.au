@@ -1,0 +1,186 @@
+# HTTP/1.1 as bytes: reads requests as they arrive and writes answers, SPEC.md
+# section 14. Nothing here touches a socket.
+import bytes
+import problems
+from app import Answer
+from problems import Problem
+
+MOST_HEAD = 16384
+MOST_BODY = 524288
+
+public LAST_CHUNK: str = "0\r\n\r\n"
+public STREAM_HEAD: str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: close\r\ntransfer-encoding: chunked\r\n\r\n"
+
+
+public class HttpRequest:
+    public method: str
+    public target: str
+    public body: list[uint8]
+
+
+public enum Parsed:
+    """What the bytes of a connection hold so far."""
+    Incomplete
+    Complete(request: HttpRequest)
+    Refused(problem: Problem)
+
+
+class Head:
+    """The first line and what matters of the headers."""
+    method: str
+    target: str
+    # The value of `content-length`, or `None` without it.
+    length: str | None
+    has_coding: bool
+
+
+public def parse_request(data: list[uint8]) -> Parsed:
+    """Reads a request, if all of it is there."""
+    match bytes.find(data, b"\r\n\r\n"):
+        case int64 as end:
+            if end < 0 or end + 4 > MOST_HEAD or end + 4 > len(data):
+                return Parsed.Refused(head_too_large())
+            match own parse_head(data[:end]):
+                case Head as head:
+                    return parse_body(head, data, end + 4)
+                case None:
+                    return Parsed.Refused(bad_request())
+        case None:
+            if len(data) > MOST_HEAD:
+                return Parsed.Refused(head_too_large())
+            return Parsed.Incomplete
+
+
+def parse_body(head: own Head, data: list[uint8], start: int64) -> Parsed:
+    requires 0 <= start and start <= len(data)
+    mut length = 0
+    match head.length:
+        case str as digits:
+            if not is_digits(digits):
+                return Parsed.Refused(bad_request())
+            # A number that does not fit is too large in any case.
+            length = parse_int64(digits).unwrap_or(MOST_BODY + 1)
+        case None:
+            pass
+    if head.has_coding:
+        text = "the server does not read this transfer coding"
+        return Parsed.Refused(problems.plain_problem(501, "not_implemented", text))
+    if length < 0 or length > MOST_BODY:
+        text = "the body is too large"
+        return Parsed.Refused(problems.plain_problem(413, "body_too_large", text))
+    if len(data) - start < length:
+        return Parsed.Incomplete
+    return Parsed.Complete(
+        HttpRequest(
+            method=head.method.clone(),
+            target=head.target.clone(),
+            body=data[start:start + length],
+        )
+    )
+
+
+def parse_head(data: list[uint8]) -> Head | None:
+    """Reads the lines before the empty one. None if one is malformed."""
+    for byte in data:
+        if byte >= 128:
+            return None
+    match str.from_bytes(data):
+        case Result.Ok(text):
+            return parse_lines(text.split("\r\n"))
+        case Result.Err(_):
+            return None
+
+
+def parse_lines(lines: list[str]) -> Head | None:
+    if lines.is_empty():
+        return None
+    parts = lines[0].split(" ")
+    if len(parts) != 3 or parts[0] == "" or parts[1] == "":
+        return None
+    if parts[2] != "HTTP/1.1" and parts[2] != "HTTP/1.0":
+        return None
+    mut head = Head(
+        method=parts[0].clone(),
+        target=parts[1].clone(),
+        length=None,
+        has_coding=false,
+    )
+    for line in lines[1:]:
+        match own line.split_once(":"):
+            case (str, str) as halves:
+                name, value = halves
+                if name == "" or name.contains(" ") or name.contains("\t"):
+                    return None
+                match name.to_lower():
+                    case "content-length":
+                        head.length = trimmed(value)
+                    case "transfer-encoding":
+                        head.has_coding = true
+                    case _:
+                        pass
+            case None:
+                return None
+    return head
+
+
+def trimmed(value: str) -> str:
+    """A header's value without the spaces and tabs around it."""
+    data = value.to_bytes()
+    mut start = 0
+    mut end = len(data)
+    while start < end and is_blank(data[start]):
+        invariant 0 <= start and start <= end and end <= len(data)
+        decreases end - start
+        start += 1
+    while end > start and is_blank(data[end - 1]):
+        invariant 0 <= start and start <= end and end <= len(data)
+        decreases end
+        end -= 1
+    return value[start:end]
+
+
+def is_blank(byte: uint8) -> bool:
+    return byte == 32 or byte == 9
+
+
+def is_digits(text: str) -> bool:
+    for byte in text.to_bytes():
+        if byte < 48 or byte > 57:
+            return false
+    return text.byte_len() > 0
+
+
+def bad_request() -> Problem:
+    return problems.plain_problem(400, "bad_request", "the request is not valid HTTP")
+
+
+def head_too_large() -> Problem:
+    text = "the head of the request is too large"
+    return problems.plain_problem(431, "head_too_large", text)
+
+
+# Answers.
+
+
+public def answer_text(answer: Answer) -> str:
+    """A whole answer with its head."""
+    status = f"HTTP/1.1 {answer.status} {status_text(answer.status)}"
+    length = answer.body.byte_len()
+    return f"{status}\r\ncontent-type: {answer.type}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{answer.body}"
+
+
+public def chunk(text: str) -> str:
+    """One piece of a streamed answer."""
+    return f"{text.byte_len():x}\r\n{text}\r\n"
+
+
+def status_text(status: int64) -> str:
+    return match status:
+        case 200: "OK"
+        case 400: "Bad Request"
+        case 404: "Not Found"
+        case 405: "Method Not Allowed"
+        case 413: "Content Too Large"
+        case 429: "Too Many Requests"
+        case 431: "Request Header Fields Too Large"
+        case _: "Not Implemented"

@@ -1,0 +1,9 @@
+> stats "order/good.safetensors" against "order/bad_scale.gguf"
+a f32 32 min=0.00000e+00 max=0.00000e+00 mean=0.00000e+00 zeros=1.0000 nonfinite=0 rmse=- worst=- snr=-
+total tensors=1 elements=32 zeros=32 rmse=- worst=- snr=-
+> plan "order/good.safetensors" to "x.gguf" config "order/wide.json"
+error: config: embedding_length
+> list "order/cut.gguf"
+error: unsupported: order/cut.gguf: type 99 of a
+> list "order/good.safetensors"
+error: syntax: line 8

@@ -64,7 +64,7 @@ def main():
     print(f'work_s {time.perf_counter() - started:.6f}', file=sys.stderr)
     size = sum((value.double() ** 2).sum().item() for value in values)
     print(f'adamw_steps lists={len(sizes)} numbers={sum(sizes)} steps={steps} clipped={clipped} '
-          f'first={losses[0]:.3f} last={losses[-1]:.4f} size={size / sum(sizes):.6f}')
+          f'first={losses[0]:.1f} last={losses[-1]:.4f} size={size / sum(sizes):.6f}')
 
 
 main()

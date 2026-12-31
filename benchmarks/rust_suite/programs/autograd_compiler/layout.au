@@ -1,0 +1,139 @@
+# The pass `layout`: joins and drops operations that only move elements,
+# SPEC.md section 8.
+import shapes
+from graph import Graph
+from graph import Node
+from graph import Op
+from rewrite import Rewritten
+from rewrite import rebuilt
+
+
+def arranged(graph: mut Graph, node: Node) -> int64 | None:
+    if node.inputs.is_empty():
+        return None
+    a = node.inputs[0]
+    match node.op:
+        case Op.Permute(order):
+            return permute(graph, a, order, node.shape)
+        case Op.Reshape:
+            if graph.nodes[a].shape == node.shape:
+                return a
+            if graph.nodes[a].op == Op.Reshape:
+                inner = graph.nodes[a].inputs[0]
+                return graph.reshape(inner, node.shape.copy())
+            return None
+        case Op.Broadcast(keep):
+            return broadcast(graph, a, keep, node.shape)
+        case Op.Sum(axes):
+            return reduce(graph, a, axes, node.shape, true)
+        case Op.MaxOver(axes):
+            return reduce(graph, a, axes, node.shape, false)
+        case Op.MatMul(left_flipped, right_flipped):
+            return matmul(graph, a, node.inputs[1], left_flipped, right_flipped)
+        case _:
+            return None
+
+
+def permute(
+    graph: mut Graph,
+    a: int64,
+    order: list[int64],
+    shape: list[int64],
+) -> int64 | None:
+    if shapes.is_ascending(order):
+        return a
+    earlier = order_of(graph, a)
+    if earlier is not None:
+        both = shapes.picked(earlier, order)
+        inner = graph.nodes[a].inputs[0]
+        return graph.permute(inner, both)
+    before = graph.shape(a)
+    if shapes.is_ascending([axis for axis in order if before[axis] != 1]):
+        return graph.reshape(a, shape.copy())
+    return None
+
+
+def order_of(graph: Graph, id: int64) -> list[int64] | None:
+    """The order of a `permute`."""
+    match graph.nodes[id].op:
+        case Op.Permute(order):
+            return order.copy()
+        case _:
+            return None
+
+
+def broadcast(
+    graph: mut Graph,
+    a: int64,
+    keep: list[int64],
+    shape: list[int64],
+) -> int64 | None:
+    if graph.nodes[a].shape == shape:
+        return a
+    mut both: list[int64] = []
+    match graph.nodes[a].op:
+        case Op.Broadcast(earlier):
+            both = shapes.picked(keep, earlier)
+        case _:
+            return None
+    inner = graph.nodes[a].inputs[0]
+    return graph.broadcast(inner, shape.copy(), both)
+
+
+def reduce(
+    graph: mut Graph,
+    a: int64,
+    axes: list[int64],
+    shape: list[int64],
+    is_sum: bool,
+) -> int64 | None:
+    before = graph.shape(a)
+    if shapes.count_of(shapes.picked(before, axes)) == 1:
+        return graph.reshape(a, shape.copy())
+    mut every: list[int64] = []
+    match graph.nodes[a].op:
+        case Op.Sum(earlier) if is_sum:
+            every = earlier.copy()
+        case Op.MaxOver(earlier) if not is_sum:
+            every = earlier.copy()
+        case _:
+            return None
+    inner = graph.nodes[a].inputs[0]
+    left = shapes.others(len(graph.nodes[inner].shape), every)
+    every.extend(shapes.picked(left, axes))
+    every.sort()
+    if is_sum:
+        return graph.sum(inner, every)
+    return graph.max_over(inner, every)
+
+
+def matmul(
+    graph: mut Graph,
+    a: int64,
+    b: int64,
+    left_flipped: bool,
+    right_flipped: bool,
+) -> int64 | None:
+    left = unswapped(graph, a)
+    if left is not None:
+        return graph.matmul(left, b, not left_flipped, right_flipped)
+    right = unswapped(graph, b)
+    if right is not None:
+        return graph.matmul(a, right, left_flipped, not right_flipped)
+    return None
+
+
+def unswapped(graph: Graph, id: int64) -> int64 | None:
+    """The input of a `permute` that only swaps the last two axes."""
+    view node = graph.nodes[id]
+    match node.op:
+        case Op.Permute(order):
+            if len(order) >= 2 and order == shapes.swapped(len(order)):
+                return node.inputs[0]
+            return None
+        case _:
+            return None
+
+
+public def arrange(graph: own Graph) -> Rewritten:
+    return rebuilt(graph, arranged)

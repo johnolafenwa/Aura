@@ -1,0 +1,2 @@
+maybe drop "nothing"
+slice "norm.0" axis 0 from 3 to 6

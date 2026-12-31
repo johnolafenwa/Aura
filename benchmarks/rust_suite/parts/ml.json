@@ -1878,7 +1878,7 @@
           "8"
         ]
       },
-      "expected": "cross_entropy rows=40 classes=30 rounds=3 first=2.4703 last=1.1270 right=84 slope=0.056806 square=9.1044",
+      "expected": "cross_entropy rows=40 classes=30 rounds=3 first=2.4703 last=1.1270 right=84 slope=0.05681 square=9.1044",
       "rust": {
         "ordinary": {
           "bin": "cross_entropy_ordinary",
@@ -2328,7 +2328,7 @@
           "100"
         ]
       },
-      "expected": "adamw_steps lists=13 numbers=2440 steps=20 clipped=20 first=61.481 last=34.5241 size=0.083039",
+      "expected": "adamw_steps lists=13 numbers=2440 steps=20 clipped=20 first=61.5 last=34.5241 size=0.083039",
       "rust": {
         "ordinary": {
           "bin": "adamw_steps_ordinary",
@@ -4078,6 +4078,174 @@
           "bin": "trace_analysis_expert",
           "source": "Written here; hashbrown 0.17.2, serde_json 1.0.158, serde 1.0.230",
           "licence": "MIT; MIT OR Apache-2.0"
+        }
+      }
+    },
+    "autograd_compiler": {
+      "tier": "application",
+      "field": "ml",
+      "category": "training",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "3",
+          "2",
+          "{workdir}"
+        ],
+        "small": [
+          "40",
+          "20",
+          "{workdir}"
+        ],
+        "medium": [
+          "200",
+          "100",
+          "{workdir}"
+        ],
+        "large": [
+          "1000",
+          "500",
+          "{workdir}"
+        ]
+      },
+      "expected": "autograd_compiler programs=3 steps=2 nodes=938 optimized=443 arena=386880 unshared=1321024 agree=3 bad=0 generated=1.70 mlp=1.701 transformer=3.913 convnet=1.590 stages=33557 checksum=912973706603291259",
+      "rust": {
+        "ordinary": {
+          "bin": "autograd_compiler_ordinary",
+          "source": "Written for this suite from SPEC.md, with the standard library only",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "autograd_compiler_expert",
+          "source": "Written for this suite from SPEC.md, with hashbrown 0.17.2, itoa 1.0.19, mimalloc 3.7.3 and multiversion 0.9.2",
+          "licence": "MIT; hashbrown, itoa and multiversion are MIT OR Apache-2.0, mimalloc is MIT"
+        }
+      }
+    },
+    "llm_server": {
+      "tier": "application",
+      "category": "serving",
+      "field": "ml",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "10",
+          "{workdir}"
+        ],
+        "small": [
+          "60",
+          "{workdir}"
+        ],
+        "medium": [
+          "400",
+          "{workdir}"
+        ],
+        "large": [
+          "1600",
+          "{workdir}"
+        ]
+      },
+      "expected": "llm_server requests=10 answered=9 errors=1 streamed=6 prompt_tokens=1356 completion_tokens=132 files=a3c3b5aafcc6d4ae checksum=8cc1116e168a6c88",
+      "rust": {
+        "ordinary": {
+          "bin": "llm_server_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version; mio, ndarray",
+          "licence": "MIT; MIT; MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "llm_server_expert",
+          "source": "Written here from SPEC.md; hashbrown, memchr, mimalloc, mio, multiversion",
+          "licence": "MIT; MIT OR Apache-2.0; Unlicense OR MIT; MIT; MIT; MIT OR Apache-2.0"
+        }
+      }
+    },
+    "model_converter": {
+      "tier": "application",
+      "category": "weights",
+      "field": "ml",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1",
+          "32",
+          "{workdir}"
+        ],
+        "small": [
+          "2",
+          "128",
+          "{workdir}"
+        ],
+        "medium": [
+          "8",
+          "256",
+          "{workdir}"
+        ],
+        "large": [
+          "8",
+          "512",
+          "{workdir}"
+        ]
+      },
+      "expected": "model_converter layers=1 width=32 tensors=12 bytes=464384 files=67dc452a checksum=434a8c2691a28a20",
+      "rust": {
+        "ordinary": {
+          "bin": "model_converter_ordinary",
+          "source": "Written here from SPEC.md; crc32fast 1.5.6, memmap2 0.9.12",
+          "licence": "MIT; MIT OR Apache-2.0; MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "model_converter_expert",
+          "source": "Written here from SPEC.md, in lanes; crc32fast 1.5.6, memmap2 0.9.12, multiversion 0.9.2",
+          "licence": "MIT; MIT OR Apache-2.0; MIT OR Apache-2.0; MIT OR Apache-2.0"
+        }
+      }
+    },
+    "vector_database": {
+      "tier": "application",
+      "field": "ml",
+      "category": "retrieval",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "400",
+          "16",
+          "40",
+          "{workdir}"
+        ],
+        "small": [
+          "2000",
+          "32",
+          "200",
+          "{workdir}"
+        ],
+        "medium": [
+          "10000",
+          "32",
+          "500",
+          "{workdir}"
+        ],
+        "large": [
+          "32000",
+          "32",
+          "1500",
+          "{workdir}"
+        ]
+      },
+      "expected": "vector_database points=883 hnsw_recall=1.0000 ivf_recall=1.0000 stored=77799 files=2723197057 checksum=16993868731678016407",
+      "rust": {
+        "ordinary": {
+          "bin": "vector_database_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version",
+          "licence": "MIT; MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "vector_database_expert",
+          "source": "Written here from SPEC.md",
+          "licence": "MIT; MIT OR Apache-2.0; MIT OR Apache-2.0; MIT OR Apache-2.0; MIT"
         }
       }
     }

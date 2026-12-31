@@ -1,0 +1,4 @@
+keep "cube"
+rename "cube" to "c.0"
+stack "c.{n:d}" by n into "c.0"
+stack "c.{n:d}" by n into "c.0"

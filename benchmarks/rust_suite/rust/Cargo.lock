@@ -109,6 +109,7 @@ dependencies = [
  "memmap2",
  "mimalloc",
  "minijinja",
+ "mio",
  "multiversion",
  "ndarray",
  "num-bigint",
@@ -1416,6 +1417,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
 dependencies = [
  "libc",
+ "log",
  "wasi",
  "windows-sys 0.61.2",
 ]

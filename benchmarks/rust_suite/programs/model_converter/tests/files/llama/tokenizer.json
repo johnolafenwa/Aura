@@ -1,0 +1,1 @@
+{"version": "1.0", "added_tokens": [{"id": 0, "content": "<s>", "special": true}, {"id": 1, "content": "</s>", "special": true}, {"id": 9, "content": "<extra>", "special": false}], "model": {"type": "BPE", "vocab": {"<s>": 0, "</s>": 1, "a": 2, "b": 3, "\u0120a": 4, "ab": 5, "\u00e9\ud83d\ude00": 7}, "merges": ["a b", "\u0120 a"]}}

@@ -32,6 +32,7 @@ memchr = "=2.8.4"
 memmap2 = "=0.9.12"
 mimalloc = { version = "=3.7.3", default-features = false }
 minijinja = { version = "=3.1.0", features = ["serde", "speedups"] }
+mio = { version = "=1.2.6", features = ["net", "os-poll"] }
 multiversion = "=0.9.2"
 ndarray = "=0.17.2"
 num-bigint = "=0.4.8"
@@ -1367,6 +1368,38 @@ path = "../programs/trace_analysis/expert.rs"
 [[bin]]
 name = "features"
 path = "../features/main.rs"
+
+[[bin]]
+name = "autograd_compiler_ordinary"
+path = "../programs/autograd_compiler/ordinary/main.rs"
+
+[[bin]]
+name = "autograd_compiler_expert"
+path = "../programs/autograd_compiler/expert/main.rs"
+
+[[bin]]
+name = "llm_server_ordinary"
+path = "../programs/llm_server/ordinary/main.rs"
+
+[[bin]]
+name = "llm_server_expert"
+path = "../programs/llm_server/expert/main.rs"
+
+[[bin]]
+name = "model_converter_ordinary"
+path = "../programs/model_converter/ordinary/main.rs"
+
+[[bin]]
+name = "model_converter_expert"
+path = "../programs/model_converter/expert/main.rs"
+
+[[bin]]
+name = "vector_database_ordinary"
+path = "../programs/vector_database/ordinary/main.rs"
+
+[[bin]]
+name = "vector_database_expert"
+path = "../programs/vector_database/expert/main.rs"
 
 [[bin]]
 name = "filtered_cosine_top_k_ordinary"

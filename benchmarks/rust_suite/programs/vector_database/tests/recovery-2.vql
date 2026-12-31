@@ -1,0 +1,8 @@
+# A new process on the files of the script before it.
+collections;
+stats a;
+search a near [2] limit 1;
+insert into a 8 [8], 9 [9];
+checkpoint;
+delete from a where id == 8;
+tear 2;

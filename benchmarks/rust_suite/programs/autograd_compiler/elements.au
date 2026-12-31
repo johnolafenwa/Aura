@@ -1,0 +1,131 @@
+# The operations on each element, SPEC.md section 2.
+import math
+
+
+public enum Unary:
+    Neg
+    Exp
+    Log
+    Sqrt
+    Tanh
+    Relu
+    Abs
+
+
+public enum Binary:
+    Add
+    Sub
+    Mul
+    Div
+    Max
+    Min
+    Greater
+    Equal
+
+
+public def unary_name(operation: Unary) -> str:
+    return match operation:
+        case Unary.Neg: "neg"
+        case Unary.Exp: "exp"
+        case Unary.Log: "log"
+        case Unary.Sqrt: "sqrt"
+        case Unary.Tanh: "tanh"
+        case Unary.Relu: "relu"
+        case Unary.Abs: "abs"
+
+
+public def binary_name(operation: Binary) -> str:
+    return match operation:
+        case Binary.Add: "add"
+        case Binary.Sub: "sub"
+        case Binary.Mul: "mul"
+        case Binary.Div: "div"
+        case Binary.Max: "max"
+        case Binary.Min: "min"
+        case Binary.Greater: "greater"
+        case Binary.Equal: "equal"
+
+
+public def is_commutative(operation: Binary) -> bool:
+    """Whether the order of the inputs does not matter."""
+    return match operation:
+        case Binary.Sub: false
+        case Binary.Div: false
+        case Binary.Greater: false
+        case _: true
+
+
+public def larger(a: float32, b: float32) -> float32:
+    if a > b:
+        return a
+    return b
+
+
+public def smaller(a: float32, b: float32) -> float32:
+    if a < b:
+        return a
+    return b
+
+
+public def truth(condition: bool) -> float32:
+    """1 or 0."""
+    if condition:
+        return 1.0
+    return 0.0
+
+
+public def absolute(x: float32) -> float32:
+    """Clears the sign, also that of a zero."""
+    if x > 0.0:
+        return x
+    return 0.0 - x
+
+
+def exponential(x: float64) -> float64:
+    """The power of e. What is infinite in single precision may already be
+    infinite here."""
+    if x > 700.0:
+        return math.inf
+    return math.exp(x)
+
+
+public def logarithm(x: float64) -> float64:
+    """The natural logarithm, also outside of its domain."""
+    if x == 0.0:
+        return -math.inf
+    if x < 0.0:
+        return math.nan
+    return math.log(x)
+
+
+def root(x: float64) -> float64:
+    """The square root, or NaN below zero."""
+    if x < 0.0:
+        return math.nan
+    return math.sqrt(x)
+
+
+public def apply_unary(operation: Unary, x: float32) -> float32:
+    """The operation on one value."""
+    exact = x as float64
+    return match operation:
+        case Unary.Neg: -x
+        case Unary.Exp: exponential(exact) as float32
+        case Unary.Log: logarithm(exact) as float32
+        case Unary.Sqrt: root(exact) as float32
+        case Unary.Tanh: math.tanh(exact) as float32
+        case Unary.Relu: larger(x, 0.0)
+        case Unary.Abs: absolute(x)
+
+
+public def apply_binary(operation: Binary, a: float32, b: float32) -> float32:
+    """The operation on two values."""
+    return match operation:
+        case Binary.Add: a + b
+        case Binary.Sub: a - b
+        case Binary.Mul: a * b
+        case Binary.Div: a / b
+        case Binary.Max: larger(a, b)
+        case Binary.Min: smaller(a, b)
+        case Binary.Greater: truth(a > b)
+        case Binary.Equal: truth(a == b)

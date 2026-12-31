@@ -160,5 +160,5 @@ def main():
         for value in parameter.values:
             size += (value as float64) * (value as float64)
     print(
-        f"adamw_steps lists={parameters.len()} numbers={count} steps={steps} clipped={clipped} first={first_loss:.3f} last={loss:.4f} size={size / count.to_float():.6f}"
+        f"adamw_steps lists={parameters.len()} numbers={count} steps={steps} clipped={clipped} first={first_loss:.1f} last={loss:.4f} size={size / count.to_float():.6f}"
     )

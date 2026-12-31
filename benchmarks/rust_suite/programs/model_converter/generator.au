@@ -1,0 +1,281 @@
+# Makes a Llama-shaped model in Hugging Face's layout from a seed, SPEC.md
+# section 13.
+import fs
+import headers_out
+import json_text
+import shards
+from encode import Encoder
+from faults import Fault
+from faults import unsupported
+from floats import scaled
+from headers_out import Item
+from headers_out import Laid
+from kinds import Kind
+from kinds import group_bytes
+from kinds import size_of
+from mapped import folder_of
+from mapped import stored
+from mapped import write_text
+from model import Format
+from values import Entry
+from values import text_value
+
+HEADS: int64 = 4
+KEY_HEADS: int64 = 2
+# Numbers that share a spread.
+GROUP: int64 = 32
+PIECE: int64 = 65536
+ENDING: str = ".safetensors"
+
+
+public class Recipe:
+    """The size of a model. `width` is a multiple of 32."""
+    public layers: int64
+    public width: int64
+    public seed: int64
+    public kind: Kind
+    public shard: int64 | None
+    invariant 1 <= self.layers and self.layers <= 1000
+    invariant 32 <= self.width and self.width <= 16384
+    invariant self.width % 32 == 0
+
+
+public class Random:
+    """The generator MINSTD."""
+    state: int64
+    invariant 0 <= self.state and self.state < 2147483647
+
+    public def next(mut self) -> int64:
+        ensures 0 <= result and result < 2147483647
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+public def new_random(seed: int64, stream: int64) -> Random:
+    """A generator for one of the streams of a seed."""
+    return Random(state=(seed * 7919 + stream * 104729) % 2147483646 + 1)
+
+
+def shape_list(recipe: Recipe) -> list[Item]:
+    """The tensors of the model."""
+    width = recipe.width
+    inner = width * 3
+    vocabulary = width * 4
+    keys = width // HEADS * KEY_HEADS
+    mut found: list[Item] = []
+    kind = recipe.kind
+    found.append(matrix(kind, "model.embed_tokens.weight", vocabulary, width))
+    for layer in range(recipe.layers):
+        start = f"model.layers.{layer}"
+        found.append(matrix(kind, start + ".self_attn.q_proj.weight", width, width))
+        found.append(matrix(kind, start + ".self_attn.k_proj.weight", keys, width))
+        found.append(matrix(kind, start + ".self_attn.v_proj.weight", keys, width))
+        found.append(matrix(kind, start + ".self_attn.o_proj.weight", width, width))
+        found.append(matrix(kind, start + ".mlp.gate_proj.weight", inner, width))
+        found.append(matrix(kind, start + ".mlp.up_proj.weight", inner, width))
+        found.append(matrix(kind, start + ".mlp.down_proj.weight", width, inner))
+        found.append(vector(kind, start + ".input_layernorm.weight", width))
+        found.append(vector(kind, start + ".post_attention_layernorm.weight", width))
+    found.append(vector(kind, "model.norm.weight", width))
+    found.append(matrix(kind, "lm_head.weight", vocabulary, width))
+    return found
+
+
+def matrix(kind: Kind, name: str, rows: int64, columns: int64) -> Item:
+    requires 0 <= rows and rows <= 1000000 and 0 <= columns and columns <= 1000000
+    size = size_of(kind, rows * columns)
+    return Item(name=name.clone(), kind=kind, shape=[rows, columns], size=size)
+
+
+def vector(kind: Kind, name: str, count: int64) -> Item:
+    requires 0 <= count and count <= 1000000
+    size = size_of(kind, count)
+    return Item(name=name.clone(), kind=kind, shape=[count], size=size)
+
+
+public class Made:
+    """The files of the new model, with its index last if there is one."""
+    public files: list[str]
+    public tensors: int64
+    public bytes: int64
+    public index: str | None
+
+
+public def make_model(
+    directory: str,
+    target: str,
+    recipe: Recipe,
+) -> Result[Made, Fault]:
+    """Writes the weights, the config and the tokenizer."""
+    if not target.ends_with(ENDING):
+        return Result.Err(unsupported(target, "unknown format"))
+    folder = folder_of(target)
+    if len(folder) > 0:
+        path = f"{directory}/{folder}"
+        try stored(fs.create_dir_all(path), folder)
+    items = shape_list(recipe)
+    sizes = [item.size for item in items]
+    limit = recipe.shard
+    groups = shards.divide(
+        sizes,
+        9223372036854775807 if limit is None else max(limit, 1),
+    )
+    stem = shards.stem_of(target, ENDING)
+    mut made = Made(files=[], tensors=len(items), bytes=0, index=None)
+    mut places: list[(str, str)] = []
+    entry = Entry(key="format", value=text_value("pt"))
+    for i in range(len(groups)):
+        mut name = target.clone()
+        if len(groups) > 1:
+            name = shards.part_name(stem, i + 1, len(groups), ENDING)
+        mut members: list[Item] = []
+        for at in groups[i]:
+            members.append(items[at].copied())
+            short = name[len(folder):]
+            places.append((items[at].name.clone(), short))
+        laid = headers_out.lay_out(Format.Safetensors, members, [entry.copied()], 1)
+        try write_weights(directory, name, laid, members, groups[i], recipe.seed)
+        made.bytes += laid.size
+        made.files.append(name)
+    if len(groups) > 1:
+        index = target + ".index.json"
+        text = headers_out.index_text(sum(sizes), places)
+        try write_text(directory, index, text)
+        made.index = index
+    try write_text(directory, folder + "config.json", config_text(recipe))
+    tokens = token_list(recipe)
+    text = tokenizer_text(tokens)
+    try write_text(directory, folder + "tokenizer.json", text)
+    name = folder + "tokenizer_config.json"
+    try write_text(directory, name, SETTINGS)
+    return Result.Ok(made)
+
+
+def write_weights(
+    directory: str,
+    name: str,
+    laid: Laid,
+    items: list[Item],
+    streams: list[int64],
+    seed: int64,
+) -> Result[None, Fault]:
+    """Writes one file. `streams` has the place of each tensor in the model,
+    so that its numbers do not depend on the files."""
+    with file = try stored(fs.create(f"{directory}/{name}"), name):
+        try stored(file.write_bytes(laid.head), name)
+        for at in laid.order:
+            count = items[at].size // group_bytes(items[at].kind)
+            mut encoder = Encoder(kind=items[at].kind, data=[], clipped=0)
+            mut random = new_random(seed, streams[at])
+            for start in range(0, count, PIECE):
+                invariant 0 <= random.state and random.state < 2147483647
+                bits = weights(random, min(PIECE, count - start))
+                _ = encoder.add(bits)
+                try stored(file.write_bytes(encoder.data), name)
+                encoder.data.clear()
+        try stored(file.flush(), name)
+    return Result.Ok(None)
+
+
+public def weights(random: mut Random, count: int64) -> list[int64]:
+    """Numbers close to a bell curve around zero, as the bits of float32
+    values. Each group of 32 has its own spread."""
+    mut found = list[int64].with_capacity(max(count, 0))
+    mut spread = 1
+    for i in range(count):
+        invariant 0 <= random.state and random.state < 2147483647
+        invariant 1 <= spread and spread <= 40
+        if i % GROUP == 0:
+            spread = 1 + random.next() % 40
+        draw = random.next()
+        first = draw % 1024
+        second = draw // 1024 % 1024
+        third = draw // 1048576 % 1024
+        noise = first + second + third - 1534
+        bits = scaled(abs(noise) * spread, -18)
+        found.append(bits + 0x80000000 if noise < 0 else bits)
+    return found
+
+
+# The files next to the weights.
+
+
+def config_text(recipe: Recipe) -> str:
+    """The config, which also has the size of the keys for the rules."""
+    width = recipe.width
+    mut lines = ["  \"architectures\": [\n    \"LlamaForCausalLM\"\n  ]"]
+    lines.append("  \"model_type\": \"llama\"")
+    for key, value in [
+        ("hidden_size", width),
+        ("intermediate_size", width * 3),
+        ("kv_size", width // HEADS * KEY_HEADS),
+        ("max_position_embeddings", 2048),
+        ("num_attention_heads", HEADS),
+        ("num_hidden_layers", recipe.layers),
+        ("num_key_value_heads", KEY_HEADS),
+        ("vocab_size", width * 4),
+        ("bos_token_id", 1),
+        ("eos_token_id", 2),
+    ]:
+        lines.append(f"  \"{key}\": {value}")
+    lines.append("  \"rms_norm_eps\": 1e-05")
+    lines.append("  \"rope_theta\": 10000.0")
+    return "{\n" + ",\n".join(lines) + "\n}\n"
+
+
+# The special tokens have the first numbers.
+SPECIAL: list[str] = ["<unk>", "<s>", "</s>"]
+
+
+SETTINGS: str = """{
+  "add_bos_token": true,
+  "add_eos_token": false,
+  "bos_token": "<s>",
+  "eos_token": {"content": "</s>", "special": true},
+  "unk_token": "<unk>",
+  "chat_template": "{% for message in messages %}{{ message['content'] }}{% endfor %}"
+}
+"""
+
+
+public def token_text(number: int64) -> str:
+    """The letters of a token: the number in base 26 with the lowest digit
+    first, and a space marker before every third."""
+    requires number >= 0
+    mut letters = "Ġ" if number % 3 == 0 else ""
+    mut rest = number
+    while true:
+        invariant rest >= 0
+        letters += chr(97 + rest % 26)
+        rest = rest // 26
+        if rest == 0:
+            return letters
+
+
+def token_list(recipe: Recipe) -> list[str]:
+    """All tokens. The last eight rows of the embedding have none."""
+    mut tokens = SPECIAL.copy()
+    for number in range(recipe.width * 4 - 8 - len(SPECIAL)):
+        tokens.append(token_text(number))
+    return tokens
+
+
+def tokenizer_text(tokens: list[str]) -> str:
+    mut added: list[str] = []
+    mut listed: list[str] = []
+    mut merges: list[str] = []
+    for i in range(len(tokens)):
+        name = json_text.quoted(tokens[i])
+        if i < len(SPECIAL):
+            place = f"\"id\": {i}, \"content\": {name}"
+            added.append(f"    {{{place}, \"special\": true}}")
+        listed.append(f"      {name}: {i}")
+        if i % 4 == 3 and i + 1 < len(tokens):
+            pair = f"{tokens[i]} {tokens[i + 1]}"
+            merges.append(f"      {json_text.quoted(pair)}")
+    comma = ",\n"
+    head = f"{{\n  \"added_tokens\": [\n{comma.join(added)}\n  ],\n"
+    vocabulary = f"    \"vocab\": {{\n{comma.join(listed)}\n    }},\n"
+    pairs = f"    \"merges\": [\n{comma.join(merges)}\n    ]\n"
+    model = f"  \"model\": {{\n    \"type\": \"BPE\",\n{vocabulary}{pairs}  }}\n"
+    return f"{head}{model}}}\n"

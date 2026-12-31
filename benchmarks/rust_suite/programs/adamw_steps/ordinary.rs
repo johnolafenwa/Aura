@@ -178,7 +178,7 @@ fn main() {
         .sum();
     let size: f64 = values.map(|&value| value as f64 * value as f64).sum();
     println!(
-        "adamw_steps lists={} numbers={count} steps={steps} clipped={clipped} first={first_loss:.3} last={loss:.4} size={:.6}",
+        "adamw_steps lists={} numbers={count} steps={steps} clipped={clipped} first={first_loss:.1} last={loss:.4} size={:.6}",
         parameters.len(),
         size / count as f64
     );

@@ -1,0 +1,284 @@
+# The changes that a store can make, as they stand in the log. SPEC.md
+# section 9.
+import binary
+import schema
+import values
+import vectors
+from binary import Cursor
+from faults import Fault
+from faults import damaged
+from hnsw import HnswOptions
+from ivf import IvfOptions
+from points import Point
+from schema import Schema
+from values import Value
+
+
+public class Assignment:
+    """A new value for a field."""
+    public field: int64
+    public value: Value
+
+
+public enum IndexKind:
+    Field(field: int64)
+    Hnsw
+    Ivf
+    Quantized
+
+
+public enum Change:
+    Create(schema: Schema)
+    Drop
+    IndexField(field: int64)
+    IndexHnsw(options: HnswOptions)
+    IndexIvf(options: IvfOptions)
+    IndexQuantized
+    DropIndex(kind: IndexKind)
+    Put(points: list[Point])
+    Set(assignments: list[Assignment], ids: list[int64])
+    Delete(ids: list[int64])
+    Compact
+
+
+public class Operation:
+    """A change of the collection with a name."""
+    public collection: str
+    public change: Change
+
+
+public def encode(operation: Operation) -> list[uint8]:
+    """The body of a record."""
+    mut data: list[uint8] = [change_code(operation.change) as uint8]
+    binary.append_string(data, operation.collection)
+    match operation.change:
+        case Change.Create(made):
+            schema.append_schema(data, made)
+        case Change.IndexField(field):
+            append_number(data, field)
+        case Change.IndexHnsw(options):
+            append_number(data, options.links)
+            append_number(data, options.width)
+            append_number(data, options.seed)
+        case Change.IndexIvf(options):
+            append_number(data, options.lists)
+            append_number(data, options.rounds)
+        case Change.DropIndex(kind):
+            append_kind(data, kind)
+        case Change.Put(points):
+            append_number(data, len(points))
+            for point in points:
+                append_number(data, point.id)
+                vectors.append_vector(data, point.vector)
+                for value in point.values:
+                    values.append_value(data, value)
+        case Change.Set(assignments, ids):
+            append_number(data, len(assignments))
+            for assignment in assignments:
+                append_number(data, assignment.field)
+                values.append_value(data, assignment.value)
+            append_ascending(data, ids)
+        case Change.Delete(ids):
+            append_ascending(data, ids)
+        case Change.Drop | Change.IndexQuantized | Change.Compact:
+            pass
+    return data
+
+
+def change_code(change: Change) -> int64:
+    ensures 1 <= result and result <= 11
+    return match change:
+        case Change.Create(_): 1
+        case Change.Drop: 2
+        case Change.IndexField(_): 3
+        case Change.IndexHnsw(_): 4
+        case Change.IndexIvf(_): 5
+        case Change.IndexQuantized: 6
+        case Change.DropIndex(_): 7
+        case Change.Put(_): 8
+        case Change.Set(_, _): 9
+        case Change.Delete(_): 10
+        case Change.Compact: 11
+
+
+def append_number(data: mut list[uint8], number: int64):
+    binary.append_varint(data, binary.bits_of(number))
+
+
+def append_kind(data: mut list[uint8], kind: IndexKind):
+    match kind:
+        case IndexKind.Field(field):
+            data.append(0)
+            append_number(data, field)
+        case IndexKind.Hnsw:
+            data.append(1)
+        case IndexKind.Ivf:
+            data.append(2)
+        case IndexKind.Quantized:
+            data.append(3)
+
+
+public def append_ascending(data: mut list[uint8], numbers: list[int64]):
+    """How many there are, the first, and how far each is from the one before
+    it."""
+    append_number(data, len(numbers))
+    mut before = 0
+    for number in numbers:
+        append_number(data, number - before)
+        before = number
+
+
+public def read_ascending(cursor: mut Cursor) -> Result[list[int64], Fault]:
+    """What `append_ascending` wrote."""
+    count = try cursor.size()
+    mut found: list[int64] = []
+    mut before = 0
+    for i in range(count):
+        invariant before >= 0
+        step = try cursor.count()
+        if (i > 0 and step == 0) or step > 9223372036854775807 - before:
+            return Result.Err(Fault.Corrupt)
+        before += step
+        found.append(before)
+    return Result.Ok(found)
+
+
+# Reading. The schema of a collection is needed for its points, so a body is
+# read in two steps.
+
+
+public class Header:
+    """The start of a body."""
+    public code: int64
+    public collection: str
+
+
+public def read_header(cursor: mut Cursor) -> Result[Header, Fault]:
+    code = try cursor.byte()
+    return Result.Ok(Header(code=code, collection=try cursor.string()))
+
+
+public def read_change(
+    cursor: mut Cursor,
+    code: int64,
+    known: Schema | None,
+) -> Result[Change, Fault]:
+    """The rest of a body, for a collection with a known schema or for a new
+    one."""
+    change = try read_contents(cursor, code, known)
+    if cursor.left() != 0:
+        return Result.Err(Fault.Corrupt)
+    return Result.Ok(change)
+
+
+def read_contents(
+    cursor: mut Cursor,
+    code: int64,
+    known: Schema | None,
+) -> Result[Change, Fault]:
+    match code:
+        case 1:
+            return Result.Ok(Change.Create(try schema.read_schema(cursor)))
+        case 2:
+            return Result.Ok(Change.Drop)
+        case 3:
+            return Result.Ok(Change.IndexField(try cursor.count()))
+        case 4:
+            return Result.Ok(Change.IndexHnsw(try read_hnsw_options(cursor)))
+        case 5:
+            return Result.Ok(Change.IndexIvf(try read_ivf_options(cursor)))
+        case 6:
+            return Result.Ok(Change.IndexQuantized)
+        case 7:
+            return Result.Ok(Change.DropIndex(try read_kind(cursor)))
+        case 8:
+            if known is None:
+                return Result.Err(Fault.Corrupt)
+            return Result.Ok(Change.Put(try read_points(cursor, known)))
+        case 9:
+            assignments = try read_assignments(cursor)
+            return Result.Ok(Change.Set(assignments, try read_ascending(cursor)))
+        case 10:
+            return Result.Ok(Change.Delete(try read_ascending(cursor)))
+        case 11:
+            return Result.Ok(Change.Compact)
+        case _:
+            return Result.Err(Fault.Corrupt)
+
+
+public def read_hnsw_options(cursor: mut Cursor) -> Result[HnswOptions, Fault]:
+    links = try cursor.count()
+    width = try cursor.count()
+    seed = try cursor.count()
+    return damaged(hnsw_options(links, width, seed))
+
+
+public def hnsw_options(
+    links: int64,
+    width: int64,
+    seed: int64,
+) -> Result[HnswOptions, Fault]:
+    """Options whose numbers are inside their limits."""
+    ensures match result:
+        case Result.Ok(options): 2 <= options.links and options.links <= 64
+        case Result.Err(_): true
+    if links < 2 or links > 64 or width < 1 or width > 1000:
+        return Result.Err(Fault.Range)
+    if seed < 1 or seed > 2147483646:
+        return Result.Err(Fault.Range)
+    return Result.Ok(HnswOptions(links=links, width=width, seed=seed))
+
+
+public def read_ivf_options(cursor: mut Cursor) -> Result[IvfOptions, Fault]:
+    lists = try cursor.count()
+    rounds = try cursor.count()
+    return damaged(ivf_options(lists, rounds))
+
+
+public def ivf_options(lists: int64, rounds: int64) -> Result[IvfOptions, Fault]:
+    """Options whose numbers are inside their limits."""
+    ensures match result:
+        case Result.Ok(options): 1 <= options.lists and options.lists <= 65536
+        case Result.Err(_): true
+    if lists < 1 or lists > 65536 or rounds < 0 or rounds > 50:
+        return Result.Err(Fault.Range)
+    return Result.Ok(IvfOptions(lists=lists, rounds=rounds))
+
+
+def read_kind(cursor: mut Cursor) -> Result[IndexKind, Fault]:
+    match try cursor.byte():
+        case 0:
+            return Result.Ok(IndexKind.Field(try cursor.count()))
+        case 1:
+            return Result.Ok(IndexKind.Hnsw)
+        case 2:
+            return Result.Ok(IndexKind.Ivf)
+        case 3:
+            return Result.Ok(IndexKind.Quantized)
+        case _:
+            return Result.Err(Fault.Corrupt)
+
+
+def read_points(cursor: mut Cursor, known: Schema) -> Result[list[Point], Fault]:
+    count = try cursor.size()
+    mut found: list[Point] = []
+    for _ in range(count):
+        id = try cursor.count()
+        vector = try vectors.read_vector(cursor, known.dim)
+        mut row: list[Value] = []
+        for field in known.fields:
+            value = try values.read_value(cursor)
+            if not values.fits(value, field.type):
+                return Result.Err(Fault.Corrupt)
+            row.append(value)
+        found.append(Point(id=id, vector=vector, values=row))
+    return Result.Ok(found)
+
+
+def read_assignments(cursor: mut Cursor) -> Result[list[Assignment], Fault]:
+    count = try cursor.size()
+    mut found: list[Assignment] = []
+    for _ in range(count):
+        field = try cursor.count()
+        found.append(Assignment(field=field, value=try values.read_value(cursor)))
+    return Result.Ok(found)

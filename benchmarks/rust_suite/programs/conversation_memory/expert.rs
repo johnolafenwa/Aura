@@ -264,7 +264,8 @@ impl<'a> Memory<'a> {
     /// How rare a word is in the archive.
     fn weight(&self, id: u32) -> f64 {
         let found = self.index[id as usize].len();
-        ((self.archive.len() as f64 + 1.0) / (found as f64 + 0.5)).ln()
+        let weight = ((self.archive.len() as f64 + 1.0) / (found as f64 + 0.5)).ln();
+        (weight * 1000000.0 + 0.5).floor() / 1000000.0
     }
 
     /// Keeps the sentence with the rarest words, and drops the weakest lines that no longer fit.

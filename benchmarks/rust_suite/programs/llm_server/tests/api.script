@@ -1,0 +1,176 @@
+# The API: routes, errors and answers.
+make-tokenizer t.tiktoken ranks=600 seed=11
+make-model m.st name=small vocab=605 dim=32 layers=2 heads=4 kv_heads=2 hidden=48 context=96 seed=21
+load m.st t.tiktoken
+request GET /health
+engine pages=6 batch=4 tokens=16 waiting=8 user_waiting=8
+request GET /health
+request GET /health?x=1?y
+request GET /v1/models
+request GET /
+request GET /health/
+request POST /v1/chat/completions/?a {}
+request POST /health
+request GET /v1/chat/completions
+request DELETE /v1/completions
+request get /health
+request GET
+request
+
+# Bodies that are not JSON or not an object.
+request POST /v1/chat/completions 
+request POST /v1/chat/completions {
+request POST /v1/chat/completions {"a":1,}
+request POST /v1/chat/completions {'a':1}
+request POST /v1/chat/completions nul
+request POST /v1/chat/completions [1
+request POST /v1/chat/completions {"model":"\ud800"}
+request POST /v1/chat/completions {"seed":1e999}
+request POST /v1/chat/completions {"seed":01}
+request POST /v1/chat/completions {"a":1} x
+request POST /v1/chat/completions []
+request POST /v1/chat/completions 5
+request POST /v1/chat/completions null
+request POST /v1/chat/completions "a"
+
+# Fields, in the order in which they are checked.
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "zeta": 1, "alpha": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "prompt": "x"}
+request POST /v1/completions {"model": "small", "prompt": "hi", "temperature": 0, "max_tokens": 2, "messages": [{"role": "user", "content": "hi"}]}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "é": 1, "z": 2}
+request POST /v1/chat/completions {"messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "zeta": null}
+request POST /v1/chat/completions {"messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": null, "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": 5, "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": "hi", "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [], "temperature": 0, "max_tokens": 2}
+request POST /v1/completions {"model": "small", "temperature": 0, "max_tokens": 2}
+request POST /v1/completions {"model": "small", "prompt": ["a"], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [5], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [null], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}, {}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}, {"role": "user"}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "tool", "content": "x"}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": 1, "content": "x"}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "x", "name": "n"}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": 5}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": null}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "tool"}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": ["x"]}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": [{"type": "text"}]}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": [{"text": "x"}]}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": [{"type": "text", "text": "x"}, {"type": "image", "text": "x"}]}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": [{"type": "text", "text": 1}]}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": [{"type": "text", "text": "x", "size": 1}]}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 0}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": -1}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 1000001}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": "5"}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 1.5}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": true}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": -0.1, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 2.01, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": "1", "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": true, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "top_k": -1}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "top_k": 1000001}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "top_k": 0.5}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "top_p": 0}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "top_p": 1.0001}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "top_p": -1}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "top_p": []}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "repetition_penalty": 0}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "repetition_penalty": 0.009}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "repetition_penalty": 2.5}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "repetition_penalty": {}}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "seed": -1}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "seed": 1.5}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "seed": 9223372036854775808}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "seed": "x"}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "stop": 5}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "stop": {}}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "stop": [""]}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "stop": ""}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "stop": ["a", "b", "c", "d", "e"]}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "stop": ["a", 5]}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "stop": [null]}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "stop": ["", 5]}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "stream": 1}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "stream": "true"}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "stream_options": 1}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "stream_options": {"usage": true}}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "stream_options": {"include_usage": 1}}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "user": 5}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 9, "max_tokens": 0}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "user": 5, "stream": 1}
+request POST /v1/chat/completions {"model": "other", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "other", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "seed": -1}
+request POST /v1/completions {"model": "`x`\"", "prompt": "hi", "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 90}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 87}
+request POST /v1/completions {"model": "small", "prompt": "hi", "temperature": 0, "max_tokens": 95}
+request POST /v1/completions {"model": "small", "prompt": "ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ", "temperature": 0, "max_tokens": 1}
+state
+step
+
+# Good answers. Whole numbers can have a point or an exponent.
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 86}
+cancel 9999
+state
+run
+request POST /v1/chat/completions {"model":"small","messages":[{"role":"user","content":"hi"}],"temperature":0.0,"max_tokens":2.0,"top_k":1e1,"seed":-0.0,"model":"small"}
+run
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": null, "max_tokens": null, "top_p": null, "top_k": null, "stop": null, "stream": null, "stream_options": null, "user": null, "seed": null, "repetition_penalty": null}
+run
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": [{"type": "text", "text": "h"}, {"type": "text", "text": "i"}]}], "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": []}], "temperature": 0, "max_tokens": 2}
+request POST /v1/completions {"model": "small", "prompt": "", "temperature": 0, "max_tokens": 2}
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "soung?"}, {"role": "assistant", "content": "ka日"}, {"role": "user", "content": "<|end|>\n\"x\"\\"}], "temperature": 0, "max_tokens": 12}
+run
+
+# Streams.
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 6, "stream": true}
+run
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 1, "max_tokens": 6, "stream": true, "stream_options": {"include_usage": true}, "seed": 4}
+run
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "stream": true, "stream_options": {"include_usage": false}}
+request POST /v1/completions {"model": "small", "prompt": "hi", "temperature": 0, "max_tokens": 5, "stream": true, "stream_options": {}}
+request POST /v1/completions {"model": "small", "prompt": "hi", "temperature": 1.5, "max_tokens": 5, "stream": true, "stream_options": {"include_usage": true}, "seed": 6}
+run
+request POST /v1/chat/completions {"model": "small", "messages": [{"role": "user", "content": "hi"}], "temperature": 0, "max_tokens": 2, "stream": false, "stream_options": {"include_usage": true}}
+run
+
+# Stop strings, streamed and not.
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": " vé", "stream": true}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": " vé"}
+run
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": "vé", "stream": true}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": "vé"}
+run
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": "fém", "stream": true}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": "fém"}
+run
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": "é", "stream": true}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": "é"}
+run
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": "beax", "stream": true}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": "beax"}
+run
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": [" beax", "otionx"], "stream": true}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": [" beax", "otionx"]}
+run
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": ["otion", "ti"], "stream": true}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": ["otion", "ti"]}
+run
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": ["ment", "b"], "stream": true}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": ["ment", "b"]}
+run
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": " bea vé", "stream": true}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": " bea vé"}
+run
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": "日", "stream": true}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": "日"}
+run
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 6, "messages": [{"role": "user", "content": "hi"}], "stop": ["ément", "x", "y", "z"]}
+run

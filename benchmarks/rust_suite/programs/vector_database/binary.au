@@ -1,0 +1,238 @@
+# Little-endian integers, varints, strings, packed bits and the CRC-32 of a
+# file's parts, SPEC.md section 9.
+from faults import Fault
+
+SIGN: uint64 = 0x8000000000000000
+
+
+# The checksum.
+
+
+def crc_table() -> list[uint32]:
+    ensures len(result) == 256
+    mut table: list[uint32] = []
+    for byte in range(256):
+        invariant len(table) == byte
+        mut value = byte as uint32
+        for _ in range(8):
+            if value & 1 == 1:
+                value = (value >> 1) ^ 0xEDB88320
+            else:
+                value = value >> 1
+        table.append(value)
+    return table
+
+
+CRC_TABLE: list[uint32] = crc_table()
+
+
+public def crc32(data: Span[uint8], seed: uint32) -> uint32:
+    """The CRC-32 of `data`, continued from `seed`, which is 0 at the start."""
+    mut state = seed ^ 0xFFFFFFFF
+    for byte in data:
+        state = (state >> 8) ^ CRC_TABLE[((state ^ (byte as uint32)) & 0xFF) as int64]
+    return state ^ 0xFFFFFFFF
+
+
+# Bit patterns.
+
+
+public def bits_of(value: int64) -> uint64:
+    """The two's complement bits of a signed integer."""
+    if value >= 0:
+        return value as uint64
+    return ((value + 1 + 9223372036854775807) as uint64) | SIGN
+
+
+public def signed(value: uint64) -> int64:
+    """The signed integer with these two's complement bits."""
+    if value < SIGN:
+        return value as int64
+    return ((value - SIGN) as int64) - 9223372036854775807 - 1
+
+
+public def zigzag(value: int64) -> uint64:
+    """Small numbers of either sign as small unsigned ones."""
+    return bits_of(value.wrapping_shl(1) ^ (value >> 63))
+
+
+public def from_zigzag(value: uint64) -> int64:
+    return signed(value >> 1) ^ -signed(value & 1)
+
+
+# Writing.
+
+
+public def append_u16(data: mut list[uint8], value: int64):
+    data.append((value & 0xFF) as uint8)
+    data.append(((value >> 8) & 0xFF) as uint8)
+
+
+public def append_u32(data: mut list[uint8], value: int64):
+    data.append((value & 0xFF) as uint8)
+    data.append(((value >> 8) & 0xFF) as uint8)
+    data.append(((value >> 16) & 0xFF) as uint8)
+    data.append(((value >> 24) & 0xFF) as uint8)
+
+
+public def append_i32(data: mut list[uint8], value: int32):
+    """A signed integer in two's complement."""
+    append_u32(data, (value as int64) & 0xFFFFFFFF)
+
+
+public def append_varint(data: mut list[uint8], value: uint64):
+    """Seven bits a byte, the low ones first."""
+    mut rest = value
+    while rest >= 128:
+        data.append(((rest & 127) | 128) as uint8)
+        rest = rest >> 7
+    data.append(rest as uint8)
+
+
+public def append_count(data: mut list[uint8], value: int64):
+    """A number that is not negative, as a varint."""
+    requires value >= 0
+    append_varint(data, value as uint64)
+
+
+public def append_string(data: mut list[uint8], text: str):
+    """The length in bytes, and the bytes."""
+    bytes = text.to_bytes()
+    append_count(data, len(bytes))
+    data.extend(bytes)
+
+
+public def append_bits(data: mut list[uint8], bits: list[bool]):
+    """One bit for each value, the lowest bit of a byte first."""
+    mut open: uint8 = 0
+    mut used = 0
+    for bit in bits:
+        invariant 0 <= used and used < 8
+        if bit:
+            open = open | ((1 as uint8) << (used as uint8))
+        used += 1
+        if used == 8:
+            data.append(open)
+            open = 0
+            used = 0
+    if used > 0:
+        data.append(open)
+
+
+# Reading.
+
+
+public class Cursor:
+    """A position in bytes that may be damaged. A read past the end is
+    `Corrupt`."""
+    public data: list[uint8]
+    public at: int64
+
+    public def left(self) -> int64:
+        return len(self.data) - self.at
+
+    def need(self, size: int64) -> Result[None, Fault]:
+        """Checks that `size` more bytes are there."""
+        if size < 0 or size > self.left():
+            return Result.Err(Fault.Corrupt)
+        return Result.Ok(None)
+
+    public def byte(mut self) -> Result[int64, Fault]:
+        try self.need(1)
+        value = self.data[self.at] as int64
+        self.at += 1
+        return Result.Ok(value)
+
+    public def u16(mut self) -> Result[int64, Fault]:
+        low = try self.byte()
+        high = try self.byte()
+        return Result.Ok(low + high * 256)
+
+    public def u32(mut self) -> Result[int64, Fault]:
+        try self.need(4)
+        value = u32_at(self.data, self.at)
+        self.at += 4
+        return Result.Ok(value)
+
+    public def i32(mut self) -> Result[int32, Fault]:
+        bits = try self.u32()
+        if bits >= 2147483648:
+            return Result.Ok((bits - 4294967296) as int32)
+        return Result.Ok(bits as int32)
+
+    public def varint(mut self) -> Result[uint64, Fault]:
+        """At most 64 bits, so at most ten bytes."""
+        mut value: uint64 = 0
+        mut shift: uint64 = 0
+        while true:
+            byte = (try self.byte()) as uint64
+            if shift > 63 or (shift == 63 and byte > 1):
+                return Result.Err(Fault.Corrupt)
+            value = value | (byte & 127).wrapping_shl(shift)
+            if byte < 128:
+                return Result.Ok(value)
+            shift += 7
+
+    public def count(mut self) -> Result[int64, Fault]:
+        """A varint that fits a signed integer."""
+        ensures match result:
+            case Result.Ok(value): value >= 0
+            case Result.Err(_): true
+        value = try self.varint()
+        if value >= SIGN:
+            return Result.Err(Fault.Corrupt)
+        return Result.Ok(value as int64)
+
+    public def size(mut self) -> Result[int64, Fault]:
+        """A count of things that take a byte or more each, so that a damaged
+        one cannot ask for more memory than the file has."""
+        ensures match result:
+            case Result.Ok(value): value >= 0
+            case Result.Err(_): true
+        value = try self.count()
+        if value > self.left():
+            return Result.Err(Fault.Corrupt)
+        return Result.Ok(value)
+
+    public def zigzag(mut self) -> Result[int64, Fault]:
+        return Result.Ok(from_zigzag(try self.varint()))
+
+    public def string(mut self) -> Result[str, Fault]:
+        size = try self.size()
+        match own str.from_bytes(try self.take(size)):
+            case Result.Ok(text):
+                return Result.Ok(text)
+            case Result.Err(_):
+                return Result.Err(Fault.Corrupt)
+
+    public def bits(mut self, count: int64) -> Result[list[bool], Fault]:
+        """What `append_bits` wrote for `count` values."""
+        if count < 0 or count // 8 > self.left():
+            return Result.Err(Fault.Corrupt)
+        data = try self.take((count + 7) // 8)
+        mut found = list[bool].with_capacity(count)
+        for i in range(count):
+            found.append((data[i // 8] >> ((i % 8) as uint8)) & 1 == 1)
+        return Result.Ok(found)
+
+    public def flag(mut self) -> Result[bool, Fault]:
+        """A byte that is 0 or 1."""
+        value = try self.byte()
+        if value > 1:
+            return Result.Err(Fault.Corrupt)
+        return Result.Ok(value == 1)
+
+    public def take(mut self, size: int64) -> Result[list[uint8], Fault]:
+        try self.need(size)
+        start = self.at
+        self.at += size
+        return Result.Ok(self.data[start:start + size])
+
+
+public def u32_at(data: list[uint8], at: int64) -> int64:
+    ensures 0 <= result and result <= 4294967295
+    return (
+        (data[at] as int64) + (data[at + 1] as int64) * 256 + (
+            data[at + 2] as int64
+        ) * 65536 + (data[at + 3] as int64) * 16777216
+    )

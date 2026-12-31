@@ -1,0 +1,191 @@
+# The types of operators and built-in functions, SPEC.md section 3, and the
+# errors of their operands.
+from faults import Fault
+from faults import Place
+from faults import counted
+from faults import fail
+from typed import Dimensions
+
+LARGEST_TENSOR: int64 = 16777216
+
+
+public def elements_of(dims: list[int64], dimensions: Dimensions) -> int64:
+    """The number of elements of a type, or one more than the largest tensor
+    has if there are too many."""
+    ensures result <= 16777217
+    mut count = 1
+    for dim in dims:
+        invariant 1 <= count and count <= 16777216
+        size = dimensions.sizes[dim]
+        if size < 1 or size > LARGEST_TENSOR // count:
+            return LARGEST_TENSOR + 1
+        count = count * size
+        if count > LARGEST_TENSOR or count < 1:
+            return LARGEST_TENSOR + 1
+    return count
+
+
+public def check_size(
+    dims: list[int64],
+    dimensions: Dimensions,
+    place: Place,
+) -> Result[None, Fault]:
+    if elements_of(dims, dimensions) > LARGEST_TENSOR:
+        return fail(place, f"a tensor has more than {LARGEST_TENSOR} elements")
+    return Result.Ok(None)
+
+
+def has_all(whole: list[int64], part: list[int64]) -> bool:
+    """Whether every dimension of `part` is in `whole`."""
+    for dim in part:
+        if not whole.contains(dim):
+            return false
+    return true
+
+
+public def matched(
+    left: list[int64],
+    right: list[int64],
+    dimensions: Dimensions,
+    place: Place,
+) -> Result[list[int64], Fault]:
+    """The type of an operation on each element of two tensors."""
+    if has_all(left, right):
+        return Result.Ok(left.copy())
+    if has_all(right, left):
+        return Result.Ok(right.copy())
+    first = dimensions.text(left)
+    second = dimensions.text(right)
+    return fail(place, f"{first} and {second} do not match")
+
+
+public def distinct(
+    dims: own list[int64],
+    dimensions: Dimensions,
+    place: Place,
+) -> Result[list[int64], Fault]:
+    """The type itself, if it names no dimension twice."""
+    for i in range(len(dims)):
+        if dims[:i].contains(dims[i]):
+            name = dimensions.names[dims[i]].clone()
+            return fail(place, f"dimension `{name}` would be repeated")
+    return Result.Ok(dims)
+
+
+public def product(
+    left: list[int64],
+    right: list[int64],
+    dimensions: Dimensions,
+    place: Place,
+) -> Result[list[int64], Fault]:
+    """The type of `left @ right`."""
+    rank = len(left)
+    count = len(right)
+    first = dimensions.text(left)
+    second = dimensions.text(right)
+    if rank < 2 or count < 2:
+        return fail(
+            place,
+            f"`@` needs two dimensions on each side, not {first} and {second}",
+        )
+    if left[rank - 1] != right[count - 2]:
+        return fail(
+            place,
+            f"`@` needs the last of {first} to be the second to last of {second}",
+        )
+    if count > 2 and left[:rank - 2] != right[:count - 2]:
+        return fail(
+            place,
+            f"`@` needs the same leading dimensions in {first} and {second}",
+        )
+    mut dims = left[:rank - 1]
+    dims.append(right[count - 1])
+    return distinct(dims, dimensions, place)
+
+
+public def reshaped(
+    old: list[int64],
+    new: list[int64],
+    dimensions: Dimensions,
+    place: Place,
+) -> Result[None, Fault]:
+    before = elements_of(old, dimensions)
+    after = elements_of(new, dimensions)
+    if before != after:
+        first = f"{dimensions.text(old)} has {before} elements"
+        return fail(place, f"{first} and {dimensions.text(new)} has {after}")
+    return Result.Ok(None)
+
+
+public def renamed(
+    old: list[int64],
+    new: list[int64],
+    dimensions: Dimensions,
+    place: Place,
+) -> Result[None, Fault]:
+    if len(old) != len(new):
+        wanted = counted(len(old), "dimension")
+        return fail(place, f"`rename` needs {wanted}, not {len(new)}")
+    for i in range(len(old)):
+        before = dimensions.sizes[old[i]]
+        after = dimensions.sizes[new[i]]
+        if before != after:
+            first = f"`{dimensions.names[old[i]]}` has size {before}"
+            second = f"`{dimensions.names[new[i]]}` has size {after}"
+            return fail(place, f"{first} and {second}")
+    return Result.Ok(None)
+
+
+public def expanded(
+    old: list[int64],
+    new: list[int64],
+    dimensions: Dimensions,
+    place: Place,
+) -> Result[None, Fault]:
+    if not has_all(new, old):
+        first = dimensions.text(old)
+        return fail(place, f"{first} does not expand to {dimensions.text(new)}")
+    return Result.Ok(None)
+
+
+public def gathered(
+    table: list[int64],
+    positions: list[int64],
+    dimensions: Dimensions,
+    place: Place,
+) -> Result[list[int64], Fault]:
+    if table.is_empty():
+        return fail(place, "`gather` needs a table with a dimension")
+    return distinct(positions + table[1:], dimensions, place)
+
+
+public def convolved(
+    images: list[int64],
+    filters: list[int64],
+    dimensions: Dimensions,
+    place: Place,
+) -> Result[None, Fault]:
+    """Whether two tensors can be the arguments of `conv`."""
+    first = dimensions.text(images)
+    second = dimensions.text(filters)
+    if len(images) != 4 or len(filters) != 4:
+        return fail(
+            place,
+            f"`conv` needs four dimensions on each side, not {first} and {second}",
+        )
+    if images[1] != filters[1]:
+        return fail(
+            place,
+            f"`conv` needs the same second dimension in {first} and {second}",
+        )
+    return Result.Ok(None)
+
+
+public def windows(size: int64, filter: int64, stride: int64, pad: int64) -> int64:
+    """How many places a filter takes along one axis of an image."""
+    requires stride >= 1
+    ensures result >= 0
+    room = size + 2 * pad - filter
+    if room < 0:
+        return 0
+    return room // stride + 1

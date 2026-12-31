@@ -1,0 +1,156 @@
+# The shape of a model, which its weight file keeps as text, SPEC.md section 4.
+from faults import Fault
+
+LARGEST = 1000000
+
+SIZES: list[str] = [
+    "vocab",
+    "dim",
+    "layers",
+    "heads",
+    "kv_heads",
+    "hidden",
+    "context",
+]
+
+
+public class Config:
+    public name: str
+    public vocab: int64
+    # The width of a token's vector.
+    public dim: int64
+    public layers: int64
+    public heads: int64
+    # The heads of keys and values. Several query heads can share one.
+    public kv_heads: int64
+    # The width of the feed-forward part.
+    public hidden: int64
+    # The most tokens of one request.
+    public context: int64
+    public rope_base: float64
+    public norm_eps: float64
+
+    public def head_size(self) -> int64:
+        return self.dim // self.heads
+
+    public def kv_size(self) -> int64:
+        """The width of all keys of a token."""
+        return self.head_size() * self.kv_heads
+
+    public def copied(self) -> Config:
+        return Config(
+            name=self.name.clone(),
+            vocab=self.vocab,
+            dim=self.dim,
+            layers=self.layers,
+            heads=self.heads,
+            kv_heads=self.kv_heads,
+            hidden=self.hidden,
+            context=self.context,
+            rope_base=self.rope_base,
+            norm_eps=self.norm_eps,
+        )
+
+    public def size_text(self) -> str:
+        """The sizes as a script prints them."""
+        values = self.sizes()
+        return " ".join([f"{SIZES[i]}={values[i]}" for i in range(len(SIZES))])
+
+    def sizes(self) -> list[int64]:
+        """The numbers in the order of `SIZES`."""
+        return [
+            self.vocab,
+            self.dim,
+            self.layers,
+            self.heads,
+            self.kv_heads,
+            self.hidden,
+            self.context,
+        ]
+
+    public def metadata(self) -> dict[str, str]:
+        """The configuration as the weight file keeps it."""
+        mut found: dict[str, str] = {
+            "format": "pt",
+            "name": self.name.clone(),
+            "rope_base": "10000.0",
+            "norm_eps": "0.00001",
+        }
+        values = self.sizes()
+        for i, key in enumerate(SIZES):
+            found[key.clone()] = values[i].to_string()
+        return found
+
+
+public def new_config(
+    name: str,
+    sizes: list[int64],
+    rope_base: float64,
+    norm_eps: float64,
+) -> Result[Config, Fault]:
+    """Checks the numbers, which are in the order of `SIZES`."""
+    if name.byte_len() == 0 or len(sizes) != 7:
+        return Result.Err(Fault.Config)
+    for size in sizes:
+        if size < 1 or size > LARGEST:
+            return Result.Err(Fault.Config)
+    dim = sizes[1]
+    heads = sizes[3]
+    kv_heads = sizes[4]
+    if dim < 1 or heads < 1 or kv_heads < 1:
+        return Result.Err(Fault.Config)
+    if dim % heads != 0 or heads % kv_heads != 0 or dim // heads % 2 != 0:
+        return Result.Err(Fault.Config)
+    if not (rope_base > 0.0 and norm_eps > 0.0):
+        return Result.Err(Fault.Config)
+    return Result.Ok(
+        Config(
+            name=name.clone(),
+            vocab=sizes[0],
+            dim=dim,
+            layers=sizes[2],
+            heads=heads,
+            kv_heads=kv_heads,
+            hidden=sizes[5],
+            context=sizes[6],
+            rope_base=rope_base,
+            norm_eps=norm_eps,
+        )
+    )
+
+
+public def read_config(metadata: dict[str, str]) -> Result[Config, Fault]:
+    """Reads the configuration out of a weight file's metadata."""
+    mut sizes: list[int64] = []
+    for key in SIZES:
+        sizes.append(try whole_number(try text_of(metadata, key)))
+    rope_base = try real_number(try text_of(metadata, "rope_base"))
+    norm_eps = try real_number(try text_of(metadata, "norm_eps"))
+    return new_config(try text_of(metadata, "name"), sizes, rope_base, norm_eps)
+
+
+def text_of(metadata: dict[str, str], key: str) -> Result[str, Fault]:
+    match metadata.lookup(key):
+        case Lookup.Found(text):
+            return Result.Ok(text.clone())
+        case Lookup.Missing:
+            return Result.Err(Fault.Config)
+
+
+def whole_number(text: str) -> Result[int64, Fault]:
+    for byte in text.to_bytes():
+        if byte < 48 or byte > 57:
+            return Result.Err(Fault.Config)
+    match parse_int64(text):
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err(Fault.Config)
+
+
+def real_number(text: str) -> Result[float64, Fault]:
+    match parse_float64(text):
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err(Fault.Config)

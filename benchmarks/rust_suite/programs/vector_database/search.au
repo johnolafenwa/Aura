@@ -1,0 +1,143 @@
+# Finds the closest points of a collection, SPEC.md section 8.
+import filters
+from collection import Collection
+from filters import Filter
+from hnsw import Hnsw
+from ivf import Ivf
+from nearest import Near
+from nearest import closest_of
+from planner import Method
+from points import Points
+from quantizer import Quantizer
+
+
+public class Settings:
+    """The numbers of a search."""
+    # 1 to 10,000.
+    public limit: int64
+    # How many points an HNSW walk keeps.
+    public width: int64
+    # How many IVF lists are read.
+    public probe: int64
+    # How many times the limit is ranked by exact keys after the codes.
+    public oversample: int64
+
+
+public def run(
+    collection: Collection,
+    method: Method,
+    vector: list[int32],
+    filter: Filter | None,
+    settings: Settings,
+) -> list[Near]:
+    """The closest points that pass the filter, best first."""
+    requires settings.limit >= 1
+    view points = collection.points
+    match method:
+        case Method.Exact:
+            return closest_in(points, matching(points, filter), vector, settings.limit)
+        case Method.Filter:
+            if filter is None:
+                return []
+            candidates = filters.candidates(filter, points, collection.indexes)
+            slots = [
+                slot for slot in candidates if filters.passes(filter, points, slot)
+            ]
+            return closest_in(points, slots, vector, settings.limit)
+        case Method.Quantized:
+            view quantizer = collection.quantizer
+            if quantizer is None:
+                return []
+            slots = matching(points, filter)
+            return closest_by_codes(points, quantizer, slots, vector, settings)
+        case Method.Ivf:
+            view index = collection.ivf
+            if index is None:
+                return []
+            slots = probe_lists(points, index, vector, filter, settings)
+            view quantizer = collection.quantizer
+            if quantizer is None:
+                return closest_in(points, slots, vector, settings.limit)
+            return closest_by_codes(points, quantizer, slots, vector, settings)
+        case Method.Hnsw:
+            view index = collection.hnsw
+            if index is None:
+                return []
+            return walk_graph(points, index, vector, filter, settings)
+
+
+def matching(points: Points, filter: Filter | None) -> list[int64]:
+    """The live slots whose points pass the filter."""
+    return [
+        slot for slot in range(points.slots()) if filters.passes(filter, points, slot)
+    ]
+
+
+def closest_in(
+    points: Points,
+    slots: list[int64],
+    vector: list[int32],
+    limit: int64,
+) -> list[Near]:
+    """The closest of some points by their exact keys."""
+    requires limit >= 1
+    ensures len(result) <= limit
+    mut best = closest_of(limit)
+    for slot in slots:
+        invariant best.limit == limit and len(best.found) <= limit
+        best.offer(points.near(slot, vector))
+    return best.found.copy()
+
+
+def closest_by_codes(
+    points: Points,
+    quantizer: Quantizer,
+    slots: list[int64],
+    vector: list[int32],
+    settings: Settings,
+) -> list[Near]:
+    """Ranks some points by codes, and the best of those by exact keys."""
+    requires settings.limit >= 1
+    ensures len(result) <= settings.limit
+    codes = quantizer.codes_of(vector)
+    rough = max(settings.limit * settings.oversample, 1)
+    mut best = closest_of(rough)
+    for slot in slots:
+        invariant best.limit == rough and len(best.found) <= rough
+        best.offer(quantizer.near(points, slot, codes))
+    kept = [near.slot for near in best.found]
+    return closest_in(points, kept, vector, settings.limit)
+
+
+def probe_lists(
+    points: Points,
+    index: Ivf,
+    vector: list[int32],
+    filter: Filter | None,
+    settings: Settings,
+) -> list[int64]:
+    """The points that pass in the lists around a query. It reads more lists
+    than asked when there are too few points."""
+    mut found: list[int64] = []
+    mut read = 0
+    for number in index.order(vector):
+        if read >= settings.probe and len(found) >= settings.limit:
+            break
+        for slot in index.lists[number]:
+            if filters.passes(filter, points, slot):
+                found.append(slot)
+        read += 1
+    return found
+
+
+def walk_graph(
+    points: Points,
+    index: Hnsw,
+    vector: list[int32],
+    filter: Filter | None,
+    settings: Settings,
+) -> list[Near]:
+    requires settings.limit >= 1
+    width = max(settings.width, settings.limit)
+    found = index.search(points, vector, width, filter)
+    return found[0:min(len(found), settings.limit)]

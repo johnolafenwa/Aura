@@ -1,0 +1,78 @@
+# The tokens of a source, read from left to right by the parser.
+from faults import Fault
+from faults import Place
+from faults import fail
+from syntax import Name
+from words import Kind
+from words import Token
+
+
+public class Reader:
+    found: list[Token]
+    # Always below `len(found)`, which ends with an `End`.
+    at: int64
+
+    public def peek(self) -> Kind:
+        return self.found[self.at].kind
+
+    public def place(self) -> Place:
+        return self.found[self.at].place
+
+    public def step(mut self):
+        """Moves past a token. The last one, `End`, stays."""
+        if self.at + 1 < len(self.found):
+            self.at += 1
+
+    public def take(mut self) -> Token:
+        """The next token, which the reader moves past."""
+        view token = self.found[self.at]
+        taken = Token(
+            kind=token.kind,
+            text=token.text.clone(),
+            place=token.place,
+            value=token.value,
+            whole=token.whole,
+        )
+        self.step()
+        return taken
+
+    public def next_whole(self) -> int64:
+        """The value of the next token if it is a whole number, and else -1."""
+        return self.found[self.at].whole
+
+    public def is_next(self, text: str) -> bool:
+        """Whether the next token is this symbol or keyword."""
+        kind = self.peek()
+        if kind != Kind.Symbol and kind != Kind.Keyword:
+            return false
+        return self.found[self.at].text == text
+
+    public def accept(mut self, text: str) -> bool:
+        """Takes the next token if it is this symbol or keyword."""
+        if not self.is_next(text):
+            return false
+        self.step()
+        return true
+
+    public def expect(mut self, text: str) -> Result[None, Fault]:
+        if self.accept(text):
+            return Result.Ok(None)
+        return self.fail_at(f"`{text}`")
+
+    public def fail_at[T](self, wanted: str) -> Result[T, Fault]:
+        """The error for a next token that does not fit."""
+        mut found = "end of program"
+        if self.peek() != Kind.End:
+            found = f"`{self.found[self.at].text}`"
+        return fail(self.place(), f"expected {wanted}, found {found}")
+
+    public def name(mut self) -> Result[Name, Fault]:
+        if self.peek() != Kind.Name:
+            return self.fail_at("a name")
+        token = self.take()
+        return Result.Ok(Name(text=token.text, place=token.place))
+
+
+public def new_reader(tokens: own list[Token]) -> Reader:
+    requires len(tokens) > 0
+    return Reader(found=tokens, at=0)

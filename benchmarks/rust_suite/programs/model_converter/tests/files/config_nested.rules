@@ -1,0 +1,1 @@
+slice "cube" axis 0 from 0 to config "nested"

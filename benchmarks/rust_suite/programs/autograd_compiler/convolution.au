@@ -1,0 +1,108 @@
+# Two-dimensional convolution and its two gradients. All of them go over the
+# same pairs of image and filter elements.
+from elementwise import fill
+
+
+public enum Part:
+    """What is computed from the other two."""
+    Result
+    Images
+    Filters
+
+
+public class Convolution:
+    # Where the tensors are.
+    public images: int64
+    public filters: int64
+    public result: int64
+    # [images, channels, rows, columns]
+    public image_sizes: list[int64]
+    # [filters, channels, rows, columns]
+    public filter_sizes: list[int64]
+    # [images, filters, rows, columns]
+    public result_sizes: list[int64]
+    public stride: int64
+    public pad: int64
+
+    public def run(self, memory: mut list[float32], part: Part):
+        """Computes one part from the others."""
+        view sizes = self.result_sizes
+        match part:
+            case Part.Result:
+                pass
+            case Part.Images:
+                view shape = self.image_sizes
+                count = shape[0] * shape[1] * shape[2] * shape[3]
+                fill(memory, self.images, count, 0.0)
+            case Part.Filters:
+                view shape = self.filter_sizes
+                count = shape[0] * shape[1] * shape[2] * shape[3]
+                fill(memory, self.filters, count, 0.0)
+        mut at = self.result
+        for image in range(sizes[0]):
+            for filter in range(sizes[1]):
+                for row in range(sizes[2]):
+                    for column in range(sizes[3]):
+                        self.window(memory, part, image, filter, row, column, at)
+                        at += 1
+
+    def window(
+        self,
+        memory: mut list[float32],
+        part: Part,
+        image: int64,
+        filter: int64,
+        row: int64,
+        column: int64,
+        at: int64,
+    ):
+        """The work for one element of the result, which is at `at`."""
+        channels = self.image_sizes[1]
+        rows = self.image_sizes[2]
+        columns = self.image_sizes[3]
+        height = self.filter_sizes[2]
+        width = self.filter_sizes[3]
+        top = row * self.stride - self.pad
+        left = column * self.stride - self.pad
+        # The part of the filter that is within the image.
+        first_row = max(0, -top)
+        last_row = min(height, rows - top)
+        first = max(0, -left)
+        count = min(width, columns - left) - first
+        value = memory[at]
+        mut total: float32 = 0.0
+        for channel in range(channels):
+            corner = self.images + (image * channels + channel) * rows * columns
+            start = self.filters + (filter * channels + channel) * height * width
+            for y in range(first_row, last_row):
+                pixels = corner + (top + y) * columns + left + first
+                weights = start + y * width + first
+                match part:
+                    case Part.Result:
+                        total += product(memory, pixels, weights, count)
+                    case Part.Images:
+                        add_scaled(memory, weights, value, pixels, count)
+                    case Part.Filters:
+                        add_scaled(memory, pixels, value, weights, count)
+        if part == Part.Result:
+            memory[at] = total
+
+
+def product(memory: list[float32], a: int64, b: int64, count: int64) -> float32:
+    mut total: float32 = 0.0
+    for i in range(count):
+        total += memory[a + i] * memory[b + i]
+    return total
+
+
+def add_scaled(
+    memory: mut list[float32],
+    x: int64,
+    scale: float32,
+    to: int64,
+    count: int64,
+):
+    """Adds a multiple of the elements at `x` to those at `to`."""
+    for i in range(count):
+        part = scale * memory[x + i]
+        memory[to + i] += part

@@ -1,0 +1,188 @@
+# A graph with its memory, and the commands that work on it, SPEC.md section 11.
+# Every error is the text that follows `error: `.
+import executor
+import figures
+import gradient
+import graph_text
+import optimizer
+import planner
+import shapes
+import training
+from executor import Machine
+from faults import counted
+from figures import MODULUS
+from graph import Graph
+
+
+public class Workbench:
+    graph: Graph
+    machine: Machine
+    # Whether a pass changed the graph.
+    is_changed: bool
+    is_differentiated: bool
+
+    def input(self, name: str) -> Result[int64, str]:
+        """The node of an input."""
+        names = self.graph.input_names()
+        for i in range(len(names)):
+            if names[i] == name:
+                return Result.Ok(i)
+        return Result.Err(f"unknown input `{name}`")
+
+    public def text(self) -> str:
+        return graph_text.text(self.graph)
+
+    public def plan_text(self) -> str:
+        return planner.text(planner.plan(self.graph), self.graph)
+
+    public def size(self) -> int64:
+        """The number of nodes."""
+        return len(self.graph.nodes)
+
+    # Changing the graph.
+
+    public def can_differentiate(self, names: list[str]) -> Result[None, str]:
+        """Whether `differentiated` may be called for these inputs."""
+        if self.is_changed:
+            return Result.Err("the graph is already optimized")
+        if self.is_differentiated:
+            return Result.Err("the graph is already differentiated")
+        value = self.graph.outputs[0].node
+        if not self.graph.nodes[value].shape.is_empty():
+            return Result.Err("the value must have type []")
+        for name in names:
+            _ = try self.input(name)
+        return Result.Ok(None)
+
+    # Setting and showing values.
+
+    public def set(mut self, name: str, values: list[float32]) -> Result[str, str]:
+        id = try self.input(name)
+        needed = self.graph.nodes[id].size()
+        if len(values) != needed:
+            wanted = counted(needed, "value")
+            return Result.Err(f"`{name}` needs {wanted}, not {len(values)}")
+        self.machine.write(id, values)
+        return Result.Ok("")
+
+    public def fill(
+        mut self,
+        name: str,
+        seed: int64,
+        low: float64,
+        high: float64,
+    ) -> Result[str, str]:
+        requires 0 <= seed and seed < MODULUS
+        id = try self.input(name)
+        count = max(self.graph.nodes[id].size(), 0)
+        self.machine.write(id, figures.filled(count, seed, low, high))
+        return Result.Ok("")
+
+    public def show(self, name: str) -> Result[str, str]:
+        id = try self.input(name)
+        return Result.Ok(self.printed(name, id))
+
+    def printed(self, label: str, id: int64) -> str:
+        """A label with the shape of a node, and its values in rows."""
+        view shape = self.graph.nodes[id].shape
+        mut width = 1
+        if not shape.is_empty():
+            width = shape[-1]
+        values = self.machine.values(id)
+        mut lines = [f"{label} {shapes.text(shape)}\n"]
+        for row in range(len(values) // max(width, 1)):
+            start = row * width
+            texts = [figures.fixed(value, 4) for value in values[start:start + width]]
+            lines.append("  " + " ".join(texts) + "\n")
+        return "".join(lines)
+
+    # Running.
+
+    public def run(mut self) -> Result[str, str]:
+        """Runs once and prints the outputs."""
+        _ = try self.machine.run(self.graph)
+        mut text = ""
+        for output in self.graph.outputs:
+            text += self.printed(output.label, output.node)
+        return Result.Ok(text)
+
+    public def train(mut self, steps: int64, rate: float32) -> Result[str, str]:
+        """Trains all inputs that have gradients and prints some losses."""
+        if not self.is_differentiated:
+            return Result.Err("the graph is not differentiated")
+        slopes = training.slopes(self.graph)
+        mut text = ""
+        for step in range(1, steps + 1):
+            loss = try training.train_step(self.machine, self.graph, slopes, rate)
+            if step == 1 or step % 10 == 0 or step == steps:
+                text += f"step {step} loss={figures.fixed(loss, 4)}\n"
+        return Result.Ok(text)
+
+    public def check(mut self, name: str) -> Result[str, str]:
+        """Compares the gradient of an input with differences."""
+        id = try self.input(name)
+        for slope in training.slopes(self.graph):
+            if slope.input == id:
+                checked = try training.check_gradient(self.machine, self.graph, slope)
+                counts = f"elements={checked.elements} bad={checked.bad}"
+                return Result.Ok(f"check {name} {counts}\n")
+        return Result.Err("the graph is not differentiated")
+
+
+public def new_workbench(graph: own Graph) -> Workbench:
+    """A lowered graph, whose inputs are zeros."""
+    machine = executor.new_machine(graph)
+    return Workbench(
+        graph=graph,
+        machine=machine,
+        is_changed=false,
+        is_differentiated=false,
+    )
+
+
+public def differentiated(old: own Workbench, names: list[str]) -> Workbench:
+    """Adds the gradients for these inputs, or for all if there are none."""
+    mut wanted = names.copy()
+    if wanted.is_empty():
+        wanted = old.graph.input_names()
+    graph = gradient.differentiate(old.graph, wanted)
+    machine = executor.moved(old.machine, graph)
+    return Workbench(
+        graph=graph,
+        machine=machine,
+        is_changed=false,
+        is_differentiated=true,
+    )
+
+
+public class Changed:
+    public workbench: Workbench
+    # What the command prints.
+    public report: str
+
+
+public def passed(old: own Workbench, name: str) -> Changed:
+    """Runs one pass."""
+    done = optimizer.run_pass(name, old.graph)
+    counts = f"changed={done.changed} nodes={len(done.graph.nodes)}"
+    machine = executor.moved(old.machine, done.graph)
+    workbench = Workbench(
+        graph=done.graph,
+        machine=machine,
+        is_changed=true,
+        is_differentiated=old.is_differentiated,
+    )
+    return Changed(workbench=workbench, report=f"pass {name} {counts}\n")
+
+
+public def optimized(old: own Workbench) -> Changed:
+    """Runs all passes."""
+    done = optimizer.optimize(old.graph)
+    machine = executor.moved(old.machine, done.graph)
+    workbench = Workbench(
+        graph=done.graph,
+        machine=machine,
+        is_changed=true,
+        is_differentiated=old.is_differentiated,
+    )
+    return Changed(workbench=workbench, report=done.report)

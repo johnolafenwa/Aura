@@ -1,0 +1,169 @@
+> plan "layers.safetensors" to "fuse.safetensors" rules "fuse.rules" config "sizes.json"
+file fuse.safetensors 1200
+  cube f32 4x2x3 <- transpose(cube)
+  h.1.qkv f32 6x16 <- transpose(join(0, layers.0.q, layers.0.k, layers.0.v))
+  h.2.qkv f32 6x16 <- transpose(join(0, layers.1.q, layers.1.k, layers.1.v))
+  norms f32 2x5 <- stack(norm.0, norm.1)
+tensors=4 files=1 bytes=1200 fallback=0
+> convert "layers.safetensors" to "fuse.safetensors" rules "fuse.rules" config "sizes.json"
+tensors=4 files=1 bytes=1200 clipped=0 fallback=0
+> check "fuse.safetensors"
+fuse.safetensors bytes=1200 crc32=4329379d
+ok tensors=4 files=1 sealed=no
+> convert "fuse.safetensors" to "apart.safetensors" rules "apart.rules" config "sizes.json"
+tensors=9 files=1 bytes=1536 clipped=0 fallback=0
+> check "apart.safetensors"
+apart.safetensors bytes=1536 crc32=21d18eae
+ok tensors=9 files=1 sealed=no
+> diff "apart.safetensors" "layers.safetensors"
+only in second: extra
+same=9 different=0 only_first=0 only_second=1 keys=0
+> plan "layers.safetensors" to "deep.safetensors" rules "deep.rules" config "sizes.json"
+file deep.safetensors 768
+  cube.0 f32 3x4 <- pick(cube, 0)
+  cube.1 f32 3x2 <- slice(pick(cube, 1), 1, 1:3)
+  left f32 6x3 <- slice(transpose(slice(rotary(join(0, layers.0.k, layers.0.v), 2), 0, 1:7)), 1, 0:3)
+  right f32 6x3 <- slice(transpose(slice(rotary(join(0, layers.0.k, layers.0.v), 2), 0, 1:7)), 1, 3:6)
+  layers.0.q f32 8x6 <- rotary(layers.0.q, 2)
+tensors=5 files=1 bytes=768 fallback=0
+> convert "layers.safetensors" to "deep.safetensors" rules "deep.rules" config "sizes.json"
+tensors=5 files=1 bytes=768 clipped=0 fallback=0
+> check "deep.safetensors"
+deep.safetensors bytes=768 crc32=becf6114
+ok tensors=5 files=1 sealed=no
+> convert "layers.safetensors" to "undo.safetensors" rules "undo.rules" config "sizes.json"
+tensors=1 files=1 bytes=304 clipped=0 fallback=0
+> check "undo.safetensors"
+undo.safetensors bytes=304 crc32=b0d078df
+ok tensors=1 files=1 sealed=no
+> convert "layers.safetensors" to "names.safetensors" rules "names.rules" config "sizes.json"
+tensors=3 files=1 bytes=712 clipped=0 fallback=0
+> check "names.safetensors"
+names.safetensors bytes=712 crc32=52206fa0
+ok tensors=3 files=1 sealed=no
+> plan "layers.safetensors" to "x.safetensors" rules "bad00.rules"
+error: rule: bad00.rules line 2: matches nothing
+> plan "layers.safetensors" to "x.safetensors" rules "bad01.rules"
+error: rule: bad01.rules line 2: repeated tensor norm
+> plan "layers.safetensors" to "x.safetensors" rules "bad02.rules"
+error: rule: bad02.rules line 2: bad name for layers.0.q
+> plan "layers.safetensors" to "x.safetensors" rules "bad03.rules"
+error: rule: bad03.rules line 2: bad name for cube
+> plan "layers.safetensors" to "x.safetensors" rules "bad04.rules"
+error: rule: bad04.rules line 2: no axis 1 in norm.0
+> plan "layers.safetensors" to "x.safetensors" rules "bad05.rules"
+error: rule: bad05.rules line 2: bad range for norm.0
+> plan "layers.safetensors" to "x.safetensors" rules "bad06.rules"
+error: rule: bad06.rules line 2: bad range for norm.0
+> plan "layers.safetensors" to "x.safetensors" rules "bad07.rules"
+error: rule: bad07.rules line 2: bad order for cube
+> plan "layers.safetensors" to "x.safetensors" rules "bad08.rules"
+error: rule: bad08.rules line 2: norm.0 cannot be split
+> plan "layers.safetensors" to "x.safetensors" rules "bad09.rules"
+error: rule: bad09.rules line 2: norm.0 cannot be split
+> plan "layers.safetensors" to "x.safetensors" rules "bad10.rules"
+error: rule: bad10.rules line 2: norm.0 cannot be split
+> plan "layers.safetensors" to "x.safetensors" rules "bad11.rules"
+error: rule: bad11.rules line 2: norm.0 cannot be rotated
+> plan "layers.safetensors" to "x.safetensors" rules "bad12.rules"
+error: rule: bad12.rules line 2: extra cannot be rotated
+> plan "layers.safetensors" to "x.safetensors" rules "bad13.rules"
+error: rule: bad13.rules line 2: no tensor layers.0.w
+> plan "layers.safetensors" to "x.safetensors" rules "bad14.rules"
+error: rule: bad14.rules line 2: no tensor layers.0.q
+> plan "layers.safetensors" to "x.safetensors" rules "bad15.rules"
+error: rule: bad15.rules line 2: layers.0.k does not fit layers.0.q
+> plan "layers.safetensors" to "x.safetensors" rules "bad16.rules"
+error: rule: bad16.rules line 2: bad numbers for l
+> plan "layers.safetensors" to "x.safetensors" rules "bad17.rules"
+error: rule: bad17.rules line 2: bad numbers for l
+> plan "layers.safetensors" to "x.safetensors" rules "wrong00.rules"
+error: syntax: wrong00.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong01.rules"
+error: syntax: wrong01.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong02.rules"
+error: syntax: wrong02.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong03.rules"
+error: syntax: wrong03.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong04.rules"
+error: syntax: wrong04.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong05.rules"
+error: syntax: wrong05.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong06.rules"
+error: syntax: wrong06.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong07.rules"
+error: syntax: wrong07.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong08.rules"
+error: syntax: wrong08.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong09.rules"
+error: syntax: wrong09.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong10.rules"
+error: syntax: wrong10.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong11.rules"
+error: syntax: wrong11.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong12.rules"
+error: syntax: wrong12.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong13.rules"
+error: syntax: wrong13.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong14.rules"
+error: syntax: wrong14.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong15.rules"
+error: syntax: wrong15.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong16.rules"
+error: syntax: wrong16.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong17.rules"
+error: syntax: wrong17.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong18.rules"
+error: syntax: wrong18.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong19.rules"
+error: syntax: wrong19.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong20.rules"
+error: syntax: wrong20.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong21.rules"
+error: syntax: wrong21.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong22.rules"
+error: syntax: wrong22.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong23.rules"
+error: syntax: wrong23.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong24.rules"
+error: syntax: wrong24.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong25.rules"
+error: syntax: wrong25.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong26.rules"
+error: syntax: wrong26.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong27.rules"
+error: syntax: wrong27.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong28.rules"
+error: syntax: wrong28.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong29.rules"
+error: syntax: wrong29.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "wrong30.rules"
+error: syntax: wrong30.rules line 1
+> plan "layers.safetensors" to "x.safetensors" rules "config_none.rules" config "sizes.json"
+error: config: none
+> plan "layers.safetensors" to "x.safetensors" rules "config_list.rules" config "sizes.json"
+error: config: list
+> plan "layers.safetensors" to "x.safetensors" rules "config_nested.rules" config "sizes.json"
+error: config: nested
+> plan "layers.safetensors" to "x.safetensors" rules "config_none.rules"
+error: config: none
+> plan "layers.safetensors" to "x.safetensors" rules "missing.rules"
+error: io: missing.rules
+> plan "layers.safetensors" to "x.safetensors" rules "blocks.rules"
+error: plan: cube: safetensors cannot hold q8_0
+> plan "layers.safetensors" to "x.gguf" rules "blocks.rules"
+error: plan: cube: shape 2x3x4 does not fit q8_0
+> plan "layers.safetensors" to "x.gguf" rules "long.rules"
+error: plan: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc: name is too long
+> plan "layers.safetensors" to "x.safetensors" rules "reserved.rules"
+error: plan: __metadata__: name is reserved
+> plan "layers.safetensors" to "x.gguf" rules "five.rules"
+error: plan: c.0: has too many dimensions
+> plan "layers.safetensors" to "x.safetensors" rules "number.rules"
+error: plan: a: safetensors holds only text
+> plan "layers.safetensors" to "x.gguf" rules "split.rules"
+error: plan: split.count: key is reserved
+> plan "layers.safetensors" to "x.safetensors" name "y"
+error: plan: x.safetensors: name needs gguf
+> plan "layers.safetensors" to "x.bin"
+error: unsupported: x.bin: unknown format

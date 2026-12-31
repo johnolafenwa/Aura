@@ -1,0 +1,4 @@
+transpose "h.{n:d}.qkv"
+split "h.{n:d}.qkv" axis 0 into "layers.{n-1}.q" size 8, "layers.{n-1}.k" size config "kv", "layers.{n-1}.v" size config "kv"
+unstack "norms" into "norm.{index}"
+transpose "cube" order 1, 2, 0

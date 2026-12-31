@@ -1,0 +1,1 @@
+{"model_type": "gpt2", "n_layer": 2, "n_positions": 1024, "n_embd": 48, "n_head": 3, "n_inner": null, "layer_norm_epsilon": 1e-05, "vocab_size": 4, "bos_token_id": 3, "eos_token_id": 3}

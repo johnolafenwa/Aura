@@ -1,0 +1,81 @@
+# What statements print about points, plans and collections, SPEC.md
+# section 6.
+import planner
+import postings
+import values
+import vectors
+from collection import Collection
+from nearest import Near
+from planner import Plan
+
+
+public def found_text(
+    collection: Collection,
+    found: list[Near],
+    fields: list[int64],
+) -> str:
+    """A line for each point that a search found."""
+    if found.is_empty():
+        return "no results\n"
+    mut lines: list[str] = []
+    for near in found:
+        score = vectors.score_text(collection.schema.metric, near.key)
+        lines.append(
+            f"{near.id} score={score}{fields_text(collection, near.slot, fields)}\n"
+        )
+    return "".join(lines)
+
+
+def fields_text(collection: Collection, slot: int64, fields: list[int64]) -> str:
+    """` name=value` for each of the fields."""
+    mut text = ""
+    for field in fields:
+        value = collection.points.columns[field].value(slot)
+        text += f" {collection.schema.fields[field].name}={values.value_text(value)}"
+    return text
+
+
+public def point_text(collection: Collection, slot: int64) -> str:
+    """A whole point."""
+    vector = collection.points.vectors.row(slot)
+    components = vectors.components_text(collection.schema.metric, vector)
+    fields = list(range(len(collection.schema.fields)))
+    rest = fields_text(collection, slot, fields)
+    return f"{collection.points.ids[slot]} vector={components}{rest}\n"
+
+
+public def plan_text(collection: Collection, plan: Plan) -> str:
+    mut estimate = "-"
+    known = plan.estimate
+    if known is not None:
+        estimate = known.to_string()
+    method = planner.method_name(plan.method)
+    return f"plan={method} estimate={estimate} points={collection.points.live()}\n"
+
+
+public def stats_text(name: str, collection: Collection) -> str:
+    """A line for the collection, for each field and for each index."""
+    view points = collection.points
+    metric = vectors.metric_name(collection.schema.metric)
+    shape = f"dim={collection.schema.dim} metric={metric}"
+    mut text = f"collection={name} {shape} points={points.live()} dead={collection.dead()}\n"
+    for i in range(len(collection.schema.fields)):
+        view field = collection.schema.fields[i]
+        nulls = points.live() - points.columns[i].present.count(true)
+        text += f"field={field.name} type={values.type_name(field.type)} nulls={nulls}"
+        view index = collection.indexes[i]
+        if index is not None:
+            text += f" values={postings.value_count(index)}"
+        text += "\n"
+    view graph = collection.hnsw
+    if graph is not None:
+        options = f"m={graph.options.links} ef={graph.options.width}"
+        text += f"hnsw {options} nodes={graph.nodes()} top={graph.top} links={graph.links()}\n"
+    view lists = collection.ivf
+    if lists is not None:
+        sizes = f"rounds={lists.options.rounds} largest={lists.largest()}"
+        text += f"ivf lists={len(lists.lists)} {sizes}\n"
+    view codes = collection.quantizer
+    if codes is not None:
+        text += f"quantized scale={codes.scale}\n"
+    return text

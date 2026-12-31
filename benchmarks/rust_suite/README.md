@@ -373,3 +373,132 @@ libraries that Aura links, so they don't count towards the bar.
 7,000 and 6,400 lines of Aura. All versions follow the `SPEC.md` next to each
 one. `python3 programs/<name>/run_tests.py <binary>` runs their test scripts,
 which `--check` does not.
+
+## First results of the ML programs
+
+Measured on 31 December 2026 with the first speed branch (`dd4efafe`), not the
+released Aura, on one Intel Linux container with 4 CPUs at the `medium` size.
+Times are medians of 3 runs. Most programs that use one CPU ran three at a time,
+each on its own CPU, so expect noise of 20% or more. These are first results,
+not evidence for a claim. A ratio below 1 means Aura is faster. The tool is
+PyTorch, Hugging Face tokenizers or another program that people use for the job,
+and its ratio leaves out start-up and making the input. "All" and the areas are
+medians of the programs that finished. Five programs took Aura over 60 seconds,
+so every median here is a little kinder to Aura than it should be.
+
+| Area | Programs | Timed | Aura / ordinary | Aura / expert | Aura / tool |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tokenizers | 12 | 11 | 4.2x | 15.9x | 1.4x |
+| Data loading | 12 | 11 | 4.0x | 10.1x | 1.4x |
+| Model weights | 10 | 10 | 4.0x | 11.2x | 4.8x |
+| Tensor maths | 14 | 13 | 2.5x | 14.1x | 3.5x |
+| Training | 14 | 12 | 3.8x | 10.5x | 6.1x |
+| Serving | 14 | 14 | 5.6x | 21.3x | 1.6x |
+| Search | 8 | 8 | 3.0x | 10.9x | 2.8x |
+| Agents | 8 | 8 | 5.6x | 11.6x | 10.2x |
+| All | 92 | 87 | 3.8x | 12.4x | 3.1x |
+
+| Program | Area | Aura ms | Aura / ordinary | Aura / expert | Aura / tool |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `speculative_decode` | Serving | 1,140 | 0.82x | 5.96x |  |
+| `flat_search` | Search | 3,143 | 1.29x | 9.84x | 4.13x |
+| `quantize_int8` | Model weights | 1,653 | 1.35x | 12x | 3.21x |
+| `llama_generate` | Serving | 429 | 1.45x | 1.93x | 1.60x |
+| `tensor_rename` | Model weights | 909 | 1.51x | 8.39x |  |
+| `tree_search` | Agents | 1,381 | 1.51x | 7.38x |  |
+| `conv2d` | Tensor maths | 2,941 | 1.53x | 24x | 38x |
+| `gaussian_mixture` | Training | 957 | 1.54x | 6.16x |  |
+| `rotary_positions` | Tensor maths | 1,226 | 1.55x | 5.48x | 1.98x |
+| `layer_norm` | Tensor maths | 3,807 | 1.59x | 11x | 2.41x |
+| `sampling_filters` | Serving | 5,119 | 1.90x | 37x | 2.48x |
+| `matrix_factorization` | Training | 1,529 | 1.93x | 6.73x |  |
+| `eval_report` | Agents | 579 | 2.00x | 3.45x |  |
+| `weighted_sampler` | Data loading | 385 | 2.10x | 3.60x |  |
+| `rank_fusion` | Search | 3,408 | 2.11x | 11x |  |
+| `softmax_rows` | Tensor maths | 3,184 | 2.11x | 18x | 4.01x |
+| `conversation_memory` | Agents | 1,944 | 2.15x | 9.22x |  |
+| `quality_filter` | Tokenizers | 1,685 | 2.22x | 5.38x |  |
+| `request_router` | Serving | 2,355 | 2.26x | 7.11x |  |
+| `logistic_regression` | Training | 280 | 2.31x | 1.96x | 0.28x |
+| `tar_shards` | Data loading | 1,211 | 2.34x | 3.02x | 0.19x |
+| `chat_template` | Tokenizers | 3,200 | 2.35x | 2.93x | 0.36x |
+| `pooling` | Tensor maths | 2,112 | 2.36x | 5.96x | 0.84x |
+| `text_scores` | Tokenizers | 2,651 | 2.38x | 31x | 1.40x |
+| `scatter_reduce` | Tensor maths | 1,820 | 2.41x | 14x | 0.91x |
+| `ivf_search` | Search | 3,832 | 2.41x | 21x |  |
+| `document_chunks` | Search | 2,594 | 2.45x | 5.03x |  |
+| `quantize_q4` | Model weights | 1,379 | 2.49x | 5.11x | 1.55x |
+| `cross_entropy` | Tensor maths | 2,641 | 2.50x | 14x | 1.57x |
+| `kmeans` | Training | 2,586 | 2.65x | 9.95x |  |
+| `policy_gradient` | Training | 6,273 | 2.90x | 8.52x |  |
+| `cnn_train` | Training | 4,826 | 3.05x | 11x | 4.69x |
+| `shard_planner` | Model weights | 2,851 | 3.14x | 25x |  |
+| `jsonl_to_shards` | Data loading | 946 | 3.15x | 4.81x |  |
+| `prefix_cache` | Serving | 4,452 | 3.24x | 6.82x |  |
+| `sequence_packing` | Data loading | 986 | 3.27x | 10x |  |
+| `image_batches` | Data loading | 1,206 | 3.32x | 7.58x | 1.43x |
+| `cholesky_solve` | Tensor maths | 1,742 | 3.49x | 4.54x | 1.43x |
+| `binary_search_rerank` | Search | 3,480 | 3.49x | 10x | 1.49x |
+| `embedding_bag` | Tensor maths | 1,042 | 3.57x | 4.26x | 3.49x |
+| `tool_call_parser` | Agents | 1,102 | 3.57x | 5.30x |  |
+| `near_duplicates` | Tokenizers | 2,196 | 3.61x | 6.60x | 0.89x |
+| `safetensors_load` | Model weights | 1,005 | 3.74x | 4.79x | 9.95x |
+| `wordpiece_encode` | Tokenizers | 2,333 | 3.83x | 16x | 3.41x |
+| `bm25_search` | Search | 6,206 | 3.89x | 7.35x |  |
+| `beam_search` | Serving | 2,554 | 4.03x | 6.10x |  |
+| `mel_spectrogram` | Data loading | 5,752 | 4.03x | 39x | 24x |
+| `completions_api` | Serving | 4,887 | 4.14x | 9.45x | 0.72x |
+| `bpe_stream_decode` | Tokenizers | 2,131 | 4.22x | 16x | 1.16x |
+| `product_quantization` | Search | 5,589 | 4.27x | 19x |  |
+| `lora_merge` | Model weights | 3,970 | 4.28x | 5.38x | 5.55x |
+| `hnsw_search` | Search | 8,993 | 4.55x | 15x |  |
+| `gguf_index` | Model weights | 2,570 | 4.59x | 11x | 0.05x |
+| `lstm_train` | Training | 3,441 | 4.62x | 14x | 7.55x |
+| `token_windows` | Data loading | 1,366 | 4.75x | 9.44x | 0.60x |
+| `unigram_encode` | Tokenizers | 2,613 | 4.87x | 27x | 2.98x |
+| `adamw_steps` | Training | 1,728 | 5.20x | 10x | 1.77x |
+| `prefetch_pipeline` | Data loading | 1,381 | 6.18x | 23x |  |
+| `ngram_model` | Tokenizers | 5,619 | 6.67x | 15x |  |
+| `matmul_f32` | Tensor maths | 5,076 | 6.87x | 12x | 21x |
+| `graph_executor` | Serving | 11,363 | 7.05x | 60x |  |
+| `half_floats` | Model weights | 6,679 | 7.28x | 35x | 4.09x |
+| `trace_analysis` | Agents | 2,178 | 7.63x | 14x |  |
+| `graph_optimizer` | Serving | 2,943 | 8.15x | 28x |  |
+| `shuffle_buffer` | Data loading | 3,154 | 8.50x | 25x |  |
+| `ring_allreduce` | Training | 2,237 | 8.50x | 11x |  |
+| `block_allocator` | Serving | 8,089 | 9.54x | 15x |  |
+| `tape_autograd` | Training | 5,226 | 9.90x | 19x | 11x |
+| `safetensors_save` | Model weights | 9,015 | 10x | 17x | 81x |
+| `exact_substring_dedup` | Tokenizers | 2,947 | 10x | 19x |  |
+| `feature_join` | Data loading | 8,365 | 11x | 81x | 35x |
+| `char_transformer` | Training | 7,217 | 11x | 19x | 13x |
+| `int8_matmul` | Tensor maths | 10,287 | 12x | 78x | 80x |
+| `attention_cpu` | Tensor maths | 6,095 | 13x | 18x | 21x |
+| `moe_routing` | Tensor maths | 5,963 | 14x | 22x | 19x |
+| `continuous_batching` | Serving | 4,971 | 14x | 37x |  |
+| `boosted_trees` | Training | 16,936 | 15x | 55x |  |
+| `bpe_train` | Tokenizers | 6,198 | 15x | 69x |  |
+| `schema_validator` | Agents | 4,404 | 15x | 17x | 0.60x |
+| `workflow_graph` | Agents | 19,686 | 17x | 65x |  |
+| `latency_metrics` | Serving | 32,746 | 23x | 34x |  |
+| `checkpoint_average` | Model weights | 21,508 | 24x | 26x | 54x |
+| `arena_ratings` | Agents | 16,544 | 30x | 129x | 20x |
+| `bpe_encode` | Tokenizers | 36,222 | 40x | 453x | 412x |
+| `sse_stream` | Serving | 17,617 | 45x | 47x |  |
+| `length_buckets` | Data loading | 21,703 | 117x | 233x |  |
+| `rate_limits` | Serving | 49,768 | 169x | 170x |  |
+| `json_grammar_mask` | Tokenizers | over 60,000 | | | |
+| `csv_features` | Data loading | over 60,000 | | | |
+| `topk_rows` | Tensor maths | over 60,000 | | | |
+| `scalar_autograd` | Training | over 60,000 | | | |
+| `word_vectors` | Training | over 60,000 | | | |
+
+The four large ML applications, measured the same way. `vector_database` ran at
+`small`: one run at `medium` took Aura 159 seconds against 1.0 for ordinary Rust.
+
+| Application | Area | Aura ms | Aura / ordinary | Aura / expert |
+| --- | --- | ---: | ---: | ---: |
+| `autograd_compiler` | Training | 3,901 | 5.93x | 34x |
+| `model_converter` | Model weights | 4,188 | 9.02x | 29x |
+| `llm_server` | Serving | 12,767 | 11x | 75x |
+| `vector_database` | Search | 6,708 | 32x | 73x |

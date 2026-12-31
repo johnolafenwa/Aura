@@ -1,0 +1,84 @@
+# Matrix products over the last two axes.
+import shapes
+from elementwise import fill
+
+
+copy class Sizes:
+    """The product of a `rows` x `inner` and an `inner` x `columns` matrix."""
+    rows: int64
+    inner: int64
+    columns: int64
+
+
+def multiply(
+    memory: mut list[float32],
+    a: int64,
+    is_flipped: bool,
+    b: int64,
+    to: int64,
+    sizes: Sizes,
+):
+    """Adds a multiple of a row of `b` for each element of `a`."""
+    fill(memory, to, sizes.rows * sizes.columns, 0.0)
+    for i in range(sizes.rows):
+        row = to + i * sizes.columns
+        for k in range(sizes.inner):
+            mut left = a + i * sizes.inner + k
+            if is_flipped:
+                left = a + k * sizes.rows + i
+            scale = memory[left]
+            right = b + k * sizes.columns
+            for j in range(sizes.columns):
+                part = scale * memory[right + j]
+                memory[row + j] += part
+
+
+def multiply_flipped(
+    memory: mut list[float32],
+    a: int64,
+    is_flipped: bool,
+    b: int64,
+    to: int64,
+    sizes: Sizes,
+):
+    """The product with the transposed `b`, whose rows are the columns."""
+    mut start = a
+    mut step = 1
+    for i in range(sizes.rows):
+        if is_flipped:
+            start = a + i
+            step = sizes.rows
+        else:
+            start = a + i * sizes.inner
+        for j in range(sizes.columns):
+            right = b + j * sizes.inner
+            mut total: float32 = 0.0
+            for k in range(sizes.inner):
+                total += memory[start + k * step] * memory[right + k]
+            memory[to + i * sizes.columns + j] = total
+
+
+public def matmul(
+    memory: mut list[float32],
+    a: int64,
+    b: int64,
+    left: list[int64],
+    result: list[int64],
+    left_flipped: bool,
+    right_flipped: bool,
+    to: int64,
+):
+    """Multiplies each pair of matrices. `left` is the shape of `a`."""
+    mut inner = left[-1]
+    if left_flipped:
+        inner = left[-2]
+    sizes = Sizes(rows=result[-2], inner=inner, columns=result[-1])
+    size = sizes.rows * sizes.columns
+    for i in range(shapes.count_of(result) // max(size, 1)):
+        first = a + i * sizes.rows * inner
+        second = b + i * inner * sizes.columns
+        target = to + i * size
+        if right_flipped:
+            multiply_flipped(memory, first, left_flipped, second, target, sizes)
+        else:
+            multiply(memory, first, left_flipped, second, target, sizes)

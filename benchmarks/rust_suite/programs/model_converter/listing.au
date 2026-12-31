@@ -1,0 +1,49 @@
+# Lists the tensors and the metadata of a model, SPEC.md section 12.
+import patterns
+from kinds import kind_name
+from kinds import shape_text
+from model import Model
+from model import format_name
+from patterns import Pattern
+from values import describe_value
+
+
+public def chosen_tensors(input: Model, filter: list[Pattern]) -> list[int64]:
+    """The places of the tensors that match one of the patterns. Without
+    patterns all do."""
+    if filter.is_empty():
+        return list(range(len(input.tensors)))
+    mut found: list[int64] = []
+    for i in range(len(input.tensors)):
+        for pattern in filter:
+            if patterns.matches(pattern, input.tensors[i].name):
+                found.append(i)
+                break
+    return found
+
+
+public def list_tensors(input: Model, filter: list[Pattern]) -> str:
+    """A line with the totals and a line for each tensor."""
+    mut elements = 0
+    mut size = 0
+    mut lines: list[str] = []
+    places = chosen_tensors(input, filter)
+    for at in places:
+        view tensor = input.tensors[at]
+        elements += tensor.elements()
+        size += tensor.size
+        kind = kind_name(tensor.kind)
+        shape = shape_text(tensor.shape)
+        lines.append(f"{tensor.name} {kind} {shape} {tensor.size}\n")
+    format = format_name(input.format)
+    counts = f"files={len(input.files)} tensors={len(places)}"
+    head = f"format={format} {counts} elements={elements} bytes={size}\n"
+    return head + "".join(lines)
+
+
+public def list_keys(input: Model) -> str:
+    """A line for each key of the metadata."""
+    mut lines = [f"keys={len(input.entries)}\n"]
+    for entry in input.entries:
+        lines.append(f"{entry.key} {describe_value(entry.value)}\n")
+    return "".join(lines)

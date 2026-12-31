@@ -1,0 +1,39 @@
+# Counts how much work was done for each user, so that the one who got the least
+# comes next, SPEC.md section 10.
+
+
+public class Work:
+    counts: dict[str, int64]
+
+    public def count(self, user: str) -> int64:
+        match self.counts.lookup(user):
+            case Lookup.Found(count):
+                return count
+            case Lookup.Missing:
+                return 0
+
+    public def add(mut self, user: str, amount: int64):
+        """Adds to a user's count, which is there from then on."""
+        match mut self.counts.lookup(user):
+            case Lookup.Found(count):
+                count += amount
+            case Lookup.Missing:
+                self.counts[user.clone()] = amount
+
+    public def arrive(mut self, user: str, busy: list[str]):
+        """Starts to count for a user. One who had nothing to do gets no
+        credit for that time: the count goes up to the lowest of the busy
+        users."""
+        count = self.count(user)
+        mut credit = 0
+        if user not in busy and len(busy) > 0:
+            credit = max(0, min([self.count(other) for other in busy]) - count)
+        self.add(user, credit)
+
+    public def users(self) -> list[str]:
+        """The users with a count, in order."""
+        return sorted(self.counts.keys())
+
+
+public def new_work() -> Work:
+    return Work(counts={})

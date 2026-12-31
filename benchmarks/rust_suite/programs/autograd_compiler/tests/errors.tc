@@ -1,0 +1,795 @@
+# Every error of a program, with its position.
+
+# Tokens.
+program
+dim a = 2;
+dim b = 3 $ 4;
+end
+program
+dim é = 2;
+end
+program
+const x = 1.;
+end
+program
+const x = 3e;
+end
+program
+const x = 1e39;
+end
+program
+dim a = 1000000001;
+end
+program
+	dim a = 2; ? # where a tab is one column
+end
+program
+fn f() -> [] { return 1 | 2; }
+end
+
+# Grammar.
+program
+let
+end
+program
+dim a 2;
+end
+program
+dim 3 = 2;
+end
+program
+dim a = ;
+end
+program
+dim a = 2
+end
+program
+dim a = 2 b = 3;
+end
+program
+dim a = 2.5;
+end
+program
+dim a = (2 + 3;
+end
+program
+dim a = -2;
+end
+program
+const x = y;
+end
+program
+const x = - - 2;
+end
+program
+const x = 2 + 3;
+end
+program
+fn f(x) -> [] { return x; }
+end
+program
+fn f(x: a) -> [] { return x; }
+end
+program
+fn f(x: [a b]) -> [] { return x; }
+end
+program
+fn f(x: [a,]) -> [] { return x; }
+end
+program
+fn f(x: [a] y: [a]) -> [] {}
+end
+program
+fn f() [] {}
+end
+program
+fn f() -> {}
+end
+program
+fn f() -> [];
+end
+program
+fn f() -> [] {
+end
+program
+fn f() -> [] { 1 + 2; }
+end
+program
+fn f() -> [] { return ; }
+end
+program
+fn f() -> [] { return 1 + ; }
+end
+program
+fn f() -> [] { return (1 + 2; }
+end
+program
+fn f() -> [] { return g(1, ); }
+end
+program
+fn f() -> [] { return g(1 2); }
+end
+program
+fn f() -> [] { return 1 }
+end
+program
+fn f() -> [] { x[a = 1] = 2; }
+end
+program
+fn f() -> [] { let var = 2; }
+end
+program
+fn f() -> [] { return x[1]; }
+end
+program
+fn f() -> [] { return x[a = 1.0]; }
+end
+program
+fn f() -> [] { return x[a = 1 + ]; }
+end
+program
+fn f() -> [] { return x[a = 1, b = 2]; }
+end
+program
+fn f() -> [] { for i in 1 { } }
+end
+program
+fn f() -> [] { for i in 0..3 let x = 2; }
+end
+program
+fn f() -> [] { return 2(3); }
+end
+program
+fn f() -> [] {}
+}
+end
+program
+fn f() -> [] { return [a]; }
+end
+
+# Names and whole numbers.
+program
+dim a = 2, a = 3;
+end
+program
+dim sum = 2;
+end
+program
+const a = 2; dim a = 2;
+end
+program
+dim a = 0;
+end
+program
+dim a = 2 - 3;
+end
+program
+dim a = 1000 * 1000 + 1;
+end
+program
+dim a = b;
+end
+program
+dim a = a;
+end
+program
+const c = 2; dim a = c;
+end
+program
+dim a = 4, b = 3 / (a - 4);
+end
+program
+dim a = 1000000 * 1000 * 2;
+end
+program
+fn f() -> [] { return 1; }
+fn f() -> [] { return 2; }
+end
+program
+fn conv() -> [] { return 1; }
+end
+program
+dim a = 2; fn f(a: [a]) -> [] { return 1; }
+end
+program
+dim a = 2; fn f(x: [a], x: [a]) -> [] { return 1; }
+end
+program
+fn f(x: [q]) -> [] { return 1; }
+end
+program
+dim a = 2; fn f(x: [a, a]) -> [] { return 1; }
+end
+program
+dim a = 1000000; dim b = 17; fn f(x: [b, a]) -> [] { return 1; }
+end
+program
+dim a = 2; fn f(x: [a]) -> [b] { return x; }
+end
+
+# Statements.
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return s;
+    let z = 2;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    for i in 0..2 {
+        return s;
+    }
+    return s;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    let z = 2;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    z = 2; return s;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    let z = 1; z = 2; return s;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    s = 2; return s;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    a = 2; return s;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    var z = v; z = s; return z;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return v;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    let s = 2; return s;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    let z = 1; let z = 2; return z;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    let f = 1; return s;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    let mean = 1; return s;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    for v in 0..2 { } return s;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    for i in 0..2 { let z = 1; } return z;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    for i in 0..2 { } return i;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    for i in 0..i { } return s;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    for i in 0..s { } return s;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    var i = 1; i = q; return i;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return f(x, y, v, s);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return f;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return g(q);
+}
+end
+
+# Operators.
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return x + y;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return v * index(c);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return max(x, y);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return x @ v;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return s @ x;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return x @ x;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return y @ permute(expand(y, [b, c, d]), b, d, c);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return x @ rename(expand(v, [b, one]), [b, one]) @ expand(v, [one, b]) @ expand(v, [b, c]) @ rename(y, [c, b]);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return x @ expand(index(a), [b, a]);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return x[c = 1];
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return x[q = 1];
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return x[a = v];
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return x[a = q];
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return (x + y)[q = w];
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return expand(x, [a, b, c]) @ expand(x, [b, a, c]);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return -x;
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return s + [a];
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return expand(x, [one, a, b]) @ expand(y, [d, b, c]);
+}
+end
+
+# Calls.
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return exp();
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return max(s);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return sum();
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return permute();
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return exp([a]);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return exp(q);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return sum(x, 1);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return sum(x, [a]);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return sum(x, a + b);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return sum(x, q);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return sum(x, c);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return sum(x, a, a);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return softmax(x, c);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return softmax(x);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return permute(x, a);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return permute(x, a, b, a);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return reshape(x, a);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return reshape(x, [a, c]);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return reshape(x, [q]);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return reshape(x, [b, b]);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return reshape(x, [d, c]);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return rename(x, [a]);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return rename(v, [a, b]);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return rename(x, [a, c]);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return expand(x, [a, c]);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return index(x);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return index(s + 1);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return one_hot(x, a);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return gather(s, v);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return gather(y, expand(index(c), [d, c]));
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return conv(x, y, a, b, 1, 1);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return conv(x, y, a, b, 1, s);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return conv(x, y, a, b, 1.0, 1);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return conv(x, y, a, b);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return g(x);
+}
+end
+program
+dim batch = 2, one = 1, c = 4, d = 4, out = 5, three = 3, u = 3, four = 4, big = 1000, large = 2000;
+fn f(p: [batch, one, c, d], k: [out, one, three, u], k2: [one, out, three, u]) -> [] {
+    return sum(conv(p, k, c, d, 0, 0));
+}
+end
+program
+dim batch = 2, one = 1, c = 4, d = 4, out = 5, three = 3, u = 3, four = 4, big = 1000, large = 2000;
+fn f(p: [batch, one, c, d], k: [out, one, three, u], k2: [one, out, three, u]) -> [] {
+    return sum(conv(p, k, c, d, 1, 0));
+}
+end
+program
+dim batch = 2, one = 1, c = 4, d = 4, out = 5, three = 3, u = 3, four = 4, big = 1000, large = 2000;
+fn f(p: [batch, one, c, d], k: [out, one, three, u], k2: [one, out, three, u]) -> [] {
+    return sum(conv(p, k, one, one, 1, 0));
+}
+end
+program
+dim batch = 2, one = 1, c = 4, d = 4, out = 5, three = 3, u = 3, four = 4, big = 1000, large = 2000;
+fn f(p: [batch, one, c, d], k: [out, one, three, u], k2: [one, out, three, u]) -> [] {
+    return sum(conv(p, p, c, d, 1, 0));
+}
+end
+program
+dim batch = 2, one = 1, c = 4, d = 4, out = 5, three = 3, u = 3, four = 4, big = 1000, large = 2000;
+fn f(p: [batch, one, c, d], k: [out, one, three, u], k2: [one, out, three, u]) -> [] {
+    return sum(conv(p, k2, c, d, 1, 0));
+}
+end
+program
+dim batch = 2, one = 1, c = 4, d = 4, out = 5, three = 3, u = 3, four = 4, big = 1000, large = 2000;
+fn f(p: [batch, one, c, d], k: [out, one, three, u], k2: [one, out, three, u]) -> [] {
+    return sum(conv(p, k, four, four, 1, 1));
+}
+end
+program
+dim batch = 2, one = 1, c = 4, d = 4, out = 5, three = 3, u = 3, four = 4, big = 1000, large = 2000;
+fn f(p: [batch, one, c, d], k: [out, one, three, u], k2: [one, out, three, u]) -> [] {
+    return sum(conv(p, k, c, d, 1, 1));
+}
+end
+program
+dim batch = 2, one = 1, c = 4, d = 4, out = 5, three = 3, u = 3, four = 4, big = 1000, large = 2000;
+fn f(p: [batch, one, c, d], k: [out, one, three, u], k2: [one, out, three, u]) -> [] {
+    return sum(sum(expand(p, [batch, one, c, d, big, large])));
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return s;
+}
+fn g(x: [b, a], v: [b], s: []) -> [] {
+    return f(rename(v, [b]), x, v, q);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return s;
+}
+fn g(x: [a, b], v: [b], s: []) -> [] {
+    return f(x, x, v, v);
+}
+end
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+    return s;
+}
+fn g(x: [a, b], v: [b], s: []) -> [] {
+    return f(x, v);
+}
+end
+program
+fn one() -> [] { return 1; }
+fn two(x: []) -> [] { return one(x); }
+end
+program
+fn one(x: []) -> [] { return x; }
+fn two(x: []) -> [] { return one(); }
+end
+
+# Errors that only lowering finds.
+program
+dim a = 2, b = 3, c = 4, d = 4, one = 1;
+fn position(x: [a, b]) -> [] {
+    var s = 0.0;
+    for i in 0..3 {
+        s = s + sum(x[b = i][a = i]);
+    }
+    return s;
+}
+fn below(x: [a]) -> [] { return x[a = 1 - 2]; }
+fn zero(x: [a]) -> [] {
+    var s = 1;
+    for i in 0..3 { s = s + x[a = a / (i - 1) + 2]; }
+    return s;
+}
+fn far(x: [a]) -> [] {
+    for i in 1000000..1000001 { let y = x[a = i * i]; }
+    return 1;
+}
+fn long(x: [a]) -> [] {
+    for i in 0..1001 { }
+    return 1;
+}
+fn empty(x: [a]) -> [a] {
+    for i in 5..3 { let y = x[a = 9]; }
+    return x;
+}
+end
+lower position
+graph
+lower below
+lower zero
+lower far
+lower long
+lower empty
+graph

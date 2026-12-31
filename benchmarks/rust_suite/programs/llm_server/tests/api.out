@@ -1,0 +1,286 @@
+ranks=600 bytes=6546 hash=0691ec167cfdf33c
+tensors=21 parameters=54240 bytes=219256 hash=280c46fea0ff6825
+loaded small
+error: state
+engine
+#1 200 {"status":"ok"}
+#2 200 {"status":"ok"}
+#3 200 {"data":[{"created":0,"id":"small","object":"model","owned_by":"local"}],"object":"list"}
+#4 404 {"error":{"code":"not_found","message":"there is no `/`","param":null,"type":"invalid_request_error"}}
+#5 404 {"error":{"code":"not_found","message":"there is no `/health/`","param":null,"type":"invalid_request_error"}}
+#6 404 {"error":{"code":"not_found","message":"there is no `/v1/chat/completions/`","param":null,"type":"invalid_request_error"}}
+#7 405 {"error":{"code":"method_not_allowed","message":"`/health` does not take POST","param":null,"type":"invalid_request_error"}}
+#8 405 {"error":{"code":"method_not_allowed","message":"`/v1/chat/completions` does not take GET","param":null,"type":"invalid_request_error"}}
+#9 405 {"error":{"code":"method_not_allowed","message":"`/v1/completions` does not take DELETE","param":null,"type":"invalid_request_error"}}
+#10 405 {"error":{"code":"method_not_allowed","message":"`/health` does not take get","param":null,"type":"invalid_request_error"}}
+error: usage
+error: usage
+#11 400 {"error":{"code":"invalid_json","message":"the body is not valid JSON","param":null,"type":"invalid_request_error"}}
+#12 400 {"error":{"code":"invalid_json","message":"the body is not valid JSON","param":null,"type":"invalid_request_error"}}
+#13 400 {"error":{"code":"invalid_json","message":"the body is not valid JSON","param":null,"type":"invalid_request_error"}}
+#14 400 {"error":{"code":"invalid_json","message":"the body is not valid JSON","param":null,"type":"invalid_request_error"}}
+#15 400 {"error":{"code":"invalid_json","message":"the body is not valid JSON","param":null,"type":"invalid_request_error"}}
+#16 400 {"error":{"code":"invalid_json","message":"the body is not valid JSON","param":null,"type":"invalid_request_error"}}
+#17 400 {"error":{"code":"invalid_json","message":"the body is not valid JSON","param":null,"type":"invalid_request_error"}}
+#18 400 {"error":{"code":"invalid_json","message":"the body is not valid JSON","param":null,"type":"invalid_request_error"}}
+#19 400 {"error":{"code":"invalid_json","message":"the body is not valid JSON","param":null,"type":"invalid_request_error"}}
+#20 400 {"error":{"code":"invalid_json","message":"the body is not valid JSON","param":null,"type":"invalid_request_error"}}
+#21 400 {"error":{"code":"wrong_type","message":"the body must be an object","param":null,"type":"invalid_request_error"}}
+#22 400 {"error":{"code":"wrong_type","message":"the body must be an object","param":null,"type":"invalid_request_error"}}
+#23 400 {"error":{"code":"wrong_type","message":"the body must be an object","param":null,"type":"invalid_request_error"}}
+#24 400 {"error":{"code":"wrong_type","message":"the body must be an object","param":null,"type":"invalid_request_error"}}
+#25 400 {"error":{"code":"unknown_field","message":"`alpha` is not a known field","param":"alpha","type":"invalid_request_error"}}
+#26 400 {"error":{"code":"unknown_field","message":"`prompt` is not a known field","param":"prompt","type":"invalid_request_error"}}
+#27 400 {"error":{"code":"unknown_field","message":"`messages` is not a known field","param":"messages","type":"invalid_request_error"}}
+#28 400 {"error":{"code":"unknown_field","message":"`z` is not a known field","param":"z","type":"invalid_request_error"}}
+#29 400 {"error":{"code":"unknown_field","message":"`zeta` is not a known field","param":"zeta","type":"invalid_request_error"}}
+#30 400 {"error":{"code":"missing_field","message":"`model` is required","param":"model","type":"invalid_request_error"}}
+#31 400 {"error":{"code":"missing_field","message":"`model` is required","param":"model","type":"invalid_request_error"}}
+#32 400 {"error":{"code":"wrong_type","message":"`model` must be a string","param":"model","type":"invalid_request_error"}}
+#33 400 {"error":{"code":"missing_field","message":"`messages` is required","param":"messages","type":"invalid_request_error"}}
+#34 400 {"error":{"code":"wrong_type","message":"`messages` must be an array","param":"messages","type":"invalid_request_error"}}
+#35 400 {"error":{"code":"out_of_range","message":"`messages` must be at least one message","param":"messages","type":"invalid_request_error"}}
+#36 400 {"error":{"code":"missing_field","message":"`prompt` is required","param":"prompt","type":"invalid_request_error"}}
+#37 400 {"error":{"code":"wrong_type","message":"`prompt` must be a string","param":"prompt","type":"invalid_request_error"}}
+#38 400 {"error":{"code":"wrong_type","message":"`messages[0]` must be an object","param":"messages[0]","type":"invalid_request_error"}}
+#39 400 {"error":{"code":"wrong_type","message":"`messages[0]` must be an object","param":"messages[0]","type":"invalid_request_error"}}
+#40 400 {"error":{"code":"missing_field","message":"`messages[1].role` is required","param":"messages[1].role","type":"invalid_request_error"}}
+#41 400 {"error":{"code":"missing_field","message":"`messages[1].content` is required","param":"messages[1].content","type":"invalid_request_error"}}
+#42 400 {"error":{"code":"out_of_range","message":"`messages[0].role` must be one of system, user, assistant","param":"messages[0].role","type":"invalid_request_error"}}
+#43 400 {"error":{"code":"wrong_type","message":"`messages[0].role` must be a string","param":"messages[0].role","type":"invalid_request_error"}}
+#44 400 {"error":{"code":"unknown_field","message":"`messages[0].name` is not a known field","param":"messages[0].name","type":"invalid_request_error"}}
+#45 400 {"error":{"code":"wrong_type","message":"`messages[0].content` must be a string or an array of parts","param":"messages[0].content","type":"invalid_request_error"}}
+#46 400 {"error":{"code":"missing_field","message":"`messages[0].content` is required","param":"messages[0].content","type":"invalid_request_error"}}
+#47 400 {"error":{"code":"out_of_range","message":"`messages[0].role` must be one of system, user, assistant","param":"messages[0].role","type":"invalid_request_error"}}
+#48 400 {"error":{"code":"wrong_type","message":"`messages[0].content[0]` must be an object","param":"messages[0].content[0]","type":"invalid_request_error"}}
+#49 400 {"error":{"code":"missing_field","message":"`messages[0].content[0].text` is required","param":"messages[0].content[0].text","type":"invalid_request_error"}}
+#50 400 {"error":{"code":"missing_field","message":"`messages[0].content[0].type` is required","param":"messages[0].content[0].type","type":"invalid_request_error"}}
+#51 400 {"error":{"code":"out_of_range","message":"`messages[0].content[1].type` must be text","param":"messages[0].content[1].type","type":"invalid_request_error"}}
+#52 400 {"error":{"code":"wrong_type","message":"`messages[0].content[0].text` must be a string","param":"messages[0].content[0].text","type":"invalid_request_error"}}
+#53 400 {"error":{"code":"unknown_field","message":"`messages[0].content[0].size` is not a known field","param":"messages[0].content[0].size","type":"invalid_request_error"}}
+#54 400 {"error":{"code":"out_of_range","message":"`max_tokens` must be between 1 and 1000000","param":"max_tokens","type":"invalid_request_error"}}
+#55 400 {"error":{"code":"out_of_range","message":"`max_tokens` must be between 1 and 1000000","param":"max_tokens","type":"invalid_request_error"}}
+#56 400 {"error":{"code":"out_of_range","message":"`max_tokens` must be between 1 and 1000000","param":"max_tokens","type":"invalid_request_error"}}
+#57 400 {"error":{"code":"wrong_type","message":"`max_tokens` must be an integer","param":"max_tokens","type":"invalid_request_error"}}
+#58 400 {"error":{"code":"wrong_type","message":"`max_tokens` must be an integer","param":"max_tokens","type":"invalid_request_error"}}
+#59 400 {"error":{"code":"wrong_type","message":"`max_tokens` must be an integer","param":"max_tokens","type":"invalid_request_error"}}
+#60 400 {"error":{"code":"out_of_range","message":"`temperature` must be between 0 and 2","param":"temperature","type":"invalid_request_error"}}
+#61 400 {"error":{"code":"out_of_range","message":"`temperature` must be between 0 and 2","param":"temperature","type":"invalid_request_error"}}
+#62 400 {"error":{"code":"wrong_type","message":"`temperature` must be a number","param":"temperature","type":"invalid_request_error"}}
+#63 400 {"error":{"code":"wrong_type","message":"`temperature` must be a number","param":"temperature","type":"invalid_request_error"}}
+#64 400 {"error":{"code":"out_of_range","message":"`top_k` must be between 0 and 1000000","param":"top_k","type":"invalid_request_error"}}
+#65 400 {"error":{"code":"out_of_range","message":"`top_k` must be between 0 and 1000000","param":"top_k","type":"invalid_request_error"}}
+#66 400 {"error":{"code":"wrong_type","message":"`top_k` must be an integer","param":"top_k","type":"invalid_request_error"}}
+#67 400 {"error":{"code":"out_of_range","message":"`top_p` must be above 0 and at most 1","param":"top_p","type":"invalid_request_error"}}
+#68 400 {"error":{"code":"out_of_range","message":"`top_p` must be above 0 and at most 1","param":"top_p","type":"invalid_request_error"}}
+#69 400 {"error":{"code":"out_of_range","message":"`top_p` must be above 0 and at most 1","param":"top_p","type":"invalid_request_error"}}
+#70 400 {"error":{"code":"wrong_type","message":"`top_p` must be a number","param":"top_p","type":"invalid_request_error"}}
+#71 400 {"error":{"code":"out_of_range","message":"`repetition_penalty` must be between 0.01 and 2","param":"repetition_penalty","type":"invalid_request_error"}}
+#72 400 {"error":{"code":"out_of_range","message":"`repetition_penalty` must be between 0.01 and 2","param":"repetition_penalty","type":"invalid_request_error"}}
+#73 400 {"error":{"code":"out_of_range","message":"`repetition_penalty` must be between 0.01 and 2","param":"repetition_penalty","type":"invalid_request_error"}}
+#74 400 {"error":{"code":"wrong_type","message":"`repetition_penalty` must be a number","param":"repetition_penalty","type":"invalid_request_error"}}
+#75 400 {"error":{"code":"out_of_range","message":"`seed` must be at least 0","param":"seed","type":"invalid_request_error"}}
+#76 400 {"error":{"code":"wrong_type","message":"`seed` must be an integer","param":"seed","type":"invalid_request_error"}}
+#77 400 {"error":{"code":"wrong_type","message":"`seed` must be an integer","param":"seed","type":"invalid_request_error"}}
+#78 400 {"error":{"code":"wrong_type","message":"`seed` must be an integer","param":"seed","type":"invalid_request_error"}}
+#79 400 {"error":{"code":"wrong_type","message":"`stop` must be a string or an array of strings","param":"stop","type":"invalid_request_error"}}
+#80 400 {"error":{"code":"wrong_type","message":"`stop` must be a string or an array of strings","param":"stop","type":"invalid_request_error"}}
+#81 400 {"error":{"code":"out_of_range","message":"`stop` must be at most 4 non-empty strings","param":"stop","type":"invalid_request_error"}}
+#82 400 {"error":{"code":"out_of_range","message":"`stop` must be at most 4 non-empty strings","param":"stop","type":"invalid_request_error"}}
+#83 400 {"error":{"code":"out_of_range","message":"`stop` must be at most 4 non-empty strings","param":"stop","type":"invalid_request_error"}}
+#84 400 {"error":{"code":"wrong_type","message":"`stop[1]` must be a string","param":"stop[1]","type":"invalid_request_error"}}
+#85 400 {"error":{"code":"wrong_type","message":"`stop[0]` must be a string","param":"stop[0]","type":"invalid_request_error"}}
+#86 400 {"error":{"code":"wrong_type","message":"`stop[1]` must be a string","param":"stop[1]","type":"invalid_request_error"}}
+#87 400 {"error":{"code":"wrong_type","message":"`stream` must be a boolean","param":"stream","type":"invalid_request_error"}}
+#88 400 {"error":{"code":"wrong_type","message":"`stream` must be a boolean","param":"stream","type":"invalid_request_error"}}
+#89 400 {"error":{"code":"wrong_type","message":"`stream_options` must be an object","param":"stream_options","type":"invalid_request_error"}}
+#90 400 {"error":{"code":"unknown_field","message":"`stream_options.usage` is not a known field","param":"stream_options.usage","type":"invalid_request_error"}}
+#91 400 {"error":{"code":"wrong_type","message":"`stream_options.include_usage` must be a boolean","param":"stream_options.include_usage","type":"invalid_request_error"}}
+#92 400 {"error":{"code":"wrong_type","message":"`user` must be a string","param":"user","type":"invalid_request_error"}}
+#93 400 {"error":{"code":"out_of_range","message":"`max_tokens` must be between 1 and 1000000","param":"max_tokens","type":"invalid_request_error"}}
+#94 400 {"error":{"code":"wrong_type","message":"`stream` must be a boolean","param":"stream","type":"invalid_request_error"}}
+#95 404 {"error":{"code":"model_not_found","message":"there is no model `other`","param":"model","type":"invalid_request_error"}}
+#96 400 {"error":{"code":"out_of_range","message":"`seed` must be at least 0","param":"seed","type":"invalid_request_error"}}
+#97 404 {"error":{"code":"model_not_found","message":"there is no model ``x`\"`","param":"model","type":"invalid_request_error"}}
+#98 queued
+#99 queued
+#100 400 {"error":{"code":"context_length_exceeded","message":"the prompt has 3 tokens and max_tokens is 95, but the context holds 96","param":"prompt","type":"invalid_request_error"}}
+#101 400 {"error":{"code":"context_length_exceeded","message":"the prompt has 181 tokens and max_tokens is 1, but the context holds 96","param":"prompt","type":"invalid_request_error"}}
+running=- waiting=98,99 used=0 cached=0 free=6
+user "" 0
+#102 queued
+error: request
+running=98,99 waiting=102 used=2 cached=0 free=4
+user "" 16
+#98 200 {"choices":[{"finish_reason":"stop","index":0,"message":{"content":" bea vé mügrvouotionaifémentübengouhaifémentübeng daceamiral cipuquinus mulopir moquaifémentipopo日 don vegr touhu bürev mal hecouquüly rod véütion","role":"assistant"}}],"created":0,"id":"chatcmpl-98","model":"small","object":"chat.completion","usage":{"completion_tokens":32,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":38}}
+#99 200 {"choices":[{"finish_reason":"stop","index":0,"message":{"content":" bea vé mügrvouotionaifémentübengouhaifémentübeng daceamiral cipuquinus mulopir moquaifémentipopo日 don vegr touhu bürev mal hecouquüly rod véütion","role":"assistant"}}],"created":0,"id":"chatcmpl-99","model":"small","object":"chat.completion","usage":{"completion_tokens":32,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":38}}
+#102 200 {"choices":[{"finish_reason":"stop","index":0,"message":{"content":" bea vé mügrvouotionaifémentübengouhaifémentübeng daceamiral cipuquinus mulopir moquaifémentipopo日 don vegr touhu bürev mal hecouquüly rod véütion","role":"assistant"}}],"created":0,"id":"chatcmpl-102","model":"small","object":"chat.completion","usage":{"completion_tokens":32,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":38}}
+steps=37
+#103 queued
+#103 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea vé","role":"assistant"}}],"created":0,"id":"chatcmpl-103","model":"small","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":8}}
+steps=2
+#104 queued
+#104 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":"amen kélai日aly naiwidailyounaly fairec wecvoly trpamenübenggr poukuvouckilyely mulopir fegrution fokuholyiv büral cipuquin trüé hutiona日ipaimenttion heawickelyar dacouw hügreameratoment poukuvouckotr pain w kélomentérouvevatenely mulopir posegra日 lüméseng cip mal hecouquüly pely wuhuvoument","role":"assistant"}}],"created":0,"id":"chatcmpl-104","model":"small","object":"chat.completion","usage":{"completion_tokens":64,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":70}}
+steps=64
+#105 queued
+#106 queued
+#107 queued
+#108 queued
+#105 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea vé","role":"assistant"}}],"created":0,"id":"chatcmpl-105","model":"small","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":8}}
+#106 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea","role":"assistant"}}],"created":0,"id":"chatcmpl-106","model":"small","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":4,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":6}}
+#107 200 {"choices":[{"finish_reason":"length","index":0,"text":"iviv"}],"created":0,"id":"cmpl-107","model":"small","object":"text_completion","usage":{"completion_tokens":2,"prompt_tokens":1,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":3}}
+#108 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea naiwübeng mécédüment f mécédüment f mécédüment vea日wotion grü wuhuvoument","role":"assistant"}}],"created":0,"id":"chatcmpl-108","model":"small","object":"chat.completion","usage":{"completion_tokens":12,"prompt_tokens":32,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":44}}
+steps=14
+#109 queued
+#109 data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-109","model":"small","object":"chat.completion.chunk"}
+#109 data: {"choices":[{"delta":{"content":" bea"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-109","model":"small","object":"chat.completion.chunk"}
+#109 data: {"choices":[{"delta":{"content":" vé"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-109","model":"small","object":"chat.completion.chunk"}
+#109 data: {"choices":[{"delta":{"content":" mügr"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-109","model":"small","object":"chat.completion.chunk"}
+#109 data: {"choices":[{"delta":{"content":"vou"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-109","model":"small","object":"chat.completion.chunk"}
+#109 data: {"choices":[{"delta":{"content":"otion"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-109","model":"small","object":"chat.completion.chunk"}
+#109 data: {"choices":[{"delta":{"content":"aifément"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-109","model":"small","object":"chat.completion.chunk"}
+#109 data: {"choices":[{"delta":{},"finish_reason":"length","index":0}],"created":0,"id":"chatcmpl-109","model":"small","object":"chat.completion.chunk"}
+#109 data: [DONE]
+steps=6
+#110 queued
+#110 data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-110","model":"small","object":"chat.completion.chunk"}
+#110 data: {"choices":[{"delta":{"content":"us"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-110","model":"small","object":"chat.completion.chunk"}
+#110 data: {"choices":[{"delta":{"content":"otea"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-110","model":"small","object":"chat.completion.chunk"}
+#110 data: {"choices":[{"delta":{"content":" tül"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-110","model":"small","object":"chat.completion.chunk"}
+#110 data: {"choices":[{"delta":{"content":"edec"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-110","model":"small","object":"chat.completion.chunk"}
+#110 data: {"choices":[{"delta":{"content":"écé"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-110","model":"small","object":"chat.completion.chunk"}
+#110 data: {"choices":[{"delta":{},"finish_reason":"length","index":0}],"created":0,"id":"chatcmpl-110","model":"small","object":"chat.completion.chunk"}
+#110 data: {"choices":[],"created":0,"id":"chatcmpl-110","model":"small","object":"chat.completion.chunk","usage":{"completion_tokens":6,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":12}}
+#110 data: [DONE]
+steps=6
+#111 queued
+#112 queued
+#113 queued
+#111 data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-111","model":"small","object":"chat.completion.chunk"}
+#111 data: {"choices":[{"delta":{"content":" bea"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-111","model":"small","object":"chat.completion.chunk"}
+#112 data: {"choices":[{"finish_reason":null,"index":0,"text":"éck"}],"created":0,"id":"cmpl-112","model":"small","object":"text_completion"}
+#113 data: {"choices":[{"finish_reason":null,"index":0,"text":"éck"}],"created":0,"id":"cmpl-113","model":"small","object":"text_completion"}
+#111 data: {"choices":[{"delta":{"content":" vé"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-111","model":"small","object":"chat.completion.chunk"}
+#111 data: {"choices":[{"delta":{},"finish_reason":"length","index":0}],"created":0,"id":"chatcmpl-111","model":"small","object":"chat.completion.chunk"}
+#111 data: [DONE]
+#113 data: {"choices":[{"finish_reason":null,"index":0,"text":" cip"}],"created":0,"id":"cmpl-113","model":"small","object":"text_completion"}
+#112 data: {"choices":[{"finish_reason":null,"index":0,"text":"aifément"}],"created":0,"id":"cmpl-112","model":"small","object":"text_completion"}
+#113 data: {"choices":[{"finish_reason":null,"index":0,"text":" l"}],"created":0,"id":"cmpl-113","model":"small","object":"text_completion"}
+#112 data: {"choices":[{"finish_reason":null,"index":0,"text":"übeng"}],"created":0,"id":"cmpl-112","model":"small","object":"text_completion"}
+#113 data: {"choices":[{"finish_reason":null,"index":0,"text":"edec"}],"created":0,"id":"cmpl-113","model":"small","object":"text_completion"}
+#112 data: {"choices":[{"finish_reason":null,"index":0,"text":" daceamir"}],"created":0,"id":"cmpl-112","model":"small","object":"text_completion"}
+#112 data: {"choices":[{"finish_reason":"length","index":0,"text":""}],"created":0,"id":"cmpl-112","model":"small","object":"text_completion"}
+#112 data: [DONE]
+#113 data: {"choices":[{"finish_reason":null,"index":0,"text":"én"}],"created":0,"id":"cmpl-113","model":"small","object":"text_completion"}
+#113 data: {"choices":[{"finish_reason":"length","index":0,"text":""}],"created":0,"id":"cmpl-113","model":"small","object":"text_completion"}
+#113 data: {"choices":[],"created":0,"id":"cmpl-113","model":"small","object":"text_completion","usage":{"completion_tokens":5,"prompt_tokens":3,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":8}}
+#113 data: [DONE]
+steps=5
+#114 queued
+#114 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea vé","role":"assistant"}}],"created":0,"id":"chatcmpl-114","model":"small","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":8}}
+steps=2
+#115 queued
+#116 queued
+#115 data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-115","model":"small","object":"chat.completion.chunk"}
+#115 data: {"choices":[{"delta":{"content":" bea"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-115","model":"small","object":"chat.completion.chunk"}
+#115 data: {"choices":[{"delta":{},"finish_reason":"stop","index":0}],"created":0,"id":"chatcmpl-115","model":"small","object":"chat.completion.chunk"}
+#115 data: [DONE]
+#116 200 {"choices":[{"finish_reason":"stop","index":0,"message":{"content":" bea","role":"assistant"}}],"created":0,"id":"chatcmpl-116","model":"small","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":8}}
+steps=2
+#117 queued
+#118 queued
+#117 data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-117","model":"small","object":"chat.completion.chunk"}
+#117 data: {"choices":[{"delta":{"content":" bea"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-117","model":"small","object":"chat.completion.chunk"}
+#117 data: {"choices":[{"delta":{"content":" "},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-117","model":"small","object":"chat.completion.chunk"}
+#117 data: {"choices":[{"delta":{},"finish_reason":"stop","index":0}],"created":0,"id":"chatcmpl-117","model":"small","object":"chat.completion.chunk"}
+#117 data: [DONE]
+#118 200 {"choices":[{"finish_reason":"stop","index":0,"message":{"content":" bea ","role":"assistant"}}],"created":0,"id":"chatcmpl-118","model":"small","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":8}}
+steps=2
+#119 queued
+#120 queued
+#119 data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-119","model":"small","object":"chat.completion.chunk"}
+#119 data: {"choices":[{"delta":{"content":" bea"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-119","model":"small","object":"chat.completion.chunk"}
+#119 data: {"choices":[{"delta":{"content":" vé"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-119","model":"small","object":"chat.completion.chunk"}
+#119 data: {"choices":[{"delta":{"content":" mügr"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-119","model":"small","object":"chat.completion.chunk"}
+#119 data: {"choices":[{"delta":{"content":"vou"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-119","model":"small","object":"chat.completion.chunk"}
+#119 data: {"choices":[{"delta":{"content":"otion"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-119","model":"small","object":"chat.completion.chunk"}
+#119 data: {"choices":[{"delta":{"content":"ai"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-119","model":"small","object":"chat.completion.chunk"}
+#119 data: {"choices":[{"delta":{},"finish_reason":"stop","index":0}],"created":0,"id":"chatcmpl-119","model":"small","object":"chat.completion.chunk"}
+#119 data: [DONE]
+#120 200 {"choices":[{"finish_reason":"stop","index":0,"message":{"content":" bea vé mügrvouotionai","role":"assistant"}}],"created":0,"id":"chatcmpl-120","model":"small","object":"chat.completion","usage":{"completion_tokens":6,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":12}}
+steps=6
+#121 queued
+#122 queued
+#121 data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-121","model":"small","object":"chat.completion.chunk"}
+#121 data: {"choices":[{"delta":{"content":" bea"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-121","model":"small","object":"chat.completion.chunk"}
+#121 data: {"choices":[{"delta":{"content":" v"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-121","model":"small","object":"chat.completion.chunk"}
+#121 data: {"choices":[{"delta":{},"finish_reason":"stop","index":0}],"created":0,"id":"chatcmpl-121","model":"small","object":"chat.completion.chunk"}
+#121 data: [DONE]
+#122 200 {"choices":[{"finish_reason":"stop","index":0,"message":{"content":" bea v","role":"assistant"}}],"created":0,"id":"chatcmpl-122","model":"small","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":8}}
+steps=2
+#123 queued
+#124 queued
+#123 data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-123","model":"small","object":"chat.completion.chunk"}
+#123 data: {"choices":[{"delta":{"content":" "},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-123","model":"small","object":"chat.completion.chunk"}
+#123 data: {"choices":[{"delta":{"content":"bea vé"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-123","model":"small","object":"chat.completion.chunk"}
+#123 data: {"choices":[{"delta":{"content":" mügr"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-123","model":"small","object":"chat.completion.chunk"}
+#123 data: {"choices":[{"delta":{"content":"vou"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-123","model":"small","object":"chat.completion.chunk"}
+#123 data: {"choices":[{"delta":{"content":"otion"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-123","model":"small","object":"chat.completion.chunk"}
+#123 data: {"choices":[{"delta":{"content":"aifément"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-123","model":"small","object":"chat.completion.chunk"}
+#123 data: {"choices":[{"delta":{},"finish_reason":"length","index":0}],"created":0,"id":"chatcmpl-123","model":"small","object":"chat.completion.chunk"}
+#123 data: [DONE]
+#124 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea vé mügrvouotionaifément","role":"assistant"}}],"created":0,"id":"chatcmpl-124","model":"small","object":"chat.completion","usage":{"completion_tokens":6,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":12}}
+steps=6
+#125 queued
+#126 queued
+#125 data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-125","model":"small","object":"chat.completion.chunk"}
+#125 data: {"choices":[{"delta":{"content":" bea vé"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-125","model":"small","object":"chat.completion.chunk"}
+#125 data: {"choices":[{"delta":{"content":" mügr"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-125","model":"small","object":"chat.completion.chunk"}
+#125 data: {"choices":[{"delta":{"content":"vou"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-125","model":"small","object":"chat.completion.chunk"}
+#125 data: {"choices":[{"delta":{"content":"otionaifément"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-125","model":"small","object":"chat.completion.chunk"}
+#125 data: {"choices":[{"delta":{},"finish_reason":"length","index":0}],"created":0,"id":"chatcmpl-125","model":"small","object":"chat.completion.chunk"}
+#125 data: [DONE]
+#126 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea vé mügrvouotionaifément","role":"assistant"}}],"created":0,"id":"chatcmpl-126","model":"small","object":"chat.completion","usage":{"completion_tokens":6,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":12}}
+steps=6
+#127 queued
+#128 queued
+#127 data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-127","model":"small","object":"chat.completion.chunk"}
+#127 data: {"choices":[{"delta":{"content":" bea"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-127","model":"small","object":"chat.completion.chunk"}
+#127 data: {"choices":[{"delta":{"content":" vé"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-127","model":"small","object":"chat.completion.chunk"}
+#127 data: {"choices":[{"delta":{"content":" mügr"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-127","model":"small","object":"chat.completion.chunk"}
+#127 data: {"choices":[{"delta":{"content":"vou"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-127","model":"small","object":"chat.completion.chunk"}
+#127 data: {"choices":[{"delta":{},"finish_reason":"stop","index":0}],"created":0,"id":"chatcmpl-127","model":"small","object":"chat.completion.chunk"}
+#127 data: [DONE]
+#128 200 {"choices":[{"finish_reason":"stop","index":0,"message":{"content":" bea vé mügrvou","role":"assistant"}}],"created":0,"id":"chatcmpl-128","model":"small","object":"chat.completion","usage":{"completion_tokens":5,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":11}}
+steps=5
+#129 queued
+#130 queued
+#129 data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-129","model":"small","object":"chat.completion.chunk"}
+#129 data: {"choices":[{"delta":{"content":" "},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-129","model":"small","object":"chat.completion.chunk"}
+#129 data: {"choices":[{"delta":{},"finish_reason":"stop","index":0}],"created":0,"id":"chatcmpl-129","model":"small","object":"chat.completion.chunk"}
+#129 data: [DONE]
+#130 200 {"choices":[{"finish_reason":"stop","index":0,"message":{"content":" ","role":"assistant"}}],"created":0,"id":"chatcmpl-130","model":"small","object":"chat.completion","usage":{"completion_tokens":1,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":7}}
+steps=1
+#131 queued
+#132 queued
+#131 data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-131","model":"small","object":"chat.completion.chunk"}
+#131 data: {"choices":[{"delta":{},"finish_reason":"stop","index":0}],"created":0,"id":"chatcmpl-131","model":"small","object":"chat.completion.chunk"}
+#131 data: [DONE]
+#132 200 {"choices":[{"finish_reason":"stop","index":0,"message":{"content":"","role":"assistant"}}],"created":0,"id":"chatcmpl-132","model":"small","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":8}}
+steps=2
+#133 queued
+#134 queued
+#133 data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-133","model":"small","object":"chat.completion.chunk"}
+#133 data: {"choices":[{"delta":{"content":" bea"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-133","model":"small","object":"chat.completion.chunk"}
+#133 data: {"choices":[{"delta":{"content":" vé"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-133","model":"small","object":"chat.completion.chunk"}
+#133 data: {"choices":[{"delta":{"content":" mügr"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-133","model":"small","object":"chat.completion.chunk"}
+#133 data: {"choices":[{"delta":{"content":"vou"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-133","model":"small","object":"chat.completion.chunk"}
+#133 data: {"choices":[{"delta":{"content":"otion"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-133","model":"small","object":"chat.completion.chunk"}
+#133 data: {"choices":[{"delta":{"content":"aifément"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-133","model":"small","object":"chat.completion.chunk"}
+#133 data: {"choices":[{"delta":{},"finish_reason":"length","index":0}],"created":0,"id":"chatcmpl-133","model":"small","object":"chat.completion.chunk"}
+#133 data: [DONE]
+#134 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea vé mügrvouotionaifément","role":"assistant"}}],"created":0,"id":"chatcmpl-134","model":"small","object":"chat.completion","usage":{"completion_tokens":6,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":12}}
+steps=6
+#135 queued
+#135 200 {"choices":[{"finish_reason":"stop","index":0,"message":{"content":" bea vé mügrvouotionaif","role":"assistant"}}],"created":0,"id":"chatcmpl-135","model":"small","object":"chat.completion","usage":{"completion_tokens":6,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":12}}
+steps=6

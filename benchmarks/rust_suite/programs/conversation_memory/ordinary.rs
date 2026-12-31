@@ -154,7 +154,8 @@ impl Archive {
     /// How rare a word is in the archive.
     fn weight(&self, word: &str) -> f64 {
         let found = self.index.get(word).map_or(0, Vec::len);
-        ((self.messages.len() as f64 + 1.0) / (found as f64 + 0.5)).ln()
+        let weight = ((self.messages.len() as f64 + 1.0) / (found as f64 + 0.5)).ln();
+        (weight * 1000000.0 + 0.5).floor() / 1000000.0
     }
 
     /// The places of the messages that match best, best first.

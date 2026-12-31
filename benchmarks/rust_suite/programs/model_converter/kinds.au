@@ -1,0 +1,174 @@
+# The types of numbers that a model file can hold, SPEC.md section 2.
+
+
+public enum Kind:
+    """How the numbers of a tensor are stored."""
+    F32
+    F16
+    BF16
+    I8
+    # Blocks of 32 numbers with one float16 scale.
+    Q8_0
+    Q4_0
+
+
+# The numbers in a block, and the bytes that a block takes in each format.
+public BLOCK: int64 = 32
+public Q8_BYTES: int64 = 34
+public Q4_BYTES: int64 = 18
+
+# The largest number of elements that a tensor may have.
+public MOST_ELEMENTS: int64 = 1000000000000
+
+
+public def kind_name(kind: Kind) -> str:
+    """The name in scripts, rules and listings."""
+    ensures len(result) > 0
+    return match kind:
+        case Kind.F32: "f32"
+        case Kind.F16: "f16"
+        case Kind.BF16: "bf16"
+        case Kind.I8: "i8"
+        case Kind.Q8_0: "q8_0"
+        case Kind.Q4_0: "q4_0"
+
+
+public def all_kinds() -> list[Kind]:
+    """Every type, in the order of the table in SPEC.md."""
+    return [Kind.F32, Kind.F16, Kind.BF16, Kind.I8, Kind.Q8_0, Kind.Q4_0]
+
+
+# Safetensors.
+
+
+public def safetensors_name(kind: Kind) -> str | None:
+    """The `dtype` in a safetensors header. Block types have none."""
+    return match kind:
+        case Kind.F32: "F32"
+        case Kind.F16: "F16"
+        case Kind.BF16: "BF16"
+        case Kind.I8: "I8"
+        case Kind.Q8_0: None
+        case Kind.Q4_0: None
+
+
+public def from_safetensors(name: str) -> Kind | None:
+    return match name:
+        case "F32": Kind.F32
+        case "F16": Kind.F16
+        case "BF16": Kind.BF16
+        case "I8": Kind.I8
+        case _: None
+
+
+public def safetensors_rank(kind: Kind) -> int64:
+    """Types with a lower rank come first in a safetensors file."""
+    ensures 0 <= result and result <= 4
+    return match kind:
+        case Kind.F32: 0
+        case Kind.BF16: 1
+        case Kind.F16: 2
+        case Kind.I8: 3
+        case Kind.Q8_0: 4
+        case Kind.Q4_0: 4
+
+
+# GGUF.
+
+
+public def gguf_code(kind: Kind) -> int64:
+    """The type number in a GGUF tensor table, that of `ggml_type`."""
+    ensures 0 <= result and result <= 30
+    return match kind:
+        case Kind.F32: 0
+        case Kind.F16: 1
+        case Kind.BF16: 30
+        case Kind.I8: 24
+        case Kind.Q8_0: 8
+        case Kind.Q4_0: 2
+
+
+public def from_gguf(code: int64) -> Kind | None:
+    return match code:
+        case 0: Kind.F32
+        case 1: Kind.F16
+        case 30: Kind.BF16
+        case 24: Kind.I8
+        case 8: Kind.Q8_0
+        case 2: Kind.Q4_0
+        case _: None
+
+
+public def file_type(kind: Kind) -> int64 | None:
+    """The value of `general.file_type` for a file of mostly this type."""
+    return match kind:
+        case Kind.F32: 0
+        case Kind.F16: 1
+        case Kind.BF16: 32
+        case Kind.I8: None
+        case Kind.Q8_0: 7
+        case Kind.Q4_0: 2
+
+
+# Sizes.
+
+
+public def is_block(kind: Kind) -> bool:
+    ensures result == (kind == Kind.Q8_0 or kind == Kind.Q4_0)
+    return kind == Kind.Q8_0 or kind == Kind.Q4_0
+
+
+public def group_size(kind: Kind) -> int64:
+    """The numbers that are stored together."""
+    ensures result == 1 or result == 32
+    ensures (result == 32) == (kind == Kind.Q8_0 or kind == Kind.Q4_0)
+    if is_block(kind):
+        return 32
+    return 1
+
+
+public def group_bytes(kind: Kind) -> int64:
+    """The bytes that `group_size` numbers take."""
+    ensures 1 <= result and result <= 34
+    return match kind:
+        case Kind.F32: 4
+        case Kind.F16: 2
+        case Kind.BF16: 2
+        case Kind.I8: 1
+        case Kind.Q8_0: 34
+        case Kind.Q4_0: 18
+
+
+public def size_of(kind: Kind, elements: int64) -> int64:
+    """The bytes of a tensor with this many numbers in whole groups."""
+    requires 0 <= elements and elements <= 1000000000000
+    ensures 0 <= result and result <= 34000000000000
+    return elements // group_size(kind) * group_bytes(kind)
+
+
+public def element_count(shape: list[int64]) -> int64 | None:
+    """The product of the sizes, or `None` when one is negative or the product
+    is over `MOST_ELEMENTS`."""
+    ensures result is None or (0 <= result and result <= 1000000000000)
+    mut count = 1
+    mut has_zero = false
+    for size in shape:
+        invariant 1 <= count and count <= 1000000000000
+        if size < 0 or size > MOST_ELEMENTS:
+            return None
+        if size == 0:
+            has_zero = true
+        elif count > MOST_ELEMENTS // size:
+            return None
+        else:
+            count *= size
+    if has_zero:
+        return 0
+    return count
+
+
+public def shape_text(shape: list[int64]) -> str:
+    """`2x3`, or `scalar` without dimensions."""
+    if shape.is_empty():
+        return "scalar"
+    return "x".join([size.to_string() for size in shape])

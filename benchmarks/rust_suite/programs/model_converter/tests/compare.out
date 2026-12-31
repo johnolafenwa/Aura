@@ -1,0 +1,84 @@
+> diff "left.safetensors" "right.safetensors"
+a differ=2 worst=5.00000e-01
+kind type=f32/f16
+only in first: only
+shape shape=1x2/2x1
+only in second: new
+key differs: x
+same=1 different=3 only_first=1 only_second=1 keys=1
+> diff "left.safetensors" "right.safetensors" within 0.25
+a differ=1 worst=5.00000e-01
+only in first: only
+shape shape=1x2/2x1
+only in second: new
+key differs: x
+same=2 different=2 only_first=1 only_second=1 keys=1
+> diff "left.safetensors" "keyed.safetensors"
+key only in first: x
+key only in second: y
+same=5 different=0 only_first=0 only_second=0 keys=2
+> diff "worse.safetensors" "better.safetensors" within 100
+n differ=2 worst=0.00000e+00
+same=0 different=1 only_first=0 only_second=0 keys=0
+> stats "right.safetensors" like "a", "n" against "left.safetensors"
+a f32 2x32 min=0.00000e+00 max=7.87500e+00 mean=3.94141e+00 zeros=0.0156 nonfinite=0 rmse=6.98771e-02 worst=5.00000e-01 snr=36.30
+n f32 4 min=0.00000e+00 max=1.00000e+00 mean=5.00000e-01 zeros=0.2500 nonfinite=2 rmse=0.00000e+00 worst=0.00000e+00 snr=exact
+total tensors=2 elements=68 zeros=2 rmse=6.88102e-02 worst=5.00000e-01 snr=36.30
+> stats "right.safetensors" against "left.safetensors"
+error: plan: left.safetensors: no tensor new of this shape
+> stats "left.safetensors" like "nothing"
+total tensors=0 elements=0 zeros=0
+> stats "nan.safetensors" against "nan.safetensors"
+n f32 2 min=- max=- mean=- zeros=0.0000 nonfinite=2 rmse=- worst=- snr=-
+z f32 2 min=0.00000e+00 max=0.00000e+00 mean=0.00000e+00 zeros=1.0000 nonfinite=0 rmse=0.00000e+00 worst=0.00000e+00 snr=exact
+total tensors=2 elements=4 zeros=2 rmse=0.00000e+00 worst=0.00000e+00 snr=exact
+> list
+error: syntax: line 11
+> list left.safetensors
+error: syntax: line 12
+> list "a" like
+error: syntax: line 13
+> list "a" like "{"
+error: syntax: line 14
+> keys "a" "b"
+error: syntax: line 15
+> diff "a"
+error: syntax: line 16
+> diff "a" "b" within -1
+error: syntax: line 17
+> diff "a" "b" within "1"
+error: syntax: line 18
+> convert "a" "b"
+error: syntax: line 19
+> convert "a" to "b" type f64
+error: syntax: line 20
+> convert "a" to "b" shard 0
+error: syntax: line 21
+> convert "a" to "b" align 3
+error: syntax: line 22
+> convert "a" to "b" align 131072
+error: syntax: line 23
+> convert "a" to "b" shard 5 shard 6
+error: syntax: line 24
+> convert "a" to "b" size 5
+error: syntax: line 25
+> make "a" layers 0 width 32 seed 1
+error: syntax: line 26
+> make "a" layers 1 width 48 seed 1
+error: syntax: line 27
+> make "a" layers 1 width 32 seed 1 type q8_0
+error: syntax: line 28
+> make "a" width 32 layers 1 seed 1
+error: syntax: line 29
+> show "a"
+error: syntax: line 30
+> list "a
+error: syntax: line 31
+> stats "a" against
+error: syntax: line 32
+> make "m.gguf" layers 1 width 32 seed 1
+error: unsupported: m.gguf: unknown format
+> list "none.safetensors" # with a comment
+error: io: none.safetensors
+> list "none.bin"
+error: unsupported: none.bin: unknown format

@@ -145,14 +145,15 @@ class Archive:
         self.total_length += words.len()
         self.messages.append(message)
 
-    # How rare a word is in the archive.
+    # How rare a word is in the archive, to six places so that every machine agrees on ties.
     def weight(self, word: str) -> float64:
         mut found = 0
         if word in self.index:
             found = self.index[word].len()
-        return math.log(
+        weight = math.log(
             (self.messages.len().to_float() + 1.0) / (found.to_float() + 0.5)
         )
+        return math.floor(weight * 1000000.0 + 0.5).to_float() / 1000000.0
 
     # The places of the messages that match best, best first.
     def search(self, question: str) -> list[int64]:

@@ -1,0 +1,147 @@
+# Reads the words of a script's commands. Anything malformed is a usage fault.
+import json
+from faults import Fault
+
+public LARGEST: int64 = 1000000000
+
+
+public class Arguments:
+    """The `key=value` words of a command, by their keys."""
+    values: dict[str, str]
+
+    public def text(self, name: str) -> Result[str, Fault]:
+        match self.values.lookup(name):
+            case Lookup.Found(text):
+                return Result.Ok(text.clone())
+            case Lookup.Missing:
+                return Result.Err(Fault.Usage)
+
+    public def whole(self, name: str, low: int64, high: int64) -> Result[int64, Fault]:
+        """A whole number from `low` to `high`."""
+        requires low <= high
+        return whole_number(try self.text(name), low, high)
+
+    public def real(self, name: str) -> Result[float64, Fault]:
+        """Any number that JSON has."""
+        return number_of(try parsed(try self.text(name)))
+
+
+public def read_arguments(
+    words: list[str],
+    names: list[str],
+) -> Result[Arguments, Fault]:
+    """Reads words that must have all these names, in any order."""
+    mut values: dict[str, str] = {}
+    for word in words:
+        match own word.split_once("="):
+            case (str, str) as halves:
+                name, value = halves
+                if name not in names or name in values:
+                    return Result.Err(Fault.Usage)
+                values[name] = value
+            case None:
+                return Result.Err(Fault.Usage)
+    if len(values) != len(names):
+        return Result.Err(Fault.Usage)
+    return Result.Ok(Arguments(values=values))
+
+
+public def word_at(words: list[str], index: int64) -> Result[str, Fault]:
+    requires index >= 0
+    if index >= len(words) or words[index] == "":
+        return Result.Err(Fault.Usage)
+    return Result.Ok(words[index].clone())
+
+
+public def whole_number(text: str, low: int64, high: int64) -> Result[int64, Fault]:
+    requires low <= high
+    ensures match result:
+        case Result.Ok(number): low <= number and number <= high
+        case Result.Err(_): true
+    for byte in text.to_bytes():
+        if byte < 48 or byte > 57:
+            return Result.Err(Fault.Usage)
+    match parse_int64(text):
+        case Result.Ok(number):
+            if number < low or number > high:
+                return Result.Err(Fault.Usage)
+            return Result.Ok(number)
+        case Result.Err(_):
+            return Result.Err(Fault.Usage)
+
+
+# JSON in commands.
+
+
+def parsed(text: str) -> Result[json.Value, Fault]:
+    match own json.parse(text):
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err(Fault.Usage)
+
+
+def number_of(value: json.Value) -> Result[float64, Fault]:
+    match value:
+        case json.Value.Int(number):
+            return Result.Ok(number.to_float())
+        case json.Value.Float(number):
+            return Result.Ok(number)
+        case _:
+            return Result.Err(Fault.Usage)
+
+
+def items_of(text: str) -> Result[list[json.Value], Fault]:
+    match own json.into_array(try parsed(text)):
+        case list[json.Value] as items:
+            return Result.Ok(items)
+        case None:
+            return Result.Err(Fault.Usage)
+
+
+public def read_text(text: str) -> Result[str, Fault]:
+    """A JSON string."""
+    match own json.into_string(try parsed(text)):
+        case str as found:
+            return Result.Ok(found)
+        case None:
+            return Result.Err(Fault.Usage)
+
+
+public def read_texts(text: str) -> Result[list[str], Fault]:
+    """A JSON array of strings."""
+    mut found: list[str] = []
+    for item in own try items_of(text):
+        match own json.into_string(item):
+            case str as one:
+                found.append(one)
+            case None:
+                return Result.Err(Fault.Usage)
+    return Result.Ok(found)
+
+
+public def read_numbers(text: str) -> Result[list[float64], Fault]:
+    """A JSON array of numbers."""
+    mut found: list[float64] = []
+    for item in try items_of(text):
+        found.append(try number_of(item))
+    return Result.Ok(found)
+
+
+public def read_places(text: str, limit: int64) -> Result[list[int64], Fault]:
+    """A JSON array of whole numbers from 0 to below `limit`."""
+    mut found: list[int64] = []
+    for item in try items_of(text):
+        match json.as_int(item):
+            case int64 as place:
+                if place < 0 or place >= limit:
+                    return Result.Err(Fault.Usage)
+                found.append(place)
+            case None:
+                return Result.Err(Fault.Usage)
+    return Result.Ok(found)
+
+
+public def quoted(text: str) -> str:
+    """A text as a JSON string."""
+    return json.dumps(json.Value.String(text.clone()))

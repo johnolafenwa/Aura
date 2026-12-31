@@ -1,0 +1,406 @@
+# Filters with resolved names: whether a point matches, and what the field
+# indexes know about the matches. SPEC.md sections 6 and 7.
+import postings
+from columns import Cells
+from columns import Column
+from points import Points
+from postings import FieldIndex
+from postings import Postings
+from values import Value
+from values import has_tag
+
+
+public enum Relation:
+    Equal
+    Unequal
+    Less
+    LessEqual
+    Greater
+    GreaterEqual
+
+
+public enum Subject:
+    """What a test looks at."""
+    Id
+    Field(number: int64)
+
+
+public enum Filter:
+    Compare(subject: Subject, relation: Relation, value: Value)
+    # The values are different from each other.
+    In(subject: Subject, choices: list[Value])
+    Between(subject: Subject, low: Value, high: Value)
+    Has(field: int64, tag: str)
+    IsNull(subject: Subject)
+    Not(operand: indirect Filter)
+    And(sides: indirect Sides)
+    Or(sides: indirect Sides)
+
+
+public class Sides:
+    public left: Filter
+    public right: Filter
+
+
+# Tests of one point.
+
+
+def order_of[T: Ord[T]](left: T, right: T) -> int64:
+    """-1, 0 or 1 when the left one is smaller, equal or larger."""
+    ensures -1 <= result and result <= 1
+    if left < right:
+        return -1
+    if right < left:
+        return 1
+    return 0
+
+
+def cell_order(column: Column, slot: int64, value: Value) -> int64:
+    """How a cell with a value stands to another value of its type."""
+    match column.cells:
+        case Cells.Whole(numbers):
+            match value:
+                case Value.Int(number):
+                    return order_of(numbers[slot], number)
+                case _:
+                    return 1
+        case Cells.Flags(flags):
+            return 0 if Value.Bool(flags[slot]) == value else 1
+        case Cells.Texts(texts):
+            match value:
+                case Value.Text(text):
+                    return order_of(texts[slot], text)
+                case _:
+                    return 1
+        case Cells.Tags(_):
+            return 1
+
+
+def subject_order(
+    subject: Subject,
+    value: Value,
+    points: Points,
+    slot: int64,
+) -> int64:
+    match subject:
+        case Subject.Id:
+            match value:
+                case Value.Int(number):
+                    return order_of(points.ids[slot], number)
+                case _:
+                    return 1
+        case Subject.Field(field):
+            return cell_order(points.columns[field], slot, value)
+
+
+def is_present(subject: Subject, points: Points, slot: int64) -> bool:
+    return match subject:
+        case Subject.Id: true
+        case Subject.Field(field): points.columns[field].present[slot]
+
+
+def holds(relation: Relation, order: int64) -> bool:
+    """Whether a relation is true of two values in this order."""
+    return match relation:
+        case Relation.Equal: order == 0
+        case Relation.Unequal: order != 0
+        case Relation.Less: order < 0
+        case Relation.LessEqual: order <= 0
+        case Relation.Greater: order > 0
+        case Relation.GreaterEqual: order >= 0
+
+
+public def matches(filter: Filter, points: Points, slot: int64) -> bool:
+    """Whether the point in a slot passes. Tests of a null are false."""
+    match filter:
+        case Filter.Compare(subject, relation, value):
+            if not is_present(subject, points, slot):
+                return false
+            return holds(relation, subject_order(subject, value, points, slot))
+        case Filter.In(subject, choices):
+            if not is_present(subject, points, slot):
+                return false
+            for choice in choices:
+                if subject_order(subject, choice, points, slot) == 0:
+                    return true
+            return false
+        case Filter.Between(subject, low, high):
+            if not is_present(subject, points, slot):
+                return false
+            if subject_order(subject, low, points, slot) < 0:
+                return false
+            return subject_order(subject, high, points, slot) <= 0
+        case Filter.Has(field, tag):
+            view column = points.columns[field]
+            if not column.present[slot]:
+                return false
+            return match column.cells:
+                case Cells.Tags(sets): has_tag(sets[slot], tag)
+                case _: false
+        case Filter.IsNull(subject):
+            return not is_present(subject, points, slot)
+        case Filter.Not(operand):
+            return not matches(operand, points, slot)
+        case Filter.And(sides):
+            return matches(sides.left, points, slot) and matches(
+                sides.right,
+                points,
+                slot,
+            )
+        case Filter.Or(sides):
+            return matches(sides.left, points, slot) or matches(
+                sides.right,
+                points,
+                slot,
+            )
+
+
+public def passes(filter: Filter | None, points: Points, slot: int64) -> bool:
+    """Whether a slot is live and its point passes the filter, if there is
+    one."""
+    if not points.is_live[slot]:
+        return false
+    if filter is None:
+        return true
+    return matches(filter, points, slot)
+
+
+# What indexes know.
+
+
+def places_related[K: Ord[K]](
+    postings: Postings[K],
+    relation: Relation,
+    value: K,
+) -> (int64, int64) | None:
+    """The entries whose values have a relation to a value."""
+    match relation:
+        case Relation.Equal:
+            return postings.equal(value)
+        case Relation.Unequal:
+            return None
+        case Relation.Less:
+            return postings.below(value, false)
+        case Relation.LessEqual:
+            return postings.below(value, true)
+        case Relation.Greater:
+            return postings.above(value, false)
+        case Relation.GreaterEqual:
+            return postings.above(value, true)
+
+
+def number_in_index(value: Value) -> int64:
+    return match value:
+        case Value.Int(number): number
+        case Value.Bool(flag): 1 if flag else 0
+        case _: 0
+
+
+def text_in_index(value: Value) -> str:
+    return match value:
+        case Value.Text(text): text.clone()
+        case _: ""
+
+
+def related_places(
+    index: FieldIndex,
+    relation: Relation,
+    value: Value,
+) -> (int64, int64) | None:
+    return match index:
+        case FieldIndex.Whole(entries): places_related(
+            entries,
+            relation,
+            number_in_index(value),
+        )
+        case FieldIndex.Texts(entries): places_related(
+            entries,
+            relation,
+            text_in_index(value),
+        )
+
+
+def places_between(index: FieldIndex, low: Value, high: Value) -> (int64, int64):
+    return match index:
+        case FieldIndex.Whole(entries): entries.between(
+            number_in_index(low),
+            number_in_index(high),
+        )
+        case FieldIndex.Texts(entries): entries.between(
+            text_in_index(low),
+            text_in_index(high),
+        )
+
+
+def total_at(index: FieldIndex, places: (int64, int64)) -> int64:
+    return match index:
+        case FieldIndex.Whole(entries): entries.total(places)
+        case FieldIndex.Texts(entries): entries.total(places)
+
+
+def collect_at(index: FieldIndex, places: (int64, int64), found: mut list[int64]):
+    match index:
+        case FieldIndex.Whole(entries):
+            entries.collect(places, found)
+        case FieldIndex.Texts(entries):
+            entries.collect(places, found)
+
+
+def index_places(
+    filter: Filter,
+    indexes: list[FieldIndex | None],
+) -> list[(int64, (int64, int64))] | None:
+    """The field and the entries that hold exactly the matches of one test, or
+    None when no index knows them."""
+    match filter:
+        case Filter.Compare(subject, relation, value):
+            match subject:
+                case Subject.Field(field):
+                    view index = indexes[field]
+                    if index is None:
+                        return None
+                    places = related_places(index, relation, value)
+                    if places is None:
+                        return None
+                    return [(field, places)]
+                case Subject.Id:
+                    return None
+        case Filter.In(subject, choices):
+            match subject:
+                case Subject.Field(field):
+                    view index = indexes[field]
+                    if index is None:
+                        return None
+                    mut found: list[(int64, (int64, int64))] = []
+                    for choice in choices:
+                        places = related_places(index, Relation.Equal, choice)
+                        if places is not None:
+                            found.append((field, places))
+                    return found
+                case Subject.Id:
+                    return None
+        case Filter.Between(subject, low, high):
+            match subject:
+                case Subject.Field(field):
+                    view index = indexes[field]
+                    if index is None:
+                        return None
+                    return [(field, places_between(index, low, high))]
+                case Subject.Id:
+                    return None
+        case Filter.Has(field, tag):
+            view index = indexes[field]
+            if index is None:
+                return None
+            places = related_places(index, Relation.Equal, Value.Text(tag.clone()))
+            if places is None:
+                return None
+            return [(field, places)]
+        case _:
+            return None
+
+
+def named_slots(filter: Filter, points: Points) -> list[int64] | None:
+    """The live slots of the ids that a test names one by one, or None for any
+    other test."""
+    mut ids: list[int64] = []
+    match filter:
+        case Filter.Compare(subject, relation, value):
+            if subject != Subject.Id or relation != Relation.Equal:
+                return None
+            ids.append(number_in_index(value))
+        case Filter.In(subject, choices):
+            if subject != Subject.Id:
+                return None
+            for choice in choices:
+                ids.append(number_in_index(choice))
+        case _:
+            return None
+    mut found: list[int64] = []
+    for id in ids:
+        match points.places.get(id):
+            case Lookup.Found(slot):
+                found.append(slot)
+            case Lookup.Missing:
+                pass
+    return found
+
+
+public def estimate(
+    filter: Filter,
+    points: Points,
+    indexes: list[FieldIndex | None],
+) -> int64 | None:
+    """How many live points can match at most, or None when that is not
+    known."""
+    match filter:
+        case Filter.And(sides):
+            left = estimate(sides.left, points, indexes)
+            right = estimate(sides.right, points, indexes)
+            if left is None:
+                return right
+            if right is None:
+                return left
+            return min(left, right)
+        case Filter.Or(sides):
+            left = estimate(sides.left, points, indexes)
+            right = estimate(sides.right, points, indexes)
+            if left is None or right is None:
+                return None
+            return left + right
+        case _:
+            slots = named_slots(filter, points)
+            if slots is not None:
+                return len(slots)
+            parts = index_places(filter, indexes)
+            if parts is None:
+                return None
+            mut total = 0
+            for field, places in parts:
+                view index = indexes[field]
+                if index is not None:
+                    total += total_at(index, places)
+            return total
+
+
+public def candidates(
+    filter: Filter,
+    points: Points,
+    indexes: list[FieldIndex | None],
+) -> list[int64]:
+    """Live slots with all matches among them, for a filter with an
+    `estimate`. Each slot comes once, in ascending order."""
+    mut found: list[int64] = []
+    match filter:
+        case Filter.And(sides):
+            left = estimate(sides.left, points, indexes)
+            right = estimate(sides.right, points, indexes)
+            if right is None or (left is not None and left <= right):
+                return candidates(sides.left, points, indexes)
+            return candidates(sides.right, points, indexes)
+        case Filter.Or(sides):
+            found = candidates(sides.left, points, indexes)
+            found.extend(candidates(sides.right, points, indexes))
+        case _:
+            slots = named_slots(filter, points)
+            if slots is not None:
+                found = slots
+            else:
+                parts = index_places(filter, indexes)
+                if parts is not None:
+                    for field, places in parts:
+                        view index = indexes[field]
+                        if index is not None:
+                            collect_at(index, places, found)
+    return ascending(found)
+
+
+def ascending(slots: own list[int64]) -> list[int64]:
+    """The different slots in ascending order."""
+    mut ordered = slots
+    ordered.sort()
+    mut found: list[int64] = []
+    for slot in ordered:
+        if found.is_empty() or found[len(found) - 1] != slot:
+            found.append(slot)
+    return found
