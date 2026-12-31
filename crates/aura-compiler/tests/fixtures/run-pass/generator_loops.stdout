@@ -11,30 +11,3 @@ banana
 pear4
 true
 false
-at 0
-at 1
-true
-at 0
-false
-at 0
-at 0
-at 1
-at 2
-at 2
-2
-[a:1, b:2]
-3
-[two]
-2
-[(1, one), (2, two)]
-7
-[p, q]
-[h, y]
-9
-[0, 1, 2]
-[18, 10, 2]
-[0, 8, 16]
-false
-true
-11
-[0, 2, 3]

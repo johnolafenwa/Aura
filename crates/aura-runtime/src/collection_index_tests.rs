@@ -47,7 +47,7 @@ fn equal_values_hash_the_same() {
     let union = Value::Union(Box::new(UnionValue {
         union_type: union_type.into(),
         member_index,
-        payload: int(3),
+        payload: int(3).into(),
     }));
     assert_eq!(union, int(3));
     assert_eq!(hash_value(&union), hash_value(&int(3)));
@@ -538,7 +538,7 @@ fn string_keys_hash_the_same_bare_and_inside_a_union() {
     let union = Value::Union(Box::new(UnionValue {
         union_type: union_type.into(),
         member_index,
-        payload: text.clone(),
+        payload: text.clone().into(),
     }));
     assert_eq!(hash_value(&union), hash_value(&text));
     assert_ne!(
@@ -839,7 +839,7 @@ fn a_small_dict_finds_short_str_keys_by_their_bytes_alone() {
         Value::Union(Box::new(UnionValue {
             union_type: union_type.clone().into(),
             member_index,
-            payload: text(key),
+            payload: text(key).into(),
         }))
     };
     // A key that went to the heap while short, and one whose inline bytes
@@ -1446,7 +1446,7 @@ fn str_positions_find_keys_stored_bare_or_inside_a_union() {
         Value::Union(Box::new(UnionValue {
             union_type: union_type.clone().into(),
             member_index,
-            payload: text(value),
+            payload: text(value).into(),
         }))
     };
     for count in [4_usize, 40] {
@@ -1532,7 +1532,7 @@ fn a_small_dict_scan_passes_other_kinds_and_leaves_heap_and_union_keys_to_positi
         Value::Union(Box::new(UnionValue {
             union_type: union_type.clone().into(),
             member_index,
-            payload: text("u"),
+            payload: text("u").into(),
         })),
         int(1),
     );

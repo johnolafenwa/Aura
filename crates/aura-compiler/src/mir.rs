@@ -10060,6 +10060,21 @@ fn validate_loan_instruction(
                 state.derived_value_origins.insert(target.clone(), origins);
             }
             for (origin_target, origins) in borrowed_value_origins {
+                // A `match mut` on a `mut` parameter rebuilds the variant
+                // from payloads borrowed out of that parameter. Storing it
+                // back exposes nothing beyond the parameter itself, as for
+                // the write through a loan above.
+                let restores_parameter = matches!(value, Rvalue::Use(_))
+                    && function.params.iter().any(|param| {
+                        param.name == origin_target && param.passing == MirReceiverKind::BorrowMut
+                    })
+                    && !origins.is_empty()
+                    && origins
+                        .iter()
+                        .all(|origin| mir_place_paths_overlap(origin, &origin_target));
+                if restores_parameter {
+                    continue;
+                }
                 state.borrowed_value_origins.insert(origin_target, origins);
             }
             for task_target in task_borrowed_closure_targets {
@@ -11589,9 +11604,18 @@ fn lower_unresolved_functions<'a>(
             copy,
         });
     }
+    // A builtin module's class goes by its short name, such as `Node` of
+    // `tensor`. A class or an enum of the program takes that name first.
     let mut seen_class_names = classes
         .iter()
         .map(|class| class.name.clone())
+        .chain(
+            program
+                .enums
+                .values()
+                .filter(|enum_info| enum_info.module_name == program.module_name)
+                .map(|enum_info| enum_info.decl.name.clone()),
+        )
         .collect::<BTreeSet<_>>();
     push_imported_module_classes(
         program,
@@ -15026,7 +15050,27 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Whether the module at hand declares an enum called `name` itself. A
+    /// name of its own comes before a class an imported module declares.
+    fn declares_enum(&self, name: &str) -> bool {
+        match self.current_module_namespace() {
+            Some(namespace) => namespace.all_enums.contains_key(name),
+            None => self.program.enums.contains_key(name),
+        }
+    }
+
+    /// [`Self::declares_enum`] for a class.
+    fn declares_class(&self, name: &str) -> bool {
+        match self.current_module_namespace() {
+            Some(namespace) => namespace.all_classes.contains_key(name),
+            None => self.program.classes.contains_key(name),
+        }
+    }
+
     fn find_imported_class_info(&self, name: &str) -> Option<&crate::sema::ClassInfo> {
+        if self.declares_enum(name) {
+            return None;
+        }
         let modules = self
             .current_module_namespace()
             .map(|namespace| &namespace.imported_modules)
@@ -15042,6 +15086,9 @@ impl<'a> Lowerer<'a> {
     }
 
     fn find_imported_enum_info(&self, name: &str) -> Option<&crate::sema::EnumInfo> {
+        if self.declares_class(name) {
+            return None;
+        }
         let modules = self
             .current_module_namespace()
             .map(|namespace| &namespace.imported_modules)
@@ -15774,7 +15821,9 @@ impl<'a> Lowerer<'a> {
                         returned_call_loan = Some(loan);
                         Operand::Place(target)
                     } else {
-                        self.lower_expr_for_owned_value(value, Some(&return_type))
+                        let lent = self.contextual_element_loans.clone();
+                        let value = self.lower_expr_for_owned_value(value, Some(&return_type));
+                        self.end_element_loans_before_writeback(value, &lent, &return_type)
                     }
                 } else if self.initializer_self {
                     Operand::MovePlace("self".to_string())
@@ -19040,11 +19089,7 @@ impl<'a> Lowerer<'a> {
                     if let (Some(writeback_place), Some(writeback)) =
                         (writeback_root.as_ref(), pattern_writeback.as_ref())
                     {
-                        let updated = self.materialize_pattern_writeback(writeback);
-                        self.emit(Instruction::Assign {
-                            target: writeback_place.clone(),
-                            value: Rvalue::Use(updated),
-                        });
+                        self.emit_pattern_writeback(writeback_place, writeback);
                     }
                     self.terminate(Terminator::Goto(self.label(next_arm)));
                     self.switch_to(selected);
@@ -23422,7 +23467,12 @@ impl<'a> Lowerer<'a> {
             }
             ExprKind::Try(inner) => {
                 let expected = self.infer_expr_type(inner);
+                let lent = self.contextual_element_loans.clone();
                 let value = self.lower_expr_for_owned_value(inner, expected.as_ref());
+                let value = match &expected {
+                    Some(ty) => self.end_element_loans_before_writeback(value, &lent, ty),
+                    None => value,
+                };
                 // ADR-0022 Q3 counts error propagation as an exit path. `try`
                 // returns from inside an rvalue rather than through a
                 // terminator, so the writeback is applied before it. Applying
@@ -27089,11 +27139,7 @@ impl<'a> Lowerer<'a> {
                     if let (Some(writeback_place), Some(writeback)) =
                         (writeback_root.as_ref(), pattern_writeback.as_ref())
                     {
-                        let updated = self.materialize_pattern_writeback(writeback);
-                        self.emit(Instruction::Assign {
-                            target: writeback_place.clone(),
-                            value: Rvalue::Use(updated),
-                        });
+                        self.emit_pattern_writeback(writeback_place, writeback);
                     }
                     self.terminate(Terminator::Goto(self.label(next_arm)));
                     self.switch_to(selected);
@@ -27156,6 +27202,20 @@ impl<'a> Lowerer<'a> {
 
         self.switch_to(after_block);
         Operand::Place(result)
+    }
+
+    /// Stores what a `match mut` arm made of its bindings back in the
+    /// scrutinee at `place`. An arm whose pattern bound nothing leaves the
+    /// scrutinee as it is, so there is nothing to store.
+    fn emit_pattern_writeback(&mut self, place: &str, writeback: &PatternWriteback) {
+        let updated = self.materialize_pattern_writeback(writeback);
+        if matches!(&updated, Operand::Place(source) if source == place) {
+            return;
+        }
+        self.emit(Instruction::Assign {
+            target: place.to_string(),
+            value: Rvalue::Use(updated),
+        });
     }
 
     fn materialize_pattern_writeback(&mut self, writeback: &PatternWriteback) -> Operand {
@@ -27240,7 +27300,10 @@ impl<'a> Lowerer<'a> {
         let rhs_block = self.new_block("logic_rhs");
         let short_block = self.new_block("logic_short");
         let join_block = self.new_block("logic_join");
+        let lent = self.contextual_element_loans.clone();
         let left_value = self.lower_expr(left);
+        let left_value =
+            self.end_element_loans_before_writeback(left_value, &lent, &Type::named("bool"));
         // A mutable match guard may perform a successful mutation in the
         // left operand before the right operand traps. Publish that mutation
         // before control advances so runtime failure cleanup observes the
@@ -31156,6 +31219,40 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Ends the hidden element loans that `value`, just lowered, took since
+    /// `before`, when a `match mut` is about to be written back: an element
+    /// of the arm's own binding, as in `return visit(items[0])`, would keep
+    /// the binding locked while the write back reads it. `value`, of type
+    /// `ty`, is read out first when it lies in such an element.
+    fn end_element_loans_before_writeback(
+        &mut self,
+        value: Operand,
+        before: &BTreeSet<String>,
+        ty: &Type,
+    ) -> Operand {
+        if self.match_writeback_stack.is_empty() || self.contextual_element_loans.is_subset(before)
+        {
+            return value;
+        }
+        let value = match value {
+            Operand::Place(place)
+                if self
+                    .contextual_element_loans
+                    .contains(place.split('.').next().unwrap_or(&place)) =>
+            {
+                let temp = self.new_typed_temp(ty.clone());
+                self.emit(Instruction::Assign {
+                    target: temp.clone(),
+                    value: Rvalue::Use(Operand::Place(place)),
+                });
+                self.move_place_for_type(temp, ty)
+            }
+            value => value,
+        };
+        self.end_contextual_element_loans_since(before);
+        value
+    }
+
     /// Ends a hidden element loan at once instead of with its statement.
     fn end_contextual_element_loan(&mut self, loan: String) {
         self.view_sources.remove(&loan);
@@ -33516,11 +33613,7 @@ impl<'a> Lowerer<'a> {
                 else_label: self.label(apply_block),
             });
             self.switch_to(apply_block);
-            let updated = self.materialize_pattern_writeback(&writeback);
-            self.emit(Instruction::Assign {
-                target: state.root.clone(),
-                value: Rvalue::Use(updated),
-            });
+            self.emit_pattern_writeback(&state.root, &writeback);
             self.terminate(Terminator::Goto(self.label(resume_block)));
             self.switch_to(resume_block);
         }
@@ -33543,11 +33636,7 @@ impl<'a> Lowerer<'a> {
         });
 
         self.switch_to(writeback_block);
-        let updated = self.materialize_pattern_writeback(writeback);
-        self.emit(Instruction::Assign {
-            target: writeback_place.to_string(),
-            value: Rvalue::Use(updated),
-        });
+        self.emit_pattern_writeback(writeback_place, writeback);
         if let Some(loan) = end_loan {
             self.emit(Instruction::EndLoan {
                 loan: loan.to_string(),

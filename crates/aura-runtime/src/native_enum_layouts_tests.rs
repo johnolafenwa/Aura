@@ -20,8 +20,8 @@ use crate::native_runtime::{
     aura_direct_enum_new_typed, aura_direct_enum_new_typed_boxes, aura_direct_enum_unit_cell,
     aura_direct_instance_put_field, aura_direct_own_lent_payload,
     aura_direct_register_enum_layouts, aura_direct_release_last_owned_variant,
-    aura_direct_release_value, aura_direct_retain_value, aura_direct_variant_matches,
-    aura_direct_variant_payload, aura_direct_variant_payload_int64,
+    aura_direct_release_value, aura_direct_retain_value, aura_direct_share_payload,
+    aura_direct_variant_matches, aura_direct_variant_payload, aura_direct_variant_payload_int64,
     aura_direct_variant_take_payload, aura_direct_vec_push_in_place, boxed_value,
     empty_unit_variant_cells, list_view_of, release_untracked_value, retain_untracked_value,
     share_direct_value, value_mut, value_ref, with_direct_task_runtime_scope,
@@ -512,6 +512,34 @@ fn generated_code_builds_tests_and_reads_typed_variants() {
         assert_eq!(owned, lent);
         unsafe { aura_direct_release_value(dying) };
         assert_eq!(unsafe { value_ref(owned) }, text("l"));
+        // A payload a `match mut` arm changes in place is the variant's own
+        // box, with a reference of the task's own.
+        let (changed, inside) = filled("i");
+        let shared = unsafe { aura_direct_share_payload(inside, changed) };
+        assert_eq!(shared, inside);
+        assert_eq!(unsafe { &*inside }.ref_count.load(Ordering::Relaxed), 2);
+        // While that reference lives, another arm copies the payload.
+        let nested = unsafe { aura_direct_share_payload(inside, changed) };
+        assert_ne!(nested, inside);
+        unsafe { aura_direct_release_value(nested) };
+        unsafe { aura_direct_release_value(shared) };
+        assert_eq!(
+            unsafe { value_ref(changed) },
+            variant(prefix, "Named", vec![text("i"), int32(0)])
+        );
+        // A variant something else holds, or another thread may read, keeps
+        // its payload.
+        let holder = unsafe { aura_direct_retain_value(changed) };
+        let copy = unsafe { aura_direct_share_payload(inside, changed) };
+        assert_ne!(copy, inside);
+        assert_eq!(unsafe { value_ref(copy) }, text("i"));
+        unsafe { aura_direct_release_value(copy) };
+        unsafe { aura_direct_release_value(holder) };
+        unsafe { share_direct_value(changed) };
+        let copy = unsafe { aura_direct_share_payload(inside, changed) };
+        assert_ne!(copy, inside);
+        unsafe { aura_direct_release_value(copy) };
+        unsafe { aura_direct_release_value(changed) };
         // A payload the variant does not hold, or no longer holds, is
         // copied, and so is the payload of anything that is no typed
         // variant with one confined reference: a variant another reference
@@ -3099,6 +3127,43 @@ fn small_integer_variants_share_only_immutable_equal_values() {
         assert_ne!(boxes[0].as_ptr(), item);
         assert_eq!(aura_direct_variant_payload_int64(boxes[1].as_ptr(), 0), 7);
         unsafe { aura_direct_release_value(list) };
+    });
+}
+
+#[test]
+fn a_copy_of_a_variant_without_payloads_is_the_shared_box() {
+    use crate::native_runtime::{
+        aura_direct_compare_values, aura_direct_enum_new_int64, aura_direct_instance_copy_field,
+    };
+    let layout = tree_layout(FIRST_TEST_ACCESS + 95);
+    let cell: &'static EnumLayoutCell = Box::leak(Box::default());
+    unsafe { celled_enum_layout(cell, tree_descriptor().as_bytes(), layout.access()) }
+        .expect("registered");
+    in_task(move || {
+        let equal = |left, right| aura_direct_compare_values(5, left, right, 1, 1);
+        let leaf = unsafe { aura_direct_enum_new_typed(cell, 0) };
+        let count = unsafe { aura_direct_enum_new_int64(cell, 6, 500) };
+        // A holder such as a class field keeps a copy of its own.
+        let held = boxed_value(unsafe { value_ref(leaf) }.clone());
+        assert_ne!(held, leaf);
+        assert_eq!(aura_direct_instance_copy_field(held), leaf);
+        assert_eq!(equal(held, leaf), 1);
+        // A payload is copied, and a unit variant is unequal to it.
+        let copy = aura_direct_instance_copy_field(count);
+        assert_ne!(copy, count);
+        assert_eq!(equal(copy, count), 1);
+        assert_eq!(equal(held, count), 0);
+        // A box with another type name keeps the name in its copy.
+        unsafe { *(*held).runtime_type_name.get() = Some("Named".into()) };
+        let named = aura_direct_instance_copy_field(held);
+        assert_ne!(named, leaf);
+        assert_eq!(unsafe { value_ref(named) }, unsafe { value_ref(leaf) });
+        unsafe {
+            aura_direct_release_value(held);
+            aura_direct_release_value(copy);
+            aura_direct_release_value(count);
+            aura_direct_release_value(named);
+        }
     });
 }
 

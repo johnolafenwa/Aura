@@ -1356,3 +1356,41 @@ def main():
         "{report:#?}"
     );
 }
+
+#[test]
+fn an_object_deep_in_a_recursive_enum_is_still_found() {
+    // The search looks into each type once. `Tree` leads to itself through
+    // many payloads, and to an account only through `Holder`.
+    let source = |change: &str| {
+        format!(
+            r#"class Account:
+    balance: int64
+
+    invariant self.balance >= 0
+
+class Holder:
+    account: Account
+
+enum Tree:
+    Leaf
+    Four(a: Tree, b: Tree, c: Tree, d: Tree)
+    Held(holder: Holder)
+
+def balance(tree: Tree) -> int64:
+    ensures result >= 0
+    match tree:
+        case Tree.Held(holder):
+            return holder.account.balance{change}
+        case _:
+            return 0
+
+def main():
+    print(balance(Tree.Leaf))
+"#
+        )
+    };
+    if let (Some(kept), Some(wrong)) = (verify(&source("")), verify(&source(" - 1"))) {
+        assert!(kept.is_proved(), "{kept:#?}");
+        assert!(!wrong.is_proved(), "{wrong:#?}");
+    }
+}

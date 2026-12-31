@@ -85,6 +85,7 @@ pub(super) fn native_element_loans<'f>(
     function: &'f MirFunction,
     borrowed: impl Fn(&'f Instruction) -> Vec<&'f Operand>,
     keeps_receiver: impl Fn(&str) -> bool,
+    holds_record: impl Fn(&str) -> bool,
 ) -> (HashMap<String, LoanUse>, HashSet<String>) {
     let mut sources = HashMap::new();
     let mut rejected = HashSet::new();
@@ -179,6 +180,9 @@ pub(super) fn native_element_loans<'f>(
     let mut call_temps = HashSet::new();
     // The loans lent to a method that may replace its receiver's box.
     let mut replaced = HashSet::new();
+    // The mutable loans matched on, whose payloads an arm changes before it
+    // writes the element back whole.
+    let mut rebuilt = HashSet::new();
     // The mutable loans a place inside which is read or written by name.
     let mut projects = HashSet::new();
     for block in &function.blocks {
@@ -277,6 +281,10 @@ pub(super) fn native_element_loans<'f>(
                     reads.insert(loan.to_string());
                     continue;
                 }
+                if *mutable && matched {
+                    rebuilt.insert(loan.to_string());
+                    continue;
+                }
                 // So does a lend of a field of a mutable loan's element. The
                 // element's own box stays in its slot meanwhile.
                 let lent = allowed == Some(mention)
@@ -299,6 +307,18 @@ pub(super) fn native_element_loans<'f>(
                 if *mutable && mention != loan && (read || written) {
                     accesses.insert(loan.to_string());
                     projects.insert(loan.to_string());
+                    continue;
+                }
+                // A read-only loan of a whole plain record is read as the
+                // record's words, whatever takes them: a call, a
+                // comparison, or a new value.
+                if !mutable
+                    && mention == loan
+                    && assigned != Some(mention)
+                    && reads_record_words(instruction)
+                    && holds_record(loan)
+                {
+                    accesses.insert(loan.to_string());
                     continue;
                 }
                 // An added-to receiver names its loan as the receiver and as
@@ -378,6 +398,9 @@ pub(super) fn native_element_loans<'f>(
                     lends.insert(mention.to_string());
                     reads.insert(mention.to_string());
                 }
+                Some((_, true)) if matched && mention == root(mention) => {
+                    rebuilt.insert(mention.to_string());
+                }
                 Some(_) => {
                     rejected.insert(root(mention).to_string());
                 }
@@ -396,10 +419,11 @@ pub(super) fn native_element_loans<'f>(
             accesses.contains(loan) != lends.contains(loan)
                 || (lends.contains(loan) && !whole.contains(loan))
                 || (calls.contains(loan) && !lends.contains(loan))
+                || rebuilt.contains(loan)
         })
         .map(|(loan, (_, mutable))| {
             let calls = calls.contains(&loan);
-            let lends = calls || lends.contains(&loan);
+            let lends = calls || lends.contains(&loan) || rebuilt.contains(&loan);
             let projects = projects.contains(&loan);
             let keeps = !replaced.contains(&loan);
             let parent = parents.get(&loan).cloned();
@@ -521,6 +545,25 @@ fn selected_fields(function: &MirFunction) -> Vec<(&str, &str, bool)> {
 
 fn root(place: &str) -> &str {
     place.split('.').next().unwrap_or(place)
+}
+
+/// Whether `instruction` loads each value it names, so a loan of a plain
+/// record it names may give the record's words from where the list keeps
+/// them. A `Retain` counts no reference for a record.
+fn reads_record_words(instruction: &Instruction) -> bool {
+    match instruction {
+        Instruction::Retain { .. } => true,
+        Instruction::Assign { value, .. } => match value {
+            Rvalue::Call { args, .. } => args.iter().all(|arg| arg.writeback_place.is_none()),
+            Rvalue::Use(_)
+            | Rvalue::Binary { .. }
+            | Rvalue::Construct { .. }
+            | Rvalue::EnumVariant { .. }
+            | Rvalue::TupleLiteral { .. } => true,
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// The followed loans among `uses` that only lend the box a list of boxes
@@ -3026,6 +3069,59 @@ impl FunctionCompiler<'_> {
         let loan_ty = self.type_of_place(loan)?;
         let compiled = self.compile_rvalue_for_target(value, &loan_ty)?;
         self.store_native_loan_place(loan, compiled)
+    }
+
+    /// Lowers `WriteLoan` of a followed mutable loan of a box slot, the
+    /// write back of an element a `match mut` changed: the slot takes the
+    /// new box, or the runtime writes the element when the loan missed.
+    /// Returns false for any other loan.
+    pub(super) fn write_native_slot(
+        &mut self,
+        loan: &str,
+        value: &Rvalue,
+    ) -> std::result::Result<bool, String> {
+        let address = match self.native_loans.get(loan) {
+            Some(NativeLoan {
+                address,
+                target: LoanTarget::Slot,
+            }) => *address,
+            _ => return Ok(false),
+        };
+        let loan_ty = self.type_of_place(loan)?;
+        if !matches!(loan_ty, DirectType::Opaque(_)) {
+            return Ok(false);
+        }
+        let compiled = self.compile_rvalue_for_target(value, &loan_ty)?;
+        let value = self.coerce_value(compiled, &loan_ty)?;
+        let boxed = self.transfer_owned_opaque_value(&value);
+        let fast_block = self.builder.create_block();
+        let slow_block = self.builder.create_block();
+        let join_block = self.builder.create_block();
+        let address = self.builder.use_var(address);
+        self.builder.brif(address, fast_block, &[], slow_block, &[]);
+
+        self.builder.switch_to_block(fast_block);
+        self.builder.seal_block(fast_block);
+        self.builder
+            .call(self.runtime[RuntimeFn::InstancePutField], &[address, boxed]);
+        self.builder.jump(join_block, &[]);
+
+        self.builder.switch_to_block(slow_block);
+        self.builder.seal_block(slow_block);
+        let caller_owned = self.layout_scratch.clone();
+        let owned = ValueRef {
+            values: vec![boxed],
+            ty: loan_ty,
+        };
+        self.mark_temporary_opaque_owned(&owned);
+        self.store_view_place(loan, owned)?;
+        self.release_temporary_owned_since(&caller_owned);
+        self.builder.jump(join_block, &[]);
+        self.layout_scratch = caller_owned;
+
+        self.builder.switch_to_block(join_block);
+        self.builder.seal_block(join_block);
+        Ok(true)
     }
 
     /// Stores `value` in `loan`, a followed loan of a scalar or
