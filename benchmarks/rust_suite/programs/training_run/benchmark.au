@@ -1,0 +1,188 @@
+# The benchmark: makes a corpus, trains on it, goes on from the middle of the run and
+# compares both ends, and lets the model write, SPEC.md section 14.
+import fs
+from binary import Hash
+from binary import new_hash
+from checkpoints import step_directory
+from corpus import make_corpus
+from corpus import read_corpus
+from dataset import open_dataset
+from dataset import prepare
+from faults import Fault
+from faults import fault
+from faults import remove_path
+from faults import stored
+from inspect import compare
+from jsontext import quoted
+from run_config import load_config
+from sampler import Options
+from trainer import Run
+from trainer import open_run
+
+SHARD_TOKENS = 8192
+VALIDATION = 10
+SAMPLES = 4
+
+
+public class Outcome:
+    """What the result line says."""
+    public parameters: int64
+    public tokens: int64
+    public epoch: int64
+    public clipped: int64
+    # The losses of the first and of the last step.
+    public first: float64
+    public last: float64
+    public best: float64
+    public best_step: int64
+    public written: int64
+    # The hash of everything that is the same in all versions.
+    public checksum: str
+
+
+class Trained:
+    run: Run
+    # The losses of the first and the last step that were done here.
+    first: float64
+    last: float64
+
+
+def config_text(steps: int64, width: int64) -> str:
+    """The configuration of the benchmark."""
+    lines = [
+        "[model]",
+        f"width = {width}",
+        "heads = 4",
+        "layers = 2",
+        "context = 64",
+        "dropout = 0.1",
+        "seed = 11",
+        "[data]",
+        "path = \"data\"",
+        "batch = 8",
+        "accumulate = 2",
+        "seed = 12",
+        "[optimizer]",
+        "rate = 0.003",
+        "decay = 0.05",
+        "[schedule]",
+        f"steps = {steps}",
+        f"warmup = {steps // 10}",
+        "[evaluation]",
+        f"every = {max(1, steps // 4)}",
+        "batches = 4",
+        "[checkpoints]",
+        f"every = {steps // 2}",
+        "keep = 3",
+        "[log]",
+        f"every = {max(1, steps // 10)}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def train(root: str, name: str) -> Result[Trained, Fault]:
+    """Opens a run and trains until it is finished."""
+    config = try load_config(f"{root}/config.toml")
+    mut opened = try open_run(root, config, name)
+    try opened.run.step()
+    first = opened.run.loss
+    while not opened.run.progress.finished:
+        try opened.run.step()
+    last = opened.run.loss
+    return Result.Ok(Trained(run=opened.run, first=first, last=last))
+
+
+def remove_old(root: str) -> Result[None, Fault]:
+    """Removes the runs of an earlier benchmark."""
+    for name in ["whole", "parts"]:
+        path = f"{root}/{name}"
+        if fs.exists(path):
+            try remove_path(path)
+    return Result.Ok(None)
+
+
+def copy_first_half(root: str, step: int64) -> Result[None, Fault]:
+    """Makes the run `parts` as `whole` was at a checkpoint."""
+    whole = f"{root}/whole"
+    parts = f"{root}/parts"
+    target = step_directory(parts, step)
+    source = step_directory(whole, step)
+    checkpoints = f"{parts}/checkpoints"
+    try stored(fs.create_dir_all(checkpoints), checkpoints)
+    for name in ["config.toml", "log.jsonl"]:
+        path = f"{whole}/{name}"
+        _ = try stored(fs.copy_file(path, f"{parts}/{name}"), path)
+    return stored(fs.copy_dir(source, target), source)
+
+
+def prompts(documents: list[str], count: int64) -> list[str]:
+    """The first word of each of the first validation documents."""
+    mut found: list[str] = []
+    for i in range(VALIDATION - 1, len(documents), VALIDATION):
+        if len(found) < count:
+            found.append(documents[i].split(" ")[0].clone())
+    return found
+
+
+def options_of(text: int64) -> Options:
+    """How the text of this number is chosen."""
+    temperatures = [0.0, 0.8, 1.0, 1.0]
+    return Options(
+        tokens=48,
+        temperature=temperatures[text % 4],
+        top_k=10 if text % 4 == 2 else 0,
+        top_p=0.9 if text % 4 == 3 else 1.0,
+        seed=100 + text % 4,
+    )
+
+
+def add_text(hash: mut Hash, text: str):
+    hash.add((text + "\n").to_bytes())
+
+
+public def run_benchmark(
+    root: str,
+    steps: int64,
+    width: int64,
+) -> Result[Outcome, Fault]:
+    requires 2 <= steps and steps <= 100000 and 1 <= width
+    corpus = f"{root}/corpus.jsonl"
+    data = make_corpus(100 + 4 * steps, 4021)
+    mut hash = new_hash()
+    hash.add(data)
+    try stored(fs.write_bytes(corpus, data), corpus)
+    documents = try read_corpus(corpus)
+    directory = f"{root}/data"
+    try prepare(documents, directory, SHARD_TOKENS, VALIDATION)
+    for line in (try open_dataset(directory)).describe():
+        add_text(hash, line)
+    path = f"{root}/config.toml"
+    try stored(fs.write_string(path, config_text(steps, width)), path)
+    try remove_old(root)
+    whole = try train(root, "whole")
+    try copy_first_half(root, steps // 2)
+    parts = try train(root, "parts")
+    view run = parts.run
+    answer = try compare(root, "whole", "parts")
+    if not answer.starts_with("same"):
+        return Result.Err(fault("compare", answer))
+    add_text(hash, run.place_text())
+    mut written = 0
+    for i, prompt in enumerate(prompts(documents, SAMPLES)):
+        found = try run.write_sample(prompt, options_of(i))
+        written += found.tokens
+        add_text(hash, quoted(found.text))
+    return Result.Ok(
+        Outcome(
+            parameters=run.model.parameter_count(),
+            tokens=run.progress.tokens,
+            epoch=run.epoch(),
+            clipped=run.progress.clipped,
+            first=whole.first,
+            last=whole.last,
+            best=run.progress.best_loss,
+            best_step=run.progress.best_step,
+            written=written,
+            checksum=hash.text(),
+        )
+    )

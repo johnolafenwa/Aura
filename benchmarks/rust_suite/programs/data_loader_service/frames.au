@@ -1,0 +1,98 @@
+# The frames that clients and servers exchange, SPEC.md section 10.
+from binary import append_number
+from binary import crc32
+from binary import number_at
+from faults import Fault
+from faults import new_fault
+
+public HEAD: int64 = 12
+public LONGEST: int64 = 16777216
+VERSION: uint8 = 1
+
+# Requests.
+public HELLO: int64 = 1
+public NEXT: int64 = 2
+public POSITION: int64 = 3
+public STATS: int64 = 4
+public BYE: int64 = 5
+public ROUTE: int64 = 6
+
+# Answers.
+public WELCOME: int64 = 129
+public BATCH: int64 = 130
+public END: int64 = 131
+public POSITION_ANSWER: int64 = 132
+public STATS_ANSWER: int64 = 133
+public BYE_ANSWER: int64 = 134
+public ADDRESS: int64 = 135
+public ERROR: int64 = 136
+
+
+public class Frame:
+    public kind: int64
+    public payload: list[uint8]
+
+
+public def answer_name(kind: int64) -> str:
+    """The name of a type that a server sends."""
+    return match kind:
+        case 129: "welcome"
+        case 130: "batch"
+        case 131: "end"
+        case 132: "position"
+        case 133: "stats"
+        case 134: "bye"
+        case 135: "address"
+        case 136: "error"
+        case _: "unknown"
+
+
+public def frame_bytes(kind: int64, payload: list[uint8]) -> list[uint8]:
+    """A frame as it goes over the wire."""
+    ensures len(result) == 12 + len(payload)
+    mut data: list[uint8] = [68, 76, VERSION, (kind & 255) as uint8]
+    append_number(data, len(payload), 4)
+    append_number(data, crc32(payload) as int64, 4)
+    data.extend(payload.copy())
+    return data
+
+
+public class Inbox:
+    """What has arrived and is not read yet. Frames can come in any pieces."""
+    data: list[uint8]
+    # How much of the data has been read.
+    at: int64
+
+    public def add(mut self, more: own list[uint8]):
+        """Takes what a connection gave."""
+        if self.at > 0 and self.at == len(self.data):
+            self.data = more
+            self.at = 0
+        else:
+            self.data.extend(more)
+
+    public def next(mut self) -> Result[Frame | None, Fault]:
+        """The next frame, or None as long as it isn't there as a whole."""
+        start = self.at
+        if start < 0 or len(self.data) < HEAD or start > len(self.data) - HEAD:
+            return Result.Ok(None)
+        if self.data[start] != 68 or self.data[start + 1] != 76:
+            return Result.Err(new_fault("frame", "magic"))
+        if self.data[start + 2] != VERSION:
+            return Result.Err(new_fault("frame", "version"))
+        size = number_at(self.data, start + 4, 4)
+        if size < 0 or size > LONGEST:
+            return Result.Err(new_fault("frame", "length"))
+        body = start + HEAD
+        if size > len(self.data) - body:
+            return Result.Ok(None)
+        payload = self.data[body:body + size]
+        if crc32(payload) as int64 != number_at(self.data, start + 8, 4):
+            return Result.Err(new_fault("frame", "checksum"))
+        kind = self.data[start + 3] as int64
+        self.at = body + size
+        return Result.Ok(Frame(kind=kind, payload=payload))
+
+
+public def new_inbox() -> Inbox:
+    return Inbox(data=[], at=0)

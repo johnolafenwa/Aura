@@ -1,0 +1,366 @@
+# Runs the commands of a script against a directory and a loaded tokenizer,
+# SPEC.md section 11.
+import fs
+from cleaner import CleanOptions, DEDUP_EXACT, DEDUP_NEAR, DEDUP_NONE, clean
+from corpus import corpus_bytes, read_corpus
+from display import show_bytes, show_text
+from encoder import decode_ids, new_encoder
+from faults import Fault, code
+from hashing import fnv_of, hex16
+from idsfile import ids_file, read_ids_file
+from options import check_options, number_option, option_value, parse_count, yes_no_option
+from parallel import MAX_TASKS, decode_all, encode_all
+from quality import measure_quality
+from script import Command, is_skipped, read_command, script_lines, text_of_word
+from specials import special_list
+from tokfile import tokenizer_json
+from tokload import load_tokenizer
+from trainer import train
+from utf8 import is_utf8, lossy
+from vocabulary import Vocabulary
+
+public MAX_VOCAB: int64 = 32768
+public DEFAULT_SPECIAL = "<|endoftext|>"
+
+
+public def arguments(command: Command, count: int64) -> Result[None, Fault]:
+    if len(command.arguments) != count:
+        return Result.Err(Fault.Syntax)
+    return Result.Ok(None)
+
+
+public def name_argument(command: Command, index: int64) -> Result[str, Fault]:
+    requires index >= 0
+    if index >= len(command.arguments):
+        return Result.Err(Fault.Syntax)
+    return text_of_word(command.arguments[index])
+
+
+public def tasks_option(command: Command) -> Result[int64, Fault]:
+    ensures match result:
+        case Result.Ok(tasks): 1 <= tasks and tasks <= MAX_TASKS
+        case Result.Err(_): true
+    try check_options(command, ["tasks"])
+    return number_option(command, "tasks", 4, 1, MAX_TASKS)
+
+
+public def clean_options(command: Command) -> Result[CleanOptions, Fault]:
+    try check_options(
+        command,
+        ["lowercase", "min_chars", "max_chars", "min_letters", "dedup", "threshold"],
+    )
+    lowercase = try yes_no_option(command, "lowercase", false)
+    min_chars = try number_option(command, "min_chars", 1, 1, 9999999999)
+    max_chars = try number_option(command, "max_chars", 1000000, 1, 9999999999)
+    min_letters = try number_option(command, "min_letters", 0, 0, 1000)
+    mut dedup = DEDUP_NEAR
+    match option_value(command, "dedup"):
+        case str as kind:
+            if kind == "none":
+                dedup = DEDUP_NONE
+            elif kind == "exact":
+                dedup = DEDUP_EXACT
+            elif kind != "near":
+                return Result.Err(Fault.Option)
+        case None:
+            pass
+    threshold = try number_option(command, "threshold", 80, 1, 100)
+    return Result.Ok(
+        CleanOptions(
+            lowercase=lowercase,
+            min_chars=min_chars,
+            max_chars=max_chars,
+            min_letters=min_letters,
+            dedup=dedup,
+            threshold=threshold,
+        )
+    )
+
+
+public class TrainOptions:
+    public vocab: int64
+    public min_frequency: int64
+    public specials: list[list[uint8]]
+    invariant self.min_frequency >= 1
+
+
+public def train_options(command: Command) -> Result[TrainOptions, Fault]:
+    try check_options(command, ["vocab", "min_frequency", "special"])
+    vocab = try number_option(command, "vocab", 1000, 0, 9999999999)
+    min_frequency = try number_option(command, "min_frequency", 2, 1, 9999999999)
+    mut names = DEFAULT_SPECIAL.clone()
+    match own option_value(command, "special"):
+        case str as given:
+            names = given
+        case None:
+            pass
+    match own special_list(names):
+        case list[list[uint8]] as specials:
+            if vocab < len(specials) + 256 or vocab > MAX_VOCAB:
+                return Result.Err(Fault.Option)
+            return Result.Ok(
+                TrainOptions(
+                    vocab=vocab,
+                    min_frequency=min_frequency,
+                    specials=specials,
+                )
+            )
+        case None:
+            return Result.Err(Fault.Option)
+
+
+public def id_arguments(command: Command) -> Result[list[int64], Fault]:
+    """The ids of `decode`: 1 to 10 decimal digits each."""
+    mut ids: list[int64] = []
+    for word in command.arguments:
+        text = try text_of_word(word)
+        value = parse_count(text)
+        if value < 0:
+            return Result.Err(Fault.Syntax)
+        ids.append(value)
+    return Result.Ok(ids)
+
+
+public def lines_of(data: list[uint8]) -> list[list[uint8]]:
+    """Lines cut at LF; a final LF adds none."""
+    mut lines: list[list[uint8]] = []
+    mut start = 0
+    for i in range(len(data)):
+        if data[i] == 10:
+            lines.append(data[start:i])
+            start = i + 1
+    if start < len(data):
+        lines.append(data[start:len(data)])
+    return lines
+
+
+public def join_ids(ids: list[int64]) -> str:
+    mut text = "ids"
+    for id in ids:
+        text += f" {id}"
+    return text
+
+
+public class Session:
+    public directory: str
+    public vocabulary: Vocabulary | None
+
+    public def path(self, name: str) -> str:
+        return f"{self.directory}/{name}"
+
+    public def read(self, name: str) -> Result[list[uint8], Fault]:
+        match own fs.read_bytes(self.path(name)):
+            case Result.Ok(data):
+                return Result.Ok(data)
+            case Result.Err(_):
+                return Result.Err(Fault.Io)
+
+    public def write(self, name: str, data: list[uint8]) -> Result[None, Fault]:
+        match fs.write_bytes(self.path(name), data):
+            case Result.Ok(_):
+                return Result.Ok(None)
+            case Result.Err(_):
+                return Result.Err(Fault.Io)
+
+    public def loaded(self) -> Result[Vocabulary, Fault]:
+        """A copy of the loaded tokenizer, or `state`."""
+        match self.vocabulary:
+            case Vocabulary as vocabulary:
+                return Result.Ok(vocabulary.duplicate())
+            case None:
+                return Result.Err(Fault.State)
+
+    public def write_file(self, command: Command) -> Result[str, Fault]:
+        try arguments(command, 2)
+        name = try name_argument(command, 0)
+        try check_options(command, [])
+        data = command.arguments[1].copy()
+        try self.write(name, data)
+        return Result.Ok(f"wrote {name} bytes={len(data)}")
+
+    public def show(self, command: Command) -> Result[str, Fault]:
+        try arguments(command, 1)
+        name = try name_argument(command, 0)
+        try check_options(command, [])
+        data = try self.read(name)
+        if not is_utf8(data):
+            return Result.Err(Fault.Format)
+        mut out: list[str] = []
+        for line in lines_of(data):
+            match own str.from_bytes(line):
+                case Result.Ok(text):
+                    out.append(f"| {text}")
+                case Result.Err(_):
+                    return Result.Err(Fault.Format)
+        return Result.Ok("\n".join(out))
+
+    public def hash(self, command: Command) -> Result[str, Fault]:
+        try arguments(command, 1)
+        name = try name_argument(command, 0)
+        try check_options(command, [])
+        data = try self.read(name)
+        return Result.Ok(f"hash {name} bytes={len(data)} fnv={hex16(fnv_of(data))}")
+
+    public def clean(self, command: Command) -> Result[str, Fault]:
+        try arguments(command, 2)
+        input = try name_argument(command, 0)
+        output = try name_argument(command, 1)
+        options = try clean_options(command)
+        data = try self.read(input)
+        corpus = read_corpus(data)
+        cleaned = clean(corpus, options)
+        try self.write(output, corpus_bytes(cleaned.kept))
+        return Result.Ok(cleaned.summary(corpus.lines, corpus.bad))
+
+    public def train(self, command: Command) -> Result[str, Fault]:
+        try arguments(command, 2)
+        input = try name_argument(command, 0)
+        output = try name_argument(command, 1)
+        options = try train_options(command)
+        data = try self.read(input)
+        corpus = read_corpus(data)
+        trained = train(
+            corpus.texts,
+            options.specials,
+            options.vocab,
+            options.min_frequency,
+        )
+        vocabulary = trained.vocabulary.duplicate()
+        try self.write(output, tokenizer_json(vocabulary))
+        counts = f"documents={corpus.size()} bad={corpus.bad} words={trained.words} distinct={trained.distinct}"
+        sizes = f"merges={vocabulary.merge_count()} vocab={vocabulary.size()} longest={vocabulary.longest_plain()}"
+        return Result.Ok(f"train {counts} {sizes}")
+
+    public def load(mut self, command: Command) -> Result[str, Fault]:
+        try arguments(command, 1)
+        name = try name_argument(command, 0)
+        try check_options(command, [])
+        data = try self.read(name)
+        vocabulary = try load_tokenizer(data)
+        line = f"load vocab={vocabulary.size()} merges={vocabulary.merge_count()} special={vocabulary.special_count()}"
+        self.vocabulary = vocabulary
+        return Result.Ok(line)
+
+    public def encode(self, command: Command) -> Result[str, Fault]:
+        try arguments(command, 1)
+        try check_options(command, [])
+        vocabulary = try self.loaded()
+        text = command.arguments[0].copy()
+        if not is_utf8(text):
+            return Result.Err(Fault.Format)
+        mut encoder = new_encoder(vocabulary)
+        ids = encoder.encode(text)
+        mut pieces = "pieces"
+        for id in ids:
+            if 0 <= id and id < encoder.vocabulary.size():
+                pieces += " " + show_bytes(encoder.vocabulary.tokens[id])
+        return Result.Ok(f"{join_ids(ids)}\n{pieces}")
+
+    public def decode(self, command: Command) -> Result[str, Fault]:
+        ids = try id_arguments(command)
+        try check_options(command, ["skip_special"])
+        skip = try yes_no_option(command, "skip_special", false)
+        vocabulary = try self.loaded()
+        for id in ids:
+            if id >= vocabulary.size():
+                return Result.Err(Fault.Id)
+        text = lossy(decode_ids(vocabulary, ids, skip))
+        return Result.Ok(f"text {show_text(text)}")
+
+    public def encode_file(self, command: Command) -> Result[str, Fault]:
+        try arguments(command, 2)
+        input = try name_argument(command, 0)
+        output = try name_argument(command, 1)
+        tasks = try tasks_option(command)
+        vocabulary = try self.loaded()
+        data = try self.read(input)
+        corpus = read_corpus(data)
+        encoded = try encode_all(vocabulary, corpus.texts, tasks)
+        mut tokens = 0
+        for ids in encoded.documents:
+            tokens += len(ids)
+        file = ids_file(vocabulary.size(), encoded.documents)
+        try self.write(output, file)
+        counts = f"documents={corpus.size()} bad={corpus.bad} tokens={tokens} bytes={corpus.total_bytes()}"
+        return Result.Ok(f"encode_file {counts} fnv={hex16(fnv_of(file))}")
+
+    public def decode_file(self, command: Command) -> Result[str, Fault]:
+        try arguments(command, 2)
+        input = try name_argument(command, 0)
+        output = try name_argument(command, 1)
+        tasks = try tasks_option(command)
+        vocabulary = try self.loaded()
+        data = try self.read(input)
+        file = try read_ids_file(data, vocabulary.size())
+        texts = try decode_all(vocabulary, file.documents, tasks, false)
+        mut tokens = 0
+        for ids in file.documents:
+            tokens += len(ids)
+        written = corpus_bytes(texts)
+        try self.write(output, written)
+        counts = f"documents={len(file.documents)} tokens={tokens} bytes={len(written)}"
+        return Result.Ok(f"decode_file {counts} fnv={hex16(fnv_of(written))}")
+
+    public def quality(self, command: Command) -> Result[str, Fault]:
+        try arguments(command, 1)
+        input = try name_argument(command, 0)
+        tasks = try tasks_option(command)
+        vocabulary = try self.loaded()
+        data = try self.read(input)
+        corpus = read_corpus(data)
+        report = try measure_quality(vocabulary, corpus.texts, corpus.bad, tasks)
+        return Result.Ok(report.summary())
+
+    public def run(mut self, command: Command) -> Result[str, Fault]:
+        name = command.name.clone()
+        if name == "write":
+            return self.write_file(command)
+        if name == "show":
+            return self.show(command)
+        if name == "hash":
+            return self.hash(command)
+        if name == "clean":
+            return self.clean(command)
+        if name == "train":
+            return self.train(command)
+        if name == "load":
+            return self.load(command)
+        if name == "encode":
+            return self.encode(command)
+        if name == "decode":
+            return self.decode(command)
+        if name == "encode_file":
+            return self.encode_file(command)
+        if name == "decode_file":
+            return self.decode_file(command)
+        if name == "quality":
+            return self.quality(command)
+        return Result.Err(Fault.Syntax)
+
+    public def run_line(mut self, line: list[uint8]) -> str:
+        """What one line prints, with its LF, or nothing for a skipped line."""
+        if is_skipped(line):
+            return ""
+        match own read_command(line):
+            case Result.Ok(command):
+                match own self.run(command):
+                    case Result.Ok(text):
+                        if text == "":
+                            return ""
+                        return text + "\n"
+                    case Result.Err(fault):
+                        return f"error {code(fault)}\n"
+            case Result.Err(fault):
+                return f"error {code(fault)}\n"
+
+
+public def new_session(directory: str) -> Session:
+    return Session(directory=directory.clone(), vocabulary=None)
+
+
+public def run_script(data: list[uint8], directory: str) -> str:
+    mut session = new_session(directory)
+    mut out = ""
+    for line in script_lines(data):
+        out += session.run_line(line)
+    return out

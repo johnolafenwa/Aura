@@ -1,0 +1,355 @@
+> vocab v.txt 4242 800
+800 ddc74573
+> make books jsonl prose 11 6 9
+6 54 3c41dde1
+> make chat tar chat 12 4 12
+4 48 92188b9d
+> make code tok code 13 5 10 v.txt
+5 50 f20630a7
+> write c.json {"seed":31,"vocab":"v.txt","datasets":[{"manifest":"books.json","weight":2},{"manifest":"chat.json","weight":1,"epochs":2},{"manifest":"code.json","max_tokens":90}],"sequence":64,"batch":4,"buffer":8,"packing":"fit","open_rows":2,"ranks":2,"workers":2,"prefetch":2}
+265 c5038f67
+> config c.json
+8b9aa67cf2f05389 3 4 802
+> show 1 11 1
+batch 11 worker 1 rows 4 05180f0f
+77 97 335 275 116 675 573 32 366 649 515 575 353 114 32 288 300 109 32 326 339 378 114 593 46 46 46 32 87 101 115 769 475 32 342 259 114 641 439 539 479 46 32 86 195 169 321 284 110 103 489 110 103 386 790 543 712 384 508 116 533 32 373 297 | 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 | 1111111111111111111111111111111111111111111111111111111111111111
+32 32 32 32 32 32 32 489 40 354 311 108 44 32 34 399 34 41 10 32 32 32 734 40 584 44 32 34 403 34 41 10 32 32 32 32 287 281 115 40 440 44 32 34 700 34 41 10 801 800 800 800 800 800 800 800 800 800 800 800 800 800 800 800 | 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 | 1111111111111111111111111111111111111111111111111000000000000000
+84 195 169 322 115 709 32 304 338 548 103 46 68 195 169 311 317 109 445 32 297 367 109 32 258 116 32 313 311 267 116 743 108 32 270 115 32 293 349 273 114 46 32 84 101 116 475 32 290 270 115 535 517 555 32 272 682 111 117 115 32 314 109 531 | 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 | 0000000000001111111111111111111111111111111111111111111111111111
+70 101 110 736 32 286 261 309 116 33 83 351 274 32 281 110 665 774 32 326 339 378 114 693 32 281 115 33 32 82 97 307 327 116 390 525 32 310 110 386 33 32 71 111 365 345 109 645 32 305 274 340 114 709 32 349 364 307 116 784 63 32 68 195 | 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 | 0000000000111111111111111111111111111111111111111111111111111111
+> join a 0 begin
+error: usage join
+> serve
+> serve
+error: usage serve
+> config c.json
+error: usage config
+> route 0
+address 127.0.0.1:<port>
+bye {"received":0}
+> route 1
+address 127.0.0.1:<port>
+bye {"received":0}
+> route 2
+error: rank 2
+bye {"received":0}
+> join a 0 begin
+welcome {"batch":0,"end":801,"fingerprint":"8b9aa67cf2f05389","padding":800,"rank":0,"ranks":2,"rows":4,"sequence":64,"vocabulary":802,"workers":2}
+> join a 1 begin
+error: usage join
+> join b 2 begin
+error: usage join
+> join b 0 none.json
+error: io none.json
+> stats a
+stats {"batches":0,"datasets":[{"damaged":[],"epoch":0,"long":0,"name":"books","samples":0,"shards":0,"short":0,"tokens":0},{"damaged":[],"epoch":0,"long":0,"name":"chat","samples":0,"shards":0,"short":0,"tokens":0},{"damaged":[],"epoch":0,"long":0,"name":"code","samples":0,"shards":0,"short":0,"tokens":0}],"fill":"0.0000","padding":0,"rows":0,"truncated":0}
+> next a 3 0
+batch 0 worker 0 rows 4 b577f912
+batch 1 worker 1 rows 4 efbf39bb
+batch 2 worker 0 rows 4 54dcb3d2
+> stats a
+stats {"batches":3,"datasets":[{"damaged":[],"epoch":0,"long":0,"name":"books","samples":8,"shards":4,"short":0,"tokens":864},{"damaged":[],"epoch":0,"long":0,"name":"chat","samples":2,"shards":1,"short":0,"tokens":156},{"damaged":[],"epoch":0,"long":8,"name":"code","samples":6,"shards":3,"short":0,"tokens":362}],"fill":"0.9492","padding":39,"rows":12,"truncated":8}
+> next a 2 1
+batch 3 worker 1 rows 4 823b3b2a
+batch 4 worker 0 rows 4 c259c69f
+> position a 0 p.json
+error: flow batch
+> position a 1 p1.json
+position 9b2fd43c
+> position a 5 p5.json
+position c1cb3466
+> position a 6 p.json
+error: flow batch
+> next a 0 5
+error: flow window
+> next a 60 1
+batch 5 worker 1 rows 4 e2ff402b
+batch 6 worker 0 rows 4 bebb43ab
+batch 7 worker 1 rows 4 46a38414
+batch 8 worker 0 rows 4 399947be
+batch 9 worker 1 rows 4 bd776173
+batch 10 worker 0 rows 4 918c325a
+batch 11 worker 1 rows 4 0f516e9a
+batch 12 worker 0 rows 4 7ec91fd1
+batch 13 worker 1 rows 4 5982614a
+batch 14 worker 0 rows 4 3dc92500
+batch 15 worker 1 rows 4 448bca37
+batch 16 worker 0 rows 4 3d3ffb80
+batch 17 worker 1 rows 4 ec3d5a26
+batch 18 worker 0 rows 4 50e01f4a
+batch 19 worker 1 rows 4 89a86561
+batch 20 worker 0 rows 4 48a71b12
+batch 21 worker 1 rows 4 7b6fe478
+batch 22 worker 0 rows 4 90179c51
+batch 23 worker 1 rows 4 561b8ba6
+batch 24 worker 0 rows 4 b0f0fc7c
+batch 25 worker 1 rows 4 1fd37fe5
+batch 26 worker 0 rows 4 1d337153
+batch 27 worker 1 rows 4 66fcd353
+batch 28 worker 0 rows 4 9201446c
+batch 29 worker 1 rows 4 bde6b0f7
+batch 30 worker 0 rows 4 ab8d2d21
+batch 31 worker 1 rows 4 3e81ce93
+batch 32 worker 0 rows 4 2c996903
+batch 33 worker 1 rows 4 064dc8e8
+batch 34 worker 0 rows 4 5b89d6fd
+batch 35 worker 1 rows 4 e68d5080
+batch 36 worker 0 rows 4 4c22f1a1
+batch 37 worker 1 rows 4 7ad71480
+batch 38 worker 0 rows 4 b9849152
+batch 39 worker 1 rows 4 1f024967
+batch 40 worker 0 rows 4 1139f41a
+batch 41 worker 1 rows 4 1610f5ae
+batch 42 worker 0 rows 4 9fddf95b
+batch 43 worker 1 rows 4 1ecb3a48
+batch 44 worker 0 rows 4 dba6d5a9
+batch 45 worker 1 rows 4 f62f6702
+batch 46 worker 0 rows 4 98c234a8
+batch 47 worker 1 rows 4 5f57fe6e
+batch 48 worker 0 rows 4 4fdd8788
+batch 49 worker 1 rows 4 586547f6
+batch 50 worker 0 rows 4 1a92fdd0
+batch 51 worker 1 rows 4 30e6886d
+batch 52 worker 0 rows 4 c1446d4c
+batch 53 worker 1 rows 4 243c97f3
+batch 54 worker 0 rows 4 f28a2e9d
+batch 55 worker 1 rows 4 0a49d2b0
+batch 56 worker 0 rows 4 c6967a55
+batch 57 worker 1 rows 4 b489ca97
+batch 58 worker 0 rows 4 3c788514
+batch 59 worker 1 rows 4 81ae0f34
+batch 60 worker 0 rows 4 2037bd1d
+batch 61 worker 1 rows 4 1901f7ed
+batch 62 worker 0 rows 4 3a485998
+batch 63 worker 1 rows 4 f269dac3
+batch 64 worker 0 rows 4 671291fb
+> next a 64 4
+error: flow window
+> next a 1 7
+batch 65 worker 1 rows 4 db16314b
+> next a 1 4
+error: flow received
+> position a 4 p.json
+error: flow batch
+> bye a 9
+bye {"received":9}
+> bye a 5
+error: usage bye
+> bye a 5
+error: usage bye
+> join a 0 committed
+welcome {"batch":9,"end":801,"fingerprint":"8b9aa67cf2f05389","padding":800,"rank":0,"ranks":2,"rows":4,"sequence":64,"vocabulary":802,"workers":2}
+> next a 2 5
+error: flow received
+> leave a
+> join a 0 committed
+welcome {"batch":9,"end":801,"fingerprint":"8b9aa67cf2f05389","padding":800,"rank":0,"ranks":2,"rows":4,"sequence":64,"vocabulary":802,"workers":2}
+> next a 1 5
+error: flow received
+> position a 6 p6.json
+error: flow batch
+> leave a
+> join a 0 p1.json
+welcome {"batch":1,"end":801,"fingerprint":"8b9aa67cf2f05389","padding":800,"rank":0,"ranks":2,"rows":4,"sequence":64,"vocabulary":802,"workers":2}
+> next a 5 1
+batch 1 worker 1 rows 4 efbf39bb
+batch 2 worker 0 rows 4 54dcb3d2
+batch 3 worker 1 rows 4 823b3b2a
+batch 4 worker 0 rows 4 c259c69f
+batch 5 worker 1 rows 4 e2ff402b
+> position a 5 p.json
+position c1cb3466
+> crc p5.json
+1462 c1cb3466
+> crc p6.json
+error: io p6.json
+> bye a 6
+bye {"received":6}
+> join b 1 begin
+welcome {"batch":0,"end":801,"fingerprint":"8b9aa67cf2f05389","padding":800,"rank":1,"ranks":2,"rows":4,"sequence":64,"vocabulary":802,"workers":2}
+> next b 2 0
+batch 0 worker 0 rows 4 f763e4df
+batch 1 worker 1 rows 4 ae008772
+> stats b
+stats {"batches":2,"datasets":[{"damaged":[],"epoch":0,"long":0,"name":"books","samples":4,"shards":2,"short":0,"tokens":385},{"damaged":[],"epoch":0,"long":0,"name":"chat","samples":2,"shards":2,"short":0,"tokens":133},{"damaged":[],"epoch":0,"long":6,"name":"code","samples":6,"shards":2,"short":0,"tokens":320}],"fill":"0.9375","padding":32,"rows":8,"truncated":6}
+> leave b
+> join b 1 p1.json
+error: position rank (fatal)
+> read b
+closed
+> leave b
+> join b 1 p5.json
+error: position rank (fatal)
+> leave b
+> write bad.json {"batch":1}
+11 67d30631
+> join b 0 bad.json
+error: position form (fatal)
+> leave b
+> write bad.json 7
+1 6abf4a82
+> join b 0 bad.json
+error: request hello (fatal)
+> leave b
+> open d 0
+> raw d GET / HTTP/1.1\r
+error: usage raw
+> leave d
+> open d 0
+> raw d GET / HTTP/1.1\n\n
+> read d
+error: frame magic (fatal)
+> read d
+closed
+> leave d
+> open d 0
+> raw d DL\x02\x01\x00\x00\x00\x00\x00\x00\x00\x00
+> read d
+error: frame version (fatal)
+> leave d
+> open d 0
+> raw d DL\x01\x01\x01\x00\x00\x01\x00\x00\x00\x00
+> read d
+error: frame length (fatal)
+> leave d
+> open d 0
+> raw d DL\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00a
+> read d
+error: frame checksum (fatal)
+> read d
+closed
+> leave d
+> open d 0
+> raw d DL\x01\x01\x09\x00
+> leave d
+> open d 0
+> frame d 2 abcd
+> read d
+error: state hello (fatal)
+> leave d
+> open d 0
+> frame d 1 {"client":"d","rank":0}
+> read d
+error: request hello (fatal)
+> leave d
+> open d 0
+> frame d 1 {"client":"d","rank":0,"start":"end"}
+> read d
+error: request hello (fatal)
+> leave d
+> open d 0
+> frame d 1 {"client":7,"rank":0,"start":"begin"}
+> read d
+error: request hello (fatal)
+> leave d
+> open d 0
+> frame d 1 {"client":"d","rank":1,"start":"begin"}
+> read d
+error: rank 1 (fatal)
+> leave d
+> open d 0
+> frame d 1 {"client":"d","rank":0.0,"start":"begin","more":{}}
+> read d
+welcome {"batch":0,"end":801,"fingerprint":"8b9aa67cf2f05389","padding":800,"rank":0,"ranks":2,"rows":4,"sequence":64,"vocabulary":802,"workers":2}
+> frame d 1 {}
+> read d
+error: state hello (fatal)
+> read d
+closed
+> leave d
+> join d 0 begin
+welcome {"batch":0,"end":801,"fingerprint":"8b9aa67cf2f05389","padding":800,"rank":0,"ranks":2,"rows":4,"sequence":64,"vocabulary":802,"workers":2}
+> frame d 2 abc
+> read d
+error: request length (fatal)
+> leave d
+> join d 0 begin
+welcome {"batch":0,"end":801,"fingerprint":"8b9aa67cf2f05389","padding":800,"rank":0,"ranks":2,"rows":4,"sequence":64,"vocabulary":802,"workers":2}
+> frame d 77 
+> read d
+error: state type (fatal)
+> leave d
+> join d 0 begin
+welcome {"batch":0,"end":801,"fingerprint":"8b9aa67cf2f05389","padding":800,"rank":0,"ranks":2,"rows":4,"sequence":64,"vocabulary":802,"workers":2}
+> frame d 129 
+> read d
+error: state type (fatal)
+> leave d
+> join d 0 begin
+welcome {"batch":0,"end":801,"fingerprint":"8b9aa67cf2f05389","padding":800,"rank":0,"ranks":2,"rows":4,"sequence":64,"vocabulary":802,"workers":2}
+> raw d DL\x01\x04\x00\x00\x00\x00\x00\x00\x00\x00DL\x01\x04\x00\x00\x00\x00\x00\x00\x00\x00DL\x01
+> raw d \x04\x00\x00\x00
+> raw d \x00\x00\x00\x00\x00
+> read d
+stats {"batches":0,"datasets":[{"damaged":[],"epoch":0,"long":0,"name":"books","samples":0,"shards":0,"short":0,"tokens":0},{"damaged":[],"epoch":0,"long":0,"name":"chat","samples":0,"shards":0,"short":0,"tokens":0},{"damaged":[],"epoch":0,"long":0,"name":"code","samples":0,"shards":0,"short":0,"tokens":0}],"fill":"0.0000","padding":0,"rows":0,"truncated":0}
+> read d
+stats {"batches":0,"datasets":[{"damaged":[],"epoch":0,"long":0,"name":"books","samples":0,"shards":0,"short":0,"tokens":0},{"damaged":[],"epoch":0,"long":0,"name":"chat","samples":0,"shards":0,"short":0,"tokens":0},{"damaged":[],"epoch":0,"long":0,"name":"code","samples":0,"shards":0,"short":0,"tokens":0}],"fill":"0.0000","padding":0,"rows":0,"truncated":0}
+> read d
+stats {"batches":0,"datasets":[{"damaged":[],"epoch":0,"long":0,"name":"books","samples":0,"shards":0,"short":0,"tokens":0},{"damaged":[],"epoch":0,"long":0,"name":"chat","samples":0,"shards":0,"short":0,"tokens":0},{"damaged":[],"epoch":0,"long":0,"name":"code","samples":0,"shards":0,"short":0,"tokens":0}],"fill":"0.0000","padding":0,"rows":0,"truncated":0}
+> bye d 0
+bye {"received":0}
+> next d 1 0
+error: usage next
+> stop
+> stop
+error: usage stop
+> write c.json {"seed":31,"vocab":"v.txt","datasets":[{"manifest":"books.json","epochs":1,"min_tokens":60},{"manifest":"chat.json","weight":1,"epochs":2}],"sequence":128,"batch":4,"buffer":8,"mixing":"even","workers":3}
+204 9a8f5f9e
+> config c.json
+95a74587632c4984 2 3 802
+> serve
+> join a 0 begin
+welcome {"batch":0,"end":801,"fingerprint":"95a74587632c4984","padding":800,"rank":0,"ranks":1,"rows":4,"sequence":128,"vocabulary":802,"workers":3}
+> next a 64 0
+batch 0 worker 0 rows 4 b1fa2756
+batch 1 worker 1 rows 4 57aad2e8
+batch 2 worker 2 rows 4 da8dd0c8
+batch 3 worker 0 rows 4 782c5fe0
+batch 4 worker 1 rows 4 e33c4021
+batch 5 worker 2 rows 4 89a2a44e
+batch 6 worker 0 rows 4 a17ba3a0
+batch 7 worker 1 rows 4 2e46d4bd
+batch 8 worker 2 rows 4 bd4749c1
+batch 9 worker 0 rows 4 725def9f
+batch 10 worker 1 rows 4 e88ad37b
+batch 11 worker 2 rows 4 f74e0e5a
+batch 12 worker 0 rows 4 bf08a26a
+batch 13 worker 1 rows 4 6f2e3f03
+batch 14 worker 2 rows 4 3cf1f7bf
+batch 15 worker 0 rows 4 9c7f7b1d
+batch 16 worker 1 rows 4 8146d600
+batch 17 worker 2 rows 4 808c9e9b
+batch 18 worker 0 rows 4 c969718e
+batch 19 worker 1 rows 2 73bb3788
+batch 20 worker 2 rows 4 e4d7666f
+batch 21 worker 0 rows 4 b21d59da
+batch 22 worker 2 rows 4 6072b75a
+batch 23 worker 0 rows 4 2261b242
+batch 24 worker 2 rows 1 8923b9cd
+batch 25 worker 0 rows 4 bbabd829
+batch 26 worker 0 rows 3 0ed5f0c3
+end {"batches":27}
+> next a 1 9
+end {"batches":27}
+> position a 9 end.json
+position e49c0621
+> stats a
+stats {"batches":27,"datasets":[{"damaged":[],"epoch":0,"long":0,"name":"books","samples":40,"shards":6,"short":14,"tokens":5159},{"damaged":[],"epoch":1,"long":0,"name":"chat","samples":96,"shards":8,"short":0,"tokens":7670}],"fill":"0.9826","padding":227,"rows":102,"truncated":0}
+> bye a 9
+bye {"received":9}
+> join a 0 committed
+welcome {"batch":9,"end":801,"fingerprint":"95a74587632c4984","padding":800,"rank":0,"ranks":1,"rows":4,"sequence":128,"vocabulary":802,"workers":3}
+> next a 1 9
+batch 9 worker 0 rows 4 725def9f
+> stats a
+stats {"batches":10,"datasets":[{"damaged":[],"epoch":0,"long":0,"name":"books","samples":26,"shards":6,"short":14,"tokens":3397},{"damaged":[],"epoch":0,"long":0,"name":"chat","samples":23,"shards":4,"short":0,"tokens":1877}],"fill":"1.0000","padding":0,"rows":40,"truncated":0}
+> bye a 9
+bye {"received":9}
+> join a 0 end.json
+welcome {"batch":9,"end":801,"fingerprint":"95a74587632c4984","padding":800,"rank":0,"ranks":1,"rows":4,"sequence":128,"vocabulary":802,"workers":3}
+> next a 1 9
+batch 9 worker 0 rows 4 725def9f
+> bye a 9
+bye {"received":9}
+> join a 0 p5.json
+error: position fingerprint (fatal)
+> leave a

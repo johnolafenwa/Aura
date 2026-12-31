@@ -1,0 +1,140 @@
+# What the payloads of requests hold, and the JSON of the answers, SPEC.md
+# section 11.
+import json
+from binary import append_number
+from binary import long_at
+from binary import number_at
+from faults import Fault
+from faults import new_fault
+from json_input import Fields
+from json_input import object_text
+from json_input import parse_object
+from json_input import text_value
+from json_input import whole_value
+from plan import Plan
+
+
+public enum Start:
+    """Where a client wants to begin."""
+    Begin
+    Committed
+    At(position: Fields)
+
+
+public class Hello:
+    public rank: int64
+    public start: Start
+
+
+public def read_hello(payload: list[uint8]) -> Result[Hello, Fault]:
+    match own hello_in(payload):
+        case Result.Ok(hello):
+            return Result.Ok(hello)
+        case Result.Err(_):
+            return Result.Err(new_fault("request", "hello"))
+
+
+def hello_in(payload: list[uint8]) -> Result[Hello, str]:
+    mut fields: Fields = try parse_object(payload)
+    _ = try fields.text("client")
+    rank = try fields.whole("rank")
+    match own try fields.take("start"):
+        case json.Value.String(word):
+            if word == "begin":
+                return Result.Ok(Hello(rank=rank, start=Start.Begin))
+            if word == "committed":
+                return Result.Ok(Hello(rank=rank, start=Start.Committed))
+            return Result.Err("start")
+        case json.Value.Object(values):
+            position = Fields(values=values, path="")
+            return Result.Ok(Hello(rank=rank, start=Start.At(position)))
+        case _:
+            return Result.Err("start")
+
+
+public def hello_payload(client: str, rank: int64, start: str) -> list[uint8]:
+    """A `hello` whose start is JSON already."""
+    name = json.dumps(text_value(client))
+    return f"{{\"client\":{name},\"rank\":{rank},\"start\":{start}}}".to_bytes()
+
+
+public copy class Wanted:
+    """A request for batches."""
+    public count: int64
+    public received: int64
+
+
+public def read_next(payload: list[uint8]) -> Result[Wanted, Fault]:
+    if len(payload) != 12:
+        return Result.Err(new_fault("request", "length"))
+    count = number_at(payload, 0, 4)
+    return Result.Ok(Wanted(count=count, received=long_at(payload, 4)))
+
+
+public def next_payload(count: int64, received: int64) -> list[uint8]:
+    ensures len(result) == 12
+    mut data: list[uint8] = []
+    append_number(data, count, 4)
+    append_number(data, received, 8)
+    return data
+
+
+public def read_batch_number(payload: list[uint8]) -> Result[int64, Fault]:
+    """The number in a `position` or a `bye`."""
+    if len(payload) != 8:
+        return Result.Err(new_fault("request", "length"))
+    return Result.Ok(long_at(payload, 0))
+
+
+public def number_payload(number: int64, size: int64) -> list[uint8]:
+    """A payload that is one number."""
+    requires 0 <= size and size <= 8
+    ensures len(result) == size
+    mut data: list[uint8] = []
+    append_number(data, number, size)
+    return data
+
+
+# Answers.
+
+
+public def welcome_text(plan: Plan, rank: int64, batch: int64) -> str:
+    values: dict[str, json.Value] = {
+        "batch": whole_value(batch),
+        "end": whole_value(plan.vocabulary.end()),
+        "fingerprint": text_value(plan.fingerprint),
+        "padding": whole_value(plan.vocabulary.padding()),
+        "rank": whole_value(rank),
+        "ranks": whole_value(plan.settings.ranks),
+        "rows": whole_value(plan.settings.batch),
+        "sequence": whole_value(plan.settings.sequence),
+        "vocabulary": whole_value(plan.vocabulary.count() + 2),
+        "workers": whole_value(plan.settings.workers),
+    }
+    return object_text(values)
+
+
+public def count_text(name: str, count: int64) -> str:
+    """An object with one number."""
+    values: dict[str, json.Value] = {name.clone(): whole_value(count)}
+    return object_text(values)
+
+
+public def received_text(payload: list[uint8]) -> Result[str, Fault]:
+    """The answer of the front to a `bye`, with the number that it holds. This
+    one is not checked, so it can be too large for an int64."""
+    if len(payload) != 8:
+        return Result.Err(new_fault("request", "length"))
+    mut number: uint64 = 0
+    for i in range(8):
+        number = number << 8 | (payload[7 - i] as uint64)
+    return Result.Ok(f"{{\"received\":{number}}}")
+
+
+public def error_text(fault: Fault, is_fatal: bool) -> str:
+    values: dict[str, json.Value] = {
+        "code": text_value(fault.code),
+        "detail": text_value(fault.detail),
+        "fatal": json.Value.Bool(is_fatal),
+    }
+    return object_text(values)

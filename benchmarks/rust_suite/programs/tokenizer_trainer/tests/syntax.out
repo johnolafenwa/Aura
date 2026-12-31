@@ -1,0 +1,58 @@
+wrote a.txt bytes=32
+| one	two
+| three "quoted" \ Aé😀
+hash a.txt bytes=32 fnv=63da69f2c1c7bccc
+error syntax
+wrote b.txt bytes=14
+| =not-an-option
+error syntax
+error syntax
+error syntax
+error syntax
+error syntax
+error syntax
+error syntax
+error syntax
+error syntax
+error syntax
+error syntax
+error syntax
+error syntax
+error syntax
+error io
+error io
+error io
+wrote bytes.bin bytes=2
+error format
+hash bytes.bin bytes=2 fnv=0a99c807b6f645b0
+wrote empty.txt bytes=0
+hash empty.txt bytes=0 fnv=cbf29ce484222325
+error state
+error state
+error syntax
+error syntax
+error option
+error option
+error state
+error option
+error option
+error option
+error syntax
+error option
+error io
+error format
+error option
+error option
+error option
+error option
+error option
+error option
+error io
+error io
+error option
+error option
+error option
+error option
+error option
+error io
+error io

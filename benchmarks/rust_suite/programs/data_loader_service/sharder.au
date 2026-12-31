@@ -1,0 +1,128 @@
+# Splits a file of JSON lines into shards of any layout and writes their
+# manifest, SPEC.md section 14.
+import json
+from binary import crc_text
+from binary import is_word_byte
+from faults import Fault
+from faults import shard_fault
+from files import write_file
+from json_input import object_text
+from json_input import text_value
+from json_lines import read_lines
+from json_lines import split_lines
+from manifest import Shard
+from manifest import manifest_text
+from samples import Content
+from samples import Entry
+from tar_writer import TarWriter
+from tar_writer import new_tar_writer
+from token_file import token_file
+from vocabulary import Vocabulary
+
+
+public enum Layout:
+    """How the samples stand in a shard."""
+    Lines
+    Texts
+    Ready(vocabulary: Vocabulary)
+
+
+public class Made:
+    """What was written."""
+    public shards: int64
+    public samples: int64
+    public crc: str
+
+    public def text(self) -> str:
+        return f"{self.shards} {self.samples} {self.crc}"
+
+
+public def write_shards(
+    folder: str,
+    name: str,
+    layout: Layout,
+    per_shard: int64,
+    source: str,
+    data: list[uint8],
+) -> Result[Made, Fault]:
+    """Writes the samples in `data`, which come from the file `source`."""
+    requires per_shard >= 1
+    entries: list[Entry] = try entries_of(source, data)
+    lines = split_lines(data)
+    mut shards: list[Shard] = []
+    for start in range(0, len(entries), per_shard):
+        end = min(start + per_shard, len(entries))
+        end_name = "jsonl" if is_lines(layout) else "tar"
+        file = f"{name}-{shards.len():05}.{end_name}"
+        body = shard_bytes(layout, lines, entries, start, end)
+        try write_file(folder, file, body)
+        crc = crc_text(body)
+        shards.append(Shard(file=file, bytes=len(body), crc=crc, samples=end - start))
+    kind = "jsonl" if is_lines(layout) else "tar"
+    text = manifest_text(name, kind, shards).to_bytes()
+    try write_file(folder, f"{name}.json", text)
+    return Result.Ok(Made(shards=len(shards), samples=len(entries), crc=crc_text(text)))
+
+
+def entries_of(source: str, data: list[uint8]) -> Result[list[Entry], Fault]:
+    match own read_lines(data):
+        case Result.Ok(entries):
+            if len(entries) == 0:
+                return Result.Err(shard_fault(source, "samples"))
+            return Result.Ok(entries)
+        case Result.Err(reason):
+            return Result.Err(shard_fault(source, reason))
+
+
+def is_lines(layout: Layout) -> bool:
+    return match layout:
+        case Layout.Lines: true
+        case _: false
+
+
+def shard_bytes(
+    layout: Layout,
+    lines: list[list[uint8]],
+    entries: list[Entry],
+    start: int64,
+    end: int64,
+) -> list[uint8]:
+    """The file with the samples from `start` up to `end`."""
+    if is_lines(layout):
+        mut data: list[uint8] = []
+        for i in range(start, end):
+            data.extend(lines[i].copy())
+            data.append(10)
+        return data
+    mut archive: TarWriter = new_tar_writer()
+    for i in range(start, end):
+        add_sample(archive, layout, entries[i])
+    return archive.finish()
+
+
+def add_sample(archive: mut TarWriter, layout: Layout, entry: Entry):
+    """Adds the files of one sample."""
+    key = safe_key(entry.key)
+    match layout:
+        case Layout.Ready(vocabulary):
+            archive.add(key + ".tok", token_file(entry.tokens(vocabulary)))
+        case _:
+            match entry.content:
+                case Content.Text(prompt, text):
+                    archive.add(key + ".txt", text.to_bytes())
+                    if entry.has_prompt:
+                        archive.add(key + ".json", prompt_object(prompt).to_bytes())
+                case Content.Ready(_):
+                    pass
+
+
+def prompt_object(prompt: str) -> str:
+    values: dict[str, json.Value] = {"prompt": text_value(prompt)}
+    return object_text(values)
+
+
+def safe_key(key: str) -> str:
+    """The key as a file name: other bytes than letters, digits, `-` and `_`
+    become `_`."""
+    data = [byte if is_word_byte(byte) else 95 for byte in key.to_bytes()]
+    return str.from_bytes(data).unwrap_or("")

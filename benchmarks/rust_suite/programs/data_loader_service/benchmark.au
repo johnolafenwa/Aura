@@ -1,0 +1,140 @@
+# The benchmark: serves two configurations to clients that take batches, stop
+# and go on, and sums up what they got, SPEC.md section 14.
+import time
+import trainer
+from benchmark_files import make_files
+from binary import Hash
+from binary import new_hash
+from faults import Fault
+from faults import new_fault
+from json_input import Fields
+from json_input import parse_object
+from plan import Plan
+from plan import load_plan
+from service import Service
+from service import start_service
+from stats import fill_text
+from trainer import Taken
+
+
+public class Totals:
+    """The sums over all ranks of both configurations."""
+    public batches: int64
+    public rows: int64
+    public samples: int64
+    public tokens: int64
+    public padding: int64
+    public places: int64
+    public waits: list[int64]
+    public work: Duration
+    public files: str
+    hash: Hash
+
+    public def add(mut self, taken: Taken, sequence: int64) -> Result[None, Fault]:
+        """Adds what a client got."""
+        for payload in taken.batches:
+            self.hash.add(payload)
+        self.hash.add(taken.position)
+        self.hash.add(taken.stats)
+        self.waits.extend(taken.waits.copy())
+        match own parse_object(taken.stats):
+            case Result.Ok(found):
+                mut fields: Fields = found
+                if self.add_stats(fields, sequence).is_ok():
+                    return Result.Ok(None)
+            case Result.Err(_):
+                pass
+        return Result.Err(new_fault("answer", "stats"))
+
+    def add_stats(mut self, fields: mut Fields, sequence: int64) -> Result[None, str]:
+        rows = try fields.whole("rows")
+        self.batches += try fields.whole("batches")
+        self.padding += try fields.whole("padding")
+        self.rows += rows
+        self.places += rows * sequence
+        for dataset in own try fields.objects("datasets"):
+            mut counts: Fields = dataset
+            self.samples += try counts.whole("samples")
+            self.tokens += try counts.whole("tokens")
+        return Result.Ok(None)
+
+    public def line(self) -> str:
+        """The result line."""
+        counts = f"batches={self.batches} rows={self.rows} samples={self.samples}"
+        sizes = f"tokens={self.tokens} padding={self.padding}"
+        fill = fill_text(self.places - self.padding, self.places)
+        sums = f"files={self.files} checksum={self.hash.text()}"
+        return f"data_loader_service {counts} {sizes} fill={fill} {sums}"
+
+
+def serve_once(
+    folder: str,
+    name: str,
+    count: int64,
+    totals: mut Totals,
+) -> Result[None, Fault]:
+    """Serves a configuration to one client for each rank."""
+    plan: Plan = try load_plan(folder, name)
+    started = time.monotonic()
+    mut found: list[Result[Taken, Fault]] = []
+    with group = TaskGroup():
+        match own start_service(group, plan, "127.0.0.1:0"):
+            case Result.Ok(started_service):
+                service: Service = started_service
+                found = take_all(service.address, plan.settings.ranks, count)
+                service.stop()
+            case Result.Err(reason):
+                return Result.Err(new_fault("io", reason))
+    totals.work += time.monotonic() - started
+    for result in own found:
+        taken = try result
+        try totals.add(taken, plan.settings.sequence)
+    return Result.Ok(None)
+
+
+def take_all(address: str, ranks: int64, count: int64) -> list[Result[Taken, Fault]]:
+    """Runs a client for each rank at the same time."""
+    mut found: list[Result[Taken, Fault]] = []
+    with group = TaskGroup():
+        tasks = [
+            group.start(trainer.train, address.clone(), rank, count) for rank in range(
+                ranks
+            )
+        ]
+        for task in own tasks:
+            match own task.result():
+                case TaskResult.Ready(taken):
+                    found.append(taken)
+                case _:
+                    found.append(Result.Err(new_fault("answer", "a client stopped")))
+    return found
+
+
+public def run_benchmark(count: int64, folder: str) -> Result[Totals, Fault]:
+    requires count >= 1
+    files = try make_files(folder, count)
+    mut totals = Totals(
+        batches=0,
+        rows=0,
+        samples=0,
+        tokens=0,
+        padding=0,
+        places=0,
+        waits=[],
+        work=0ms,
+        files=files,
+        hash=new_hash(),
+    )
+    try serve_once(folder, "packed.json", count, totals)
+    try serve_once(folder, "split.json", (count + 3) // 4, totals)
+    return Result.Ok(totals)
+
+
+public def latency_text(waits: list[int64]) -> str:
+    """The middle, the 99th hundredth and the longest of some times."""
+    times = sorted(waits)
+    if len(times) == 0:
+        return "latency_us p50=0 p99=0 max=0"
+    middle = times[len(times) * 50 // 100]
+    late = times[len(times) * 99 // 100]
+    return f"latency_us p50={middle} p99={late} max={times[len(times) - 1]}"

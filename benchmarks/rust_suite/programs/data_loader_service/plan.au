@@ -1,0 +1,85 @@
+# Everything that a configuration names, loaded and checked, SPEC.md section 6.
+from binary import hash_text
+from binary import text_bytes
+from faults import Fault
+from faults import new_fault
+from files import read_file
+from manifest import Manifest
+from manifest import read_manifest
+from ordering import shard_order
+from ordering import share_of
+from settings import Settings
+from settings import read_settings
+from vocabulary import Vocabulary
+from vocabulary import read_vocabulary
+
+
+public class Plan:
+    public settings: Settings
+    public vocabulary: Vocabulary
+    public manifests: list[Manifest]
+    public fingerprint: str
+
+    public def order(self, dataset: int64, epoch: int64) -> list[int64]:
+        """The shards of a dataset in the order of an epoch."""
+        count = len(self.manifests[dataset].shards)
+        if not self.settings.shuffle_shards:
+            return list(range(count))
+        return shard_order([self.settings.seed, 1, dataset, epoch], count)
+
+    public def share(self, dataset: int64, epoch: int64, lane: int64) -> list[int64]:
+        """The shards that a lane reads in an epoch."""
+        return share_of(self.order(dataset, epoch), lane, self.settings.lanes())
+
+    public def copied(self) -> Plan:
+        """A plan of its own for another task."""
+        return Plan(
+            settings=self.settings.copied(),
+            vocabulary=self.vocabulary.copied(),
+            manifests=[manifest.copied() for manifest in self.manifests],
+            fingerprint=self.fingerprint.clone(),
+        )
+
+
+public def load_vocabulary(folder: str, name: str) -> Result[Vocabulary, Fault]:
+    return vocabulary_in(try read_file(folder, name), name)
+
+
+def vocabulary_in(data: list[uint8], name: str) -> Result[Vocabulary, Fault]:
+    match own read_vocabulary(data):
+        case Result.Ok(vocabulary):
+            return Result.Ok(vocabulary)
+        case Result.Err(_):
+            return Result.Err(new_fault("vocab", name))
+
+
+public def load_manifest(folder: str, name: str) -> Result[Manifest, Fault]:
+    return read_manifest(folder, name, try read_file(folder, name))
+
+
+public def load_plan(folder: str, name: str) -> Result[Plan, Fault]:
+    """Loads a configuration and all that it names."""
+    settings = try read_settings(try read_file(folder, name), name)
+    vocab_data = try read_file(folder, settings.vocab)
+    vocabulary = try vocabulary_in(vocab_data, settings.vocab)
+    mut lines = text_bytes(settings.text())
+    lines.extend(text_bytes(hash_text(vocab_data)))
+    mut manifests: list[Manifest] = []
+    for i, item in enumerate(settings.datasets):
+        data = try read_file(folder, item.manifest)
+        manifest = try read_manifest(folder, item.manifest, data)
+        for other in manifests:
+            if other.name == manifest.name:
+                return Result.Err(new_fault("config", f"datasets[{i}].name"))
+        if len(manifest.shards) < settings.lanes():
+            return Result.Err(new_fault("config", f"datasets[{i}].shards"))
+        lines.extend(text_bytes(hash_text(data)))
+        manifests.append(manifest)
+    return Result.Ok(
+        Plan(
+            settings=settings,
+            vocabulary=vocabulary,
+            manifests=manifests,
+            fingerprint=hash_text(lines),
+        )
+    )

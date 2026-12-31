@@ -1,0 +1,92 @@
+# Text to ids: special tokens, pre-tokens, then merges by rank, SPEC.md
+# section 10.
+from vocabulary import Vocabulary
+from specials import split_specials
+from pretokenize import pre_token_ends
+
+
+public def merge_word(vocabulary: Vocabulary, word: list[uint8]) -> list[int64]:
+    """The ids of one pre-token: while some neighbours have a rank, the pair
+    with the lowest rank is joined, the leftmost first."""
+    ensures len(result) <= len(word)
+    mut symbols: list[int64] = []
+    for i in range(len(word)):
+        invariant len(symbols) == i
+        symbols.append(vocabulary.byte_ids[word[i] as int64])
+    while len(symbols) > 1:
+        invariant len(symbols) <= len(word)
+        mut best = -1
+        mut place = -1
+        for i in range(len(symbols) - 1):
+            rank = vocabulary.rank_of(symbols[i], symbols[i + 1])
+            if rank >= 0 and (best < 0 or rank < best):
+                best = rank
+                place = i
+        if best < 0 or place < 0 or place + 1 >= len(symbols):
+            break
+        joined = vocabulary.result_of(best)
+        symbols[place] = joined
+        _ = symbols.pop(place + 1)
+    return symbols
+
+
+public class Encoder:
+    """Encodes texts with one vocabulary and remembers the ids of each word
+    it has seen. It also counts pre-tokens for quality reports."""
+    public vocabulary: Vocabulary
+    public cache: dict[str, list[int64]]
+    # Pre-tokens seen, and those that became one token.
+    public words: int64
+    public whole: int64
+
+    public def word_ids(mut self, word: list[uint8]) -> list[int64]:
+        match own str.from_bytes(word):
+            case Result.Ok(key):
+                match self.cache.lookup(key):
+                    case Lookup.Found(ids):
+                        return ids.copy()
+                    case Lookup.Missing:
+                        ids = merge_word(self.vocabulary, word)
+                        self.cache[key] = ids.copy()
+                        return ids
+            case Result.Err(_):
+                return merge_word(self.vocabulary, word)
+
+    public def encode(mut self, text: list[uint8]) -> list[int64]:
+        mut ids: list[int64] = []
+        pieces = split_specials(text, self.vocabulary.special_names)
+        for piece in pieces:
+            if piece.special >= 0:
+                ids.append(self.vocabulary.special_ids[piece.special])
+                continue
+            part = text[piece.start:piece.end]
+            mut start = 0
+            for end in pre_token_ends(part):
+                word = part[start:end]
+                start = end
+                found = self.word_ids(word)
+                self.words += 1
+                if len(found) == 1:
+                    self.whole += 1
+                ids.extend(found)
+        return ids
+
+
+public def new_encoder(vocabulary: own Vocabulary) -> Encoder:
+    return Encoder(vocabulary=vocabulary, cache={}, words=0, whole=0)
+
+
+public def decode_ids(
+    vocabulary: Vocabulary,
+    ids: list[int64],
+    skip_special: bool,
+) -> list[uint8]:
+    """The bytes of the tokens in a row; ids out of range give nothing."""
+    mut out: list[uint8] = []
+    for id in ids:
+        if id < 0 or id >= vocabulary.size():
+            continue
+        if skip_special and vocabulary.is_special(id):
+            continue
+        out.extend(vocabulary.tokens[id].copy())
+    return out

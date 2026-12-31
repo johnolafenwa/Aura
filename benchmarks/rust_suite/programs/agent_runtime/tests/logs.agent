@@ -1,0 +1,28 @@
+# Stops, resumes, replays and damaged logs.
+model m { latency 10; rate 1; chunk 7; seed 3; overload 4;
+  when turn == 1 reply "Look. <call name=\"write_file\">{\"path\": \"out.txt\", \"text\": \"{{calls}}\\n\", \"mode\": \"append\"}</call> <call name=\"table_add\">{\"key\": \"n\", \"by\": {{calls}}}</call><call name=\"calc\">{\"expression\": \"</call>";
+  otherwise reply "Done after {{turn}} with {{last.text}}"; };
+tool flaky { latency 20; fail 2; result {n: calls}; };
+agent a { model m; tools write_file, table_add, table_set, table_get, calc, flaky, read_file; allow read "**"; allow write "**"; allow table "**"; approve write_file; };
+plan work(k: int) agent a {
+  step one: ask "go" retry 2;
+  step two: call flaky {k: k} retry 3 backoff 5;
+  step three: call table_set {key: "k", value: k} after two;
+  step four: call table_add {key: "n", by: 10} after one, three;
+  step file: call read_file {path: "out.txt"} after one error error;
+  return [one.text, two, four, file];
+};
+run work {k: 1} as w0 answer yes to write_file after 3;
+show file "out.txt"; show log w0; show state w0; replay w0; resume w0; show file "out.txt";
+remove "out.txt"; run work {k: 1} as w1 stop 1 answer yes to all after 3; replay w1; resume w1 stop 2; resume w1 stop 2; resume w1 stop 1; resume w1 stop 5; show state w1; show table w1; resume w1 stop 9; replay w1; resume w1; show file "out.txt"; show log w1 end;
+remove "out.txt"; run work {k: 2} as w2; replay w2; show state w2; resume w2 answer 7 yes; resume w2 stop 9 answer 1 yes; replay w2; resume w2 answer 1 no; show log w2 answer; show file "out.txt";
+run work {k: 2} as w3; resume w3 answer 1 no; replay w3;
+tear w0 1; replay w0; show log w0 end; tear w0 60; replay w0; resume w0; show log w0 end; tear w0 100000; replay w0; resume w0; show log w0; tear w9 1; replay w9; resume w9; show log w9; alter w9 0 "a" "b"; forget w9;
+run work {k: 3} as x1 answer yes to all; alter x1 0 "\"k\":3" "\"k\":4"; replay x1; show state x1; resume x1; alter x1 0 "\"k\":4" "\"k\":3"; replay x1;
+alter x1 0 "\"plan\":\"work\"" "\"plan\":\"play\""; replay x1; alter x1 0 "play" "work"; alter x1 0 "\"k\":3" "\"k\":\"3\""; replay x1; alter x1 0 "\"k\":\"3\"" "\"k\":3"; alter x1 0 "\"seed\":1" "\"seed\":-1"; replay x1; alter x1 0 "\"seed\":-1" "\"seed\":2"; replay x1; alter x1 0 "\"seed\":2" "\"seed\":1"; replay x1;
+alter x1 99 "a" "b"; alter x1 0 "zzz" "b"; alter x1 0 "" "b"; alter x1 0 "\"n\":0" "\"n\":1"; replay x1; show log x1; 
+run work {k: 5} as x2 answer yes to all; show log x2 model; alter x2 1 "Look." "Loot."; replay x2; alter x2 1 "\"cost\":" "\"cost\":-"; replay x2; alter x2 1 "\"cost\":-" "\"cost\":1"; replay x2;
+run work {k: 6} as x3 answer yes to all; alter x3 2 "\"cost\":20" "\"cost\":2000"; replay x3; show state x3; resume x3; alter x3 2 "\"ok\":false" "\"ok\":1"; replay x3; alter x3 2 "\"ok\":1" "\"ok\":true"; replay x3; alter x3 2 "\"n\":2" "\"n\":x"; replay x3; show log x3; resume x3; show log x3;
+run work {k: 7} as x4; alter x4 1 "\"e\":\"model\"" "\"e\":\"tool\""; replay x4;
+run work {k: 8} as x5; resume x5 answer 1 yes; alter x5 11 "\"by\":\"person\"" "\"by\":\"rule\""; show log x5 answer; replay x5;
+forget x5; replay x5; show table x5; forget x5; show table x5; resume x5 answer 1000001 yes; resume x5 stop 0; run work {k: 1} as x5; run work {k: 1} as x6 stop 3; totals;

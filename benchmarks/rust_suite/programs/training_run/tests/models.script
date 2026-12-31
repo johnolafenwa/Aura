@@ -1,0 +1,74 @@
+# The order of the windows, the parameters and the gradients.
+corpus c.jsonl documents=40 seed=3
+prepare c.jsonl data shard_tokens=700 validation=9
+write a.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+batches a.toml count=3 epoch=0 position=0
+batches a.toml count=2 epoch=1 position=5
+batches a.toml count=1 epoch=1000000 position=0
+tokens a.toml
+write b.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 128\n[data]\npath = \"data\"\nbatch = 5\nseed = 2147483646\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+batches b.toml count=7 epoch=0 position=0
+batches b.toml count=2 position=1 epoch=3
+batches b.toml count=1 epoch=0 position=999
+batches b.toml count=0 epoch=0 position=0
+batches b.toml count=1001 epoch=0 position=0
+batches b.toml count=1 epoch=0 position=20
+batches b.toml count=1 epoch=0 position=21
+batches b.toml count=1 epoch=0 position=22
+batches b.toml count=1 epoch=0 position=23
+batches b.toml count=1 epoch=0 position=24
+batches b.toml count=1 epoch=0 position=25
+batches b.toml count=1 epoch=0 position=26
+batches b.toml count=1 epoch=0 position=27
+batches b.toml count=1 epoch=0 position=28
+batches b.toml count=1 epoch=0 position=29
+batches b.toml count=1 epoch=0 position=30
+write b.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 1\n[data]\npath = \"data\"\nbatch = 1\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+batches b.toml count=2 epoch=0 position=0
+tokens b.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 4000\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+batches x.toml count=1 epoch=0 position=0
+tokens x.toml
+weights x.toml o
+gradients x.toml o
+check x.toml
+open x.toml r
+parameters x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"none\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+tokens x.toml
+parameters x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 600\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n[evaluation]\nevery = 1\n"
+tokens x.toml
+evaluate
+write m.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+parameters m.toml
+weights m.toml w.safetensors
+gradients m.toml g.safetensors
+check m.toml
+write m.toml "[model]\nwidth = 8\nheads = 2\nlayers = 2\ncontext = 8\nactivation = \"relu\"\ntied = false\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+parameters m.toml
+weights m.toml w.safetensors
+gradients m.toml g.safetensors
+check m.toml
+write m.toml "[model]\nwidth = 8\nheads = 1\nlayers = 1\ncontext = 8\nactivation = \"silu\"\nhidden = 5\nscale = 0.3\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+parameters m.toml
+weights m.toml w.safetensors
+gradients m.toml g.safetensors
+check m.toml
+write m.toml "[model]\nwidth = 16\nheads = 8\nlayers = 3\ncontext = 8\ndropout = 0.5\nseed = 0\nscale = 0.1\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+parameters m.toml
+weights m.toml w.safetensors
+gradients m.toml g.safetensors
+check m.toml
+write m.toml "[model]\nwidth = 1\nheads = 1\nlayers = 1\ncontext = 3\nhidden = 1\nscale = 1\nseed = 2147483646\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+parameters m.toml
+weights m.toml w.safetensors
+gradients m.toml g.safetensors
+check m.toml
+write m.toml "[model]\nwidth = 12\nheads = 3\nlayers = 1\ncontext = 64\ntied = false\nscale = 0.5\n[data]\npath = \"data\"\nbatch = 3\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+parameters m.toml
+weights m.toml w.safetensors
+gradients m.toml g.safetensors
+check m.toml
+weights m.toml none/x
+gradients m.toml none/x

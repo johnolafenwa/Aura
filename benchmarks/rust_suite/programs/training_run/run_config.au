@@ -1,0 +1,449 @@
+# The configuration of a run: its keys, their defaults and ranges, SPEC.md section 3.
+import fs
+from faults import Fault
+from faults import fault
+from faults import stored
+from jsontext import escaped
+from settings_file import Section
+from settings_file import Setting
+from settings_file import read_sections
+
+LARGEST_SEED = 2147483646
+MILLION = 1000000
+
+# Every section with its keys, in the order in which they are checked.
+MODEL_KEYS: list[str] = [
+    "width",
+    "heads",
+    "layers",
+    "context",
+    "hidden",
+    "activation",
+    "tied",
+    "dropout",
+    "scale",
+    "seed",
+]
+DATA_KEYS: list[str] = ["path", "batch", "accumulate", "seed"]
+OPTIMIZER_KEYS: list[str] = [
+    "rate",
+    "beta1",
+    "beta2",
+    "epsilon",
+    "decay",
+    "clip",
+    "undecayed",
+]
+SCHEDULE_KEYS: list[str] = ["shape", "steps", "warmup", "floor"]
+EVALUATION_KEYS: list[str] = ["every", "batches", "patience", "margin"]
+CHECKPOINT_KEYS: list[str] = ["every", "keep"]
+LOG_KEYS: list[str] = ["every"]
+
+
+public class ModelConfig:
+    public width: int64
+    public heads: int64
+    public layers: int64
+    public context: int64
+    public hidden: int64
+    public activation: str
+    # Whether the scores use the token table again.
+    public tied: bool
+    public dropout: float64
+    public scale: float64
+    public seed: int64
+
+    public spec def is_valid(self) -> bool:
+        """The ranges that the arithmetic of a model relies on."""
+        return (
+            1 <= self.width and self.width <= 4096 and 1 <= self.heads and self.heads <= 64 and 1 <= self.layers and self.layers <= 64 and 1 <= self.context and self.context <= 4096 and 0 <= self.seed and self.seed <= LARGEST_SEED
+        )
+
+    public def copied(self) -> ModelConfig:
+        ensures result.is_valid() == self.is_valid()
+        ensures result.layers == self.layers and result.tied == self.tied
+        return ModelConfig(
+            width=self.width,
+            heads=self.heads,
+            layers=self.layers,
+            context=self.context,
+            hidden=self.hidden,
+            activation=self.activation.clone(),
+            tied=self.tied,
+            dropout=self.dropout,
+            scale=self.scale,
+            seed=self.seed,
+        )
+
+
+public class DataConfig:
+    public path: str
+    public batch: int64
+    public accumulate: int64
+    public seed: int64
+
+
+public class OptimizerConfig:
+    public rate: float64
+    public beta1: float64
+    public beta2: float64
+    public epsilon: float64
+    public decay: float64
+    public clip: float64
+    # Parts of the names of parameters that do not decay.
+    public undecayed: list[str]
+
+
+public class ScheduleConfig:
+    public shape: str
+    public steps: int64
+    public warmup: int64
+    public floor: float64
+
+
+public class EvaluationConfig:
+    public every: int64
+    public batches: int64
+    public patience: int64
+    public margin: float64
+
+
+public class Config:
+    public model: ModelConfig
+    public data: DataConfig
+    public optimizer: OptimizerConfig
+    public schedule: ScheduleConfig
+    public evaluation: EvaluationConfig
+    public checkpoint_every: int64
+    public keep: int64
+    public log_every: int64
+    # The canonical text.
+    public text: str
+
+
+class Reader:
+    """Takes values out of the sections and writes the canonical text."""
+    sections: list[Section]
+    section: str
+    text: str
+
+    def begin(mut self, name: str):
+        """Starts a section of the table."""
+        if self.text != "":
+            self.text += "\n"
+        self.text += f"[{name}]\n"
+        self.section = name.clone()
+
+    def note(mut self, key: str, value: str):
+        self.text += f"{key} = {value}\n"
+
+    def wrong(self, code: str, key: str) -> Fault:
+        return fault(code, f"{self.section}.{key}")
+
+    def find(self, key: str) -> Setting | None:
+        for section in self.sections:
+            if section.name == self.section:
+                for entry in section.entries:
+                    if entry.key == key:
+                        return copied(entry.value)
+        return None
+
+    def whole(
+        mut self,
+        key: str,
+        default: int64 | None,
+        low: int64,
+        high: int64,
+    ) -> Result[int64, Fault]:
+        """An integer from `low` to `high`. Without a default it is needed."""
+        requires low <= high
+        ensures match result:
+            case Result.Ok(number): low <= number and number <= high
+            case Result.Err(_): true
+        mut number = low
+        match self.find(key):
+            case Setting as setting:
+                match setting:
+                    case Setting.Whole(value, text):
+                        self.note(key, text)
+                        number = value
+                    case _:
+                        return Result.Err(self.wrong("type", key))
+            case None:
+                match default:
+                    case int64 as value:
+                        self.note(key, f"{value}")
+                        number = value
+                    case None:
+                        return Result.Err(self.wrong("missing", key))
+        if number < low or number > high:
+            return Result.Err(self.wrong("range", key))
+        return Result.Ok(number)
+
+    def real(mut self, key: str, default: str) -> Result[float64, Fault]:
+        """A number. Its range is checked by the caller."""
+        match self.find(key):
+            case Setting as setting:
+                match setting:
+                    case Setting.Whole(value, text):
+                        self.note(key, text)
+                        return Result.Ok(value.to_float())
+                    case Setting.Real(value, text):
+                        self.note(key, text)
+                        return Result.Ok(value)
+                    case _:
+                        return Result.Err(self.wrong("type", key))
+            case None:
+                match parse_float64(default):
+                    case Result.Ok(value):
+                        self.note(key, default)
+                        return Result.Ok(value)
+                    case Result.Err(_):
+                        return Result.Err(self.wrong("missing", key))
+
+    def share(mut self, key: str, default: str) -> Result[float64, Fault]:
+        """A number from 0 to below 1."""
+        value = try self.real(key, default)
+        if value < 0.0 or value >= 1.0:
+            return Result.Err(self.wrong("range", key))
+        return Result.Ok(value)
+
+    def positive(
+        mut self,
+        key: str,
+        default: str,
+        high: float64,
+    ) -> Result[float64, Fault]:
+        """A number above 0."""
+        value = try self.real(key, default)
+        if value <= 0.0 or value > high:
+            return Result.Err(self.wrong("range", key))
+        return Result.Ok(value)
+
+    def up_to(
+        mut self,
+        key: str,
+        default: str,
+        high: float64,
+    ) -> Result[float64, Fault]:
+        """A number from 0."""
+        value = try self.real(key, default)
+        if value < 0.0 or value > high:
+            return Result.Err(self.wrong("range", key))
+        return Result.Ok(value)
+
+    def flag(mut self, key: str, default: bool) -> Result[bool, Fault]:
+        mut found = default
+        match self.find(key):
+            case Setting as setting:
+                match setting:
+                    case Setting.Flag(value):
+                        found = value
+                    case _:
+                        return Result.Err(self.wrong("type", key))
+            case None:
+                pass
+        self.note(key, "true" if found else "false")
+        return Result.Ok(found)
+
+    def one_of(
+        mut self,
+        key: str,
+        default: str,
+        choices: list[str],
+    ) -> Result[str, Fault]:
+        text = try self.string(key, default)
+        if text not in choices:
+            return Result.Err(self.wrong("range", key))
+        return Result.Ok(text)
+
+    def string(mut self, key: str, default: str) -> Result[str, Fault]:
+        """A string. An empty default means that it is needed."""
+        mut found = default.clone()
+        match self.find(key):
+            case Setting as setting:
+                match setting:
+                    case Setting.Text(value):
+                        found = value.clone()
+                    case _:
+                        return Result.Err(self.wrong("type", key))
+            case None:
+                if default == "":
+                    return Result.Err(self.wrong("missing", key))
+        self.note(key, escaped(found))
+        return Result.Ok(found)
+
+    def texts(mut self, key: str, default: list[str]) -> Result[list[str], Fault]:
+        mut found = default.copy()
+        match self.find(key):
+            case Setting as setting:
+                match setting:
+                    case Setting.Texts(values):
+                        found = values.copy()
+                    case _:
+                        return Result.Err(self.wrong("type", key))
+            case None:
+                pass
+        items = ", ".join([escaped(value) for value in found])
+        self.note(key, f"[{items}]")
+        return Result.Ok(found)
+
+
+def copied(setting: Setting) -> Setting:
+    match setting:
+        case Setting.Flag(value):
+            return Setting.Flag(value)
+        case Setting.Text(value):
+            return Setting.Text(value.clone())
+        case Setting.Whole(value, text):
+            return Setting.Whole(value, text.clone())
+        case Setting.Real(value, text):
+            return Setting.Real(value, text.clone())
+        case Setting.Texts(values):
+            return Setting.Texts(values.copy())
+
+
+def keys_of(section: str) -> list[str]:
+    """The keys that a section can have. An unknown section has none."""
+    return match section:
+        case "model": MODEL_KEYS.copy()
+        case "data": DATA_KEYS.copy()
+        case "optimizer": OPTIMIZER_KEYS.copy()
+        case "schedule": SCHEDULE_KEYS.copy()
+        case "evaluation": EVALUATION_KEYS.copy()
+        case "checkpoints": CHECKPOINT_KEYS.copy()
+        case "log": LOG_KEYS.copy()
+        case _: []
+
+
+def check_names(sections: list[Section]) -> Result[None, Fault]:
+    for section in sections:
+        known = keys_of(section.name)
+        if known.is_empty():
+            return Result.Err(fault("unknown", section.name))
+        for entry in section.entries:
+            if entry.key not in known:
+                return Result.Err(fault("unknown", f"{section.name}.{entry.key}"))
+    return Result.Ok(None)
+
+
+public def parse_config(data: list[uint8]) -> Result[Config, Fault]:
+    """Reads and checks a whole configuration."""
+    sections = try read_sections(data)
+    try check_names(sections)
+    mut reader = Reader(sections=sections, section="", text="")
+    model = try read_model(reader)
+    data_part = try read_data(reader)
+    optimizer = try read_optimizer(reader)
+    schedule = try read_schedule(reader)
+    evaluation = try read_evaluation(reader)
+    reader.begin("checkpoints")
+    checkpoint_every = try reader.whole("every", 0, 0, MILLION)
+    keep = try reader.whole("keep", 2, 1, 1000)
+    reader.begin("log")
+    log_every = try reader.whole("every", 10, 1, MILLION)
+    if model.heads < 1 or model.width % model.heads != 0:
+        return Result.Err(fault("conflict", "model.heads"))
+    if schedule.warmup > schedule.steps:
+        return Result.Err(fault("conflict", "schedule.warmup"))
+    if evaluation.patience > 0 and evaluation.every == 0:
+        return Result.Err(fault("conflict", "evaluation.patience"))
+    return Result.Ok(
+        Config(
+            model=model,
+            data=data_part,
+            optimizer=optimizer,
+            schedule=schedule,
+            evaluation=evaluation,
+            checkpoint_every=checkpoint_every,
+            keep=keep,
+            log_every=log_every,
+            text=reader.text.clone(),
+        )
+    )
+
+
+public def load_config(path: str) -> Result[Config, Fault]:
+    return parse_config(try stored(fs.read_bytes(path), path))
+
+
+def read_model(reader: mut Reader) -> Result[ModelConfig, Fault]:
+    reader.begin("model")
+    width = try reader.whole("width", None, 1, 4096)
+    heads = try reader.whole("heads", None, 1, 64)
+    layers = try reader.whole("layers", None, 1, 64)
+    context = try reader.whole("context", None, 1, 4096)
+    hidden = try reader.whole("hidden", 4 * width, 1, 16384)
+    activation = try reader.one_of("activation", "gelu", ["gelu", "relu", "silu"])
+    return Result.Ok(
+        ModelConfig(
+            width=width,
+            heads=heads,
+            layers=layers,
+            context=context,
+            hidden=hidden,
+            activation=activation,
+            tied=try reader.flag("tied", true),
+            dropout=try reader.share("dropout", "0.0"),
+            scale=try reader.positive("scale", "0.02", 1.0),
+            seed=try reader.whole("seed", 1, 0, LARGEST_SEED),
+        )
+    )
+
+
+def read_data(reader: mut Reader) -> Result[DataConfig, Fault]:
+    reader.begin("data")
+    path = try reader.string("path", "")
+    if path == "":
+        return Result.Err(reader.wrong("range", "path"))
+    return Result.Ok(
+        DataConfig(
+            path=path,
+            batch=try reader.whole("batch", None, 1, 4096),
+            accumulate=try reader.whole("accumulate", 1, 1, 1024),
+            seed=try reader.whole("seed", 1, 0, LARGEST_SEED),
+        )
+    )
+
+
+def read_optimizer(reader: mut Reader) -> Result[OptimizerConfig, Fault]:
+    reader.begin("optimizer")
+    return Result.Ok(
+        OptimizerConfig(
+            rate=try reader.positive("rate", "", 1000.0),
+            beta1=try reader.share("beta1", "0.9"),
+            beta2=try reader.share("beta2", "0.999"),
+            epsilon=try reader.positive("epsilon", "0.00000001", 1.0),
+            decay=try reader.up_to("decay", "0.01", 1.0),
+            clip=try reader.up_to("clip", "1.0", 1000000.0),
+            undecayed=try reader.texts("undecayed", ["bias", "norm", "positions"]),
+        )
+    )
+
+
+def read_schedule(reader: mut Reader) -> Result[ScheduleConfig, Fault]:
+    reader.begin("schedule")
+    return Result.Ok(
+        ScheduleConfig(
+            shape=try reader.one_of(
+                "shape",
+                "cosine",
+                ["constant", "linear", "cosine"],
+            ),
+            steps=try reader.whole("steps", None, 1, MILLION),
+            warmup=try reader.whole("warmup", 0, 0, MILLION),
+            floor=try reader.up_to("floor", "0.1", 1.0),
+        )
+    )
+
+
+def read_evaluation(reader: mut Reader) -> Result[EvaluationConfig, Fault]:
+    reader.begin("evaluation")
+    return Result.Ok(
+        EvaluationConfig(
+            every=try reader.whole("every", 0, 0, MILLION),
+            batches=try reader.whole("batches", 0, 0, MILLION),
+            patience=try reader.whole("patience", 0, 0, MILLION),
+            margin=try reader.up_to("margin", "0.0", 1000.0),
+        )
+    )

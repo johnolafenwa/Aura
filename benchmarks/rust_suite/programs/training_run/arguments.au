@@ -1,0 +1,146 @@
+# Takes a line of a script apart, SPEC.md section 13. Anything malformed is a usage fault.
+import json
+from faults import Fault
+from faults import usage
+
+public LARGEST_NUMBER: int64 = 9999999999
+
+
+public class Command:
+    public name: str
+    # The words after the name.
+    public words: list[str]
+    # The text at the end of the line.
+    public text: str
+    public has_text: bool
+
+    public def fixed(self, count: int64) -> Result[list[str], Fault]:
+        """The words of a command that has just this many."""
+        if len(self.words) != count or self.has_text:
+            return Result.Err(usage())
+        return Result.Ok(self.words.copy())
+
+    public def with_text(self, count: int64) -> Result[list[str], Fault]:
+        """The words of a command that has this many and a text."""
+        if len(self.words) != count or not self.has_text:
+            return Result.Err(usage())
+        return Result.Ok(self.words.copy())
+
+    public def named(self, count: int64, names: list[str]) -> Result[Arguments, Fault]:
+        """The `key=value` words after `count` fixed ones. All names must be
+        there, in any order."""
+        requires count >= 0
+        if len(self.words) != count + len(names):
+            return Result.Err(usage())
+        mut values: dict[str, str] = {}
+        for word in self.words[count:]:
+            match own word.split_once("="):
+                case (str, str) as halves:
+                    name, value = halves
+                    if name not in names or name in values:
+                        return Result.Err(usage())
+                    values[name] = value
+                case None:
+                    return Result.Err(usage())
+        return Result.Ok(Arguments(values=values))
+
+
+public class Arguments:
+    values: dict[str, str]
+
+    def text(self, name: str) -> Result[str, Fault]:
+        match self.values.lookup(name):
+            case Lookup.Found(text):
+                return Result.Ok(text.clone())
+            case Lookup.Missing:
+                return Result.Err(usage())
+
+    public def whole(self, name: str, low: int64, high: int64) -> Result[int64, Fault]:
+        requires low <= high
+        ensures match result:
+            case Result.Ok(number): low <= number and number <= high
+            case Result.Err(_): true
+        return whole_number(try self.text(name), low, high)
+
+    public def real(self, name: str, high: float64) -> Result[float64, Fault]:
+        """A number from 0 to `high`."""
+        text = try self.text(name)
+        match own text.split_once("."):
+            case (str, str) as halves:
+                whole, rest = halves
+                if not (is_digits(whole) and is_digits(rest)):
+                    return Result.Err(usage())
+            case None:
+                if not is_digits(text):
+                    return Result.Err(usage())
+        match parse_float64(text):
+            case Result.Ok(value):
+                if value > high:
+                    return Result.Err(usage())
+                return Result.Ok(value)
+            case Result.Err(_):
+                return Result.Err(usage())
+
+
+def is_digits(text: str) -> bool:
+    """Whether a text is 1 to 10 digits."""
+    if text == "" or text.byte_len() > 10:
+        return false
+    for byte in text.to_bytes():
+        if byte < 48 or byte > 57:
+            return false
+    return true
+
+
+public def whole_number(text: str, low: int64, high: int64) -> Result[int64, Fault]:
+    requires low <= high
+    ensures match result:
+        case Result.Ok(number): low <= number and number <= high
+        case Result.Err(_): true
+    if not is_digits(text):
+        return Result.Err(usage())
+    match parse_int64(text):
+        case Result.Ok(number):
+            if number < low or number > high:
+                return Result.Err(usage())
+            return Result.Ok(number)
+        case Result.Err(_):
+            return Result.Err(usage())
+
+
+public def read_command(line: str) -> Result[Command, Fault]:
+    """Splits a line into words and the text after them."""
+    mut words_part = line.clone()
+    mut text = ""
+    mut has_text = false
+    match line.find(" \""):
+        case int64 as place:
+            words_part = line[:place]
+            text = try read_text(line[place + 1:])
+            has_text = true
+        case None:
+            pass
+    words = words_part.split(" ")
+    if "" in words:
+        return Result.Err(usage())
+    return Result.Ok(
+        Command(
+            name=words[0].clone(),
+            words=words[1:],
+            text=text,
+            has_text=has_text,
+        )
+    )
+
+
+def read_text(text: str) -> Result[str, Fault]:
+    """A JSON string."""
+    match own json.parse(text):
+        case Result.Ok(value):
+            match own json.into_string(value):
+                case str as found:
+                    return Result.Ok(found)
+                case None:
+                    return Result.Err(usage())
+        case Result.Err(_):
+            return Result.Err(usage())

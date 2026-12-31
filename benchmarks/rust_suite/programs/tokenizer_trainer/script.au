@@ -1,0 +1,167 @@
+# Reads the lines of a script into commands of words, SPEC.md section 11.
+from faults import Fault
+from jsontext import hex_digit
+from utf8 import append_point
+
+
+public class Command:
+    public name: str
+    public arguments: list[list[uint8]]
+    public keys: list[str]
+    public values: list[str]
+
+
+public def is_skipped(line: list[uint8]) -> bool:
+    """Empty, only spaces, or a comment."""
+    for byte in line:
+        if byte == 35:
+            return true
+        if byte != 32:
+            return false
+    return true
+
+
+public class LineReader:
+    public line: list[uint8]
+    public at: int64
+
+    public def peek(self, offset: int64) -> int64:
+        ensures -1 <= result and result <= 255
+        place = self.at + offset
+        if place < 0 or place >= len(self.line):
+            return -1
+        return self.line[place] as int64
+
+    public def quoted(mut self) -> Result[list[uint8], Fault]:
+        """A quoted word; the place is on its opening quote."""
+        self.at += 1
+        mut out: list[uint8] = []
+        while true:
+            byte = self.peek(0)
+            if byte < 0:
+                return Result.Err(Fault.Syntax)
+            self.at += 1
+            if byte == 34:
+                after = self.peek(0)
+                if after != -1 and after != 32:
+                    return Result.Err(Fault.Syntax)
+                return Result.Ok(out)
+            if byte != 92:
+                out.append(byte as uint8)
+                continue
+            try self.escape(out)
+
+    public def escape(mut self, out: mut list[uint8]) -> Result[None, Fault]:
+        kind = self.peek(0)
+        self.at += 1
+        if kind == 92 or kind == 34:
+            out.append(kind as uint8)
+        elif kind == 110:
+            out.append(10)
+        elif kind == 116:
+            out.append(9)
+        elif kind == 114:
+            out.append(13)
+        elif kind == 120:
+            high = hex_digit(self.peek(0))
+            low = hex_digit(self.peek(1))
+            if high < 0 or low < 0:
+                return Result.Err(Fault.Syntax)
+            self.at += 2
+            out.append((high * 16 + low) as uint8)
+        elif kind == 117:
+            if self.peek(0) != 123:
+                return Result.Err(Fault.Syntax)
+            self.at += 1
+            mut value = 0
+            mut digits = 0
+            while self.peek(0) != 125:
+                invariant 0 <= value and 0 <= digits and digits <= 6
+                digit = hex_digit(self.peek(0))
+                if digit < 0 or digits == 6:
+                    return Result.Err(Fault.Syntax)
+                value = value * 16 + digit
+                digits += 1
+                self.at += 1
+            self.at += 1
+            if digits == 0 or value > 0x10FFFF or (value >= 0xD800 and value <= 0xDFFF):
+                return Result.Err(Fault.Syntax)
+            append_point(out, value)
+        else:
+            return Result.Err(Fault.Syntax)
+        return Result.Ok(None)
+
+    public def bare(mut self) -> Result[list[uint8], Fault]:
+        mut out: list[uint8] = []
+        while true:
+            byte = self.peek(0)
+            if byte < 0 or byte == 32:
+                return Result.Ok(out)
+            if byte == 34:
+                return Result.Err(Fault.Syntax)
+            out.append(byte as uint8)
+            self.at += 1
+
+
+public def option_place(word: list[uint8]) -> int64:
+    """Where the `=` of an option is, or -1 for an argument."""
+    for i in range(1, len(word)):
+        if word[i] == 61:
+            return i
+    return -1
+
+
+public def text_of_word(word: list[uint8]) -> Result[str, Fault]:
+    match own str.from_bytes(word):
+        case Result.Ok(text):
+            return Result.Ok(text)
+        case Result.Err(_):
+            return Result.Err(Fault.Syntax)
+
+
+public def read_command(line: list[uint8]) -> Result[Command, Fault]:
+    """The words of a line that is not skipped."""
+    mut reader = LineReader(line=line.copy(), at=0)
+    mut words: list[list[uint8]] = []
+    mut quoted: list[bool] = []
+    while true:
+        while reader.peek(0) == 32:
+            reader.at += 1
+        first = reader.peek(0)
+        if first < 0:
+            break
+        if first == 34:
+            word = try reader.quoted()
+            words.append(word)
+            quoted.append(true)
+        else:
+            word = try reader.bare()
+            words.append(word)
+            quoted.append(false)
+    if len(words) == 0 or quoted[0]:
+        return Result.Err(Fault.Syntax)
+    name = try text_of_word(words[0])
+    mut command = Command(name=name, arguments=[], keys=[], values=[])
+    for i in range(1, len(words)):
+        place = option_place(words[i])
+        if quoted[i] or place < 0:
+            command.arguments.append(words[i].copy())
+        else:
+            key = try text_of_word(words[i][0:place])
+            value = try text_of_word(words[i][place + 1:len(words[i])])
+            command.keys.append(key)
+            command.values.append(value)
+    return Result.Ok(command)
+
+
+public def script_lines(data: list[uint8]) -> list[list[uint8]]:
+    """The lines of a script, cut at LF."""
+    mut lines: list[list[uint8]] = []
+    mut start = 0
+    for i in range(len(data)):
+        if data[i] == 10:
+            lines.append(data[start:i])
+            start = i + 1
+    if start < len(data):
+        lines.append(data[start:len(data)])
+    return lines

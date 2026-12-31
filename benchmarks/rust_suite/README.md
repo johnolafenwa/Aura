@@ -493,7 +493,7 @@ so every median here is a little kinder to Aura than it should be.
 | `scalar_autograd` | Training | over 60,000 | | | |
 | `word_vectors` | Training | over 60,000 | | | |
 
-The four large ML applications, measured the same way. `vector_database` ran at
+The large ML applications, measured the same way. `vector_database` ran at
 `small`: one run at `medium` took Aura 159 seconds against 1.0 for ordinary Rust.
 
 | Application | Area | Aura ms | Aura / ordinary | Aura / expert |
@@ -502,3 +502,6 @@ The four large ML applications, measured the same way. `vector_database` ran at
 | `model_converter` | Model weights | 4,188 | 9.02x | 29x |
 | `llm_server` | Serving | 12,767 | 11x | 75x |
 | `vector_database` | Search | 6,708 | 32x | 73x |
+| `tokenizer_trainer` | Tokenizers | 3,892 | 4.09x | 32x |
+| `training_run` | Training | 4,401 | 5.38x | 22x |
+| `data_loader_service` | Data loading | 9,150 | 17x | 65x |

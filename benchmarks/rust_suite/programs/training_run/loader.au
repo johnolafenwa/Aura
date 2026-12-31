@@ -1,0 +1,186 @@
+# Cuts shards into windows and hands them out in batches, in an order that depends only
+# on the seed, SPEC.md section 6. Two numbers are enough to go on from any place.
+from dataset import Dataset
+from faults import Fault
+from faults import fault
+from minstd import MODULUS
+from minstd import ORDER
+from minstd import shuffle
+from minstd import stream
+
+# The largest epoch that can still be followed by another one.
+LAST_EPOCH: int64 = 9223372036854775806
+
+
+public copy class Window:
+    """Some tokens of a shard and the one after them."""
+    public shard: int64
+    public place: int64
+
+
+public class Batch:
+    # The tokens of all windows, one window after the other.
+    public inputs: list[int64]
+    public targets: list[int64]
+    public windows: list[Window]
+
+
+public def window_count(tokens: int64, context: int64) -> int64:
+    """How many windows a shard has."""
+    requires tokens >= 0 and context >= 1
+    ensures result >= 0
+    ensures tokens == 0 or result * context < tokens
+    if tokens == 0:
+        return 0
+    return (tokens - 1) // context
+
+
+def cut(
+    shards: list[list[int64]],
+    windows: own list[Window],
+    context: int64,
+) -> Batch:
+    """The tokens of windows."""
+    mut inputs: list[int64] = []
+    mut targets: list[int64] = []
+    for window in windows:
+        view tokens = shards[window.shard]
+        start = window.place * context
+        inputs.extend(tokens[start:start + context])
+        targets.extend(tokens[start + 1:start + context + 1])
+    return Batch(inputs=inputs, targets=targets, windows=windows)
+
+
+public class Loader:
+    """Hands out the training windows without an end."""
+    shards: list[list[int64]]
+    # How many windows each shard has.
+    counts: list[int64]
+    seed: int64
+    context: int64
+    public epoch: int64
+    # How many windows of the epoch were used.
+    public position: int64
+    # The windows of the epoch.
+    order: list[Window]
+
+    public def epoch_size(self) -> int64:
+        """How many windows an epoch has."""
+        ensures result == len(self.order)
+        return len(self.order)
+
+    public def move_to(mut self, epoch: int64, position: int64) -> bool:
+        """Goes to a place that was saved, or stays and returns false if there
+        is no such place."""
+        ensures not result or (self.epoch == epoch and self.position == position)
+        if epoch < 0 or epoch > LAST_EPOCH or position < 0:
+            return false
+        order = epoch_order(self.counts, self.seed, epoch)
+        if position > len(order):
+            return false
+        self.order = order
+        self.epoch = epoch
+        self.position = position
+        return true
+
+    public def next_batch(mut self, size: int64) -> Batch:
+        """The next windows. An epoch that ends is followed by the next one."""
+        requires size >= 1
+        mut windows: list[Window] = []
+        while len(windows) < size:
+            if self.position >= len(self.order):
+                self.epoch = min(self.epoch, LAST_EPOCH) + 1
+                self.order = epoch_order(self.counts, self.seed, self.epoch)
+                self.position = 0
+                if self.order.is_empty():
+                    break
+            windows.append(self.order[self.position])
+            self.position += 1
+        return cut(self.shards, windows, self.context)
+
+
+def epoch_order(counts: list[int64], seed: int64, epoch: int64) -> list[Window]:
+    """All windows, in the order of an epoch: the shards are shuffled, and the
+    windows within each."""
+    # The state of a stream is a remainder, so this gives the same one.
+    mut rng = stream(seed, ORDER, epoch % (MODULUS - 1))
+    mut shards = list(range(len(counts)))
+    shuffle(shards, rng)
+    mut order: list[Window] = []
+    for shard in shards:
+        invariant rng.is_valid()
+        mut places = list(range(counts[shard]))
+        shuffle(places, rng)
+        for place in places:
+            order.append(Window(shard=shard, place=place))
+    return order
+
+
+def counts_of(shards: list[list[int64]], context: int64) -> list[int64]:
+    requires context >= 1
+    mut counts: list[int64] = []
+    for tokens in shards:
+        counts.append(window_count(len(tokens), context))
+    return counts
+
+
+public def new_loader(
+    dataset: Dataset,
+    context: int64,
+    seed: int64,
+) -> Result[Loader, Fault]:
+    """A loader at the start of the first epoch."""
+    requires context >= 1
+    shards = dataset.split("train")
+    counts = counts_of(shards, context)
+    order = epoch_order(counts, seed, 0)
+    if order.is_empty():
+        return Result.Err(fault("data", "train"))
+    return Result.Ok(
+        Loader(
+            shards=shards,
+            counts=counts,
+            seed=seed,
+            context=context,
+            epoch=0,
+            position=0,
+            order=order,
+        )
+    )
+
+
+public class ValidationSet:
+    """The windows that are kept out of training, always in the same order."""
+    shards: list[list[int64]]
+    context: int64
+    windows: list[Window]
+
+    public def size(self) -> int64:
+        ensures result == len(self.windows)
+        return len(self.windows)
+
+    public def batches(self, size: int64, most: int64) -> list[Batch]:
+        """Batches of `size` windows, the last one maybe smaller. `most` is how
+        many there are at most, and 0 stands for all."""
+        requires size >= 1 and most >= 0
+        mut found: list[Batch] = []
+        mut start = 0
+        total = len(self.windows)
+        while start < total and (most == 0 or len(found) < most):
+            invariant 0 <= start and start <= total
+            decreases total - start
+            end = start + min(size, total - start)
+            found.append(cut(self.shards, self.windows[start:end], self.context))
+            start = end
+        return found
+
+
+public def new_validation_set(dataset: Dataset, context: int64) -> ValidationSet:
+    requires context >= 1
+    shards = dataset.split("validation")
+    mut windows: list[Window] = []
+    counts = counts_of(shards, context)
+    for shard, count in enumerate(counts):
+        for place in range(count):
+            windows.append(Window(shard=shard, place=place))
+    return ValidationSet(shards=shards, context=context, windows=windows)

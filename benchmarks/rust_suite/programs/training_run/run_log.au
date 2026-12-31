@@ -1,0 +1,159 @@
+# The log of a run, one JSON object on each line, SPEC.md section 10, and a summary of
+# it, section 13.
+import json
+from evaluation import Evaluation
+from faults import Fault
+from faults import fault
+from jsontext import join_numbers
+from jsontext import number_field
+from jsontext import parse_object
+from jsontext import perplexity
+from jsontext import text_field
+from jsontext import whole_field
+
+
+public def start_line(
+    parameters: int64,
+    steps: int64,
+    train: int64,
+    validation: int64,
+) -> str:
+    counts = f"\"parameters\":{parameters},\"steps\":{steps}"
+    windows = f"\"train_windows\":{train},\"validation_windows\":{validation}"
+    return f"{{\"event\":\"start\",{counts},{windows}}}"
+
+
+public class StepResult:
+    """What is worth knowing about a step."""
+    public step: int64
+    public epoch: int64
+    public loss: float64
+    # The size of the gradients before they were cut.
+    public norm: float64
+    public rate: float64
+    public tokens: int64
+
+
+public def step_line(done: StepResult) -> str:
+    sizes = f"\"loss\":{done.loss:.3f},\"norm\":{done.norm:.2f},\"rate\":{done.rate:.8f}"
+    counts = f"\"step\":{done.step},\"tokens\":{done.tokens}"
+    return f"{{\"epoch\":{done.epoch},\"event\":\"step\",{sizes},{counts}}}"
+
+
+public def evaluation_line(found: Evaluation, improved: bool, step: int64) -> str:
+    accuracy = f"\"accuracy\":{found.accuracy():.2f}"
+    loss = f"\"loss\":{found.loss:.3f},\"perplexity\":{perplexity(found.loss):.1f}"
+    return f"{{{accuracy},\"event\":\"evaluation\",\"improved\":{improved},{loss},\"step\":{step}}}"
+
+
+public def stop_line(reason: str, step: int64) -> str:
+    return f"{{\"event\":\"stop\",\"reason\":\"{reason}\",\"step\":{step}}}"
+
+
+public def checkpoint_line(kept: list[int64], step: int64) -> str:
+    steps = join_numbers(kept, ",")
+    return f"{{\"event\":\"checkpoint\",\"kept\":[{steps}],\"step\":{step}}}"
+
+
+public def diverged_line(step: int64) -> str:
+    return f"{{\"event\":\"diverged\",\"step\":{step}}}"
+
+
+# Reading a log again.
+
+
+copy class Point:
+    step: int64
+    loss: float64
+
+
+class Curve:
+    """The losses of one kind of event."""
+    points: list[Point]
+
+    def add(mut self, step: int64, loss: float64):
+        self.points.append(Point(step=step, loss=loss))
+
+    def describe(self, name: str) -> list[str]:
+        """A line with the first, the last and the lowest loss with their steps,
+        or none without a loss."""
+        if self.points.is_empty():
+            return []
+        mut lowest = self.points[0]
+        for point in self.points:
+            if point.loss < lowest.loss:
+                lowest = point
+        ends = f"first={shown(self.points[0])} last={shown(self.points[-1])}"
+        return [f"{name} {ends} lowest={shown(lowest)}"]
+
+
+def shown(point: Point) -> str:
+    return f"{point.step}:{point.loss:.3f}"
+
+
+class Summary:
+    counts: dict[str, int64]
+    training: Curve
+    evaluations: Curve
+
+    def add_line(mut self, line: str) -> bool:
+        """Counts a line. Returns whether it is right."""
+        match own parse_object(line.to_bytes()):
+            case dict[str, json.Value] as fields:
+                event = text_field(fields, "event")
+                if event is None:
+                    return false
+                step = whole_field(fields, "step")
+                if step is None and event != "start":
+                    return false
+                if event == "step" or event == "evaluation":
+                    loss = number_field(fields, "loss")
+                    if loss is None or step is None:
+                        return false
+                    if event == "step":
+                        self.training.add(step, loss)
+                    else:
+                        self.evaluations.add(step, loss)
+                match mut self.counts.lookup(event):
+                    case Lookup.Found(count):
+                        count += 1
+                    case Lookup.Missing:
+                        self.counts[event] = 1
+                return true
+            case None:
+                return false
+
+
+public def summarise(text: str) -> Result[list[str], Fault]:
+    """The lines that describe a log."""
+    mut lines = text.split("\n")
+    # What stands after the last line end was not written to its end.
+    rest = lines.pop()
+    mut summary = Summary(
+        counts={},
+        training=Curve(points=[]),
+        evaluations=Curve(points=[]),
+    )
+    mut number = 0
+    for line in lines:
+        number += 1
+        if not summary.add_line(line):
+            return Result.Err(fault("log", f"line {number}"))
+    mut parts = [f"events={len(lines)} partial={0 if rest == "" else 1}"]
+    for event in sorted(summary.counts.keys()):
+        parts.append(f"{event}={summary.counts[event]}")
+    mut found = [" ".join(parts)]
+    found.extend(summary.training.describe("step"))
+    found.extend(summary.evaluations.describe("evaluation"))
+    return Result.Ok(found)
+
+
+public def first_difference(left: str, right: str) -> int64:
+    """The number of the first line that is not the same, or 0."""
+    ensures result >= 0
+    ours = left.split("\n")
+    theirs = right.split("\n")
+    for i in range(max(len(ours), len(theirs))):
+        if i >= len(ours) or i >= len(theirs) or ours[i] != theirs[i]:
+            return i + 1
+    return 0

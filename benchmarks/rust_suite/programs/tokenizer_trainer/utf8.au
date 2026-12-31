@@ -1,0 +1,162 @@
+# UTF-8 by hand: code points of valid text, and replacement of the parts of
+# bytes that are not UTF-8, SPEC.md section 2.
+
+public REPLACEMENT: int64 = 0xFFFD
+
+
+public def is_utf8(data: list[uint8]) -> bool:
+    match str.from_bytes(data):
+        case Result.Ok(_):
+            return true
+        case Result.Err(_):
+            return false
+
+
+public def sequence_length(first: int64) -> int64:
+    """How many bytes a sequence that starts with this byte has, or 0 when no
+    well-formed sequence starts with it."""
+    requires 0 <= first and first <= 255
+    ensures 0 <= result and result <= 4
+    if first < 0x80:
+        return 1
+    if first >= 0xC2 and first <= 0xDF:
+        return 2
+    if first >= 0xE0 and first <= 0xEF:
+        return 3
+    if first >= 0xF0 and first <= 0xF4:
+        return 4
+    return 0
+
+
+public def second_low(first: int64) -> int64:
+    """The least value the second byte may have, Unicode table 3-7."""
+    if first == 0xE0:
+        return 0xA0
+    if first == 0xF0:
+        return 0x90
+    return 0x80
+
+
+public def second_high(first: int64) -> int64:
+    """The greatest value the second byte may have."""
+    if first == 0xED:
+        return 0x9F
+    if first == 0xF4:
+        return 0x8F
+    return 0xBF
+
+
+public def well_formed_prefix(data: list[uint8], at: int64) -> int64:
+    """How many bytes from `at` belong to one sequence: its length when it is
+    whole, the length of its longest well-formed start when it is cut off or
+    broken (the maximal subpart), and so at least 1 when anything is left."""
+    requires 0 <= at and at < len(data)
+    ensures 1 <= result and result <= 4
+    ensures at + result <= len(data)
+    first = data[at] as int64
+    size = sequence_length(first)
+    if size <= 1:
+        return 1
+    mut taken = 1
+    while taken < size:
+        invariant 1 <= taken and taken <= 4
+        invariant at + taken <= len(data)
+        if at + taken >= len(data):
+            return taken
+        byte = data[at + taken] as int64
+        mut low = 0x80
+        mut high = 0xBF
+        if taken == 1:
+            low = second_low(first)
+            high = second_high(first)
+        if byte < low or byte > high:
+            return taken
+        taken += 1
+    return taken
+
+
+public def is_whole(data: list[uint8], at: int64, taken: int64) -> bool:
+    """Whether the `taken` bytes at `at` are a whole sequence."""
+    requires 0 <= at and at < len(data)
+    return taken == sequence_length(data[at] as int64)
+
+
+public def point_at(data: list[uint8], at: int64, size: int64) -> int64:
+    """The code point of the whole sequence of `size` bytes at `at`."""
+    requires 1 <= size and size <= 4
+    requires 0 <= at and at + size <= len(data)
+    first = data[at] as int64
+    if size == 1:
+        return first
+    mut value = first & (0x7F >> size)
+    for i in range(1, size):
+        value = (value << 6) | ((data[at + i] as int64) & 0x3F)
+    return value
+
+
+public def points_of(data: list[uint8]) -> list[int64]:
+    """The code points of the bytes, with U+FFFD for each maximal subpart that
+    is not UTF-8."""
+    mut points: list[int64] = []
+    mut at = 0
+    while at < len(data):
+        invariant 0 <= at
+        taken = well_formed_prefix(data, at)
+        if is_whole(data, at, taken):
+            points.append(point_at(data, at, taken))
+        else:
+            points.append(REPLACEMENT)
+        at += taken
+    return points
+
+
+public def append_point(out: mut list[uint8], point: int64):
+    """The UTF-8 bytes of a code point."""
+    requires 0 <= point and point <= 0x10FFFF
+    if point < 0x80:
+        out.append(point as uint8)
+    elif point < 0x800:
+        out.append((0xC0 | (point >> 6)) as uint8)
+        out.append((0x80 | (point & 0x3F)) as uint8)
+    elif point < 0x10000:
+        out.append((0xE0 | (point >> 12)) as uint8)
+        out.append((0x80 | ((point >> 6) & 0x3F)) as uint8)
+        out.append((0x80 | (point & 0x3F)) as uint8)
+    else:
+        out.append((0xF0 | (point >> 18)) as uint8)
+        out.append((0x80 | ((point >> 12) & 0x3F)) as uint8)
+        out.append((0x80 | ((point >> 6) & 0x3F)) as uint8)
+        out.append((0x80 | (point & 0x3F)) as uint8)
+
+
+public def bytes_of_points(points: list[int64]) -> list[uint8]:
+    mut out: list[uint8] = []
+    for point in points:
+        if 0 <= point and point <= 0x10FFFF:
+            append_point(out, point)
+    return out
+
+
+public def lossy(data: list[uint8]) -> list[uint8]:
+    """The bytes made valid UTF-8, each broken part one U+FFFD."""
+    mut out: list[uint8] = []
+    mut at = 0
+    while at < len(data):
+        invariant 0 <= at
+        taken = well_formed_prefix(data, at)
+        if is_whole(data, at, taken):
+            for i in range(taken):
+                out.append(data[at + i])
+        else:
+            append_point(out, REPLACEMENT)
+        at += taken
+    return out
+
+
+public def text_of(data: list[uint8]) -> str:
+    """Bytes as text, made valid first."""
+    match own str.from_bytes(lossy(data)):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            return ""

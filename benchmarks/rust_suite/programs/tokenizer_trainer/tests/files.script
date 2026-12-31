@@ -1,0 +1,49 @@
+# Id files and tasks (SPEC.md section 10): the output never depends on the
+# number of tasks.
+write docs.jsonl "{\"text\": \"one fish two fish red fish blue fish\"}\n{\"text\": \"\"}\n{\"text\": \"the fish<|endoftext|>more fish\"}\nnot a document\n{\"text\": \"Fisch \\u00fcber Fluss \\ud83d\\udc1f\"}\n{\"text\": \"fish fish fish\"}"
+encode_file docs.jsonl docs.ids
+train docs.jsonl tok.json vocab=290 min_frequency=2
+load tok.json
+encode_file docs.jsonl docs.ids
+hash docs.ids
+encode_file docs.jsonl docs1.ids tasks=1
+encode_file docs.jsonl docs3.ids tasks=3
+encode_file docs.jsonl docs64.ids tasks=64
+hash docs64.ids
+decode_file docs.ids back.jsonl
+show back.jsonl
+decode_file docs.ids back1.jsonl tasks=1
+decode_file docs.ids back7.jsonl tasks=7
+decode_file docs.ids back64.jsonl tasks=64
+encode_file missing.jsonl x.ids
+decode_file missing.ids x.jsonl
+write empty.jsonl ""
+encode_file empty.jsonl empty.ids tasks=5
+hash empty.ids
+decode_file empty.ids empty_back.jsonl
+show empty_back.jsonl
+# Damaged files, in the order of the checks.
+write short.ids "\x41\x54\x49\x44\x01\x00\x00\x00\x07\x01\x00\x00\x27\xbf\x1a\xa9"
+decode_file short.ids x.jsonl
+write magic.ids "\x41\x54\x49\x58\x01\x00\x00\x00\x07\x01\x00\x00\x00\x00\x00\x00\x00\x0f\x39\xe3"
+decode_file magic.ids x.jsonl
+write version.ids "\x41\x54\x49\x44\x02\x00\x00\x00\x07\x01\x00\x00\x00\x00\x00\x00\xd1\xc2\x1a\xba"
+decode_file version.ids x.jsonl
+write crc.ids "\x41\x54\x49\x44\x01\x00\x00\x00\x07\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+decode_file crc.ids x.jsonl
+write good.ids "\x41\x54\x49\x44\x01\x00\x00\x00\x07\x01\x00\x00\x00\x00\x00\x00\x21\x10\x84\xcd"
+decode_file good.ids x.jsonl
+write size.ids "\x41\x54\x49\x44\x01\x00\x00\x00\x08\x01\x00\x00\x00\x00\x00\x00\x8d\x02\xa4\x14"
+decode_file size.ids x.jsonl
+write count.ids "\x41\x54\x49\x44\x01\x00\x00\x00\x07\x01\x00\x00\x01\x00\x00\x00\x44\x77\x38\x75"
+decode_file count.ids x.jsonl
+write long.ids "\x41\x54\x49\x44\x01\x00\x00\x00\x07\x01\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x05\x00\x00\x00\x00\x00\x00\x00\xcd\x0b\xfc\x8d"
+decode_file long.ids x.jsonl
+write id.ids "\x41\x54\x49\x44\x01\x00\x00\x00\x07\x01\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x07\x01\x00\x00\xb4\x45\x9e\x68"
+decode_file id.ids x.jsonl
+write ok.ids "\x41\x54\x49\x44\x01\x00\x00\x00\x07\x01\x00\x00\x01\x00\x00\x00\x02\x00\x00\x00\xc5\x00\x00\x00\x00\x00\x00\x00\x0a\x9e\xc4\x80"
+decode_file ok.ids ok.jsonl tasks=2
+show ok.jsonl
+# A file may be both input and output.
+decode_file docs.ids docs.ids
+show docs.ids

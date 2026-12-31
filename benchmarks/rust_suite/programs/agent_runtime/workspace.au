@@ -1,0 +1,113 @@
+# The folder of files that tools work in. Paths are normalized before they come
+# here, SPEC.md sections 6 and 8.
+import fs
+import io
+from faults import Problem
+from faults import io_problem
+from faults import problem
+
+
+public class Workspace:
+    root: str
+
+    def place(self, path: str) -> str:
+        return f"{self.root}/{path}"
+
+    def is_file(self, path: str) -> bool:
+        return match fs.metadata(self.place(path)):
+            case Result.Ok(entry): entry.is_file
+            case Result.Err(_): false
+
+    public def exists(self, path: str) -> bool:
+        return fs.exists(self.place(path))
+
+    public def read(self, path: str) -> Result[str, Problem]:
+        """The text of a file."""
+        match own fs.read_to_string(self.place(path)):
+            case Result.Ok(text):
+                return Result.Ok(text)
+            case Result.Err(error):
+                if not self.is_file(path):
+                    return Result.Err(problem("not_found", path))
+                return match error:
+                    case io.Error.InvalidData: Result.Err(problem("not_text", path))
+                    case _: Result.Err(io_problem())
+
+    public def check_place(self, path: str) -> Result[None, Problem]:
+        """An error when a file cannot be here, because of a folder with its
+        path or a file in place of a folder."""
+        if path == "." or (self.exists(path) and not self.is_file(path)):
+            return Result.Err(problem("not_a_file", path))
+        names = path.split("/")
+        for i in range(1, len(names)):
+            if self.is_file("/".join(names[:i])):
+                return Result.Err(problem("not_a_file", path))
+        return Result.Ok(None)
+
+    public def write(self, path: str, text: str) -> Result[None, Problem]:
+        """Makes or replaces a file."""
+        try self.make_folder(path)
+        try fs.write_string(self.place(path), text)
+        return Result.Ok(None)
+
+    public def append(self, path: str, text: str) -> Result[None, Problem]:
+        try self.make_folder(path)
+        try fs.append_string(self.place(path), text)
+        return Result.Ok(None)
+
+    def make_folder(self, path: str) -> Result[None, Problem]:
+        """Makes the folder that a file is going to be in."""
+        try self.check_place(path)
+        names = path.split("/")
+        if len(names) < 2:
+            return Result.Ok(None)
+        folder = "/".join(names[:len(names) - 1])
+        try fs.create_dir_all(self.place(folder))
+        return Result.Ok(None)
+
+    public def remove(self, path: str) -> Result[None, Problem]:
+        if not self.is_file(path):
+            return Result.Err(problem("not_found", path))
+        try fs.remove_file(self.place(path))
+        return Result.Ok(None)
+
+    public def files(self, path: str) -> Result[list[str], Problem]:
+        """The paths of all files in a folder and below, in ascending order. A
+        file gives itself."""
+        if self.is_file(path):
+            return Result.Ok([path.clone()])
+        if not self.exists(path):
+            return Result.Err(problem("not_found", path))
+        mut found: list[str] = []
+        mut folders = [path.clone()]
+        while len(folders) > 0:
+            folder = folders.pop()
+            match fs.walk(self.place(folder), max_depth=1):
+                case Result.Err(_):
+                    return Result.Err(io_problem())
+                case Result.Ok(entries):
+                    for entry in entries:
+                        inner = join(folder, entry.name)
+                        if entry.kind == fs.FileKind.Directory:
+                            folders.append(inner)
+                        else:
+                            found.append(inner)
+        found.sort()
+        return Result.Ok(found)
+
+
+def join(folder: str, name: str) -> str:
+    return name.clone() if folder == "." else f"{folder}/{name}"
+
+
+public def new_workspace(root: str) -> Result[Workspace, Problem]:
+    """An empty workspace in place of what was there."""
+    try empty_folder(root)
+    return Result.Ok(Workspace(root=root.clone()))
+
+
+public def empty_folder(path: str) -> Result[None, Problem]:
+    if fs.exists(path):
+        try fs.remove_dir_all(path)
+    try fs.create_dir_all(path)
+    return Result.Ok(None)

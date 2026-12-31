@@ -1,0 +1,151 @@
+# The commands of a script that make and change files, SPEC.md section 13.
+from arguments import any_number
+from arguments import check_count
+from arguments import is_name
+from arguments import number_word
+from arguments import seed_word
+from arguments import split_rest
+from arguments import unescape
+from arguments import usage
+from arguments import Head
+from arguments import LARGE
+from binary import crc_text
+from dataset_maker import make_dataset
+from faults import Fault
+from files import read_file
+from files import remove_file
+from files import write_file
+from plan import load_vocabulary
+from sharder import Layout
+from sharder import Made
+from sharder import write_shards
+from vocabulary import MOST_TOKENS
+from vocabulary_maker import make_vocabulary
+from words import is_style
+
+
+public def file_command(
+    folder: str,
+    name: str,
+    words: list[str],
+    rest: str,
+) -> Result[list[str], Fault]:
+    """Runs a command and gives the lines to print."""
+    if name == "remove":
+        try remove(folder, words)
+        return Result.Ok([])
+    line = match name:
+        case "write": try write_text(folder, rest)
+        case "crc": try show_crc(folder, words)
+        case "flip": try flip(folder, words)
+        case "cut": try cut(folder, words)
+        case "vocab": try make_vocab(folder, words)
+        case "make": try make(folder, words)
+        case _: try shard(folder, words)
+    return Result.Ok([line])
+
+
+def write_text(folder: str, rest: str) -> Result[str, Fault]:
+    head: Head = try split_rest(rest, 1)
+    return put(folder, head.words[0], try unescape(head.rest))
+
+
+def put(folder: str, name: str, data: list[uint8]) -> Result[str, Fault]:
+    """Writes a file and gives its size and checksum."""
+    try write_file(folder, name, data)
+    return Result.Ok(sum_line(data))
+
+
+def sum_line(data: list[uint8]) -> str:
+    return f"{data.len()} {crc_text(data)}"
+
+
+def show_crc(folder: str, words: list[str]) -> Result[str, Fault]:
+    try check_count(words, 1, 1)
+    return Result.Ok(sum_line(try read_file(folder, words[0])))
+
+
+def flip(folder: str, words: list[str]) -> Result[str, Fault]:
+    try check_count(words, 3, 3)
+    offset = try any_number(words[1])
+    mask = try number_word(words[2], 0, 255)
+    mut data = try read_file(folder, words[0])
+    if offset >= len(data):
+        return Result.Err(usage())
+    data[offset] ^= mask as uint8
+    return put(folder, words[0], data)
+
+
+def cut(folder: str, words: list[str]) -> Result[str, Fault]:
+    try check_count(words, 2, 2)
+    size = try any_number(words[1])
+    data = try read_file(folder, words[0])
+    return put(folder, words[0], data[:min(size, len(data))])
+
+
+def remove(folder: str, words: list[str]) -> Result[None, Fault]:
+    try check_count(words, 1, 1)
+    return remove_file(folder, words[0])
+
+
+def make_vocab(folder: str, words: list[str]) -> Result[str, Fault]:
+    try check_count(words, 3, 3)
+    seed = try seed_word(words[1])
+    count = try number_word(words[2], 256, MOST_TOKENS)
+    data = make_vocabulary(seed, count)
+    try write_file(folder, words[0], data)
+    mut lines = 0
+    for byte in data:
+        if byte == 10:
+            lines += 1
+    return Result.Ok(f"{lines} {crc_text(data)}")
+
+
+def check_layout(name: str, layout: str, has_vocabulary: bool) -> Result[None, Fault]:
+    """Whether the words that `make` and `shard` share are good."""
+    if not is_name(name):
+        return Result.Err(usage())
+    is_known = layout == "jsonl" or layout == "tar" or layout == "tok"
+    if not is_known or (layout == "tok") != has_vocabulary:
+        return Result.Err(usage())
+    return Result.Ok(None)
+
+
+def load_layout(folder: str, layout: str, vocab: str) -> Result[Layout, Fault]:
+    """The layout with its vocabulary, if it needs one."""
+    if layout == "jsonl":
+        return Result.Ok(Layout.Lines)
+    if layout == "tar":
+        return Result.Ok(Layout.Texts)
+    return Result.Ok(Layout.Ready(try load_vocabulary(folder, vocab)))
+
+
+def make(folder: str, words: list[str]) -> Result[str, Fault]:
+    try check_count(words, 6, 7)
+    try check_layout(words[0], words[1], len(words) == 7)
+    if not is_style(words[2]):
+        return Result.Err(usage())
+    seed = try seed_word(words[3])
+    shards = try number_word(words[4], 1, 100000)
+    samples = try number_word(words[5], 1, 1000000)
+    layout: Layout = try load_layout(folder, words[1], words[len(words) - 1])
+    made: Made = try make_dataset(
+        folder,
+        words[0],
+        layout,
+        words[2],
+        seed,
+        shards,
+        samples,
+    )
+    return Result.Ok(made.text())
+
+
+def shard(folder: str, words: list[str]) -> Result[str, Fault]:
+    try check_count(words, 4, 5)
+    try check_layout(words[0], words[1], len(words) == 5)
+    samples = try number_word(words[2], 1, LARGE)
+    layout: Layout = try load_layout(folder, words[1], words[len(words) - 1])
+    data = try read_file(folder, words[3])
+    made: Made = try write_shards(folder, words[0], layout, samples, words[3], data)
+    return Result.Ok(made.text())

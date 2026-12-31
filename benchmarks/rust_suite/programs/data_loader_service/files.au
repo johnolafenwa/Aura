@@ -1,0 +1,52 @@
+# Reading and writing whole files in the working directory, with the faults of
+# SPEC.md section 2.
+import fs
+from faults import Fault
+from faults import new_fault
+from json_input import Fields
+from json_input import parse_object
+
+
+public def join_path(folder: str, name: str) -> str:
+    if folder.byte_len() == 0:
+        return name.clone()
+    return f"{folder}/{name}"
+
+
+public def folder_of(name: str) -> str:
+    """The part of a file name before its last `/`, or nothing."""
+    match own name.rsplit_once("/"):
+        case (str, str) as parts:
+            folder, _ = parts
+            return folder
+        case None:
+            return ""
+
+
+public def read_file(folder: str, name: str) -> Result[list[uint8], Fault]:
+    match own fs.read_bytes(join_path(folder, name)):
+        case Result.Ok(data):
+            return Result.Ok(data)
+        case Result.Err(_):
+            return Result.Err(new_fault("io", name))
+
+
+public def write_file(folder: str, name: str, data: list[uint8]) -> Result[None, Fault]:
+    if fs.write_bytes(join_path(folder, name), data).is_err():
+        return Result.Err(new_fault("io", name))
+    return Result.Ok(None)
+
+
+public def remove_file(folder: str, name: str) -> Result[None, Fault]:
+    if fs.remove_file(join_path(folder, name)).is_err():
+        return Result.Err(new_fault("io", name))
+    return Result.Ok(None)
+
+
+public def object_in(data: list[uint8], name: str) -> Result[Fields, Fault]:
+    """The JSON object that a file consists of."""
+    match own parse_object(data):
+        case Result.Ok(fields):
+            return Result.Ok(fields)
+        case Result.Err(_):
+            return Result.Err(new_fault("json", name))

@@ -1,0 +1,359 @@
+# Checks definitions and turns them into the form that is run, SPEC.md
+# section 4. An error is the text of the message.
+from canonical import canonical
+from definitions import Action
+from definitions import Agent
+from definitions import Catalog
+from definitions import Model
+from definitions import Parameter
+from definitions import Plan
+from definitions import Retry
+from definitions import ScriptedTool
+from definitions import Step
+from definitions import fits
+from definitions import range_fault
+from definition_parser import no_retry
+from evaluate import evaluate
+from names import Scope
+from names import bind
+from names import empty_scope
+from names import local_scope
+from schemas import read_schema
+from statements import AgentSource
+from statements import Loop
+from statements import ModelSource
+from statements import Option
+from statements import ParameterSource
+from statements import PlanSource
+from statements import StepSource
+from statements import ToolSource
+from statements import Verb
+from syntax import Expr
+from toolbox import is_builtin
+from values import Entry
+from values import Value
+from values import text_value
+
+
+public def constant(source: own Expr) -> Result[Value, str]:
+    """The value of an expression without names."""
+    mut expr = source
+    mut used: list[int64] = []
+    try bind(expr, empty_scope(), used)
+    return match own evaluate(expr, [], []):
+        case Result.Ok(value): Result.Ok(value)
+        case Result.Err(problem): Result.Err(problem.text())
+
+
+def no_fault(fault: str | None) -> Result[None, str]:
+    if fault is None:
+        return Result.Ok(None)
+    return Result.Err(fault.clone())
+
+
+def unknown[T](what: str, name: str) -> Result[T, str]:
+    return Result.Err(f"unknown {what} {name}")
+
+
+def duplicate[T](name: str) -> Result[T, str]:
+    return Result.Err(f"duplicate {name}")
+
+
+# Models, tools and agents.
+
+
+public def bind_model(source: own ModelSource, catalog: Catalog) -> Result[Model, str]:
+    mut model = source.model
+    if catalog.find_model(model.name) is not None:
+        return duplicate(model.name)
+    try no_fault(range_fault(source.numbers))
+    scope = local_scope(["last", "prompt", "turn", "calls"])
+    mut used: list[int64] = []
+    for i in range(len(model.rules)):
+        try bind(model.rules[i].condition, scope, used)
+        try bind(model.rules[i].reply, scope, used)
+    return Result.Ok(model)
+
+
+public def bind_tool(
+    source: own ToolSource,
+    catalog: Catalog,
+) -> Result[ScriptedTool, str]:
+    if is_builtin(source.name) or catalog.find_tool(source.name) is not None:
+        return duplicate(source.name)
+    try no_fault(range_fault(source.numbers))
+    mut value = Value.Object([Entry(name="type", value=text_value("object"))])
+    match own source.schema:
+        case Expr as written:
+            value = try constant(written)
+        case None:
+            pass
+    match own read_schema(value, "$", 0):
+        case Result.Err(path):
+            return Result.Err(f"schema {path}")
+        case Result.Ok(schema):
+            mut result = source.result
+            mut used: list[int64] = []
+            try bind(result, local_scope(["args", "calls"]), used)
+            return Result.Ok(
+                ScriptedTool(
+                    name=source.name,
+                    latency=source.latency,
+                    fail=source.fail,
+                    error=source.error,
+                    schema=schema,
+                    shown=canonical(value),
+                    result=result,
+                )
+            )
+
+
+public def bind_agent(source: own AgentSource, catalog: Catalog) -> Result[Agent, str]:
+    mut agent = source.agent
+    if catalog.find_agent(agent.name) is not None:
+        return duplicate(agent.name)
+    try no_fault(range_fault(source.numbers))
+    view name = source.model
+    if name is None:
+        return Result.Err("missing model")
+    model = catalog.find_model(name)
+    if model is None:
+        return unknown("model", name)
+    agent.model = model
+    for tool in agent.tools:
+        if not is_builtin(tool) and catalog.find_tool(tool) is None:
+            return unknown("tool", tool)
+    for plan in agent.plans:
+        if catalog.find_plan(plan) is None:
+            return unknown("plan", plan)
+    for tool in agent.approve:
+        if not agent.tools.contains(tool):
+            return unknown("tool", tool)
+    return Result.Ok(agent)
+
+
+# Plans.
+
+
+public def bind_plan(source: own PlanSource, catalog: Catalog) -> Result[Plan, str]:
+    if catalog.find_plan(source.name) is not None:
+        return duplicate(source.name)
+    try no_fault(range_fault(source.numbers))
+    agent = catalog.find_agent(source.agent)
+    if agent is None:
+        return unknown("agent", source.agent)
+    mut names: list[str] = []
+    parameters = try bind_parameters(source.parameters, names)
+    first = len(names)
+    for step in source.steps:
+        if names.contains(step.name):
+            return duplicate(step.name)
+        names.append(step.name.clone())
+    binder = PlanBinder(
+        names=names,
+        first=first,
+        name=source.name,
+        agent=agent,
+        chats=[step.verb == Verb.Ask and step.loop is None for step in source.steps],
+    )
+    mut steps: list[Step] = []
+    for step in own source.steps:
+        place = len(steps)
+        steps.append(try binder.bind_step(step, place, catalog))
+    mut result = source.result
+    mut used: list[int64] = []
+    try bind(result, binder.scope([]), used)
+    if has_cycle(steps):
+        return Result.Err("cycle")
+    return Result.Ok(
+        Plan(
+            name=binder.name,
+            parameters=parameters,
+            agent=agent,
+            parallel=source.parallel,
+            limits=source.limits,
+            steps=steps,
+            result=result,
+        )
+    )
+
+
+def bind_parameters(
+    sources: own list[ParameterSource],
+    names: mut list[str],
+) -> Result[list[Parameter], str]:
+    """The parameters with their defaults. `names` gets their names."""
+    mut parameters: list[Parameter] = []
+    for source in own sources:
+        if names.contains(source.name):
+            return duplicate(source.name)
+        names.append(source.name.clone())
+        mut default: Value | None = None
+        match own source.default:
+            case Expr as written:
+                value = try constant(written)
+                if not fits(source.type, value):
+                    return Result.Err(f"type {source.name}")
+                default = value
+            case None:
+                pass
+        parameters.append(
+            Parameter(name=source.name, type=source.type, default=default)
+        )
+    return Result.Ok(parameters)
+
+
+class PlanBinder:
+    """What the steps of a plan can refer to."""
+    # The parameters and then the steps, as they stand among a run's values.
+    names: list[str]
+    # Where the steps start.
+    first: int64
+    # The plan itself.
+    name: str
+    agent: int64
+    # Which steps are an `ask` without `each`.
+    chats: list[bool]
+
+    def scope(self, locals: own list[str]) -> Scope:
+        return Scope(shared=self.names.copy(), locals=locals)
+
+    def find_step(self, name: str) -> Result[int64, str]:
+        """A step's place among the steps."""
+        for i in range(self.first, len(self.names)):
+            if self.names[i] == name:
+                return Result.Ok(i - self.first)
+        return unknown("step", name)
+
+    def bind_step(
+        self,
+        source: own StepSource,
+        place: int64,
+        catalog: Catalog,
+    ) -> Result[Step, str]:
+        mut used: list[int64] = []
+        mut waits: list[int64] = []
+        mut locals: list[str] = []
+        mut each: Expr | None = None
+        mut lanes = 1
+        match own source.loop:
+            case None:
+                pass
+            case Loop as loop:
+                if self.names.contains(loop.item):
+                    return duplicate(loop.item)
+                mut values = loop.values
+                try bind(values, self.scope([]), used)
+                each = values
+                lanes = loop.lanes
+                locals = [loop.item, "index"]
+        action = try self.bind_action(source.verb, source.target, place, catalog, waits)
+        mut operand = source.operand
+        try bind(operand, self.scope(locals.copy()), used)
+        mut step = Step(
+            name=source.name,
+            action=action,
+            operand=operand,
+            each=each,
+            lanes=lanes,
+            condition=None,
+            recovery=None,
+            retry=no_retry(),
+            timeout=None,
+            agent=self.agent,
+            waits=[],
+        )
+        for option in own source.options:
+            try self.bind_option(option, step, locals, catalog, waits, used)
+        for slot in used:
+            if slot >= self.first:
+                waits.append(slot - self.first)
+        for wait in sorted(waits):
+            if not step.waits.contains(wait):
+                step.waits.append(wait)
+        return Result.Ok(step)
+
+    def bind_action(
+        self,
+        verb: Verb,
+        target: str,
+        place: int64,
+        catalog: Catalog,
+        waits: mut list[int64],
+    ) -> Result[Action, str]:
+        match verb:
+            case Verb.Set:
+                return Result.Ok(Action.Set)
+            case Verb.Call:
+                if is_builtin(target) or catalog.find_tool(target) is not None:
+                    return Result.Ok(Action.Call(target.clone()))
+                return unknown("tool", target)
+            case Verb.Run:
+                # A plan that names itself comes behind those before it.
+                if target == self.name:
+                    return Result.Ok(Action.Run(len(catalog.plans)))
+                plan = catalog.find_plan(target)
+                if plan is None:
+                    return unknown("plan", target)
+                return Result.Ok(Action.Run(plan))
+            case Verb.Ask:
+                if target == "":
+                    return Result.Ok(Action.Ask(-1))
+                before = try self.find_step(target)
+                if before == place or not self.chats[before]:
+                    return unknown("step", target)
+                waits.append(before)
+                return Result.Ok(Action.Ask(before))
+
+    def bind_option(
+        self,
+        option: own Option,
+        step: mut Step,
+        locals: list[str],
+        catalog: Catalog,
+        waits: mut list[int64],
+        used: mut list[int64],
+    ) -> Result[None, str]:
+        match own option:
+            case Option.After(names):
+                for name in names:
+                    waits.append(try self.find_step(name))
+            case Option.When(condition):
+                mut expr = condition
+                try bind(expr, self.scope([]), used)
+                step.condition = expr
+            case Option.Recover(value):
+                mut expr = value
+                try bind(expr, self.scope(locals + ["error"]), used)
+                step.recovery = expr
+            case Option.Retry(retry):
+                step.retry = retry
+            case Option.Timeout(limit):
+                step.timeout = limit
+            case Option.Agent(name):
+                agent = catalog.find_agent(name)
+                if agent is None:
+                    return unknown("agent", name)
+                step.agent = agent
+        return Result.Ok(None)
+
+
+def has_cycle(steps: list[Step]) -> bool:
+    """Whether some steps can never start, since they wait for each other."""
+    mut is_free = [false] * len(steps)
+    mut free = 0
+    mut goes_on = true
+    while goes_on:
+        goes_on = false
+        for i in range(len(steps)):
+            if is_free[i]:
+                continue
+            mut waits = 0
+            for wait in steps[i].waits:
+                if not is_free[wait]:
+                    waits += 1
+            if waits == 0:
+                is_free[i] = true
+                free += 1
+                goes_on = true
+    return free < len(steps)

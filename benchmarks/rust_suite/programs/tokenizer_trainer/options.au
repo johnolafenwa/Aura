@@ -1,0 +1,76 @@
+# The options of a command: which it takes, and their values, SPEC.md
+# section 11.
+from faults import Fault
+from script import Command
+
+
+public def check_options(command: Command, allowed: list[str]) -> Result[None, Fault]:
+    """No option the command does not take, and none twice."""
+    for i in range(len(command.keys)):
+        key = command.keys[i].clone()
+        if key not in allowed:
+            return Result.Err(Fault.Option)
+        for j in range(i):
+            if command.keys[j] == key:
+                return Result.Err(Fault.Option)
+    return Result.Ok(None)
+
+
+public def option_value(command: Command, key: str) -> str | None:
+    for i in range(len(command.keys)):
+        if command.keys[i] == key and i < len(command.values):
+            return command.values[i].clone()
+    return None
+
+
+public def parse_count(text: str) -> int64:
+    """1 to 10 decimal digits as a number, or -1."""
+    ensures result >= -1
+    data = text.to_bytes()
+    if len(data) < 1 or len(data) > 10:
+        return -1
+    mut value = 0
+    for byte in data:
+        invariant value >= 0
+        if byte < 48 or byte > 57:
+            return -1
+        value = value * 10 + (byte as int64) - 48
+    return value
+
+
+public def number_option(
+    command: Command,
+    key: str,
+    default: int64,
+    least: int64,
+    most: int64,
+) -> Result[int64, Fault]:
+    """The option's number, which must be from `least` to `most`."""
+    requires least <= default and default <= most
+    ensures match result:
+        case Result.Ok(value): least <= value and value <= most
+        case Result.Err(_): true
+    match option_value(command, key):
+        case str as text:
+            value = parse_count(text)
+            if value < 0 or value < least or value > most:
+                return Result.Err(Fault.Option)
+            return Result.Ok(value)
+        case None:
+            return Result.Ok(default)
+
+
+public def yes_no_option(
+    command: Command,
+    key: str,
+    default: bool,
+) -> Result[bool, Fault]:
+    match option_value(command, key):
+        case str as text:
+            if text == "yes":
+                return Result.Ok(true)
+            if text == "no":
+                return Result.Ok(false)
+            return Result.Err(Fault.Option)
+        case None:
+            return Result.Ok(default)

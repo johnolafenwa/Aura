@@ -1,0 +1,251 @@
+# Serves the batches of one rank, to one client at a time, SPEC.md section 11.
+# What the rank's client has confirmed outlives its connection.
+import net
+import sync
+from faults import Fault
+from faults import new_fault
+from feed import Feed
+from feed import Next
+from feed import first_position
+from feed import start_feed
+from flow import check_next
+from flow import check_received
+from frames import BATCH
+from frames import BYE
+from frames import BYE_ANSWER
+from frames import END
+from frames import Frame
+from frames import HELLO
+from frames import NEXT
+from frames import POSITION
+from frames import POSITION_ANSWER
+from frames import STATS
+from frames import STATS_ANSWER
+from frames import WELCOME
+from history import History
+from history import new_history
+from link import Arrival
+from link import Link
+from link import new_link
+from plan import Plan
+from position_text import position_text
+from position_text import read_position
+from requests import Hello
+from requests import Start
+from requests import count_text
+from requests import read_batch_number
+from requests import read_hello
+from requests import read_next
+from requests import welcome_text
+from states import Position
+from stats import stats_text
+
+# How long a wait for a client lasts before the server looks whether to stop.
+PAUSE = 20ms
+
+
+class Session:
+    """What a client gets after its `hello`."""
+    plan: Plan
+    rank: int64
+    feed: Feed
+    history: History
+
+    def run(mut self, link: mut Link):
+        """Answers requests until the client is done, leaves or breaks a rule."""
+        mut goes_on = true
+        while goes_on:
+            match own link.receive():
+                case Arrival.Whole(frame):
+                    match own self.answer(link, frame):
+                        case Result.Ok(more):
+                            goes_on = more
+                        case Result.Err(fault):
+                            _ = link.refuse(fault, true)
+                            goes_on = false
+                case Arrival.Broken(fault):
+                    _ = link.refuse(fault, true)
+                    goes_on = false
+                case Arrival.Gone:
+                    goes_on = false
+
+    def answer(mut self, link: mut Link, frame: Frame) -> Result[bool, Fault]:
+        """Answers one request, and tells whether the session goes on. A fault
+        is one that ends it."""
+        if frame.kind == NEXT:
+            return self.next(link, frame.payload)
+        if frame.kind == POSITION:
+            batch = try read_batch_number(frame.payload)
+            if not self.history.has(batch):
+                return Result.Ok(link.refuse(new_fault("flow", "batch"), false))
+            return Result.Ok(link.send(POSITION_ANSWER, self.position_at(batch)))
+        if frame.kind == STATS:
+            if len(frame.payload) != 0:
+                return Result.Err(new_fault("request", "length"))
+            now: Position = self.history.position(self.history.sent())
+            text = stats_text(self.plan, now)
+            return Result.Ok(link.send(STATS_ANSWER, text.to_bytes()))
+        if frame.kind == BYE:
+            return self.bye(link, try read_batch_number(frame.payload))
+        return Result.Err(
+            new_fault("state", "hello" if frame.kind == HELLO else "type")
+        )
+
+    def position_at(self, batch: int64) -> list[uint8]:
+        position: Position = self.history.position(batch)
+        return position_text(position, self.rank, self.plan.fingerprint).to_bytes()
+
+    def next(mut self, link: mut Link, payload: list[uint8]) -> Result[bool, Fault]:
+        """Notes what the client is done with and sends it more batches."""
+        wanted = try read_next(payload)
+        match own check_next(wanted, self.history.committed(), self.history.sent()):
+            case Result.Ok(_):
+                self.history.commit(wanted.received)
+            case Result.Err(fault):
+                return Result.Ok(link.refuse(fault, false))
+        for _ in range(wanted.count):
+            match own self.feed.next():
+                case Next.Batch(data, worker, state):
+                    self.history.add(worker, state)
+                    if not link.send(BATCH, data):
+                        return Result.Ok(false)
+                case Next.End:
+                    text = count_text("batches", self.history.sent())
+                    return Result.Ok(link.send(END, text.to_bytes()))
+                case Next.Failed(fault):
+                    return Result.Ok(link.refuse(fault, false))
+        return Result.Ok(true)
+
+    def bye(mut self, link: mut Link, received: int64) -> Result[bool, Fault]:
+        committed = self.history.committed()
+        match own check_received(received, committed, self.history.sent()):
+            case Result.Ok(_):
+                self.history.commit(received)
+                text = count_text("received", received)
+                _ = link.send(BYE_ANSWER, text.to_bytes())
+                return Result.Ok(false)
+            case Result.Err(fault):
+                return Result.Ok(link.refuse(fault, false))
+
+
+def greet(
+    link: mut Link,
+    plan: Plan,
+    rank: int64,
+    committed: Position,
+) -> Result[Position, Fault | None]:
+    """Reads the `hello` and gives the position that the client wants, or the
+    fault to answer with, if there is still someone to answer."""
+    match own link.receive():
+        case Arrival.Whole(frame):
+            match own wanted_start(frame, plan, rank, committed):
+                case Result.Ok(position):
+                    return Result.Ok(position)
+                case Result.Err(fault):
+                    return Result.Err(fault)
+        case Arrival.Broken(fault):
+            return Result.Err(fault)
+        case Arrival.Gone:
+            return Result.Err(None)
+
+
+def wanted_start(
+    frame: Frame,
+    plan: Plan,
+    rank: int64,
+    committed: Position,
+) -> Result[Position, Fault]:
+    if frame.kind != HELLO:
+        return Result.Err(new_fault("state", "hello"))
+    hello: Hello = try read_hello(frame.payload)
+    if hello.rank != rank:
+        return Result.Err(new_fault("rank", f"{hello.rank}"))
+    match own hello.start:
+        case Start.Begin:
+            return Result.Ok(first_position(plan, rank))
+        case Start.Committed:
+            return Result.Ok(committed.copied())
+        case Start.At(position):
+            mut fields = position
+            return read_position(plan, rank, fields)
+
+
+def serve_client(
+    link: mut Link,
+    plan: Plan,
+    rank: int64,
+    committed: own Position,
+) -> Position:
+    """Serves a client until it is gone. Gives the committed position then."""
+    match own greet(link, plan, rank, committed):
+        case Result.Ok(start):
+            _ = link.send(WELCOME, welcome_text(plan, rank, start.batch).to_bytes())
+            return run_session(link, plan, rank, start)
+        case Result.Err(reason):
+            match reason:
+                case Fault as fault:
+                    _ = link.refuse(fault, true)
+                case None:
+                    pass
+            return committed
+
+
+def run_session(
+    link: mut Link,
+    plan: Plan,
+    rank: int64,
+    start: own Position,
+) -> Position:
+    """Starts the lanes, answers requests, and stops the lanes."""
+    with group = TaskGroup():
+        feed: Feed = start_feed(group, plan, rank, start)
+        mut session = Session(
+            plan=plan.copied(),
+            rank=rank,
+            feed=feed,
+            history=new_history(start),
+        )
+        session.run(link)
+        session.feed.close()
+        return session.history.position(session.history.committed())
+
+
+public def serve_rank(
+    plan: own Plan,
+    rank: int64,
+    address: own str,
+    addresses: Queue[str],
+    stop: sync.AtomicBool,
+):
+    """Listens for the clients of a rank and serves one after the other. Tells
+    the real address, or closes the queue if there is none."""
+    match own net.listen(address):
+        case Result.Ok(found):
+            with listener = found:
+                match listener.local_addr():
+                    case Result.Ok(real):
+                        _ = addresses.put(real.clone())
+                    case Result.Err(_):
+                        addresses.close()
+                        return
+                serve_all(listener, plan, rank, stop)
+        case Result.Err(_):
+            addresses.close()
+
+
+def serve_all(
+    listener: mut net.TcpListener,
+    plan: Plan,
+    rank: int64,
+    stop: sync.AtomicBool,
+):
+    mut committed: Position = first_position(plan, rank)
+    while not stop.load():
+        match own listener.accept(timeout=PAUSE):
+            case Result.Ok(stream):
+                mut link: Link = new_link(stream, stop)
+                committed = serve_client(link, plan, rank, committed)
+                link.finish()
+                link.close()
+            case Result.Err(_):
+                pass

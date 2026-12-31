@@ -1,0 +1,171 @@
+vocab v.txt 4242 1200
+
+# One text
+write t.tar a.txt\z95;0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00006717\x00 0\z100;ustar\x0000\z247;wai\z1533;
+entries t.tar
+samples tar t.tar v.txt
+
+# Folders, ignored files, a json before its text
+write t.tar d/x.y/a.json\z88;0000644\x000000000\x000000000\x0000000000021\x0000000000000\x00010012\x00 0\z100;ustar\x0000\z247;{"prompt":"why?"}\z495;d/x.y/a.txt\z89;0000644\x000000000\x000000000\x0000000000007\x0000000000000\x00007664\x00 0\z100;ustar\x0000\z247;wai tin\z505;d/x.y/a.jpg\z89;0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00007621\x00 0\z100;ustar\x0000\z247;123\z509;d/README\z92;0000644\x000000000\x000000000\x0000000000002\x0000000000000\x00007040\x00 0\z100;ustar\x0000\z247;hi\z510;d/x.\z96;0000644\x000000000\x000000000\x0000000000001\x0000000000000\x00006427\x00 0\z100;ustar\x0000\z247;e\z511;d/b.txt\z93;0000644\x000000000\x000000000\x0000000000000\x0000000000000\x00007140\x00 0\z100;ustar\x0000\z1271;
+entries t.tar
+samples tar t.tar v.txt
+
+# A sample of ignored files only
+write t.tar a.txt\z95;0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00006717\x00 0\z100;ustar\x0000\z247;wai\z509;b.jpg\z95;0000644\x000000000\x000000000\x0000000000001\x0000000000000\x00006657\x00 0\z100;ustar\x0000\z247;1\z1535;
+entries t.tar
+samples tar t.tar v.txt
+
+# A directory between two files
+write t.tar a.txt\z95;0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00006717\x00 0\z100;ustar\x0000\z247;wai\z509;dir/\z96;0000644\x000000000\x000000000\x0000000000000\x0000000000000\x00006520\x00 5\z100;ustar\x0000\z247;a.json\z94;0000644\x000000000\x000000000\x0000000000002\x0000000000000\x00007050\x00 0\z100;ustar\x0000\z247;{}\z1534;
+entries t.tar
+samples tar t.tar v.txt
+
+# A key that comes back
+write t.tar a.txt\z95;0000644\x000000000\x000000000\x0000000000001\x0000000000000\x00006715\x00 0\z100;ustar\x0000\z247;x\z511;b.txt\z95;0000644\x000000000\x000000000\x0000000000001\x0000000000000\x00006716\x00 0\z100;ustar\x0000\z247;y\z511;a.txt\z95;0000644\x000000000\x000000000\x0000000000001\x0000000000000\x00006715\x00 0\z100;ustar\x0000\z247;z\z1535;
+entries t.tar
+samples tar t.tar v.txt
+
+# A prefix
+write t.tar nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.txt\z36;0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00047226\x00 0\z100;ustar\x0000\z80;pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\z77;wai\z1533;
+entries t.tar
+samples tar t.tar v.txt
+
+# GNU long name
+write t.tar ././@LongLink\z87;0000000\x000000000\x000000000\x0000000000207\x0000000000000\x00007754\x00 L\z100;ustar  \z248;gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg.txt\z378;gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00031774\x00 0\z100;ustar  \z248;wai\z1533;
+entries t.tar
+samples tar t.tar v.txt
+
+# PAX names
+write t.tar ././@PaxHeader\z86;0000000\x000000000\x000000000\x0000000000220\x0000000000000\x00010207\x00 x\z100;ustar\x0000\z247;144 path=pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp.txt\n\z368;pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00033640\x00 0\z100;ustar\x0000\z247;wai\z509;././@PaxHeader\z86;0000000\x000000000\x000000000\x0000000000017\x0000000000000\x00010213\x00 x\z100;ustar\x0000\z247;15 path=\xc3\xa9.txt\n\z497;?.txt\z95;0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00006655\x00 0\z100;ustar\x0000\z247;tin\z1533;
+entries t.tar
+samples tar t.tar v.txt
+
+# Tokens
+write t.tar a.tok\z95;0000644\x000000000\x000000000\x0000000000020\x0000000000000\x00006674\x00 0\z100;ustar\x0000\z247;TOK1\x03\x00\x00\x00\x01\x00\x00\x00A\xb0\tB\z496;a.json\z94;0000644\x000000000\x000000000\x0000000000014\x0000000000000\x00007053\x00 0\z100;ustar\x0000\z247;{"prompt":5}\z1524;
+entries t.tar
+samples tar t.tar v.txt
+
+# No tokens
+write t.tar a.tok\z95;0000644\x000000000\x000000000\x0000000000014\x0000000000000\x00006677\x00 0\z100;ustar\x0000\z247;TOK1\z1532;
+entries t.tar
+samples tar t.tar v.txt
+
+# Bad: a token above the vocabulary
+write t.tar a.tok\z95;0000644\x000000000\x000000000\x0000000000016\x0000000000000\x00006701\x00 0\z100;ustar\x0000\z247;TOK1\x01\z7;\xb0\t\z1522;
+samples tar t.tar v.txt
+
+# Bad: a varint that is too long
+write t.tar a.tok\z95;0000644\x000000000\x000000000\x0000000000020\x0000000000000\x00006674\x00 0\z100;ustar\x0000\z247;TOK1\x01\z7;\x80\x80\x80\z1521;
+samples tar t.tar v.txt
+
+# Bad: more prompt than tokens
+write t.tar a.tok\z95;0000644\x000000000\x000000000\x0000000000015\x0000000000000\x00006700\x00 0\z100;ustar\x0000\z247;TOK1\x01\x00\x00\x00\x02\x00\x00\x00\x01\z1523;
+samples tar t.tar v.txt
+
+# Bad: a byte too many
+write t.tar a.tok\z95;0000644\x000000000\x000000000\x0000000000016\x0000000000000\x00006701\x00 0\z100;ustar\x0000\z247;TOK1\x01\z7;\x01\x02\z1522;
+samples tar t.tar v.txt
+
+# Bad: too few tokens
+write t.tar a.tok\z95;0000644\x000000000\x000000000\x0000000000015\x0000000000000\x00006700\x00 0\z100;ustar\x0000\z247;TOK1\x02\z7;\x01\z1523;
+samples tar t.tar v.txt
+
+# Bad: another magic
+write t.tar a.tok\z95;0000644\x000000000\x000000000\x0000000000014\x0000000000000\x00006677\x00 0\z100;ustar\x0000\z247;TOK2\z1532;
+samples tar t.tar v.txt
+
+# Bad: a short header
+write t.tar a.tok\z95;0000644\x000000000\x000000000\x0000000000004\x0000000000000\x00006676\x00 0\z100;ustar\x0000\z247;TOK1\z1532;
+samples tar t.tar v.txt
+
+# Bad: text and tokens
+write t.tar a.txt\z95;0000644\x000000000\x000000000\x0000000000001\x0000000000000\x00006715\x00 0\z100;ustar\x0000\z247;x\z511;a.tok\z95;0000644\x000000000\x000000000\x0000000000015\x0000000000000\x00006700\x00 0\z100;ustar\x0000\z247;TOK1\x01\z7;\x01\z1523;
+samples tar t.tar v.txt
+
+# Bad: the same extension twice
+write t.tar a.txt\z95;0000644\x000000000\x000000000\x0000000000001\x0000000000000\x00006715\x00 0\z100;ustar\x0000\z247;x\z511;a.txt\z95;0000644\x000000000\x000000000\x0000000000001\x0000000000000\x00006715\x00 0\z100;ustar\x0000\z247;y\z1535;
+samples tar t.tar v.txt
+
+# Bad: text that is not UTF-8
+write t.tar a.txt\z95;0000644\x000000000\x000000000\x0000000000001\x0000000000000\x00006715\x00 0\z100;ustar\x0000\z247;\xff\z1535;
+samples tar t.tar v.txt
+
+# Bad: a json list
+write t.tar a.txt\z95;0000644\x000000000\x000000000\x0000000000001\x0000000000000\x00006715\x00 0\z100;ustar\x0000\z247;x\z511;a.json\z94;0000644\x000000000\x000000000\x0000000000002\x0000000000000\x00007050\x00 0\z100;ustar\x0000\z247;[]\z1534;
+samples tar t.tar v.txt
+
+# Bad: a prompt that is not text
+write t.tar a.txt\z95;0000644\x000000000\x000000000\x0000000000001\x0000000000000\x00006715\x00 0\z100;ustar\x0000\z247;x\z511;a.json\z94;0000644\x000000000\x000000000\x0000000000014\x0000000000000\x00007053\x00 0\z100;ustar\x0000\z247;{"prompt":5}\z1524;
+samples tar t.tar v.txt
+
+# Bad: no end
+write t.tar a.txt\z95;0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00006717\x00 0\z100;ustar\x0000\z247;wai\z509;
+entries t.tar
+samples tar t.tar v.txt
+
+# One zero block is enough
+write t.tar a.txt\z95;0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00006717\x00 0\z100;ustar\x0000\z247;wai\z1021;
+entries t.tar
+samples tar t.tar v.txt
+
+# Bad: half a header
+write t.tar a.txt\z95;0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00006717\x00 0\z100;ustar\x0000\z247;wai\z609;
+entries t.tar
+samples tar t.tar v.txt
+
+# Bad: half the data
+write t.tar a.txt\z95;0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00006717\x00 0\z100;ustar\x0000\z247;wai\z185;
+entries t.tar
+samples tar t.tar v.txt
+
+# Bad: another sum
+write t.tar a.txtx\z94;0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00006717\x00 0\z100;ustar\x0000\z247;wai\z1533;
+entries t.tar
+samples tar t.tar v.txt
+
+# Bad: a size with a letter
+write t.tar a.txt\z95;0000644\x000000000\x000000000\x00000000000x3\x0000000000000\x00007027\x00 0\z100;ustar\x0000\z247;wai\z1533;
+entries t.tar
+samples tar t.tar v.txt
+
+# Bad: a size without digits
+write t.tar a.txt\z95;0000644\x000000000\x000000000\x00            00000000000\x00006474\x00 0\z100;ustar\x0000\z247;wai\z1533;
+entries t.tar
+samples tar t.tar v.txt
+
+# A size with spaces
+write t.tar a.txt\z95;0000644\x000000000\x000000000\x00          3 00000000000\x00006517\x00 0\z100;ustar\x0000\z247;wai\z1533;
+entries t.tar
+samples tar t.tar v.txt
+
+# Bad: a name that is not UTF-8
+write t.tar \xff.txt\z95;0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00007155\x00 0\z100;ustar\x0000\z247;wai\z1533;
+entries t.tar
+samples tar t.tar v.txt
+
+# An old header
+write t.tar a.txt\z95;0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00005420\x00 \z356;wai\z1533;
+entries t.tar
+samples tar t.tar v.txt
+
+# Bad: PAX record length
+write t.tar ././@PaxHeader\z86;0000000\x000000000\x000000000\x0000000000017\x0000000000000\x00010213\x00 x\z100;ustar\x0000\z247;95 path=\xc3\xa9.txt\n\z497;?.txt\z95;0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00006655\x00 0\z100;ustar\x0000\z247;tin\z1533;
+entries t.tar
+samples tar t.tar v.txt
+
+# Bad: PAX record without a value
+write t.tar ././@PaxHeader\z86;0000000\x000000000\x000000000\x0000000000017\x0000000000000\x00010213\x00 x\z100;ustar\x0000\z247;15 path-\xc3\xa9.txt\n\z497;?.txt\z95;0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00006655\x00 0\z100;ustar\x0000\z247;tin\z1533;
+entries t.tar
+samples tar t.tar v.txt
+
+# An empty archive
+write t.tar \z512;
+entries t.tar
+samples tar t.tar v.txt
+write t.tar 
+samples tar t.tar v.txt
+
+# A PAX record length with leading zeros
+write t.tar ././@PaxHeader\z86;0000644\x000000000\x000000000\x0000000000030\x0000000000000\x00010224\x00 x\z100;ustar\x0000\z247;000000000024 path=b.txt\n\z488;a.txt\z95;0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00006717\x00 0\z100;ustar\x0000\z247;wai\z1533;
+entries t.tar
+samples tar t.tar v.txt

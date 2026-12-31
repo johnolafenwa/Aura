@@ -1,0 +1,190 @@
+# Rows of a fixed length and the packer that fills them, SPEC.md section 8.
+
+
+public copy class Piece:
+    """A range of the tokens of one sample."""
+    public dataset: int64
+    public shard: int64
+    public sample: int64
+    public start: int64
+    public length: int64
+
+
+public class Row:
+    """The tokens of a row that is not full yet or waits for its batch."""
+    public pieces: list[Piece]
+    public tokens: list[uint16]
+    public segments: list[uint16]
+    # Which tokens are to be learned.
+    public mask: list[bool]
+
+    public def used(self) -> int64:
+        ensures result == len(self.tokens)
+        return len(self.tokens)
+
+    public def add(mut self, piece: Piece, tokens: list[uint16], prompt: int64):
+        """Adds a piece of a sample whose first tokens are its prompt."""
+        requires 0 <= piece.start and 0 <= piece.length
+        requires piece.start <= len(tokens) - piece.length
+        ensures len(self.tokens) == len(old(self.tokens)) + piece.length
+        self.pieces.append(piece)
+        segment = len(self.pieces) as uint16
+        before = len(self.tokens)
+        for i in range(piece.length):
+            invariant len(self.tokens) == before + i
+            at = piece.start + i
+            self.tokens.append(tokens[at])
+            self.segments.append(segment)
+            self.mask.append(at >= prompt)
+
+
+public def new_row() -> Row:
+    ensures len(result.tokens) == 0
+    return Row(pieces=[], tokens=[], segments=[], mask=[])
+
+
+public class Sample:
+    """A sample that a lane has drawn, with its end token."""
+    public shard: int64
+    public number: int64
+    public prompt: int64
+    public tokens: list[uint16]
+
+    public def copied(self) -> Sample:
+        return Sample(
+            shard=self.shard,
+            number=self.number,
+            prompt=self.prompt,
+            tokens=self.tokens.copy(),
+        )
+
+
+public class Packer:
+    """Puts samples into rows. Rows that are done wait until a batch takes
+    them."""
+    # The length of a row.
+    length: int64
+    is_split: bool
+    most_open: int64
+    public open: list[Row]
+    public done: list[Row]
+
+    public def add(mut self, dataset: int64, sample: Sample) -> bool:
+        """Places a sample. Tells whether it was cut."""
+        if self.is_split:
+            self.split(dataset, sample)
+            return false
+        return self.fit(dataset, sample)
+
+    def split(mut self, dataset: int64, sample: Sample):
+        """Fills one row after the other."""
+        mut start = 0
+        while start < len(sample.tokens):
+            invariant 0 <= start
+            decreases len(sample.tokens) - start
+            if self.open.is_empty():
+                self.open.append(new_row())
+            room = self.length - self.open[0].used()
+            size = max(min(room, len(sample.tokens) - start), 1)
+            self.open[0].add(
+                piece_of(dataset, sample, start, size),
+                sample.tokens,
+                sample.prompt,
+            )
+            start += size
+            self.close_if_full(0)
+
+    def fit(mut self, dataset: int64, sample: Sample) -> bool:
+        """Puts the whole sample, or what a row can hold of it, into one row."""
+        size = max(min(len(sample.tokens), self.length), 0)
+        mut place = self.row_with_room(size)
+        if place < 0:
+            if len(self.open) > 0 and len(self.open) >= self.most_open:
+                place = fullest(self.open)
+                self.close(place)
+            place = len(self.open)
+            self.open.append(new_row())
+        self.open[place].add(
+            piece_of(dataset, sample, 0, size),
+            sample.tokens,
+            sample.prompt,
+        )
+        self.close_if_full(place)
+        return size < len(sample.tokens)
+
+    def row_with_room(self, size: int64) -> int64:
+        """The first open row that can take this many tokens, or -1."""
+        ensures -1 <= result and result < len(self.open)
+        for i in range(len(self.open)):
+            if self.open[i].used() + size <= self.length:
+                return i
+        return -1
+
+    def close(mut self, place: int64):
+        row = self.open.pop(place)
+        self.done.append(row)
+
+    def close_if_full(mut self, place: int64):
+        if self.open[place].used() >= self.length:
+            self.close(place)
+
+    public def close_all(mut self):
+        """Ends all open rows as they are."""
+        while len(self.open) > 0:
+            decreases len(self.open)
+            row = self.open.pop(0)
+            self.done.append(row)
+
+    public def waiting(self) -> int64:
+        """How many rows are done."""
+        ensures result == len(self.done)
+        return len(self.done)
+
+    public def take(mut self, count: int64) -> list[Row]:
+        """The first rows that are done, up to a count."""
+        ensures len(result) <= max(count, 0)
+        mut rows: list[Row] = []
+        for i in range(min(count, len(self.done))):
+            invariant len(rows) == i
+            row = self.done.pop(0)
+            rows.append(row)
+        return rows
+
+
+def piece_of(dataset: int64, sample: Sample, start: int64, length: int64) -> Piece:
+    ensures result.start == start and result.length == length
+    return Piece(
+        dataset=dataset,
+        shard=sample.shard,
+        sample=sample.number,
+        start=start,
+        length=length,
+    )
+
+
+def fullest(rows: list[Row]) -> int64:
+    """The row with the most tokens, the first on a tie."""
+    requires len(rows) > 0
+    ensures 0 <= result and result < len(rows)
+    mut best = 0
+    for i in range(1, len(rows)):
+        invariant 0 <= best and best < i
+        if rows[i].used() > rows[best].used():
+            best = i
+    return best
+
+
+public def new_packer(length: int64, is_split: bool, most_open: int64) -> Packer:
+    """A packer without rows."""
+    return Packer(
+        length=length,
+        is_split=is_split,
+        most_open=1 if is_split else most_open,
+        open=[],
+        done=[],
+    )
+
+
+public def pieces_of(rows: list[Row]) -> list[list[Piece]]:
+    """What the rows are made of."""
+    return [row.pieces.copy() for row in rows]

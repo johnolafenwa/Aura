@@ -1,0 +1,109 @@
+# A byte-level BPE vocabulary: the bytes of every token, the special tokens
+# and the ranked merges, SPEC.md sections 7 and 9.
+
+# Pairs of ids are kept as one number, the first id times this.
+public PAIR_SHIFT: int64 = 4294967296
+
+
+public def pair_key(left: int64, right: int64) -> int64:
+    """Ids are below 2^31, so the pair fits and both come back."""
+    return left * PAIR_SHIFT + right
+
+
+public def pair_left(key: int64) -> int64:
+    return key // PAIR_SHIFT
+
+
+public def pair_right(key: int64) -> int64:
+    return key % PAIR_SHIFT
+
+
+public class Vocabulary:
+    # The bytes of each token by id. A special token's bytes are its name.
+    public tokens: list[list[uint8]]
+    # Whether each id is a special token.
+    public special: list[bool]
+    # The special tokens' names and ids, in the order of their ids.
+    public special_names: list[list[uint8]]
+    public special_ids: list[int64]
+    # The id of each single byte.
+    public byte_ids: list[int64]
+    # The merges in rank order, and the token each gives.
+    public merge_left: list[int64]
+    public merge_right: list[int64]
+    public merge_result: list[int64]
+    # The rank of each pair that has one.
+    public ranks: dict[int64, int64]
+
+    public def size(self) -> int64:
+        ensures result >= 0
+        return len(self.tokens)
+
+    public def merge_count(self) -> int64:
+        ensures result >= 0
+        return len(self.merge_left)
+
+    public def special_count(self) -> int64:
+        ensures result >= 0
+        return len(self.special_ids)
+
+    public def is_special(self, id: int64) -> bool:
+        return 0 <= id and id < len(self.special) and self.special[id]
+
+    public def rank_of(self, left: int64, right: int64) -> int64:
+        """The rank of a pair, or -1 when it has none."""
+        ensures result >= -1
+        if left < 0 or right < 0 or left >= 2147483648 or right >= 2147483648:
+            return -1
+        match self.ranks.lookup(pair_key(left, right)):
+            case Lookup.Found(rank):
+                if rank < 0:
+                    return -1
+                return rank
+            case Lookup.Missing:
+                return -1
+
+    public def result_of(self, rank: int64) -> int64:
+        requires 0 <= rank
+        if rank >= len(self.merge_result):
+            return -1
+        return self.merge_result[rank]
+
+    public def longest_plain(self) -> int64:
+        """The most bytes of a token that is not special."""
+        ensures result >= 0
+        mut longest = 0
+        for id in range(len(self.tokens)):
+            invariant longest >= 0
+            if not self.is_special(id) and len(self.tokens[id]) > longest:
+                longest = len(self.tokens[id])
+        return longest
+
+    public def duplicate(self) -> Vocabulary:
+        """An independent copy, for a task of its own."""
+        return Vocabulary(
+            tokens=self.tokens.copy(),
+            special=self.special.copy(),
+            special_names=self.special_names.copy(),
+            special_ids=self.special_ids.copy(),
+            byte_ids=self.byte_ids.copy(),
+            merge_left=self.merge_left.copy(),
+            merge_right=self.merge_right.copy(),
+            merge_result=self.merge_result.copy(),
+            ranks=self.ranks.copy(),
+        )
+
+
+public def rank_table(left: list[int64], right: list[int64]) -> dict[int64, int64]:
+    """The rank of each merge pair. A pair that comes twice keeps its first
+    rank; readers refuse such files before this."""
+    mut ranks: dict[int64, int64] = {}
+    for rank in range(len(left)):
+        if rank < len(right):
+            a = left[rank]
+            b = right[rank]
+            if 0 <= a and a < 2147483648 and 0 <= b and b < 2147483648:
+                key = pair_key(a, b)
+                if key not in ranks:
+                    ranks[key] = rank
+    return ranks

@@ -1,0 +1,57 @@
+# Values, expressions, functions and the errors of the language.
+eval null; eval true and not false; eval [1, -2, 3.5, "a\"b\\c\n\t", {b: 1, "a b": [], a: {}}];
+eval 2.5000004; eval 0.1 + 0.2; eval 0.0000005; eval 0.0000015; eval -0.0000001; eval 3.0; eval 1 - 1.0;
+eval 999999999999999.0; eval 999999999999999.0 + 1; eval 1000000.0 * 1000000000.0;
+eval 1.0 / 3; eval 7 / 2; eval -7 / 2; eval 7 / -2; eval -7 % 3; eval 7 % -3; eval 7 / 0; eval 7.5 / 0; eval 7 % 2.0; eval 7.0 / 0.0;
+eval 9223372036854775807; eval 9223372036854775807 + 1; eval -9223372036854775807 - 1; eval (-9223372036854775807 - 1) / -1;
+eval (-9223372036854775807 - 1) % -1; eval -(-9223372036854775807 - 1); eval 4611686018427387904 * 2; eval 3037000500 * 3037000499;
+eval 5s; eval 2m + 1ms; eval 12ms;
+eval 1 == 1.0; eval [1, {a: 2}] == [1.0, {a: 2.0}]; eval 9007199254740993 == 9.0; eval "1" == 1; eval null == false;
+eval 1 < 1.5; eval "a" < "b"; eval "B" < "a"; eval "a" < 1; eval "é" > "z"; eval 2 >= 2; eval 3 <= 2; eval true < false;
+eval true or 1; eval 1 or true; eval false or 1; eval false and 1; eval not 1; eval not not true; eval true and false or true;
+eval "x" + 1; eval "x" + "y"; eval [1] + [2, 3]; eval {a: 1} + {b: 2}; eval - "x"; eval "a" * 2; eval null + null;
+eval {a: {b: [10, 20]}}.a.b[1]; eval {a: 1}.b; eval null.x.y[3]; eval [1, 2][2]; eval [1, 2][-1]; eval [1]["a"]; eval {a: 1}[0]; eval "abc"[0];
+eval {"a b": 7}["a b"]; eval null[1 / 0]; eval 5.x;
+eval str("a") + str(1) + str(1.50) + str(null) + str([1, "b"]); eval json("a"); eval json({b: 1, a: "é\n"});
+eval parse("{\"b\": [1, 2.50, -0, 1e3, 12E-1], \"a\": \"\\u0041\\ud83d\\ude00\\/\\b\\f\"}"); eval parse("[1,]"); eval parse(" 1 2"); eval parse("01");
+eval parse("9223372036854775808"); eval parse("-9223372036854775808"); eval parse("1e15"); eval parse("\"\\ud800\""); eval parse("{\"a\":1,\"a\":2}"); eval parse("");
+eval parse("[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[7]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"); eval parse("[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[7]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]");
+eval len("héllo"); eval len([1, 2]); eval len({a: 1}); eval len(3); eval len(null);
+eval int(3.99); eval int(-3.99); eval int("-12"); eval int("12x"); eval int("+1"); eval int(""); eval int("9223372036854775808"); eval int("-9223372036854775808"); eval int(true);
+eval lower("ABÉz"); eval upper("abéZ"); eval trim(" \n a b\t "); eval trim("");
+eval contains("hello", "ell"); eval contains("hello", ""); eval contains([1, 2.0], 2); eval contains({a: 1}, "a"); eval contains({a: 1}, 1); eval contains(1, 1);
+eval starts("hello", "he"); eval starts("he", "hello"); eval replace("aaa", "aa", "b"); eval replace("abc", "", "x"); eval replace("a-b", "-", "");
+eval split("a,b,,c", ","); eval split("", ","); eval split("a", ""); eval lines("a\n\nb\n"); eval lines(""); eval lines("a"); eval words("  a b\t\nc "); eval words("");
+eval join([1, "a", null, 2.0], "-"); eval join([], "-"); eval join("a", "b"); eval join(["a"], 1);
+eval slice("héllo", 1, 3); eval slice([1, 2, 3], -5, 2); eval slice([1, 2, 3], 2, 99); eval slice("abc", 2, 1); eval slice("abc", 0, 1.0); eval slice(1, 0, 1);
+eval first([]); eval first([3, 4]); eval last([3, 4]); eval last([]); eval last("x");
+eval sum([1, 2, 3]); eval sum([]); eval sum([1, 2.5]); eval sum([1, "a"]); eval sum([9223372036854775807, 1]);
+eval min(1, 1.0); eval max(1, 1.0); eval min("b", "a"); eval max("b", "a"); eval min(1, "a"); eval max(2, 3.5);
+eval sort([3, 1, 2]); eval sort(["b", "a", "B", "é"]); eval sort([1, "a"]); eval sort([]); eval sort([1.5, 1]); eval unique([1, 1.0, "a", "a", [1], [1.0], null, null]);
+eval keys({b: 1, a: 2}); eval get({a: 1}, "a", 5); eval get({a: 1}, "b", 5); eval get({a: null}, "a", 5); eval get(null, "a", 5);
+eval range(5); eval range(0); eval range(-3); eval range(10001); eval len(range(10000)); eval range(1.0);
+eval tokens("hello wonderful world, 12345678! é"); eval tokens(""); eval tokens("a_b-c   d");
+eval if(true, 1, 1 / 0); eval if(false, 1, 2); eval if(1, 1, 2); eval clip("héllo", 2); eval clip("abc", 3); eval clip("abcdef", 0); eval clip("abc", -4); eval clip("abc", "a");
+eval "one {{1 + 1}} two {{"x"}} end"; eval "one {{1 + 1}} two {{\"x\"}} end"; eval "{{ {a: 1}.a }}"; eval "{{1}}{{2}}"; eval "a {{1"; eval "a }} b"; eval "{{}}"; eval "{{1 2}}";
+eval "{{[1, 2]}}"; eval {"{{": 1};
+eval <<END
+line one
+ END
+ENDING is not the end
+total {{40 + 2}}
+END;
+eval <<A
+A;
+eval lines(<<A
+x {{lower("ABC")}} \n
+A)[0] + "!";
+eval missing; eval missing(1); eval len(); eval len(1, 2); eval min(1, nope); eval {a: 1, a: 2}; eval [1, ]; eval (1; eval 1) + 2; eval 1 < 2 < 3;
+eval
+  1 +
+  * 2;
+eval 1 2; eval true.x; eval and; frobnicate 1; 5; eval ((((((((((((((((((((((((((((((((((((((((((((((((( 1 )))))))))))))))))))))))))))))))))))))))))))))))));
+eval (((((((((((((((((((((((((((((((((((((((((((((((((( 1 ))))))))))))))))))))))))))))))))))))))))))))))))));
+eval }; eval {a: }; eval "after"; ; totals;
+eval - - 3; eval -2.5; eval --1; eval not true == false; eval 1 # comment
+  + 1;
+eval 5

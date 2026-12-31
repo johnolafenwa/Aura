@@ -1,0 +1,174 @@
+# Bytes and texts: kinds of bytes, clipping, the cost in tokens, lines and
+# words, SPEC.md section 2.
+
+public NEWLINE: uint8 = 10
+
+
+public def is_space(byte: uint8) -> bool:
+    return byte == 32 or byte == 9 or byte == NEWLINE or byte == 13
+
+
+public def is_digit(byte: uint8) -> bool:
+    return byte >= 48 and byte <= 57
+
+
+public def starts_name(byte: uint8) -> bool:
+    return (byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90) or byte == 95
+
+
+public def continues_name(byte: uint8) -> bool:
+    return starts_name(byte) or is_digit(byte)
+
+
+public def name_end(data: list[uint8], at: int64) -> int64:
+    """Where the letters, digits and `_` from a place on end."""
+    requires 0 <= at and at <= len(data)
+    ensures at <= result and result <= len(data)
+    mut end = at
+    while end < len(data) and continues_name(data[end]):
+        invariant at <= end and end <= len(data)
+        decreases len(data) - end
+        end += 1
+    return end
+
+
+public def digits_end(data: list[uint8], at: int64) -> int64:
+    """Where the digits from a place on end."""
+    requires 0 <= at and at <= len(data)
+    ensures at <= result and result <= len(data)
+    mut end = at
+    while end < len(data) and is_digit(data[end]):
+        invariant at <= end and end <= len(data)
+        decreases len(data) - end
+        end += 1
+    return end
+
+
+public def text_of(data: list[uint8]) -> str:
+    """The text of bytes that are known to be UTF-8."""
+    match own str.from_bytes(data):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            return ""
+
+
+# Clipping.
+
+
+def boundary(data: list[uint8], size: int64) -> int64:
+    """The last start of a character that is not after `size`."""
+    requires 0 <= size and size < len(data)
+    ensures 0 <= result and result <= size
+    mut end = size
+    while end > 0 and data[end] >= 128 and data[end] < 192:
+        invariant 0 <= end and end <= size
+        decreases end
+        end -= 1
+    return end
+
+
+public def cut(text: str, size: int64) -> str:
+    """The longest start of at most `size` bytes that keeps characters whole."""
+    requires size >= 0
+    if text.byte_len() <= size:
+        return text.clone()
+    data = text.to_bytes()
+    if size >= len(data):
+        return text.clone()
+    return text_of(data[:boundary(data, size)])
+
+
+public def clip(text: str, size: int64) -> str:
+    """A text that says how much of it was left out when it is too long."""
+    requires size >= 0
+    if text.byte_len() <= size:
+        return text.clone()
+    kept = cut(text, size)
+    return f"{kept}...[+{text.byte_len() - kept.byte_len()} bytes]"
+
+
+# The cost of a text for the model.
+
+
+public def token_count(text: str) -> int64:
+    """What a text costs: words by their length, other signs one each."""
+    ensures result >= 0
+    mut count = 0
+    mut run = 0
+    for byte in text.to_bytes():
+        invariant count >= 0 and run >= 0
+        if continues_name(byte) or byte >= 128:
+            run += 1
+        else:
+            count += (run + 3) // 4
+            run = 0
+            if not is_space(byte):
+                count += 1
+    return count + (run + 3) // 4
+
+
+# ASCII letters.
+
+
+public def lower_byte(byte: uint8) -> uint8:
+    if byte >= 65 and byte <= 90:
+        return byte + 32
+    return byte
+
+
+public def upper_byte(byte: uint8) -> uint8:
+    if byte >= 97 and byte <= 122:
+        return byte - 32
+    return byte
+
+
+public def lower(text: str) -> str:
+    return text_of([lower_byte(byte) for byte in text.to_bytes()])
+
+
+public def upper(text: str) -> str:
+    return text_of([upper_byte(byte) for byte in text.to_bytes()])
+
+
+# Parts of texts.
+
+
+public def trimmed(text: str) -> str:
+    """The text without white space at its ends."""
+    data = text.to_bytes()
+    mut start = 0
+    while start < len(data) and is_space(data[start]):
+        invariant 0 <= start and start <= len(data)
+        decreases len(data) - start
+        start += 1
+    mut end = len(data)
+    while end > start and is_space(data[end - 1]):
+        invariant start <= end and end <= len(data)
+        decreases end
+        end -= 1
+    return text_of(data[start:end])
+
+
+public def split_lines(text: str) -> list[str]:
+    """The parts between newlines, without a last one that is empty."""
+    mut lines = text.split("\n")
+    if len(lines) > 0 and lines[len(lines) - 1] == "":
+        _ = lines.pop()
+    return lines
+
+
+public def split_words(text: str) -> list[str]:
+    """The longest runs without white space."""
+    data = text.to_bytes()
+    mut words: list[str] = []
+    mut start = 0
+    for i in range(len(data)):
+        invariant 0 <= start and start <= i
+        if is_space(data[i]):
+            if start < i:
+                words.append(text_of(data[start:i]))
+            start = i + 1
+    if start < len(data):
+        words.append(text_of(data[start:]))
+    return words

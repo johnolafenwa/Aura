@@ -1,0 +1,117 @@
+# Makes words, sentences and whole samples from a seed, SPEC.md section 14.
+from minstd import Rng
+from minstd import new_rng
+
+public ONSETS: list[str] = [
+    "b",
+    "c",
+    "d",
+    "f",
+    "g",
+    "l",
+    "m",
+    "n",
+    "p",
+    "r",
+    "s",
+    "t",
+    "v",
+    "w",
+    "st",
+    "tr",
+]
+public VOWELS: list[str] = ["a", "e", "i", "o", "u", "ai", "é", "ou"]
+CODAS: list[str] = ["", "n", "r", "s", "l", "ng", "t", "m"]
+MARKS: list[str] = [".", "?", "!", "..."]
+LEXICON_SEED = 4242
+LEXICON_SIZE = 600
+
+
+public class Draft:
+    """A sample before it becomes a line of a file."""
+    public prompt: str
+    public has_prompt: bool
+    public text: str
+
+
+public class TextMaker:
+    rng: Rng
+    lexicon: list[str]
+
+    def word(mut self) -> str:
+        """A word of the lexicon, more often one from its start."""
+        first = self.rng.below(LEXICON_SIZE)
+        second = self.rng.below(LEXICON_SIZE)
+        return self.lexicon[min(first, second)].clone()
+
+    def sentence(mut self) -> str:
+        mut words: list[str] = []
+        for _ in range(self.rng.below(8) + 3):
+            words.append(self.word())
+        # The first letter is always an ASCII letter.
+        mut data = " ".join(words).to_bytes()
+        if len(data) > 0 and data[0] >= 97 and data[0] <= 122:
+            data[0] -= 32
+        text = str.from_bytes(data).unwrap_or("")
+        return text + MARKS[self.rng.below(4)]
+
+    def paragraph(mut self) -> str:
+        mut sentences: list[str] = []
+        for _ in range(self.rng.below(5) + 1):
+            sentences.append(self.sentence())
+        return " ".join(sentences)
+
+    def prose(mut self) -> str:
+        mut paragraphs: list[str] = []
+        for _ in range(self.rng.below(3) + 1):
+            paragraphs.append(self.paragraph())
+        return "\n".join(paragraphs)
+
+    def code(mut self) -> str:
+        """Lines that look like calls."""
+        mut lines: list[str] = []
+        for _ in range(self.rng.below(6) + 2):
+            indent = "    ".repeat(self.rng.below(3))
+            name = self.word()
+            first = self.word()
+            second = self.word()
+            lines.append(f"{indent}{name}({first}, \"{second}\")\n")
+        return "".join(lines)
+
+    public def draft(mut self, style: str) -> Draft:
+        """The next sample of a style."""
+        if style == "chat":
+            prompt = self.sentence()
+            text = self.paragraph()
+            return Draft(prompt=prompt, has_prompt=true, text=text)
+        text = self.code() if style == "code" else self.prose()
+        return Draft(prompt="", has_prompt=false, text=text)
+
+
+public def is_style(style: str) -> bool:
+    return style == "prose" or style == "chat" or style == "code"
+
+
+public def new_text_maker(seed: int64) -> TextMaker:
+    requires 1 <= seed and seed < 2147483647
+    return TextMaker(rng=new_rng(seed), lexicon=make_lexicon(LEXICON_SEED))
+
+
+public def make_lexicon(seed: int64) -> list[str]:
+    """New words. Some can be equal."""
+    requires 1 <= seed and seed < 2147483647
+    mut rng: Rng = new_rng(seed)
+    mut words: list[str] = []
+    for _ in range(LEXICON_SIZE):
+        words.append(new_word(rng))
+    return words
+
+
+def new_word(rng: mut Rng) -> str:
+    mut parts: list[str] = []
+    for _ in range(rng.below(3) + 1):
+        choice = rng.next()
+        parts.append(ONSETS[choice % 16].clone())
+        parts.append(VOWELS[choice // 16 % 8].clone())
+    parts.append(CODAS[rng.below(8)].clone())
+    return "".join(parts)

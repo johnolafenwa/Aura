@@ -1,0 +1,311 @@
+# Positions as JSON: written for a client to keep, and read back with every
+# check of SPEC.md section 9.
+import json
+from binary import parse_digits
+from faults import DAMAGE
+from faults import Fault
+from faults import new_fault
+from json_input import Fields
+from json_input import object_text
+from json_input import text_value
+from json_input import whole_value
+from minstd import is_state
+from ordering import share_size
+from plan import Plan
+from rows import Piece
+from states import Bad
+from states import LaneState
+from states import Place
+from states import Position
+from states import SourceState
+
+# The most digits of a number in a row or a buffer.
+DIGITS = 12
+
+
+# Writing.
+
+
+public def position_text(position: Position, rank: int64, fingerprint: str) -> str:
+    values: dict[str, json.Value] = {
+        "batch": whole_value(position.batch),
+        "fingerprint": text_value(fingerprint),
+        "lanes": json.Value.Array([lane_value(lane) for lane in position.lanes]),
+        "rank": whole_value(rank),
+        "turn": whole_value(position.turn),
+    }
+    return object_text(values)
+
+
+def lane_value(lane: LaneState) -> json.Value:
+    values: dict[str, json.Value] = {
+        "credits": json.Value.Array([whole_value(credit) for credit in lane.credits]),
+        "done": rows_value(lane.done),
+        "finished": json.Value.Bool(lane.finished),
+        "mixer": whole_value(lane.mixer),
+        "open": rows_value(lane.open),
+        "padding": whole_value(lane.padding),
+        "rows": whole_value(lane.rows),
+        "sources": json.Value.Array([source_value(source) for source in lane.sources]),
+        "truncated": whole_value(lane.truncated),
+    }
+    return json.Value.Object(values)
+
+
+def rows_value(rows: list[list[Piece]]) -> json.Value:
+    return json.Value.Array([text_value(row_text(row)) for row in rows])
+
+
+def row_text(row: list[Piece]) -> str:
+    mut parts: list[str] = []
+    for piece in row:
+        sample = f"{piece.dataset}.{piece.shard}.{piece.sample}"
+        parts.append(f"{sample}.{piece.start}.{piece.length}")
+    return " ".join(parts)
+
+
+def source_value(source: SourceState) -> json.Value:
+    buffer = [f"{place.shard}.{place.sample}" for place in source.buffer]
+    bad = [text_value(f"{bad.shard}.{bad.reason}") for bad in source.bad]
+    values: dict[str, json.Value] = {
+        "bad": json.Value.Array(bad),
+        "buffer": text_value(" ".join(buffer)),
+        "ended": json.Value.Bool(source.ended),
+        "epoch": whole_value(source.epoch),
+        "generator": whole_value(source.generator),
+        "given": whole_value(source.given),
+        "long": whole_value(source.long),
+        "opened": whole_value(source.opened),
+        "sample": whole_value(source.sample),
+        "samples": whole_value(source.samples),
+        "shards": whole_value(source.shards),
+        "short": whole_value(source.short),
+        "tokens": whole_value(source.tokens),
+    }
+    return json.Value.Object(values)
+
+
+# Reading. First the form of all parts, then whether they fit the plan.
+
+
+class Claim:
+    """A position as a client sent it."""
+    position: Position
+    rank: int64
+    fingerprint: str
+
+
+public def read_position(
+    plan: Plan,
+    rank: int64,
+    fields: mut Fields,
+) -> Result[Position, Fault]:
+    """The position in a JSON object, if this rank can go on with it."""
+    match own read_claim(fields):
+        case Result.Ok(claim):
+            if claim.fingerprint != plan.fingerprint:
+                return Result.Err(new_fault("position", "fingerprint"))
+            if claim.rank != rank:
+                return Result.Err(new_fault("position", "rank"))
+            if not fits(plan, rank, claim.position):
+                return Result.Err(new_fault("position", "state"))
+            return Result.Ok(claim.position)
+        case Result.Err(_):
+            return Result.Err(new_fault("position", "form"))
+
+
+def read_claim(fields: mut Fields) -> Result[Claim, str]:
+    batch = try fields.whole("batch")
+    rank = try fields.whole("rank")
+    turn = try fields.whole("turn")
+    fingerprint = try fields.text("fingerprint")
+    mut lanes: list[LaneState] = []
+    for lane in own try fields.objects("lanes"):
+        lanes.append(try read_lane(lane))
+    position = Position(batch=batch, turn=turn, lanes=lanes)
+    return Result.Ok(Claim(position=position, rank=rank, fingerprint=fingerprint))
+
+
+def read_lane(given: own Fields) -> Result[LaneState, str]:
+    mut fields = given
+    mut sources: list[SourceState] = []
+    for source in own try fields.objects("sources"):
+        sources.append(try read_source(source))
+    return Result.Ok(
+        LaneState(
+            credits=try fields.wholes("credits"),
+            mixer=try fields.whole("mixer"),
+            finished=try fields.flag("finished"),
+            done=try read_rows(try fields.texts("done")),
+            open=try read_rows(try fields.texts("open")),
+            rows=try fields.whole("rows"),
+            padding=try fields.whole("padding"),
+            truncated=try fields.whole("truncated"),
+            sources=sources,
+        )
+    )
+
+
+def read_rows(texts: list[str]) -> Result[list[list[Piece]], str]:
+    mut rows: list[list[Piece]] = []
+    for text in texts:
+        mut row: list[Piece] = []
+        for word in text.split(" "):
+            numbers = try read_numbers(word, 5)
+            row.append(
+                Piece(
+                    dataset=numbers[0],
+                    shard=numbers[1],
+                    sample=numbers[2],
+                    start=numbers[3],
+                    length=numbers[4],
+                )
+            )
+        rows.append(row)
+    return Result.Ok(rows)
+
+
+def read_numbers(word: str, count: int64) -> Result[list[int64], str]:
+    """The numbers of a word such as `1.20.3`."""
+    ensures match result:
+        case Result.Ok(numbers): len(numbers) == count
+        case Result.Err(_): true
+    mut numbers: list[int64] = []
+    for part in word.split("."):
+        number = parse_digits(part, DIGITS)
+        if number < 0:
+            return Result.Err(word.clone())
+        numbers.append(number)
+    if len(numbers) != count:
+        return Result.Err(word.clone())
+    return Result.Ok(numbers)
+
+
+def read_source(given: own Fields) -> Result[SourceState, str]:
+    mut fields = given
+    mut buffer: list[Place] = []
+    text = try fields.text("buffer")
+    if text.byte_len() > 0:
+        for word in text.split(" "):
+            numbers = try read_numbers(word, 2)
+            buffer.append(Place(shard=numbers[0], sample=numbers[1]))
+    return Result.Ok(
+        SourceState(
+            epoch=try fields.whole("epoch"),
+            given=try fields.whole("given"),
+            opened=try fields.whole("opened"),
+            sample=try fields.whole("sample"),
+            generator=try fields.whole("generator"),
+            ended=try fields.flag("ended"),
+            samples=try fields.whole("samples"),
+            tokens=try fields.whole("tokens"),
+            shards=try fields.whole("shards"),
+            short=try fields.whole("short"),
+            long=try fields.whole("long"),
+            bad=try read_bad(try fields.texts("bad")),
+            buffer=buffer,
+        )
+    )
+
+
+def read_bad(texts: list[str]) -> Result[list[Bad], str]:
+    mut found: list[Bad] = []
+    for text in texts:
+        match own text.split_once("."):
+            case (str, str) as parts:
+                number, reason = parts
+                shard = parse_digits(number, DIGITS)
+                if shard < 0 or reason not in DAMAGE:
+                    return Result.Err(text.clone())
+                found.append(Bad(shard=shard, reason=reason))
+            case None:
+                return Result.Err(text.clone())
+    return Result.Ok(found)
+
+
+# Whether a position fits the plan.
+
+
+def fits(plan: Plan, rank: int64, position: Position) -> bool:
+    workers = plan.settings.workers
+    if position.batch < 0 or position.turn < 0 or position.turn >= workers:
+        return false
+    if len(position.lanes) != workers:
+        return false
+    for worker, lane in enumerate(position.lanes):
+        if not lane_fits(plan, rank * workers + worker, lane):
+            return false
+    return true
+
+
+def lane_fits(plan: Plan, number: int64, lane: LaneState) -> bool:
+    count = len(plan.manifests)
+    if len(lane.credits) != count or len(lane.sources) != count:
+        return false
+    if not is_state(lane.mixer):
+        return false
+    if lane.padding < 0 or lane.rows < 0 or lane.truncated < 0:
+        return false
+    most = 1 if plan.settings.is_split else plan.settings.open_rows
+    if len(lane.open) > most:
+        return false
+    if not rows_fit(plan, lane.done) or not rows_fit(plan, lane.open):
+        return false
+    for dataset, source in enumerate(lane.sources):
+        shards = len(plan.manifests[dataset].shards)
+        share = share_size(shards, number, plan.settings.lanes())
+        if not source_fits(source, shards, share, plan.settings.buffer):
+            return false
+    return true
+
+
+def rows_fit(plan: Plan, rows: list[list[Piece]]) -> bool:
+    for row in rows:
+        mut used = 0
+        for piece in row:
+            if piece.dataset >= len(plan.manifests):
+                return false
+            if piece.shard >= len(plan.manifests[piece.dataset].shards):
+                return false
+            if piece.length < 1:
+                return false
+            used += piece.length
+        if used > plan.settings.sequence:
+            return false
+    return true
+
+
+def source_fits(
+    source: SourceState,
+    shards: int64,
+    share: int64,
+    buffer: int64,
+) -> bool:
+    """Whether a source's numbers can be those of a dataset with this many
+    shards, of which the lane has a share."""
+    counts = [
+        source.epoch,
+        source.given,
+        source.opened,
+        source.samples,
+        source.tokens,
+        source.shards,
+        source.short,
+        source.long,
+    ]
+    for count in counts:
+        if count < 0:
+            return false
+    if not is_state(source.generator) or source.sample < -1:
+        return false
+    if source.opened > share or source.opened == 0 and source.sample != -1:
+        return false
+    if len(source.buffer) > buffer:
+        return false
+    for place in source.buffer:
+        if place.shard >= shards:
+            return false
+    for bad in source.bad:
+        if bad.shard >= shards:
+            return false
+    return true

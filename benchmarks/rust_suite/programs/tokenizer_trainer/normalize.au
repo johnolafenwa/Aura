@@ -1,0 +1,131 @@
+# Normalises the text of a document before it is filtered, SPEC.md section 5.
+from utf8 import points_of, bytes_of_points
+
+SPACE: int64 = 32
+LINE: int64 = 10
+
+
+public def is_space_like(point: int64) -> bool:
+    """The code points that become a space in step 2."""
+    return point == 0x09 or point == 0x0B or point == 0x0C or point == 0xA0 or point == 0x1680 or (
+        point >= 0x2000 and point <= 0x200A
+    ) or point == 0x202F or point == 0x205F or point == 0x3000
+
+
+public def is_line_like(point: int64) -> bool:
+    """The code points that become LF in step 2."""
+    return point == 0x85 or point == 0x2028 or point == 0x2029
+
+
+public def is_removed(point: int64) -> bool:
+    """The code points that step 3 removes."""
+    if point < 0x20:
+        return point != LINE
+    return point == 0x7F or (
+        point >= 0x80 and point <= 0x9F
+    ) or point == 0xAD or point == 0x200B or point == 0x2060 or point == 0xFEFF
+
+
+public def map_points(points: list[int64], lowercase: bool) -> list[int64]:
+    """Steps 1 to 4: line ends, spaces, removals and case."""
+    ensures len(result) <= len(points)
+    mut out: list[int64] = []
+    size = len(points)
+    mut i = 0
+    while i < size:
+        invariant 0 <= i and i <= size
+        invariant len(out) <= i
+        point = points[i]
+        i += 1
+        if point == 13:
+            if i < size and points[i] == LINE:
+                i += 1
+            out.append(LINE)
+        elif is_line_like(point):
+            out.append(LINE)
+        elif is_space_like(point):
+            out.append(SPACE)
+        elif is_removed(point):
+            pass
+        elif lowercase and point >= 65 and point <= 90:
+            out.append(point + 32)
+        else:
+            out.append(point)
+    return out
+
+
+public def tidy_lines(points: list[int64]) -> list[int64]:
+    """Step 5: in each line one space for a run, none at the ends."""
+    mut out: list[int64] = []
+    # Whether a space waits to be written before the next code point.
+    mut pending = false
+    # Whether the line has had anything but spaces.
+    mut started = false
+    for point in points:
+        if point == LINE:
+            out.append(LINE)
+            pending = false
+            started = false
+        elif point == SPACE:
+            if started:
+                pending = true
+        else:
+            if pending:
+                out.append(SPACE)
+            out.append(point)
+            pending = false
+            started = true
+    return out
+
+
+public def tidy_breaks(points: list[int64]) -> list[int64]:
+    """Steps 6 and 7: at most two LFs in a row, none at the ends."""
+    mut out: list[int64] = []
+    mut breaks = 0
+    for point in points:
+        if point == LINE:
+            breaks += 1
+            continue
+        if len(out) > 0:
+            mut kept = breaks
+            if kept > 2:
+                kept = 2
+            for _ in range(kept):
+                out.append(LINE)
+        breaks = 0
+        out.append(point)
+    return out
+
+
+public def normalize_points(text: list[uint8], lowercase: bool) -> list[int64]:
+    """The code points of the normalised text."""
+    return tidy_breaks(tidy_lines(map_points(points_of(text), lowercase)))
+
+
+public def normalize(text: list[uint8], lowercase: bool) -> list[uint8]:
+    return bytes_of_points(normalize_points(text, lowercase))
+
+
+public class Measure:
+    public chars: int64
+    public letters: int64
+    public visible: int64
+
+
+public def measure(points: list[int64]) -> Measure:
+    """The counts that the filters look at."""
+    ensures 0 <= result.letters and result.letters <= result.chars
+    ensures 0 <= result.visible and result.visible <= result.chars
+    mut letters = 0
+    mut visible = 0
+    for i in range(len(points)):
+        invariant 0 <= letters and letters <= i
+        invariant 0 <= visible and visible <= i
+        point = points[i]
+        if point != SPACE and point != LINE:
+            visible += 1
+        if (point >= 65 and point <= 90) or (
+            point >= 97 and point <= 122
+        ) or point >= 0x80:
+            letters += 1
+    return Measure(chars=len(points), letters=letters, visible=visible)

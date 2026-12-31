@@ -1,0 +1,159 @@
+vocab v.txt 4242 800
+make books jsonl prose 11 6 9
+make chat tar chat 12 4 12
+make code tok code 13 5 10 v.txt
+write c.json {"seed":31,"vocab":"v.txt","datasets":[{"manifest":"books.json","weight":2},{"manifest":"chat.json","weight":1,"epochs":2},{"manifest":"code.json","max_tokens":90}],"sequence":64,"batch":4,"buffer":8,"packing":"fit","open_rows":2,"ranks":2,"workers":2,"prefetch":2}
+config c.json
+show 1 11 1
+join a 0 begin
+serve
+serve
+config c.json
+route 0
+route 1
+route 2
+join a 0 begin
+join a 1 begin
+join b 2 begin
+join b 0 none.json
+stats a
+next a 3 0
+stats a
+next a 2 1
+position a 0 p.json
+position a 1 p1.json
+position a 5 p5.json
+position a 6 p.json
+next a 0 5
+next a 60 1
+next a 64 4
+next a 1 7
+next a 1 4
+position a 4 p.json
+bye a 9
+bye a 5
+bye a 5
+join a 0 committed
+next a 2 5
+leave a
+join a 0 committed
+next a 1 5
+position a 6 p6.json
+leave a
+join a 0 p1.json
+next a 5 1
+position a 5 p.json
+crc p5.json
+crc p6.json
+bye a 6
+# Another rank, and a position of the wrong rank
+join b 1 begin
+next b 2 0
+stats b
+leave b
+join b 1 p1.json
+read b
+leave b
+join b 1 p5.json
+leave b
+write bad.json {"batch":1}
+join b 0 bad.json
+leave b
+write bad.json 7
+join b 0 bad.json
+leave b
+# Frames that are wrong
+open d 0
+raw d GET / HTTP/1.1\r
+leave d
+open d 0
+raw d GET / HTTP/1.1\n\n
+read d
+read d
+leave d
+open d 0
+raw d DL\x02\x01\x00\x00\x00\x00\x00\x00\x00\x00
+read d
+leave d
+open d 0
+raw d DL\x01\x01\x01\x00\x00\x01\x00\x00\x00\x00
+read d
+leave d
+open d 0
+raw d DL\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00a
+read d
+read d
+leave d
+open d 0
+raw d DL\x01\x01\x09\x00
+leave d
+open d 0
+frame d 2 abcd
+read d
+leave d
+open d 0
+frame d 1 {"client":"d","rank":0}
+read d
+leave d
+open d 0
+frame d 1 {"client":"d","rank":0,"start":"end"}
+read d
+leave d
+open d 0
+frame d 1 {"client":7,"rank":0,"start":"begin"}
+read d
+leave d
+open d 0
+frame d 1 {"client":"d","rank":1,"start":"begin"}
+read d
+leave d
+open d 0
+frame d 1 {"client":"d","rank":0.0,"start":"begin","more":{}}
+read d
+frame d 1 {}
+read d
+read d
+leave d
+join d 0 begin
+frame d 2 abc
+read d
+leave d
+join d 0 begin
+frame d 77 
+read d
+leave d
+join d 0 begin
+frame d 129 
+read d
+leave d
+# Two requests at once, and one in pieces
+join d 0 begin
+raw d DL\x01\x04\x00\x00\x00\x00\x00\x00\x00\x00DL\x01\x04\x00\x00\x00\x00\x00\x00\x00\x00DL\x01
+raw d \x04\x00\x00\x00
+raw d \x00\x00\x00\x00\x00
+read d
+read d
+read d
+bye d 0
+next d 1 0
+stop
+stop
+# The end of a rank, and its position
+write c.json {"seed":31,"vocab":"v.txt","datasets":[{"manifest":"books.json","epochs":1,"min_tokens":60},{"manifest":"chat.json","weight":1,"epochs":2}],"sequence":128,"batch":4,"buffer":8,"mixing":"even","workers":3}
+config c.json
+serve
+join a 0 begin
+next a 64 0
+next a 1 9
+position a 9 end.json
+stats a
+bye a 9
+join a 0 committed
+next a 1 9
+stats a
+bye a 9
+join a 0 end.json
+next a 1 9
+bye a 9
+join a 0 p5.json
+leave a

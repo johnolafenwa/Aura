@@ -1,0 +1,74 @@
+# Compares the gradients of the tape with differences of the loss, SPEC.md section 13.
+from evaluation import evaluate
+from evaluation import loss_and_gradients
+from loader import Batch
+from model import Model
+from model import no_dropout
+
+STEP: float32 = 0.01
+
+
+public class Checked:
+    public count: int64
+    public good: int64
+
+
+def steepest(gradient: Array[float32]) -> int64:
+    """The place of the largest number by size, the first of equal ones."""
+    ensures result >= 0
+    mut best = 0
+    for i in range(gradient.len()):
+        invariant best >= 0
+        if abs(gradient[i]) > abs(gradient[best]):
+            best = i
+    return best
+
+
+def loss_with(
+    model: mut Model,
+    place: int64,
+    values: Array[float32],
+    batch: Batch,
+) -> float64:
+    """The loss with other numbers for one parameter."""
+    requires model.is_ready() and 0 <= place and place < len(model.weights)
+    ensures model.is_ready() and len(model.weights) == len(old(model.weights))
+    kept = model.weights[place].clone()
+    model.weights[place] = values.reshape(kept.shape())
+    batches = [
+        Batch(
+            inputs=batch.inputs.copy(),
+            targets=batch.targets.copy(),
+            windows=batch.windows.copy(),
+        )
+    ]
+    loss = evaluate(model, batches).loss
+    model.weights[place] = kept
+    return loss
+
+
+public def check_gradients(model: mut Model, batch: Batch) -> Checked:
+    """Checks one number of each parameter: the one that matters most."""
+    requires model.is_ready()
+    mut dropout = no_dropout()
+    found = loss_and_gradients(model, batch, dropout, 1.0)
+    mut good = 0
+    count = len(model.weights)
+    for place in range(count):
+        invariant model.is_ready() and len(model.weights) == count
+        invariant len(found.gradients) == count
+        gradient = found.gradients[place].flatten()
+        at = steepest(gradient)
+        mut values = model.weights[place].flatten().clone()
+        middle = values[at]
+        values[at] = middle + STEP
+        above = values[at] as float64
+        high = loss_with(model, place, values, batch)
+        values[at] = middle - STEP
+        below = values[at] as float64
+        low = loss_with(model, place, values, batch)
+        difference = (high - low) / (above - below)
+        slope = gradient[at] as float64
+        if abs(difference - slope) <= 0.002 + 0.02 * abs(slope):
+            good += 1
+    return Checked(count=count, good=good)

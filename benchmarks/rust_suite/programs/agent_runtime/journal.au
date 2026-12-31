@@ -1,0 +1,288 @@
+# The log of a run: one record a line with its checksum. It is read back to
+# replay a run, SPEC.md section 9.
+import fs
+from canonical import canonical
+from checksums import Checksums
+from faults import Halt
+from faults import Problem
+from faults import problem
+from json_reader import read_json
+from letters import NEWLINE
+from letters import text_of
+from statements import Decision
+from values import Entry
+from values import Value
+from values import entry_of
+from values import has
+from values import object
+
+# The digits of the checksum and the space behind them.
+CHECK_SIZE = 9
+MOST_COST = 1000000000
+
+
+public def text_entry(name: str, text: str) -> Entry:
+    return Entry(name=name.clone(), value=Value.Text(text.clone()))
+
+
+public def number_entry(name: str, number: int64) -> Entry:
+    return Entry(name=name.clone(), value=Value.Int(number))
+
+
+public def flag_entry(name: str, flag: bool) -> Entry:
+    return Entry(name=name.clone(), value=Value.Bool(flag))
+
+
+# Reading and writing whole logs.
+
+
+public class Record:
+    public text: str
+    public value: Value
+
+    public def is_kind(self, kind: str) -> bool:
+        return match self.entry("e"):
+            case Value.Text(text): text == kind
+            case _: false
+
+    public def entry(self, name: str) -> Value:
+        """What the record has under a name, and null without it."""
+        return match self.value:
+            case Value.Object(entries): entry_of(entries, name)
+            case _: Value.Null
+
+    public def number(self, name: str) -> int64 | None:
+        return match self.entry(name):
+            case Value.Int(number): number
+            case _: None
+
+    public def flag(self, name: str) -> bool | None:
+        return match self.entry(name):
+            case Value.Bool(flag): flag
+            case _: None
+
+
+public class Log:
+    """The good records of a file and what is behind them."""
+    public records: list[Record]
+    # The bytes of the good records, and those that come after.
+    public size: int64
+    public rest: list[uint8]
+
+
+public def read_log(path: str, checksums: Checksums) -> Result[Log, Problem]:
+    data = try fs.read_bytes(path)
+    mut records: list[Record] = []
+    mut size = 0
+    for end in range(len(data)):
+        invariant 0 <= size and size <= end
+        if data[end] != NEWLINE:
+            continue
+        match own read_record(data[size:end], len(records), checksums):
+            case Result.Ok(record):
+                records.append(record)
+                size = end + 1
+            case Result.Err(_):
+                break
+    return Result.Ok(Log(records=records, size=size, rest=data[size:]))
+
+
+def read_record(
+    line: list[uint8],
+    place: int64,
+    checksums: Checksums,
+) -> Result[Record, None]:
+    """One line without its end. It has to be the record of that place."""
+    if len(line) < CHECK_SIZE or line[CHECK_SIZE - 1] != 32:
+        return Result.Err(None)
+    data = line[CHECK_SIZE:]
+    if f"{checksums.crc(data, 0):08x}".to_bytes() != line[:CHECK_SIZE - 1]:
+        return Result.Err(None)
+    text = text_of(data)
+    match own read_json(text):
+        case Result.Err(_):
+            return Result.Err(None)
+        case Result.Ok(value):
+            record = Record(text=text, value=value)
+            if record.number("n") != place:
+                return Result.Err(None)
+            return Result.Ok(record)
+
+
+def line_of(text: str, checksums: Checksums) -> str:
+    return f"{checksums.crc_text(text)} {text}\n"
+
+
+public def write_log(
+    path: str,
+    records: list[str],
+    rest: list[uint8],
+    checksums: Checksums,
+) -> Result[None, Problem]:
+    """Writes a file with these records and then other bytes."""
+    lines = "".join([line_of(record, checksums) for record in records])
+    data = lines.to_bytes() + rest
+    try fs.write_bytes(path, data)
+    return Result.Ok(None)
+
+
+# The log of a run that is going on.
+
+
+public enum Taken:
+    """What the log says of a tool or a model."""
+    # The log is used up, so it has to be done.
+    Nothing
+    Result(result: Result[Value, Problem], cost: int64, completion: int64)
+
+
+public class Journal:
+    """Compares what a run writes with the records of its log. When they are
+    used up it adds to the file, or stops if there is none."""
+    records: list[Record]
+    # How many records the run has gone through.
+    public count: int64
+    stop: int64 | None
+    file: fs.File | None
+    invariant 0 <= self.count
+
+    public def is_live(self) -> bool:
+        return self.file is not None
+
+    public def has_more(self) -> bool:
+        return self.count < len(self.records)
+
+    public def ready(self) -> Result[None, Halt]:
+        """An error when the run may do nothing more."""
+        if self.count == self.stop or (not self.has_more() and not self.is_live()):
+            return Result.Err(Halt.Stopped)
+        return Result.Ok(None)
+
+    public def given_answer(self) -> Result[Decision, Halt]:
+        """The answer of a person that has to be the next record."""
+        try self.ready()
+        if self.has_more():
+            view record = self.records[self.count]
+            id = record.number("id")
+            is_yes = record.flag("yes")
+            is_by_person = match record.entry("by"):
+                case Value.Text(by): by == "person" and record.is_kind("answer")
+                case _: false
+            if is_by_person and id is not None and is_yes is not None:
+                return Result.Ok(Decision(id=id, is_yes=is_yes))
+        return Result.Err(self.diverged())
+
+    public def diverged(self) -> Halt:
+        """The run does something else than the next record says."""
+        return Halt.Diverged(self.count)
+
+    public def record(
+        mut self,
+        entries: own list[Entry],
+        checksums: Checksums,
+    ) -> Result[None, Halt]:
+        """Writes a record, or finds it in the log."""
+        try self.ready()
+        mut all = entries
+        all.append(number_entry("n", self.count))
+        text = canonical(object(all))
+        if self.has_more():
+            if self.records[self.count].text != text:
+                return Result.Err(self.diverged())
+        else:
+            match mut self.file:
+                case fs.File as file:
+                    try write_line(file, line_of(text, checksums))
+                case None:
+                    pass
+        self.count += 1
+        return Result.Ok(None)
+
+    public def taken(self, kind: str) -> Result[Taken, Halt]:
+        """What the next record says that a tool or a model did."""
+        try self.ready()
+        if not self.has_more():
+            return Result.Ok(Taken.Nothing)
+        match own read_taken(self.records[self.count], kind):
+            case Taken.Nothing:
+                return Result.Err(self.diverged())
+            case Taken.Result(result, cost, completion):
+                return Result.Ok(Taken.Result(result, cost, completion))
+
+    public def close(mut self):
+        match mut self.file:
+            case fs.File as file:
+                file.close()
+            case None:
+                pass
+
+
+def write_line(file: mut fs.File, line: str) -> Result[None, Halt]:
+    """Hands a line to the operating system."""
+    try file.write_all(line)
+    try file.flush()
+    return Result.Ok(None)
+
+
+def read_taken(record: Record, kind: str) -> Taken:
+    """The result in a record, or nothing if it is not whole."""
+    is_ok = record.flag("ok")
+    cost = cost_in(record, "cost")
+    completion = cost_in(record, "completion") if kind == "model" else 0
+    if is_ok is None or cost is None or completion is None:
+        return Taken.Nothing
+    if not record.is_kind(kind):
+        return Taken.Nothing
+    if not is_ok:
+        return match record.entry("error"):
+            case Value.Text(name): match record.entry("detail"):
+                case Value.Text(detail): Taken.Result(
+                    Result.Err(problem(name, detail)),
+                    cost,
+                    completion,
+                )
+                case _: Taken.Nothing
+            case _: Taken.Nothing
+    if kind == "tool":
+        return match record.value:
+            case Value.Object(entries): Taken.Result(
+                Result.Ok(entry_of(entries, "out")),
+                cost,
+                completion,
+            ) if has(entries, "out") else Taken.Nothing
+            case _: Taken.Nothing
+    return match record.entry("reply"):
+        case Value.Text(reply): Taken.Result(
+            Result.Ok(Value.Text(reply.clone())),
+            cost,
+            completion,
+        )
+        case _: Taken.Nothing
+
+
+def cost_in(record: Record, name: str) -> int64 | None:
+    number = record.number(name)
+    if number is None or number < 0 or number > MOST_COST:
+        return None
+    return number
+
+
+public def create_log(path: str) -> Result[fs.File, Problem]:
+    """The file for the log of a new run."""
+    return Result.Ok(try fs.create(path))
+
+
+public def continue_log(path: str, size: int64) -> Result[fs.File, Problem]:
+    """Goes on with a log, after cutting off what is behind its records."""
+    try fs.truncate(path, size)
+    return Result.Ok(try fs.append(path))
+
+
+public def new_journal(
+    records: own list[Record],
+    file: own fs.File | None,
+    stop: int64 | None = None,
+) -> Journal:
+    """A journal for a run that starts, with what an earlier one wrote. Without
+    a file it stops at the end of the records."""
+    return Journal(records=records, count=0, stop=stop, file=file)

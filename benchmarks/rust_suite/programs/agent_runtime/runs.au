@@ -1,0 +1,233 @@
+# The state of the runs of a tree, their steps and what is going on in them,
+# SPEC.md section 11.
+from conversation import Message
+from definitions import Plan
+from definitions import fits
+from faults import Problem
+from faults import problem
+from replies import Call
+from values import Entry
+from values import Value
+from values import copied
+from values import find
+
+
+public enum RunStatus:
+    Running
+    Done
+    Failed
+    Cancelled
+
+
+public def run_status_name(status: RunStatus) -> str:
+    return match status:
+        case RunStatus.Running: "running"
+        case RunStatus.Done: "done"
+        case RunStatus.Failed: "failed"
+        case RunStatus.Cancelled: "cancelled"
+
+
+public enum StepStatus:
+    Waiting
+    Open
+    Done
+    Recovered
+    Skipped
+    Failed
+
+
+public def step_status_name(status: StepStatus) -> str:
+    return match status:
+        case StepStatus.Waiting: "waiting"
+        case StepStatus.Open: "open"
+        case StepStatus.Done: "done"
+        case StepStatus.Recovered: "recovered"
+        case StepStatus.Skipped: "skipped"
+        case StepStatus.Failed: "failed"
+
+
+public class StepState:
+    public status: StepStatus
+    # The places of its activities, one for each item.
+    public activities: list[int64]
+    # The list of a step with `each`.
+    public items: list[Value]
+    public results: list[Value]
+    # The first item that has not begun.
+    public next: int64
+    # How many have begun and not ended.
+    public active: int64
+    # How many have not ended.
+    public left: int64
+    public is_recovered: bool
+
+    public def is_settled(self) -> bool:
+        return self.status != StepStatus.Waiting and self.status != StepStatus.Open
+
+
+def new_step() -> StepState:
+    return StepState(
+        status=StepStatus.Waiting,
+        activities=[],
+        items=[],
+        results=[],
+        next=0,
+        active=0,
+        left=0,
+        is_recovered=false,
+    )
+
+
+public class Run:
+    public id: str
+    # Its place among the plans.
+    public plan: int64
+    public status: RunStatus
+    # The arguments and then the values of the steps.
+    public values: list[Value]
+    public steps: list[StepState]
+    # The activity that started it, or -1.
+    public parent: int64
+    public depth: int64
+    public children: int64
+    public steps_used: int64
+    public tokens_used: int64
+    public started: int64
+    public active: int64
+    public is_advancing: bool
+    # What it ended with, and the step of an error.
+    public result: Result[Value, Problem]
+    public failed_step: str
+
+    public def is_running(self) -> bool:
+        return self.status == RunStatus.Running
+
+    public def is_settled(self) -> bool:
+        """Whether all steps are."""
+        for step in self.steps:
+            if not step.is_settled():
+                return false
+        return true
+
+    public def can_open(self, plan: Plan, step: int64) -> bool:
+        """Whether a step still waits, but for nothing."""
+        if self.steps[step].status != StepStatus.Waiting:
+            return false
+        for wait in plan.steps[step].waits:
+            if not self.steps[wait].is_settled():
+                return false
+        return true
+
+    public def can_start(self, plan: Plan, step: int64) -> bool:
+        """Whether the next item of a step may begin."""
+        view state = self.steps[step]
+        if not self.is_running() or state.status != StepStatus.Open:
+            return false
+        if state.next >= len(state.activities) or self.active >= plan.parallel:
+            return false
+        return state.active < plan.steps[step].lanes
+
+
+public def new_run(
+    id: str,
+    plan: Plan,
+    place: int64,
+    arguments: own list[Value],
+    parent: int64,
+    depth: int64,
+    clock: int64,
+) -> Run:
+    mut values = arguments
+    mut steps: list[StepState] = []
+    for _ in plan.steps:
+        values.append(Value.Null)
+        steps.append(new_step())
+    return Run(
+        id=id.clone(),
+        plan=place,
+        status=RunStatus.Running,
+        values=values,
+        steps=steps,
+        parent=parent,
+        depth=depth,
+        children=0,
+        steps_used=0,
+        tokens_used=0,
+        started=clock,
+        active=0,
+        is_advancing=false,
+        result=Result.Ok(Value.Null),
+        failed_step="",
+    )
+
+
+public class Activity:
+    """The work for one item of a step."""
+    # Their places among the runs, the steps of the run and the items.
+    public run: int64
+    public step: int64
+    public item: int64
+    # Its place among the agents.
+    public agent: int64
+    public has_ended: bool
+    public attempts: int64
+    # The tool that was asked for last, and its arguments.
+    public tool: str
+    public arguments: Value
+    # For an `ask` step.
+    public prompt: str
+    public messages: list[Message]
+    public turns: int64
+    public calls: int64
+    public pending: list[Call]
+
+
+public def new_activity(run: int64, step: int64, item: int64, agent: int64) -> Activity:
+    return Activity(
+        run=run,
+        step=step,
+        item=item,
+        agent=agent,
+        has_ended=false,
+        attempts=0,
+        tool="",
+        arguments=Value.Null,
+        prompt="",
+        messages=[],
+        turns=0,
+        calls=0,
+        pending=[],
+    )
+
+
+# Arguments.
+
+
+public def fill_parameters(
+    plan: Plan,
+    arguments: list[Entry],
+) -> Result[list[Value], Problem]:
+    """The values of a plan's parameters, in their order."""
+    mut values: list[Value] = []
+    for parameter in plan.parameters:
+        at = find(arguments, parameter.name)
+        view default = parameter.default
+        if at is not None:
+            values.append(copied(arguments[at].value))
+        elif default is not None:
+            values.append(copied(default))
+        else:
+            return Result.Err(problem("arguments", f"missing {parameter.name}"))
+        if not fits(parameter.type, values[len(values) - 1]):
+            return Result.Err(problem("arguments", f"type {parameter.name}"))
+    for entry in arguments:
+        if not is_parameter(plan, entry.name):
+            return Result.Err(problem("arguments", f"unknown {entry.name}"))
+    return Result.Ok(values)
+
+
+def is_parameter(plan: Plan, name: str) -> bool:
+    for parameter in plan.parameters:
+        if parameter.name == name:
+            return true
+    return false

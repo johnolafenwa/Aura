@@ -1,0 +1,314 @@
+# Learns the merges of a byte-level BPE vocabulary from a corpus, SPEC.md
+# section 8. Pair counts are kept up to date as words change, with the words
+# that hold each pair, and a heap gives the best pair; heap entries whose
+# count has changed since are skipped when they come up.
+from collections import Heap
+from bytelevel import ByteChars, new_byte_chars
+from pretokenize import pre_token_ends
+from specials import split_specials
+from vocabulary import Vocabulary, pair_key, pair_left, pair_right, rank_table
+
+
+# The least candidate is the best: the highest count, then the smaller pair.
+copy class Candidate:
+    minus_count: int64
+    key: int64
+
+
+impl Ord for Candidate
+
+
+public class WordCounts:
+    """The distinct pre-tokens of a corpus, each with its count."""
+    public words: list[list[uint8]]
+    public counts: list[int64]
+    public index: dict[str, int64]
+    public total: int64
+
+    public def add(mut self, word: list[uint8]):
+        self.total += 1
+        match own str.from_bytes(word):
+            case Result.Ok(key):
+                match self.index.lookup(key):
+                    case Lookup.Found(place):
+                        if 0 <= place and place < len(self.counts):
+                            self.counts[place] += 1
+                    case Lookup.Missing:
+                        self.index[key] = len(self.words)
+                        self.words.append(word.copy())
+                        self.counts.append(1)
+            case Result.Err(_):
+                pass
+
+    public def add_text(mut self, text: list[uint8], specials: list[list[uint8]]):
+        """The pre-tokens of a text, without its special tokens."""
+        for piece in split_specials(text, specials):
+            if piece.special >= 0:
+                continue
+            part = text[piece.start:piece.end]
+            mut start = 0
+            for end in pre_token_ends(part):
+                self.add(part[start:end])
+                start = end
+
+
+public def count_words(
+    texts: list[list[uint8]],
+    specials: list[list[uint8]],
+) -> WordCounts:
+    mut counts = WordCounts(words=[], counts=[], index={}, total=0)
+    for text in texts:
+        counts.add_text(text, specials)
+    return counts
+
+
+public def merged(
+    symbols: list[int64],
+    left: int64,
+    right: int64,
+    joined: int64,
+) -> list[int64]:
+    """The symbols with each `left right` from the left made `joined`."""
+    ensures len(result) <= len(symbols)
+    mut out: list[int64] = []
+    mut i = 0
+    size = len(symbols)
+    while i < size:
+        invariant 0 <= i and i <= size
+        invariant len(out) <= i
+        symbol = symbols[i]
+        if symbol == left and i + 1 < size and symbols[i + 1] == right:
+            out.append(joined)
+            i += 2
+        else:
+            out.append(symbol)
+            i += 1
+    return out
+
+
+public class Trainer:
+    # Each distinct word's symbols and count.
+    symbols: list[list[int64]]
+    counts: list[int64]
+    # The count of each pair, and the words that hold it or held it once.
+    pairs: dict[int64, int64]
+    places: dict[int64, list[int64]]
+    queue: Heap[Candidate]
+    chosen: set[int64]
+    # The merge that last looked at each word, so that it is done once.
+    seen: list[int64]
+    # The vocabulary so far.
+    tokens: list[list[uint8]]
+    names: dict[str, int64]
+    chars: ByteChars
+    merge_left: list[int64]
+    merge_right: list[int64]
+    merge_result: list[int64]
+    min_frequency: int64
+
+    def change(
+        mut self,
+        key: int64,
+        delta: int64,
+        word: int64,
+        changed: mut set[int64],
+    ):
+        match mut self.pairs.lookup(key):
+            case Lookup.Found(count):
+                count += delta
+            case Lookup.Missing:
+                self.pairs[key] = delta
+        changed.add(key)
+        if delta > 0:
+            match mut self.places.lookup(key):
+                case Lookup.Found(words):
+                    words.append(word)
+                case Lookup.Missing:
+                    self.places[key] = [word]
+
+    def count_of(self, key: int64) -> int64:
+        match self.pairs.lookup(key):
+            case Lookup.Found(count):
+                return count
+            case Lookup.Missing:
+                return 0
+
+    def push(mut self, key: int64):
+        count = self.count_of(key)
+        if count >= self.min_frequency and key not in self.chosen:
+            self.queue.push(Candidate(minus_count=-count, key=key))
+
+    def count_all(mut self):
+        mut changed: set[int64] = set[int64]()
+        for word in range(len(self.symbols)):
+            count = self.counts[word]
+            row = self.symbols[word].copy()
+            for i in range(len(row) - 1):
+                self.change(pair_key(row[i], row[i + 1]), count, word, changed)
+        for key in changed:
+            self.push(key)
+
+    def best(mut self) -> int64:
+        """The best candidate pair, or -1 when none is left."""
+        while self.queue.len() > 0:
+            top = self.queue.pop()
+            if top.key in self.chosen:
+                continue
+            count = self.count_of(top.key)
+            if count != -top.minus_count:
+                continue
+            if count < self.min_frequency:
+                return -1
+            return top.key
+        return -1
+
+    def token_for(mut self, left: int64, right: int64) -> int64:
+        """The token with the bytes of both, made when it is new."""
+        mut joined = self.tokens[left].copy()
+        joined.extend(self.tokens[right].copy())
+        name_bytes = self.chars.encode(joined)
+        match own str.from_bytes(name_bytes):
+            case Result.Ok(name):
+                match self.names.lookup(name):
+                    case Lookup.Found(id):
+                        return id
+                    case Lookup.Missing:
+                        id = len(self.tokens)
+                        self.names[name] = id
+                        self.tokens.append(joined)
+                        return id
+            case Result.Err(_):
+                id = len(self.tokens)
+                self.tokens.append(joined)
+                return id
+
+    def merge(mut self, key: int64):
+        left = pair_left(key)
+        right = pair_right(key)
+        joined = self.token_for(left, right)
+        self.chosen.add(key)
+        self.merge_left.append(left)
+        self.merge_right.append(right)
+        self.merge_result.append(joined)
+        stamp = len(self.merge_left)
+        mut holders: list[int64] = []
+        match self.places.lookup(key):
+            case Lookup.Found(words):
+                holders = words.copy()
+            case Lookup.Missing:
+                pass
+        mut changed: set[int64] = set[int64]()
+        for word in holders:
+            if self.seen[word] == stamp:
+                continue
+            self.seen[word] = stamp
+            before = self.symbols[word].copy()
+            after = merged(before, left, right, joined)
+            if len(after) == len(before):
+                continue
+            count = self.counts[word]
+            for i in range(len(before) - 1):
+                self.change(pair_key(before[i], before[i + 1]), -count, word, changed)
+            for i in range(len(after) - 1):
+                self.change(pair_key(after[i], after[i + 1]), count, word, changed)
+            self.symbols[word] = after
+        for changed_key in changed:
+            self.push(changed_key)
+
+    def learn(mut self, vocab: int64):
+        self.count_all()
+        while len(self.tokens) < vocab:
+            key = self.best()
+            if key < 0:
+                return
+            self.merge(key)
+
+
+public class Trained:
+    public vocabulary: Vocabulary
+    public words: int64
+    public distinct: int64
+
+
+public def base_tokens(specials: list[list[uint8]]) -> list[list[uint8]]:
+    """The special tokens, then the 256 single bytes."""
+    ensures len(result) == len(specials) + 256
+    mut tokens: list[list[uint8]] = []
+    for i in range(len(specials)):
+        invariant len(tokens) == i
+        tokens.append(specials[i].copy())
+    for byte in range(256):
+        invariant len(tokens) == len(specials) + byte
+        tokens.append([byte as uint8])
+    return tokens
+
+
+public def train(
+    texts: list[list[uint8]],
+    specials: list[list[uint8]],
+    vocab: int64,
+    min_frequency: int64,
+) -> Trained:
+    """Learns merges until the vocabulary has `vocab` tokens or no pair is
+    frequent enough."""
+    requires min_frequency >= 1
+    words = count_words(texts, specials)
+    first = len(specials)
+    mut symbols: list[list[int64]] = []
+    for word in words.words:
+        mut row: list[int64] = []
+        for byte in word:
+            row.append(first + (byte as int64))
+        symbols.append(row)
+    mut seen: list[int64] = []
+    for _ in range(len(symbols)):
+        seen.append(0)
+    chars = new_byte_chars()
+    tokens = base_tokens(specials)
+    mut names: dict[str, int64] = {}
+    for id in range(first, len(tokens)):
+        match own str.from_bytes(chars.encode(tokens[id])):
+            case Result.Ok(name):
+                names[name] = id
+            case Result.Err(_):
+                pass
+    mut trainer = Trainer(
+        symbols=symbols,
+        counts=words.counts.copy(),
+        pairs={},
+        places={},
+        queue=Heap[Candidate](),
+        chosen=set[int64](),
+        seen=seen,
+        tokens=tokens,
+        names=names,
+        chars=chars,
+        merge_left=[],
+        merge_right=[],
+        merge_result=[],
+        min_frequency=min_frequency,
+    )
+    trainer.learn(vocab)
+    size = len(trainer.tokens)
+    mut special: list[bool] = []
+    mut special_ids: list[int64] = []
+    for id in range(size):
+        special.append(id < first)
+        if id < first:
+            special_ids.append(id)
+    mut byte_ids: list[int64] = []
+    for byte in range(256):
+        byte_ids.append(first + byte)
+    ranks = rank_table(trainer.merge_left, trainer.merge_right)
+    vocabulary = Vocabulary(
+        tokens=trainer.tokens.copy(),
+        special=special,
+        special_names=specials.copy(),
+        special_ids=special_ids,
+        byte_ids=byte_ids,
+        merge_left=trainer.merge_left.copy(),
+        merge_right=trainer.merge_right.copy(),
+        merge_result=trainer.merge_result.copy(),
+        ranks=ranks,
+    )
+    return Trained(vocabulary=vocabulary, words=words.total, distinct=len(words.words))

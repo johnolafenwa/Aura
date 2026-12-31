@@ -1,0 +1,307 @@
+# Automatic differentiation: a tape that keeps every operation on matrices, and goes back
+# over them to find the slope of the loss, SPEC.md section 7.
+import math
+from operators import Normal
+from operators import activate
+from operators import causal_mask
+from operators import cross_entropy
+from operators import gather
+from operators import join_heads
+from operators import mean_of
+from operators import normalise
+from operators import normalise_back
+from operators import scatter
+from operators import softmax
+from operators import softmax_back
+from operators import split_heads
+from operators import turned
+
+
+enum Step:
+    """How an entry was made from earlier ones, which are named by their
+    places. The numbers that only the way back needs are kept in the entry."""
+    Given
+    # Rows of a table.
+    Gather(table: int64, places: list[int64])
+    Add(left: int64, right: int64)
+    AddRow(input: int64, row: int64)
+    # Each number times the one of a row that stands in its column.
+    TimesRow(input: int64, row: int64)
+    Scale(input: int64, factor: float32)
+    Product(left: int64, right: int64)
+    # The product with the last two axes of the right side swapped.
+    ProductTurned(left: int64, right: int64)
+    Normalise(input: int64)
+    # Each number times a kept one.
+    Weigh(input: int64)
+    Activate(input: int64)
+    Columns(input: int64, start: int64)
+    SplitHeads(input: int64)
+    JoinHeads(input: int64, length: int64)
+    Shares(input: int64)
+    Loss(input: int64, targets: list[int64])
+
+
+class Entry:
+    value: Array[float32]
+    step: Step
+    kept: Array[float32]
+
+
+class Slopes:
+    """The slopes that are known so far, by place."""
+    values: list[Array[float32]]
+    is_known: list[bool]
+
+    def add(mut self, place: int64, change: Array[float32]):
+        if self.is_known[place]:
+            total = self.values[place] + change
+            self.values[place] = total
+        else:
+            self.values[place] = change.clone()
+            self.is_known[place] = true
+
+
+public class Tape:
+    entries: list[Entry]
+    # Stands for kept numbers where there are none.
+    nothing: Array[float32]
+
+    public spec def size(self) -> int64:
+        """How many entries there are. The last one's place is one less."""
+        return len(self.entries)
+
+    public def value(self, place: int64) -> Array[float32]:
+        """The numbers of an entry."""
+        requires 0 <= place and place < self.size()
+        return self.entries[place].value.clone()
+
+    def push(
+        mut self,
+        value: own Array[float32],
+        step: own Step,
+        kept: own Array[float32],
+    ) -> int64:
+        ensures result == old(self.size()) and self.size() == result + 1
+        self.entries.append(Entry(value=value, step=step, kept=kept))
+        return len(self.entries) - 1
+
+    def push_plain(mut self, value: own Array[float32], step: own Step) -> int64:
+        ensures result == old(self.size()) and self.size() == result + 1
+        nothing = self.nothing.clone()
+        return self.push(value, step, nothing)
+
+    public def given(mut self, value: Array[float32]) -> int64:
+        """Numbers from outside, such as a parameter."""
+        ensures result == old(self.size()) and self.size() == result + 1
+        return self.push_plain(value.clone(), Step.Given)
+
+    public def gather(mut self, table: int64, places: own list[int64]) -> int64:
+        requires 0 <= table and table < self.size()
+        ensures result == old(self.size()) and self.size() == result + 1
+        value = gather(self.entries[table].value, places)
+        return self.push_plain(value, Step.Gather(table, places))
+
+    public def add(mut self, left: int64, right: int64) -> int64:
+        """The sum of two entries of the same shape."""
+        requires 0 <= left and left < self.size()
+        requires 0 <= right and right < self.size()
+        ensures result == old(self.size()) and self.size() == result + 1
+        value = self.entries[left].value + self.entries[right].value
+        return self.push_plain(value, Step.Add(left, right))
+
+    public def add_row(mut self, input: int64, row: int64) -> int64:
+        requires 0 <= input and input < self.size()
+        requires 0 <= row and row < self.size()
+        ensures result == old(self.size()) and self.size() == result + 1
+        value = self.entries[input].value + self.entries[row].value
+        return self.push_plain(value, Step.AddRow(input, row))
+
+    public def times_row(mut self, input: int64, row: int64) -> int64:
+        requires 0 <= input and input < self.size()
+        requires 0 <= row and row < self.size()
+        ensures result == old(self.size()) and self.size() == result + 1
+        value = self.entries[input].value * self.entries[row].value
+        return self.push_plain(value, Step.TimesRow(input, row))
+
+    public def scale(mut self, input: int64, factor: float32) -> int64:
+        requires 0 <= input and input < self.size()
+        ensures result == old(self.size()) and self.size() == result + 1
+        value = self.entries[input].value * factor
+        return self.push_plain(value, Step.Scale(input, factor))
+
+    public def product(mut self, left: int64, right: int64) -> int64:
+        """The product of two matrices, or of each pair of them."""
+        requires 0 <= left and left < self.size()
+        requires 0 <= right and right < self.size()
+        ensures result == old(self.size()) and self.size() == result + 1
+        value = self.entries[left].value.matmul(self.entries[right].value)
+        return self.push_plain(value, Step.Product(left, right))
+
+    public def product_turned(mut self, left: int64, right: int64) -> int64:
+        """The product of a matrix with another one turned on its side."""
+        requires 0 <= left and left < self.size()
+        requires 0 <= right and right < self.size()
+        ensures result == old(self.size()) and self.size() == result + 1
+        other = turned(self.entries[right].value)
+        value = self.entries[left].value.matmul(other)
+        return self.push_plain(value, Step.ProductTurned(left, right))
+
+    public def normalise(mut self, input: int64) -> int64:
+        requires 0 <= input and input < self.size()
+        ensures result == old(self.size()) and self.size() == result + 1
+        normal = normalise(self.entries[input].value)
+        return self.push(
+            normal.values.clone(),
+            Step.Normalise(input),
+            normal.factors.clone(),
+        )
+
+    public def weigh(mut self, input: int64, weights: own Array[float32]) -> int64:
+        """Each number times a weight that is not learned, as dropout does."""
+        requires 0 <= input and input < self.size()
+        ensures result == old(self.size()) and self.size() == result + 1
+        value = self.entries[input].value * weights
+        return self.push(value, Step.Weigh(input), weights)
+
+    public def activate(mut self, input: int64, kind: str) -> int64:
+        requires 0 <= input and input < self.size()
+        ensures result == old(self.size()) and self.size() == result + 1
+        active = activate(kind, self.entries[input].value)
+        return self.push(
+            active.values.clone(),
+            Step.Activate(input),
+            active.slopes.clone(),
+        )
+
+    public def columns(mut self, input: int64, start: int64, count: int64) -> int64:
+        """Some columns of a matrix."""
+        requires 0 <= input and input < self.size()
+        requires 0 <= start and 0 <= count and count <= 1000000
+        requires start <= 1000000
+        ensures result == old(self.size()) and self.size() == result + 1
+        value = self.entries[input].value[:, start:start + count].clone()
+        return self.push_plain(value, Step.Columns(input, start))
+
+    public def split_heads(
+        mut self,
+        input: int64,
+        length: int64,
+        heads: int64,
+    ) -> int64:
+        requires 0 <= input and input < self.size()
+        requires length >= 1 and heads >= 1
+        ensures result == old(self.size()) and self.size() == result + 1
+        value = split_heads(self.entries[input].value, length, heads)
+        return self.push_plain(value, Step.SplitHeads(input))
+
+    public def join_heads(mut self, input: int64) -> int64:
+        requires 0 <= input and input < self.size()
+        ensures result == old(self.size()) and self.size() == result + 1
+        length = self.entries[input].value.shape()[2]
+        value = join_heads(self.entries[input].value)
+        return self.push_plain(value, Step.JoinHeads(input, length))
+
+    public def shares(mut self, input: int64) -> int64:
+        """The softmax of square matrices over the columns up to each row."""
+        requires 0 <= input and input < self.size()
+        ensures result == old(self.size()) and self.size() == result + 1
+        allowed = causal_mask(max(1, self.entries[input].value.shape()[3]))
+        lowest = Array[float32].full([1], (-math.inf) as float32)
+        masked = allowed.choose(self.entries[input].value, lowest)
+        return self.push_plain(softmax(masked), Step.Shares(input))
+
+    public def loss(mut self, input: int64, targets: own list[int64]) -> int64:
+        """The mean loss of rows of scores."""
+        requires 0 <= input and input < self.size()
+        ensures result == old(self.size()) and self.size() == result + 1
+        losses = cross_entropy(self.entries[input].value, targets)
+        value = Array[float32].full([1], mean_of(losses.each) as float32)
+        return self.push(value, Step.Loss(input, targets), losses.shares.clone())
+
+    public def slopes(self, scale: float32, count: int64) -> list[Array[float32]]:
+        """The slopes of the last entry, times `scale`, for the first `count`
+        entries. One that it does not depend on has slopes of 0."""
+        requires 0 <= count and count <= self.size() and self.size() >= 1
+        ensures len(result) == count
+        size = len(self.entries)
+        mut slopes = Slopes(values=[], is_known=[])
+        for _ in range(size):
+            slopes.values.append(self.nothing.clone())
+            slopes.is_known.append(false)
+        slopes.add(size - 1, Array[float32].full([1], scale))
+        for place in reversed(range(size)):
+            if slopes.is_known[place]:
+                self.go_back(place, slopes)
+        mut found: list[Array[float32]] = []
+        for place in range(count):
+            invariant len(found) == place
+            if slopes.is_known[place]:
+                found.append(slopes.values[place].clone())
+            else:
+                shape = self.entries[place].value.shape()
+                found.append(Array[float32].zeros(shape))
+        return found
+
+    def go_back(self, place: int64, slopes: mut Slopes):
+        """Hands the slope of an entry on to those it was made from."""
+        slope = slopes.values[place].clone()
+        view entry = self.entries[place]
+        match entry.step:
+            case Step.Given:
+                pass
+            case Step.Gather(table, places):
+                rows = self.entries[table].value.shape()[0]
+                slopes.add(table, scatter(slope, places, rows))
+            case Step.Add(left, right):
+                slopes.add(left, slope)
+                slopes.add(right, slope)
+            case Step.AddRow(input, row):
+                slopes.add(input, slope)
+                slopes.add(row, slope.fast_sum(0))
+            case Step.TimesRow(input, row):
+                slopes.add(input, slope * self.entries[row].value)
+                slopes.add(row, (slope * self.entries[input].value).fast_sum(0))
+            case Step.Scale(input, factor):
+                slopes.add(input, slope * factor)
+            case Step.Product(left, right):
+                other = turned(self.entries[right].value)
+                slopes.add(left, slope.matmul(other))
+                first = turned(self.entries[left].value)
+                slopes.add(right, first.matmul(slope))
+            case Step.ProductTurned(left, right):
+                slopes.add(left, slope.matmul(self.entries[right].value))
+                back = turned(slope)
+                slopes.add(right, back.matmul(self.entries[left].value))
+            case Step.Normalise(input):
+                normal = Normal(
+                    values=entry.value.clone(),
+                    factors=entry.kept.clone(),
+                )
+                slopes.add(input, normalise_back(normal, slope))
+            case Step.Weigh(input):
+                slopes.add(input, slope * entry.kept)
+            case Step.Activate(input):
+                slopes.add(input, slope * entry.kept)
+            case Step.Columns(input, start):
+                mut wide = Array[float32].zeros(self.entries[input].value.shape())
+                wide[:, start:start + slope.shape()[1]] = slope.clone()
+                slopes.add(input, wide)
+            case Step.SplitHeads(input):
+                slopes.add(input, join_heads(slope))
+            case Step.JoinHeads(input, length):
+                heads = self.entries[input].value.shape()[1]
+                slopes.add(input, split_heads(slope, max(1, length), max(1, heads)))
+            case Step.Shares(input):
+                slopes.add(input, softmax_back(entry.value, slope))
+            case Step.Loss(input, targets):
+                mut change = entry.kept.clone()
+                for row in range(len(targets)):
+                    change[row, targets[row]] -= 1.0
+                factor = slope[0] / (len(targets).to_float() as float32)
+                slopes.add(input, change * factor)
+
+
+public def new_tape() -> Tape:
+    ensures result.size() == 0
+    return Tape(entries=[], nothing=Array[float32].zeros([1]))

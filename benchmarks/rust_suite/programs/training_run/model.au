@@ -1,0 +1,336 @@
+# The transformer: its parameters, their first values and the way from tokens to scores,
+# SPEC.md section 7.
+import math
+from minstd import DROPOUT
+from minstd import Rng
+from minstd import WEIGHTS
+from minstd import restored
+from minstd import stream
+from run_config import Config
+from run_config import ModelConfig
+from safetensors import Tensor
+from tape import Tape
+
+# How many parameters a block has.
+BLOCK = 12
+
+
+public spec def parameter_total(layers: int64, tied: bool) -> int64:
+    """How many parameters a model has."""
+    requires 1 <= layers and layers <= 64
+    return 4 + BLOCK * layers + (0 if tied else 1)
+
+
+public enum Start:
+    """What the first values of a parameter are."""
+    Zero
+    One
+    # Random numbers with this spread.
+    Normal(spread: float64)
+
+
+public class Spec:
+    public name: str
+    public shape: list[int64]
+    public start: Start
+
+
+def matrix(name: str, rows: int64, columns: int64, spread: float64) -> Spec:
+    return Spec(name=name.clone(), shape=[rows, columns], start=Start.Normal(spread))
+
+
+def bias(name: str, size: int64) -> Spec:
+    return Spec(name=name.clone(), shape=[size], start=Start.Zero)
+
+
+def add_norm(specs: mut list[Spec], name: str, width: int64):
+    ensures len(specs) - len(old(specs)) == 2
+    specs.append(Spec(name=f"{name}.weight", shape=[width], start=Start.One))
+    specs.append(bias(f"{name}.bias", width))
+
+
+def add_layer(
+    specs: mut list[Spec],
+    name: str,
+    inputs: int64,
+    outputs: int64,
+    spread: float64,
+):
+    ensures len(specs) - len(old(specs)) == 2
+    specs.append(matrix(f"{name}.weight", inputs, outputs, spread))
+    specs.append(bias(f"{name}.bias", outputs))
+
+
+public def parameter_specs(config: ModelConfig, vocabulary: int64) -> list[Spec]:
+    """All parameters in their order."""
+    requires config.is_valid()
+    ensures len(result) == parameter_total(config.layers, config.tied)
+    width = config.width
+    scale = config.scale
+    # The more layers add to the same numbers, the less each may add.
+    small = scale / math.sqrt(2.0 * config.layers.to_float())
+    mut specs: list[Spec] = []
+    specs.append(matrix("embed.tokens.weight", vocabulary, width, scale))
+    specs.append(matrix("embed.positions.weight", config.context, width, scale))
+    for layer in range(config.layers):
+        invariant len(specs) == 2 + BLOCK * layer
+        block = f"blocks.{layer}"
+        add_norm(specs, f"{block}.norm1", width)
+        add_layer(specs, f"{block}.attention.input", width, 3 * width, scale)
+        add_layer(specs, f"{block}.attention.output", width, width, small)
+        add_norm(specs, f"{block}.norm2", width)
+        add_layer(specs, f"{block}.feed.input", width, config.hidden, scale)
+        add_layer(specs, f"{block}.feed.output", config.hidden, width, small)
+    add_norm(specs, "norm", width)
+    if not config.tied:
+        specs.append(matrix("head.weight", vocabulary, width, scale))
+    return specs
+
+
+def normal_number(rng: mut Rng) -> float64:
+    """A number of the standard normal distribution."""
+    first = rng.unit()
+    second = rng.unit()
+    return math.sqrt(-2.0 * math.log(first)) * math.cos(2.0 * math.pi * second)
+
+
+def first_values(spec: Spec, rng: mut Rng) -> Array[float32]:
+    match spec.start:
+        case Start.Zero:
+            return Array[float32].zeros(spec.shape)
+        case Start.One:
+            return Array[float32].full(spec.shape, 1.0)
+        case Start.Normal(spread):
+            mut count = 1
+            for size in spec.shape:
+                count *= size
+            mut values: list[float32] = []
+            for _ in range(count):
+                invariant rng.is_valid()
+                values.append((normal_number(rng) * spread) as float32)
+            return Array[float32].from_list(values, spec.shape)
+
+
+public class Model:
+    public config: ModelConfig
+    public vocabulary: int64
+    public specs: list[Spec]
+    public weights: list[Array[float32]]
+
+    public spec def is_ready(self) -> bool:
+        """Whether the model has all the parameters that it needs."""
+        return self.config.is_valid() and len(self.weights) == parameter_total(
+            self.config.layers,
+            self.config.tied,
+        )
+
+    public def parameter_count(self) -> int64:
+        """How many numbers are learned."""
+        mut count = 0
+        for weight in self.weights:
+            count += weight.len()
+        return count
+
+    public def tensors(self, values: list[Array[float32]], prefix: str) -> list[Tensor]:
+        """Values with the names of the parameters."""
+        mut found: list[Tensor] = []
+        for i, spec in enumerate(self.specs):
+            found.append(Tensor(name=prefix + spec.name, values=values[i].clone()))
+        return found
+
+    public def forward(
+        self,
+        tape: mut Tape,
+        tokens: list[int64],
+        length: int64,
+        dropout: mut Dropout,
+    ) -> int64:
+        """Puts the parameters and the way to the scores of windows of this
+        length on an empty tape. Returns the place of the scores."""
+        requires tape.size() == 0
+        requires length >= 1 and self.is_ready()
+        ensures 0 <= result and result < tape.size()
+        ensures tape.size() >= len(self.weights)
+        layers = self.config.layers
+        for place in range(len(self.weights)):
+            invariant tape.size() == place
+            _ = tape.given(self.weights[place])
+        mut places: list[int64] = []
+        for i in range(len(tokens)):
+            places.append(i % length)
+        meanings = tape.gather(0, tokens.copy())
+        positions = tape.gather(1, places)
+        added = tape.add(meanings, positions)
+        mut x = drop(tape, added, dropout)
+        for layer in range(layers):
+            invariant 0 <= x and x < tape.size()
+            invariant tape.size() > len(self.weights)
+            invariant self.is_ready() and self.config.layers == layers
+            invariant length >= 1 and dropout.rng.is_valid()
+            x = self.block(tape, x, 2 + BLOCK * layer, length, dropout)
+        last = 2 + BLOCK * layers
+        normal = norm(tape, x, last)
+        return tape.product_turned(normal, 0 if self.config.tied else last + 2)
+
+    def block(
+        self,
+        tape: mut Tape,
+        input: int64,
+        first: int64,
+        length: int64,
+        dropout: mut Dropout,
+    ) -> int64:
+        """One layer of the transformer, whose parameters start at `first`."""
+        requires 0 <= input and input < tape.size()
+        requires 0 <= first and first + BLOCK <= tape.size() and first <= 1000
+        requires length >= 1 and self.config.is_valid()
+        ensures 0 <= result and result < tape.size()
+        ensures tape.size() > old(tape.size())
+        normal = norm(tape, input, first)
+        mixed = self.attention(tape, normal, first + 2, length)
+        some_mixed = drop(tape, mixed, dropout)
+        x = tape.add(input, some_mixed)
+        ready = norm(tape, x, first + 6)
+        wide = linear(tape, ready, first + 8)
+        active = tape.activate(wide, self.config.activation)
+        fed = linear(tape, active, first + 10)
+        some_fed = drop(tape, fed, dropout)
+        return tape.add(x, some_fed)
+
+    def attention(
+        self,
+        tape: mut Tape,
+        input: int64,
+        first: int64,
+        length: int64,
+    ) -> int64:
+        """Mixes the tokens of each window, by how well their keys fit the
+        query of a later one."""
+        requires 0 <= input and input < tape.size()
+        requires 0 <= first and first + 4 <= tape.size() and first <= 1010
+        requires length >= 1 and self.config.is_valid()
+        ensures 0 <= result and result < tape.size()
+        ensures tape.size() > old(tape.size())
+        width = self.config.width
+        heads = self.config.heads
+        all = linear(tape, input, first)
+        queries = head_columns(tape, all, 0, width, length, heads)
+        keys = head_columns(tape, all, width, width, length, heads)
+        values = head_columns(tape, all, 2 * width, width, length, heads)
+        fits = tape.product_turned(queries, keys)
+        size = (width // heads).to_float()
+        scaled = tape.scale(fits, (1.0 / math.sqrt(size)) as float32)
+        shares = tape.shares(scaled)
+        mixed = tape.product(shares, values)
+        joined = tape.join_heads(mixed)
+        return linear(tape, joined, first + 2)
+
+
+def linear(tape: mut Tape, input: int64, first: int64) -> int64:
+    """A matrix at `first` and the bias after it."""
+    requires 0 <= input and input < tape.size()
+    requires 0 <= first and first + 2 <= tape.size() and first <= 2000
+    ensures 0 <= result and result < tape.size()
+    ensures tape.size() > old(tape.size())
+    product = tape.product(input, first)
+    return tape.add_row(product, first + 1)
+
+
+def norm(tape: mut Tape, input: int64, first: int64) -> int64:
+    """Normalises rows, then scales and moves them by what was learned."""
+    requires 0 <= input and input < tape.size()
+    requires 0 <= first and first + 2 <= tape.size() and first <= 2000
+    ensures 0 <= result and result < tape.size()
+    ensures tape.size() > old(tape.size())
+    normal = tape.normalise(input)
+    scaled = tape.times_row(normal, first)
+    return tape.add_row(scaled, first + 1)
+
+
+def head_columns(
+    tape: mut Tape,
+    input: int64,
+    start: int64,
+    count: int64,
+    length: int64,
+    heads: int64,
+) -> int64:
+    """Some columns, cut into heads."""
+    requires 0 <= input and input < tape.size()
+    requires 0 <= start and start <= 1000000 and 0 <= count and count <= 1000000
+    requires length >= 1 and heads >= 1
+    ensures 0 <= result and result < tape.size()
+    ensures tape.size() > old(tape.size())
+    part = tape.columns(input, start, count)
+    return tape.split_heads(part, length, heads)
+
+
+public class Dropout:
+    """Sets some numbers to 0 while training."""
+    public chance: float64
+    public rng: Rng
+
+    def weights(mut self, shape: list[int64]) -> Array[float32]:
+        """0 for a number that is dropped, and for the others what makes up
+        for it."""
+        requires self.rng.is_valid()
+        ensures self.rng.is_valid()
+        kept = (1.0 / (1.0 - self.chance)) as float32
+        mut count = 1
+        for size in shape:
+            count *= size
+        mut values: list[float32] = []
+        for _ in range(count):
+            invariant self.rng.is_valid()
+            values.append(0.0 if self.rng.unit() < self.chance else kept)
+        return Array[float32].from_list(values, shape)
+
+
+public def no_dropout() -> Dropout:
+    return Dropout(chance=0.0, rng=stream(0, DROPOUT, 0))
+
+
+public def first_dropout(config: ModelConfig) -> int64:
+    """The state of the generator at the start of a run."""
+    return stream(config.seed, DROPOUT, 0).state
+
+
+public def dropout_at(chance: float64, state: int64) -> Dropout:
+    """Goes on from a state of the generator."""
+    ensures result.rng.is_valid()
+    return Dropout(chance=chance, rng=restored(state))
+
+
+def drop(tape: mut Tape, input: int64, dropout: mut Dropout) -> int64:
+    requires 0 <= input and input < tape.size()
+    ensures 0 <= result and result < tape.size()
+    ensures tape.size() >= old(tape.size())
+    if dropout.chance == 0.0:
+        return input
+    weights = dropout.weights(tape.value(input).shape())
+    return tape.weigh(input, weights)
+
+
+@trusted("load_config checks the ranges that new_model needs")
+public def first_model(config: Config, vocabulary: int64) -> Model:
+    """The model at the start of a run."""
+    ensures result.is_ready()
+    return new_model(config.model, vocabulary)
+
+
+public def new_model(config: ModelConfig, vocabulary: int64) -> Model:
+    """A model with its first values."""
+    requires config.is_valid()
+    ensures result.is_ready()
+    mut rng = stream(config.seed, WEIGHTS, 0)
+    specs = parameter_specs(config, vocabulary)
+    mut weights: list[Array[float32]] = []
+    for i in range(len(specs)):
+        invariant rng.is_valid() and len(weights) == i
+        weights.append(first_values(specs[i], rng))
+    return Model(
+        config=config.copied(),
+        vocabulary=vocabulary,
+        specs=specs,
+        weights=weights,
+    )

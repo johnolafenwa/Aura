@@ -1,0 +1,78 @@
+# Text that a model writes, and summaries of logs.
+corpus c.jsonl documents=80 seed=8
+prepare c.jsonl data shard_tokens=2000 validation=10
+write a.toml "[model]\nwidth = 16\nheads = 2\nlayers = 1\ncontext = 16\n[data]\npath = \"data\"\nbatch = 8\n[optimizer]\nrate = 0.02\n[schedule]\nsteps = 30\n[log]\nevery = 20\n"
+open a.toml a
+run
+sample tokens=30 temperature=0 top_k=0 top_p=1 seed=1 ""
+sample tokens=60 temperature=0 top_k=0 top_p=1 seed=1 "S"
+sample tokens=30 temperature=1 top_k=0 top_p=1 seed=1 "S"
+sample tokens=30 temperature=1 top_k=0 top_p=1 seed=1 "S"
+sample tokens=30 temperature=1 top_k=0 top_p=1 seed=2 "S"
+sample tokens=30 temperature=1 top_k=0 top_p=1 seed=2147483646 "S"
+sample tokens=80 temperature=0.5 top_k=0 top_p=1 seed=1 "S"
+sample tokens=30 temperature=10 top_k=0 top_p=1 seed=1 "S"
+sample tokens=30 temperature=1 top_k=1 top_p=1 seed=1 "S"
+sample tokens=30 temperature=1 top_k=3 top_p=1 seed=1 "S"
+sample tokens=30 temperature=1 top_k=9999999999 top_p=1 seed=1 "S"
+sample tokens=30 temperature=1 top_k=0 top_p=0 seed=1 "S"
+sample tokens=30 temperature=1 top_k=0 top_p=0.5 seed=1 "S"
+sample tokens=30 temperature=1.5 top_k=5 top_p=0.9 seed=4 "S"
+sample tokens=1 temperature=0 top_k=0 top_p=1 seed=1 "é"
+sample tokens=5 temperature=1 top_k=0 top_p=1 seed=1 "S very s"
+sample tokens=30 temperature=0 top_k=0 top_p=1 seed=1 "ZZ"
+sample tokens=300 temperature=0.0000000001 top_k=0 top_p=1 seed=1 "a"
+sample tokens=200 temperature=0.9 top_k=0 top_p=1 seed=9 "a"
+sample tokens=0 temperature=0 top_k=0 top_p=1 seed=1 "a"
+sample tokens=10001 temperature=0 top_k=0 top_p=1 seed=1 "a"
+sample tokens=30 temperature=10.1 top_k=0 top_p=1 seed=1 "a"
+sample tokens=30 temperature=1. top_k=0 top_p=1 seed=1 "a"
+sample tokens=30 temperature=.5 top_k=0 top_p=1 seed=1 "a"
+sample tokens=30 temperature=1e0 top_k=0 top_p=1 seed=1 "a"
+sample tokens=30 temperature=0 top_k=0 top_p=1.1 seed=1 "a"
+sample tokens=30 temperature=0 top_k=-1 top_p=1 seed=1 "a"
+sample tokens=30 temperature=0 top_k=0 top_p=1 seed=2147483647 "a"
+sample tokens=1 temperature=0 top_k=0 top_p=1 seed=0
+sample tokens=1 temperature=0 top_k=0 top_p=1 "a"
+sample seed=1 top_p=1 top_k=0 temperature=0 tokens=3 "a"
+sample
+state
+close
+sample tokens=30 temperature=0 top_k=0 top_p=1 seed=1 "a"
+# Logs.
+summary a
+write a/log.jsonl ""
+summary a
+write a/log.jsonl "{\"event\":\"start\"}\n"
+summary a
+write a/log.jsonl "{\"event\":\"start\"}"
+summary a
+write a/log.jsonl "{\"event\":\"start\"}\n{\"event\":\"st"
+summary a
+write a/log.jsonl "{\"event\":\"step\",\"step\":1,\"loss\":2}\n{\"event\":\"step\",\"step\":2,\"loss\":1.5}\n{\"event\":\"step\",\"step\":3,\"loss\":1.5}\n{\"event\":\"zeta\",\"step\":4}\n{\"event\":\"start\",\"step\":\"x\"}\n{\"event\":\"alpha\",\"step\":2.0}\n"
+summary a
+write a/log.jsonl "{\"event\":\"evaluation\",\"step\":1}\n"
+summary a
+write a/log.jsonl "{\"event\":\"evaluation\",\"step\":1,\"loss\":\"2\"}\n"
+summary a
+write a/log.jsonl "{\"event\":\"step\",\"loss\":2}\n"
+summary a
+write a/log.jsonl "{\"event\":\"x\"}\n"
+summary a
+write a/log.jsonl "{\"event\":1,\"step\":1}\n"
+summary a
+write a/log.jsonl "{\"step\":1}\n"
+summary a
+write a/log.jsonl "[]\n"
+summary a
+write a/log.jsonl "\n"
+summary a
+write a/log.jsonl "{\"event\":\"start\"}\n\n"
+summary a
+write a/log.jsonl "{\"event\":\"evaluation\",\"step\":7,\"loss\":-0.25}\n{\"event\":\"evaluation\",\"step\":8,\"loss\":1e3}\n"
+summary a
+write a/log.jsonl "{\"event\":\"step\",\"step\":-1,\"loss\":1}\n"
+summary a
+remove a/log.jsonl
+summary a
+summary none

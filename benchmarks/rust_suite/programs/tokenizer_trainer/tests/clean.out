@@ -1,0 +1,47 @@
+wrote raw.jsonl bytes=384
+clean read=13 bad=5 kept=6 short=1 long=0 letters=0 duplicate=1 near=0 chars=87
+| {"text":"Hello World\n\nSecond line\nthird"}
+| {"text":"zerowidthsoft\nnext"}
+| {"text":"tiny"}
+| {"text":"12345 67890 !!! ???"}
+| {"text":"last one counts"}
+| {"text":"a"}
+clean read=13 bad=5 kept=4 short=3 long=0 letters=1 duplicate=0 near=0 chars=93
+| {"text":"Hello World\n\nSecond line\nthird"}
+| {"text":"zerowidthsoft\nnext"}
+| {"text":"Hello World\n\nSecond line\nthird"}
+| {"text":"last one counts"}
+clean read=13 bad=5 kept=6 short=1 long=0 letters=0 duplicate=1 near=0 chars=87
+| {"text":"hello world\n\nsecond line\nthird"}
+| {"text":"zerowidthsoft\nnext"}
+| {"text":"tiny"}
+| {"text":"12345 67890 !!! ???"}
+| {"text":"last one counts"}
+| {"text":"a"}
+clean read=13 bad=5 kept=1 short=1 long=6 letters=0 duplicate=0 near=0 chars=1
+wrote case.jsonl bytes=91
+clean read=3 bad=0 kept=3 short=0 long=0 letters=0 duplicate=0 near=0 chars=39
+clean read=3 bad=0 kept=1 short=0 long=0 letters=0 duplicate=2 near=0 chars=13
+| {"text":"mixed case ÉÀ"}
+wrote near.jsonl bytes=500
+clean read=8 bad=0 kept=6 short=0 long=0 letters=0 duplicate=1 near=1 chars=283
+| {"text":"the quick brown fox jumps over the lazy dog while the cat sleeps on the warm mat near the old door"}
+| {"text":"the quick brown fox jumps over the lazy dog while a cat sleeps on the warm mat near the old door"}
+| {"text":"red green blue"}
+| {"text":"red green black"}
+| {"text":"one two three four five six"}
+| {"text":"one two three four five six seven"}
+clean read=8 bad=0 kept=7 short=0 long=0 letters=0 duplicate=1 near=0 chars=381
+clean read=8 bad=0 kept=5 short=0 long=0 letters=0 duplicate=1 near=2 chars=250
+clean read=8 bad=0 kept=5 short=0 long=0 letters=0 duplicate=1 near=2 chars=250
+clean read=8 bad=0 kept=7 short=0 long=0 letters=0 duplicate=1 near=0 chars=381
+clean read=8 bad=0 kept=5 short=3 long=0 letters=0 duplicate=0 near=0 chars=352
+| {"text":"the quick brown fox jumps over the lazy dog while the cat sleeps on the warm mat near the old door"}
+| {"text":"the quick brown fox jumps over the lazy dog while the cat sleeps on the warm mat near the old gate"}
+| {"text":"the quick brown fox jumps over the lazy dog while a cat sleeps on the warm mat near the old door"}
+| {"text":"one two three four five six"}
+| {"text":"one two three four five six seven"}
+wrote empty.jsonl bytes=0
+clean read=0 bad=0 kept=0 short=0 long=0 letters=0 duplicate=0 near=0 chars=0
+wrote bom.jsonl bytes=71
+clean read=3 bad=2 kept=1 short=0 long=0 letters=0 duplicate=0 near=0 chars=9

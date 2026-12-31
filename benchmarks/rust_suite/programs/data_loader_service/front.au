@@ -1,0 +1,81 @@
+# The address that everyone knows. It tells clients where their rank is served,
+# SPEC.md section 11.
+import net
+import sync
+from binary import number_at
+from faults import Fault
+from faults import new_fault
+from frames import ADDRESS
+from frames import BYE
+from frames import BYE_ANSWER
+from frames import Frame
+from frames import ROUTE
+from link import Arrival
+from link import Link
+from link import new_link
+from requests import received_text
+
+PAUSE = 20ms
+
+
+def answer(link: mut Link, frame: Frame, ranks: list[str]) -> Result[bool, Fault]:
+    """Answers one request, and tells whether the client may send another."""
+    if frame.kind == ROUTE:
+        if len(frame.payload) != 4:
+            return Result.Err(new_fault("request", "length"))
+        rank = number_at(frame.payload, 0, 4)
+        if rank < 0 or rank >= len(ranks):
+            return Result.Ok(link.refuse(new_fault("rank", f"{rank}"), false))
+        return Result.Ok(link.send(ADDRESS, ranks[rank].to_bytes()))
+    if frame.kind == BYE:
+        text = try received_text(frame.payload)
+        _ = link.send(BYE_ANSWER, text.to_bytes())
+        return Result.Ok(false)
+    return Result.Err(new_fault("state", "type"))
+
+
+def serve_client(link: mut Link, ranks: list[str]):
+    mut goes_on = true
+    while goes_on:
+        goes_on = false
+        match own link.receive():
+            case Arrival.Whole(frame):
+                match own answer(link, frame, ranks):
+                    case Result.Ok(more):
+                        goes_on = more
+                    case Result.Err(fault):
+                        _ = link.refuse(fault, true)
+            case Arrival.Broken(fault):
+                _ = link.refuse(fault, true)
+            case Arrival.Gone:
+                pass
+
+
+public def serve_front(
+    address: own str,
+    ranks: own list[str],
+    addresses: Queue[str],
+    stop: sync.AtomicBool,
+):
+    """Serves clients one after the other. Tells the real address, or closes the
+    queue if the address can't be used."""
+    match own net.listen(address):
+        case Result.Ok(found):
+            with listener = found:
+                match listener.local_addr():
+                    case Result.Ok(real):
+                        _ = addresses.put(real.clone())
+                    case Result.Err(_):
+                        addresses.close()
+                        return
+                while not stop.load():
+                    match own listener.accept(timeout=PAUSE):
+                        case Result.Ok(stream):
+                            mut link: Link = new_link(stream, stop)
+                            serve_client(link, ranks)
+                            link.finish()
+                            link.close()
+                        case Result.Err(_):
+                            pass
+        case Result.Err(_):
+            addresses.close()

@@ -1,0 +1,151 @@
+# Runs a script: one command on each line, SPEC.md section 13. This part has the commands
+# on the open run, and hands the others on.
+import math
+from arguments import Command
+from arguments import read_command
+from arguments import whole_number
+from evaluation import Evaluation
+from faults import Fault
+from faults import fault
+from faults import usage
+from files import file_command
+from files import is_file_command
+from inspect import inspect
+from inspect import is_inspection
+from jsontext import quoted
+from run_config import load_config
+from sampler import Options
+from sampler import Sample
+from trainer import Run
+from trainer import open_run
+
+
+public class Script:
+    root: str
+    # The open run, or none.
+    runs: list[Run]
+
+    public def execute(mut self, text: str):
+        """Runs all lines. A fault ends its command, not the script."""
+        for line in text.split("\n"):
+            if line == "" or line.starts_with("#"):
+                continue
+            match self.command(line):
+                case Result.Ok(lines):
+                    for found in lines:
+                        print(found)
+                case Result.Err(reason):
+                    self.print_lines()
+                    print(reason.text())
+                    if reason.code == "diverged":
+                        self.runs = []
+
+    def print_lines(mut self):
+        """Prints what a command that failed has added to the log."""
+        if not self.runs.is_empty():
+            for line in self.runs[0].take_lines():
+                print(line)
+
+    def command(mut self, line: str) -> Result[list[str], Fault]:
+        command = try read_command(line)
+        if is_file_command(command.name):
+            return file_command(self.root, command)
+        if is_inspection(command.name):
+            return inspect(self.root, command)
+        match command.name:
+            case "open":
+                return self.open(try command.fixed(2))
+            case "steps":
+                words = try command.fixed(1)
+                return self.train(try whole_number(words[0], 1, 1000000))
+            case "run":
+                _ = try command.fixed(0)
+                return self.train(1000000)
+            case "save":
+                _ = try command.fixed(0)
+                if self.runs.is_empty():
+                    return Result.Err(fault("closed", ""))
+                try self.runs[0].save()
+                return Result.Ok(self.runs[0].take_lines())
+            case "state":
+                _ = try command.fixed(0)
+                if self.runs.is_empty():
+                    return Result.Err(fault("closed", ""))
+                return Result.Ok([self.runs[0].state_line()])
+            case "evaluate":
+                _ = try command.fixed(0)
+                if self.runs.is_empty():
+                    return Result.Err(fault("closed", ""))
+                return Result.Ok([try evaluate(self.runs[0])])
+            case "sample":
+                return self.sample(command)
+            case "close":
+                _ = try command.fixed(0)
+                if self.runs.is_empty():
+                    return Result.Err(fault("closed", ""))
+                self.runs = []
+                return Result.Ok(["closed"])
+            case _:
+                return Result.Err(usage())
+
+    def open(mut self, words: list[str]) -> Result[list[str], Fault]:
+        self.runs = []
+        config = try load_config(f"{self.root}/{words[0]}")
+        mut opened = try open_run(self.root, config, words[1])
+        # The line of the start is in the log, but isn't shown.
+        _ = opened.run.take_lines()
+        step = opened.run.progress.step
+        text = f"opened step={step} skipped={opened.skipped}"
+        shown = "new" if opened.is_new else text
+        self.runs.append(opened.run)
+        return Result.Ok([shown])
+
+    def train(mut self, count: int64) -> Result[list[str], Fault]:
+        """Does steps until there are enough or the run is finished."""
+        if self.runs.is_empty():
+            return Result.Err(fault("closed", ""))
+        mut done = 0
+        while done == 0 or (done < count and not self.runs[0].progress.finished):
+            try self.runs[0].step()
+            done += 1
+        return Result.Ok(self.runs[0].take_lines())
+
+    def sample(self, command: Command) -> Result[list[str], Fault]:
+        names = ["tokens", "temperature", "top_k", "top_p", "seed"]
+        given = try command.named(0, names)
+        if not command.has_text:
+            return Result.Err(usage())
+        options = Options(
+            tokens=try given.whole("tokens", 1, 10000),
+            temperature=try given.real("temperature", 10.0),
+            top_k=try given.whole("top_k", 0, 9999999999),
+            top_p=try given.real("top_p", 1.0),
+            seed=try given.whole("seed", 0, 2147483646),
+        )
+        if self.runs.is_empty():
+            return Result.Err(fault("closed", ""))
+        found = try self.runs[0].write_sample(command.text, options)
+        return Result.Ok([sample_line(found)])
+
+
+def evaluate(run: Run) -> Result[str, Fault]:
+    """An evaluation that the run does not count."""
+    found = run.evaluation()
+    if found.tokens < 1:
+        return Result.Err(fault("data", "validation"))
+    if not math.is_finite(found.loss):
+        return Result.Err(fault("diverged", ""))
+    return Result.Ok(evaluation_text(found))
+
+
+def evaluation_text(found: Evaluation) -> str:
+    return f"loss={found.loss:.3f} accuracy={found.accuracy():.2f} tokens={found.tokens}"
+
+
+def sample_line(found: Sample) -> str:
+    end = "end" if found.is_ended else "length"
+    return f"{quoted(found.text)} tokens={found.tokens} stop={end}"
+
+
+public def new_script(root: str) -> Script:
+    return Script(root=root.clone(), runs=[])

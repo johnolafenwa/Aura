@@ -1,0 +1,112 @@
+# The characters that a model knows, SPEC.md section 4. A character's token is its
+# place among them, and one more token stands for the end of a document.
+import fs
+import json
+from faults import Fault
+from faults import fault
+from faults import stored
+from jsontext import parse_object
+from jsontext import quoted
+
+public LARGEST_VOCABULARY: int64 = 65535
+
+
+public class Vocabulary:
+    public characters: list[str]
+    places: dict[str, int64]
+
+    public def size(self) -> int64:
+        """The number of tokens, with the end."""
+        ensures result - 1 == len(self.characters)
+        return len(self.characters) + 1
+
+    public def end(self) -> int64:
+        ensures result == len(self.characters)
+        return len(self.characters)
+
+    public def encode(self, text: str) -> Result[list[int64], Fault]:
+        mut tokens: list[int64] = []
+        for character in text.chars():
+            match self.places.lookup(character):
+                case Lookup.Found(place):
+                    tokens.append(place)
+                case Lookup.Missing:
+                    return Result.Err(fault("character", f"U+{ord(character):04X}"))
+        return Result.Ok(tokens)
+
+    public def decode(self, tokens: list[int64]) -> str:
+        """The text of tokens. The end has none."""
+        mut parts: list[str] = []
+        for token in tokens:
+            if 0 <= token and token < len(self.characters):
+                parts.append(self.characters[token].clone())
+        return "".join(parts)
+
+
+public def new_vocabulary(characters: own list[str]) -> Vocabulary:
+    """A vocabulary of characters that are in order."""
+    requires len(characters) < LARGEST_VOCABULARY
+    mut places: dict[str, int64] = {}
+    for place, character in enumerate(characters):
+        places[character.clone()] = place
+    return Vocabulary(characters=characters, places=places)
+
+
+public def learn_vocabulary(documents: list[str]) -> Result[Vocabulary, Fault]:
+    """All characters of the documents."""
+    mut codes = set[int64]()
+    for document in documents:
+        for character in document.chars():
+            codes.add(ord(character))
+    characters = [chr(code) for code in sorted(codes)]
+    if len(characters) >= LARGEST_VOCABULARY:
+        return Result.Err(fault("corpus", "vocabulary"))
+    return Result.Ok(new_vocabulary(characters))
+
+
+public def write_vocabulary(
+    path: str,
+    vocabulary: Vocabulary,
+) -> Result[None, Fault]:
+    characters = ",".join([quoted(item) for item in vocabulary.characters])
+    text = f"{{\"characters\":[{characters}]}}"
+    return stored(fs.write_string(path, text), path)
+
+
+public def read_vocabulary(path: str, size: int64) -> Result[Vocabulary, Fault]:
+    """Reads a vocabulary, which must have this size."""
+    requires 1 <= size and size <= LARGEST_VOCABULARY
+    data = try stored(fs.read_bytes(path), path)
+    match own parse_object(data):
+        case dict[str, json.Value] as fields:
+            mut found = fields
+            match own found.remove("characters"):
+                case Lookup.Found(value):
+                    characters = try read_characters(value)
+                    if len(found) != 0 or len(characters) != size - 1:
+                        return Result.Err(fault("vocabulary", ""))
+                    return Result.Ok(new_vocabulary(characters))
+                case Lookup.Missing:
+                    return Result.Err(fault("vocabulary", ""))
+        case None:
+            return Result.Err(fault("vocabulary", ""))
+
+
+def read_characters(value: own json.Value) -> Result[list[str], Fault]:
+    """Single characters in ascending order."""
+    mut found: list[str] = []
+    match own json.into_array(value):
+        case list[json.Value] as items:
+            mut before = -1
+            for item in own items:
+                match own json.into_string(item):
+                    case str as text:
+                        if text.len() != 1 or ord(text) <= before:
+                            return Result.Err(fault("vocabulary", ""))
+                        before = ord(text)
+                        found.append(text)
+                    case None:
+                        return Result.Err(fault("vocabulary", ""))
+            return Result.Ok(found)
+        case None:
+            return Result.Err(fault("vocabulary", ""))

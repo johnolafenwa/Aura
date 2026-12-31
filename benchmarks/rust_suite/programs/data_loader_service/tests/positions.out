@@ -1,0 +1,359 @@
+> vocab v.txt 4242 800
+800 ddc74573
+> make tiny tok code 21 2 3 v.txt
+2 6 f455d954
+> write c.json {"seed":5,"vocab":"v.txt","datasets":[{"manifest":"tiny.json","epochs":4}],"sequence":32,"batch":2,"buffer":4}
+110 a4e7728d
+> config c.json
+5da4f3bf5f550086 1 1 802
+> serve
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+329 268eae2b
+> join a 0 p.json
+welcome {"batch":0,"end":801,"fingerprint":"5da4f3bf5f550086","padding":800,"rank":0,"ranks":1,"rows":2,"sequence":32,"vocabulary":802,"workers":1}
+> next a 2 0
+batch 0 worker 0 rows 2 be29659f
+batch 1 worker 0 rows 2 96e8ea5d
+> stats a
+stats {"batches":2,"datasets":[{"damaged":[],"epoch":0,"long":0,"name":"tiny","samples":3,"shards":2,"short":0,"tokens":188}],"fill":"1.0000","padding":0,"rows":4,"truncated":0}
+> leave a
+> write p.json {"batch":"0","fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+331 0e87216d
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":1.5,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+331 00d5131e
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":1,"lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+312 8049fbe8
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":{},"rank":0,"turn":0}
+73 9a23621d
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[1],"rank":0,"turn":0}
+74 ea4977e2
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[true],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+332 b9622be6
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0.5],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+331 45eced53
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":null,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+332 4ce4295b
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":0,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+325 f651b983
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":"","finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+329 9575526e
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[""],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+331 aca97acc
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":["0.0.0.0"],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+338 dcb7971d
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":["0.0.0.0.x"],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+340 6b1da0c9
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":["0.0.0.0.0000000000001"],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+352 1eb19c64
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":["0.0.0.0.1 "],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+341 eae8e6d3
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"0","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+330 02f3fdc7
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"0.0 ","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+333 05e45122
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":["0.0"],"ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+334 12353277
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":["0"],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+332 3fcc1b7e
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":["0.broken"],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+339 2a947670
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":["x.size"],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+337 2821a5be
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":1,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+325 ab6679f3
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":"1","generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+331 96fa4a38
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0}],"truncated":0}],"rank":0,"turn":0}
+318 f4599510
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"truncated":0}],"rank":0,"turn":0}
+170 88c2af20
+> join a 0 p.json
+error: position form (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"0000000000000000","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+329 5446c10c
+> join a 0 p.json
+error: position fingerprint (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":1,"turn":0}
+329 e70071eb
+> join a 0 p.json
+error: position rank (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":1,"turn":9}
+329 36c2caa2
+> join a 0 p.json
+error: position rank (fatal)
+> leave a
+> write p.json {"batch":-1,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+330 5b41eb8c
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":1}
+329 3f959f6a
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":-1}
+330 181ea5c8
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[],"rank":0,"turn":0}
+73 171717ce
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+328 ef76ced9
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0,0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+331 7e7756aa
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[],"truncated":0}],"rank":0,"turn":0}
+183 c8fc35dc
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":0,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+329 296956c9
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":-1,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+330 c1faf87f
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":-1,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+330 44781171
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":["0.0.0.0.1","0.0.0.0.1"],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+352 988bc710
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":["1.0.0.0.1"],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+340 3d148cab
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":["0.2.0.0.1"],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+340 c7c16ff2
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":["0.0.0.0.0"],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+340 c52c93b5
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":["0.0.0.0.17 0.0.1.0.16"],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+352 0e237b69
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":-1,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+330 411dee24
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":0,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+329 445d8c94
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":2147483647,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+338 fdbd72fe
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-2,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+329 a65d8ba5
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":0,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+328 662dfdab
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":3,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+329 8ac00545
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":-1}],"truncated":0}],"rank":0,"turn":0}
+330 0bccf0a5
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"2.0","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+332 5200c59f
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"0.0 0.0 0.0 0.0 0.0","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+348 67bdfb0c
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":["2.size"],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+337 f1a6be68
+> join a 0 p.json
+error: position state (fatal)
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":["0.0.9.0.1"],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+340 4d8eecc2
+> join a 0 p.json
+welcome {"batch":0,"end":801,"fingerprint":"5da4f3bf5f550086","padding":800,"rank":0,"ranks":1,"rows":2,"sequence":32,"vocabulary":802,"workers":1}
+> next a 2 0
+error: position state
+> stats a
+stats {"batches":0,"datasets":[{"damaged":[],"epoch":0,"long":0,"name":"tiny","samples":0,"shards":0,"short":0,"tokens":0}],"fill":"0.0000","padding":0,"rows":0,"truncated":0}
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":["0.0.0.90000.1"],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+344 2598730f
+> join a 0 p.json
+welcome {"batch":0,"end":801,"fingerprint":"5da4f3bf5f550086","padding":800,"rank":0,"ranks":1,"rows":2,"sequence":32,"vocabulary":802,"workers":1}
+> next a 2 0
+error: position state
+> stats a
+stats {"batches":0,"datasets":[{"damaged":[],"epoch":0,"long":0,"name":"tiny","samples":0,"shards":0,"short":0,"tokens":0}],"fill":"0.0000","padding":0,"rows":0,"truncated":0}
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"0.0 1.3","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+336 8031d0b8
+> join a 0 p.json
+welcome {"batch":0,"end":801,"fingerprint":"5da4f3bf5f550086","padding":800,"rank":0,"ranks":1,"rows":2,"sequence":32,"vocabulary":802,"workers":1}
+> next a 2 0
+error: position state
+> stats a
+stats {"batches":0,"datasets":[{"damaged":[],"epoch":0,"long":0,"name":"tiny","samples":0,"shards":0,"short":0,"tokens":0}],"fill":"0.0000","padding":0,"rows":0,"truncated":0}
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":1,"sample":3,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+328 b730c23c
+> join a 0 p.json
+welcome {"batch":0,"end":801,"fingerprint":"5da4f3bf5f550086","padding":800,"rank":0,"ranks":1,"rows":2,"sequence":32,"vocabulary":802,"workers":1}
+> next a 2 0
+error: position state
+> stats a
+stats {"batches":0,"datasets":[{"damaged":[],"epoch":0,"long":0,"name":"tiny","samples":0,"shards":0,"short":0,"tokens":0}],"fill":"0.0000","padding":0,"rows":0,"truncated":0}
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":["0.0.0.0.5 0.1.2.2.9"],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":["1.size"],"buffer":"1.1","ended":false,"epoch":2,"generator":9,"given":1,"long":0,"opened":1,"sample":2,"samples":7,"shards":5,"short":0,"tokens":100}],"truncated":0}],"rank":0,"turn":0}
+362 dbb96ccb
+> join a 0 p.json
+welcome {"batch":0,"end":801,"fingerprint":"5da4f3bf5f550086","padding":800,"rank":0,"ranks":1,"rows":2,"sequence":32,"vocabulary":802,"workers":1}
+> next a 9 0
+batch 0 worker 0 rows 2 d0b5ebda
+batch 1 worker 0 rows 2 0c233e1a
+batch 2 worker 0 rows 2 f1740fec
+batch 3 worker 0 rows 2 eb41ba55
+batch 4 worker 0 rows 2 9a596c57
+batch 5 worker 0 rows 2 f6daa27e
+batch 6 worker 0 rows 2 0be2d318
+batch 7 worker 0 rows 2 c68b6ec1
+batch 8 worker 0 rows 2 2f61c5f2
+> stats a
+stats {"batches":9,"datasets":[{"damaged":["tiny-00001.tar size"],"epoch":3,"long":0,"name":"tiny","samples":14,"shards":8,"short":0,"tokens":663}],"fill":"0.9688","padding":18,"rows":18,"truncated":0}
+> position a 1 q.json
+position 39b7fcb4
+> leave a
+> write p.json {"batch":1000,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":0,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+332 fa657cf0
+> join a 0 p.json
+welcome {"batch":1000,"end":801,"fingerprint":"5da4f3bf5f550086","padding":800,"rank":0,"ranks":1,"rows":2,"sequence":32,"vocabulary":802,"workers":1}
+> next a 1 1000
+batch 1000 worker 0 rows 2 a64b6748
+> next a 1 0
+error: flow received
+> leave a
+> write p.json {"batch":0,"fingerprint":"5da4f3bf5f550086","lanes":[{"credits":[0],"done":[],"finished":false,"mixer":5,"open":[],"padding":0,"rows":0,"sources":[{"bad":[],"buffer":"","ended":false,"epoch":9,"generator":9,"given":0,"long":0,"opened":0,"sample":-1,"samples":0,"shards":0,"short":0,"tokens":0}],"truncated":0}],"rank":0,"turn":0}
+329 a80787d0
+> join a 0 p.json
+welcome {"batch":0,"end":801,"fingerprint":"5da4f3bf5f550086","padding":800,"rank":0,"ranks":1,"rows":2,"sequence":32,"vocabulary":802,"workers":1}
+> next a 2 0
+batch 0 worker 0 rows 2 be29659f
+batch 1 worker 0 rows 2 96e8ea5d
+> stats a
+stats {"batches":2,"datasets":[{"damaged":[],"epoch":9,"long":0,"name":"tiny","samples":3,"shards":2,"short":0,"tokens":188}],"fill":"1.0000","padding":0,"rows":4,"truncated":0}
+> leave a
+> stop

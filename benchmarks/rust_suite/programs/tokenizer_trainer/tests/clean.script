@@ -1,0 +1,28 @@
+# Normalisation, the filters and duplicates (SPEC.md section 5).
+write raw.jsonl "{\"text\": \"  Hello\\t\\tWorld  \\r\\n\\r\\n\\r\\n\\n  Second\\u00a0line\\u2028third  \"}\n{\"text\": \"\\u0007\\ufeffzero\\u200bwidth\\u00adsoft\\u0085next\"}\n\n\r\n{\"text\": \"tiny\"}\n{\"text\": 5}\nnot json\n{\"title\": \"no text\"}\n{\"text\": \"12345 67890 !!! ???\"}\n{\"text\": \"Hello World\\n\\nSecond line\\nthird\"}\n{\"text\": \"MiXeD CaSe ÉÀ\", \"text\": \"last one counts\"}\n{\"text\": \"\\ud800\"}\n{\"text\": \"a\"} \n[1, 2]\n{\"text\": \"\"}"
+clean raw.jsonl out.jsonl
+show out.jsonl
+clean raw.jsonl out.jsonl min_chars=5 max_chars=30 min_letters=600 dedup=none
+show out.jsonl
+clean raw.jsonl out.jsonl dedup=exact lowercase=yes
+show out.jsonl
+clean raw.jsonl out.jsonl max_chars=1
+write case.jsonl "{\"text\": \"MiXeD CaSe ÉÀ\"}\n{\"text\": \"mixed case ÉÀ\"}\n{\"text\":\"Mixed  Case \\u00c9\\u00c0\"}"
+clean case.jsonl out.jsonl
+clean case.jsonl out.jsonl lowercase=yes
+show out.jsonl
+# Near duplicates: one word changed in twenty, and a short text that is the same but for one word.
+write near.jsonl "{\"text\": \"the quick brown fox jumps over the lazy dog while the cat sleeps on the warm mat near the old door\"}\n{\"text\": \"the quick brown fox jumps over the lazy dog while the cat sleeps on the warm mat near the old gate\"}\n{\"text\": \"the quick brown fox jumps over the lazy dog while a cat sleeps on the warm mat near the old door\"}\n{\"text\": \"red green blue\"}\n{\"text\": \"red green blue\\n\"}\n{\"text\": \"red green black\"}\n{\"text\": \"one two three four five six\"}\n{\"text\": \"one two three four five six seven\"}"
+clean near.jsonl out.jsonl
+show out.jsonl
+clean near.jsonl out.jsonl threshold=100
+clean near.jsonl out.jsonl threshold=50
+clean near.jsonl out.jsonl threshold=1
+clean near.jsonl out.jsonl dedup=exact
+clean near.jsonl near.jsonl dedup=none min_chars=20
+show near.jsonl
+write empty.jsonl ""
+clean empty.jsonl out.jsonl
+show out.jsonl
+write bom.jsonl "\xef\xbb\xbf{\"text\": \"with a mark\"}\n{\"text\": \"bad \xff byte\"}\n{\"text\": \"deep [[[[\"}"
+clean bom.jsonl out.jsonl

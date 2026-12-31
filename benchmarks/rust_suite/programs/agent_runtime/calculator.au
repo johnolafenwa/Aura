@@ -1,0 +1,213 @@
+# The calculator: reads a sum and works it out on the way, SPEC.md section 8.
+import math
+from faults import Problem
+from faults import problem
+from letters import digits_end
+from letters import is_digit
+from letters import is_space
+from letters import name_end
+from letters import starts_name
+from letters import text_of
+from values import Entry
+from values import Value
+from values import find
+from values import rounded
+
+MOST_DEPTH = 50
+MOST_POWER = 64.0
+# From here on every float is whole.
+WHOLE_LIMIT = 4503599627370496.0
+# Stands for the end of the text.
+END: uint8 = 0
+OPEN: uint8 = 40
+CLOSE: uint8 = 41
+COMMA: uint8 = 44
+POINT: uint8 = 46
+
+
+public def calculate_text(text: str, variables: list[Entry]) -> Result[Value, Problem]:
+    """The value of a sum that is given as text."""
+    mut reader = Calculator(data=text.to_bytes(), at=0, depth=0)
+    found = try reader.sum(variables)
+    _ = reader.next()
+    if reader.at < len(reader.data):
+        return Result.Err(reader.syntax())
+    number = rounded(found)
+    if number is None:
+        return Result.Err(fault("number"))
+    return Result.Ok(Value.Float(number))
+
+
+def fault(detail: str) -> Problem:
+    return problem("calc", detail)
+
+
+class Calculator:
+    data: list[uint8]
+    at: int64
+    # How many factors are open.
+    depth: int64
+    invariant 0 <= self.at and self.at <= len(self.data)
+
+    public def syntax(self) -> Problem:
+        return fault(f"syntax at {self.at}")
+
+    public def next(mut self) -> uint8:
+        """The next byte that is not white space, which is not taken."""
+        while self.at < len(self.data) and is_space(self.data[self.at]):
+            invariant 0 <= self.at and self.at <= len(self.data)
+            self.at += 1
+        if self.at >= len(self.data):
+            return END
+        return self.data[self.at]
+
+    public def step(mut self):
+        """Takes a byte."""
+        if self.at < len(self.data):
+            self.at += 1
+
+    public def sum(mut self, variables: list[Entry]) -> Result[float64, Problem]:
+        mut left = try self.product(variables)
+        while true:
+            invariant 0 <= self.at and self.at <= len(self.data)
+            match own self.next():
+                case 43:
+                    self.step()
+                    left += try self.product(variables)
+                case 45:
+                    self.step()
+                    left -= try self.product(variables)
+                case _:
+                    return Result.Ok(left)
+
+    public def product(mut self, variables: list[Entry]) -> Result[float64, Problem]:
+        mut left = try self.factor(variables)
+        while true:
+            invariant 0 <= self.at and self.at <= len(self.data)
+            match own self.next():
+                case 42:
+                    self.step()
+                    left *= try self.factor(variables)
+                case 47:
+                    self.step()
+                    left = left / (try self.factor(variables))
+                case 37:
+                    self.step()
+                    right = try self.factor(variables)
+                    left -= floor(left / right) * right
+                case _:
+                    return Result.Ok(left)
+
+    public def factor(mut self, variables: list[Entry]) -> Result[float64, Problem]:
+        if self.depth >= MOST_DEPTH:
+            return Result.Err(fault("depth"))
+        self.depth += 1
+        mut value = 0.0
+        if self.next() == 45:
+            self.step()
+            value = -(try self.factor(variables))
+        else:
+            value = try self.atom(variables)
+            if self.next() == 94:
+                self.step()
+                value = try power(value, try self.factor(variables))
+        self.depth -= 1
+        return Result.Ok(value)
+
+    public def atom(mut self, variables: list[Entry]) -> Result[float64, Problem]:
+        first = self.next()
+        if is_digit(first):
+            return self.number()
+        if starts_name(first):
+            start = self.at
+            self.at = name_end(self.data, start)
+            name = text_of(self.data[start:self.at])
+            if self.next() == OPEN:
+                return self.call(name, variables)
+            return variable(name, variables)
+        if first != OPEN:
+            return Result.Err(self.syntax())
+        self.step()
+        value = try self.sum(variables)
+        try self.close()
+        return Result.Ok(value)
+
+    public def number(mut self) -> Result[float64, Problem]:
+        start = self.at
+        self.at = digits_end(self.data, start)
+        if self.at < len(self.data) and self.data[self.at] == POINT:
+            self.step()
+            if self.at >= len(self.data) or not is_digit(self.data[self.at]):
+                return Result.Err(self.syntax())
+            self.at = digits_end(self.data, self.at)
+        text = text_of(self.data[start:self.at])
+        return Result.Ok(parse_float64(text).unwrap_or(math.inf))
+
+    public def close(mut self) -> Result[None, Problem]:
+        if self.next() != CLOSE:
+            return Result.Err(self.syntax())
+        self.step()
+        return Result.Ok(None)
+
+    public def call(
+        mut self,
+        name: str,
+        variables: list[Entry],
+    ) -> Result[float64, Problem]:
+        """The value of a function. The reader is at the bracket."""
+        match name:
+            case "sqrt" | "abs" | "floor" | "ceil" | "round" | "min" | "max":
+                pass
+            case _:
+                return Result.Err(fault(f"unknown {name}"))
+        self.step()
+        first = try self.sum(variables)
+        mut best = first
+        mut count = 1
+        while self.next() == COMMA:
+            invariant 0 <= self.at and self.at <= len(self.data)
+            self.step()
+            other = try self.sum(variables)
+            if (name == "min" and other < best) or (name == "max" and other > best):
+                best = other
+            count += 1
+        try self.close()
+        if name == "min" or name == "max":
+            return Result.Ok(best)
+        if count != 1:
+            return Result.Err(fault(f"arguments of {name}"))
+        return Result.Ok(
+            match name:
+                case "sqrt": math.sqrt(first) if first >= 0.0 else math.nan
+                case "abs": abs(first)
+                case "floor": floor(first)
+                case "ceil": 0.0 - floor(-first)
+                case _: floor(first + 0.5)
+        )
+
+
+def floor(number: float64) -> float64:
+    """The whole number below. A large float has no fraction to lose."""
+    if not (abs(number) < WHOLE_LIMIT):
+        return number
+    return math.floor(number).to_float()
+
+
+def variable(name: str, variables: list[Entry]) -> Result[float64, Problem]:
+    at = find(variables, name)
+    if at is None:
+        return Result.Err(fault(f"unknown {name}"))
+    return match variables[at].value:
+        case Value.Int(number): Result.Ok(number.to_float())
+        case Value.Float(number): Result.Ok(number)
+        case _: Result.Err(fault(f"unknown {name}"))
+
+
+def power(base: float64, exponent: float64) -> Result[float64, Problem]:
+    """`^`, by multiplying as often as the exponent says."""
+    if not (abs(exponent) <= MOST_POWER and exponent == floor(exponent)):
+        return Result.Err(fault("exponent"))
+    mut result = 1.0
+    for _ in range(math.trunc(abs(exponent))):
+        result *= base
+    return Result.Ok(1.0 / result if exponent < 0.0 else result)

@@ -1,0 +1,92 @@
+# The FNV-1a hash, the CRC-32 and little-endian numbers, SPEC.md sections 2
+# and 10.
+
+FNV_START: uint64 = 0xcbf29ce484222325
+FNV_PRIME: uint64 = 0x100000001b3
+
+
+public class Fnv:
+    """A 64-bit FNV-1a hash that bytes are fed to bit by bit."""
+    public state: uint64
+
+    public def add_byte(mut self, byte: uint8):
+        self.state = (self.state ^ (byte as uint64)).wrapping_mul(FNV_PRIME)
+
+    public def add(mut self, data: list[uint8]):
+        for byte in data:
+            self.state = (self.state ^ (byte as uint64)).wrapping_mul(FNV_PRIME)
+
+    public def add_u32(mut self, value: int64):
+        """Four bytes, the low one first."""
+        requires 0 <= value and value <= 4294967295
+        mut rest = value
+        for _ in range(4):
+            self.add_byte((rest & 255) as uint8)
+            rest = rest >> 8
+
+    public def hex(self) -> str:
+        return hex16(self.state)
+
+
+public def new_fnv() -> Fnv:
+    return Fnv(state=FNV_START)
+
+
+public def fnv_of(data: list[uint8]) -> uint64:
+    mut hash = new_fnv()
+    hash.add(data)
+    return hash.state
+
+
+public def hex16(value: uint64) -> str:
+    """Sixteen lowercase hex digits."""
+    return f"{value:016x}"
+
+
+def crc_table() -> list[uint32]:
+    ensures len(result) == 256
+    mut table: list[uint32] = []
+    for byte in range(256):
+        invariant len(table) == byte
+        mut value = byte as uint32
+        for _ in range(8):
+            if value & 1 == 1:
+                value = (value >> 1) ^ 0xEDB88320
+            else:
+                value = value >> 1
+        table.append(value)
+    return table
+
+
+CRC_TABLE: list[uint32] = crc_table()
+
+
+public def crc32(data: list[uint8], end: int64) -> int64:
+    """The CRC-32 of the first `end` bytes."""
+    requires 0 <= end and end <= len(data)
+    ensures 0 <= result and result <= 4294967295
+    mut state: uint32 = 0xFFFFFFFF
+    for i in range(end):
+        state = (state >> 8) ^ CRC_TABLE[
+            ((state ^ (data[i] as uint32)) & 0xFF) as int64
+        ]
+    return (state ^ 0xFFFFFFFF) as int64
+
+
+public def append_u32(data: mut list[uint8], value: int64):
+    """Four bytes, the low one first."""
+    requires 0 <= value and value <= 4294967295
+    data.append((value & 255) as uint8)
+    data.append(((value >> 8) & 255) as uint8)
+    data.append(((value >> 16) & 255) as uint8)
+    data.append(((value >> 24) & 255) as uint8)
+
+
+public def u32_at(data: list[uint8], at: int64) -> int64:
+    requires 0 <= at and at + 4 <= len(data)
+    ensures 0 <= result and result <= 4294967295
+    return (
+        (data[at] as int64) + (data[at + 1] as int64) * 256 + (
+            data[at + 2] as int64
+        ) * 65536 + (data[at + 3] as int64) * 16777216
+    )

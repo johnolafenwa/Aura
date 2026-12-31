@@ -1,0 +1,71 @@
+# Id files: the token ids of each document of a corpus, with a CRC-32 at the
+# end, SPEC.md section 10.
+from faults import Fault
+from hashing import append_u32, crc32, u32_at
+
+MAGIC = "ATID"
+public HEADER: int64 = 16
+
+
+public def ids_file(
+    vocabulary_size: int64,
+    documents: list[list[int64]],
+) -> list[uint8]:
+    """Ids and counts stay below 2^32 (ids below 2^31), so the masks below
+    change nothing."""
+    mut out: list[uint8] = MAGIC.to_bytes()
+    append_u32(out, 1)
+    append_u32(out, vocabulary_size & 0xFFFFFFFF)
+    append_u32(out, len(documents) & 0xFFFFFFFF)
+    for ids in documents:
+        append_u32(out, len(ids) & 0xFFFFFFFF)
+        for id in ids:
+            append_u32(out, id & 0xFFFFFFFF)
+    check = crc32(out, len(out))
+    append_u32(out, check)
+    return out
+
+
+public class IdsFile:
+    public vocabulary_size: int64
+    public documents: list[list[int64]]
+
+
+public def read_ids_file(
+    data: list[uint8],
+    vocabulary_size: int64,
+) -> Result[IdsFile, Fault]:
+    """The documents of an id file, checked in the order of SPEC.md section 11."""
+    size = len(data)
+    if size < HEADER + 4:
+        return Result.Err(Fault.Format)
+    if data[0:4] != MAGIC.to_bytes() or u32_at(data, 4) != 1:
+        return Result.Err(Fault.Format)
+    end = size - 4
+    if crc32(data, end) != u32_at(data, end):
+        return Result.Err(Fault.Corrupt)
+    stored_size = u32_at(data, 8)
+    count = u32_at(data, 12)
+    mut documents: list[list[int64]] = []
+    mut at = HEADER
+    for _ in range(count):
+        if at + 4 > end:
+            return Result.Err(Fault.Format)
+        length = u32_at(data, at)
+        at += 4
+        if length > (end - at) // 4:
+            return Result.Err(Fault.Format)
+        mut ids: list[int64] = []
+        for _position in range(length):
+            ids.append(u32_at(data, at))
+            at += 4
+        documents.append(ids)
+    if at != end:
+        return Result.Err(Fault.Format)
+    if stored_size != vocabulary_size:
+        return Result.Err(Fault.Mismatch)
+    for ids in documents:
+        for id in ids:
+            if id >= vocabulary_size:
+                return Result.Err(Fault.Id)
+    return Result.Ok(IdsFile(vocabulary_size=stored_size, documents=documents))

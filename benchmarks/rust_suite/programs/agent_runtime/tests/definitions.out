@@ -1,0 +1,134 @@
+error: line 3: duplicate m
+error: line 4: syntax
+error: line 5: range chunk
+error: line 6: range seed
+error: line 7: unknown name nope
+error: line 8: unknown name lst
+error: line 9: syntax
+error: line 11: duplicate read_file
+error: line 12: duplicate delegate
+error: line 14: duplicate t
+error: line 15: schema $
+error: line 16: schema $
+error: line 17: schema $
+error: line 18: schema $.propertys
+error: line 19: schema $.properties.a.minimum
+error: line 20: schema $.properties.a.minLength
+error: line 21: schema $.properties.a.minimum
+error: line 22: schema $.items.items
+error: line 23: schema $.required
+error: line 24: schema $.additionalProperties
+error: line 25: schema $.description
+error: line 26: schema $.enum
+error: line 27: schema $.items
+error: line 28: expression divide
+error: line 29: unknown name x
+error: line 30: unknown name call
+error: line 31: syntax
+error: line 32: syntax
+{"additionalProperties":false,"description":"all of it","properties":{"l":{"items":{"properties":{"d":{"default":[1],"type":"any"},"k":{"type":"boolean"}},"required":["k"],"type":"object"},"maxItems":2,"minItems":1,"type":"array"},"n":{"maximum":5,"minimum":2,"type":"integer"},"o":{"default":{"z":1},"type":"object"},"r":{"default":1,"minimum":0.5,"type":"number"},"s":{"enum":["ab","éé","abc","x"],"maxLength":3,"minLength":2,"type":"string"}},"required":["n","s"],"type":"object"}
+{"additionalProperties":false,"properties":{"lines":{"default":2000,"maximum":2000,"minimum":1,"type":"integer"},"path":{"type":"string"},"start":{"default":1,"minimum":1,"type":"integer"}},"required":["path"],"type":"object"}
+{"additionalProperties":false,"properties":{"args":{"default":{},"type":"object"},"plan":{"type":"string"}},"required":["plan"],"type":"object"}
+error: line 43: unknown tool nope
+{"type":"object"}
+{"additionalProperties":false,"properties":{"mode":{"default":"replace","enum":["create","replace","append"],"type":"string"},"path":{"type":"string"},"text":{"type":"string"}},"required":["path","text"],"type":"object"}
+{"additionalProperties":false,"properties":{"match":{"default":"**","type":"string"},"path":{"default":".","type":"string"}},"required":[],"type":"object"}
+{"additionalProperties":false,"properties":{"ignore_case":{"default":false,"type":"boolean"},"limit":{"default":100,"maximum":1000,"minimum":1,"type":"integer"},"match":{"default":"**","type":"string"},"path":{"default":".","type":"string"},"pattern":{"minLength":1,"type":"string"}},"required":["pattern"],"type":"object"}
+{"additionalProperties":false,"properties":{"patch":{"type":"string"}},"required":["patch"],"type":"object"}
+{"additionalProperties":false,"properties":{"expression":{"type":"string"},"vars":{"default":{},"type":"object"}},"required":["expression"],"type":"object"}
+{"additionalProperties":false,"properties":{"key":{"type":"string"}},"required":["key"],"type":"object"}
+{"additionalProperties":false,"properties":{"key":{"type":"string"},"value":{"type":"any"}},"required":["key","value"],"type":"object"}
+{"additionalProperties":false,"properties":{"by":{"default":1,"type":"integer"},"key":{"type":"string"}},"required":["key"],"type":"object"}
+{"additionalProperties":false,"properties":{"key":{"type":"string"}},"required":["key"],"type":"object"}
+{"additionalProperties":false,"properties":{"limit":{"default":100,"maximum":1000,"minimum":1,"type":"integer"},"prefix":{"default":"","type":"string"}},"required":[],"type":"object"}
+error: line 45: missing model
+error: line 46: unknown model x
+error: line 47: unknown tool u
+error: line 48: unknown plan p
+error: line 49: unknown tool pick
+error: line 50: range turns
+error: line 51: range clip
+error: line 52: syntax
+error: line 53: syntax
+error: line 55: duplicate a
+error: line 56: unknown agent b
+error: line 57: duplicate x
+error: line 58: syntax
+error: line 59: type x
+error: line 60: expression divide
+error: line 61: unknown name y
+error: line 62: duplicate x
+error: line 63: duplicate s
+error: line 64: duplicate s
+error: line 65: range lanes
+error: line 66: unknown name j
+error: line 67: unknown tool nope
+error: line 68: unknown plan nope
+error: line 69: unknown step s
+error: line 70: unknown step q
+error: line 71: unknown step q
+error: line 72: unknown name index
+error: line 73: unknown step r
+error: line 74: unknown name error
+error: line 75: unknown agent zz
+error: line 76: syntax
+error: line 77: syntax
+error: line 78: syntax
+error: line 79: range timeout
+error: line 80: range factor
+error: line 81: syntax
+error: line 82: range parallel
+error: line 83: syntax
+error: line 84: range time
+error: line 85: unknown name zz
+error: line 86: syntax
+error: line 87: cycle
+error: line 88: cycle
+error: line 89: syntax
+error: line 90: syntax
+error: line 92: duplicate p
+r1 done time=0 steps=0 tokens=0 records=3 state=d6622496f4bff776
+  result [3,null,1,[3,5]]
+error: line 93: arguments type a
+error: line 93: arguments unknown c
+error: line 93: expression type
+error: line 93: unknown plan q
+error: line 93: duplicate run r1
+error: line 93: range seed
+error: line 94: range stop
+error: line 94: unknown name x
+r2 done time=0 steps=0 tokens=0 records=3 state=924746da5d91a709
+  result [3,[1],2,[3,5]]
+error: line 94: arguments type a
+error: line 94: arguments type f
+c1 done time=5 steps=1 tokens=0 records=4 state=02d258ffc039a0a4
+  result {"n":2,"o":{"z":1},"r":1,"s":"ab"}
+c2 done time=0 steps=0 tokens=0 records=4 state=d87692cf11dcfd72
+  result "$.n: less than 2"
+c3 done time=0 steps=0 tokens=0 records=4 state=fe7f7a8724c5dbb5
+  result "$.s: missing"
+c4 done time=0 steps=0 tokens=0 records=4 state=772409adb4e69792
+  result "$.n: expected integer"
+c5 done time=0 steps=0 tokens=0 records=4 state=a6285212ac484e15
+  result "$.s: shorter than 2"
+c6 done time=0 steps=0 tokens=0 records=4 state=259997c51d7d7096
+  result "$.s: not a choice"
+c7 done time=0 steps=0 tokens=0 records=4 state=259997c51d7d7096
+  result "$.s: not a choice"
+c8 done time=0 steps=0 tokens=0 records=4 state=83f74f49905a5211
+  result "$.r: less than 0.5"
+c9 done time=0 steps=0 tokens=0 records=4 state=89f396d5f08f7435
+  result "$.l: fewer than 1 items"
+c10 done time=0 steps=0 tokens=0 records=4 state=69be904a802854c0
+  result "$.l: more than 2 items"
+c11 done time=0 steps=0 tokens=0 records=4 state=7037d6e501adb78a
+  result "$.l[1].k: missing"
+c12 done time=0 steps=0 tokens=0 records=4 state=3054947f8d58ae1e
+  result "$.l[1].k: expected boolean"
+c13 done time=0 steps=0 tokens=0 records=4 state=990597a0d5220b61
+  result "$.q: unknown"
+c14 done time=5 steps=1 tokens=0 records=4 state=5c6688832d402790
+  result {"l":[{"d":[1],"k":true,"x":5}],"n":3,"o":{"z":1},"r":2.5,"s":"ab"}
+c15 done time=0 steps=0 tokens=0 records=4 state=afa0d245352a7692
+  result "$.o: expected object"
+runs=17 records=66 tools=2 models=0 chunks=0 tokens=0

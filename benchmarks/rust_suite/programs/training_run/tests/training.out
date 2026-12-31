@@ -1,0 +1,284 @@
+documents=60 bytes=8245 hash=5be441a8fd4b7925
+vocabulary=43 train=54/6393 validation=6/810
+train-00000.tok documents=6 tokens=982 hash=ac31d29bf6131fd6
+train-00001.tok documents=7 tokens=1013 hash=301bba371f85452d
+train-00002.tok documents=8 tokens=910 hash=05c8d994ecc3df50
+train-00003.tok documents=8 tokens=932 hash=4e8abfe9f955afdb
+train-00004.tok documents=9 tokens=1043 hash=346af8cfd4e1d9a3
+train-00005.tok documents=9 tokens=900 hash=d7f04956a483fac6
+train-00006.tok documents=7 tokens=613 hash=2258e91a4312e786
+validation-00000.tok documents=6 tokens=810 hash=5d29b9763f309c8f
+error: closed
+error: closed
+error: closed
+error: closed
+error: closed
+error: closed
+error: closed
+bytes=229
+new
+step=0 epoch=0 position=0 dropout=1804328958 tokens=0 clipped=0 evaluations=0 best=- best_step=0 best_checkpoint=0 bad=0 finished=false
+loss=3.782 accuracy=0.00 tokens=64
+checkpoints config.toml log.jsonl
+-
+none
+{"epoch":0,"event":"step","loss":3.773,"norm":0.82,"rate":0.00333333,"step":1,"tokens":64}
+{"epoch":0,"event":"step","loss":3.689,"norm":0.66,"rate":0.00992338,"step":4,"tokens":256}
+{"accuracy":0.05,"event":"evaluation","improved":true,"loss":3.591,"perplexity":36.3,"step":5}
+{"event":"checkpoint","kept":[5],"step":5}
+step=7 epoch=0 position=56 dropout=1804328958 tokens=448 clipped=0 evaluations=1 best=3.591 best_step=5 best_checkpoint=5 bad=0 finished=false
+{"epoch":0,"event":"step","loss":3.540,"norm":0.66,"rate":0.00821186,"step":8,"tokens":512}
+{"accuracy":0.19,"event":"evaluation","improved":true,"loss":3.390,"perplexity":29.7,"step":10}
+{"event":"checkpoint","kept":[5,10],"step":10}
+{"epoch":0,"event":"step","loss":3.395,"norm":0.56,"rate":0.00508479,"step":12,"tokens":768}
+loss=3.305 accuracy=0.19 tokens=64
+{"accuracy":0.19,"event":"evaluation","improved":true,"loss":3.292,"perplexity":26.9,"step":15}
+{"event":"checkpoint","kept":[10,15],"step":15}
+{"epoch":0,"event":"step","loss":3.320,"norm":0.52,"rate":0.00217446,"step":16,"tokens":1024}
+{"epoch":0,"event":"step","loss":3.270,"norm":0.63,"rate":0.00100000,"step":20,"tokens":1280}
+{"accuracy":0.19,"event":"evaluation","improved":true,"loss":3.262,"perplexity":26.1,"step":20}
+{"event":"stop","reason":"steps","step":20}
+{"event":"checkpoint","kept":[15,20],"step":20}
+step=20 epoch=0 position=160 dropout=1804328958 tokens=1280 clipped=0 evaluations=4 best=3.262 best_step=20 best_checkpoint=20 bad=0 finished=true
+error: finished
+error: finished
+loss=3.262 accuracy=0.19 tokens=64
+{"event":"checkpoint","kept":[15,20],"step":20}
+closed
+error: closed
+step-00000015 step-00000020
+step=15 good
+step=20 good
+{"event":"start","parameters":1296,"steps":20,"train_windows":795,"validation_windows":101}
+{"epoch":0,"event":"step","loss":3.773,"norm":0.82,"rate":0.00333333,"step":1,"tokens":64}
+{"epoch":0,"event":"step","loss":3.689,"norm":0.66,"rate":0.00992338,"step":4,"tokens":256}
+{"accuracy":0.05,"event":"evaluation","improved":true,"loss":3.591,"perplexity":36.3,"step":5}
+{"event":"checkpoint","kept":[5],"step":5}
+{"epoch":0,"event":"step","loss":3.540,"norm":0.66,"rate":0.00821186,"step":8,"tokens":512}
+{"accuracy":0.19,"event":"evaluation","improved":true,"loss":3.390,"perplexity":29.7,"step":10}
+{"event":"checkpoint","kept":[5,10],"step":10}
+{"epoch":0,"event":"step","loss":3.395,"norm":0.56,"rate":0.00508479,"step":12,"tokens":768}
+{"accuracy":0.19,"event":"evaluation","improved":true,"loss":3.292,"perplexity":26.9,"step":15}
+{"event":"checkpoint","kept":[10,15],"step":15}
+{"epoch":0,"event":"step","loss":3.320,"norm":0.52,"rate":0.00217446,"step":16,"tokens":1024}
+{"epoch":0,"event":"step","loss":3.270,"norm":0.63,"rate":0.00100000,"step":20,"tokens":1280}
+{"accuracy":0.19,"event":"evaluation","improved":true,"loss":3.262,"perplexity":26.1,"step":20}
+{"event":"stop","reason":"steps","step":20}
+{"event":"checkpoint","kept":[15,20],"step":20}
+{"event":"checkpoint","kept":[15,20],"step":20}
+events=17 partial=0 checkpoint=5 evaluation=4 start=1 step=6 stop=1
+step first=1:3.773 last=20:3.270 lowest=20:3.270
+evaluation first=5:3.591 last=20:3.262 lowest=20:3.262
+opened step=20 skipped=0
+step=20 epoch=0 position=160 dropout=1804328958 tokens=1280 clipped=0 evaluations=4 best=3.262 best_step=20 best_checkpoint=20 bad=0 finished=true
+error: finished
+closed
+bytes=243
+new
+{"epoch":0,"event":"step","loss":3.769,"norm":0.90,"rate":0.15000000,"step":1,"tokens":32}
+{"accuracy":0.05,"event":"evaluation","improved":true,"loss":3.704,"perplexity":40.6,"step":1}
+{"event":"checkpoint","kept":[1],"step":1}
+{"accuracy":0.07,"event":"evaluation","improved":true,"loss":3.471,"perplexity":32.2,"step":2}
+{"event":"checkpoint","kept":[1,2],"step":2}
+{"accuracy":0.19,"event":"evaluation","improved":true,"loss":3.366,"perplexity":29.0,"step":3}
+{"event":"checkpoint","kept":[2,3],"step":3}
+{"accuracy":0.19,"event":"evaluation","improved":true,"loss":3.366,"perplexity":29.0,"step":4}
+{"event":"checkpoint","kept":[3,4],"step":4}
+{"accuracy":0.06,"event":"evaluation","improved":true,"loss":3.319,"perplexity":27.6,"step":5}
+{"event":"checkpoint","kept":[4,5],"step":5}
+{"accuracy":0.06,"event":"evaluation","improved":true,"loss":3.291,"perplexity":26.9,"step":6}
+{"event":"checkpoint","kept":[5,6],"step":6}
+{"accuracy":0.06,"event":"evaluation","improved":false,"loss":3.297,"perplexity":27.0,"step":7}
+{"event":"checkpoint","kept":[6,7],"step":7}
+{"accuracy":0.06,"event":"evaluation","improved":false,"loss":3.329,"perplexity":27.9,"step":8}
+{"event":"checkpoint","kept":[6,7,8],"step":8}
+{"accuracy":0.06,"event":"evaluation","improved":false,"loss":3.322,"perplexity":27.7,"step":9}
+{"event":"checkpoint","kept":[6,8,9],"step":9}
+{"accuracy":0.19,"event":"evaluation","improved":false,"loss":3.299,"perplexity":27.1,"step":10}
+{"event":"checkpoint","kept":[6,9,10],"step":10}
+{"accuracy":0.19,"event":"evaluation","improved":true,"loss":3.266,"perplexity":26.2,"step":11}
+{"event":"checkpoint","kept":[10,11],"step":11}
+{"accuracy":0.19,"event":"evaluation","improved":true,"loss":3.230,"perplexity":25.3,"step":12}
+{"event":"checkpoint","kept":[11,12],"step":12}
+{"accuracy":0.19,"event":"evaluation","improved":true,"loss":3.227,"perplexity":25.2,"step":13}
+{"event":"checkpoint","kept":[12,13],"step":13}
+{"accuracy":0.19,"event":"evaluation","improved":true,"loss":3.197,"perplexity":24.5,"step":14}
+{"event":"checkpoint","kept":[13,14],"step":14}
+{"accuracy":0.19,"event":"evaluation","improved":true,"loss":3.177,"perplexity":24.0,"step":15}
+{"event":"checkpoint","kept":[14,15],"step":15}
+{"accuracy":0.19,"event":"evaluation","improved":false,"loss":3.183,"perplexity":24.1,"step":16}
+{"event":"checkpoint","kept":[15,16],"step":16}
+{"accuracy":0.19,"event":"evaluation","improved":false,"loss":3.193,"perplexity":24.4,"step":17}
+{"event":"checkpoint","kept":[15,16,17],"step":17}
+{"accuracy":0.19,"event":"evaluation","improved":false,"loss":3.185,"perplexity":24.2,"step":18}
+{"event":"checkpoint","kept":[15,17,18],"step":18}
+{"accuracy":0.19,"event":"evaluation","improved":false,"loss":3.210,"perplexity":24.8,"step":19}
+{"event":"checkpoint","kept":[15,18,19],"step":19}
+{"accuracy":0.19,"event":"evaluation","improved":false,"loss":3.209,"perplexity":24.7,"step":20}
+{"event":"checkpoint","kept":[15,19,20],"step":20}
+{"accuracy":0.19,"event":"evaluation","improved":false,"loss":3.206,"perplexity":24.7,"step":21}
+{"event":"stop","reason":"patience","step":21}
+{"event":"checkpoint","kept":[15,20,21],"step":21}
+step=21 epoch=0 position=84 dropout=1804328958 tokens=672 clipped=0 evaluations=21 best=3.177 best_step=15 best_checkpoint=15 bad=6 finished=true
+closed
+step=15 good
+step=20 good
+step=21 good
+opened step=21 skipped=0
+error: finished
+events=45 partial=0 checkpoint=21 evaluation=21 start=1 step=1 stop=1
+step first=1:3.769 last=1:3.769 lowest=1:3.769
+evaluation first=1:3.704 last=21:3.206 lowest=15:3.177
+bytes=193
+new
+{"epoch":0,"event":"step","loss":3.769,"norm":0.90,"rate":0.00939711,"step":1,"tokens":32}
+{"epoch":0,"event":"step","loss":3.738,"norm":0.79,"rate":0.00775000,"step":2,"tokens":64}
+{"epoch":0,"event":"step","loss":3.686,"norm":0.95,"rate":0.00550000,"step":3,"tokens":96}
+{"epoch":0,"event":"step","loss":3.663,"norm":0.87,"rate":0.00325000,"step":4,"tokens":128}
+{"accuracy":0.04,"event":"evaluation","improved":true,"loss":3.666,"perplexity":39.1,"step":4}
+{"epoch":0,"event":"step","loss":3.680,"norm":0.75,"rate":0.00160289,"step":5,"tokens":160}
+{"epoch":0,"event":"step","loss":3.668,"norm":0.81,"rate":0.00100000,"step":6,"tokens":192}
+{"accuracy":0.04,"event":"evaluation","improved":false,"loss":3.655,"perplexity":38.7,"step":6}
+{"event":"stop","reason":"steps","step":6}
+{"event":"checkpoint","kept":[6],"step":6}
+step=6 epoch=0 position=24 dropout=1804328958 tokens=192 clipped=0 evaluations=2 best=3.666 best_step=4 best_checkpoint=0 bad=1 finished=true
+bytes=193
+new
+{"epoch":0,"event":"step","loss":3.769,"norm":0.90,"rate":0.00550000,"step":1,"tokens":32}
+{"accuracy":0.04,"event":"evaluation","improved":true,"loss":3.747,"perplexity":42.4,"step":1}
+{"epoch":0,"event":"step","loss":3.749,"norm":0.82,"rate":0.00100000,"step":2,"tokens":64}
+{"accuracy":0.04,"event":"evaluation","improved":false,"loss":3.742,"perplexity":42.2,"step":2}
+{"event":"stop","reason":"steps","step":2}
+{"event":"checkpoint","kept":[2],"step":2}
+step=2 epoch=0 position=8 dropout=1804328958 tokens=64 clipped=0 evaluations=2 best=3.747 best_step=1 best_checkpoint=0 bad=1 finished=true
+bytes=195
+new
+{"epoch":0,"event":"step","loss":3.766,"norm":0.66,"rate":0.00914058,"step":1,"tokens":168}
+{"accuracy":0.06,"event":"evaluation","improved":true,"loss":3.694,"perplexity":40.2,"step":2}
+{"accuracy":0.05,"event":"evaluation","improved":true,"loss":3.664,"perplexity":39.0,"step":4}
+{"epoch":0,"event":"step","loss":3.675,"norm":0.55,"rate":0.00100000,"step":5,"tokens":840}
+{"accuracy":0.06,"event":"evaluation","improved":true,"loss":3.659,"perplexity":38.8,"step":5}
+{"event":"stop","reason":"steps","step":5}
+{"event":"checkpoint","kept":[5],"step":5}
+step=5 epoch=0 position=105 dropout=17635166 tokens=840 clipped=0 evaluations=3 best=3.659 best_step=5 best_checkpoint=5 bad=0 finished=true
+loss=3.659 accuracy=0.06 tokens=808
+[model]
+width = 8
+heads = 2
+layers = 1
+context = 8
+hidden = 32
+activation = "gelu"
+tied = true
+dropout = 0.3
+scale = 0.02
+seed = 1
+
+[data]
+path = "data"
+batch = 7
+accumulate = 3
+seed = 1
+
+[optimizer]
+rate = 0.01
+beta1 = 0.9
+beta2 = 0.999
+epsilon = 0.00000001
+decay = 0.01
+clip = 1.0
+undecayed = ["bias", "norm", "positions"]
+
+[schedule]
+shape = "cosine"
+steps = 5
+warmup = 0
+floor = 0.1
+
+[evaluation]
+every = 2
+batches = 0
+patience = 0
+margin = 0.0
+
+[checkpoints]
+every = 0
+keep = 2
+
+[log]
+every = 5
+events=8 partial=0 checkpoint=1 evaluation=3 start=1 step=2 stop=1
+step first=1:3.766 last=5:3.675 lowest=5:3.675
+evaluation first=2:3.694 last=5:3.659 lowest=5:3.659
+bytes=143
+new
+loss=3.766 accuracy=0.01 tokens=808
+{"epoch":0,"event":"step","loss":3.769,"norm":0.90,"rate":0.00775000,"step":1,"tokens":32}
+{"epoch":0,"event":"step","loss":3.743,"norm":0.80,"rate":0.00325000,"step":2,"tokens":64}
+{"epoch":0,"event":"step","loss":3.713,"norm":1.00,"rate":0.00100000,"step":3,"tokens":96}
+{"event":"stop","reason":"steps","step":3}
+{"event":"checkpoint","kept":[3],"step":3}
+step=3 epoch=0 position=12 dropout=1804328958 tokens=96 clipped=1 evaluations=0 best=- best_step=0 best_checkpoint=0 bad=0 finished=true
+step-00000003
+events=6 partial=0 checkpoint=1 start=1 step=3 stop=1
+step first=1:3.769 last=3:3.713 lowest=3:3.713
+bytes=213
+new
+{"epoch":0,"event":"step","loss":3.769,"norm":0.90,"rate":130.00000000,"step":1,"tokens":32}
+{"event":"checkpoint","kept":[4],"step":4}
+{"event":"diverged","step":6}
+error: diverged: step 6
+error: closed
+{"event":"start","parameters":1296,"steps":60,"train_windows":795,"validation_windows":101}
+{"epoch":0,"event":"step","loss":3.769,"norm":0.90,"rate":130.00000000,"step":1,"tokens":32}
+{"event":"checkpoint","kept":[4],"step":4}
+{"event":"diverged","step":6}
+opened step=4 skipped=0
+step=4 epoch=0 position=16 dropout=1804328958 tokens=128 clipped=3 evaluations=0 best=- best_step=0 best_checkpoint=0 bad=0 finished=false
+events=3 partial=0 checkpoint=1 start=1 step=1
+step first=1:3.769 last=1:3.769 lowest=1:3.769
+step=4 good
+vocabulary=43 train=60/7203 validation=0/0
+train-00000.tok documents=6 tokens=982 hash=ac31d29bf6131fd6
+train-00001.tok documents=6 tokens=905 hash=59d5c0faac5e8476
+train-00002.tok documents=8 tokens=952 hash=d6c10b33dbdb6bb0
+train-00003.tok documents=8 tokens=967 hash=9939259c3add095a
+train-00004.tok documents=8 tokens=911 hash=263d0faf7df82c66
+train-00005.tok documents=9 tokens=978 hash=ca6880593c378847
+train-00006.tok documents=9 tokens=942 hash=c136a3151cfd0ff2
+train-00007.tok documents=6 tokens=566 hash=d0dcf489e12169a5
+bytes=128
+new
+error: data: validation
+{"epoch":0,"event":"step","loss":3.769,"norm":0.98,"rate":0.00550000,"step":1,"tokens":32}
+{"epoch":0,"event":"step","loss":3.745,"norm":0.98,"rate":0.00100000,"step":2,"tokens":64}
+{"event":"stop","reason":"steps","step":2}
+{"event":"checkpoint","kept":[2],"step":2}
+bytes=152
+error: data: validation
+error: closed
+error: io: n2
+documents=3 bytes=488 hash=5fa52dc4960ad7c9
+vocabulary=37 train=2/277 validation=1/153
+train-00000.tok documents=1 tokens=145 hash=5e6c17199bd10372
+train-00001.tok documents=1 tokens=132 hash=e25e37f41b446104
+validation-00000.tok documents=1 tokens=153 hash=bbcc23652e241ed1
+bytes=169
+new
+0:0 0:7 0:6 0:5 0:1 0:9 0:0 0:4 0:2 0:16 0:17 0:3 0:14 0:8
+0:13 0:10 0:12 0:11 0:13 0:15 1:7 1:11 1:2 1:4 1:14 1:0 1:5 1:6
+0:26 1:13 1:12 1:3 1:9 1:10 1:8 1:15 1:1 0:7 0:12 0:14 0:5 0:4
+1:5 0:9 0:10 0:0 0:3 0:13 0:17 0:6 0:2 0:1 0:15 0:8 0:16 0:11
+{"epoch":0,"event":"step","loss":3.605,"norm":0.63,"rate":0.00984667,"step":1,"tokens":104}
+{"epoch":0,"event":"step","loss":3.580,"norm":0.73,"rate":0.00939711,"step":2,"tokens":208}
+{"epoch":1,"event":"step","loss":3.498,"norm":0.55,"rate":0.00775000,"step":4,"tokens":416}
+{"epoch":2,"event":"step","loss":3.435,"norm":0.58,"rate":0.00550000,"step":6,"tokens":624}
+{"accuracy":0.16,"event":"evaluation","improved":true,"loss":3.422,"perplexity":30.6,"step":6}
+{"epoch":3,"event":"step","loss":3.391,"norm":0.64,"rate":0.00325000,"step":8,"tokens":832}
+{"epoch":3,"event":"step","loss":3.368,"norm":0.56,"rate":0.00160289,"step":10,"tokens":1040}
+{"epoch":4,"event":"step","loss":3.360,"norm":0.57,"rate":0.00100000,"step":12,"tokens":1248}
+{"accuracy":0.18,"event":"evaluation","improved":true,"loss":3.365,"perplexity":28.9,"step":12}
+{"event":"stop","reason":"steps","step":12}
+{"event":"checkpoint","kept":[12],"step":12}
+step=12 epoch=4 position=20 dropout=1804328958 tokens=1248 clipped=0 evaluations=2 best=3.365 best_step=12 best_checkpoint=12 bad=0 finished=true
+closed

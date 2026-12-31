@@ -1,0 +1,33 @@
+# What can go wrong, as a code and a detail, SPEC.md section 2.
+
+
+public class Fault:
+    public code: str
+    public detail: str
+
+    public def text(self) -> str:
+        return f"{self.code} {self.detail}"
+
+    public def copied(self) -> Fault:
+        return Fault(code=self.code.clone(), detail=self.detail.clone())
+
+
+public def new_fault(code: str, detail: str) -> Fault:
+    return Fault(code=code.clone(), detail=detail.clone())
+
+
+public def shard_fault(file: str, reason: str) -> Fault:
+    """A shard that is damaged in one of the ways of `DAMAGE`."""
+    return Fault(code="shard", detail=f"{file}: {reason}")
+
+
+# The ways in which a shard can be damaged, in the order of the checks.
+public DAMAGE: list[str] = [
+    "missing",
+    "size",
+    "checksum",
+    "truncated",
+    "header",
+    "format",
+    "samples",
+]

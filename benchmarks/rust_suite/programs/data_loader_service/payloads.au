@@ -1,0 +1,136 @@
+# The payload of a batch: its rows as they go over the wire, SPEC.md section 10.
+from binary import append_number
+from binary import append_u16
+from binary import crc_text
+from binary import number_at
+from rows import Row
+
+# The numbers before the rows.
+public BATCH_HEAD: int64 = 20
+
+
+public class Body:
+    """The rows of a batch as bytes, and what is counted about them."""
+    public rows: int64
+    public padding: int64
+    public data: list[uint8]
+
+
+public def batch_body(rows: list[Row], length: int64, padding: uint16) -> Body:
+    """All tokens, then all segments, then all mask bits."""
+    mut data: list[uint8] = []
+    mut empty = 0
+    for row in rows:
+        for token in row.tokens:
+            append_u16(data, token)
+        for _ in range(length - len(row.tokens)):
+            append_u16(data, padding)
+            empty += 1
+    for row in rows:
+        for segment in row.segments:
+            append_u16(data, segment)
+        for _ in range(length - len(row.segments)):
+            append_u16(data, 0)
+    mut bits = Bits(data=data, open=0, count=0)
+    for row in rows:
+        invariant 0 <= bits.count and bits.count < 8
+        invariant 0 <= bits.open and bits.open <= 255
+        for flag in row.mask:
+            invariant 0 <= bits.count and bits.count < 8
+            invariant 0 <= bits.open and bits.open <= 255
+            bits.add(flag)
+        for _ in range(length - len(row.mask)):
+            invariant 0 <= bits.count and bits.count < 8
+            invariant 0 <= bits.open and bits.open <= 255
+            bits.add(false)
+    return Body(rows=len(rows), padding=empty, data=bits.finish())
+
+
+class Bits:
+    """Adds bits to bytes, from the lowest one of each."""
+    data: list[uint8]
+    open: int64
+    count: int64
+    invariant 0 <= self.count and self.count < 8
+    invariant 0 <= self.open and self.open <= 255
+
+    public def add(mut self, flag: bool):
+        if flag:
+            self.open = (self.open | 1 << self.count) & 255
+        if self.count == 7:
+            self.data.append(self.open as uint8)
+            self.open = 0
+            self.count = 0
+        else:
+            self.count += 1
+
+    public def finish(own self) -> list[uint8]:
+        """Fills the last byte with zeros."""
+        last = self.open as uint8
+        is_open = self.count > 0
+        mut data = self.data
+        if is_open:
+            data.append(last)
+        return data
+
+
+public def batch_payload(
+    number: int64,
+    worker: int64,
+    sequence: int64,
+    body: own Body,
+) -> list[uint8]:
+    """The whole payload of a `batch` frame."""
+    mut data: list[uint8] = []
+    append_number(data, number, 8)
+    append_number(data, body.rows, 4)
+    append_number(data, sequence, 4)
+    append_u16(data, worker as uint16)
+    append_u16(data, 0)
+    data.extend(body.data)
+    return data
+
+
+public def batch_number(payload: list[uint8]) -> int64:
+    """The number of a batch, or -1 for a payload that is too short."""
+    if len(payload) < BATCH_HEAD:
+        return -1
+    return number_at(payload, 0, 7)
+
+
+public def batch_line(payload: list[uint8]) -> str:
+    """What scripts print of a batch."""
+    if len(payload) < BATCH_HEAD:
+        return "batch"
+    rows = number_at(payload, 8, 4)
+    worker = number_at(payload, 16, 2)
+    start = f"batch {number_at(payload, 0, 7)} worker {worker} rows {rows}"
+    return f"{start} {crc_text(payload)}"
+
+
+def pair_at(data: list[uint8], at: int64) -> int64:
+    """A number of two bytes."""
+    high = data[at + 1] as int64
+    return high << 8 | data[at] as int64
+
+
+public def row_lines(payload: list[uint8]) -> list[str]:
+    """The rows of a batch as text: tokens, segments and mask."""
+    mut lines: list[str] = []
+    if len(payload) < BATCH_HEAD:
+        return lines
+    rows = number_at(payload, 8, 4)
+    length = number_at(payload, 12, 4)
+    places = rows * length
+    for row in range(rows):
+        mut tokens: list[str] = []
+        mut segments: list[str] = []
+        mut mask: list[str] = []
+        for i in range(row * length, (row + 1) * length):
+            tokens.append(f"{pair_at(payload, BATCH_HEAD + 2 * i)}")
+            segments.append(f"{pair_at(payload, BATCH_HEAD + 2 * (places + i))}")
+            bits = payload[BATCH_HEAD + 4 * places + i // 8] as int64
+            mask.append(f"{bits >> (i % 8) & 1}")
+        joined = f"{" ".join(tokens)} | {" ".join(segments)} | {"".join(mask)}"
+        lines.append(joined)
+    return lines

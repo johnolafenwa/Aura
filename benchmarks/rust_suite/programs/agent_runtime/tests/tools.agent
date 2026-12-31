@@ -1,0 +1,67 @@
+# The built-in tools, one call at a time.
+model none { };
+file "docs/a.md" "one\ntwo Two\nthree"; file "docs/b.md" <<B
+Alpha two
+beta
+
+TWO two
+B;
+file "docs/sub/c.txt" "two\n"; file "docs/empty.md" ""; file "secret/key.txt" "two\n"; file "docs/hidden.md" "two\n";
+file "../x" "a"; file "/x" "a"; file "a\\b" "a"; file "" "a"; file "docs" "a"; file "docs/a.md/x" "a"; file "." "a"; file "a//./b/../c.txt" "ok\n";
+show file "a/c.txt"; show file "a/b"; show file "docs"; show file "x/../docs//b.md"; remove "nothing"; remove "a"; remove "a/c.txt"; remove "a/c.txt";
+agent all { model none; tools read_file, write_file, list_files, search, calc, apply_patch, table_get, table_set, table_add, table_delete, table_scan;
+  deny read "**hidden*"; allow read "docs/**"; allow read "out/*"; allow write "out/**"; allow write "docs/?.md"; allow write "docs/new/**"; allow write "docs/sub/*"; allow table "k*"; deny table "**"; };
+plan read(a: object) agent all { step s: call read_file a error error; return s; };
+run read {a: {path: "docs/a.md"}} as a1; run read {a: {path: "docs/a.md", start: 2, lines: 1}} as a2; run read {a: {path: "docs/./x/../a.md", start: 3}} as a3;
+run read {a: {path: "docs/a.md", start: 4}} as a4; run read {a: {path: "docs/none"}} as a5; run read {a: {path: "docs/sub"}} as a6; run read {a: {path: "docs/hidden.md"}} as a7;
+run read {a: {path: "secret/key.txt"}} as a8; run read {a: {path: "docs/../../x"}} as a9; run read {a: {path: "docs/empty.md"}} as a10; run read {a: {}} as a11; run read {a: {path: "docs/a.md", start: 0}} as a12;
+run read {a: {path: "docs/a.md", lines: 2001}} as a13; run read {a: {path: "docs/a.md", end: 1}} as a14; run read {a: {path: "/docs/a.md"}} as a15;
+plan write(a: object) agent all { step s: call write_file a error error; return s; };
+run write {a: {path: "out/w.txt", text: "é1\n"}} as w1; run write {a: {path: "out/w.txt", text: "2\n", mode: "append"}} as w2; run write {a: {path: "out/w.txt", text: "3\n", mode: "create"}} as w3;
+run write {a: {path: "out/w.txt/x", text: "3\n"}} as w4; run write {a: {path: "out", text: "3\n"}} as w5; run write {a: {path: "out/d/e/f", text: "", mode: "create"}} as w6; run write {a: {path: "out/d/e", text: "x"}} as w7;
+run write {a: {path: "out/d/e", text: "x", mode: "create"}} as w8; run write {a: {path: "out/n", text: "x", mode: "append"}} as w9; run write {a: {path: "out/n", text: "x", mode: "add"}} as w10; show file "out/w.txt"; show file "out/d/e/f";
+plan list(a: object = {}) agent all { step s: call list_files a error error; return s; };
+run list {} as l1; run list {a: {path: "docs", match: "docs/*"}} as l2; run list {a: {path: "docs/", match: "**.md"}} as l3; run list {a: {path: "docs/a.md"}} as l4; run list {a: {path: "docs/hidden.md"}} as l5;
+run list {a: {path: "no"}} as l6; run list {a: {path: ".."}} as l7; run list {a: {match: "docs/?.*"}} as l8; run list {a: {match: "**/c.txt"}} as l9; run list {a: {match: "*c.txt"}} as l10; run list {a: {match: "docs***a.md"}} as l11;
+plan find(a: object) agent all { step s: call search a error error; return s; };
+run find {a: {pattern: "two"}} as f1; run find {a: {pattern: "two", ignore_case: true, limit: 2}} as f2; run find {a: {pattern: "TWO", path: "docs/b.md"}} as f3; run find {a: {pattern: ""}} as f4; run find {a: {pattern: "zz"}} as f5; run find {a: {pattern: "a", path: "none"}} as f6;
+file "docs/long.md" "x{{1}}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaéaaaaaaaaaaaaaaaaaaaa";
+run find {a: {pattern: "{{\"{\" + \"{\"}}1"}} as f7;
+plan calc(e: str, v: object = {}) agent all { step s: call calc {expression: e, vars: v} error error.detail; return s; };
+run calc {e: "1 + 2 * 3 - 4 / 8"} as c1; run calc {e: "2 ^ 3 ^ 2"} as c2; run calc {e: "-2 ^ 2"} as c3; run calc {e: "2 ^ -2"} as c4; run calc {e: "2 ^ 0.5"} as c5; run calc {e: "2 ^ 65"} as c6; run calc {e: "10 ^ 15"} as c7;
+run calc {e: "1 / 0"} as c8; run calc {e: "min(3, 1 / 0, 2.5)"} as c9; run calc {e: "max(1)"} as c10; run calc {e: "max()"} as c11; run calc {e: "sqrt(2, 3)"} as c12; run calc {e: "sqrt(-1)"} as c13; run calc {e: "sqrt(16) + abs(-3) + floor(-1.5) + ceil(1.2) + round(2.5) + round(-2.5)"} as c14;
+run calc {e: "log(2)"} as c15; run calc {e: "x * y", v: {x: 3, y: 0.5}} as c16; run calc {e: "x", v: {x: "3"}} as c17; run calc {e: "z"} as c18; run calc {e: "1 +"} as c19; run calc {e: ""} as c20; run calc {e: "1 2"} as c21; run calc {e: "(1"} as c22; run calc {e: "1.x"} as c23; run calc {e: "1.5.2"} as c24;
+run calc {e: "-7 % 3 + 7 % -3 + 7.5 % 2"} as c25; run calc {e: "  12  "} as c26; run calc {e: "é"} as c27; run calc {e: "((((((((((((((((((((((((((((((((((((((((((((((((( 1 )))))))))))))))))))))))))))))))))))))))))))))))))"} as c28;
+run calc {e: "((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))"} as c29; run calc {e: "0.1 + 0.2 - 0.3"} as c30; run calc {e: "2x"} as c31; run calc {e: "sqrt (4) , 1"} as c32; run calc {e: "0 * -1"} as c33; run calc {e: "5 % 0"} as c34; run calc {e: "1 ^ (1 / 0)"} as c35;
+plan table() agent all {
+  step a: call table_set {key: "k1", value: {x: [1, 2.5]}};
+  step b: call table_set {key: "k1", value: "é"} after a;
+  step c: call table_get {key: "k1"} after b;
+  step d: call table_get {key: "k9"} after b;
+  step e: call table_add {key: "k2"} after b;
+  step f: call table_add {key: "k2", by: -5} after e;
+  step g: call table_add {key: "k1"} after f error error;
+  step h: call table_set {key: "k3", value: 9223372036854775807} after g;
+  step i: call table_add {key: "k3"} after h error error;
+  step j: call table_set {key: "x1", value: 1} after h error error;
+  step k: call table_scan {limit: 2} after i;
+  step l: call table_scan {prefix: "k3"} after i;
+  step m: call table_delete {key: "k2"} after k, l;
+  step n: call table_delete {key: "k2"} after m;
+  step o: call table_scan {prefix: "x"} after n;
+  return [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o];
+};
+run table {} as t1; show table t1; show log t1 refuse;
+plan patch(p: str) agent all { step s: call apply_patch {patch: p} error "{{error.kind}} {{error.detail}}"; return s; };
+file "docs/p.md" "1\n2\n3\n4\n5\n6\n7\n8\n9"; file "docs/q.md" "a\nb\na\nb\na\nb\n";
+run patch {p: ""} as p1; run patch {p: "hello\n"} as p2; run patch {p: "--- a/docs/p.md\n"} as p3; run patch {p: "--- a/docs/p.md\n+++ b/docs/q.md\n@@ -1 +1 @@\n-1\n+x\n"} as p4; run patch {p: "--- a/docs/p.md\n+++ b/docs/p.md\n"} as p5;
+run patch {p: "--- a/docs/p.md\n+++ b/docs/p.md\n@@ -1,2 +1 @@\n-1\n+x\n"} as p6; run patch {p: "--- a/docs/p.md\n+++ b/docs/p.md\n@@ -1 +1 @@\n-1\n+x\n+y\n"} as p7; run patch {p: "--- a/docs/p.md\n+++ b/docs/p.md\n@@ -1,0 +1,0 @@\n"} as p8;
+run patch {p: "--- a/docs/p.md\n+++ b/docs/p.md\n@@ -2,2 +2,3 @@ here\n 2\n-3\n+three\n+III\n@@ -9 +10 @@\n-9\n+nine\n\\ No newline at end of file\n"} as p9; show file "docs/p.md";
+run patch {p: "--- docs/q.md\n+++ docs/q.md\n@@ -4,2 +4,2 @@\n a\n-b\n+B\n"} as p10; show file "docs/q.md"; run patch {p: "--- docs/q.md\n+++ docs/q.md\n@@ -1,2 +1,2 @@\n a\n-B\n+b\n@@ -1,1 +1,1 @@\n-a\n+A\n"} as p11;
+run patch {p: "--- docs/q.md\n+++ docs/q.md\n@@ -1,1 +1,1 @@\n-zz\n+A\n"} as p12; show file "docs/q.md";
+run patch {p: "--- /dev/null\n+++ b/docs/new/n.md\n@@ -0,0 +1,2 @@\n+x\n+y\n--- a/docs/sub/c.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-two\n"} as p13; show file "docs/new/n.md"; show file "docs/sub/c.txt";
+run patch {p: "--- /dev/null\n+++ b/docs/new/n.md\n@@ -0,0 +1,2 @@\n+x\n+y\n"} as p14; run patch {p: "--- docs/q.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"} as p15; run patch {p: "--- /dev/null\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"} as p16;
+run patch {p: "--- docs/q.md\n+++ docs/q.md\n@@ -1 +1 @@\n-a\n+c\n--- docs/./q.md\n+++ docs/./q.md\n@@ -1 +1 @@\n-a\n+c\n"} as p17; run patch {p: "--- ../q.md\n+++ ../q.md\n@@ -1 +1 @@\n-a\n+c\n"} as p18; run patch {p: "--- secret/key.txt\n+++ secret/key.txt\n@@ -1 +1 @@\n-two\n+c\n"} as p19;
+run patch {p: "--- docs/zz.md\n+++ docs/zz.md\n@@ -1 +1 @@\n-a\n+c\n"} as p20; run patch {p: "--- /dev/null\n+++ docs/sub\n@@ -0,0 +1 @@\n+c\n"} as p21; run patch {p: "--- /dev/null\n+++ docs/new/n.md/x\n@@ -0,0 +1 @@\n+c\n"} as p22; run patch {p: "--- docs/q.md\n+++ docs/q.md\n@@ -7,0 +8,2 @@\n+end\n+\n@@ -0,0 +0,1 @@\n+z\n"} as p23;
+run patch {p: "--- docs/q.md\n+++ docs/q.md\n@@ -6,0 +7,2 @@\n+end\n+\n"} as p24; show file "docs/q.md"; run patch {p: "--- docs/q.md\n+++ docs/q.md\n@@ -6,0 +7,2 @\n+end\n+\n"} as p25; run patch {p: "--- docs/empty.md\n+++ docs/empty.md\n@@ -0,0 +1 @@\n+c\n"} as p26; run patch {p: "--- docs/q.md\n+++ docs/q.md\n@@ -1 +1 @@\n\n"} as p27;
+run patch {p: "--- docs/a.md\n+++ docs/a.md\n@@ -1,3 +0,0 @@\n-one\n-two Two\n-three\n"} as p28; show file "docs/a.md"; show log p24; show log p25; totals;
