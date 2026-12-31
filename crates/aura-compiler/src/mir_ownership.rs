@@ -2591,7 +2591,13 @@ fn function_ownership(
             .iter()
             .map(|instruction| {
                 let accesses = facts.accesses(instruction);
-                Effect::of(&mut facts, context, accesses)
+                let mut effect = Effect::of(&mut facts, context, accesses);
+                // A `try` that propagates an error hands `mut` parameters
+                // back to the caller, also where no return follows it.
+                if try_releases(instruction).is_some() {
+                    effect.uses.extend(facts.kept().iter());
+                }
+                effect
             })
             .collect::<Vec<_>>();
         let mut terminator =

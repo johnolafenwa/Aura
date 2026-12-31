@@ -1,0 +1,8 @@
+Result.Ok(0)
+[E.N(3)]
+Result.Ok(6)
+[E.N(4)]
+Result.Err(gate)
+[E.N(5)]
+Result.Err(gate)
+[E.N(1)]

@@ -1,0 +1,238 @@
+# An early exit in a `match mut` arm stores what the arm changed so far. When
+# the program stays in the arm, its later changes must arrive as well.
+enum Tree:
+    Leaf(n: int64)
+    Two(a: int64, text: str)
+    Node(pair: indirect Pair)
+    Gone
+
+
+class Pair:
+    left: Tree
+    right: Tree
+
+
+class Holder:
+    tree: Tree
+
+    def grow(mut self, k: int64) -> Result[None, str]:
+        match mut self.tree:
+            case Tree.Leaf(n):
+                n += try step(k)
+                n += try step(k)
+            case _:
+                pass
+        return Result.Ok(None)
+
+
+class Gate:
+    id: int64
+
+    def __exit__(mut self) -> Result[None, str]:
+        if self.id == 4:
+            return Result.Err("gate")
+        return Result.Ok(None)
+
+
+def step(k: int64) -> Result[int64, str]:
+    if k > 3:
+        return Result.Err("step")
+    return Result.Ok(k)
+
+
+def yes(k: int64) -> bool:
+    return k > 0
+
+
+def set_all(tree: mut Tree) -> Result[None, str]:
+    match mut tree:
+        case Tree.Leaf(n):
+            n = 7
+        case Tree.Two(a, text):
+            a += try step(1)
+            text += "x"
+            a += try step(2)
+            text += "y"
+        case Tree.Node(pair):
+            try set_all(pair.left)
+            try set_all(pair.right)
+        case Tree.Gone:
+            return Result.Err("gone")
+    return Result.Ok(None)
+
+
+def first_only(tree: mut Tree) -> Result[None, str]:
+    match mut tree:
+        case Tree.Two(a, text):
+            a += try step(3)
+            text += "z"
+            a += try step(4)
+            text += "never"
+        case _:
+            pass
+    return Result.Ok(None)
+
+
+def conditions(tree: mut Tree, k: int64):
+    match mut tree:
+        case Tree.Leaf(n):
+            both = yes(k) and yes(k - 1)
+            n += 1
+            print(both or yes(n))
+            n += 1
+        case _:
+            pass
+
+
+def loops(tree: mut Tree):
+    match mut tree:
+        case Tree.Leaf(n):
+            for i in range(5):
+                if i == 1:
+                    continue
+                if i == 3:
+                    break
+                n += 1
+            n += 10
+        case _:
+            pass
+
+
+def around(tree: mut Tree):
+    for i in range(5):
+        match mut tree:
+            case Tree.Leaf(n):
+                n += 1
+                for j in range(3):
+                    if j == 1:
+                        break
+                    n += 100
+                if i == 1:
+                    continue
+                n += 10
+                if i == 3:
+                    break
+            case _:
+                pass
+
+
+def managed(tree: mut Tree, k: int64) -> Result[None, str]:
+    match mut tree:
+        case Tree.Leaf(n):
+            with gate = Gate(id=k):
+                n += try step(1)
+                n += 1
+            n += 100
+        case _:
+            pass
+    return Result.Ok(None)
+
+
+def element(trees: mut list[Tree], k: int64) -> Result[None, str]:
+    match mut trees[1]:
+        case Tree.Leaf(n):
+            n += try step(k)
+            n += 1
+        case Tree.Two(a, text):
+            a += try step(k)
+            text += "e"
+        case _:
+            pass
+    return Result.Ok(None)
+
+
+def entry(trees: mut dict[str, Tree], k: int64) -> Result[None, str]:
+    match mut trees["a"]:
+        case Tree.Two(a, text):
+            a += try step(k)
+            text += "d"
+        case _:
+            pass
+    return Result.Ok(None)
+
+
+def viewed(trees: mut list[Tree], k: int64) -> Result[None, str]:
+    view mut tree = trees[0]
+    match mut tree:
+        case Tree.Two(a, text):
+            a += try step(k)
+            text += "v"
+        case _:
+            pass
+    return Result.Ok(None)
+
+
+def either(tree: mut Tree, k: int64) -> Result[None, str]:
+    match mut tree:
+        case Tree.Leaf(n) | Tree.Two(n, _):
+            n += try step(k)
+            n += 1
+        case _:
+            pass
+    return Result.Ok(None)
+
+
+def outer_replaced(tree: mut Tree, other: mut Tree):
+    match mut tree:
+        case Tree.Leaf(n):
+            n = 9
+            match mut other:
+                case Tree.Leaf(m):
+                    m = 5
+                    tree = Tree.Gone
+                case _:
+                    pass
+        case _:
+            pass
+
+
+def main():
+    mut tree = Tree.Node(
+        Pair(
+            left=Tree.Leaf(1),
+            right=Tree.Node(Pair(left=Tree.Two(1, "t"), right=Tree.Leaf(2))),
+        )
+    )
+    print(set_all(tree))
+    print(tree)
+    mut stops = Tree.Node(
+        Pair(
+            left=Tree.Leaf(1),
+            right=Tree.Node(Pair(left=Tree.Leaf(2), right=Tree.Gone)),
+        )
+    )
+    print(set_all(stops))
+    print(stops)
+    mut two = Tree.Two(1, "t")
+    print(first_only(two))
+    print(two)
+    mut leaf = Tree.Leaf(0)
+    conditions(leaf, 1)
+    print(leaf)
+    loops(leaf)
+    print(leaf)
+    leaf = Tree.Leaf(0)
+    around(leaf)
+    print(leaf)
+    for k in [1, 4]:
+        leaf = Tree.Leaf(0)
+        print(managed(leaf, k))
+        print(leaf)
+    mut holder = Holder(tree=Tree.Leaf(1))
+    print(holder.grow(2))
+    print(holder.grow(4))
+    print(holder)
+    mut trees = [Tree.Two(1, "a"), Tree.Leaf(1)]
+    mut entries = {"a": Tree.Two(1, "a")}
+    for k in [2, 4]:
+        print(element(trees, k))
+        print(viewed(trees, k))
+        print(entry(entries, k))
+        print(either(trees[0], k))
+    print(trees)
+    print(entries)
+    leaf = Tree.Leaf(1)
+    mut other = Tree.Leaf(1)
+    outer_replaced(leaf, other)
+    print(leaf)
+    print(other)

@@ -13478,6 +13478,10 @@ struct Lowerer<'a> {
     /// place in `with_stack`, which holds the guarded value.
     lock_exits: BTreeMap<String, String>,
     match_writeback_stack: Vec<MatchWritebackState>,
+    /// The entry of `match_writeback_stack` whose rebuilt value is being
+    /// stored. That store is not a write by the program, so it must not turn
+    /// off the arm's later writebacks.
+    storing_match_writeback: Option<usize>,
     local_types: std::collections::BTreeMap<String, Type>,
     /// Original type-parameter identity for roots whose projection-summary
     /// context has already substituted a concrete type. Calls through these
@@ -13655,6 +13659,9 @@ struct LoopLabels {
     break_label: String,
     continue_label: String,
     cleanup_depth: usize,
+    /// How many `match mut` arms were open when the loop began. Leaving the
+    /// loop does not leave those arms.
+    match_depth: usize,
     loan_depth: usize,
     /// Loans active when the loop began. The next iteration reads them
     /// again, so none of them ends inside the loop body.
@@ -13778,6 +13785,7 @@ impl<'a> Lowerer<'a> {
             manager_exits: BTreeMap::new(),
             lock_exits: BTreeMap::new(),
             match_writeback_stack: Vec::new(),
+            storing_match_writeback: None,
             local_types: std::collections::BTreeMap::new(),
             specialized_bound_roots: BTreeMap::new(),
             non_owning_roots: BTreeSet::new(),
@@ -16277,7 +16285,7 @@ impl<'a> Lowerer<'a> {
                         target: return_place,
                         value: Rvalue::Use(value),
                     });
-                    self.emit_cleanup_range(cleanup_depth, true, 0);
+                    self.emit_cleanup_range(cleanup_depth, true, 0, 0);
                     self.end_owners_from(1);
                     self.terminate(Terminator::Goto(label));
                 } else {
@@ -16290,7 +16298,7 @@ impl<'a> Lowerer<'a> {
                         });
                         value = self.move_place_for_type(temp, &self.return_type);
                     }
-                    self.emit_cleanup_range(0, true, 0);
+                    self.emit_cleanup_range(0, true, 0, 0);
                     self.end_owners_from(0);
                     self.terminate(Terminator::Return(value));
                 }
@@ -16318,14 +16326,15 @@ impl<'a> Lowerer<'a> {
                 false
             }
             Stmt::Continue(_) => {
-                self.emit_active_match_writebacks();
+                self.emit_loop_match_writebacks();
                 let loop_labels = self.loop_stack.last().expect("checked loop context");
                 let cleanup_depth = loop_labels.cleanup_depth;
                 let loan_depth = loop_labels.loan_depth;
+                let match_depth = loop_labels.match_depth;
                 let owner_depth = loop_labels.owner_depth;
                 let continue_label = loop_labels.continue_label.clone();
                 self.emit_loan_cleanup_from(loan_depth, None);
-                self.emit_cleanup_range(cleanup_depth, true, loan_depth);
+                self.emit_cleanup_range(cleanup_depth, true, loan_depth, match_depth);
                 self.end_owners_from(owner_depth);
                 self.terminate(Terminator::Goto(continue_label));
                 false
@@ -16336,14 +16345,15 @@ impl<'a> Lowerer<'a> {
     /// Leaves the innermost loop the way `break` does: end its loans and
     /// cleanups, then jump past the loop.
     fn lower_loop_break(&mut self) {
-        self.emit_active_match_writebacks();
+        self.emit_loop_match_writebacks();
         let loop_labels = self.loop_stack.last().expect("checked loop context");
         let cleanup_depth = loop_labels.cleanup_depth;
         let loan_depth = loop_labels.loan_depth;
+        let match_depth = loop_labels.match_depth;
         let owner_depth = loop_labels.owner_depth;
         let break_label = loop_labels.break_label.clone();
         self.emit_loan_cleanup_from(loan_depth, None);
-        self.emit_cleanup_range(cleanup_depth, true, loan_depth);
+        self.emit_cleanup_range(cleanup_depth, true, loan_depth, match_depth);
         self.end_owners_from(owner_depth);
         self.terminate(Terminator::Goto(break_label));
     }
@@ -21618,6 +21628,7 @@ impl<'a> Lowerer<'a> {
             break_label: self.label(after_block),
             continue_label: self.label(safepoint_block),
             cleanup_depth: self.with_stack.len(),
+            match_depth: self.match_writeback_stack.len(),
             loan_depth,
             outer_loans: self.view_sources.keys().cloned().collect(),
         });
@@ -22583,6 +22594,7 @@ impl<'a> Lowerer<'a> {
             break_label: self.label(after_block),
             continue_label: self.label(safepoint_block),
             cleanup_depth: self.with_stack.len(),
+            match_depth: self.match_writeback_stack.len(),
             loan_depth: self.loan_scopes.len(),
             outer_loans: self.view_sources.keys().cloned().collect(),
         });
@@ -23052,6 +23064,7 @@ impl<'a> Lowerer<'a> {
             break_label: self.label(after_block),
             continue_label: self.label(continue_block),
             cleanup_depth: self.with_stack.len(),
+            match_depth: self.match_writeback_stack.len(),
             loan_depth,
             outer_loans: self.view_sources.keys().cloned().collect(),
         });
@@ -23109,6 +23122,7 @@ impl<'a> Lowerer<'a> {
             break_label: self.label(after_block),
             continue_label: self.label(safepoint_block),
             cleanup_depth: self.with_stack.len(),
+            match_depth: self.match_writeback_stack.len(),
             loan_depth: self.loan_scopes.len(),
             outer_loans: self.view_sources.keys().cloned().collect(),
         });
@@ -23979,16 +23993,19 @@ impl<'a> Lowerer<'a> {
                 };
                 // ADR-0022 Q3 counts error propagation as an exit path. `try`
                 // returns from inside an rvalue rather than through a
-                // terminator, so the writeback is applied before it. Applying
-                // it early is safe: a successful `try` falls through to the
-                // arm's own writeback, which stores the same or a newer value.
-                self.emit_active_match_writebacks();
-                let value = if self
+                // terminator, so an arm that must be written back needs an
+                // error edge of its own. A successful `try` stays in the arm
+                // and stores nothing.
+                let locked = self
                     .with_stack
                     .iter()
-                    .any(|place| self.lock_exits.contains_key(place))
-                {
-                    self.emit_locked_try_error_edge(value, inner, expr)
+                    .any(|place| self.lock_exits.contains_key(place));
+                let writes_back = self
+                    .match_writeback_stack
+                    .iter()
+                    .any(|state| state.writeback.is_some());
+                let value = if locked || writes_back {
+                    self.emit_try_error_edge(value, inner, expr, locked)
                 } else {
                     value
                 };
@@ -34727,11 +34744,11 @@ impl<'a> Lowerer<'a> {
                 self.end_loans_before_mutating_call(callee, args);
             }
         }
-        let match_writeback_flag = self.match_writeback_flag_for_instruction(&instruction);
+        let match_writeback_flags = self.match_writeback_flags_for_instruction(&instruction);
         self.blocks[self.current_block]
             .instructions
             .push(instruction);
-        if let Some(skip_place) = match_writeback_flag {
+        for skip_place in match_writeback_flags {
             self.blocks[self.current_block]
                 .instructions
                 .push(Instruction::Assign {
@@ -34741,8 +34758,11 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn match_writeback_flag_for_instruction(&self, instruction: &Instruction) -> Option<String> {
-        let state = self.match_writeback_stack.last()?;
+    /// The skip flags of the open `match mut` arms whose scrutinee this
+    /// instruction writes. The new value replaces what the arm's bindings
+    /// hold, so those arms no longer write their bindings back. This includes
+    /// the outer arms of nested matches.
+    fn match_writeback_flags_for_instruction(&self, instruction: &Instruction) -> Vec<String> {
         // An assignment to a view scrutinee is emitted as a loan write.
         let (Instruction::Assign { target, value }
         | Instruction::WriteLoan {
@@ -34750,14 +34770,19 @@ impl<'a> Lowerer<'a> {
             value,
         }) = instruction
         else {
-            return None;
+            return Vec::new();
         };
-        if place_paths_overlap(target, &state.root) || self.rvalue_writes_place(value, &state.root)
-        {
-            Some(state.skip_place.clone())
-        } else {
-            None
-        }
+        let open = self
+            .storing_match_writeback
+            .unwrap_or(self.match_writeback_stack.len());
+        self.match_writeback_stack[..open]
+            .iter()
+            .filter(|state| {
+                place_paths_overlap(target, &state.root)
+                    || self.rvalue_writes_place(value, &state.root)
+            })
+            .map(|state| state.skip_place.clone())
+            .collect()
     }
 
     fn rvalue_writes_place(&self, value: &Rvalue, place: &str) -> bool {
@@ -34871,7 +34896,18 @@ impl<'a> Lowerer<'a> {
     /// scrutinee exactly as a normal arm exit does. Without this the mutation
     /// is silently lost, which is the one outcome the ADR forbids.
     fn emit_active_match_writebacks(&mut self) {
-        for index in (0..self.match_writeback_stack.len()).rev() {
+        self.emit_match_writebacks_from(0);
+    }
+
+    /// The writebacks for `break` and `continue`, which leave only the arms
+    /// opened inside the innermost loop.
+    fn emit_loop_match_writebacks(&mut self) {
+        let loop_labels = self.loop_stack.last().expect("checked loop context");
+        self.emit_match_writebacks_from(loop_labels.match_depth);
+    }
+
+    fn emit_match_writebacks_from(&mut self, depth: usize) {
+        for index in (depth..self.match_writeback_stack.len()).rev() {
             let state = self.match_writeback_stack[index].clone();
             let Some(writeback) = state.writeback.clone() else {
                 continue;
@@ -34884,7 +34920,9 @@ impl<'a> Lowerer<'a> {
                 else_label: self.label(apply_block),
             });
             self.switch_to(apply_block);
+            let storing = self.storing_match_writeback.replace(index);
             self.emit_pattern_writeback(&state.root, &writeback);
+            self.storing_match_writeback = storing;
             self.terminate(Terminator::Goto(self.label(resume_block)));
             self.switch_to(resume_block);
         }
@@ -34920,17 +34958,24 @@ impl<'a> Lowerer<'a> {
         self.terminate(Terminator::Goto(self.label(after_block)));
     }
 
-    /// A successful `try` leaves every holder in place. On its error edge,
-    /// publish locked values and run intervening managers in exit order.
+    /// A successful `try` leaves every holder and open `match mut` arm in
+    /// place. On its error edge, store the values of the open arms. If a lock
+    /// is held, also publish locked values and run intervening managers in exit order.
     /// Registered managers discard a secondary Result.Err during propagation.
-    fn emit_locked_try_error_edge(&mut self, value: Operand, inner: &Expr, expr: &Expr) -> Operand {
+    fn emit_try_error_edge(
+        &mut self,
+        value: Operand,
+        inner: &Expr,
+        expr: &Expr,
+        locked: bool,
+    ) -> Operand {
         let source = self.new_temp_for_expr(inner);
         self.emit(Instruction::Assign {
             target: source.clone(),
             value: Rvalue::Use(value),
         });
-        let error = self.new_block("locked_try_error");
-        let ok = self.new_block("locked_try_ok");
+        let error = self.new_block("try_error");
+        let ok = self.new_block("try_ok");
         self.terminate(Terminator::Match {
             scrutinee: Operand::Place(source.clone()),
             arms: vec![MirMatchArm {
@@ -34942,6 +34987,14 @@ impl<'a> Lowerer<'a> {
             otherwise: self.label(ok),
         });
         self.switch_to(error);
+        self.emit_active_match_writebacks();
+        if !locked {
+            // The caller's `try` propagates the error, with its loans and
+            // releases as on the success path.
+            self.terminate(Terminator::Goto(self.label(ok)));
+            self.switch_to(ok);
+            return Operand::MovePlace(source);
+        }
         self.emit_loan_cleanup_from(0, None);
         for place in self.with_stack.clone().into_iter().rev() {
             if self.lock_exits.contains_key(&place) {
@@ -34974,10 +35027,13 @@ impl<'a> Lowerer<'a> {
         depth: usize,
         cancel_before_cleanup: bool,
         ended_loan_depth: usize,
+        stored_match_depth: usize,
     ) {
         // A fallible manager exit may itself propagate an error. During its
-        // lowering only the outer, still-active managers and loans remain.
+        // lowering only the outer, still-active managers and loans remain, and
+        // only the `match mut` arms that this exit has not stored yet.
         let ended_scopes = self.loan_scopes.split_off(ended_loan_depth);
+        let stored_matches = self.match_writeback_stack.split_off(stored_match_depth);
         let original_stack = self.with_stack.clone();
         while self.with_stack.len() > depth {
             let place = self.with_stack.pop().expect("active manager");
@@ -34985,6 +35041,7 @@ impl<'a> Lowerer<'a> {
         }
         self.with_stack = original_stack;
         self.loan_scopes.extend(ended_scopes);
+        self.match_writeback_stack.extend(stored_matches);
     }
 
     /// Leaves one `with` item on a normal exit path. A manager's action is

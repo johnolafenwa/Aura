@@ -1,0 +1,6 @@
+Result.Err(step)
+Result.Ok(None)
+Result.Err(step)
+Bag(items=[item 4 in the bag, item 1 in the bag, item 4 in the bag])
+[name 4 in the list, name 1 in the list, name 4 in the list]
+102

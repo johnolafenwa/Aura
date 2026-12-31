@@ -9795,7 +9795,7 @@ fn lowerer_module_resolution_and_rendering_helpers_cover_imported_paths() {
         value: Operand::Int(1),
     });
     lowerer.with_stack.push("resource".to_string());
-    lowerer.emit_cleanup_range(0, true, 0);
+    lowerer.emit_cleanup_range(0, true, 0, 0);
     lowerer.terminate(Terminator::Return(Operand::Int(0)));
     assert!(lowerer.current_terminated());
     lowerer.switch_to(block);

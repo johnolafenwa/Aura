@@ -1,0 +1,37 @@
+# A `return` stores the arm and ends its loans, then leaves the manager. An
+# error from `__exit__` must not store the arm again.
+enum E:
+    N(n: int64)
+    Z
+
+class Gate:
+    id: int64
+
+    def __exit__(mut self) -> Result[None, str]:
+        if self.id == 4:
+            return Result.Err("gate")
+        return Result.Ok(None)
+
+def f(top: mut list[E], k: int64) -> Result[int64, str]:
+    match mut top[0]:
+        case E.N(n):
+            with g = Gate(id=k):
+                n += 1
+                if n > 2:
+                    return Result.Ok(6)
+            n += 1
+        case E.Z:
+            pass
+    return Result.Ok(0)
+
+def main():
+    mut e = [E.N(1)]
+    print(f(e, 1))
+    print(e)
+    print(f(e, 1))
+    print(e)
+    print(f(e, 4))
+    print(e)
+    e = [E.N(0)]
+    print(f(e, 4))
+    print(e)
