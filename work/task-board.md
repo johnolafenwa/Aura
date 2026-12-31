@@ -1,6 +1,16 @@
 # Task Board
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
+
+## Wrong results in nested loops (in review)
+
+- Target: `for x in group.items` inside `for group in groups` never reads
+  freed memory, and tests fail on any program that does.
+- Done: the compiler fix, two fixes for method calls on a field of an
+  element, two for loops over a module constant, one for a refused append,
+  and test runtimes that overwrite freed memory.
+  [Work note](2026-12-31-nested-loop-elements.md)
+- Remaining: CI on the PR.
 
 ## Release 0.19.0-preview (in progress)
 
