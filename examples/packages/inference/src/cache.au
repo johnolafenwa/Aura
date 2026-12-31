@@ -1,0 +1,131 @@
+"""The cache as the scheduler sees it: pages for rows, and shared openings.
+
+This joins the page pool, which is proved to hand each page to the right
+rows, with the index that finds pages by their text.
+"""
+
+import pages
+import prefix
+
+
+public spec def healthy(c: Cache) -> bool:
+    """Both halves are in order and speak of the same pages."""
+    return pages.shaped(c.pool) and pages.sound(c.pool.owner, c.pool.place, c.pool.free, c.pool.table, c.pool.used, c.pool.fixed, c.pool.most) and prefix.whole(c.index) and len(c.index.key) == len(c.pool.owner) and len(c.chain) == len(c.pool.used) and len(c.stuck) == len(c.pool.used)
+
+
+public class Cache:
+    """Pages, their text, and what each row shares."""
+
+    public pool: pages.Pages
+    public index: prefix.Prefixes
+    # For each row, the number of its last shared page, or 0.
+    public chain: list[int64]
+    # Whether the row stopped sharing, because another row already shares a
+    # page with the same text.
+    public stuck: list[bool]
+    # Whether requests share their openings at all.
+    public share: bool
+
+    invariant healthy(self)
+
+    public def spare(self) -> int64:
+        """How many pages could be given out now."""
+        ensures 0 <= result and result <= 0x20000000
+        return min(len(self.pool.free), 0x10000000) + max(0, min(self.index.idle, 0x10000000))
+
+    public def grow(mut self, row: int64) -> bool:
+        """Gives `row` one more page, taking an unused shared one when no page
+        is free."""
+        requires 0 <= row and row < len(self.pool.used)
+        requires self.pool.used[row] < self.pool.most
+        ensures not result or self.pool.used[row] == old(self.pool.used)[row] + 1
+        ensures result or self.pool.used[row] == old(self.pool.used)[row]
+        ensures len(self.pool.used) == len(old(self.pool.used))
+        if self.pool.grow(row):
+            return true
+        page = self.index.candidate()
+        if page < 0 or self.pool.owner[page] != -2 or not self.pool.unread(page):
+            return false
+        self.pool.evict(page)
+        self.index.forget(page)
+        return self.pool.grow(row)
+
+    public def join(mut self, row: int64, tokens: list[int64]) -> int64:
+        """Starts the empty `row` with the shared pages that hold the opening
+        of `tokens`. Returns how many tokens they cover, always fewer than
+        there are, so at least one is left to run."""
+        requires 0 <= row and row < len(self.pool.used)
+        requires self.pool.used[row] == 0
+        ensures 0 <= result and result <= 16 * self.pool.used[row]
+        ensures result == 0 or result < len(tokens)
+        ensures len(self.pool.used) == len(old(self.pool.used))
+        self.chain[row] = 0
+        self.stuck[row] = false
+        rows = len(self.pool.used)
+        most = self.pool.most
+        pages.row_bounds(self.pool.owner, self.pool.place, self.pool.free, self.pool.table, self.pool.used, self.pool.fixed, self.pool.most, row)
+        mut held = 0
+        while self.share and held < most and 16 * held + 16 < len(tokens):
+            invariant healthy(self) and len(self.pool.used) == rows and self.pool.most == most
+            invariant 0 <= held and held <= most and self.pool.used[row] == held and self.pool.fixed[row] == held
+            invariant held == 0 or 16 * held < len(tokens)
+            decreases most - held
+            page = self.index.match_page(tokens, 16 * held, self.chain[row])
+            if page < 0 or self.pool.owner[page] != -2 or self.pool.place[page] != held:
+                break
+            self.pool.join(row, page)
+            self.index.read(page)
+            self.chain[row] = self.index.serial[page]
+            held += 1
+        return 16 * held
+
+    public def publish(mut self, row: int64, tokens: list[int64], ready: int64):
+        """Shares the pages of `row` that are full. The first `ready` tokens
+        have their keys and values in the cache."""
+        requires 0 <= row and row < len(self.pool.used)
+        ensures self.pool.used[row] == old(self.pool.used)[row]
+        ensures len(self.pool.used) == len(old(self.pool.used))
+        rows = len(self.pool.used)
+        used = self.pool.used[row]
+        pages.row_bounds(self.pool.owner, self.pool.place, self.pool.free, self.pool.table, self.pool.used, self.pool.fixed, self.pool.most, row)
+        mut at = self.pool.fixed[row]
+        while self.share and not self.stuck[row] and at < used and 16 * at + 16 <= ready and 16 * at + 16 <= len(tokens):
+            invariant healthy(self) and len(self.pool.used) == rows
+            invariant 0 <= at and at <= used and self.pool.used[row] == used and self.pool.fixed[row] == at and used <= 4096
+            decreases used - at
+            before = self.chain[row]
+            if self.index.match_page(tokens, 16 * at, before) >= 0 or self.index.last >= 0x4000000000000000:
+                self.stuck[row] = true
+                break
+            page = self.pool.page_at(row, at)
+            self.pool.share(row)
+            self.chain[row] = self.index.remember(page, tokens, 16 * at, before)
+            at += 1
+
+    public def drop(mut self, row: int64):
+        """Takes every page from `row`."""
+        requires 0 <= row and row < len(self.pool.used)
+        ensures self.pool.used[row] == 0
+        ensures len(self.pool.used) == len(old(self.pool.used))
+        rows = len(self.pool.used)
+        for at in range(self.pool.fixed[row]):
+            invariant healthy(self) and len(self.pool.used) == rows
+            if at < self.pool.used[row]:
+                self.index.leave(self.pool.page_at(row, at))
+        pages.release(self.pool, row)
+
+
+public def cache(page_count: int64, rows: int64, most: int64, share: bool) -> Cache:
+    """An empty cache."""
+    requires 0 < page_count and page_count <= 0x10000000
+    requires 0 < rows and rows <= 0x10000
+    requires 0 < most and most <= 4096
+    ensures len(result.pool.used) == rows and result.pool.most == most and len(result.pool.owner) == page_count
+    ensures forall(r in range(rows), result.pool.used[r] == 0)
+    return Cache(
+        pool=pages.pool(page_count, rows, most),
+        index=prefix.prefixes(page_count),
+        chain=[0 for _ in range(rows)],
+        stuck=[false for _ in range(rows)],
+        share=share,
+    )

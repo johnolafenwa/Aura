@@ -8,7 +8,7 @@ the page is the same text.
 """
 
 
-spec def whole(x: Prefixes) -> bool:
+public spec def whole(x: Prefixes) -> bool:
     """The lengths of the lists fit together."""
     return 0 < len(x.key) and len(x.key) <= 0x10000000 and len(x.text) == 16 * len(x.key) and len(x.serial) == len(x.key) and len(x.before) == len(x.key) and len(x.readers) == len(x.key) and len(x.recent) == len(x.key) and 0 <= x.last and x.last <= 0x4000000000000000 and 0 <= x.hand and x.hand < len(x.key)
 
@@ -31,24 +31,27 @@ public class Prefixes:
     public readers: list[int64]
     public recent: list[bool]
     public hand: int64
+    # How many shared pages no row holds.
+    public idle: int64
 
     invariant whole(self)
 
-    public def match_page(self, tokens: list[int64], at: int64, before: int64) -> int64 | None:
+    public def match_page(self, tokens: list[int64], at: int64, before: int64) -> int64:
         """The page that holds the 16 tokens at `at` and follows the page
-        numbered `before`."""
+        numbered `before`, or -1 when there is none."""
         requires 0 <= at and at + 16 <= len(tokens)
-        ensures result is None or (0 <= result and result < len(self.key) and self.before[result] == before and forall(j in range(16), self.text[16 * result + j] == tokens[at + j]))
+        ensures -1 <= result and result < len(self.key)
+        ensures result == -1 or (self.before[result] == before and forall(j in range(16), self.text[16 * result + j] == tokens[at + j]))
         match self.find.get(hash_page(tokens, at, before)):
             case Lookup.Missing:
-                return None
+                return -1
             case Lookup.Found(page):
                 if page < 0 or page >= len(self.key) or self.before[page] != before:
-                    return None
+                    return -1
                 for j in range(16):
                     invariant forall(i in range(j), self.text[16 * page + i] == tokens[at + i])
                     if self.text[16 * page + j] != tokens[at + j]:
-                        return None
+                        return -1
                 return page
 
     public def remember(mut self, page: int64, tokens: list[int64], at: int64, before: int64) -> int64:
@@ -70,14 +73,15 @@ public class Prefixes:
         self.last += 1
         self.serial[page] = self.last
         self.before[page] = before
+        self.readers[page] = 1
         self.recent[page] = true
         return self.last
 
     public def forget(mut self, page: int64):
         """Drops a page that is no longer shared."""
         requires 0 <= page and page < len(self.key)
-        ensures len(self.key) == len(old(self.key))
         ensures self.serial[page] == 0
+        ensures len(self.key) == len(old(self.key))
         key = self.key[page]
         match self.find.get(key):
             case Lookup.Found(found):
@@ -86,12 +90,15 @@ public class Prefixes:
             case Lookup.Missing:
                 pass
         self.serial[page] = 0
+        self.idle = self.idle.saturating_sub(1)
 
     public def read(mut self, page: int64):
         """Counts one more row that holds `page`."""
         requires 0 <= page and page < len(self.key)
         ensures len(self.key) == len(old(self.key))
         count = self.readers[page]
+        if count == 0:
+            self.idle = self.idle.saturating_sub(1)
         self.readers[page] = count.saturating_add(1)
         self.recent[page] = true
 
@@ -100,7 +107,28 @@ public class Prefixes:
         requires 0 <= page and page < len(self.key)
         ensures len(self.key) == len(old(self.key))
         count = self.readers[page]
+        if count == 1:
+            self.idle = self.idle.saturating_add(1)
         self.readers[page] = count.saturating_sub(1)
+
+    public def candidate(mut self) -> int64:
+        """A page no row held lately, going round the pages in turn, or -1 when
+        there is none."""
+        ensures -1 <= result and result < len(self.key)
+        ensures len(self.key) == len(old(self.key))
+        if self.idle <= 0:
+            return -1
+        pages = len(self.key)
+        for _ in range(2 * pages):
+            invariant whole(self) and len(self.key) == pages
+            page = self.hand
+            self.hand = 0 if page + 1 == pages else page + 1
+            if self.serial[page] == 0 or self.readers[page] != 0:
+                continue
+            if not self.recent[page]:
+                return page
+            self.recent[page] = false
+        return -1
 
 
 @allow("missing-contract")
@@ -127,4 +155,5 @@ public def prefixes(pages: int64) -> Prefixes:
         readers=[0 for _ in range(pages)],
         recent=[false for _ in range(pages)],
         hand=0,
+        idle=0,
     )

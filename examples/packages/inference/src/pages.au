@@ -15,14 +15,39 @@ in the row that owns it, or shared.
 """
 
 
-spec def shaped(pages: Pages) -> bool:
+public spec def shaped(pages: Pages) -> bool:
     """The lengths of the lists fit together."""
     return 0 < len(pages.owner) and len(pages.owner) <= 0x10000000 and 0 < len(pages.used) and len(pages.used) <= 0x10000 and len(pages.place) == len(pages.owner) and len(pages.fixed) == len(pages.used) and len(pages.table) == 4096 * len(pages.used) and 0 < pages.most and pages.most <= 4096
 
 
-opaque spec def sound(pages: Pages) -> bool:
+public opaque spec def listed(owner: list[int64], place: list[int64], free: list[int64]) -> bool:
+    """`free` holds every free page once."""
+    return forall(k in range(len(free)), 0 <= free[k] and free[k] < len(owner) and owner[free[k]] == -1 and place[free[k]] == k) and forall(p in range(len(owner)), owner[p] != -1 or place[p] < 0 or (place[p] < len(free) and free[place[p]] == p))
+
+
+public opaque spec def placed(owner: list[int64], place: list[int64], table: list[int64], used: list[int64], fixed: list[int64], most: int64) -> bool:
+    """Every row holds pages of its own or shared ones, and every page with an
+    owner is in the owner's row."""
+    return forall(p in range(len(owner)), -2 <= owner[p] and owner[p] < len(used) and 0 <= place[p]) and forall(r in range(len(used)), 0 <= fixed[r] and fixed[r] <= used[r] and used[r] <= most) and forall(t in range(len(table)), t % 4096 < used[t // 4096] or table[t] == -1) and forall(t in range(len(table)), t % 4096 >= used[t // 4096] or (0 <= table[t] and table[t] < len(owner) and place[table[t]] == t % 4096 and owner[table[t]] == (-2 if t % 4096 < fixed[t // 4096] else t // 4096))) and forall(p in range(len(owner)), owner[p] < 0 or owner[p] >= len(used) or place[p] < 0 or (place[p] < 4096 and place[p] < used[owner[p]] and table[4096 * owner[p] + place[p]] == p))
+
+
+public spec def absent(table: list[int64], page: int64) -> bool:
+    """No row holds `page`."""
+    return forall(t in range(len(table)), table[t] != page)
+
+
+public spec def sound(owner: list[int64], place: list[int64], free: list[int64], table: list[int64], used: list[int64], fixed: list[int64], most: int64) -> bool:
     """Every list of the pool agrees with the others."""
-    return forall(p in range(len(pages.owner)), -2 <= pages.owner[p] and pages.owner[p] < len(pages.used) and 0 <= pages.place[p]) and forall(k in range(len(pages.free)), 0 <= pages.free[k] and pages.free[k] < len(pages.owner) and pages.owner[pages.free[k]] == -1 and pages.place[pages.free[k]] == k) and forall(p in range(len(pages.owner)), pages.owner[p] != -1 or pages.place[p] < 0 or (pages.place[p] < len(pages.free) and pages.free[pages.place[p]] == p)) and forall(r in range(len(pages.used)), 0 <= pages.fixed[r] and pages.fixed[r] <= pages.used[r] and pages.used[r] <= pages.most) and forall(t in range(len(pages.table)), t % 4096 < pages.used[t // 4096] or pages.table[t] == -1) and forall(t in range(len(pages.table)), t % 4096 >= pages.used[t // 4096] or (0 <= pages.table[t] and pages.table[t] < len(pages.owner) and pages.place[pages.table[t]] == t % 4096 and pages.owner[pages.table[t]] == (-2 if t % 4096 < pages.fixed[t // 4096] else t // 4096))) and forall(p in range(len(pages.owner)), pages.owner[p] < 0 or pages.owner[p] >= len(pages.used) or pages.place[p] < 0 or (pages.place[p] < 4096 and pages.place[p] < pages.used[pages.owner[p]] and pages.table[4096 * pages.owner[p] + pages.place[p]] == p))
+    return listed(owner, place, free) and placed(owner, place, table, used, fixed, most)
+
+
+public lemma def row_bounds(owner: list[int64], place: list[int64], free: list[int64], table: list[int64], used: list[int64], fixed: list[int64], most: int64, row: int64):
+    """What a caller needs to know of one row of a sound pool."""
+    requires sound(owner, place, free, table, used, fixed, most)
+    requires 0 <= row and row < len(used) and len(fixed) == len(used) and len(table) == 4096 * len(used) and len(used) <= 0x10000 and len(place) == len(owner) and most <= 4096
+    ensures 0 <= fixed[row] and fixed[row] <= used[row] and used[row] <= most
+    reveal placed
+    ghost holds = sound(owner, place, free, table, used, fixed, most)
 
 
 public class Pages:
@@ -43,7 +68,9 @@ public class Pages:
     # The most pages one row may hold.
     public most: int64
 
-    invariant shaped(self) and sound(self)
+    invariant shaped(self)
+    invariant listed(self.owner, self.place, self.free)
+    invariant placed(self.owner, self.place, self.table, self.used, self.fixed, self.most)
 
     public def grow(mut self, row: int64) -> bool:
         """Gives `row` one more page to write. Returns false when no page is
@@ -53,15 +80,27 @@ public class Pages:
         ensures self.used[row] == old(self.used)[row] + (1 if result else 0)
         ensures len(self.used) == len(old(self.used))
         ensures result == (len(old(self.free)) > 0)
-        reveal sound
+        ensures len(self.owner) == len(old(self.owner))
+        reveal listed
+        reveal placed
+        ghost holds = sound(self.owner, self.place, self.free, self.table, self.used, self.fixed, self.most)
         if len(self.free) == 0:
             return false
-        page = self.free.pop()
+        last = len(self.free) - 1
+        page = self.free[last]
+        assert 0 <= page and page < len(self.owner) and self.owner[page] == -1 and self.place[page] == last
+        assert absent(self.table, page) by:
+            assert self.owner[page] == -1
+        _ = self.free.pop()
         at = self.used[row]
         self.owner[page] = row
         self.place[page] = at
         self.table[4096 * row + at] = page
         self.used[row] = at + 1
+        assert listed(self.owner, self.place, self.free) by:
+            assert self.place[page] == at
+        assert placed(self.owner, self.place, self.table, self.used, self.fixed, self.most) by:
+            assert self.table[4096 * row + at] == page
         return true
 
     public def share(mut self, row: int64):
@@ -70,7 +109,11 @@ public class Pages:
         requires 0 <= row and row < len(self.used)
         requires self.fixed[row] < self.used[row]
         ensures self.fixed[row] == old(self.fixed)[row] + 1
-        reveal sound
+        ensures len(self.fixed) == len(old(self.fixed))
+        ensures len(self.owner) == len(old(self.owner))
+        reveal listed
+        reveal placed
+        ghost holds = sound(self.owner, self.place, self.free, self.table, self.used, self.fixed, self.most)
         page = self.table[4096 * row + self.fixed[row]]
         self.owner[page] = -2
         self.fixed[row] += 1
@@ -84,7 +127,9 @@ public class Pages:
         ensures self.used[row] == old(self.used)[row] + 1
         ensures len(self.used) == len(old(self.used))
         ensures self.fixed[row] == self.used[row]
-        reveal sound
+        reveal listed
+        reveal placed
+        ghost holds = sound(self.owner, self.place, self.free, self.table, self.used, self.fixed, self.most)
         at = self.used[row]
         self.table[4096 * row + at] = page
         self.used[row] = at + 1
@@ -97,8 +142,11 @@ public class Pages:
         requires 0 <= row and row < len(self.used)
         requires 0 < self.used[row]
         ensures self.used[row] == old(self.used)[row] - 1
+        ensures len(self.owner) == len(old(self.owner))
         ensures len(self.used) == len(old(self.used))
-        reveal sound
+        reveal listed
+        reveal placed
+        ghost holds = sound(self.owner, self.place, self.free, self.table, self.used, self.fixed, self.most)
         at = self.used[row] - 1
         page = self.table[4096 * row + at]
         self.table[4096 * row + at] = -1
@@ -110,12 +158,22 @@ public class Pages:
             self.place[page] = len(self.free)
             self.free.append(page)
 
+    public def page_at(self, row: int64, at: int64) -> int64:
+        """The page `row` holds at place `at`."""
+        requires 0 <= row and row < len(self.used)
+        requires 0 <= at and at < self.used[row]
+        ensures 0 <= result and result < len(self.owner)
+        reveal placed
+        ghost holds = placed(self.owner, self.place, self.table, self.used, self.fixed, self.most)
+        return self.table[4096 * row + at]
+
     public def unread(self, page: int64) -> bool:
         """Whether no row holds the shared `page`. One look at each row is
         enough, because a page has the same place in every row."""
         requires 0 <= page and page < len(self.owner)
-        ensures not result or forall(t in range(len(self.table)), self.table[t] != page)
-        reveal sound
+        ensures not result or absent(self.table, page)
+        reveal placed
+        ghost holds = placed(self.owner, self.place, self.table, self.used, self.fixed, self.most)
         at = self.place[page]
         if at >= 4096:
             return true
@@ -129,9 +187,12 @@ public class Pages:
         """Frees a shared page that no row holds."""
         requires 0 <= page and page < len(self.owner)
         requires self.owner[page] == -2
-        requires forall(t in range(len(self.table)), self.table[t] != page)
+        requires absent(self.table, page)
         ensures len(self.free) == len(old(self.free)) + 1
-        reveal sound
+        ensures len(self.owner) == len(old(self.owner))
+        reveal listed
+        reveal placed
+        ghost holds = sound(self.owner, self.place, self.free, self.table, self.used, self.fixed, self.most)
         self.owner[page] = -1
         self.place[page] = len(self.free)
         self.free.append(page)
@@ -145,7 +206,8 @@ public def pool(pages: int64, rows: int64, most: int64) -> Pages:
     ensures len(result.owner) == pages and len(result.free) == pages
     ensures len(result.used) == rows and result.most == most
     ensures forall(r in range(rows), result.used[r] == 0)
-    reveal sound
+    reveal listed
+    reveal placed
     return Pages(
         owner=[-1 for _ in range(pages)],
         place=[p for p in range(pages)],
@@ -162,11 +224,15 @@ public def release(pages: mut Pages, row: int64):
     requires 0 <= row and row < len(pages.used)
     ensures pages.used[row] == 0
     ensures len(pages.used) == len(old(pages.used))
+    ensures len(pages.owner) == len(old(pages.owner))
     rows = len(pages.used)
+    count = len(pages.owner)
+    row_bounds(pages.owner, pages.place, pages.free, pages.table, pages.used, pages.fixed, pages.most, row)
     while pages.used[row] > 0:
-        invariant shaped(pages) and len(pages.used) == rows and sound(pages)
+        invariant shaped(pages) and len(pages.used) == rows and len(pages.owner) == count and 0 <= pages.used[row] and sound(pages.owner, pages.place, pages.free, pages.table, pages.used, pages.fixed, pages.most)
         decreases pages.used[row]
         pages.shrink(row)
+        row_bounds(pages.owner, pages.place, pages.free, pages.table, pages.used, pages.fixed, pages.most, row)
 
 
 lemma def private_page_is_in_one_row(pages: Pages, a: int64, b: int64):
@@ -176,7 +242,8 @@ lemma def private_page_is_in_one_row(pages: Pages, a: int64, b: int64):
     requires a % 4096 < pages.used[a // 4096] and b % 4096 < pages.used[b // 4096]
     requires pages.table[a] == pages.table[b]
     ensures a % 4096 < pages.fixed[a // 4096] and b % 4096 < pages.fixed[b // 4096]
-    reveal sound
+    reveal placed
+    ghost holds = sound(pages.owner, pages.place, pages.free, pages.table, pages.used, pages.fixed, pages.most)
     assert pages.owner[pages.table[a]] == pages.owner[pages.table[b]]
 
 
