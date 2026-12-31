@@ -1,0 +1,105 @@
+# Counts the DNA fragments of a made-up sequence in hash tables (Benchmarks
+# Game). The sequence comes from the game's own generator and is made in memory
+# instead of being read from a file. One task counts each fragment length.
+import sys
+
+# A, C, T and G are 0, 1, 2 and 3: bits 1 and 2 of their ASCII codes.
+LETTERS = "ACTG"
+
+
+def make_sequence(length: int64) -> list[uint8]:
+    mut seed = 42
+    mut out = list[uint8].with_capacity(length)
+    for _ in range(length):
+        seed = (seed * 3877 + 29573) % 139968
+        point = (seed as float64) / 139968.0
+        if point < 0.3029549426680:
+            out.append(0)
+        elif point < 0.3029549426680 + 0.1979883004921:
+            out.append(1)
+        elif point < 0.3029549426680 + 0.1979883004921 + 0.1975473066391:
+            out.append(3)
+        else:
+            out.append(2)
+    return out
+
+
+def count(sequence: list[uint8], length: int64) -> dict[int64, int64]:
+    mask = (1 << (2 * length)) - 1
+    mut counts: dict[int64, int64] = {}
+    mut key = 0
+    for i in range(sequence.len()):
+        key = ((key << 2) | (sequence[i] as int64)) & mask
+        if i >= length - 1:
+            match mut counts.lookup(key):
+                case Lookup.Found(seen):
+                    seen += 1
+                case Lookup.Missing:
+                    counts[key] = 1
+    return counts
+
+
+def name(key: int64, length: int64) -> str:
+    mut text = ""
+    for place in range(length):
+        code = (key >> (2 * (length - 1 - place))) & 3
+        text += LETTERS[code]
+    return text
+
+
+def key_of(text: str) -> int64:
+    mut key = 0
+    for byte in text.to_bytes():
+        key = (key << 2) | (((byte as int64) >> 1) & 3)
+    return key
+
+
+def shares(counts: dict[int64, int64], length: int64) -> str:
+    mut total = 0
+    mut rows: list[(int64, int64)] = []
+    for key, seen in counts.items():
+        total += seen
+        rows.append((-seen, key))
+    rows.sort()
+    return ",".join(
+        [f"{name(key, length)}:{100.0 * (-seen as float64) / (total as float64):.3f}" for seen, key in rows]
+    )
+
+
+# Only the reported numbers leave each task.
+def report(sequence: list[uint8], fragment: str) -> str:
+    length = fragment.len()
+    counts = count(sequence, length)
+    if length <= 2:
+        return shares(counts, length)
+    match counts.lookup(key_of(fragment)):
+        case Lookup.Found(seen):
+            return f"{fragment}:{seen}"
+        case Lookup.Missing:
+            return f"{fragment}:0"
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    length = to_int(sys.args()[0])
+    sequence = make_sequence(length)
+    mut parts: list[str] = []
+    fragments = ["A", "AA", "GGT", "GGTA", "GGTATT", "GGTATTTTAATT", "GGTATTTTAATTTATAGT"]
+    with group = TaskGroup():
+        mut tasks: list[Task[str]] = []
+        for fragment in fragments:
+            tasks.append(group.start(report, sequence[:], fragment.clone()))
+        match own wait_all(tasks):
+            case WaitAll.Ready(texts):
+                parts = texts
+            case _:
+                assert false, "a count failed"
+    print(f"k_nucleotide length={length} {" ".join(parts)}")

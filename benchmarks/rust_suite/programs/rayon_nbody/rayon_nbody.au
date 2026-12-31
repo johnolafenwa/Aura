@@ -1,0 +1,145 @@
+# Gravity between every pair of bodies, one of rayon's demos.
+#
+# Each step computes the pull on every body from all positions, split over the
+# cores, then moves the bodies.
+import sys
+
+PARTS = 4
+SOFTENING = 0.01
+STEP = 0.001
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    def coordinate(mut self) -> float64:
+        return (self.next() as float64) / 2147483647.0 - 0.5
+
+
+copy class Vec3:
+    x: float64
+    y: float64
+    z: float64
+
+
+class Bodies:
+    x: Array[float64]
+    y: Array[float64]
+    z: Array[float64]
+    mass: Array[float64]
+
+
+def pulls(
+    xs: Array[float64],
+    ys: Array[float64],
+    zs: Array[float64],
+    masses: Array[float64],
+    start: int64,
+    end: int64,
+) -> list[Vec3]:
+    mut out: list[Vec3] = []
+    for i in range(start, end):
+        px = xs[i]
+        py = ys[i]
+        pz = zs[i]
+        mut ax = 0.0
+        mut ay = 0.0
+        mut az = 0.0
+        for j in range(xs.len()):
+            dx = xs[j] - px
+            dy = ys[j] - py
+            dz = zs[j] - pz
+            square = dx * dx + dy * dy + dz * dz + SOFTENING
+            scale = masses[j] / (square * sqrt(square))
+            ax += dx * scale
+            ay += dy * scale
+            az += dz * scale
+        out.append(Vec3(x=ax, y=ay, z=az))
+    return out
+
+
+@trusted("the part ranges cover the bodies; a failed task stops the program")
+def all_pulls(bodies: Bodies) -> list[Vec3]:
+    n = bodies.x.len()
+    mut joined = list[Vec3].with_capacity(n)
+    with group = TaskGroup():
+        mut tasks: list[Task[list[Vec3]]] = []
+        for part in range(PARTS):
+            tasks.append(
+                group.start(
+                    pulls,
+                    bodies.x.clone(),
+                    bodies.y.clone(),
+                    bodies.z.clone(),
+                    bodies.mass.clone(),
+                    n * part // PARTS,
+                    n * (part + 1) // PARTS,
+                )
+            )
+        match own wait_all(tasks):
+            case WaitAll.Ready(parts):
+                for part in own parts:
+                    joined.extend(part)
+            case _:
+                assert false, "a part failed"
+    return joined
+
+
+def energy(bodies: Bodies, velocities: list[Vec3]) -> float64:
+    mut total = 0.0
+    for i in range(velocities.len()):
+        v = velocities[i]
+        total += 0.5 * bodies.mass[i] * (v.x * v.x + v.y * v.y + v.z * v.z)
+        for j in range(i + 1, velocities.len()):
+            dx = bodies.x[j] - bodies.x[i]
+            dy = bodies.y[j] - bodies.y[i]
+            dz = bodies.z[j] - bodies.z[i]
+            square = dx * dx + dy * dy + dz * dz + SOFTENING
+            total -= bodies.mass[i] * bodies.mass[j] / sqrt(square)
+    return total
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = to_int(sys.args()[0])
+    steps = to_int(sys.args()[1])
+    mut rng = Rng(state=61)
+    mut bodies = Bodies(
+        x=Array[float64].zeros([n]),
+        y=Array[float64].zeros([n]),
+        z=Array[float64].zeros([n]),
+        mass=Array[float64].zeros([n]),
+    )
+    mut velocities: list[Vec3] = []
+    for i in range(n):
+        bodies.x[i] = rng.coordinate()
+        bodies.y[i] = rng.coordinate()
+        bodies.z[i] = rng.coordinate()
+        bodies.mass[i] = (rng.coordinate() + 1.0) / (n as float64)
+        velocities.append(Vec3(x=0.0, y=0.0, z=0.0))
+    for _ in range(steps):
+        pull = all_pulls(bodies)
+        for i in range(n):
+            old = velocities[i]
+            moved = Vec3(
+                x=old.x + pull[i].x * STEP,
+                y=old.y + pull[i].y * STEP,
+                z=old.z + pull[i].z * STEP,
+            )
+            velocities[i] = moved
+            bodies.x[i] += moved.x * STEP
+            bodies.y[i] += moved.y * STEP
+            bodies.z[i] += moved.z * STEP
+    print(f"rayon_nbody bodies={n} steps={steps} energy={energy(bodies, velocities):.9f}")

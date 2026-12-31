@@ -6,6 +6,7 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
+axum = "=0.8.9"
 blake3 = { version = "=1.8.9", features = ["rayon"] }
 csv = "=1.4.0"
 fast_image_resize = "=6.2.0"
@@ -14,14 +15,22 @@ grep-searcher = "=0.1.17"
 hashbrown = "=0.17.2"
 ignore = "=0.4.35"
 memchr = "=2.8.4"
+memmap2 = "=0.9.12"
 minijinja = { version = "=3.1.0", features = ["serde", "speedups"] }
+petgraph = "=0.8.3"
 pulldown-cmark = { version = "=0.13.6", features = ["simd"] }
 rapid-qoi = "=0.6.3"
+rapier2d = "=0.36.1"
+rayon = "=1.12.0"
+redb = "=5.0.1"
 regex = "=1.13.2"
+rhai = { version = "=1.28.0", features = ["grain"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.158"
 simd-json = "=0.19.0"
 sqlparser = "=0.64.0"
+tantivy = "=0.27.0"
+tokio = { version = "=1.55.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync"] }
 
 # Rust's normal release build, with the settings that make it fastest.
 # Overflow checks stay off, as they are by default.
@@ -31,20 +40,164 @@ lto = "fat"
 codegen-units = 1
 
 [[bin]]
-name = "blake3_hash_ordinary"
-path = "../programs/blake3_hash/ordinary.rs"
-
-[[bin]]
-name = "blake3_hash_expert"
-path = "../programs/blake3_hash/expert.rs"
-
-[[bin]]
 name = "csv_report_ordinary"
 path = "../programs/csv_report/ordinary.rs"
 
 [[bin]]
 name = "csv_report_expert"
 path = "../programs/csv_report/expert.rs"
+
+[[bin]]
+name = "hash_join_ordinary"
+path = "../programs/hash_join/ordinary.rs"
+
+[[bin]]
+name = "hash_join_expert"
+path = "../programs/hash_join/expert.rs"
+
+[[bin]]
+name = "fannkuch_redux_ordinary"
+path = "../programs/fannkuch_redux/ordinary.rs"
+
+[[bin]]
+name = "fannkuch_redux_expert"
+path = "../programs/fannkuch_redux/expert.rs"
+
+[[bin]]
+name = "spectral_norm_ordinary"
+path = "../programs/spectral_norm/ordinary.rs"
+
+[[bin]]
+name = "spectral_norm_expert"
+path = "../programs/spectral_norm/expert.rs"
+
+[[bin]]
+name = "mandelbrot_ordinary"
+path = "../programs/mandelbrot/ordinary.rs"
+
+[[bin]]
+name = "mandelbrot_expert"
+path = "../programs/mandelbrot/expert.rs"
+
+[[bin]]
+name = "k_nucleotide_ordinary"
+path = "../programs/k_nucleotide/ordinary.rs"
+
+[[bin]]
+name = "k_nucleotide_expert"
+path = "../programs/k_nucleotide/expert.rs"
+
+[[bin]]
+name = "rayon_sort_ordinary"
+path = "../programs/rayon_sort/ordinary.rs"
+
+[[bin]]
+name = "rayon_sort_expert"
+path = "../programs/rayon_sort/expert.rs"
+
+[[bin]]
+name = "rayon_life_ordinary"
+path = "../programs/rayon_life/ordinary.rs"
+
+[[bin]]
+name = "rayon_life_expert"
+path = "../programs/rayon_life/expert.rs"
+
+[[bin]]
+name = "rayon_nbody_ordinary"
+path = "../programs/rayon_nbody/ordinary.rs"
+
+[[bin]]
+name = "rayon_nbody_expert"
+path = "../programs/rayon_nbody/expert.rs"
+
+[[bin]]
+name = "petgraph_dijkstra_ordinary"
+path = "../programs/petgraph_dijkstra/ordinary.rs"
+
+[[bin]]
+name = "petgraph_dijkstra_expert"
+path = "../programs/petgraph_dijkstra/expert.rs"
+
+[[bin]]
+name = "petgraph_components_ordinary"
+path = "../programs/petgraph_components/ordinary.rs"
+
+[[bin]]
+name = "petgraph_components_expert"
+path = "../programs/petgraph_components/expert.rs"
+
+[[bin]]
+name = "tokio_tasks_ordinary"
+path = "../programs/tokio_tasks/ordinary.rs"
+
+[[bin]]
+name = "tokio_tasks_expert"
+path = "../programs/tokio_tasks/expert.rs"
+
+[[bin]]
+name = "tokio_channels_ordinary"
+path = "../programs/tokio_channels/ordinary.rs"
+
+[[bin]]
+name = "tokio_channels_expert"
+path = "../programs/tokio_channels/expert.rs"
+
+[[bin]]
+name = "tokio_echo_ordinary"
+path = "../programs/tokio_echo/ordinary.rs"
+
+[[bin]]
+name = "tokio_echo_expert"
+path = "../programs/tokio_echo/expert.rs"
+
+[[bin]]
+name = "axum_json_ordinary"
+path = "../programs/axum_json/ordinary.rs"
+
+[[bin]]
+name = "axum_json_expert"
+path = "../programs/axum_json/expert.rs"
+
+[[bin]]
+name = "redb_store_ordinary"
+path = "../programs/redb_store/ordinary.rs"
+
+[[bin]]
+name = "redb_store_expert"
+path = "../programs/redb_store/expert.rs"
+
+[[bin]]
+name = "tantivy_search_ordinary"
+path = "../programs/tantivy_search/ordinary.rs"
+
+[[bin]]
+name = "tantivy_search_expert"
+path = "../programs/tantivy_search/expert.rs"
+
+[[bin]]
+name = "rhai_script_ordinary"
+path = "../programs/rhai_script/ordinary.rs"
+
+[[bin]]
+name = "rhai_script_expert"
+path = "../programs/rhai_script/expert.rs"
+
+[[bin]]
+name = "rapier_pyramid_ordinary"
+path = "../programs/rapier_pyramid/ordinary.rs"
+
+[[bin]]
+name = "rapier_pyramid_expert"
+path = "../programs/rapier_pyramid/expert.rs"
+
+[[bin]]
+name = "blake3_hash_ordinary"
+path = "../programs/blake3_hash/ordinary.rs"
+
+[[bin]]
+name = "blake3_hash_expert"
+path = "../programs/blake3_hash/expert.rs"
 
 [[bin]]
 name = "grep_literal_ordinary"
@@ -69,14 +222,6 @@ path = "../programs/grep_tree/ordinary.rs"
 [[bin]]
 name = "grep_tree_expert"
 path = "../programs/grep_tree/expert.rs"
-
-[[bin]]
-name = "hash_join_ordinary"
-path = "../programs/hash_join/ordinary.rs"
-
-[[bin]]
-name = "hash_join_expert"
-path = "../programs/hash_join/expert.rs"
 
 [[bin]]
 name = "image_qoi_ordinary"

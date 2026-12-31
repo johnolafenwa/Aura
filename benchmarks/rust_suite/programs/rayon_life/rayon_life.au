@@ -1,0 +1,116 @@
+# Conway's game of life on a wrapped square board, one of rayon's demos.
+#
+# Each task owns a band of rows and trades edge rows with its two neighbors
+# before every step.
+import sys
+
+BANDS = 4
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def next_row(above: list[uint8], row: list[uint8], below: list[uint8]) -> list[uint8]:
+    width = row.len()
+    mut out = list[uint8].with_capacity(width)
+    for x in range(width):
+        left = x - 1 if x > 0 else width - 1
+        right = x + 1 if x + 1 < width else 0
+        neighbors = (
+            above[left] + above[x] + above[right]
+            + row[left] + row[right]
+            + below[left] + below[x] + below[right]
+        )
+        if neighbors == 3 or (neighbors == 2 and row[x] == 1):
+            out.append(1)
+        else:
+            out.append(0)
+    return out
+
+
+def receive(rows: Queue[list[uint8]]) -> list[uint8]:
+    match own rows.get():
+        case QueueReceive.Item(row):
+            return row
+        case _:
+            return []
+
+
+# down[i] carries last rows into band i, and up[i] carries first rows into it.
+def run_band(
+    start: own list[list[uint8]],
+    index: int64,
+    steps: int64,
+    down: list[Queue[list[uint8]]],
+    up: list[Queue[list[uint8]]],
+) -> (int64, int64):
+    mut rows = start
+    height = rows.len()
+    after = down[(index + 1) % BANDS]
+    before = up[(index + BANDS - 1) % BANDS]
+    for _ in range(steps):
+        _ = after.put(rows[height - 1][:])
+        _ = before.put(rows[0][:])
+        above = receive(down[index])
+        below = receive(up[index])
+        mut updated = list[list[uint8]].with_capacity(height)
+        for y in range(height):
+            if height == 1:
+                updated.append(next_row(above, rows[y], below))
+            elif y == 0:
+                updated.append(next_row(above, rows[y], rows[y + 1]))
+            elif y == height - 1:
+                updated.append(next_row(rows[y - 1], rows[y], below))
+            else:
+                updated.append(next_row(rows[y - 1], rows[y], rows[y + 1]))
+        rows = updated
+    mut alive = 0
+    mut checksum = 0
+    for row in rows:
+        for cell in row:
+            alive += cell as int64
+            checksum = (checksum * 31 + (cell as int64)) % 1000000007
+    return (alive, checksum)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    size = to_int(sys.args()[0])
+    steps = to_int(sys.args()[1])
+    assert size >= BANDS, "the board needs a row for each band"
+    mut rng = Rng(state=53)
+    mut down: list[Queue[list[uint8]]] = []
+    mut up: list[Queue[list[uint8]]] = []
+    for _ in range(BANDS):
+        down.append(Queue[list[uint8]]())
+        up.append(Queue[list[uint8]]())
+    mut alive = 0
+    mut checksum = 0
+    with group = TaskGroup():
+        mut tasks: list[Task[(int64, int64)]] = []
+        for band in range(BANDS):
+            mut rows: list[list[uint8]] = []
+            for _y in range(size * band // BANDS, size * (band + 1) // BANDS):
+                rows.append([1 if rng.next() % 3 == 0 else 0 for _x in range(size)])
+            tasks.append(group.start(run_band, rows, band, steps, down[:], up[:]))
+        match wait_all(tasks):
+            case WaitAll.Ready(results):
+                for count, part in results:
+                    alive += count
+                    checksum = (checksum * 31 + part) % 1000000007
+            case _:
+                assert false, "a band failed"
+    print(f"rayon_life size={size} steps={steps} alive={alive} checksum={checksum}")

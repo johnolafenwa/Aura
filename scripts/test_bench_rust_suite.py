@@ -92,6 +92,14 @@ class RustSuiteTests(unittest.TestCase):
         self.assertEqual(bench.verdict(BAR, reports)['claims'],
                          {'ordinary': 'met', 'expert': 'not met'})
 
+    def test_expert_rust_is_the_faster_of_the_two_versions(self):
+        program = record(0.8)
+        program['samples_s']['ordinary'] = [0.5] * 11
+        self.assertAlmostEqual(bench.ratio(program, 'expert'), 1.6)
+        self.assertAlmostEqual(bench.interval([program], 'expert')[0], 1.6)
+        program['samples_s'].update(ordinary=[2.0] * 11)
+        self.assertAlmostEqual(bench.ratio(program, 'expert'), 0.8)
+
     def test_public_wins_cannot_make_up_for_fresh_losses(self):
         reports = full_set()
         for item in reports:

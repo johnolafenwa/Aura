@@ -1,0 +1,100 @@
+# A TCP server that sends every line back, Tokio's introductory example, with
+# clients that each wait for one reply before they send the next line.
+#
+# An Aura stream stays with the task that opened it, so one listener cannot hand
+# connections to a task each. Every client gets a server task with its own
+# listener instead.
+import io
+import net
+import sys
+import time
+
+
+def serve(addresses: Queue[str]) -> Result[None, io.Error]:
+    with listener = try net.listen("127.0.0.1:0"):
+        _ = addresses.put(try listener.local_addr())
+        with stream = try listener.accept():
+            while true:
+                match try stream.read_line():
+                    case str as line:
+                        try stream.write_all(line + "\n")
+                    case None:
+                        return Result.Ok(None)
+
+
+class Replies:
+    bytes: int64
+    times: list[int64]
+
+
+def talk(address: str, client: int64, count: int64) -> Result[Replies, io.Error]:
+    mut replies = Replies(bytes=0, times=[])
+    with stream = try net.connect(address):
+        for i in range(count):
+            line = f"client {client:04} line {i:08} abcdefgh"
+            started = time.monotonic()
+            try stream.write_all(line + "\n")
+            match try stream.read_line():
+                case str as reply:
+                    if reply != line:
+                        return Result.Err(io.Error.InvalidData)
+                    replies.bytes += reply.byte_len()
+                case None:
+                    return Result.Err(io.Error.UnexpectedEof)
+            replies.times.append(((time.monotonic() - started).to_ms() * 1000.0) as int64)
+    return Result.Ok(replies)
+
+
+# Prints the middle, 99th and worst response times to standard error.
+@trusted("there is at least one reply; the index arithmetic is checked at run time")
+def print_latency(times: own list[int64]):
+    mut ordered = times
+    ordered.sort()
+    n = ordered.len()
+    eprint(f"latency_us p50={ordered[n // 2]} p99={ordered[n * 99 // 100]} max={ordered[n - 1]}")
+
+
+@trusted("a failed task stops the program; the counts stay small")
+def run(clients: int64, count: int64) -> int64:
+    mut bytes = 0
+    mut times: list[int64] = []
+    with group = TaskGroup():
+        addresses = Queue[str]()
+        for _ in range(clients):
+            group.start_soon(serve, addresses)
+        mut tasks: list[Task[Result[Replies, io.Error]]] = []
+        for client in range(clients):
+            match own addresses.get(timeout=5s):
+                case QueueReceive.Item(address):
+                    tasks.append(group.start(talk, address, client, count))
+                case _:
+                    assert false, "a server did not start"
+        match own wait_all(tasks):
+            case WaitAll.Ready(results):
+                for result in own results:
+                    match own result:
+                        case Result.Ok(replies):
+                            bytes += replies.bytes
+                            times.extend(replies.times)
+                        case Result.Err(error):
+                            assert false, f"a client failed: {error}"
+            case _:
+                assert false, "a client failed"
+    print_latency(times)
+    return bytes
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    clients = to_int(sys.args()[0])
+    count = to_int(sys.args()[1])
+    bytes = run(clients, count)
+    print(f"tokio_echo clients={clients} lines={clients * count} bytes={bytes}")

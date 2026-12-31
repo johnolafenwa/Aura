@@ -1,0 +1,773 @@
+# Runs a script written in a subset of Rhai: integers, floats, booleans, strings,
+# arrays, functions, loops, and blocks that have a value.
+#
+# Like Rhai's own evaluator, it parses the script into a tree and walks it. Names are
+# turned into slot numbers while parsing, so running never looks one up by name.
+import sys
+
+SCRIPT: str = """
+fn fib(n) {
+    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+fn collatz(limit) {
+    let best = 0;
+    for start in 1..limit {
+        let x = start;
+        let steps = 0;
+        while x != 1 {
+            if x % 2 == 0 { x /= 2; } else { x = 3 * x + 1; }
+            steps += 1;
+        }
+        if steps > best { best = steps; }
+    }
+    best
+}
+
+fn primes(limit) {
+    let sieve = [];
+    for i in 0..limit { sieve.push(true); }
+    let count = 0;
+    for i in 2..limit {
+        if !sieve[i] { continue; }
+        count += 1;
+        let j = i * i;
+        while j < limit { sieve[j] = false; j += i; }
+    }
+    count
+}
+
+fn sort(count) {
+    let values = [];
+    let seed = 1;
+    for i in 0..count {
+        seed = seed * 48271 % 2147483647;
+        values.push(seed % 1000);
+    }
+    for i in 1..count {
+        let value = values[i];
+        let j = i;
+        while j > 0 && values[j - 1] > value {
+            values[j] = values[j - 1];
+            j -= 1;
+        }
+        values[j] = value;
+    }
+    let sum = 0;
+    for i in 0..count { sum += i * values[i]; }
+    sum
+}
+
+fn matrix(size) {
+    let a = [];
+    let b = [];
+    for i in 0..size {
+        let row = [];
+        let other = [];
+        for j in 0..size {
+            row.push(1.0 / (1 + i + j));
+            other.push(0.5 * (i - j));
+        }
+        a.push(row);
+        b.push(other);
+    }
+    let trace = 0.0;
+    for i in 0..size {
+        for j in 0..size {
+            let sum = 0.0;
+            for k in 0..size { sum += a[i][k] * b[k][j]; }
+            if i == j { trace += sum; } else { trace += sum / 1000.0; }
+        }
+    }
+    trace
+}
+
+fn text(count) {
+    let line = "";
+    let vowels = 0;
+    for i in 0..count {
+        let word = if i % 3 == 0 { "aura" } else if i % 3 == 1 { "rhai" } else { "rust" };
+        if word == "aura" || word == "rhai" { vowels += 1; }
+        line += word;
+        if line.len() > 60 { line = ""; }
+    }
+    vowels + line.len()
+}
+
+let results = [];
+for round in 0..ROUNDS {
+    results = [fib(18), collatz(300), primes(5000), sort(100), matrix(16), text(3000)];
+}
+results
+"""
+
+
+enum Kind:
+    Int
+    Float
+    Text
+    Name
+    Symbol
+    End
+
+
+class Token:
+    kind: Kind
+    text: str
+
+
+def is_digit(c: uint8) -> bool:
+    return c >= 48 and c <= 57
+
+
+def is_alpha(c: uint8) -> bool:
+    return (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95
+
+
+def tokenize(source: str) -> Result[list[Token], str]:
+    bytes = source.to_bytes()
+    n = bytes.len()
+    pairs = ["==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", ".."]
+    mut tokens: list[Token] = []
+    mut i = 0
+    while i < n:
+        c = bytes[i]
+        if c == 32 or c == 10:
+            i += 1
+            continue
+        mut start = i
+        mut end = i + 1
+        mut kind = Kind.Symbol
+        if is_digit(c):
+            kind = Kind.Int
+            while end < n and is_digit(bytes[end]):
+                end += 1
+            # A dot starts a fraction only before a digit, so "0..n" stays a range.
+            if end + 1 < n and bytes[end] == 46 and is_digit(bytes[end + 1]):
+                kind = Kind.Float
+                end += 1
+                while end < n and is_digit(bytes[end]):
+                    end += 1
+            i = end
+        elif is_alpha(c):
+            kind = Kind.Name
+            while end < n and (is_alpha(bytes[end]) or is_digit(bytes[end])):
+                end += 1
+            i = end
+        elif c == 34:
+            kind = Kind.Text
+            start = i + 1
+            end = start
+            while end < n and bytes[end] != 34:
+                end += 1
+            i = end + 1
+        else:
+            if source[i:i + 2] in pairs:
+                end = i + 2
+            i = end
+        tokens.append(Token(kind=kind, text=source[start:end]))
+    tokens.append(Token(kind=Kind.End, text=""))
+    return Result.Ok(tokens)
+
+
+enum Value:
+    Unit
+    Int(value: int64)
+    Float(value: float64)
+    Bool(value: bool)
+    Text(value: str)
+    Array(items: list[Value])
+
+
+def copy_of(value: Value) -> Value:
+    return match value:
+        case Value.Unit: Value.Unit
+        case Value.Int(number): Value.Int(value=number)
+        case Value.Float(number): Value.Float(value=number)
+        case Value.Bool(flag): Value.Bool(value=flag)
+        case Value.Text(text): Value.Text(value=text.clone())
+        case Value.Array(items): Value.Array(items=[copy_of(item) for item in items])
+
+
+enum Op:
+    # Plain "=", which replaces a value rather than changing it.
+    Set
+    Or
+    And
+    Eq
+    Ne
+    Lt
+    Le
+    Gt
+    Ge
+    Add
+    Sub
+    Mul
+    Div
+    Rem
+
+
+# Holds an expression inside another one. The fields would be `indirect Expr`, but Aura
+# 0.19 takes twice as long to build for each one more, and has not finished with 14.
+class Node:
+    expression: indirect Expr
+
+
+enum Expr:
+    Constant(value: Value)
+    Local(slot: int64)
+    Items(items: list[Expr])
+    Not(operand: Node)
+    Binary(op: Op, left: Node, right: Node)
+    Index(slot: int64, indexes: list[Expr])
+    Length(slot: int64)
+    Push(slot: int64, value: Node)
+    Call(name: str, arguments: list[Expr])
+    Let(slot: int64, value: Node)
+    Assign(slot: int64, indexes: list[Expr], op: Op, value: Node)
+    If(condition: Node, then_body: list[Expr], else_body: list[Expr])
+    While(condition: Node, body: list[Expr])
+    For(slot: int64, start: Node, end: Node, body: list[Expr])
+    Continue
+    # An expression with a semicolon after it, so without a value.
+    Discard(value: Node)
+
+
+class Function:
+    parameters: int64
+    slots: int64
+    body: list[Expr]
+
+
+# What ends the evaluation of an expression early.
+enum Stop:
+    Continue
+    Error(message: str)
+
+
+def binary_op(text: str) -> (int64, Op) | None:
+    match text:
+        case "||":
+            return (0, Op.Or)
+        case "&&":
+            return (1, Op.And)
+        case "==":
+            return (2, Op.Eq)
+        case "!=":
+            return (2, Op.Ne)
+        case "<":
+            return (3, Op.Lt)
+        case "<=":
+            return (3, Op.Le)
+        case ">":
+            return (3, Op.Gt)
+        case ">=":
+            return (3, Op.Ge)
+        case "+":
+            return (4, Op.Add)
+        case "-":
+            return (4, Op.Sub)
+        case "*":
+            return (5, Op.Mul)
+        case "/":
+            return (5, Op.Div)
+        case "%":
+            return (5, Op.Rem)
+        case _:
+            return None
+
+
+def node(expression: own Expr) -> Node:
+    return Node(expression=expression)
+
+
+class Parser:
+    tokens: list[Token]
+    at: int64
+    # The names in scope, innermost last. A name's place is its slot.
+    names: list[str]
+    slots: int64
+    functions: dict[str, Function]
+
+    def next_is(self, text: str) -> bool:
+        return self.tokens[self.at].text == text
+
+    def take(mut self) -> str:
+        self.at += 1
+        return self.tokens[self.at - 1].text.clone()
+
+    def accept(mut self, text: str) -> bool:
+        if self.next_is(text):
+            self.at += 1
+            return true
+        return false
+
+    def expect(mut self, text: str) -> Result[None, str]:
+        found = self.take()
+        if found == text:
+            return Result.Ok(None)
+        return Result.Err(f"expected {text}, found {found}")
+
+    def declare(mut self, name: own str) -> int64:
+        self.names.append(name)
+        self.slots = max(self.slots, self.names.len())
+        return self.names.len() - 1
+
+    def slot(self, name: str) -> Result[int64, str]:
+        mut slot = self.names.len()
+        while slot > 0:
+            slot -= 1
+            if self.names[slot] == name:
+                return Result.Ok(slot)
+        return Result.Err(f"unknown variable {name}")
+
+    def program(mut self) -> Result[Function, str]:
+        while self.next_is("fn"):
+            try self.function()
+        self.names = []
+        self.slots = 0
+        body = try self.statements("")
+        return Result.Ok(Function(parameters=0, slots=self.slots, body=body))
+
+    def function(mut self) -> Result[None, str]:
+        try self.expect("fn")
+        name = self.take()
+        try self.expect("(")
+        self.names = []
+        while not self.accept(")"):
+            parameter = self.take()
+            self.names.append(parameter)
+            _ = self.accept(",")
+        parameters = self.names.len()
+        self.slots = parameters
+        body = try self.block()
+        self.functions[name] = Function(parameters=parameters, slots=self.slots, body=body)
+        return Result.Ok(None)
+
+    def block(mut self) -> Result[list[Expr], str]:
+        try self.expect("{")
+        outer = self.names.len()
+        body = try self.statements("}")
+        try self.expect("}")
+        while self.names.len() > outer:
+            _ = self.names.pop()
+        return Result.Ok(body)
+
+    def statements(mut self, end: str) -> Result[list[Expr], str]:
+        mut body: list[Expr] = []
+        while not self.next_is(end):
+            statement = try self.statement()
+            if self.accept(";"):
+                body.append(Expr.Discard(value=node(statement)))
+            else:
+                body.append(statement)
+        return Result.Ok(body)
+
+    def statement(mut self) -> Result[Expr, str]:
+        if self.accept("let"):
+            name = self.take()
+            try self.expect("=")
+            value = try self.expression(0)
+            return Result.Ok(Expr.Let(slot=self.declare(name), value=node(value)))
+        if self.accept("while"):
+            condition = try self.expression(0)
+            body = try self.block()
+            return Result.Ok(Expr.While(condition=node(condition), body=body))
+        if self.accept("for"):
+            name = self.take()
+            try self.expect("in")
+            start = try self.expression(0)
+            try self.expect("..")
+            end = try self.expression(0)
+            slot = self.declare(name)
+            body = try self.block()
+            _ = self.names.pop()
+            return Result.Ok(Expr.For(slot=slot, start=node(start), end=node(end), body=body))
+        if self.accept("continue"):
+            return Result.Ok(Expr.Continue)
+        target = try self.expression(0)
+        mut op = Op.Set
+        match self.tokens[self.at].text:
+            case "=":
+                pass
+            case "+=":
+                op = Op.Add
+            case "-=":
+                op = Op.Sub
+            case "*=":
+                op = Op.Mul
+            case "/=":
+                op = Op.Div
+            case _:
+                return Result.Ok(target)
+        self.at += 1
+        value = try self.expression(0)
+        match own target:
+            case Expr.Local(slot):
+                return Result.Ok(Expr.Assign(slot=slot, indexes=[], op=op, value=node(value)))
+            case Expr.Index(slot, indexes):
+                return Result.Ok(Expr.Assign(slot=slot, indexes=indexes, op=op, value=node(value)))
+            case _:
+                return Result.Err("cannot assign to this")
+
+    def expression(mut self, lowest: int64) -> Result[Expr, str]:
+        mut left = try self.operand()
+        while true:
+            match binary_op(self.tokens[self.at].text):
+                case (int64, Op) as found:
+                    (level, op) = found
+                    if level < lowest:
+                        break
+                    self.at += 1
+                    right = try self.expression(level + 1)
+                    left = Expr.Binary(op=op, left=node(left), right=node(right))
+                case None:
+                    break
+        return Result.Ok(left)
+
+    def operand(mut self) -> Result[Expr, str]:
+        if self.accept("!"):
+            return Result.Ok(Expr.Not(operand=node(try self.operand())))
+        if self.accept("("):
+            inner = try self.expression(0)
+            try self.expect(")")
+            return Result.Ok(inner)
+        if self.accept("["):
+            return Result.Ok(Expr.Items(items=try self.list("]")))
+        if self.accept("if"):
+            condition = try self.expression(0)
+            then_body = try self.block()
+            mut else_body: list[Expr] = []
+            if self.accept("else"):
+                if self.next_is("if"):
+                    else_body.append(try self.operand())
+                else:
+                    else_body = try self.block()
+            return Result.Ok(
+                Expr.If(condition=node(condition), then_body=then_body, else_body=else_body)
+            )
+        kind = self.tokens[self.at].kind
+        text = self.take()
+        match kind:
+            case Kind.Int:
+                value = try parse_int64(text).map_err(lambda _: "bad number")
+                return Result.Ok(Expr.Constant(value=Value.Int(value=value)))
+            case Kind.Float:
+                value = try parse_float64(text).map_err(lambda _: "bad number")
+                return Result.Ok(Expr.Constant(value=Value.Float(value=value)))
+            case Kind.Text:
+                return Result.Ok(Expr.Constant(value=Value.Text(value=text)))
+            case Kind.Name:
+                return self.named(text)
+            case _:
+                return Result.Err(f"unexpected {text}")
+
+    def named(mut self, name: own str) -> Result[Expr, str]:
+        if name == "true" or name == "false":
+            return Result.Ok(Expr.Constant(value=Value.Bool(value=name == "true")))
+        if self.accept("("):
+            return Result.Ok(Expr.Call(name=name, arguments=try self.list(")")))
+        slot = try self.slot(name)
+        if self.accept("."):
+            method = self.take()
+            try self.expect("(")
+            if method == "len":
+                try self.expect(")")
+                return Result.Ok(Expr.Length(slot=slot))
+            if method == "push":
+                value = try self.expression(0)
+                try self.expect(")")
+                return Result.Ok(Expr.Push(slot=slot, value=node(value)))
+            return Result.Err(f"unknown method {method}")
+        mut indexes: list[Expr] = []
+        while self.accept("["):
+            indexes.append(try self.expression(0))
+            try self.expect("]")
+        if indexes.len() == 0:
+            return Result.Ok(Expr.Local(slot=slot))
+        return Result.Ok(Expr.Index(slot=slot, indexes=indexes))
+
+    def list(mut self, end: str) -> Result[list[Expr], str]:
+        mut items: list[Expr] = []
+        while not self.accept(end):
+            items.append(try self.expression(0))
+            _ = self.accept(",")
+        return Result.Ok(items)
+
+
+def fail[T](message: own str) -> Result[T, Stop]:
+    return Result.Err(Stop.Error(message=message))
+
+
+def truth(value: Value) -> Result[bool, Stop]:
+    match value:
+        case Value.Bool(flag):
+            return Result.Ok(flag)
+        case _:
+            return fail("expected a boolean")
+
+
+def integer(value: Value) -> Result[int64, Stop]:
+    match value:
+        case Value.Int(number):
+            return Result.Ok(number)
+        case _:
+            return fail("expected an integer")
+
+
+def apply_int(op: Op, a: int64, b: int64) -> Result[Value, Stop]:
+    return match op:
+        case Op.Add: Result.Ok(Value.Int(value=a + b))
+        case Op.Sub: Result.Ok(Value.Int(value=a - b))
+        case Op.Mul: Result.Ok(Value.Int(value=a * b))
+        case Op.Div | Op.Rem if b == 0: fail("division by zero")
+        case Op.Div: Result.Ok(Value.Int(value=a // b))
+        case Op.Rem: Result.Ok(Value.Int(value=a % b))
+        case Op.Eq: Result.Ok(Value.Bool(value=a == b))
+        case Op.Ne: Result.Ok(Value.Bool(value=a != b))
+        case Op.Lt: Result.Ok(Value.Bool(value=a < b))
+        case Op.Le: Result.Ok(Value.Bool(value=a <= b))
+        case Op.Gt: Result.Ok(Value.Bool(value=a > b))
+        case Op.Ge: Result.Ok(Value.Bool(value=a >= b))
+        case _: fail("operator does not take integers")
+
+
+def apply_float(op: Op, a: float64, b: float64) -> Result[Value, Stop]:
+    return match op:
+        case Op.Add: Result.Ok(Value.Float(value=a + b))
+        case Op.Sub: Result.Ok(Value.Float(value=a - b))
+        case Op.Mul: Result.Ok(Value.Float(value=a * b))
+        case Op.Div: Result.Ok(Value.Float(value=a / b))
+        case Op.Eq: Result.Ok(Value.Bool(value=a == b))
+        case Op.Ne: Result.Ok(Value.Bool(value=a != b))
+        case Op.Lt: Result.Ok(Value.Bool(value=a < b))
+        case Op.Le: Result.Ok(Value.Bool(value=a <= b))
+        case Op.Gt: Result.Ok(Value.Bool(value=a > b))
+        case Op.Ge: Result.Ok(Value.Bool(value=a >= b))
+        case _: fail("operator does not take floats")
+
+
+def apply_text(op: Op, a: str, b: str) -> Result[Value, Stop]:
+    return match op:
+        case Op.Add: Result.Ok(Value.Text(value=a + b))
+        case Op.Eq: Result.Ok(Value.Bool(value=a == b))
+        case Op.Ne: Result.Ok(Value.Bool(value=a != b))
+        case _: fail("operator does not take strings")
+
+
+def apply(op: Op, left: Value, right: Value) -> Result[Value, Stop]:
+    match left:
+        case Value.Int(a):
+            match right:
+                case Value.Int(b):
+                    return apply_int(op, a, b)
+                case Value.Float(b):
+                    return apply_float(op, a as float64, b)
+                case _:
+                    return fail("operands do not match")
+        case Value.Float(a):
+            match right:
+                case Value.Float(b):
+                    return apply_float(op, a, b)
+                case Value.Int(b):
+                    return apply_float(op, a, b as float64)
+                case _:
+                    return fail("operands do not match")
+        case Value.Text(a):
+            match right:
+                case Value.Text(b):
+                    return apply_text(op, a, b)
+                case _:
+                    return fail("operands do not match")
+        case _:
+            return fail("operator does not take these values")
+
+
+# Reads the element that a chain of indexes leads to.
+def element(value: Value, path: list[int64], depth: int64) -> Result[Value, Stop]:
+    if depth == path.len():
+        return Result.Ok(copy_of(value))
+    match value:
+        case Value.Array(items):
+            if path[depth] < 0 or path[depth] >= items.len():
+                return fail("index out of range")
+            return element(items[path[depth]], path, depth + 1)
+        case _:
+            return fail("only arrays have elements")
+
+
+# Changes items[at], or the element inside it that a chain of indexes leads to. It takes
+# the list and a place in it, because Aura 0.19 cannot build a function that matches a
+# `mut Value` and passes on one of its elements as `mut Value`.
+def store(
+    items: mut list[Value], at: int64, path: list[int64], depth: int64, op: Op, value: own Value
+) -> Result[None, Stop]:
+    if at < 0 or at >= items.len():
+        return fail("index out of range")
+    if depth == path.len():
+        match op:
+            case Op.Set:
+                items[at] = value
+            case _:
+                changed = try apply(op, items[at], value)
+                items[at] = changed
+        return Result.Ok(None)
+    match mut items[at]:
+        case Value.Array(inner):
+            return store(inner, path[depth], path, depth + 1, op, value)
+        case _:
+            return fail("only arrays have elements")
+
+
+# The locals of one call are the slots of its frame.
+class Interpreter:
+    functions: dict[str, Function]
+
+    def call(self, function: Function, arguments: own list[Value]) -> Result[Value, Stop]:
+        mut frame = arguments
+        while frame.len() < function.slots:
+            frame.append(Value.Unit)
+        return self.body(function.body, frame)
+
+    def body(self, body: list[Expr], frame: mut list[Value]) -> Result[Value, Stop]:
+        mut last = Value.Unit
+        for expression in body:
+            last = try self.eval(expression, frame)
+        return Result.Ok(last)
+
+    # Runs a loop's body once. "continue" only ends that one run.
+    def turn(self, body: list[Expr], frame: mut list[Value]) -> Result[None, Stop]:
+        match own self.body(body, frame):
+            case Result.Err(Stop.Error(message)):
+                return fail(message)
+            case _:
+                return Result.Ok(None)
+
+    def path(self, indexes: list[Expr], frame: mut list[Value]) -> Result[list[int64], Stop]:
+        mut path: list[int64] = []
+        for index in indexes:
+            path.append(try integer(try self.eval(index, frame)))
+        return Result.Ok(path)
+
+    def eval(self, expression: Expr, frame: mut list[Value]) -> Result[Value, Stop]:
+        match expression:
+            case Expr.Constant(value):
+                return Result.Ok(copy_of(value))
+            case Expr.Local(slot):
+                return Result.Ok(copy_of(frame[slot]))
+            case Expr.Items(items):
+                mut values: list[Value] = []
+                for item in items:
+                    values.append(try self.eval(item, frame))
+                return Result.Ok(Value.Array(items=values))
+            case Expr.Not(operand):
+                value = try truth(try self.eval(operand.expression, frame))
+                return Result.Ok(Value.Bool(value=not value))
+            case Expr.Binary(op, left, right):
+                match op:
+                    case Op.And:
+                        if not (try truth(try self.eval(left.expression, frame))):
+                            return Result.Ok(Value.Bool(value=false))
+                        return self.eval(right.expression, frame)
+                    case Op.Or:
+                        if try truth(try self.eval(left.expression, frame)):
+                            return Result.Ok(Value.Bool(value=true))
+                        return self.eval(right.expression, frame)
+                    case _:
+                        a = try self.eval(left.expression, frame)
+                        b = try self.eval(right.expression, frame)
+                        return apply(op, a, b)
+            case Expr.Index(slot, indexes):
+                path = try self.path(indexes, frame)
+                return element(frame[slot], path, 0)
+            case Expr.Length(slot):
+                match frame[slot]:
+                    case Value.Array(items):
+                        return Result.Ok(Value.Int(value=items.len()))
+                    case Value.Text(text):
+                        return Result.Ok(Value.Int(value=text.len()))
+                    case _:
+                        return fail("no length")
+            case Expr.Push(slot, value):
+                item = try self.eval(value.expression, frame)
+                match mut frame[slot]:
+                    case Value.Array(items):
+                        items.append(item)
+                        return Result.Ok(Value.Unit)
+                    case _:
+                        return fail("only arrays have push")
+            case Expr.Call(name, arguments):
+                match self.functions.lookup(name):
+                    case Lookup.Found(function):
+                        if function.parameters != arguments.len():
+                            return fail(f"wrong number of arguments for {name}")
+                        mut values: list[Value] = []
+                        for argument in arguments:
+                            values.append(try self.eval(argument, frame))
+                        return self.call(function, values)
+                    case Lookup.Missing:
+                        return fail(f"unknown function {name}")
+            case Expr.Let(slot, value):
+                result = try self.eval(value.expression, frame)
+                frame[slot] = result
+                return Result.Ok(Value.Unit)
+            case Expr.Assign(slot, indexes, op, value):
+                result = try self.eval(value.expression, frame)
+                path = try self.path(indexes, frame)
+                try store(frame, slot, path, 0, op, result)
+                return Result.Ok(Value.Unit)
+            case Expr.If(condition, then_body, else_body):
+                if try truth(try self.eval(condition.expression, frame)):
+                    return self.body(then_body, frame)
+                return self.body(else_body, frame)
+            case Expr.While(condition, body):
+                while try truth(try self.eval(condition.expression, frame)):
+                    try self.turn(body, frame)
+                return Result.Ok(Value.Unit)
+            case Expr.For(slot, start, end, body):
+                first = try integer(try self.eval(start.expression, frame))
+                last = try integer(try self.eval(end.expression, frame))
+                for i in range(first, last):
+                    frame[slot] = Value.Int(value=i)
+                    try self.turn(body, frame)
+                return Result.Ok(Value.Unit)
+            case Expr.Continue:
+                return Result.Err(Stop.Continue)
+            case Expr.Discard(value):
+                _ = try self.eval(value.expression, frame)
+                return Result.Ok(Value.Unit)
+
+
+def show(value: Value) -> str:
+    match value:
+        case Value.Int(number):
+            return f"{number}"
+        case Value.Float(number):
+            return f"{number:.9f}"
+        case _:
+            return "?"
+
+
+def run(source: str) -> Result[Value, str]:
+    mut parser = Parser(tokens=try tokenize(source), at=0, names=[], slots=0, functions={})
+    main_body = try parser.program()
+    interpreter = Interpreter(functions=parser.functions)
+    match own interpreter.call(main_body, []):
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(Stop.Error(message)):
+            return Result.Err(message)
+        case Result.Err(Stop.Continue):
+            return Result.Err("continue outside a loop")
+
+
+def main():
+    rounds = sys.args()[0].clone()
+    match run(SCRIPT.replace("ROUNDS", rounds)):
+        case Result.Ok(Value.Array(items)):
+            results = ",".join([show(item) for item in items])
+            print(f"rhai_script rounds={rounds} results={results}")
+        case Result.Ok(_):
+            print("the script returned no array")
+        case Result.Err(message):
+            print(f"the script failed: {message}")
