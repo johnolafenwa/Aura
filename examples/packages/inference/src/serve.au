@@ -1,11 +1,11 @@
-"""An HTTP server in front of the engine.
+"""An HTTP server in front of the worker.
 
 Every request runs in a task of its own. It turns the prompt into tokens,
 sends them to the engine, and writes the answer while it grows.
 """
 
 import api
-import engine
+import worker
 import io
 import net
 import schedule
@@ -26,8 +26,8 @@ public class Front[W: Words]:
     # The date that a chat format may tell the model.
     public date: str
     public words: sync.Mutex[W]
-    public work: Queue[engine.Work]
-    public counts: engine.Counters
+    public work: Queue[worker.Work]
+    public counts: worker.Counters
     public next: sync.AtomicInt
 
 
@@ -92,7 +92,7 @@ def request_of[W: Words](front: Front[W], call: api.Call, id: int64) -> Result[s
     return Result.Ok(schedule.Request(id=id, prompt=ids, total=size + most, sampling=sampling, endless=call.endless))
 
 
-def follow[W: Words](exchange: mut net.HttpExchange, front: Front[W], call: api.Call, start: str, chat: bool, replies: Queue[engine.Reply]) -> Result[Written, io.Error]:
+def follow[W: Words](exchange: mut net.HttpExchange, front: Front[W], call: api.Call, start: str, chat: bool, replies: Queue[worker.Reply]) -> Result[Written, io.Error]:
     """Takes in the answer until it ends. Writes it when it is streamed, one
     event for each token, and all events of a step at once."""
     mut out = Written(text="", finish="", tokens=0)
@@ -154,7 +154,7 @@ def complete[W: Words](exchange: mut net.HttpExchange, front: Front[W], chat: bo
                     result = generate(exchange, front, call, chat, request)
                     # The engine forgets a finished request by itself. This
                     # ends one that met a stop text or lost its client.
-                    _ = front.work.put(engine.Work.Stop(id))
+                    _ = front.work.put(worker.Work.Stop(id))
                     return result
 
 
@@ -162,8 +162,8 @@ def generate[W: Words](exchange: mut net.HttpExchange, front: Front[W], call: ap
     """Runs a request and writes its answer."""
     prompt = len(request.prompt)
     shape = api.Shape(chat=chat, id=request.id, created=sys.unix_time_ms() // 1000, model=front.model.clone())
-    replies = Queue[engine.Reply]()
-    _ = front.work.put(engine.Work.Start(engine.Job(request=request, replies=replies)))
+    replies = Queue[worker.Reply]()
+    _ = front.work.put(worker.Work.Start(worker.Job(request=request, replies=replies)))
     if not call.stream:
         written = try follow(exchange, front, call, "", chat, replies)
         if written.finish == "error":
@@ -183,7 +183,7 @@ def generate[W: Words](exchange: mut net.HttpExchange, front: Front[W], call: ap
     return exchange.finish_response()
 
 
-def metrics(counts: engine.Counters) -> str:
+def metrics(counts: worker.Counters) -> str:
     """The counters in the format of Prometheus."""
     mut out = ""
     for (name, kind, value) in [

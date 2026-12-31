@@ -6,7 +6,7 @@
 the server and measure the scheduler without a GPU.
 """
 
-import engine
+import worker
 import guess
 import io
 import schedule
@@ -127,8 +127,8 @@ def attend[W: Words](address: str, front: serve.Front[W], bound: Queue[str]) -> 
 
 def serve_with[W: Words](o: Options, model: own str, words: sync.Mutex[W]) -> Result[None, str]:
     """Runs the server until it fails."""
-    counts = engine.counters()
-    work = Queue[engine.Work]()
+    counts = worker.counters()
+    work = Queue[worker.Work]()
     bound = Queue[str]()
     front = serve.Front(model=model, date=today(), words=words, work=work, counts=counts, next=sync.AtomicInt(0))
     with TaskGroup() as group:
@@ -142,7 +142,7 @@ def serve_with[W: Words](o: Options, model: own str, words: sync.Mutex[W]) -> Re
         mut runner = standin.stand_in(sizes(o), Duration.ms(o.pause), true, 200)
         mut s = schedule.schedule(limits, schedule.Settings(share=o.share, guess_rows=2 if o.guess > 0 else 0, guess_most=o.guess))
         mut guesser = guess.Repeats(match_length=3, window=1024)
-        result = engine.run(s, runner, guesser, work, counts)
+        result = worker.run(s, runner, guesser, work, counts)
         group.cancel()
         return result
 
