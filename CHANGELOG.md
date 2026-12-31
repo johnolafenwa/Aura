@@ -17,6 +17,13 @@ in this file.
 - The manual has a page on [what proofs trust](docs/manual/trust.md): every
   part a proof relies on, the known gaps, and each trusted function of the
   standard library with its reason.
+- Dictionaries that hold tuples of numbers are updated in place, a lookup
+  that is followed by a read of the entry searches once, and loops over
+  nested lists no longer copy rows they only read. `csv.parse` reads a
+  record in one pass. A CSV report runs in 415 ms against 1,036 ms, and a
+  join over two dictionaries in 656 ms against 3,648 ms.
+- `match mut table.lookup(row[1])` builds when `row` is a list inside another
+  list. It passed `aura check` and failed in `aura build` before.
 
 ## VS Code extension 0.19.0 — 2026-12-30
 
