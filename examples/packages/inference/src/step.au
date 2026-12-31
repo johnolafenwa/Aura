@@ -20,6 +20,17 @@ public class Sampling:
     public seed: int64
 
 
+public class Draft:
+    """Asks the draft model for guesses of the ids that follow a text."""
+
+    # The row of `Step.pages` that holds the text, or -1 for a filler draft.
+    public row: int64
+    # The place in `wanted` of the step before that belongs to the last token
+    # the text and that step share, and the position of the token in its text.
+    public place: int64
+    public position: int64
+
+
 public class Limits:
     """The sizes a model was loaded with. They never change while it runs, and
     the runner prepares exactly these shapes before the first request."""
@@ -41,6 +52,10 @@ public class Limits:
     # one of them may hold.
     public row_count: int64
     public pages_per_row: int64
+    # The ids the draft model guesses for each draft, or 0 without one, and
+    # the numbers of drafts a step may have beside none, smallest first.
+    public guesses: int64
+    public draft_sizes: list[int64]
 
 
 public opaque spec def within(xs: list[int64], low: int64, high: int64) -> bool:
@@ -87,7 +102,9 @@ public class Step:
     `Limits.token_sizes`."""
 
     # Token ids. `-1 - j` stands for the id that place `j` of `wanted` gave
-    # in the step before, which the scheduler has not read yet.
+    # in the step before, which the scheduler has not read yet. From
+    # `-1 - carried` down it stands for the guesses of this step's drafts,
+    # all of the first draft and then those of the next.
     public tokens: list[int64]
     # The row of `pages` each token uses, or -1 for a filler token, which has
     # id 0 and writes nothing.
@@ -102,6 +119,9 @@ public class Step:
     public wanted: list[int64]
     # How to pick each wanted token.
     public sampling: list[Sampling]
+    # The texts to guess for. A step may have drafts when the step before it
+    # is finished.
+    public drafts: list[Draft]
     # The numbers the invariants below speak of. A runner compares them with
     # its own once, and then needs no check for each entry.
     public vocabulary: int64
@@ -110,10 +130,12 @@ public class Step:
     public pages_per_row: int64
     # The length of `wanted` in the step before.
     public carried: int64
+    # The number of guesses, `Limits.guesses` for each draft.
+    public guessed: int64
 
     invariant len(self.rows) == len(self.tokens) and len(self.positions) == len(self.tokens)
     invariant len(self.sampling) == len(self.wanted)
-    invariant within(self.tokens, -self.carried, self.vocabulary)
+    invariant 0 <= self.guessed and within(self.tokens, -self.carried - self.guessed, self.vocabulary)
     invariant within(self.rows, -1, self.row_count)
     invariant within(self.positions, 0, 16 * self.pages_per_row)
     invariant within(self.pages, -1, self.page_count)
@@ -128,7 +150,7 @@ public trait Runner:
     # Starts a step and returns without waiting for it.
     def begin(mut self, step: Step) -> Result[None, str]
     # Waits for the oldest unfinished step. Gives one id for each entry of its
-    # `wanted`.
+    # `wanted`, and then its guesses.
     def finish(mut self) -> Result[list[int64], str]
     # The kernels compiled since the runner was made.
     def compiles(self) -> int64

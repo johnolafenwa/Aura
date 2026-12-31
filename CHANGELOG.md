@@ -19,6 +19,8 @@ in this file.
   `rotary_table` are the other parts of Qwen3 and Llama models.
 - `examples/packages/inference` runs Qwen3 and Llama models from their
   Hugging Face files.
+  It can also run an EAGLE-3 draft model that guesses the next tokens. A
+  guess is kept only when the model picks the same token (ADR-0379).
 - `aura build --dev` builds a program for quick rebuilds. It keeps compiled
   code in Aura's cache, so a build after an edit compiles only what changed:
   the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s

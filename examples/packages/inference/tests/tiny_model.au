@@ -5,7 +5,7 @@ because these models compute in 16 bits and the reference in 32."""
 import engine
 import fs
 from engine import Engine, Settings
-from step import Runner, Sampling, Step
+from step import Draft, Runner, Sampling, Step
 from tensor import Device, Tensor, bfloat16, randn, save
 
 
@@ -24,6 +24,7 @@ class Family:
     # The norms of the heads, which Llama does not have.
     head_norms: list[str]
     head_width: int64
+    layers: int64
 
 
 def qwen() -> Family:
@@ -33,6 +34,7 @@ def qwen() -> Family:
         outer_shapes=[[64, 16], [16]],
         head_norms=["self_attn.q_norm", "self_attn.k_norm"],
         head_width=8,
+        layers=2,
     )
 
 
@@ -43,19 +45,24 @@ def llama() -> Family:
         outer_shapes=[[64, 16], [16], [64, 16]],
         head_norms=list[str](),
         head_width=4,
+        layers=2,
     )
 
 
-def write_model(folder: str, family: Family) -> Result[None, str]:
+def make_folder(folder: str) -> Result[None, str]:
     match fs.create_dir_all(folder):
         case Result.Ok(_):
-            pass
+            return Result.Ok(None)
         case Result.Err(problem):
             return Result.Err(f"{problem}")
+
+
+def write_model(folder: str, family: Family) -> Result[None, str]:
+    try make_folder(folder)
     width = family.head_width
     mut names = [f"{name}.weight" for name in family.outer]
     mut shapes = [shape.copy() for shape in family.outer_shapes]
-    for layer in range(2):
+    for layer in range(family.layers):
         mut parts = ["input_layernorm", "post_attention_layernorm"]
         mut sizes = [[16], [16]]
         for name in family.head_norms:
@@ -130,6 +137,9 @@ def load(folder: str) -> Result[Engine, str]:
         token_sizes=[2, 8],
         wanted_sizes=[1, 2],
         row_count=2,
+        draft=None,
+        guesses=0,
+        draft_sizes=list[int64](),
     )
     return engine.make_engine(folder, settings, Device.cpu())
 
@@ -153,6 +163,8 @@ def step_of(
         row_count=2,
         pages_per_row=16,
         carried=carried,
+        drafts=list[Draft](),
+        guessed=0,
     )
 
 
@@ -259,6 +271,21 @@ def refused(folder: str) -> Result[list[str], str]:
     return Result.Ok(problems)
 
 
+def test_an_engine_without_a_draft_model_refuses_drafts():
+    match own make("tiny-model-drafts", qwen()):
+        case Result.Ok(made):
+            mut runner = made
+            mut asked = step_of([1, 2], [0, 0], [0, 1], [0], 0)
+            asked.drafts = [Draft(row=0, place=0, position=0)]
+            match runner.begin(asked):
+                case Result.Ok(_):
+                    assert false
+                case Result.Err(problem):
+                    assert problem == "a step needs a number of drafts the engine was made for"
+        case Result.Err(problem):
+            assert problem == ""
+
+
 def test_steps_the_engine_cannot_run_are_refused():
     match refused("tiny-model-refused"):
         case Result.Ok(problems):
@@ -266,6 +293,210 @@ def test_steps_the_engine_cannot_run_are_refused():
                 "a step needs one of the shapes the engine was made for",
                 "a step needs one of the shapes the engine was made for",
                 "no step is running",
+            ]
+        case Result.Err(problem):
+            assert problem == ""
+
+
+const DRAFT: str = "{\"speculators_model_type\": \"eagle3\", \"draft_vocab_size\": 32, \"norm_before_residual\": true, \"transformer_layer_config\": {\"vocab_size\": 64, \"hidden_size\": 16, \"intermediate_size\": 24, \"num_hidden_layers\": 1, \"num_attention_heads\": 4, \"num_key_value_heads\": 2, \"head_dim\": 4, \"max_position_embeddings\": 64, \"rope_theta\": 100.0, \"rms_norm_eps\": 0.000001}}"
+
+
+def deep_qwen() -> Family:
+    """The Qwen3 model with seven layers, so that a draft model can read the
+    rows after the layers 2, 3 and 4."""
+    mut family = qwen()
+    family.config = QWEN.replace("\"num_hidden_layers\": 2", "\"num_hidden_layers\": 7")
+    family.layers = 7
+    return family
+
+
+def write_draft(folder: str) -> Result[None, str]:
+    """A draft model that knows the even ids below 64."""
+    try make_folder(folder)
+    names = [
+        "embed_tokens.weight",
+        "fc.weight",
+        "layers.0.hidden_norm.weight",
+        "layers.0.input_layernorm.weight",
+        "layers.0.self_attn.q_proj.weight",
+        "layers.0.self_attn.k_proj.weight",
+        "layers.0.self_attn.v_proj.weight",
+        "layers.0.self_attn.o_proj.weight",
+        "layers.0.post_attention_layernorm.weight",
+        "layers.0.mlp.gate_proj.weight",
+        "layers.0.mlp.up_proj.weight",
+        "layers.0.mlp.down_proj.weight",
+        "norm.weight",
+        "lm_head.weight",
+    ]
+    shapes = [
+        [64, 16],
+        [16, 48],
+        [16],
+        [16],
+        [16, 32],
+        [8, 32],
+        [8, 32],
+        [16, 16],
+        [16],
+        [24, 16],
+        [24, 16],
+        [16, 24],
+        [16],
+        [32, 16],
+    ]
+    mut weights = list[Tensor[bfloat16]]()
+    for at in range(len(shapes)):
+        weights.append((randn(shapes[at], 100 + at, Device.cpu()) * 0.5).to_bfloat16())
+    try save(f"{folder}/model.safetensors", names, weights)
+    # The id of guess `i` is `i + i`.
+    shifts = Array[int64].from_list([at for at in range(32)], [32])
+    try save(
+        f"{folder}/ids.safetensors",
+        ["d2t"],
+        [Tensor[int64].from_array(shifts, Device.cpu())],
+    )
+    match fs.write_string(
+        f"{folder}/model.safetensors.index.json",
+        "{\"weight_map\": {\"d2t\": \"ids.safetensors\"}}",
+    ):
+        case Result.Ok(_):
+            pass
+        case Result.Err(problem):
+            return Result.Err(f"{problem}")
+    match fs.write_string(f"{folder}/config.json", DRAFT):
+        case Result.Ok(_):
+            return Result.Ok(None)
+        case Result.Err(problem):
+            return Result.Err(f"{problem}")
+
+
+def round_of(
+    tokens: list[int64],
+    rows: list[int64],
+    positions: list[int64],
+    wanted: list[int64],
+    drafts: own list[Draft],
+) -> Step:
+    """A step of two texts with seven pages each."""
+    mut held = [-1] * 32
+    for at in range(7):
+        held[at] = 2 * at
+        held[16 + at] = 13 - 2 * at
+    guessed = 3 * len(drafts)
+    return Step(
+        tokens=tokens.copy(),
+        rows=rows.copy(),
+        positions=positions.copy(),
+        pages=held,
+        wanted=wanted.copy(),
+        sampling=[greedy() for _ in wanted],
+        vocabulary=64,
+        page_count=14,
+        row_count=2,
+        pages_per_row=16,
+        carried=0,
+        drafts=drafts,
+        guessed=guessed,
+    )
+
+
+def guessed_answers(
+    folder: str,
+    first: list[int64],
+    second: list[int64],
+) -> Result[list[str], str]:
+    """Runs two texts of five tokens for five rounds. In each round the draft
+    model guesses three ids for each text, and the model picks the id after
+    the newest one and after each guess. Gives the guesses and picks of each
+    text in each round."""
+    try write_model(folder, deep_qwen())
+    drafts_folder = f"{folder}-draft"
+    try write_draft(drafts_folder)
+    settings = Settings(
+        page_count=14,
+        page_tokens=4,
+        longest_context=64,
+        token_sizes=[8, 10],
+        wanted_sizes=[2, 8],
+        row_count=2,
+        draft=drafts_folder.clone(),
+        guesses=3,
+        draft_sizes=[2],
+    )
+    mut runner = try engine.make_engine(folder, settings, Device.cpu())
+    for name in [folder.clone(), drafts_folder]:
+        match fs.remove_dir_all(name):
+            case Result.Ok(_):
+                pass
+            case Result.Err(problem):
+                return Result.Err(f"{problem}")
+    try runner.begin(
+        round_of(
+            first + second,
+            [0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
+            [0, 1, 2, 3, 4, 0, 1, 2, 3, 4],
+            [4, 9],
+            list[Draft](),
+        )
+    )
+    mut newest = try runner.finish()
+    # The entry of the last token each text kept, and its position.
+    mut kept = [0, 1]
+    mut ends = [4, 4]
+    mut log = list[str]()
+    for _ in range(5):
+        mut positions = list[int64]()
+        for end in ends:
+            positions.extend([end + 1, end + 2, end + 3, end + 4])
+        try runner.begin(
+            round_of(
+                [newest[0], -1, -2, -3, newest[1], -4, -5, -6],
+                [0, 0, 0, 0, 1, 1, 1, 1],
+                positions,
+                [0, 1, 2, 3, 4, 5, 6, 7],
+                [
+                    Draft(
+                        row=row,
+                        place=kept[row],
+                        position=ends[row],
+                    ) for row in range(2)
+                ],
+            )
+        )
+        found = try runner.finish()
+        for row in range(2):
+            picks = found[4 * row:4 * row + 4]
+            guesses = found[8 + 3 * row:11 + 3 * row]
+            mut right = 0
+            while right < 3 and guesses[right] == picks[right]:
+                right += 1
+            newest[row] = picks[right]
+            kept[row] = 4 * row + right
+            ends[row] += right + 1
+            log.append(f"{guesses} {picks}")
+    assert runner.compiles() == 0
+    return Result.Ok(log)
+
+
+def test_a_draft_model_makes_the_reference_guesses():
+    match guessed_answers(
+        "tiny-guesses",
+        [58, 54, 29, 55, 1],
+        [41, 25, 8, 14, 37],
+    ):
+        case Result.Ok(log):
+            assert log == [
+                "[4, 30, 14] [4, 4, 4, 15]",
+                "[42, 24, 38] [60, 60, 60, 60]",
+                "[52, 46, 60] [4, 4, 15, 4]",
+                "[10, 4, 22] [60, 60, 60, 60]",
+                "[52, 46, 60] [4, 4, 4, 4]",
+                "[54, 54, 54] [60, 60, 60, 60]",
+                "[52, 46, 60] [4, 4, 4, 4]",
+                "[4, 4, 4] [60, 60, 60, 60]",
+                "[52, 52, 46] [4, 4, 4, 4]",
+                "[4, 4, 54] [60, 60, 60, 60]",
             ]
         case Result.Err(problem):
             assert problem == ""

@@ -22,6 +22,14 @@ run on a GPU yet**, so no speed is known.
 
 The design is in [checkpoint 110](../architecture_docs/110-inference-core-design-checkpoint.md).
 
+## Guessing Ahead
+
+`src/draft.au` runs an EAGLE-3 draft model (ADR-0379). On a made-up model of
+seven layers its guesses equal those of a PyTorch version in all ten rounds,
+for two texts that share every step, one with an accepted guess. The
+published draft model for Qwen3-8B has not run yet, so nothing is known about
+its speed or how often it is right.
+
 ## Proofs
 
 `aura verify --std tensor --strict` proves 406 of 406 checks. The package is

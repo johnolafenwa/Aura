@@ -1,9 +1,11 @@
 """Runs the steps of the scheduler on a model."""
+import draft
 import model
 import tensor
 from model import Cache, Model
-from step import Limits, Runner, Sampling, Step, filled, get, within
-from tensor import Device, PageTable, Tensor
+from draft import Helper
+from step import Draft, Limits, Runner, Sampling, Step, filled, get, put, within
+from tensor import Device, PageTable, Tensor, bfloat16
 
 
 public class Settings:
@@ -15,6 +17,11 @@ public class Settings:
     public token_sizes: list[int64]
     public wanted_sizes: list[int64]
     public row_count: int64
+    # The folder of a draft model, how many ids it guesses at once for each
+    # text, and the numbers of texts it guesses for in one step.
+    public draft: str | None
+    public guesses: int64
+    public draft_sizes: list[int64]
 
     invariant 1 <= self.page_count and self.page_count <= 0x1000000
     invariant 1 <= self.page_tokens and self.page_tokens <= 4096
@@ -22,13 +29,15 @@ public class Settings:
     invariant forall(size in self.token_sizes, 1 <= size and size <= 65536)
     invariant forall(size in self.wanted_sizes, 1 <= size and size <= 65536)
     invariant 1 <= self.row_count and self.row_count <= 4096
+    invariant 0 <= self.guesses and self.guesses <= 16
+    invariant forall(size in self.draft_sizes, 1 <= size and size <= 4096)
 
 
 class Inputs:
     """The numbers of a step that go to the device beside its page table."""
 
     # The ids that are known, one for each token, and where the id of each
-    # token is in the ids of the step before followed by `known`.
+    # token is in the ids of the step before, then the guesses, then `known`.
     known: list[int64]
     places: list[int64]
     # The temperature and top-p of each wanted token, then its top-k, seed
@@ -37,15 +46,16 @@ class Inputs:
     choices: list[int64]
 
 
-def inputs_of(step: Step, most_wanted: int64) -> Inputs:
+def inputs_of(step: Step, most_wanted: int64, most_guesses: int64) -> Inputs:
     """Lists the numbers of `step` in the order the device reads them."""
     requires len(step.tokens) <= 65536 and len(step.wanted) <= 65536
     requires 1 <= most_wanted and most_wanted <= 65536
-    requires step.carried <= most_wanted
+    requires 0 <= step.carried and step.carried <= most_wanted
+    requires 0 <= step.guessed and step.guessed <= most_guesses and most_guesses <= 65536
     requires 1 <= step.vocabulary and step.vocabulary <= 0x1000000
     ensures len(result.known) == len(step.tokens)
     ensures len(result.places) == len(step.tokens)
-    ensures within(result.places, 0, most_wanted + len(step.tokens))
+    ensures within(result.places, 0, most_wanted + most_guesses + len(step.tokens))
     ensures within(result.known, 0, step.vocabulary)
     ensures len(result.limits) == 2 * len(step.wanted)
     ensures len(result.choices) == 3 * len(step.wanted)
@@ -54,15 +64,18 @@ def inputs_of(step: Step, most_wanted: int64) -> Inputs:
     mut places = list[int64]()
     while len(known) < len(step.tokens):
         invariant len(known) <= len(step.tokens) and len(places) == len(known)
-        invariant within(places, 0, most_wanted + len(step.tokens))
+        invariant within(places, 0, most_wanted + most_guesses + len(step.tokens))
         invariant within(known, 0, step.vocabulary)
         at = len(known)
-        token = get(step.tokens, at, -step.carried, step.vocabulary)
+        token = get(step.tokens, at, -step.carried - step.guessed, step.vocabulary)
         if token < 0:
-            places.append(-1 - token)
+            earlier = -1 - token
+            places.append(
+                earlier if earlier < step.carried else most_wanted + earlier - step.carried
+            )
             known.append(0)
         else:
-            places.append(most_wanted + at)
+            places.append(most_wanted + most_guesses + at)
             known.append(token)
     mut limits = list[float32]()
     mut choices = list[int64]()
@@ -81,6 +94,46 @@ def inputs_of(step: Step, most_wanted: int64) -> Inputs:
     return Inputs(known=known, places=places, limits=limits, choices=choices)
 
 
+def nexts_of(step: Step, most_wanted: int64) -> list[int64]:
+    """Where the id after each token is, in the ids this step picks followed
+    by its tokens. It is the token after it in the step, unless that is a
+    guess, which can be wrong when the picked id is not. A prompt that goes on
+    in the next step has a last token whose next id is not here. The draft
+    model reads another id there, which can only make a guess worse."""
+    requires len(step.tokens) <= 65536 and len(step.wanted) <= most_wanted
+    requires 1 <= most_wanted and most_wanted <= 65536
+    ensures len(result) == len(step.tokens)
+    ensures within(result, 0, most_wanted + len(step.tokens))
+    reveal within
+    count = len(step.tokens)
+    mut asked = filled(list[int64](), count, -1, -1, most_wanted)
+    mut entry = len(step.wanted)
+    # The first entry of a place wins, because later ones can be filler.
+    while entry > 0:
+        invariant 0 <= entry and entry <= len(step.wanted) and len(asked) == count
+        invariant within(asked, -1, most_wanted)
+        decreases entry
+        entry -= 1
+        put(asked, get(step.wanted, entry, 0, count), entry, -1, most_wanted)
+    mut places = list[int64]()
+    while len(places) < count:
+        invariant len(places) <= count and len(asked) == count
+        invariant within(asked, -1, most_wanted)
+        invariant within(places, 0, most_wanted + count)
+        at = len(places)
+        entry_here = get(asked, at, -1, most_wanted)
+        mut follows = false
+        if at + 1 < count:
+            follows = step.rows[at + 1] == step.rows[at] and step.tokens[
+                at + 1
+            ] >= -step.carried
+        if entry_here >= 0 and not follows:
+            places.append(entry_here)
+        else:
+            places.append(most_wanted + min(at + 1, count - 1))
+    return places
+
+
 def spread(wanted: int64, size: int64) -> list[int64]:
     """The places 0 to `wanted - 1`, then the last of them again, `size` in
     all."""
@@ -96,20 +149,26 @@ def spread(wanted: int64, size: int64) -> list[int64]:
     return places
 
 
-def filler(count: int64, wanted: int64, sizes: Limits) -> Step:
+def filler(count: int64, wanted: int64, drafts: int64, sizes: Limits) -> Step:
     """A step of one shape that belongs to no text."""
     requires 1 <= count and count <= 65536 and 1 <= wanted and wanted <= 65536
     requires 1 <= sizes.row_count and sizes.row_count <= 4096
     requires 1 <= sizes.pages_per_row and sizes.pages_per_row <= 4096
     requires 1 <= sizes.vocabulary and 1 <= sizes.page_count
+    requires 0 <= drafts and drafts <= 4096 and 0 <= sizes.guesses and sizes.guesses <= 16
     ensures len(result.tokens) == count and len(result.wanted) == wanted
     reveal within
     mut sampling = list[Sampling]()
     while len(sampling) < wanted:
         invariant len(sampling) <= wanted
         sampling.append(Sampling(temperature=0.0, top_p=1.0, top_k=0, seed=0))
+    mut texts = list[Draft]()
+    while len(texts) < drafts:
+        invariant len(texts) <= drafts
+        texts.append(Draft(row=-1, place=0, position=0))
+    guessed = drafts * sizes.guesses
     return Step(
-        tokens=filled(list[int64](), count, 0, 0, sizes.vocabulary),
+        tokens=filled(list[int64](), count, 0, -guessed, sizes.vocabulary),
         rows=filled(list[int64](), count, -1, -1, sizes.row_count),
         positions=filled(list[int64](), count, 0, 0, 16 * sizes.pages_per_row),
         pages=filled(
@@ -126,12 +185,15 @@ def filler(count: int64, wanted: int64, sizes: Limits) -> Step:
         row_count=sizes.row_count,
         pages_per_row=sizes.pages_per_row,
         carried=0,
+        drafts=texts,
+        guessed=guessed,
     )
 
 
 def copy_of(sizes: Limits) -> Limits:
     ensures result.vocabulary == sizes.vocabulary and result.page_count == sizes.page_count and result.page_tokens == sizes.page_tokens
     ensures result.row_count == sizes.row_count and result.pages_per_row == sizes.pages_per_row
+    ensures result.guesses == sizes.guesses
     return Limits(
         vocabulary=sizes.vocabulary,
         page_count=sizes.page_count,
@@ -142,7 +204,42 @@ def copy_of(sizes: Limits) -> Limits:
         wanted_sizes=sizes.wanted_sizes.copy(),
         row_count=sizes.row_count,
         pages_per_row=sizes.pages_per_row,
+        guesses=sizes.guesses,
+        draft_sizes=sizes.draft_sizes.copy(),
     )
+
+
+def held_rows(step: Step, ahead: int64, sizes: Limits) -> list[int64]:
+    """The row of each draft, or -1 when its text has no page for the token
+    `ahead` places after the draft's."""
+    requires 0 <= ahead and ahead <= 16 and 1 <= sizes.page_tokens and 1 <= sizes.pages_per_row and sizes.pages_per_row <= 4096
+    ensures len(result) == len(step.drafts)
+    mut rows = list[int64]()
+    while len(rows) < len(step.drafts):
+        invariant len(rows) <= len(step.drafts)
+        view text = step.drafts[len(rows)]
+        mut row = -1
+        if 0 <= text.row and text.row <= 4096 and 0 <= text.position and text.position <= 0x1000000:
+            page = (text.position + ahead) // sizes.page_tokens
+            place = text.row * sizes.pages_per_row + page
+            if page < sizes.pages_per_row and place < len(step.pages) and step.pages[
+                place
+            ] >= 0:
+                row = text.row
+        rows.append(row)
+    return rows
+
+
+def positions_after(step: Step, ahead: int64) -> list[int64]:
+    """The position `ahead` places after that of each draft."""
+    requires 0 <= ahead and ahead <= 16
+    ensures len(result) == len(step.drafts)
+    mut positions = list[int64]()
+    while len(positions) < len(step.drafts):
+        invariant len(positions) <= len(step.drafts)
+        view text = step.drafts[len(positions)]
+        positions.append(max(0, min(text.position, 0x1000000)) + ahead)
+    return positions
 
 
 def ids(values: list[int64], device: Device) -> Tensor[int64]:
@@ -163,9 +260,19 @@ public class Engine:
     # work of a step has one shape whatever step was before it.
     last: Tensor[int64]
     most_wanted: int64
-    # The ids and the number wanted of each step that `finish` has not read.
+    # The model that guesses, or none, its cache, and its hidden rows at the wanted
+    # places of the newest step.
+    helpers: list[Helper]
+    helper_cache: Cache
+    kept: Tensor[bfloat16]
+    # The guesses of a step without drafts, `most_guesses` zeros.
+    no_guesses: Tensor[int64]
+    most_guesses: int64
+    # For each step that `finish` has not read: its ids and then its guesses,
+    # the number wanted, and the number guessed.
     running: list[Tensor[int64]]
     wanted: list[int64]
+    guessed: list[int64]
     # The kernels that were compiled before the first step.
     prepared: int64
 
@@ -175,35 +282,99 @@ public class Engine:
     invariant 1 <= self.sizes.page_count and self.sizes.page_count <= 0x1000000 and 1 <= self.sizes.page_tokens
     invariant 1 <= self.sizes.row_count and self.sizes.row_count <= 4096
     invariant 1 <= self.sizes.pages_per_row and self.sizes.pages_per_row <= 4096
-    invariant len(self.running) == len(self.wanted)
+    invariant 0 <= self.most_guesses and self.most_guesses <= 65536
+    invariant 0 <= self.sizes.guesses and self.sizes.guesses <= 16
+    invariant len(self.running) == len(self.wanted) and len(self.guessed) == len(
+        self.wanted
+    )
+    invariant forall(count in self.guessed, 0 <= count and count <= self.most_guesses)
     invariant forall(count in self.wanted, 1 <= count and count <= self.most_wanted)
 
-    # The last `ensures` is a class invariant. It is written out for `begin`,
-    # which does not get the invariants from this call.
+    @trusted(
+        "the runtime checks the shape of every tensor. The verifier does not model `index_select`, or what the parts of a model hold"
+    )
+    def guess(mut self, step: Step, tables: own list[PageTable]) -> Tensor[int64]:
+        """Starts the guesses of a step. Each table is for one more token
+        after the drafts' positions."""
+        device = self.device
+        view helper = self.helpers[0]
+        count = len(step.drafts)
+        each = self.sizes.guesses
+        mut hidden = self.kept.index_select(
+            0,
+            ids([text.place for text in step.drafts], device),
+        )
+        mut newest = draft.guess(helper, hidden)
+        mut found = [newest.reshape([count, 1])]
+        mut ahead = 1
+        for table in tables:
+            hidden = draft.rows_after(
+                helper,
+                self.helper_cache,
+                hidden,
+                newest,
+                ids(positions_after(step, ahead), device),
+                table,
+            )
+            newest = draft.guess(helper, hidden)
+            found.append(newest.reshape([count, 1]))
+            ahead += 1
+        guesses = tensor.cat(found, 1).reshape([count * each]).index_select(
+            0,
+            ids(spread(count * each, self.most_guesses), device),
+        )
+        tensor.start([guesses.clone()])
+        return guesses
+
+    # The last `ensures` are class invariants. They are written out for
+    # `begin`, which does not get the invariants from this call.
     @allow("vacuous-ensures")
     @trusted(
         "the runtime checks the shape of every tensor. The verifier does not model `index_select`, or what the parts of a model hold"
     )
-    def start(mut self, step: Step, inputs: Inputs, table: PageTable):
+    def start(
+        mut self,
+        step: Step,
+        inputs: Inputs,
+        table: PageTable,
+        tables: own list[PageTable],
+    ):
         """Hands the work of a step to the device, and does not wait."""
         requires 1 <= len(step.tokens) and 1 <= len(step.wanted)
         requires len(step.wanted) <= self.most_wanted
+        requires 0 <= step.guessed and step.guessed <= self.most_guesses
         ensures self.most_wanted == old(self.most_wanted)
         ensures self.prepared == old(self.prepared)
+        ensures self.most_guesses == old(self.most_guesses)
         ensures len(self.wanted) == len(old(self.wanted)) + 1
-        ensures len(self.running) == len(self.wanted)
+        ensures len(self.running) == len(self.wanted) and len(self.guessed) == len(
+            self.wanted
+        )
+        ensures forall(count in self.guessed, 0 <= count and count <= self.most_guesses)
         ensures forall(count in self.wanted, 1 <= count and count <= self.most_wanted)
         device = self.device
         count = len(step.wanted)
-        tokens = tensor.cat(
-            [self.last.clone(), ids(inputs.known, device)]
-        ).index_select(0, ids(inputs.places, device))
+        mut earlier = [self.last.clone()]
+        mut taps = list[int64]()
+        mut guesses = self.no_guesses.clone()
+        guessing = len(self.helpers) > 0
+        if guessing:
+            if len(step.drafts) > 0:
+                guesses = self.guess(step, tables)
+            earlier.append(guesses.clone())
+            taps = self.helpers[0].taps.copy()
+        earlier.append(ids(inputs.known, device))
+        tokens = tensor.cat(earlier).index_select(0, ids(inputs.places, device))
+        positions = ids(step.positions, device)
+        mut tapped = list[Tensor[bfloat16]]()
         hidden = model.hidden_rows(
             self.model,
             self.cache,
             tokens,
-            ids(step.positions, device),
+            positions,
             table,
+            taps,
+            tapped,
         )
         picked = tensor.sample(
             model.scores_of(
@@ -219,10 +390,71 @@ public class Engine:
                 device,
             ),
         )
-        self.last = picked.index_select(0, ids(spread(count, self.most_wanted), device))
-        tensor.start([self.last.clone()])
-        self.running.append(self.last.clone())
+        places = spread(count, self.most_wanted)
+        self.last = picked.index_select(0, ids(places, device))
+        if not guessing:
+            tensor.start([self.last.clone()])
+            self.running.append(self.last.clone())
+        else:
+            answer = tensor.cat([self.last.clone(), guesses])
+            # The ids go out first, so that `finish` does not wait for the
+            # draft model.
+            tensor.start([answer.clone()])
+            self.running.append(answer)
+            nexts = tensor.cat([self.last.clone(), tokens]).index_select(
+                0,
+                ids(nexts_of(step, self.most_wanted), device),
+            )
+            view helper = self.helpers[0]
+            rows = draft.rows_after(
+                helper,
+                self.helper_cache,
+                draft.joined(helper, tapped),
+                nexts,
+                positions,
+                table,
+            )
+            self.kept = rows.index_select(
+                0,
+                ids([step.wanted[place] for place in places], device),
+            )
+            tensor.start([self.kept.clone()])
         self.wanted.append(count)
+        self.guessed.append(step.guessed)
+
+    def tables_of(self, step: Step) -> Result[list[PageTable], str]:
+        """The page tables of the draft model's own steps, one for each guess
+        but the first."""
+        ensures match result:
+            case Ok(_): true
+            case Err(message): message != ""
+        mut tables = list[PageTable]()
+        if len(step.drafts) == 0:
+            return Result.Ok(tables)
+        for text in step.drafts:
+            if text.place < 0 or text.place >= self.most_wanted or text.position < 0 or text.position > 0x1000000:
+                return Result.Err("a draft is not in the step before")
+        sizes = copy_of(self.sizes)
+        if sizes.page_tokens < 1 or sizes.pages_per_row < 1 or sizes.pages_per_row > 4096:
+            return Result.Err("a step needs the sizes the engine was made for")
+        mut ahead = 1
+        while ahead < self.sizes.guesses and ahead <= 16:
+            invariant 1 <= ahead and ahead <= 17
+            match own tensor.page_table(
+                held_rows(step, ahead, sizes),
+                positions_after(step, ahead),
+                step.pages,
+                self.sizes.pages_per_row,
+                self.sizes.page_tokens,
+                self.sizes.page_count,
+                self.device,
+            ):
+                case Result.Ok(table):
+                    tables.append(table)
+                    ahead += 1
+                case Result.Err(problem):
+                    return Result.Err(problem.clone())
+        return Result.Ok(tables)
 
     @trusted(
         "it runs `begin` and `finish` on steps whose sizes come from `self.sizes`; the verifier does not follow the parts of the engine through the two loops"
@@ -236,8 +468,17 @@ public class Engine:
         for count in self.sizes.token_sizes.copy():
             for wanted in self.sizes.wanted_sizes.copy():
                 if 1 <= wanted and wanted <= count and count <= 65536:
-                    step = filler(count, wanted, self.sizes)
-                    try self.begin(step)
+                    blank = filler(count, wanted, 0, self.sizes)
+                    try self.begin(blank)
+                    try self.finish()
+        # The guesses are work of their own, so one shape of step is enough.
+        if len(self.sizes.token_sizes) > 0 and len(self.sizes.wanted_sizes) > 0:
+            count = self.sizes.token_sizes[0]
+            wanted = self.sizes.wanted_sizes[0]
+            for drafts in self.sizes.draft_sizes.copy():
+                if 1 <= wanted and wanted <= count and count <= 65536 and 1 <= drafts and drafts <= 4096:
+                    blank = filler(count, wanted, drafts, self.sizes)
+                    try self.begin(blank)
                     try self.finish()
         self.prepared = tensor.compiled_plans()
         return Result.Ok(None)
@@ -256,8 +497,17 @@ impl Runner for Engine:
         wanted = len(step.wanted)
         if count < 1 or count > 65536 or wanted < 1 or wanted > self.most_wanted or count not in self.sizes.token_sizes or wanted not in self.sizes.wanted_sizes:
             return Result.Err("a step needs one of the shapes the engine was made for")
-        if step.vocabulary != self.sizes.vocabulary or step.page_count != self.sizes.page_count or step.pages_per_row != self.sizes.pages_per_row or step.carried > self.most_wanted:
+        if step.vocabulary != self.sizes.vocabulary or step.page_count != self.sizes.page_count or step.pages_per_row != self.sizes.pages_per_row or step.carried < 0 or step.carried > self.most_wanted:
             return Result.Err("a step needs the sizes the engine was made for")
+        drafts = len(step.drafts)
+        if drafts > 0 and (
+            self.sizes.guesses == 0 or drafts not in self.sizes.draft_sizes
+        ):
+            return Result.Err("a step needs a number of drafts the engine was made for")
+        if drafts > 65536 or step.guessed != drafts * self.sizes.guesses or step.guessed > self.most_guesses:
+            return Result.Err("a step needs all the guesses of its drafts")
+        if drafts > 0 and len(self.running) > 0:
+            return Result.Err("a step with drafts needs the step before it finished")
         if len(self.running) >= 2:
             return Result.Err("two steps are running already")
         match tensor.page_table(
@@ -270,29 +520,33 @@ impl Runner for Engine:
             self.device,
         ):
             case Result.Ok(table):
-                inputs = inputs_of(step, self.most_wanted)
-                self.start(step, inputs, table)
+                tables = try self.tables_of(step)
+                inputs = inputs_of(step, self.most_wanted, self.most_guesses)
+                self.start(step, inputs, table, tables)
                 return Result.Ok(None)
             case Result.Err(problem):
                 return Result.Err(problem.clone())
 
     def finish(mut self) -> Result[list[int64], str]:
         ensures match result:
-            case Ok(found): len(found) <= self.most_wanted
+            case Ok(found): len(found) <= self.most_wanted + self.most_guesses
             case Err(message): message != ""
         if len(self.running) == 0:
             return Result.Err("no step is running")
         oldest = self.running.pop(0)
         found = oldest.to_array()
         wanted = self.wanted.pop(0)
-        if found.shape() != [self.most_wanted]:
+        guessed = self.guessed.pop(0)
+        if found.shape() != [self.most_wanted + self.most_guesses]:
             return Result.Err("the device gave ids of another shape")
         mut picked = list[int64]()
-        while len(picked) < wanted:
-            invariant len(picked) <= wanted and wanted <= self.most_wanted
-            invariant found.shape() == [self.most_wanted]
+        while len(picked) < wanted + guessed:
+            invariant len(
+                picked
+            ) <= wanted + guessed and wanted <= self.most_wanted and 0 <= guessed and guessed <= self.most_guesses
+            invariant found.shape() == [self.most_wanted + self.most_guesses]
             at = len(picked)
-            picked.append(found[at])
+            picked.append(found[at if at < wanted else self.most_wanted + at - wanted])
         return Result.Ok(picked)
 
     def compiles(self) -> int64:
@@ -323,6 +577,32 @@ public def make_engine(
     for size in settings.wanted_sizes:
         invariant 1 <= most_wanted and most_wanted <= 65536
         most_wanted = max(most_wanted, size)
+    mut helpers = list[Helper]()
+    mut helper_cache = model.no_cache()
+    mut guesses = 0
+    mut most_drafts = 0
+    folder_of_draft = settings.draft
+    if folder_of_draft is not None:
+        found = try draft.load_draft(
+            folder_of_draft,
+            loaded.config,
+            settings.longest_context,
+            device,
+        )
+        guesses = settings.guesses
+        if guesses < 1 or len(settings.draft_sizes) == 0:
+            return Result.Err("a draft model needs a number of guesses and of drafts")
+        for size in settings.draft_sizes:
+            invariant 0 <= most_drafts and most_drafts <= 4096
+            most_drafts = max(most_drafts, size)
+        helper_cache = model.make_cache(
+            found.config,
+            settings.page_count,
+            settings.page_tokens,
+            device,
+        )
+        helpers.append(found)
+    most_guesses = most_drafts * guesses
     sizes = Limits(
         vocabulary=loaded.config.vocabulary,
         page_count=settings.page_count,
@@ -333,6 +613,8 @@ public def make_engine(
         wanted_sizes=settings.wanted_sizes.copy(),
         row_count=settings.row_count,
         pages_per_row=pages_per_row,
+        guesses=guesses,
+        draft_sizes=settings.draft_sizes.copy() if guesses > 0 else list[int64](),
     )
     cache = model.make_cache(
         loaded.config,
@@ -340,6 +622,7 @@ public def make_engine(
         settings.page_tokens,
         device,
     )
+    kept = Tensor[bfloat16].zeros([most_wanted, loaded.config.hidden], device)
     mut engine = Engine(
         model=loaded,
         cache=cache,
@@ -347,8 +630,14 @@ public def make_engine(
         device=device,
         last=Tensor[int64].zeros([most_wanted], device),
         most_wanted=most_wanted,
+        helpers=helpers,
+        helper_cache=helper_cache,
+        kept=kept,
+        no_guesses=Tensor[int64].zeros([most_guesses], device),
+        most_guesses=most_guesses,
         running=list[Tensor[int64]](),
         wanted=list[int64](),
+        guessed=list[int64](),
         prepared=0,
     )
     try engine.prepare()

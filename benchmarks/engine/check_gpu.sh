@@ -3,7 +3,7 @@
 # and times the engine on each model folder given. The first one must be
 # Qwen3-0.6B, whose tokens `src/main.au` knows.
 #
-#   benchmarks/engine/check_gpu.sh <Qwen3-0.6B folder> [folder ...]
+#   [DRAFT=<folder>] benchmarks/engine/check_gpu.sh <Qwen3-0.6B folder> [folder ...]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [ $# -ge 1 ] || { sed -n '2,6s/^# \{0,1\}//p' "$0"; exit 2; }
@@ -22,3 +22,7 @@ for model in "$@"; do
   echo "== $model"
   target/engine-bench "$model" gpu speed
 done
+# DRAFT is the folder of an EAGLE-3 draft model for the last model given.
+if [ -n "${DRAFT:-}" ]; then
+  target/engine-bench "$model" gpu "guess=$DRAFT"
+fi

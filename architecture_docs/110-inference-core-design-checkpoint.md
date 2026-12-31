@@ -1,7 +1,8 @@
 # The GPU Core of the Inference Engine
 
 This checkpoint covers what a fast language model step needs from the tensor
-module, and the models that use it. Decisions: ADR-0360 to ADR-0364.
+module, and the models that use it. Decisions: ADR-0360 to ADR-0364,
+and ADR-0379 for guessing ahead.
 
 ## Parts
 
@@ -32,6 +33,21 @@ The shapes of a step are the number of tokens and the number of wanted
 places. `make_engine` runs every pair once with tokens that belong to no
 text, so no kernel is compiled later. `Runner.compiles` counts those that
 are.
+
+## Guessing Ahead
+
+With a draft model a step can have `drafts`, one for each text to guess for.
+
+1. `Engine.guess` takes the draft model's hidden row of the last token the
+   text kept, from the step before, and makes `Limits.guesses` ids. Each one
+   after the first is a small step of the draft model.
+2. The step reads those ids like the picks of an earlier step, and wants a
+   token after each.
+3. After the picks, the draft model reads the hidden rows of the whole step.
+   Its rows at the wanted places are kept for the next drafts.
+4. `finish` gives the picks and then the guesses.
+
+`make_engine` prepares each number of drafts with one shape of step.
 
 ## In Place
 

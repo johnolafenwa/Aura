@@ -75,7 +75,14 @@ def integer(fields: dict[str, json.Value], name: str) -> int64 | None:
             return None
 
 
-def integer_or(fields: dict[str, json.Value], name: str, otherwise: int64) -> int64:
+public def integer_or(
+    fields: dict[str, json.Value],
+    name: str,
+    otherwise: int64,
+) -> int64:
+    ensures name in fields or result == otherwise
+    if name not in fields:
+        return otherwise
     value = integer(fields, name)
     if value is None:
         return otherwise
@@ -106,8 +113,11 @@ def number(fields: dict[str, json.Value], name: str, otherwise: float64) -> floa
             return otherwise
 
 
-def integers(fields: dict[str, json.Value], name: str) -> list[int64]:
+public def integers(fields: dict[str, json.Value], name: str) -> list[int64]:
     """One integer or a list of them."""
+    ensures name in fields or len(result) == 0
+    if name not in fields:
+        return list[int64]()
     mut found = list[int64]()
     match fields.get(name):
         case Lookup.Found(json.Value.Int(value)):
@@ -173,6 +183,22 @@ public def read_config(folder: str) -> Result[Config, str]:
         case Ok(_): true
         case Err(message): message != ""
     fields = try read_object(f"{folder}/config.json")
+    mut sizes = try config_of(fields)
+    match read_object(f"{folder}/generation_config.json"):
+        case Result.Ok(more):
+            found = integers(more, "eos_token_id")
+            if len(found) > 0:
+                sizes.ends = found
+        case Result.Err(_):
+            pass
+    return Result.Ok(sizes)
+
+
+public def config_of(fields: dict[str, json.Value]) -> Result[Config, str]:
+    """The sizes in the members of a `config.json`."""
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
     mut family = ""
     match fields.get("model_type"):
         case Lookup.Found(json.Value.String(name)):
@@ -190,14 +216,7 @@ public def read_config(folder: str) -> Result[Config, str]:
     rope_base = rope_base_of(fields)
     if not (rope_base >= 1.0):
         return Result.Err("config.json needs a `rope_theta` of at least 1")
-    mut ends = integers(fields, "eos_token_id")
-    match read_object(f"{folder}/generation_config.json"):
-        case Result.Ok(more):
-            found = integers(more, "eos_token_id")
-            if len(found) > 0:
-                ends = found
-        case Result.Err(_):
-            pass
+    ends = integers(fields, "eos_token_id")
     mut tied = false
     match fields.get("tie_word_embeddings"):
         case Lookup.Found(json.Value.Bool(value)):

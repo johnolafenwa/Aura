@@ -1,0 +1,173 @@
+"""A small EAGLE-3 model that guesses the next tokens of a large one.
+
+It is one layer. For the token at a place it reads three hidden rows of the
+large model and the id of the token after it, and it guesses the id after
+that. For the next guess it reads its own hidden row and its own guess. Its
+keys and values are in the same pages as those of the large model.
+"""
+import config
+import json
+import model
+import tensor
+from config import Config
+from model import Cache, Layer, Weight
+from tensor import Device, PageTable, RotaryTable, Tensor, bfloat16
+
+
+public class Helper:
+    """The weights of a draft model."""
+
+    public config: Config
+    embedding: Tensor[bfloat16]
+    # Makes one row of three rows of the large model.
+    join: Weight
+    before_layer: Tensor[bfloat16]
+    # Whether the layer adds to the row after `before_layer`, not before it.
+    normed_first: bool
+    layer: Layer
+    final_norm: Tensor[bfloat16]
+    scores: Weight
+    # What to add to a guess to get an id of the large model, when the draft
+    # model knows fewer ids.
+    shifts: Tensor[int64] | None
+    turns: RotaryTable
+    # After how many layers of the large model its hidden rows are read.
+    public taps: list[int64]
+
+
+@trusted(
+    "the runtime checks the shape of every tensor. The verifier does not model `cat`"
+)
+public def joined(helper: Helper, tapped: list[Tensor[bfloat16]]) -> Tensor[bfloat16]:
+    """One row for each token from the rows of the large model."""
+    requires len(tapped) >= 1
+    return helper.join.apply(tensor.cat(tapped, 1))
+
+
+@trusted(
+    "the runtime checks the shape of every tensor. The verifier does not model what the parts of a model hold"
+)
+public def rows_after(
+    helper: Helper,
+    cache: mut Cache,
+    hidden: Tensor[bfloat16],
+    nexts: Tensor[int64],
+    positions: Tensor[int64],
+    table: PageTable,
+) -> Tensor[bfloat16]:
+    """The hidden row of the draft model at each position, from the row
+    before it and the id of the token after the position."""
+    ensures result.shape() == hidden.shape()
+    epsilon = helper.config.norm_epsilon
+    normed = tensor.rms_norm(hidden, helper.before_layer, epsilon)
+    embedded = tensor.rms_norm(
+        helper.embedding.index_select(0, nexts),
+        helper.layer.before_attention,
+        epsilon,
+    )
+    residual = normed.clone() if helper.normed_first else hidden.clone()
+    return model.run_layer(
+        helper.layer,
+        helper.config,
+        helper.turns,
+        cache,
+        residual,
+        tensor.cat([embedded, normed], 1),
+        positions,
+        table,
+    )
+
+
+@trusted(
+    "the runtime checks the shape of every tensor. The verifier does not model `index_select`"
+)
+public def guess(helper: Helper, hidden: Tensor[bfloat16]) -> Tensor[int64]:
+    """The best id after each hidden row of the draft model."""
+    ensures len(result.shape()) == 1
+    normed = tensor.rms_norm(hidden, helper.final_norm, helper.config.norm_epsilon)
+    best = helper.scores.apply(normed).argmax()
+    shifts = helper.shifts
+    if shifts is None:
+        return best
+    return best + shifts.index_select(0, best)
+
+
+def taps_of(fields: dict[str, json.Value], layers: int64) -> Result[list[int64], str]:
+    """After how many of the `layers` the rows are read."""
+    requires 1 <= layers
+    ensures match result:
+        case Ok(found): len(found) >= 1
+        case Err(message): message != ""
+    mut taps = config.integers(fields, "eagle_aux_hidden_state_layer_ids")
+    if len(taps) == 0:
+        taps = [2, layers // 2, layers - 3]
+    mut last = 0
+    for tap in taps:
+        if tap <= last or tap > layers:
+            return Result.Err("the draft model reads layers the model does not have")
+        last = tap
+    if len(taps) == 0:
+        return Result.Err("the draft model reads no layers")
+    return Result.Ok(taps)
+
+
+public def load_draft(
+    folder: str,
+    large: Config,
+    longest_context: int64,
+    device: Device,
+) -> Result[Helper, str]:
+    """The draft model in `folder`, for the large model `large`."""
+    requires 1 <= longest_context and longest_context <= 0x1000000
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
+    fields = try config.read_object(f"{folder}/config.json")
+    match fields.get("speculators_model_type"):
+        case Lookup.Found(json.Value.String(kind)):
+            if kind != "eagle3":
+                return Result.Err(
+                    f"the engine runs eagle3 draft models, and this one is `{kind}`"
+                )
+        case _:
+            return Result.Err("the draft model has no `speculators_model_type`")
+    mut found: Config | None = None
+    match fields.get("transformer_layer_config"):
+        case Lookup.Found(json.Value.Object(inner)):
+            found = try config.config_of(inner)
+        case _:
+            pass
+    sizes = found
+    if sizes is None:
+        return Result.Err("the draft model has no `transformer_layer_config`")
+    if sizes.layers != 1 or sizes.hidden != large.hidden or sizes.vocabulary != large.vocabulary:
+        return Result.Err("the draft model does not fit the model")
+    mut normed_first = false
+    match fields.get("norm_before_residual"):
+        case Lookup.Found(json.Value.Bool(value)):
+            normed_first = value
+        case _:
+            pass
+    files = model.files_of(folder, device)
+    mut shifts: Tensor[int64] | None = None
+    if config.integer_or(
+        fields,
+        "draft_vocab_size",
+        large.vocabulary,
+    ) != large.vocabulary:
+        shifts = try files.load_ids("d2t")
+    return Result.Ok(
+        Helper(
+            embedding=try files.load("embed_tokens.weight"),
+            join=try files.weight("fc.weight"),
+            before_layer=try files.load("layers.0.hidden_norm.weight"),
+            normed_first=normed_first,
+            layer=try files.layer("layers.0", false),
+            final_norm=try files.load("norm.weight"),
+            scores=try files.weight("lm_head.weight"),
+            shifts=shifts,
+            turns=tensor.rotary_table(config.rates(sizes), longest_context, device),
+            taps=try taps_of(fields, large.layers),
+            config=sizes,
+        )
+    )

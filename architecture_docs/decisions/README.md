@@ -218,3 +218,4 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 362. [ADR-0362: `tensor.start` runs work without waiting for it](0362-started-work.md) — Accepted; results copied to host memory behind an event, so reading one step does not wait for the next
 363. [ADR-0363: The device picks tokens, the same way on every device](0363-sampling-on-the-device.md) — Accepted; `sample` with temperature, top-k, top-p, seed and place per row, chances added as integers
 364. [ADR-0364: Rotary positions come from a table made in `float64`](0364-rotary-tables.md) — Accepted; `rotary_rates`, `rotary_table`, `RotaryTable.rotate`, `rms_norm`
+379. [ADR-0379: A draft model guesses ahead inside the engine](0379-guessing-ahead.md) — Accepted; `draft.au`, `Step.drafts`, one page table for both caches
