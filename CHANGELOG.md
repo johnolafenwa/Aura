@@ -18,6 +18,9 @@ in this file.
   copy.
 - A list of functions, or of objects that hold functions, can start with
   elements and then grow in a loop. It failed to build with AU2999.
+- A `for` loop over a `Range` held in a variable, a parameter or a field leaves
+  it as it was. Built programs used the range up, so a second loop over it ran
+  zero times. `aura run` was right.
 - `wrapping_*` and `saturating_*` compute in generated code for every integer
   type up to 64 bits.
 - `aura build` accepts five kinds of program that `aura check` accepted and
