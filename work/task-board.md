@@ -1,6 +1,6 @@
 # Task Board
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
 
 ## Release 0.19.0-preview (in progress)
 
@@ -9,6 +9,15 @@ Last updated: 2026-12-30
   Marketplace, Open VSX, Homebrew and apt.
   [Work note](2026-12-30-v0.19.0-preview-release.md)
 - Remaining: Chocolatey's moderators must approve the package.
+
+## 4-bit and 8-bit weights (in progress)
+
+- Target: products with packed weights fast enough for one request to beat
+  llama.cpp by 20% on an A40 with the same file.
+- Done: `PackedTensor`, GGUF files, CUDA kernels. ADR-0372 to ADR-0375,
+  checkpoint 114. [Work note](2026-12-31-packed-weights.md)
+- Remaining: timing on the A40, then the choice of tile and of the number of
+  tokens from which a product unpacks.
 
 ## Fast rebuilds after an edit (in review)
 

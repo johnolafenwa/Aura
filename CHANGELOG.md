@@ -11,6 +11,16 @@ in this file.
   models are published in. `to_bfloat16()` converts a tensor,
   `load_bfloat16` reads a safetensors one, and `save` writes `BF16`. On
   CUDA the elements and the matrix products stay in 16 bits.
+- Tensors: a `PackedTensor` is a weight matrix of 4 to 8 bits an element.
+  `load_packed` reads one from a GGUF file, the format llama.cpp uses, in
+  `Q4_0`, `Q8_0`, `Q4_K`, `Q5_K` or `Q6_K`, and `pack` makes one from a
+  float matrix. `linear` multiplies by it on the CPU and on CUDA.
+- `weight_names`, `load_float32` and the other loaders read GGUF files too,
+  and `gguf_ints`, `gguf_floats` and `gguf_strings` read a file's other
+  values.
+- A generic method of an imported class, such as `linear[T]`, gives its
+  result the type of its arguments. Such a call inside a longer expression
+  failed with `AU4001`.
 - `aura build --dev` builds a program for quick rebuilds. It keeps compiled
   code in Aura's cache, so a build after an edit compiles only what changed:
   the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s

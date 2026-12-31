@@ -63,6 +63,18 @@ bash benchmarks/tensor/run_models.sh model.safetensors input.txt          # the 
 bash benchmarks/tensor/run_models.sh model.safetensors input.txt small    # sizes that finish in seconds
 ```
 
+## Packed Weights
+
+`packed.au` multiplies every 4- to 8-bit matrix of a GGUF model's layers by
+1 to 512 tokens. Its rows are `<dtype> <tokens> <milliseconds> <gigabytes of
+weights a second> <first pass milliseconds>`.
+
+```sh
+target/release/aura build -o packed benchmarks/tensor/packed.au
+./packed model.gguf gpu
+bash benchmarks/tensor/run_packed.sh model.gguf    # each tile and unpacking choice
+```
+
 ## Results
 
 ### Whole Programs, NVIDIA A40

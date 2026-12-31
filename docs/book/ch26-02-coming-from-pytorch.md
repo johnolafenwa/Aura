@@ -105,6 +105,8 @@ told its seed.
 Weights are saved as safetensors and nothing else. PyTorch's own `.pt`
 files can contain arbitrary Python objects, and Aura does not read them.
 Most published models offer safetensors, and PyTorch can write the format.
+Aura also reads GGUF files, the format of llama.cpp, with their weights in 4
+to 8 bits: see [Tensors](/manual/tensors#weights-in-4-to-8-bits).
 
 ## A phrase book
 

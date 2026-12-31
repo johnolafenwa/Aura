@@ -444,7 +444,7 @@ nothing about its result.
 
 ### Library Functions Written in Aura
 
-123 library functions in 16 modules.
+132 library functions in 16 modules.
 
 ::: details collections: 23
 
@@ -604,7 +604,7 @@ nothing about its result.
 
 :::
 
-::: details tensor: 43
+::: details tensor: 52
 
 | Function | Why it is trusted |
 | --- | --- |
@@ -619,6 +619,7 @@ nothing about its result.
 | `Tensor.to_int32` | the host operation gives every element converted, in the same shape |
 | `Tensor.to_int64` | the host operation gives every element converted, in the same shape |
 | `Tensor.to_float16` | the host operation gives every element converted, in the same shape |
+| `Tensor.to_bfloat16` | the host operation gives every element converted, in the same shape |
 | `Tensor.to_float32` | the host operation gives every element converted, in the same shape |
 | `Tensor.to_float64` | the host operation gives every element converted, in the same shape |
 | `weight_names` | the host reads the file; each error it gives is a formatted message naming the file or tensor, never empty |
@@ -626,6 +627,14 @@ nothing about its result.
 | `load_float16` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
 | `load_bfloat16` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
 | `load_int64` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
+| `PackedTensor.device` | the host gives the kind of the device a tensor lives on: 0 (CPU), 1 (Metal) or 2 (CUDA) |
+| `PackedTensor.linear` | the host operation keeps every axis of `x` but the last, which becomes `outputs` |
+| `PackedTensor.rows` | the host operation gives the shape of `indices` with one more axis of `inputs` |
+| `PackedTensor.to_float32` | the host operation gives the `[outputs, inputs]` matrix |
+| `load_packed` | the host reads the matrix and gives the three numbers that describe it, the last two at least 1; each error it gives is a formatted message naming the file or tensor, never empty |
+| `gguf_ints` | the host reads the file; each error it gives is a formatted message naming the file or key, never empty |
+| `gguf_floats` | the host reads the file; each error it gives is a formatted message naming the file or key, never empty |
+| `gguf_strings` | the host reads the file; each error it gives is a formatted message naming the file or key, never empty |
 | `Linear.__init__` | `in_features as float64` is exact only up to 2^53 (and at some larger values), which the verifier cannot bound; that conversion check stays at run time, and the division is by `sqrt(in_features) >= 1` |
 | `Linear.forward` | `weight` is the `[in_features, out_features]` matrix `__init__` makes, and a parameter keeps its shape; only a `weight` field replaced by hand with a tensor of fewer axes fails the index check, which stays at run time. The result is reshaped to the shape of `x` with a new last axis |
 | `Embedding.forward` | `index_select` puts the shape of `indices` in place of the first axis of the weight, which has at least one axis, and the verifier does not model `index_select` |

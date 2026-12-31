@@ -214,3 +214,7 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 331. [ADR-0331: Development builds share a linked runtime and prove in parallel](0331-shared-development-runtime.md) — Accepted; runtime linked once as a shared library in the cache on Linux and macOS, link after the proofs pass, unused entries removed after 30 days
 340. [ADR-0340: One public page lists what proofs trust](0340-trust-page.md) — Accepted; `docs/manual/trust.md`, its library list generated from `@trusted` markers and checked in CI
 360. [ADR-0360: `bfloat16` is a second 16-bit tensor dtype](0360-bfloat16-tensors.md) — Accepted; `Tensor[bfloat16]`, `Narrow` in the runtime, `float32` arithmetic in the CUDA kernels and products, `load_bfloat16`
+372. [ADR-0372: A packed matrix is a tensor of words and one operation](0372-packed-weights.md) — Accepted; `q4_0` to `q6_k` with the values of GGUF files, reordered for a GPU, `Operation::Packed`
+373. [ADR-0373: The tensor module reads GGUF files itself](0373-gguf-files.md) — Accepted; versions 2 and 3, loaders take either file format, `load_packed`, `gguf_ints`, `gguf_floats`, `gguf_strings`
+374. [ADR-0374: Products with a packed matrix keep the tokens as floats](0374-packed-products.md) — Accepted; one kernel template, cuBLAS over the unpacked matrix from 64 tokens
+375. [ADR-0375: `PackedTensor` is a type of its own](0375-packed-tensor-type.md) — Accepted; `linear`, `rows`, `to_float32`, `pack`

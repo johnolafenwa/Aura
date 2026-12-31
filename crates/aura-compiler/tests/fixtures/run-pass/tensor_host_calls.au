@@ -41,6 +41,15 @@ def main():
     print(f.slice(0, 0, 1).to_array())
     print(tensor.cat([f.clone(), f.clone()]).shape())
     print(tensor.randn([2, 3], 1, device).shape())
+    match tensor.pack(Tensor[float32].full([2, 32], 0.5, device), "q8_0"):
+        case Ok(packed):
+            print(packed.linear(packed.to_float32()).shape())
+        case Err(message):
+            print(message)
+    print(tensor.load_packed("/tmp/aura_no_such_file.gguf", "w", device).is_err())
+    print(tensor.gguf_ints("/tmp/aura_no_such_file.gguf", "k").is_err())
+    print(tensor.gguf_floats("/tmp/aura_no_such_file.gguf", "k").is_err())
+    print(tensor.gguf_strings("/tmp/aura_no_such_file.gguf", "k").is_err())
     mut layer = Linear(2, 1, 3, device)
     mut optimizer = SGD(layer.parameters(), lr=0.1)
     loss = layer.forward(f).sum()
