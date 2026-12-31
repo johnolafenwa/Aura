@@ -275,5 +275,3 @@ lemma def private_page_is_in_one_row(pages: Pages, a: int64, b: int64):
     assert pages.owner[pages.table[a]] == pages.owner[pages.table[b]]
 
 
-def main():
-    print("ok")

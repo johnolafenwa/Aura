@@ -1,0 +1,66 @@
+"""Ends an answer at a text the client named, such as a blank line."""
+
+
+public class Stops:
+    """The stop texts of one answer, and the end of the answer that could
+    still turn into one of them."""
+
+    public words: list[str]
+    public held: str
+    # Whether a stop text was found. The answer ends before it.
+    public hit: bool
+
+    public def push(mut self, text: str) -> str:
+        """Takes the next piece of the answer and returns what can be sent."""
+        ensures len(self.words) == len(old(self.words))
+        if self.hit:
+            return ""
+        if len(self.words) == 0:
+            return text.clone()
+        self.held = self.held + text
+        mut cut = len(self.held)
+        for word in self.words:
+            invariant 0 <= cut and cut <= len(self.held)
+            place = self.held.find(word)
+            if place is not None and place < cut:
+                cut = max(0, place)
+                self.hit = true
+        if self.hit:
+            out = self.held[0:cut]
+            self.held = ""
+            return out
+        keep = self.unsure()
+        out = self.held[0:len(self.held) - keep]
+        self.held = self.held[len(self.held) - keep:]
+        return out
+
+    public def unsure(self) -> int64:
+        """The length of the longest end of `held` that a stop text starts
+        with."""
+        ensures 0 <= result and result <= len(self.held)
+        size = len(self.held)
+        mut best = 0
+        for word in self.words:
+            invariant 0 <= best and best <= size
+            for k in range(best + 1, min(size + 1, len(word))):
+                invariant 0 <= best and best <= size
+                if self.held.ends_with(word[0:k]):
+                    best = k
+        return best
+
+    public def finish(mut self) -> str:
+        """Gives what was held back when the answer ends."""
+        out = self.held.clone()
+        self.held = ""
+        return out
+
+
+public def stops(words: list[str]) -> Stops:
+    """The stop texts of a new answer. Empty texts are ignored."""
+    ensures len(result.words) <= len(words) and not result.hit
+    mut kept: list[str] = []
+    for word in words:
+        invariant len(kept) <= len(words)
+        if len(word) > 0 and len(kept) < len(words):
+            kept.append(word.clone())
+    return Stops(words=kept, held="", hit=false)

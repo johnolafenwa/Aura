@@ -1,7 +1,7 @@
 """Runs random requests through the scheduler and a stand-in model, and
 compares every answer with the one the request gives alone."""
 
-import drive
+import engine
 import guess
 import random
 import schedule
@@ -76,7 +76,7 @@ def check(seed: int64, pages: int64, rows: int64, requests: int64, share: bool, 
             fine = s.submit(schedule.Request(id=given, prompt=prompt, total=total, sampling=step.Sampling(temperature=warm as float32, top_p=1.0, top_k=0, seed=given), endless=endless))
             assert fine
             given += 1
-        match drive.turn(s, runner, guesser, flights):
+        match engine.turn(s, runner, guesser, flights):
             case Result.Ok(_):
                 pass
             case Result.Err(reason):
@@ -125,7 +125,7 @@ def test_without_sharing():
 
 
 def test_guesses():
-    s = check(4, 60, 6, 40, true, 2)
+    s = check(4, 60, 3, 40, true, 3)
     everything_is_free(s)
     assert s.right > 50
     assert s.right < s.guessed

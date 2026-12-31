@@ -1470,6 +1470,7 @@ impl<'a> FunctionChecker<'a> {
                         name.as_str(),
                         "process.Completed"
                             | "http.Stream"
+                            | "net.HttpExchange"
                             | "tensor.Node"
                             | "net.UdpDatagram"
                             | "sync.Cell"

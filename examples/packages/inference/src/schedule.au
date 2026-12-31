@@ -117,7 +117,7 @@ public class Settings:
 
 spec def lined(s: Schedule) -> bool:
     """Every list has one entry for each row, and the numbers are in range."""
-    return 0 < s.rows and s.rows <= 0x10000 and len(s.cache.pool.used) == s.rows and len(s.state) == s.rows and len(s.turn) == s.rows and len(s.text) == s.rows and len(s.id) == s.rows and len(s.endless) == s.rows and len(s.sampling) == s.rows and len(s.seen) == s.rows and len(s.ahead) == s.rows and len(s.calm) == s.rows and len(s.sent) == s.rows and len(s.ready) == s.rows and len(s.total) == s.rows and 0 < s.vocabulary and 0 < s.most_tokens and s.most_tokens <= 0x100000 and 0 < s.most_wanted and 0 <= s.number and s.number <= 0x4000000000000000 and 0 <= s.turns and s.turns <= 0x4000000000000000 and 0 <= s.carried and s.carried <= 0x1000000
+    return 0 < s.rows and s.rows <= 0x10000 and 0 < s.highest and s.highest <= 65536 and s.highest % 16 == 0 and len(s.cache.pool.used) == s.rows and len(s.state) == s.rows and len(s.turn) == s.rows and len(s.text) == s.rows and len(s.id) == s.rows and len(s.endless) == s.rows and len(s.sampling) == s.rows and len(s.seen) == s.rows and len(s.ahead) == s.rows and len(s.calm) == s.rows and len(s.sent) == s.rows and len(s.ready) == s.rows and len(s.total) == s.rows and 0 < s.vocabulary and 0 < s.most_tokens and s.most_tokens <= 0x100000 and 0 < s.most_wanted and s.most_wanted <= 0x100000 and 0 <= s.number and s.number <= 0x4000000000000000 and 0 <= s.turns and s.turns <= 0x4000000000000000 and 0 <= s.carried and s.carried <= 0x1000000
 
 
 spec def fit(s: Schedule) -> bool:
@@ -127,7 +127,7 @@ spec def fit(s: Schedule) -> bool:
 
 spec def ours(b: batch.Batch, s: Schedule) -> bool:
     """The step was started for this schedule."""
-    return batch.whole(b) and len(b.first) == s.rows and b.highest == 65536 and b.vocabulary == s.vocabulary
+    return batch.whole(b) and len(b.first) == s.rows and b.highest == s.highest and b.vocabulary == s.vocabulary
 
 
 spec def level(f: Flight) -> bool:
@@ -141,6 +141,8 @@ public class Schedule:
     public cache: cache.Cache
     public settings: Settings
     public rows: int64
+    # No position of a request reaches this.
+    public highest: int64
     public vocabulary: int64
     public ends: list[int64]
     # The most tokens and wanted places of one step.
@@ -187,6 +189,8 @@ public class Schedule:
     # Guesses made and guesses that were right.
     public guessed: int64
     public right: int64
+    # Prompt tokens found in shared pages.
+    public shared: int64
 
     invariant fit(self)
 
@@ -370,6 +374,7 @@ public class Schedule:
         requires 0 <= row and row < self.rows
         self.cache.drop(row)
         held = self.cache.join(row, request.prompt)
+        self.shared = self.shared.saturating_add(held)
         step.put(self.sent, row, held, 0, 65537)
         step.put(self.ready, row, held, 0, 65537)
         step.put(self.total, row, max(0, min(request.total, 65536)), 0, 65537)
@@ -389,15 +394,16 @@ public class Schedule:
         are any. Returns how many of them fit."""
         requires 0 <= row and row < self.rows
         requires 0 <= want and want <= 0x200000
-        ensures result <= want and result <= 65536
+        ensures result <= want and result <= self.highest and self.highest == old(self.highest)
         rows = self.rows
+        highest = self.highest
         for _ in range(want // 16 + 1):
-            invariant fit(self) and self.rows == rows
+            invariant fit(self) and self.rows == rows and self.highest == highest
             used = self.cache.pool.used[row]
             if used >= self.cache.pool.most or used >= want // 16 + 1 or 16 * used >= want or not self.cache.grow(row):
                 break
         used = max(0, min(self.cache.pool.used[row], 4096))
-        return min(want, 16 * used)
+        return min(min(want, 16 * used), self.highest)
 
     public def make_room(mut self):
         """Pauses the request that started last, unless pages are about to be
@@ -420,12 +426,12 @@ public class Schedule:
         step is empty when no request can go on before an unfinished step is
         read."""
         ensures len(result.tokens) <= self.most_tokens and len(result.wanted) <= self.most_wanted
-        ensures len(result.first) == self.rows and result.highest == 65536
+        ensures len(result.first) == self.rows and result.highest == self.highest
         self.number = min(self.number, 0x3fffffffffffffff) + 1
         record.clear(self.number)
         self.sweep()
         self.admit()
-        mut b = batch.batch(self.rows, 65536, self.vocabulary, self.carried)
+        mut b = batch.batch(self.rows, self.highest, self.vocabulary, self.carried)
         guessing = self.running() <= self.settings.guess_rows
         for row in range(self.rows):
             invariant fit(self) and level(record) and ours(b, self)
@@ -443,6 +449,15 @@ public class Schedule:
                 break
         self.carried = len(b.wanted)
         return b
+
+    public def seal(self, b: own batch.Batch) -> step.Step:
+        """The step as the model takes it, filled up to one of its sizes."""
+        requires ours(b, self) and 0 < len(b.tokens)
+        requires len(b.tokens) <= self.most_tokens and len(b.wanted) <= self.most_wanted
+        size = fitting(self.token_sizes, len(b.tokens), self.most_tokens)
+        wanted = fitting(self.wanted_sizes, len(b.wanted), self.most_wanted)
+        pages = self.cache.pool.rows_of()
+        return batch.seal(b, pages, len(self.cache.pool.owner), size, wanted)
 
     public def advance[G: guess.Guesser](mut self, b: mut batch.Batch, record: mut Flight, row: int64, guessing: bool, guesser: mut G):
         """Puts the next token of a request that is past its prompt into the
@@ -593,6 +608,7 @@ public def schedule(limits: step.Limits, settings: own Settings) -> Schedule:
         cache=cache.cache(limits.page_count, rows, limits.pages_per_row, share),
         settings=settings,
         rows=rows,
+        highest=16 * limits.pages_per_row,
         vocabulary=limits.vocabulary,
         ends=limits.ends.copy(),
         most_tokens=limits.token_sizes[len(limits.token_sizes) - 1],
@@ -620,6 +636,7 @@ public def schedule(limits: step.Limits, settings: own Settings) -> Schedule:
         events=[],
         guessed=0,
         right=0,
+        shared=0,
     )
 
 
@@ -629,10 +646,11 @@ lemma def spread(zeros: list[int64]):
     reveal step.within
 
 
-public def fitting(sizes: list[int64], need: int64) -> int64:
-    """The smallest size that holds `need`, or 0 when none does."""
-    ensures result == 0 or result >= need
+public def fitting(sizes: list[int64], need: int64, most: int64) -> int64:
+    """The smallest size that holds `need`, where `most` is the largest."""
+    requires need <= most
+    ensures need <= result and result <= most
     for size in sizes:
-        if size >= need:
+        if size >= need and size <= most:
             return size
-    return 0
+    return most

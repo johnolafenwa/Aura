@@ -1,0 +1,171 @@
+"""The loop that keeps the model busy.
+
+One task runs it. Every other task sends it work through a queue and gets its
+tokens back through a queue of its own, so no lock is held while the model
+runs.
+"""
+
+import guess
+import schedule
+import step
+import sync
+
+
+public class Reply:
+    """What one step gave a request: its new tokens, and how it ended or
+    `schedule.MORE`."""
+
+    public tokens: list[int64]
+    public ending: int64
+
+
+public class Job:
+    """A request, and the queue its tokens go to."""
+
+    public request: schedule.Request
+    public replies: Queue[Reply]
+
+
+public enum Work:
+    """A message to the loop."""
+    Start(job: Job)
+    Stop(id: int64)
+
+
+public class Counters:
+    """What the loop tells the rest of the server. Every field is a handle
+    that all tasks may read."""
+
+    # The model is loaded and warm, and has not failed.
+    public ready: sync.AtomicBool
+    public running: sync.AtomicInt
+    public waiting: sync.AtomicInt
+    public steps: sync.AtomicInt
+    public prompt_tokens: sync.AtomicInt
+    # Prompt tokens that were found in shared pages.
+    public shared_tokens: sync.AtomicInt
+    public answer_tokens: sync.AtomicInt
+    public guessed: sync.AtomicInt
+    public right: sync.AtomicInt
+    public compiles: sync.AtomicInt
+    public free_pages: sync.AtomicInt
+
+
+public def counters() -> Counters:
+    """Counters at zero, not ready."""
+    return Counters(ready=sync.AtomicBool(false), running=sync.AtomicInt(0), waiting=sync.AtomicInt(0), steps=sync.AtomicInt(0), prompt_tokens=sync.AtomicInt(0), shared_tokens=sync.AtomicInt(0), answer_tokens=sync.AtomicInt(0), guessed=sync.AtomicInt(0), right=sync.AtomicInt(0), compiles=sync.AtomicInt(0), free_pages=sync.AtomicInt(0))
+
+
+public def turn[R: step.Runner, G: guess.Guesser](s: mut schedule.Schedule, runner: mut R, guesser: mut G, flights: mut list[schedule.Flight]) -> Result[None, str]:
+    """Starts a step when fewer than two are under way, and reads the older
+    one when two are, or when there was nothing to start. So the model always
+    has its next step before it is done with this one."""
+    ensures len(flights) <= max(len(old(flights)), 1)
+    mut started = false
+    if len(flights) < 2:
+        mut record = schedule.flight()
+        b = s.plan(record, guesser)
+        if len(b.tokens) > 0:
+            flights.append(record)
+            started = true
+            try runner.begin(s.seal(b))
+    if len(flights) == 2 or (len(flights) == 1 and not started):
+        ids = try runner.finish()
+        record = flights.pop(0)
+        s.settle(record, ids)
+    return Result.Ok(None)
+
+
+def take(s: mut schedule.Schedule, replies: mut dict[int64, Queue[Reply]], work: own Work, counts: Counters):
+    """Handles one message."""
+    match own work:
+        case Work.Start(job):
+            id = job.request.id
+            size = len(job.request.prompt)
+            replies[id] = job.replies
+            if s.submit(job.request):
+                _ = counts.prompt_tokens.add(size)
+            else:
+                give(replies, id, [], schedule.BROKEN)
+        case Work.Stop(id):
+            s.cancel(id)
+            _ = replies.remove(id)
+
+
+def give(replies: mut dict[int64, Queue[Reply]], id: int64, tokens: own list[int64], ending: int64):
+    """Sends new tokens to the task that waits for them."""
+    match replies.get(id):
+        case Lookup.Found(queue):
+            _ = queue.put(Reply(tokens=tokens, ending=ending))
+        case Lookup.Missing:
+            return
+    if ending != schedule.MORE:
+        _ = replies.remove(id)
+
+
+def deliver(s: mut schedule.Schedule, replies: mut dict[int64, Queue[Reply]], counts: Counters):
+    """Sends out what a step gave, one reply for each request."""
+    mut id = -1
+    mut tokens: list[int64] = []
+    mut ending = schedule.MORE
+    mut made = 0
+    for event in s.events:
+        invariant 0 <= made
+        if event.id != id:
+            if id != -1:
+                give(replies, id, tokens, ending)
+            tokens = []
+            ending = schedule.MORE
+            id = event.id
+        if event.token >= 0:
+            tokens.append(event.token)
+            made = made.saturating_add(1)
+        ending = event.ending
+    if id != -1:
+        give(replies, id, tokens, ending)
+    s.events.clear()
+    _ = counts.answer_tokens.add(made)
+
+
+def report[R: step.Runner](s: schedule.Schedule, runner: R, counts: Counters):
+    """Publishes the numbers of the last step."""
+    counts.running.store(s.running())
+    counts.waiting.store(len(s.front).saturating_add(len(s.back)))
+    counts.steps.store(s.number)
+    counts.shared_tokens.store(s.shared)
+    counts.guessed.store(s.guessed)
+    counts.right.store(s.right)
+    counts.compiles.store(runner.compiles())
+    counts.free_pages.store(s.cache.spare())
+
+
+public def run[R: step.Runner, G: guess.Guesser](s: mut schedule.Schedule, runner: mut R, guesser: mut G, work: Queue[Work], counts: Counters) -> Result[None, str]:
+    """Serves requests until the queue is closed. An error means that the
+    model cannot be used again, and every request has been told."""
+    mut replies: dict[int64, Queue[Reply]] = {}
+    mut flights: list[schedule.Flight] = []
+    report(s, runner, counts)
+    counts.ready.store(true)
+    while true:
+        if len(flights) == 0 and not s.waiting():
+            match own work.get():
+                case QueueReceive.Item(message):
+                    take(s, replies, message, counts)
+                case _:
+                    return Result.Ok(None)
+        while true:
+            match own work.poll():
+                case Poll.Ready(message):
+                    take(s, replies, message, counts)
+                case Poll.Unavailable:
+                    break
+        match own turn(s, runner, guesser, flights):
+            case Result.Ok(_):
+                deliver(s, replies, counts)
+                report(s, runner, counts)
+            case Result.Err(reason):
+                counts.ready.store(false)
+                for id in list(replies.keys()):
+                    give(replies, id, [], schedule.BROKEN)
+                return Result.Err(reason)
+    return Result.Ok(None)
