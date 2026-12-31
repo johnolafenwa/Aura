@@ -84,7 +84,7 @@ impl Lowerer<'_> {
         source: Operand,
         source_place: &str,
         element_ty: &Type,
-        comparator: CallTarget,
+        (comparator, lent): (CallTarget, bool),
         reverse: Operand,
         span: Span,
         result: &str,
@@ -94,7 +94,7 @@ impl Lowerer<'_> {
             element_ty,
             reverse,
             span,
-            Some(&comparator),
+            Some((&comparator, lent)),
         );
         self.emit_list_mutation(
             source,
@@ -131,7 +131,7 @@ impl Lowerer<'_> {
         ordering_ty: &Type,
         reverse: Operand,
         span: Span,
-        comparator: Option<&CallTarget>,
+        comparator: Option<(&CallTarget, bool)>,
     ) -> String {
         let list = Type::Named("list".to_string(), vec![int64()]);
         let len = self.new_typed_temp(int64());
@@ -259,18 +259,37 @@ impl Lowerer<'_> {
         self.switch_to(compare);
         let left_at = self.emit_vec_read(place(&order), &left, &int64(), span);
         let right_at = self.emit_vec_read(place(&order), &right, &int64(), span);
-        let left_value = self.emit_vec_read(place(ordering), &left_at, ordering_ty, span);
-        let right_value = self.emit_vec_read(place(ordering), &right_at, ordering_ty, span);
+        // `lt` and a comparator that borrows its arguments compare the
+        // values where the list keeps them. Any other takes copies.
+        let lent = comparator.is_none_or(|(_, lent)| lent);
+        let copies = (!lent).then(|| {
+            let left = self.emit_vec_read(place(ordering), &left_at, ordering_ty, span);
+            let right = self.emit_vec_read(place(ordering), &right_at, ordering_ty, span);
+            (left, right)
+        });
+        let comparator = comparator.map(|(comparator, _)| comparator);
         self.terminate(Terminator::Branch {
             condition: reverse,
             then_label: self.label(compare_reverse),
             else_label: self.label(compare_forward),
         });
         self.switch_to(compare_forward);
-        let right_first = self.emit_sort_lt(&right_value, &left_value, comparator, span);
+        let right_first = match &copies {
+            Some((left, right)) => self.emit_sort_lt(right, left, comparator, span),
+            None => {
+                let at = [right_at.as_str(), left_at.as_str()];
+                self.emit_lent_sort_lt(ordering, ordering_ty, at, comparator, span)
+            }
+        };
         self.branch(&right_first, take_right, take_left);
         self.switch_to(compare_reverse);
-        let right_first = self.emit_sort_lt(&left_value, &right_value, comparator, span);
+        let right_first = match &copies {
+            Some((left, right)) => self.emit_sort_lt(left, right, comparator, span),
+            None => {
+                let at = [left_at.as_str(), right_at.as_str()];
+                self.emit_lent_sort_lt(ordering, ordering_ty, at, comparator, span)
+            }
+        };
         self.branch(&right_first, take_right, take_left);
 
         self.switch_to(take_right);
@@ -434,6 +453,28 @@ impl Lowerer<'_> {
             },
         });
         target
+    }
+
+    /// [`Self::emit_sort_lt`] of the two elements of `list` at `at`, lent for
+    /// the comparison.
+    fn emit_lent_sort_lt(
+        &mut self,
+        list: &str,
+        element_ty: &Type,
+        at: [&str; 2],
+        comparator: Option<&CallTarget>,
+        span: Span,
+    ) -> String {
+        let [first, second] = at.map(|index| {
+            let loan = self.new_typed_temp(element_ty.clone());
+            self.emit_element_loan(&loan, list, place(index), String::new(), false, span);
+            loan
+        });
+        let ordered = self.emit_sort_lt(&first, &second, comparator, span);
+        for loan in [second, first] {
+            self.emit(Instruction::EndLoan { loan });
+        }
+        ordered
     }
 
     /// `left` sorts before `right`, in a new `bool` local: through the

@@ -549,6 +549,152 @@ fn compares(instruction: &Instruction, copy: &str) -> bool {
     replace_comparison_operand(&mut probe, copy, copy)
 }
 
+/// Keeps the copy of a borrowed key a dict test made for the entry read
+/// that follows the test. `match table.lookup(key)` with a `key` that is a
+/// view copies the key out of its loan for the test, and again for the
+/// entry:
+///
+/// ```text
+/// %a = read %key                   %a = read %key
+/// %found = contains_key(table, %a) %found = contains_key(table, %a)
+/// Release %a
+/// branch %found                    branch %found
+///   found:   %b = read %key          found:   loan table[%a]
+///            loan table[%b]                   ...
+///            ...                              Release %a
+///            Release %b              missing: Release %a
+///   missing: ...                              ...
+/// ```
+///
+/// Both sides are reached from the test alone, `%a` is named nowhere else,
+/// and `%b` only by that loan and its releases. The loan the key is read
+/// from lasts through both reads, so they read the same key.
+pub(crate) fn keep_tested_dict_keys(function: &mut MirFunction) {
+    use crate::mir::{CallTarget, Terminator};
+    use crate::runtime_ops::{DictOp, RuntimeOp};
+    let mut entered = HashMap::<&str, usize>::new();
+    entered.insert(&function.entry, 1);
+    for block in &function.blocks {
+        for label in crate::mir::terminator_successors(&block.terminator) {
+            *entered.entry(label).or_default() += 1;
+        }
+    }
+    let position = |label: &str| {
+        let position = function
+            .blocks
+            .iter()
+            .position(|block| block.label == label)?;
+        (entered.get(label) == Some(&1)).then_some(position)
+    };
+    let counts = place_use_counts(function);
+    let mut kept = Vec::new();
+    for (tested, block) in function.blocks.iter().enumerate() {
+        let [.., Instruction::ReadLoan { target: key, loan }, Instruction::Assign {
+            target: test,
+            value:
+                Rvalue::Call {
+                    callee:
+                        CallTarget::Runtime {
+                            op: RuntimeOp::Dict(DictOp::ContainsKey),
+                            ..
+                        },
+                    args,
+                    ..
+                },
+        }, Instruction::Release { place: released }] = block.instructions.as_slice()
+        else {
+            continue;
+        };
+        let Terminator::Branch {
+            condition: Operand::Place(condition),
+            then_label,
+            else_label,
+        } = &block.terminator
+        else {
+            continue;
+        };
+        let only_tested = matches!(args.as_slice(), [arg]
+            if matches!(&arg.value, Operand::Place(place) if place == key));
+        // The test reads the copy and the release drops it.
+        if released != key || condition != test || !only_tested || counts.get(key) != Some(&2) {
+            continue;
+        }
+        let (Some(found), Some(missing)) = (position(then_label), position(else_label)) else {
+            continue;
+        };
+        // A debug build marks the source line of the arm.
+        let mut arm = function.blocks[found]
+            .instructions
+            .iter()
+            .enumerate()
+            .filter(|(_, instruction)| {
+                !matches!(
+                    instruction,
+                    Instruction::SourceLocation { .. } | Instruction::SourceName { .. }
+                )
+            });
+        let (
+            Some((
+                read,
+                Instruction::ReadLoan {
+                    target,
+                    loan: again,
+                },
+            )),
+            Some((
+                _,
+                Instruction::BeginElementLoan {
+                    selector: Operand::Place(selector),
+                    source,
+                    ..
+                },
+            )),
+        ) = (arm.next(), arm.next())
+        else {
+            continue;
+        };
+        let releases = function
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .filter(|instruction| {
+                matches!(instruction, Instruction::Release { place } if place == target)
+            })
+            .count();
+        if again == loan
+            && selector == target
+            && source != target
+            && !target.contains('.')
+            && counts.get(target) == Some(&(1 + releases))
+        {
+            kept.push((tested, (found, read), missing, target.clone(), key.clone()));
+        }
+    }
+    for (tested, (found, read), missing, target, key) in kept {
+        function.blocks[tested].instructions.pop();
+        function.blocks[found].instructions.remove(read);
+        for block in &mut function.blocks {
+            for instruction in &mut block.instructions {
+                match instruction {
+                    Instruction::BeginElementLoan {
+                        selector: Operand::Place(place),
+                        ..
+                    }
+                    | Instruction::Release { place }
+                        if *place == target =>
+                    {
+                        place.clone_from(&key);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        function.blocks[missing]
+            .instructions
+            .insert(0, Instruction::Release { place: key });
+    }
+}
+
 /// How many times each place root is read, plus one for each definition by
 /// an `Assign` or a second `ReadLoan`, so a count of 1 for a `ReadLoan`
 /// target means one definition and exactly one read.

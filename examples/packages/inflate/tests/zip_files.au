@@ -1,0 +1,150 @@
+"""Checks the proved zip reader against the library's `zip` module."""
+
+import gzip
+import random
+import zip
+from deflate import Error
+from unzip import Entry, entries, extract
+
+const LIMIT: int64 = 1 << 20
+
+
+def put16(out: mut list[uint8], value: int64):
+    requires 0 <= value and value <= 65535
+    out.append((value % 256) as uint8)
+    out.append((value // 256) as uint8)
+
+
+def put32(out: mut list[uint8], value: int64):
+    requires 0 <= value and value <= 4294967295
+    put16(out, value % 65536)
+    put16(out, value // 65536)
+
+
+def archive(files: list[(str, str)], stored: bool) -> list[uint8]:
+    """A zip file of `files`, whose streams and checksums come from `gzip`."""
+    mut out: list[uint8] = []
+    mut directory: list[uint8] = []
+    for name, text in files:
+        plain = text.to_bytes()
+        packed = gzip.compress(plain)
+        body = plain.copy() if stored else packed[10:len(packed) - 8]
+        crc = packed[len(packed) - 8:len(packed) - 4]
+        header = len(out)
+        mut common: list[uint8] = []
+        put16(common, 20)
+        put16(common, 0)
+        put16(common, 0 if stored else 8)
+        put32(common, 0)
+        common.extend(crc)
+        put32(common, len(body))
+        put32(common, len(plain))
+        put16(common, name.byte_len())
+        put16(common, 0)
+        out.extend([80, 75, 3, 4])
+        out.extend(common.copy())
+        out.extend(name.to_bytes())
+        out.extend(body)
+        directory.extend([80, 75, 1, 2, 20, 0])
+        directory.extend(common)
+        put16(directory, 0)
+        put16(directory, 0)
+        put16(directory, 0)
+        put32(directory, 0)
+        put32(directory, header)
+        directory.extend(name.to_bytes())
+    start = len(out)
+    size = len(directory)
+    out.extend(directory)
+    out.extend([80, 75, 5, 6, 0, 0, 0, 0])
+    put16(out, len(files))
+    put16(out, len(files))
+    put32(out, size)
+    put32(out, start)
+    put16(out, 0)
+    return out
+
+
+def files() -> list[(str, str)]:
+    return [
+        ("empty.txt", ""),
+        ("docs/a.txt", "one line, and one more line\n".repeat(40)),
+        ("b", "z".repeat(3000)),
+    ]
+
+
+def read(data: list[uint8], name: str) -> Result[list[uint8], Error]:
+    for entry in try entries(data):
+        if entry.name == name.to_bytes():
+            return extract(data, entry, LIMIT)
+    return Result.Err(Error.BadHeader("no such entry"))
+
+
+def test_entries_are_listed_and_unpacked():
+    for stored in [false, true]:
+        data = archive(files(), stored)
+        match entries(data):
+            case Result.Ok(found):
+                assert len(found) == 3
+                assert found[1].name == "docs/a.txt".to_bytes()
+                assert found[2].size == 3000
+            case Result.Err(error):
+                print(error)
+                assert false
+        match zip.open_bytes(data):
+            case Result.Ok(library):
+                for name, text in files():
+                    match read(data, name):
+                        case Result.Ok(bytes):
+                            assert bytes == text.to_bytes()
+                        case Result.Err(error):
+                            print(error)
+                            assert false
+                    match library.read_entry(name):
+                        case Result.Ok(bytes):
+                            assert bytes == text.to_bytes()
+                        case Result.Err(error):
+                            print(error)
+                            assert false
+            case Result.Err(error):
+                print(error)
+                assert false
+
+
+def test_a_damaged_entry_is_never_unpacked_as_something_else():
+    mut rng = random.Rng(5)
+    for stored in [false, true]:
+        data = archive(files(), stored)
+        for _ in range(4):
+            mut damaged = data.copy()
+            damaged[rng.next_int(0, len(damaged))] = rng.next_int(0, 256) as uint8
+            for name, text in files():
+                match read(damaged, name):
+                    case Result.Ok(bytes):
+                        assert bytes == text.to_bytes()
+                    case Result.Err(_):
+                        pass
+
+
+def test_a_cut_file_is_refused():
+    data = archive(files(), false)
+    for size in range(len(data)):
+        match entries(data[0:size]):
+            case Result.Ok(_):
+                assert false
+            case Result.Err(_):
+                pass
+
+
+def test_a_made_up_entry_is_refused():
+    data = archive(files(), false)
+    for header in [-1, 1, len(data), 1 << 62]:
+        for packed in [-5, 0, 1 << 62]:
+            entry = Entry(
+                name=[], header=header, packed=packed, size=10, crc=0, method=8, encrypted=false,
+            )
+            match extract(data, entry, LIMIT):
+                case Result.Ok(_):
+                    assert false
+                case Result.Err(_):
+                    pass

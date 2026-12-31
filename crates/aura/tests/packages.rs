@@ -962,3 +962,79 @@ fn build_cfg_reaches_unsaved_source_and_the_package_test_runner() {
         );
     }
 }
+
+/// CI installs a solver; a machine without one skips the tests that need
+/// its answers.
+fn have_solver() -> bool {
+    let found = std::env::var_os("AURA_SMT_SOLVER").is_some()
+        || std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| {
+                ["z3", "z3.exe", "cvc5", "cvc5.exe"]
+                    .iter()
+                    .any(|name| dir.join(name).is_file())
+            })
+        });
+    assert!(
+        found || std::env::var_os("CI").is_none(),
+        "CI must install an SMT solver"
+    );
+    found
+}
+
+/// The proved gzip and zip decoder: every check of the package is proved with
+/// nothing trusted, its own tests pass, and the built program agrees with the
+/// library's `gzip` on seeded, mostly damaged input.
+#[test]
+fn the_proved_decompressor_is_proved_and_agrees_with_the_library() {
+    let repo = repo_root();
+    let temp = TempDir::new("aura-cli-inflate");
+    let package = temp.path().join("inflate");
+    let check = temp.path().join("inflate_check");
+    copy_dir_recursive(&repo.join("examples/packages/inflate"), &package);
+    copy_dir_recursive(&repo.join("examples/packages/inflate_check"), &check);
+    let run = |command: &mut Command| {
+        let output = command.output().expect("the command starts");
+        assert!(
+            output.status.success(),
+            "{command:?} failed:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+
+    let trusted = ["deflate", "checksum", "fields", "gunzip", "unzip", "main"]
+        .iter()
+        .filter(|module| {
+            fs::read_to_string(package.join(format!("src/{module}.au")))
+                .expect("a module of the package")
+                .contains("@trusted")
+        })
+        .count();
+    assert_eq!(trusted, 0);
+    if have_solver() {
+        run(Command::new(aura_bin())
+            .args(["verify", "--strict"])
+            .current_dir(&package));
+    }
+
+    // The rest of the package's tests run with the documentation examples:
+    // the interpreter of a debug build takes minutes for all of them.
+    for case in ["test_broken_streams", "test_entries_are_listed"] {
+        run(Command::new(aura_bin())
+            .args(["test", "--timeout-ms", "300000", "-k", case])
+            .current_dir(&package));
+    }
+
+    // The first build leaves out proved checks and the second keeps them.
+    for flags in [&[][..], &["--keep-proved-checks"]] {
+        let program = temp.path().join("inflate_check_program");
+        run(Command::new(aura_bin())
+            .arg("build")
+            .args(flags)
+            .arg("-o")
+            .arg(&program)
+            .arg(check.join("src/main.au")));
+        run(generated_binary(&program).args(["7", "2000"]));
+    }
+}

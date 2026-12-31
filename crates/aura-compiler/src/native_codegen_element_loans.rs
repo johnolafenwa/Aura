@@ -198,8 +198,11 @@ pub(super) fn native_element_loans<'f>(
                 }
                 _ => None,
             };
-            let passed = passed_loan(instruction, &borrowed, &sources)
-                .or_else(|| added_receiver_loan(instruction, &sources));
+            let several = passed_loans(instruction, &borrowed, &sources);
+            let passed = match several.as_slice() {
+                [] => added_receiver_loan(instruction, &sources),
+                [first, ..] => Some(*first),
+            };
             let reborrowed = match instruction {
                 Instruction::ReborrowElement { parent, .. } => Some(parent.as_str()),
                 Instruction::Reborrow { loan, parent, .. } if parents.contains_key(loan) => {
@@ -218,7 +221,18 @@ pub(super) fn native_element_loans<'f>(
                     .instructions
                     .get(index + 1)
                     .and_then(|next| called_on_loan(next, &sources))
-                    .filter(|loan| loan == place),
+                    .filter(|loan| loan == place)
+                    .or_else(|| {
+                        // A callable value takes its own reference to each
+                        // argument, which its call adds.
+                        let call = block.instructions[index + 1..]
+                            .iter()
+                            .find(|next| !matches!(next, Instruction::Retain { .. }))?;
+                        calls_value(call)
+                            .then(|| passed_loans(call, &borrowed, &sources))?
+                            .into_iter()
+                            .find(|loan| loan == place)
+                    }),
                 _ => None,
             };
             let allowed = allowed.or(passed).or(reborrowed).or(called).or(retained);
@@ -227,6 +241,7 @@ pub(super) fn native_element_loans<'f>(
                 _ => None,
             };
             let mut allowed_seen = false;
+            let mut others = several.into_iter().skip(1).collect::<Vec<_>>();
             for mention in mentions {
                 let loan = root(mention);
                 let Some((source, mutable)) = sources.get(loan) else {
@@ -294,6 +309,13 @@ pub(super) fn native_element_loans<'f>(
                         || called == Some(loan)
                         || (passed == Some(loan) && dispatches_on_loan(instruction, loan)))
                 {
+                    continue;
+                }
+                // The call's other loans, each named once.
+                if let Some(at) = others.iter().position(|other| *other == mention) {
+                    others.remove(at);
+                    lends.insert(loan.to_string());
+                    reads.insert(loan.to_string());
                     continue;
                 }
                 if allowed_seen || allowed != Some(mention) || mention != loan {
@@ -772,68 +794,129 @@ pub(super) fn block_passed_loans(
     fields
 }
 
-/// The loan `instruction` passes whole to a parameter a function borrows,
-/// when the call names nothing else the loan's list lies in: the callee
+/// The arguments of `instruction`'s call of a callable value that its
+/// contract borrows. `local_type` gives the type of a local. A callable
+/// that changes what it captures is left out.
+pub(super) fn value_borrowed_operands<'f>(
+    instruction: &'f Instruction,
+    local_type: impl Fn(&str) -> Option<&'f Type>,
+) -> Vec<&'f Operand> {
+    let Instruction::Assign {
+        value:
+            Rvalue::Call {
+                callee: CallTarget::Value(Operand::Place(callee)),
+                args,
+                ..
+            },
+        ..
+    } = instruction
+    else {
+        return Vec::new();
+    };
+    let params = match local_type(callee) {
+        Some(Type::Function { params, .. }) => params.as_slice(),
+        Some(Type::Closure {
+            params,
+            call_kind: crate::sema::ClosureCallKind::Repeatable,
+            ..
+        }) => params.as_slice(),
+        _ => return Vec::new(),
+    };
+    if params.len() != args.len() || args.iter().any(|arg| arg.name.is_some()) {
+        return Vec::new();
+    }
+    params
+        .iter()
+        .zip(args)
+        .filter(|(param, arg)| {
+            param.passing == ReceiverKind::Borrow && arg.writeback_place.is_none()
+        })
+        .map(|(_, arg)| &arg.value)
+        .collect()
+}
+
+/// Whether `instruction` calls a callable value.
+fn calls_value(instruction: &Instruction) -> bool {
+    matches!(
+        instruction,
+        Instruction::Assign {
+            value: Rvalue::Call {
+                callee: CallTarget::Value(_),
+                ..
+            },
+            ..
+        }
+    )
+}
+
+/// The loans `instruction` passes whole to parameters a function borrows,
+/// when the call names nothing else a loan's list lies in: the callee
 /// reaches the list only through what it is passed, so it cannot change
-/// the list while it holds the element's box.
-fn passed_loan<'f>(
+/// the list while it holds the element's box. Two loans of one list, as in
+/// `earlier(rows[i], rows[j])`, are both read-only.
+fn passed_loans<'f>(
     instruction: &'f Instruction,
     borrowed: &impl Fn(&'f Instruction) -> Vec<&'f Operand>,
     sources: &HashMap<String, (String, bool)>,
-) -> Option<&'f str> {
+) -> Vec<&'f str> {
     let Instruction::Assign {
         target,
         value:
             Rvalue::Call {
                 callee:
                     callee @ (CallTarget::Name(_)
+                    | CallTarget::Value(_)
                     | CallTarget::Member {
                         dispatch: Some(MethodDispatch::Static { .. }),
                         ..
                     }
                     | CallTarget::TraitMember {
-                        dispatch: Some(MethodDispatch::Candidates { .. }),
+                        dispatch:
+                            Some(MethodDispatch::Static { .. } | MethodDispatch::Candidates { .. }),
                         ..
                     }),
                 ..
             },
     } = instruction
     else {
-        return None;
+        return Vec::new();
     };
-    // A method of the element's own type borrows the box of a read-only
-    // loan only: a mutable loan's call is `called_on_loan`'s.
-    let method = matches!(callee, CallTarget::Member { .. });
-    let mut passed = borrowed(instruction)
+    // A method called on the element borrows the box of a read-only loan
+    // only: a mutable loan's call is `called_on_loan`'s.
+    let method = matches!(
+        callee,
+        CallTarget::Member { .. } | CallTarget::TraitMember { .. }
+    );
+    let passed = borrowed(instruction)
         .into_iter()
         .filter_map(|operand| match operand {
             Operand::Place(place) => sources
                 .get(place.as_str())
-                .map(|(source, _)| (place, source)),
+                .map(|(source, mutable)| (place.as_str(), source.as_str(), *mutable)),
             _ => None,
-        });
-    let (loan, source) = passed.next()?;
-    if passed.next().is_some() || root(target) == source {
-        return None;
-    }
-    if method
-        && sources
-            .get(loan.as_str())
-            .is_some_and(|(_, mutable)| *mutable)
-    {
-        return None;
-    }
+        })
+        .collect::<Vec<_>>();
     let mut mentions = Vec::new();
     instruction_place_mentions(instruction, &mut mentions);
-    mentions
-        .iter()
-        .all(|mention| root(mention) != source)
-        .then_some(loan.as_str())
+    let apart = |(index, &(loan, source, mutable)): (usize, &(&str, &str, bool))| {
+        root(target) != source
+            && !(method && mutable)
+            && mentions.iter().all(|mention| root(mention) != source)
+            && passed
+                .iter()
+                .enumerate()
+                .all(|(other, &(name, from, changes))| {
+                    other == index || name != loan && (from != source || !mutable && !changes)
+                })
+    };
+    if !passed.iter().enumerate().all(apart) {
+        return Vec::new();
+    }
+    passed.into_iter().map(|(loan, ..)| loan).collect()
 }
 
-/// Whether `instruction` calls a trait method on the loan `loan` through a
-/// runtime dispatch that lends the element's box to the implementation it
-/// picks. Such a call names the loan as the receiver and as the receiver's
+/// Whether `instruction` calls a trait method on the loan `loan`, which
+/// lends the element's box to the implementation. Such a call names the loan as the receiver and as the receiver's
 /// place.
 fn dispatches_on_loan(instruction: &Instruction, loan: &str) -> bool {
     matches!(
@@ -842,7 +925,8 @@ fn dispatches_on_loan(instruction: &Instruction, loan: &str) -> bool {
             value: Rvalue::Call {
                 callee: CallTarget::TraitMember {
                     object: Operand::Place(object),
-                    dispatch: Some(MethodDispatch::Candidates { .. }),
+                    dispatch:
+                        Some(MethodDispatch::Static { .. } | MethodDispatch::Candidates { .. }),
                     ..
                 },
                 ..
@@ -1216,6 +1300,10 @@ enum LoanPlace {
     /// The `int64` value of a dict entry, in the runtime value at the
     /// address (see `aura_direct_map_value_slot`).
     MapValue,
+    /// The tuple of scalars a dict entry holds, in the runtime value at
+    /// the address, which is read and written an element at a time (see
+    /// `native_codegen_scalar_tuples.rs`).
+    MapTuple,
 }
 
 impl NativeLoan {
@@ -1223,6 +1311,11 @@ impl NativeLoan {
     /// it only appends to.
     pub(super) fn entry_list(&self) -> Option<Var> {
         matches!(self.target, LoanTarget::EntryList).then_some(self.address)
+    }
+
+    /// The address of the entry's value when it is a tuple of scalars.
+    fn entry_tuple(&self) -> Option<Var> {
+        matches!(self.target, LoanTarget::Place(LoanPlace::MapTuple)).then_some(self.address)
     }
 }
 
@@ -1431,7 +1524,8 @@ impl FunctionCompiler<'_> {
         let list_box = self.load_loan_list(&list, slow_block)?;
         let index = self.builder.use_var(selector.variable);
         let place_address = match &target {
-            LoanTarget::Place(LoanPlace::MapValue) | LoanTarget::EntryList => {
+            LoanTarget::Place(LoanPlace::MapValue | LoanPlace::MapTuple)
+            | LoanTarget::EntryList => {
                 return Err(format!(
                     "direct backend followed list loan `{loan}` to a dict entry"
                 ));
@@ -1634,13 +1728,15 @@ impl FunctionCompiler<'_> {
         else {
             return Ok(None);
         };
+        let tuple = self.scalar_tuples.has_loan(&loan);
         if !mutable
+            && !tuple
             && self.entry_copy_loans.contains_key(&loan)
             && matches!(self.local_type(&loan)?, DirectType::Opaque(_))
         {
             return self.compile_fused_entry_copy(loan, *op, map, &args[0].value);
         }
-        // The `int64` entry loans below follow only a local dict.
+        // The entry loans below follow only a local dict.
         if lent || map.contains('.') {
             return Ok(None);
         }
@@ -1652,7 +1748,7 @@ impl FunctionCompiler<'_> {
             }
             _ => None,
         };
-        if self.local_type(&loan)? != DirectType::Scalar(ScalarKind::Int64)
+        if (!tuple && self.local_type(&loan)? != DirectType::Scalar(ScalarKind::Int64))
             || !matches!(self.loan_list(map, "dict")?, Some(LoanList::Local(_)))
             || (key_ty.is_none() && *op != DictOp::ContainsKeyInt64)
         {
@@ -2021,6 +2117,12 @@ impl FunctionCompiler<'_> {
         self.builder.def_var(variable, released);
     }
 
+    /// The variable with the address of the tuple of scalars `loan` was
+    /// followed to, which is 0 when the loan missed.
+    pub(super) fn native_tuple_loan(&self, loan: &str) -> Option<Var> {
+        self.native_loans.get(loan)?.entry_tuple()
+    }
+
     fn begin_native_entry_loan(
         &mut self,
         loan: &str,
@@ -2042,6 +2144,9 @@ impl FunctionCompiler<'_> {
             }
             DirectType::Opaque(Type::Named(name, _)) if pushes && name == "list" => {
                 LoanTarget::EntryList
+            }
+            DirectType::PlainClass(_) if self.scalar_tuples.has_loan(loan) => {
+                LoanTarget::Place(LoanPlace::MapTuple)
             }
             _ => return Ok(false),
         };
@@ -2181,7 +2286,9 @@ impl FunctionCompiler<'_> {
     ) -> std::result::Result<Option<LoanList>, String> {
         let root = root(place);
         // A local that may hold a box it does not own is never followed.
-        if self.lent_elements.contains_key(root)
+        // One in `viewed_elements` holds the list's box as long as it is
+        // read.
+        if (self.lent_elements.contains_key(root) && !self.viewed_elements.contains(root))
             || self.lent_temps.contains_key(root)
             || self.lookup_slots.contains(root)
             || self.lent_places.contains(root)
@@ -2710,6 +2817,9 @@ impl FunctionCompiler<'_> {
                     .call(self.runtime[RuntimeFn::ValueSlotInt64], &[address])
                     .results
             }
+            LoanPlace::MapTuple => {
+                return Err(format!("direct backend read tuple loan `{loan}` whole"));
+            }
         };
         self.builder.jump(join_block, &values);
 
@@ -2797,6 +2907,9 @@ impl FunctionCompiler<'_> {
                     &[address, value.values[0]],
                 );
             }
+            LoanPlace::MapTuple => {
+                return Err(format!("direct backend wrote tuple loan `{loan}` whole"));
+            }
         }
         self.builder.jump(join_block, &[]);
 
@@ -2876,10 +2989,16 @@ impl FunctionCompiler<'_> {
         Ok(true)
     }
 
-    /// Whether a `Retain` of `place` waits for the call that follows it:
-    /// `place` is a followed mutable loan of a box slot, which only a `mut
-    /// self` call on the loan retains (see [`native_element_loans`]).
-    pub(super) fn defers_native_element_retain(&self, place: &str) -> bool {
+    /// Whether a `Retain` of `place` is left to the call of a callable
+    /// value that follows it: `place` is a followed read-only loan of a box
+    /// slot, which nothing else retains (see [`native_element_loans`]), and
+    /// the call takes its own reference to the box it is passed.
+    pub(super) fn value_call_retains(&self, place: &str) -> bool {
+        self.lends_box_slot(place, false)
+    }
+
+    /// Whether `place` is a followed loan of a box slot, `mutable` or not.
+    fn lends_box_slot(&self, place: &str, mutable: bool) -> bool {
         matches!(
             self.native_loans.get(place),
             Some(NativeLoan {
@@ -2889,7 +3008,14 @@ impl FunctionCompiler<'_> {
         ) && self
             .native_loan_uses
             .get(place)
-            .is_some_and(|usage| usage.mutable)
+            .is_some_and(|usage| usage.mutable == mutable)
+    }
+
+    /// Whether a `Retain` of `place` waits for the call that follows it:
+    /// `place` is a followed mutable loan of a box slot, which only a `mut
+    /// self` call on the loan retains (see [`native_element_loans`]).
+    pub(super) fn defers_native_element_retain(&self, place: &str) -> bool {
+        self.lends_box_slot(place, true)
     }
 
     /// The receiver of a `mut self` method call on `place`, a followed
@@ -3188,9 +3314,7 @@ impl FunctionCompiler<'_> {
         self.builder.switch_to_block(slow_block);
         self.builder.seal_block(slow_block);
         let caller_owned = self.layout_scratch.clone();
-        let value = self.take_lent_place(place)?;
-        self.mark_emptied_store_root(temp);
-        self.store_root(temp, value)?;
+        self.lend_on_runtime_path(place, temp, mutable)?;
         self.release_temporary_owned_since(&caller_owned);
         let zero = self.builder.iconst(types::I64, 0);
         self.builder.def_var(lent, zero);

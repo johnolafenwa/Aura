@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{ObligationKind, VerifyContext};
 use crate::ast::{BinaryOp, UnaryOp};
+use crate::const_eval::FrozenValue;
 use crate::diag::Span;
 use crate::mir::{
     ArithmeticTrap, AssertKind, BasicBlock, CallTarget, CleanupCallee, Instruction, MethodDispatch,
@@ -1025,7 +1026,15 @@ impl<'a> Exec<'a> {
         }
         let name = self.fresh_const(sort, hint);
         self.definitions.insert(name.clone(), self.facts.len());
-        self.facts.push(format!("(= {name} {term})"));
+        let fact = format!("(= {name} {term})");
+        // Float definitions are slow to give a model for, and most checks
+        // are about lengths and indices: only a check that reaches the
+        // constant is asked with what defines it.
+        if sort.contains("Float") || term.contains("(fp.") {
+            self.lazy_fact(&[&name], fact);
+        } else {
+            self.facts.push(fact);
+        }
         self.defined.insert(term, name.clone());
         name
     }
@@ -1059,7 +1068,7 @@ impl<'a> Exec<'a> {
             float,
         });
         self.definitions.insert(result.clone(), self.facts.len());
-        self.facts.push(format!("(= {result} {term})"));
+        self.lazy_fact(&[&result], format!("(= {result} {term})"));
         result
     }
 
@@ -2587,6 +2596,7 @@ impl<'a> Exec<'a> {
                 self.assume(&havoc.pc.clone(), fact);
             }
         }
+        self.kept_lengths(&lp.body, &state, &mut havoc);
         self.owned_loop_facts(cfg, lp, &state, &mut havoc);
         self.loop_facts(
             (&lp.body, lp.header),
@@ -2595,7 +2605,13 @@ impl<'a> Exec<'a> {
             &state,
             &mut havoc,
         );
-        havoc.loans.retain(|loan, _| !lp.writes.contains(loan));
+        // A view that begins in the loop begins again on each pass. One from
+        // before the loop still borrows what it did, so a write through it
+        // here or after the loop still reaches that.
+        let begun = kept_lengths::begun_in(&self.function.blocks, &lp.body);
+        havoc
+            .loans
+            .retain(|loan, _| !(lp.writes.contains(loan) && begun.contains(loan)));
         let added: Vec<usize> = lp
             .check_fails
             .iter()
@@ -2775,7 +2791,10 @@ impl<'a> Exec<'a> {
             _ => {}
         }
         let pcs: Vec<String> = states.iter().map(|state| state.pc.clone()).collect();
-        let pc = self.define("Bool", "pc", format!("(or {})", pcs.join(" ")));
+        let pc = match rejoined(&pcs) {
+            Some(before) => before,
+            None => self.define("Bool", "pc", format!("(or {})", pcs.join(" "))),
+        };
         let mut keys: BTreeSet<String> = BTreeSet::new();
         for state in &states {
             keys.extend(state.env.keys().cloned());
@@ -3467,7 +3486,13 @@ impl<'a> Exec<'a> {
                 ..
             } => {
                 let pc = state.pc.clone();
-                let value = match state.loans.get(parent).cloned() {
+                // An element of an element is one of the list the parent
+                // borrows, which the parent names.
+                let collection = match state.loans.get(parent) {
+                    Some(Loan::Element { .. }) => Some(Loan::Place(parent.clone())),
+                    other => other.cloned(),
+                };
+                let value = match collection {
                     Some(Loan::Place(place)) => {
                         let collection = self.read_place(state, &place);
                         let selector_hint = match &collection {
@@ -3478,6 +3503,7 @@ impl<'a> Exec<'a> {
                         match (&collection, &selector) {
                             (Val::List { len, .. }, Val::Int(index, _)) => {
                                 self.oblige_index(state, *span, len, index);
+                                self.oblige_site(state, *span, len, index);
                                 Loan::Element {
                                     list: place.clone(),
                                     index: self.normalize_index(len, index),
@@ -3540,8 +3566,8 @@ impl<'a> Exec<'a> {
                             }
                         }
                     }
-                    // An element of an element is still inside the
-                    // collection the first one came from.
+                    // An element of something inside an element is still
+                    // inside the collection that one came from.
                     Some(Loan::Element { list, .. }) | Some(Loan::Inside(list)) => {
                         self.oblige(
                             ObligationKind::IndexInRange,
@@ -4318,6 +4344,17 @@ impl<'a> Exec<'a> {
                 }
                 result
             }
+            // The program computed the constant before it started, and
+            // nothing writes to it.
+            Rvalue::ModuleConstant { key, .. } => match self.cx.frozen.get(key.as_str()).copied() {
+                Some(FrozenValue::List(element_type, items)) => {
+                    let Some(value) = self.frozen_list(element_type, items) else {
+                        return fresh_target(self);
+                    };
+                    value
+                }
+                _ => fresh_target(self),
+            },
             Rvalue::VecLiteral {
                 elements,
                 element_type,
@@ -5846,6 +5883,9 @@ impl<'a> Exec<'a> {
                         };
                         let value = arg(self, state, 1, elem_int);
                         self.oblige_index(state, span, &len, &index);
+                        if matches!(list_op, ListOp::SetIndexScalar(_)) {
+                            self.oblige_site(state, span, &len, &index);
+                        }
                         let index = self.normalize_index(&len, &index);
                         let previous = if list_op == ListOp::Set {
                             let list = Val::List {
@@ -5939,11 +5979,12 @@ impl<'a> Exec<'a> {
                     ListOp::Swap => {
                         let first = arg(self, state, 0, Some(IntTy::INT64));
                         let second = arg(self, state, 1, Some(IntTy::INT64));
-                        match (first, second) {
+                        let swapped = match (first, second) {
                             (Val::Int(i, _), Val::Int(j, _)) => {
                                 let span = self.span;
                                 self.oblige_index(state, span, &len, &i);
                                 self.oblige_index(state, span, &len, &j);
+                                self.swapped(&len, data.as_ref(), &elem, (&i, &j))
                             }
                             _ => {
                                 self.oblige(
@@ -5953,12 +5994,14 @@ impl<'a> Exec<'a> {
                                     &pc,
                                     Goal::Unsupported("list swap index is not modeled yet".into()),
                                 );
+                                None
                             }
-                        }
-                        let data = self
-                            .unmodeled("the order of the elements after `swap`", |exec| {
+                        };
+                        let data = swapped.or_else(|| {
+                            self.unmodeled("the order of the elements after `swap`", |exec| {
                                 exec.fresh_store(&elem, "permuted")
-                            });
+                            })
+                        });
                         if let Some(place) = receiver_place {
                             self.write_place(state, place, Val::List { len, data, elem });
                         }
@@ -7750,6 +7793,29 @@ pub(super) fn and(left: &str, right: &str) -> String {
     }
 }
 
+/// The path condition before a branch, when `pcs` are the conditions of
+/// its two ways. A check after the branch then does not read what it
+/// tested, which may be a float the check has nothing to do with.
+pub(super) fn rejoined(pcs: &[String]) -> Option<String> {
+    let [left, right] = pcs else {
+        return None;
+    };
+    // The condition of a way that nothing led to but the start.
+    if *left == not(right) || *right == not(left) {
+        return Some("true".to_string());
+    }
+    let split = |pc: &'_ str| -> Option<(String, String)> {
+        let inner = pc.strip_prefix("(and ")?.strip_suffix(')')?;
+        let before = super::collections::first_term(inner)?;
+        let taken = inner[before.len()..].trim_start();
+        (super::collections::first_term(taken)? == taken)
+            .then(|| (before.to_string(), taken.to_string()))
+    };
+    let (before, taken) = split(left)?;
+    let (other, skipped) = split(right)?;
+    (before == other && (taken == not(&skipped) || skipped == not(&taken))).then_some(before)
+}
+
 pub(super) fn not(term: &str) -> String {
     match term {
         "true" => "false".to_string(),
@@ -8166,28 +8232,9 @@ pub(super) fn collect_instruction_writes(
     root_assigns: bool,
     writes: &mut BTreeSet<String>,
 ) {
-    let mut place = |place: &str| {
-        let root = root_of(place);
-        writes.insert(root.to_string());
-        if let Some(sources) = loan_roots.get(root) {
-            writes.extend(sources.iter().cloned());
-        }
-    };
-    match instruction {
-        Instruction::Assign { target, value } => {
-            if root_assigns || target.contains('.') {
-                place(target);
-            }
-            rvalue_writes(value, &mut place);
-        }
-        Instruction::WriteLoan { loan, value } => {
-            place(loan);
-            rvalue_writes(value, &mut place);
-        }
-        Instruction::ReadLoan { target, .. } => place(target),
-        Instruction::PopCleanup { place: p, .. } => place(p),
-        _ => {}
-    }
+    instruction_effects(instruction, root_assigns, &mut |place, _| {
+        add_written(place, loan_roots, writes);
+    });
 }
 
 /// Every root local `block` may write. With `root_assigns` false, a plain
@@ -8198,19 +8245,62 @@ fn collect_writes(
     root_assigns: bool,
     writes: &mut BTreeSet<String>,
 ) {
+    block_effects(block, root_assigns, &mut |place, _| {
+        add_written(place, loan_roots, writes);
+    });
+}
+
+/// Adds the root local of `place`, and those it borrows, to `writes`.
+fn add_written(
+    place: &str,
+    loan_roots: &BTreeMap<String, BTreeSet<String>>,
+    writes: &mut BTreeSet<String>,
+) {
+    let root = root_of(place);
+    writes.insert(root.to_string());
+    if let Some(sources) = loan_roots.get(root) {
+        writes.extend(sources.iter().cloned());
+    }
+}
+
+/// Calls `write` with each place `block` may write, and with how many
+/// levels of list there keep their lengths (see `kept_lengths`).
+fn block_effects(block: &BasicBlock, root_assigns: bool, write: &mut dyn FnMut(&str, usize)) {
     for instruction in &block.instructions {
-        collect_instruction_writes(instruction, loan_roots, root_assigns, writes);
+        instruction_effects(instruction, root_assigns, write);
     }
     if let Terminator::ForRange { binding, .. } = &block.terminator {
-        let root = root_of(binding);
-        writes.insert(root.to_string());
-        if let Some(sources) = loan_roots.get(root) {
-            writes.extend(sources.iter().cloned());
+        write(binding, 0);
+    }
+}
+
+fn instruction_effects(
+    instruction: &Instruction,
+    root_assigns: bool,
+    write: &mut dyn FnMut(&str, usize),
+) {
+    match instruction {
+        Instruction::Assign { target, value } => {
+            if root_assigns || target.contains('.') {
+                write(target, 0);
+            }
+            rvalue_effects(value, write);
         }
+        Instruction::WriteLoan { loan, value } => {
+            write(loan, 0);
+            rvalue_effects(value, write);
+        }
+        Instruction::ReadLoan { target, .. } => write(target, 0),
+        Instruction::PopCleanup { place, .. } => write(place, 0),
+        _ => {}
     }
 }
 
 pub(super) fn rvalue_writes(value: &Rvalue, place: &mut impl FnMut(&str)) {
+    rvalue_effects(value, &mut |written, _| place(written));
+}
+
+fn rvalue_effects(value: &Rvalue, write: &mut dyn FnMut(&str, usize)) {
     let args = match value {
         Rvalue::Call { callee, args, .. } => {
             match callee {
@@ -8218,7 +8308,9 @@ pub(super) fn rvalue_writes(value: &Rvalue, place: &mut impl FnMut(&str)) {
                     op,
                     receiver_place: Some(receiver),
                     ..
-                } if !runtime_op_is_pure(*op) => place(receiver),
+                } if !runtime_op_is_pure(*op) => {
+                    write(receiver, usize::from(kept_lengths::keeps_length(*op)));
+                }
                 CallTarget::Member {
                     receiver_place: Some(receiver),
                     ..
@@ -8226,21 +8318,21 @@ pub(super) fn rvalue_writes(value: &Rvalue, place: &mut impl FnMut(&str)) {
                 | CallTarget::TraitMember {
                     receiver_place: Some(receiver),
                     ..
-                } => place(receiver),
+                } => write(receiver, 0),
                 _ => {}
             }
             args
         }
         Rvalue::StartTask { args, .. } => args,
-        Rvalue::TupleTakeElement { place: p, .. } | Rvalue::UnionTakePayload { place: p, .. } => {
-            place(p);
+        Rvalue::TupleTakeElement { place, .. } | Rvalue::UnionTakePayload { place, .. } => {
+            write(place, 0);
             return;
         }
         _ => return,
     };
     for arg in args {
         if let Some(writeback) = &arg.writeback_place {
-            place(writeback);
+            write(writeback, 0);
         }
     }
 }
@@ -8322,3 +8414,5 @@ fn children(value: &Val) -> Vec<&Val> {
 
 #[path = "verify_fixed_arrays.rs"]
 mod fixed_arrays;
+#[path = "verify_kept_lengths.rs"]
+mod kept_lengths;

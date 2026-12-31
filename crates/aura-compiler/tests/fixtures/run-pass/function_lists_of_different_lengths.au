@@ -1,0 +1,23 @@
+# Lists of functions of different lengths meet in one list and after a branch.
+class R:
+    fs: list[def(int64) -> int64]
+def a(x: int64) -> int64:
+    return x + 1
+def b(x: int64) -> int64:
+    return x * 2
+def two(flag: bool) -> list[def(int64) -> int64]:
+    mut out: list[def(int64) -> int64] = [a]
+    if flag:
+        out = [a, b, a]
+    return out
+def main():
+    mut rs: list[R] = [R(fs=[a])]
+    rs.append(R(fs=[b, a]))
+    rs.append(R(fs=[]))
+    for r in rs:
+        print(len(r.fs))
+        for f in r.fs:
+            print(f(10))
+    for f in two(true):
+        print(f(3))
+    print(rs[1].fs[0](4))

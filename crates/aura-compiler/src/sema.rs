@@ -27,6 +27,7 @@ pub(crate) use types::closure_call_kind_for;
 mod display;
 pub(crate) mod fixed_arrays;
 mod generator_exprs;
+mod generator_loops;
 mod generators;
 pub(crate) use display::{is_prelude_display, DISPLAY_METHOD, DISPLAY_TRAIT};
 pub(crate) use generators::is_generator_wrapper;
@@ -5050,8 +5051,8 @@ impl<'a> FunctionChecker<'a> {
         locals: &mut HashMap<String, LocalBinding>,
         expected: Option<&Type>,
     ) -> Result<Type> {
-        if matches!(output, ComprehensionOutput::Generator(_)) {
-            return Err(self.discover_generator_expression(clauses, span, locals)?);
+        if let ComprehensionOutput::Generator(element) = output {
+            return Err(self.discover_generator_expression(element, clauses, span, locals)?);
         }
         let expected_output = match (output, expected) {
             (ComprehensionOutput::List(_), Some(Type::Named(name, args)))
@@ -13060,9 +13061,21 @@ impl<'a> FunctionChecker<'a> {
                         if generator_exprs::scalar_reduction(self, &values_arg.value, locals) {
                             return Err(self.record_generator(
                                 values_arg.value.span,
-                                generator_exprs::GeneratorSource::Reduction,
+                                generator_exprs::GeneratorSource::Reduction { clone: false },
                             ));
                         }
+                        generator_exprs::note_eager(
+                            self.module_name,
+                            &values_arg.value,
+                            // `any(g)` of a variable reads every item.
+                            match (&values_arg.value.kind, builtin) {
+                                (
+                                    ExprKind::Name(_),
+                                    BuiltinFunction::Any | BuiltinFunction::All,
+                                ) => iterator_loops::EagerForm::List,
+                                _ => iterator_loops::EagerForm::Reduction,
+                            },
+                        );
                         if matches!(builtin, BuiltinFunction::Any | BuiltinFunction::All) {
                             generator_exprs::note_lazy_reducer(
                                 self.module_name,
@@ -13154,6 +13167,11 @@ impl<'a> FunctionChecker<'a> {
                                 builtin.name()
                             ),
                         )?;
+                        generator_exprs::note_eager(
+                            self.module_name,
+                            &values_arg.value,
+                            iterator_loops::EagerForm::List,
+                        );
                         let values_ty = self.type_of_expr(&values_arg.value, locals)?;
                         if let Some(collected) =
                             self.discover_collected_iterator_argument(&values_arg.value, &values_ty)

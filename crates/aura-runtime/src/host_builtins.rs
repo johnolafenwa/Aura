@@ -56,7 +56,7 @@ impl MathFunction {
 }
 
 /// `math.floor`, `math.ceil`, or `math.trunc` of one value.
-#[inline]
+#[inline(always)]
 pub(crate) fn math_rounding(function: MathFunction, value: f64) -> Result<i64> {
     let rounded = match function {
         MathFunction::Floor => value.floor(),
@@ -80,7 +80,7 @@ pub(crate) fn math_rounding(function: MathFunction, value: f64) -> Result<i64> {
 }
 
 /// A `math` function from `float64` to `float64` of one value.
-#[inline]
+#[inline(always)]
 pub(crate) fn math_unary(function: MathFunction, value: f64) -> Result<f64> {
     use MathFunction::{Cos, Exp, Log, Log10, Log2, Sin, Tan};
     let domain_error = || {
@@ -223,6 +223,7 @@ fn math_overflow(name: &str) -> Diagnostic {
 /// and the roots. NaN gives NaN. A finite input outside the function's
 /// domain is `AU4001`, and a finite input whose result is infinite is
 /// `AU4002`.
+#[inline(always)]
 pub(crate) fn math_extended_unary(name: &str, value: f64) -> Result<f64> {
     if value.is_nan() {
         return Ok(value);
@@ -262,6 +263,7 @@ pub(crate) fn math_extended_unary(name: &str, value: f64) -> Result<f64> {
 }
 
 /// A `math` function of two `float64` values.
+#[inline(always)]
 pub(crate) fn math_binary(name: &str, left: f64, right: f64) -> Result<f64> {
     let result = match name {
         "math.atan2" => libm::atan2(left, right),
@@ -647,6 +649,11 @@ pub fn host_json_is_null(args: Vec<Value>, _program_args: Option<&[String]>) -> 
         ));
     }
     Ok(Value::Bool(variant.variant_name == "Null"))
+}
+
+pub fn host_json_typed_parts(args: Vec<Value>, _program_args: Option<&[String]>) -> Result<Value> {
+    host_expect_arity(crate::json_typed_parts::TYPED_PARTS, &args, 2)?;
+    crate::json_typed_parts::typed_parts_value(&args[0], &args[1])
 }
 
 pub fn host_json_as_bool(args: Vec<Value>, _program_args: Option<&[String]>) -> Result<Value> {
@@ -1453,6 +1460,7 @@ pub fn host_builtin_function(name: &str) -> Option<HostBuiltinFn> {
         "json::into_string" => host_json_into_string,
         "json::into_array" => host_json_into_array,
         "json::into_object" => host_json_into_object,
+        "json::__aura_typed_parts" => host_json_typed_parts,
         "json::is_valid" => host_json_is_valid,
         "json::stringify_map" => host_json_stringify_map,
         "json::parse_string_map" => host_json_parse_string_map,

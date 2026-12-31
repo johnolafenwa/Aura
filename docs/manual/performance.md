@@ -683,6 +683,10 @@ still take about half of Rust's time. The highest ratio is `sql_engine` at
 3.2x Rust's time. All 34 take 4.4 seconds, against 40.0 for Python and 6.7
 for Rust.
 
+A later program, `gunzip`, runs the
+[proved decompressor](/manual/proved-decompressor#speed) against `zlib-rs` in
+Rust. It takes 1.2 times Rust's time.
+
 ### Per-Call Attribution
 
 Eleven symbol-preserving xctrace recordings on the foundations host attribute
@@ -1270,6 +1274,43 @@ an element loan no longer allocate a result either.
 | `sql_engine` | 683,934 | 552,398 | 1,412.2M | 1,375.5M |
 | All 30 programs | 1,886,045 | 1,523,899 | | |
 
+### Float Math And 128-Bit Integers Stay In Registers
+
+A native build passes the arguments of a `math` function as plain numbers and
+gets a plain number back. `math.sqrt`, `math.floor`, `math.ceil`, `math.trunc`,
+`math.copysign`, `math.is_nan`, `math.is_inf` and `math.is_finite` become a few
+machine instructions with no call. `**` on numbers and the methods of
+`numbers.Complex` gain in the same way. The results are the same as before, to
+the last bit.
+
+An `int128` or `uint128` lives in two registers. Every checked operation
+stays checked and stops the program with the same message. A value still gets a
+box where the runtime needs one: in a list, a dictionary, a task or `print`.
+
+Times in nanoseconds for one operation, on a 4-core Linux x86-64 container on
+31 December 2026:
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| `math.sqrt` | 118 | 5 |
+| `math.sin` | 124 | 7 |
+| `math.exp` | 129 | 14 |
+| `math.log` | 119 | 7 |
+| `math.hypot` | 182 | 15 |
+| `math.floor` and `math.ceil` | 255 | 2 |
+| `float64 ** float64` | 112 | 10 |
+| `int64 ** int64` | 147 | 3 |
+| `Complex.abs` | 260 | 17 |
+| `Complex.exp` | 497 | 20 |
+| `Complex.sqrt` | 829 | 25 |
+| `Complex.pow` | 1,212 | 80 |
+| `uint128 +` | 230 or more | 1 |
+| `int128 * %` | 230 or more | 12 |
+
+These are single measurements to show the size of the change, not
+qualified reports. The wrapping and saturating methods of the 128-bit types
+still use boxes.
+
 ### Lookup Keys, Callbacks, And Union Strings Take No Reference
 
 A dictionary lookup such as `match table.lookup(key)` reads its key where
@@ -1357,6 +1398,14 @@ two tasks was shared and locked. A constant still cannot change: code
 that wants to change one copies it first, as before. A probe that reads
 list and `dict` constants in loops, in the main task and in two worker
 tasks, runs 14.2M instructions instead of 47.8M.
+
+When the compiler worked the constant out at build time, a function that reads
+it in a loop reads it once, where the function begins. The loop then indexes it
+like a list held in a local. A CRC-32 with its table in a constant takes 2.1 ns
+a byte instead of 4.4. This covers a `list`, `dict`, `set`, `str` or tuple of
+scalars that the loop indexes or calls methods on. A constant whose code runs
+as the program starts, for example because it prints or reads a file, is still
+asked for in each pass.
 
 ### Values Stay In Their Layouts
 

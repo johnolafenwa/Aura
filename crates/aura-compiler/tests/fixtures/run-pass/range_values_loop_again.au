@@ -1,0 +1,42 @@
+# A loop over a `Range` in a variable, a parameter or a field leaves it as it
+# was.
+class Section:
+    lines: Range
+
+
+def total(r: Range) -> int64:
+    mut sum = 0
+    for v in r:
+        sum += v
+    for v in r:
+        sum += v
+    return sum
+
+
+def first(r: Range) -> int64:
+    for v in r:
+        return v
+    return -1
+
+
+def main():
+    r = range(1, 20, 5)
+    print(total(r))
+    print(total(r))
+    for v in r:
+        print(v)
+    print(r)
+    whole = range(0, 3)
+    for v in whole:
+        for w in whole:
+            if w > v:
+                break
+            print(f"{v} {w}")
+    print(whole)
+    print(first(whole) + first(whole))
+    section = Section(lines=range(5, 7))
+    for _ in range(2):
+        for line in section.lines:
+            print(line)
+    print(section.lines)
+    print(total(range(0, 4)))

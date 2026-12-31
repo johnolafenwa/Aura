@@ -128,6 +128,8 @@ mod class_layouts;
 mod element_boxes;
 #[path = "native_enum_layouts.rs"]
 mod enum_layouts;
+#[path = "native_float_math.rs"]
+pub mod float_math;
 #[path = "native_foreign_calls.rs"]
 pub mod foreign_calls;
 #[path = "native_frame_stack.rs"]
@@ -144,6 +146,8 @@ pub mod str_views;
 #[cfg_attr(not(test), allow(dead_code))]
 #[path = "native_typed_layout.rs"]
 mod typed_layout;
+#[path = "native_wide_integers.rs"]
+pub mod wide_integers;
 
 use typed_layout::{celled_plain_layout, registered_plain_layout};
 pub use typed_layout::{
@@ -1235,6 +1239,8 @@ pub(crate) fn refresh_direct_stack_limit() {
 }
 
 fn clear_direct_task_runtime_states() {
+    // A boundary still active would count itself out in freed memory.
+    debug_assert_eq!(current_rust_boundary_depth(), 0);
     let stale = DIRECT_TASK_RUNTIME_STATES.with(|states| states.borrow_mut().take_all());
     for state in stale.into_values() {
         release_direct_task_runtime_state(state);
@@ -4682,6 +4688,10 @@ pub const DYNAMIC_HOST_ABI: &[DynamicHostAbi] = &[
         params: &[owned("value")],
     },
     DynamicHostAbi {
+        name: crate::json_typed_parts::TYPED_PARTS,
+        params: &[borrowed("value"), borrowed("shape")],
+    },
+    DynamicHostAbi {
         name: "bytes::hex_encode",
         params: &[borrowed("value")],
     },
@@ -5773,6 +5783,15 @@ fn direct_json_into_array(args: &DirectHostArgBuffer) -> std::result::Result<Val
             None => optional_absent(member),
         },
     )
+}
+
+fn direct_json_typed_parts(args: &DirectHostArgBuffer) -> std::result::Result<Value, Diagnostic> {
+    let name = crate::json_typed_parts::TYPED_PARTS;
+    args.with_borrow(name, 0, |value| {
+        args.with_borrow(name, 1, |shape| {
+            crate::json_typed_parts::typed_parts_value(value, shape)
+        })
+    })
 }
 
 fn direct_json_into_object(args: &DirectHostArgBuffer) -> std::result::Result<Value, Diagnostic> {
@@ -7279,8 +7298,10 @@ pub extern "C-unwind" fn aura_direct_runtime_init(
     // allocator would merge all of them first. Set it up while the heap is
     // empty.
     let _ = std::io::stdout();
+    // A runtime boundary counts itself in the task's state, so the states go
+    // before one begins.
+    clear_direct_task_runtime_states();
     task_runtime_boundary(|| {
-        clear_direct_task_runtime_states();
         clear_direct_module_constants();
         let _ = DIRECT_PROGRAM_SOURCE.set(ProgramSourceContext {
             path: decode_bytes(path_ptr, path_len),
@@ -12978,6 +12999,49 @@ pub unsafe extern "C-unwind" fn aura_direct_vec_push_bytes_or(
     })
 }
 
+/// Appends the text of `data[start:end]` to the list of texts `vec` and
+/// returns 1, or returns 0, with the list as it was, for bytes that are not
+/// UTF-8. The slice is as [`aura_direct_str_from_byte_slice`] takes it.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_push_byte_slice(
+    vec: *mut OpaqueValue,
+    data: *mut OpaqueValue,
+    start: i64,
+    has_start: i64,
+    end: i64,
+    has_end: i64,
+    line: i64,
+    column: i64,
+) -> i64 {
+    let pushed = task_runtime_boundary(|| {
+        let text = with_vector(data, |vector| {
+            let ListElements::Uint8(bytes) = &vector.elements else {
+                return None;
+            };
+            let start = (has_start != 0).then_some(i128::from(start));
+            let end = (has_end != 0).then_some(i128::from(end));
+            let bounds = crate::runtime_value::normalize_slice_bounds(start, end, bytes.len());
+            let (start, end) = bounds.ok()?;
+            Some(crate::text::Text::from_utf8(&bytes[start..end]))
+        })?;
+        Some(text.map(|text| push_copied_text(vec, text)).is_some())
+    });
+    match pushed {
+        Some(pushed) => i64::from(pushed),
+        // Bytes in another form, or a slice that traps, take both steps.
+        None => {
+            let text = aura_direct_str_from_byte_slice(
+                data, start, has_start, end, has_end, line, column, 1,
+            );
+            if text.is_null() {
+                return 0;
+            }
+            aura_direct_vec_push_in_place(vec, text);
+            1
+        }
+    }
+}
+
 #[inline(always)]
 fn push_copied_text(vec: *mut OpaqueValue, text: crate::text::Text) {
     // SAFETY: generated code passes null or a live list.
@@ -18306,7 +18370,10 @@ pub extern "C-unwind" fn aura_direct_map_contains_key(
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_map_contains_int64(map: *mut OpaqueValue, key: i64) -> i64 {
     task_runtime_boundary(|| {
-        i64::from(with_map(map, |map| map.entries.position_i64(key).is_some()))
+        i64::from(with_map(map, |map| match map.entries.get_word_pair(key) {
+            Some(found) => found.is_some(),
+            None => map.entries.position_i64(key).is_some(),
+        }))
     })
 }
 
@@ -18321,7 +18388,10 @@ pub extern "C-unwind" fn aura_direct_map_contains_view(
 ) -> i64 {
     task_runtime_boundary(|| {
         let key = literal_str(key_ptr, key_len);
-        i64::from(with_map(map, |map| map.entries.position_str(key).is_some()))
+        i64::from(with_map(map, |map| match map.entries.get_text_word(key) {
+            Some(found) => found.is_some(),
+            None => map.entries.position_str(key).is_some(),
+        }))
     })
 }
 
@@ -20002,6 +20072,104 @@ pub unsafe extern "C-unwind" fn aura_direct_value_slot_set_int64(slot: *mut Valu
     }
     // SAFETY: the caller's contract.
     task_runtime_boundary(|| unsafe { *slot = Value::Int(IntegerValue::from_i64(value)) })
+}
+
+/// Element `index` of the tuple of scalars at a slot
+/// [`aura_direct_map_value_slot`] found, as generated code takes a scalar
+/// of `kind`.
+///
+/// # Safety
+///
+/// As for [`aura_direct_value_slot_int64`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_value_slot_tuple_word(
+    slot: *const Value,
+    index: usize,
+    kind: i64,
+) -> i64 {
+    // SAFETY: the caller's contract.
+    let value = unsafe { &*slot };
+    // A leaf, as an `int64` read of the slot itself is.
+    if kind == DirectScalarKind::Int64 as i64 {
+        if let Some(word) = tuple_int64(value, index) {
+            return word;
+        }
+    }
+    task_runtime_boundary(|| tuple_word(value, index, kind))
+}
+
+/// Stores the scalar of `kind` generated code passes as `bits` in element
+/// `index` of the tuple at a slot a mutable [`aura_direct_map_value_slot`]
+/// found.
+///
+/// # Safety
+///
+/// As for [`aura_direct_value_slot_int64`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_value_slot_set_tuple_word(
+    slot: *mut Value,
+    index: usize,
+    kind: i64,
+    bits: i64,
+) {
+    // SAFETY: the caller's contract.
+    let value = unsafe { &mut *slot };
+    if kind == DirectScalarKind::Int64 as i64 {
+        if let Value::Tuple(tuple) = &mut *value {
+            // An integer owns nothing, so writing over one drops nothing.
+            if let Some(Value::Int(integer)) = tuple.elements.get_mut(index) {
+                *integer = IntegerValue::from_i64(bits);
+                return;
+            }
+        }
+    }
+    task_runtime_boundary(|| {
+        let stored = DirectScalarKind::of_code(kind).value(bits);
+        match value {
+            Value::Tuple(tuple) if index < tuple.elements.len() => tuple.elements[index] = stored,
+            other => runtime_error(format!(
+                "expected a tuple with an element at index {index}, found `{}`",
+                value_type_name(other)
+            )),
+        }
+    })
+}
+
+/// Element `index` of the boxed tuple of scalars `tuple`, as generated code
+/// takes a scalar of `kind`, with no box of its own.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_tuple_word(
+    tuple: *mut OpaqueValue,
+    index: usize,
+    kind: i64,
+) -> i64 {
+    task_runtime_boundary(|| unsafe { with_value(tuple, |value| tuple_word(value, index, kind)) })
+}
+
+/// The `int64` at `index` of the tuple `value`, when it holds one there.
+#[inline(always)]
+fn tuple_int64(value: &Value, index: usize) -> Option<i64> {
+    let Value::Tuple(tuple) = value else {
+        return None;
+    };
+    let Value::Int(integer) = tuple.elements.get(index)? else {
+        return None;
+    };
+    match integer.representation() {
+        IntegerRepresentation::Signed(wide) => i64::try_from(wide).ok(),
+        IntegerRepresentation::Unsigned(wide) => i64::try_from(wide).ok(),
+    }
+}
+
+fn tuple_word(value: &Value, index: usize, kind: i64) -> i64 {
+    let kind = DirectScalarKind::of_code(kind);
+    match value {
+        Value::Tuple(tuple) if index < tuple.elements.len() => kind.bits(&tuple.elements[index]),
+        other => runtime_error(format!(
+            "expected a tuple with an element at index {index}, found `{}`",
+            value_type_name(other)
+        )),
+    }
 }
 
 #[cfg_attr(not(coverage), no_mangle)]
@@ -23986,6 +24154,7 @@ host_builtin_entries! {
     borrowed "json::into_string" => aura_host_json_into_string(direct_json_into_string);
     borrowed "json::into_array" => aura_host_json_into_array(direct_json_into_array);
     borrowed "json::into_object" => aura_host_json_into_object(direct_json_into_object);
+    borrowed "json::__aura_typed_parts" => aura_host_json_typed_parts(direct_json_typed_parts);
     borrowed "bytes::hex_encode" => aura_host_bytes_hex_encode(|args| direct_bytes_unary("bytes::hex_encode", args, host_builtins::host_bytes_hex_encode_ref));
     borrowed "bytes::hex_decode" => aura_host_bytes_hex_decode(|args| direct_bytes_unary("bytes::hex_decode", args, host_builtins::host_bytes_hex_decode_ref));
     borrowed "bytes::base64_encode" => aura_host_bytes_base64_encode(|args| direct_bytes_unary("bytes::base64_encode", args, host_builtins::host_bytes_base64_encode_ref));

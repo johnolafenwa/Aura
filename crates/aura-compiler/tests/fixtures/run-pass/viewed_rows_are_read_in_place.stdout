@@ -1,0 +1,15 @@
+b: 5
+a: 1
+a key too long to keep inline: 1
+a: (2, 4)
+b: (1, 2)
+a key too long to keep inline: (1, 2)
+b: [xx, zzz]
+a: [y, ]
+a key too long to keep inline: [w]
+bxxnew
+201030100
+[[b, xx], [a, y], [b, zzz], [a key too long to keep inline, w], [a, ]]
+56
+19
+1 -1

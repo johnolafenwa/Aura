@@ -8,7 +8,16 @@ Last updated: 2026-12-31
 - Done: ADR-0417 and ADR-0418, six defects from the Rust comparison suite,
   the ones generated programs found, and a CI step that builds six seeds.
   [Work note](2026-12-31-check-but-not-build.md)
-- Remaining: CI on the PR, which lands after objects inside objects.
+- Remaining: CI on the PR, which joins the combined speed work.
+
+## Tuples, sorting and trait calls (in review)
+
+- Target: tuples of numbers cost the same as copy classes. Sorts, trait calls
+  on mixed lists and calls of stored functions use objects in place.
+- Done: ADR-0412 to ADR-0414, checkpoint 125, and the AU2999 failure for
+  lists of functions that grow.
+  [Work note](2026-12-31-tuples-sorting-trait-calls.md)
+- Remaining: CI on the PR, which lands after the 0.20 native performance work.
 
 ## Objects inside objects (in review)
 
@@ -51,6 +60,46 @@ Last updated: 2026-12-31
   The report records the scheduling effect and the remaining work
   needed for a portable dictionary implementation.
 
+## CSV parsing and dict updates (in review)
+
+- Target: remove the general causes that made `csv_report` and `hash_join`
+  about eleven times as slow as ordinary Rust.
+- Done: tuples in dicts updated in place, one probe per lookup, one-pass
+  `csv.parse`, and the `match mut d.lookup(row[1])` build failure. ADR-0390.
+  [Work note](2026-12-31-csv-and-dict-speed.md)
+- Remaining: CI. Then class values in dicts, tuple keys and `dict.get`.
+
+## Loops with positions, JSON into classes, slices as arguments (in review)
+
+- Target: remove three general causes of slowness that the Rust comparison
+  suite found.
+- Done: `enumerate` and `zip` without boxes, derived codecs that read a
+  document in one pass, and span bounds worked out in place. ADR-0406 to
+  ADR-0408. [Work note](2026-12-31-enumerate-json-and-slice-speed.md)
+- Remaining: CI. Then lists of tuples and searches in a span.
+
+## Float maths, 128-bit integers and proving float loops (in review)
+
+- Target: the maths, wide integer and build time causes found by the Rust
+  comparison suite.
+- Done: maths, `**`, `Complex` and 128-bit arithmetic without boxes, compiled
+  constants read once for a loop, and checks proved without the floats they
+  do not read. A loop that writes `a[i][j]` keeps the lengths of the rows.
+  ADR-0409 to ADR-0411 and ADR-0416, checkpoint 124.
+  [Work note](2026-12-31-float-maths-and-wide-integers.md)
+- Remaining: one PR with the other speed fixes of the suite. The wrapping and saturating methods of the 128-bit
+  types still use boxes.
+
+## Wrong results in nested loops (in review)
+
+- Target: `for x in group.items` inside `for group in groups` never reads
+  freed memory, and tests fail on any program that does.
+- Done: the compiler fix, two fixes for method calls on a field of an
+  element, two for loops over a module constant, one for a refused append,
+  and test runtimes that overwrite freed memory.
+  [Work note](2026-12-31-nested-loop-elements.md)
+- Remaining: CI on the PR.
+
 ## Release 0.19.0-preview (in progress)
 
 - Target: publish everything merged since 0.18.0, up to `d99a2145`.
@@ -65,6 +114,14 @@ Last updated: 2026-12-31
 - Done: `aura build --dev`, faster code generation in every build, and the
   build-time check. ADR-0330, ADR-0331, checkpoint 102, manual, book and
   changelog. [Work note](2026-12-30-fast-rebuilds.md)
+- Remaining: CI on the PR.
+
+## Proved decompressor (in review)
+
+- Target: a gzip and zip decompressor proved never to crash, the main verified
+  program of 0.20.
+- Done: the package, tests, benchmark, manual page, ADR-0342, ADR-0343 and
+  checkpoint 105. [Work note](2026-12-30-proved-decompressor.md)
 - Remaining: CI on the PR.
 
 ## Trust page (in review)
@@ -5335,3 +5392,7 @@ The mutation command reports edits that survive verification. [Work note](2026-1
 ## Zero-Copy Views Of Mapped Files
 
 `view part = map[a:b]` lends an `fs.Mmap` or `fs.MmapMut` as a shared `Span[uint8]` without copying. ADR-0240, Checkpoint 75.
+
+## Proved Payments Ledger
+
+- `examples/proofs/payments_ledger.au` is the homepage example, a regression test and a cross-language benchmark. [Work note and compiler findings](2026-12-30-payments-ledger.md)

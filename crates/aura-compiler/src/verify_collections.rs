@@ -8,11 +8,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::exec::{
-    element_sort, loan_roots, root_of, structural_eq, symbols, terminator_targets, Exec, Goal,
+    element_sort, lit, loan_roots, root_of, structural_eq, symbols, terminator_targets, Exec, Goal,
     IntTy, Obligation, State, Store, Stride, Val,
 };
+use super::spec::frozen_int;
 use super::ObligationKind;
 use crate::ast::BinaryOp;
+use crate::const_eval::FrozenValue;
 use crate::diag::Span;
 use crate::mir::{BasicBlock, CallTarget, Instruction, MirArg, Operand, Rvalue, Terminator};
 use crate::runtime_ops::{ListOp, RuntimeOp};
@@ -521,8 +523,90 @@ impl Exec<'_> {
                 }
                 Some(Val::Unit)
             }
+            ListOp::Extend => self.list_extend(state, list, receiver_place?, args),
             _ => None,
         }
+    }
+
+    /// The value of a constant list of integers, which the program computed
+    /// before it started.
+    pub(super) fn frozen_list(&mut self, elem: &Type, items: &[FrozenValue]) -> Option<Val> {
+        let ty = IntTy::of(elem).filter(|ty| ty.modeled())?;
+        let mut data = self.fresh_store(elem, "constant");
+        for (index, item) in items.iter().enumerate() {
+            let value = Val::Int(lit(frozen_int(item)?), ty);
+            if let Some(store) = data.take() {
+                data = self.put_or_fresh(&store, elem, &index.to_string(), &value, "constant");
+            }
+        }
+        Some(Val::List {
+            len: items.len().to_string(),
+            data,
+            elem: elem.clone(),
+        })
+    }
+
+    /// `list.extend(other)`: the list's own elements, then the ones of
+    /// `other`. `list + other` and `list += other` lower to it too.
+    fn list_extend(
+        &mut self,
+        state: &mut State,
+        list: Val,
+        place: &str,
+        args: &[MirArg],
+    ) -> Option<Val> {
+        let Val::List { len, data, elem } = list else {
+            return None;
+        };
+        let Val::List {
+            len: more,
+            data: added,
+            ..
+        } = self.operand(state, &args.first()?.value, None)
+        else {
+            return None;
+        };
+        let pc = state.pc.clone();
+        let total = self.define("Int", "len", format!("(+ {len} {more})"));
+        // A list longer than `int64` can count stops the program before the
+        // call returns.
+        self.assume(&pc, format!("(<= {total} {})", i64::MAX));
+        let data = match (data, added) {
+            (Some(own), Some(added)) => Some(self.joined_store(&own, &len, &added)?),
+            _ => None,
+        };
+        let joined = Val::List {
+            len: total,
+            data,
+            elem,
+        };
+        self.write_place(state, place, joined);
+        Some(Val::Unit)
+    }
+
+    /// A store whose positions below `len` read `first`, and whose others
+    /// read `second` from its start. `None` when the two hold their elements
+    /// in different shapes.
+    fn joined_store(&mut self, first: &Store, len: &str, second: &Store) -> Option<Store> {
+        let joined = self.fresh_like(first, "joined");
+        let i = self.bound_name();
+        let new = leaf_selects(&joined, &i);
+        let own = leaf_selects(first, &i);
+        let added = leaf_selects(second, &format!("(- {i} {len})"));
+        if new.len() != own.len() || new.len() != added.len() {
+            return None;
+        }
+        let same = new
+            .iter()
+            .zip(own.iter().zip(&added))
+            .map(|(new, (own, added))| format!("(= {new} (ite (< {i} {len}) {own} {added}))"))
+            .collect::<Vec<_>>();
+        let arrays = leaf_arrays(&joined);
+        self.lazy_fact(
+            &arrays.iter().map(String::as_str).collect::<Vec<_>>(),
+            format!("(forall (({i} Int)) (and {}))", same.join(" ")),
+        );
+        Some(joined)
     }
 
     /// `list[start:end]`: a new list of the elements from `start` up to
@@ -704,6 +788,38 @@ impl Exec<'_> {
         text
     }
 
+    /// The lazy facts before fact `before` that define a constant.
+    pub(super) fn lazy_definitions(&self, before: usize) -> Vec<usize> {
+        self.lazy
+            .range(..before)
+            .filter(|(at, made)| {
+                made.iter()
+                    .any(|name| self.definitions.get(name) == Some(*at))
+            })
+            .map(|(at, _)| *at)
+            .collect()
+    }
+
+    /// Whether what defines each constant of `terms`, and each constant
+    /// those definitions read, is in a query with the lazy facts `given`.
+    pub(super) fn defined_with(&self, terms: &[&str], given: &[usize]) -> bool {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut queue: Vec<&str> = terms.iter().flat_map(|term| symbols(term)).collect();
+        while let Some(name) = queue.pop() {
+            if !seen.insert(name) {
+                continue;
+            }
+            let Some(at) = self.definitions.get(name) else {
+                continue;
+            };
+            if self.lazy.contains_key(at) && !given.contains(at) {
+                return false;
+            }
+            queue.extend(symbols(&self.facts[*at]));
+        }
+        true
+    }
+
     /// The lazy facts whose constants the goal or the path of
     /// `obligation` reach through the facts known at the check.
     pub(super) fn lazy_reached(&self, obligation: &Obligation) -> Vec<usize> {
@@ -814,6 +930,29 @@ impl Exec<'_> {
             (rows, *sort)
         });
         Some(Store::Lists(lens, rows))
+    }
+
+    /// The store `data` of a list of `len` elements with those at `i` and
+    /// `j` in each other's place, when the encoding models each part of
+    /// them.
+    pub(super) fn swapped(
+        &mut self,
+        len: &str,
+        data: Option<&Store>,
+        elem: &Type,
+        (i, j): (&str, &str),
+    ) -> Option<Store> {
+        let data = data?;
+        let (i, j) = (self.normalize_index(len, i), self.normalize_index(len, j));
+        let list = Val::List {
+            len: len.to_string(),
+            data: Some(data.clone()),
+            elem: elem.clone(),
+        };
+        let first = self.element(&list, &i, "first");
+        let second = self.element(&list, &j, "second");
+        let data = self.store_put(data, &i, &second)?;
+        self.store_put(&data, &j, &first)
     }
 
     /// The store of lists each of `stores` is on the path its condition

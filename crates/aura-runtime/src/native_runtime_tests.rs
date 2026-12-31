@@ -36040,6 +36040,10 @@ fn native_decimal_result_slot_is_written_only_for_compact_answers() {
 
 #[path = "native_frozen_value_tests.rs"]
 mod compile_time_transport;
+#[path = "native_float_math_tests.rs"]
+mod float_math;
+#[path = "native_wide_integers_tests.rs"]
+mod wide_integers;
 
 #[test]
 fn direct_bit_methods_check_arguments_and_preserve_wide_values() {
@@ -39683,4 +39687,138 @@ fn private_joins_read_confined_dictionary_text_before_releasing_the_borrow() {
         expect_string(super::aura_direct_join_buffer_finish(builder)),
         "|λ&lt;&amp;|end|猫&amp;|λ<&"
     );
+}
+
+#[test]
+fn the_elements_of_a_tuple_in_a_dict_are_read_and_written_where_they_lie() {
+    let kind = |kind: super::DirectScalarKind| kind as i64;
+    let int64 = kind(super::DirectScalarKind::Int64);
+    let float64 = kind(super::DirectScalarKind::Float64);
+    let boolean = kind(super::DirectScalarKind::Bool);
+    let mut entry = Value::Tuple(crate::runtime_value::TupleValue {
+        element_types: vec![
+            Type::named("int64"),
+            Type::named("float64"),
+            Type::named("bool"),
+        ],
+        elements: vec![
+            Value::Int(IntegerValue::from_i64(7)),
+            Value::Float(1.5),
+            Value::Bool(true),
+        ],
+    });
+    unsafe {
+        for value in [7, -7, i64::MIN, i64::MAX] {
+            super::aura_direct_value_slot_set_tuple_word(&mut entry, 0, int64, value);
+            assert_eq!(
+                super::aura_direct_value_slot_tuple_word(&entry, 0, int64),
+                value
+            );
+        }
+        let half = 0.5_f64.to_bits() as i64;
+        super::aura_direct_value_slot_set_tuple_word(&mut entry, 1, float64, half);
+        super::aura_direct_value_slot_set_tuple_word(&mut entry, 2, boolean, 0);
+        assert_eq!(
+            super::aura_direct_value_slot_tuple_word(&entry, 1, float64),
+            half
+        );
+        assert_eq!(
+            super::aura_direct_value_slot_tuple_word(&entry, 2, boolean),
+            0
+        );
+    }
+    let boxed = super::boxed_value(entry);
+    assert_eq!(super::aura_direct_tuple_word(boxed, 0, int64), i64::MAX);
+    assert_eq!(super::aura_direct_tuple_word(boxed, 2, boolean), 0);
+    unsafe { release_value(boxed) };
+}
+
+#[test]
+fn a_test_of_a_dict_of_words_leaves_it_as_words() {
+    let numbers = super::aura_direct_map_empty();
+    for key in 0..400 {
+        super::aura_direct_map_set_index_int64_pair(numbers, key * 7919, key - 5);
+    }
+    for key in 0..400 {
+        assert_eq!(
+            super::aura_direct_map_contains_int64(numbers, key * 7919),
+            1
+        );
+        assert_eq!(
+            super::aura_direct_map_contains_int64(numbers, key * 7919 + 1),
+            0
+        );
+    }
+    let words = |map| {
+        super::with_map(map, |map| {
+            map.entries.get_word_pair(0).is_some() || map.entries.get_text_word("a").is_some()
+        })
+    };
+    assert!(words(numbers));
+    let names = super::aura_direct_map_empty();
+    super::aura_direct_map_set_index_int64_view(names, "a".as_ptr(), 1, 4);
+    assert!(words(names));
+    assert_eq!(
+        super::aura_direct_map_contains_view(names, "a".as_ptr(), 1),
+        1
+    );
+    assert_eq!(
+        super::aura_direct_map_contains_view(names, "b".as_ptr(), 1),
+        0
+    );
+    assert!(words(names));
+    unsafe {
+        release_value(numbers);
+        release_value(names);
+    }
+}
+
+#[test]
+fn a_slice_of_bytes_joins_a_list_of_texts_only_when_it_is_text() {
+    let mut bytes = "ab,雪".as_bytes().to_vec();
+    bytes.push(0xff);
+    let end = bytes.len() as i64;
+    let data = super::boxed_value(Value::Vec(super::VecValue {
+        element_type: super::SharedType::named("uint8"),
+        str_view: Default::default(),
+        elements: crate::list_elements::ListElements::Uint8(bytes.into()),
+    }));
+    let list = super::aura_direct_vec_empty();
+    let push = |start: i64, has_start: i64, end: i64, has_end: i64| {
+        super::aura_direct_vec_push_byte_slice(list, data, start, has_start, end, has_end, 1, 1)
+    };
+    assert_eq!(push(0, 1, 2, 1), 1);
+    assert_eq!(push(0, 0, -1, 1), 1);
+    assert_eq!(push(2, 1, 2, 1), 1);
+    // The last byte is no text, and neither is a part of a character.
+    assert_eq!(push(3, 1, end, 0), 0);
+    assert_eq!(push(4, 1, 6, 1), 0);
+    let expected = string_vec(&["ab", "ab,雪", ""]);
+    assert_eq!(unsafe { value_ref(list) }, unsafe { value_ref(expected) });
+
+    // Bytes kept as values take the two steps.
+    let byte =
+        |value| IntegerValue::from_typed_unsigned(value, IntegerKind::Uint8).expect("a byte fits");
+    let values = super::boxed_value(Value::Vec(super::VecValue {
+        element_type: super::SharedType::named("uint8"),
+        str_view: Default::default(),
+        elements: super::ListElements::Values(
+            vec![Value::Int(byte(104)), Value::Int(byte(0xff))].into(),
+        ),
+    }));
+    assert_eq!(
+        super::aura_direct_vec_push_byte_slice(list, values, 0, 0, 1, 1, 1, 1),
+        1
+    );
+    assert_eq!(
+        super::aura_direct_vec_push_byte_slice(list, values, 0, 0, 0, 0, 1, 1),
+        0
+    );
+    let expected_all = string_vec(&["ab", "ab,雪", "", "h"]);
+    assert_eq!(unsafe { value_ref(list) }, unsafe {
+        value_ref(expected_all)
+    });
+    for value in [data, values, list, expected, expected_all] {
+        unsafe { release_value(value) };
+    }
 }
