@@ -39,6 +39,7 @@ use std::sync::{OnceLock, RwLock};
 use aura_core::layout::{LayoutId, LayoutKind, LayoutTable};
 use aura_core::types::Type;
 
+use super::nested_boxes::release_nested_box;
 use super::typed_layout::{self, FieldOps, TypedLayout};
 use super::ElementBox;
 use crate::runtime_value::{InstanceFields, InstanceValue, Value};
@@ -61,6 +62,9 @@ pub struct ClassLayout {
     access: u32,
     layout: TypedLayout,
     class_name: String,
+    /// Whether the layout is of one use of a generic class, whose type
+    /// arguments `type_tag` names.
+    generic: bool,
     /// The fields in declaration order.
     fields: Vec<ClassField>,
     /// Indices into `fields`, in name order, which is the order a map of
@@ -75,8 +79,8 @@ pub struct ClassLayout {
     /// Whether the block fits inside the value, including its alignment.
     inline: bool,
     /// Whether a list may keep instances in place, one block's bytes after
-    /// another: every field is a scalar, a `str` in a box, or a class or
-    /// tuple of such fields, and the block needs no more than 8-byte
+    /// another: the class is not generic, every field is a scalar, a `str`
+    /// in a box, or a class or tuple of such fields, and the block needs no more than 8-byte
     /// alignment.
     in_list: bool,
     /// The type tag of the class, the one generated code tags a new
@@ -116,6 +120,12 @@ impl ClassLayout {
         &self.type_tag
     }
 
+    /// The name of the type an instance of a generic class was built as,
+    /// with its type arguments. `None` for a class with none.
+    pub fn generic_type_name(&self) -> Option<&str> {
+        self.generic.then_some(&*self.type_tag.name)
+    }
+
     /// The class's name for an instance of a registered layout, which
     /// lives as long as the program, so the name shares its text.
     pub fn runtime_name(&'static self) -> crate::runtime_value::RuntimeName {
@@ -142,6 +152,7 @@ impl ClassLayout {
     fn lent_form(&'static self) -> &'static ClassLayout {
         self.lent.get_or_init(|| {
             Box::leak(Box::new(ClassLayout {
+                generic: self.generic,
                 access: self.access,
                 layout: self.layout.clone(),
                 class_name: self.class_name.clone(),
@@ -426,13 +437,8 @@ impl ClassLayout {
         else {
             return Err(format!("`{}` is not a class laid out in place", root.ty));
         };
-        if matches!(&root.ty, Type::Named(_, args) if !args.is_empty()) {
-            return Err(format!(
-                "generic class `{}` keeps its fields in a map",
-                root.ty
-            ));
-        }
-        // A deep recursive value is never copied or freed by recursion.
+        let generic = matches!(&root.ty, Type::Named(_, args) if !args.is_empty());
+        // A recursive value is held in a box, never in a block of its own.
         if table.holds_block(layout.root()) {
             return Err(format!(
                 "recursive class `{}` keeps its fields in a map",
@@ -459,7 +465,8 @@ impl ClassLayout {
         let drops_boxes_only = only_boxes(table, layout.root());
         let inline = layout.size() <= std::mem::size_of::<InlineFields>()
             && layout.align() <= std::mem::align_of::<InlineFields>();
-        let in_list = fits_list(table, layout.root()) && layout.align() <= 8 && layout.size() > 0;
+        let in_list =
+            !generic && fits_list(table, layout.root()) && layout.align() <= 8 && layout.size() > 0;
         let type_tag =
             super::shared_runtime_type_tag(super::canonical_runtime_type_name(&root.ty).as_bytes());
         let class_name = class_name.clone();
@@ -467,6 +474,7 @@ impl ClassLayout {
             access,
             layout,
             class_name,
+            generic,
             fields,
             by_name,
             boxes,
@@ -1153,6 +1161,13 @@ impl TypedFields {
                 fields.insert(field.name.clone(), value);
             }
         }
+        // A map has no layout to name the type arguments.
+        if let Some(name) = layout.generic_type_name() {
+            fields.insert(
+                crate::runtime_value::DIRECT_RUNTIME_TYPE_FIELD.to_string(),
+                Value::String(name.to_string().into()),
+            );
+        }
         // SAFETY: every field is moved out, so the block holds nothing to
         // drop.
         unsafe { this.release_storage() };
@@ -1194,7 +1209,8 @@ impl Drop for TypedFields {
                 // The same releases the layout's drop makes, without
                 // walking its table.
                 for offset in &self.layout.boxes {
-                    drop(field_box_mut(self.data().add(*offset)).take());
+                    let slot = self.data().add(*offset).cast::<*mut super::OpaqueValue>();
+                    release_nested_box(slot.read());
                 }
             } else {
                 (self.layout.ops.drop)(self.layout.table(), self.layout.layout.root(), self.data());

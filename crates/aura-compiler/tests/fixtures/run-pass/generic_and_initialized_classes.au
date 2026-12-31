@@ -1,0 +1,87 @@
+# Classes with type parameters and classes built by an initializer read and
+# write their fields like any other class.
+import collections
+
+
+class Slot[T]:
+    value: T
+    uses: int64
+
+    def __init__(self, value: own T):
+        self.value = value
+        self.uses = 0
+
+    def replace(mut self, value: own T):
+        self.value = value
+        self.uses += 1
+
+
+class Pair[A, B]:
+    left: A
+    right: B
+
+
+class Job:
+    cost: int64
+    name: str
+
+
+impl Ord for Job
+
+
+class Queue2:
+    waiting: collections.Heap[Job]
+    done: list[str]
+    limit: int64 | None
+
+    def __init__(self, limit: int64 | None = None):
+        self.waiting = collections.Heap[Job]()
+        self.done = []
+        self.limit = limit
+
+    def add(mut self, cost: int64, name: str):
+        self.waiting.push(Job(cost=cost, name=name.clone()))
+
+    def step(mut self) -> bool:
+        if self.waiting.len() == 0:
+            return false
+        if self.limit is not None:
+            if self.done.len() >= self.limit:
+                return false
+        self.done.append(self.waiting.pop().name.clone())
+        return true
+
+
+def main():
+    mut words = Slot[str]("one")
+    words.replace("two")
+    words.replace("three")
+    print(f"{words.value} {words.uses}")
+
+    mut lists = Slot[list[int64]]([1, 2])
+    lists.value.append(3)
+    print(f"{lists.value.len()} {lists.uses}")
+
+    mut nested = Slot[Slot[float64]](Slot[float64](1.5))
+    nested.value.replace(2.5)
+    print(f"{nested.value.value} {nested.value.uses} {nested.uses}")
+
+    pairs = [Pair[int64, str](left=1, right="a"), Pair[int64, str](left=2, right="b")]
+    for pair in pairs:
+        print(f"{pair.left}{pair.right}")
+    flipped = Pair[str, Pair[int64, bool]](left="c", right=Pair[int64, bool](left=7, right=true))
+    print(f"{flipped.left} {flipped.right.left} {flipped.right.right}")
+
+    mut queue = Queue2(limit=3)
+    for i in range(6):
+        queue.add((i * 7) % 11, f"job{i}")
+    while queue.step():
+        pass
+    print(", ".join(queue.done))
+    print(queue.waiting.len())
+    mut free = Queue2()
+    free.add(2, "b")
+    free.add(1, "a")
+    while free.step():
+        pass
+    print(", ".join(free.done))

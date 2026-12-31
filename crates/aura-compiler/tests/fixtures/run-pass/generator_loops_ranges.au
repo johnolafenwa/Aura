@@ -1,0 +1,18 @@
+def total(rows: list[list[int64]]) -> int64:
+    return sum(sum(v for v in row if v > 1) for row in rows)
+
+def main():
+    words = ["pear", "fig", "banana", "kiwi"]
+    print(total([[1, 2, 3], [4], []]))
+    print(list(i for i in range(3)))
+    print(list(i * 2 for i in range(9, 0, -4)))
+    print(list(i * 2 for i in range(0, 9, 4)))
+    print(any(w == "x" for w in list(v for v in words)))
+    print(all(false for i in range(0)))
+    print(sum(
+        w.len()
+        for w in words
+        if w.len() < 5
+    ))
+    seen = {1}
+    print(list(i for i in range(4) if i not in seen))

@@ -150,6 +150,16 @@ impl EnumLayout {
         self.variants.get(index).map(|variant| &variant.name)
     }
 
+    /// The frozen box [`Self::shared_box`] keeps for variant `index`, which
+    /// takes no payloads, once the program has made one.
+    #[inline]
+    pub(crate) fn unit_box(&self, index: usize) -> Option<usize> {
+        match self.unit_boxes[index].load(Ordering::Acquire) {
+            0 => None,
+            stored => Some(stored),
+        }
+    }
+
     pub(crate) fn has_single_int64(&self, index: usize) -> bool {
         self.variants.get(index).is_some_and(|plan| {
             matches!(plan.payloads.as_slice(), [Place { offset: 0, layout }]
@@ -641,6 +651,17 @@ impl TypedPayloads {
         }
         // SAFETY: nothing writes the words while `&self` lives.
         NonNull::new(unsafe { (*self.words.get())[0] } as usize as *mut u8)
+    }
+
+    /// The layout and index of a variant that takes no payloads, which are
+    /// all there is to it. `None` for any other variant.
+    #[inline]
+    pub(crate) fn unit(&self) -> Option<(&'static EnumLayout, usize)> {
+        self.key
+            .plan
+            .payloads
+            .is_empty()
+            .then_some((self.key.layout, self.key.variant))
     }
 
     /// Forgets the heap block, which the caller frees.
