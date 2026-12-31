@@ -97,7 +97,6 @@ def trim_lines(text: str, start: bool, end: bool) -> str:
 
 def after_last(content: str, mark: str) -> str:
     """The text behind the last `mark` in a text, or all of it."""
-    requires mark != ""
     parts = content.split(mark)
     if len(parts) == 0:
         return ""

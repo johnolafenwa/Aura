@@ -5,10 +5,14 @@ bytes. Every function here takes any bytes at all and stays inside the list,
 so nothing rests on the text being well formed.
 """
 
-from text.unicode_data import COMPOSED, DECOMPOSED, LETTERS, MARKS, NUMBERS, SPACES, UNSTABLE
+from text.unicode_data import CLASSES, COMPOSED, DECOMPOSED, MARKS
 
 # One more than the largest number that `decode` can give.
 public const CODES: int64 = 2097152
+
+# The table of classes has at least the characters below this one, so that a
+# byte of ASCII text needs no look at its length.
+public const ASCII: int64 = 128
 
 public const OTHER: uint8 = 0
 public const LETTER: uint8 = 1
@@ -54,6 +58,7 @@ public def decode(data: list[uint8], at: int64) -> Letter:
 public def encode(out: mut list[uint8], code: int64):
     """Appends the bytes of a character."""
     requires 0 <= code and code < CODES
+    ensures len(out) > len(old(out))
     if code < 0x80:
         out.append(code as uint8)
     elif code < 0x800:
@@ -70,50 +75,64 @@ public def encode(out: mut list[uint8], code: int64):
         out.append((0x80 + code % 64) as uint8)
 
 
-def mark(table: mut list[uint8], ranges: list[int64], bits: uint8):
-    """Sets `bits` for every character of some ranges."""
-    requires len(table) == CODES
-    ensures len(table) == CODES
-    for i in range(len(ranges) // 2):
-        invariant len(table) == CODES
-        first = max(0, ranges[2 * i])
-        last = min(CODES - 1, ranges[2 * i + 1])
-        for code in range(first, last + 1):
-            invariant len(table) == CODES
-            known = table[code]
-            table[code] = known | bits
+def numbers(text: str) -> list[int64]:
+    """The whole numbers in a text, which are apart from each other."""
+    mut found: list[int64] = []
+    mut number = -1
+    for byte in text.to_bytes():
+        invariant -1 <= number and number < 1 << 60
+        if byte >= 48 and byte <= 57:
+            number = max(number, 0) % (1 << 56) * 10 + (byte as int64 - 48)
+        elif number >= 0:
+            found.append(number)
+            number = -1
+    if number >= 0:
+        found.append(number)
+    return found
 
 
 public class Tables:
     """What Unicode says about every character.
 
-    `classes` holds the class of each character by its number. The others are
-    the lists of `unicode_data`.
+    `classes` holds the class of each character by its number, up to the last
+    one that has any. The others are the lists of `unicode_data`.
     """
     public classes: list[uint8]
     marks: list[int64]
     decomposed: list[int64]
     composed: list[int64]
-    invariant len(self.classes) == CODES
+    invariant len(self.classes) >= ASCII
 
 
-def classes() -> list[uint8]:
-    """The class of every character, by its number."""
-    ensures len(result) == CODES
-    mut table = [0 as uint8] * CODES
-    mark(table, LETTERS, LETTER)
-    mark(table, NUMBERS, NUMBER)
-    mark(table, SPACES, SPACE)
-    mark(table, UNSTABLE, UNSTABLE_BIT)
-    table[10] = SPACE | NEWLINE
-    table[13] = SPACE | NEWLINE
+def classes(runs: list[int64]) -> list[uint8]:
+    """The class of every character, from how many in a row have which."""
+    ensures len(result) >= ASCII
+    mut table: list[uint8] = []
+    for i in range(len(runs) // 2):
+        invariant len(table) <= CODES
+        count = min(max(runs[2 * i], 0), CODES - len(table))
+        table.extend([(runs[2 * i + 1] & 255) as uint8] * count)
+    missing = max(0, ASCII - len(table))
+    table.extend([OTHER] * missing)
     return table
 
 
+public def class_of(classes: list[uint8], code: int64) -> uint8:
+    """The class of a character. Those past the end of the table have none."""
+    requires 0 <= code
+    ensures code < len(classes) or result == OTHER
+    if code < len(classes):
+        return classes[code]
+    return OTHER
+
+
+@allow("missing-contract")
 public def tables() -> Tables:
     """The tables, made once for each tokenizer."""
-    ensures len(result.classes) == CODES
-    return Tables(classes=classes(), marks=MARKS.copy(), decomposed=DECOMPOSED.copy(), composed=COMPOSED.copy())
+    return Tables(
+        classes=classes(numbers(CLASSES)), marks=numbers(MARKS),
+        decomposed=numbers(DECOMPOSED), composed=numbers(COMPOSED),
+    )
 
 
 # ----------------------------------------------------------------------- NFC
@@ -276,7 +295,7 @@ public def compose_text(data: list[uint8], start: int64, end: int64, tables: Tab
         invariant start <= copied and copied <= anchor and anchor <= at and at <= len(data)
         decreases len(data) - at
         letter = decode(data, at)
-        if tables.classes[letter.code] & UNSTABLE_BIT == 0:
+        if class_of(tables.classes, letter.code) & UNSTABLE_BIT == 0:
             anchor = at
             at += letter.width
             continue
@@ -287,7 +306,7 @@ public def compose_text(data: list[uint8], start: int64, end: int64, tables: Tab
             invariant anchor <= to and to <= len(data) and at <= max(to, at)
             decreases len(data) - to
             next = decode(data, to)
-            if to > at and tables.classes[next.code] & UNSTABLE_BIT == 0:
+            if to > at and class_of(tables.classes, next.code) & UNSTABLE_BIT == 0:
                 break
             take_apart(tables.decomposed, codes, next.code)
             to += next.width
@@ -311,7 +330,7 @@ public def is_composed(data: list[uint8], start: int64, end: int64, tables: Tabl
             at += 1
             continue
         letter = decode(data, at)
-        if tables.classes[letter.code] & UNSTABLE_BIT != 0:
+        if class_of(tables.classes, letter.code) & UNSTABLE_BIT != 0:
             return false
         at += letter.width
     return true

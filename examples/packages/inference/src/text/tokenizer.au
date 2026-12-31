@@ -35,7 +35,7 @@ public class Tokenizer:
     invariant len(self.vocabulary) == 1 and self.vocabulary[0].size == self.count
     invariant len(self.merges) == 1 and self.merges[0].size == self.count
     invariant len(self.names) == 1 and self.names[0].size == self.count
-    invariant len(self.tables) == 1
+    invariant len(self.tables) == 1 and 0 < self.digits
     invariant forall(id in self.first, 0 <= id and id < self.count)
 
     public spec def holds(self, ids: list[int64]) -> bool:
@@ -104,6 +104,7 @@ public class Tokenizer:
         ensures len(out) >= len(old(out))
         self.vocabulary[0].append_bytes(id, out)
 
+    @allow("missing-contract")
     public def decode(self, ids: list[int64]) -> str:
         """The text of some tokens, special ones included.
 
@@ -122,6 +123,7 @@ public class Tokenizer:
             return None
         return found.id
 
+    @allow("missing-contract")
     public def is_special(self, id: int64) -> bool:
         """Whether a token controls the model and is not part of an answer."""
         return 0 <= id and id < len(self.special) and self.special[id]
@@ -132,7 +134,7 @@ def append_words(
     data: list[uint8], start: int64, end: int64, ids: mut list[int64],
 ):
     """Appends the tokens of a text in the normal form the model wants."""
-    requires merges.size == vocabulary.size
+    requires merges.size == vocabulary.size and 0 < digits
     requires 0 <= start and start <= end and end <= len(data)
     requires forall(id in ids, 0 <= id and id < vocabulary.size)
     ensures forall(id in ids, 0 <= id and id < vocabulary.size)
@@ -159,7 +161,7 @@ public def assemble(
     special: own list[bool], composed: bool, digits: int64, first: own list[int64],
 ) -> Tokenizer:
     """A tokenizer from its parts, all made for one vocabulary."""
-    requires merges.size == vocabulary.size and names.size == vocabulary.size
+    requires merges.size == vocabulary.size and names.size == vocabulary.size and 0 < digits
     requires forall(id in first, 0 <= id and id < vocabulary.size)
     count = vocabulary.size
     return Tokenizer(
