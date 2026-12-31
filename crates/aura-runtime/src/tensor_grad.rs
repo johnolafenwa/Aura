@@ -360,7 +360,16 @@ fn pull(
                 "has no gradient; convert the matrix with `to_float32` to train through it",
             ));
         }
-        Operation::Compare(_) | Operation::ArgReduce { .. } | Operation::Random { .. } => {}
+        Operation::Paged(_) => {
+            return Err(tensor_error(
+                "tensor",
+                "cannot take the gradient of a paged cache or its attention",
+            ))
+        }
+        Operation::Compare(_)
+        | Operation::Sample
+        | Operation::ArgReduce { .. }
+        | Operation::Random { .. } => {}
     }
     Ok(pulled)
 }

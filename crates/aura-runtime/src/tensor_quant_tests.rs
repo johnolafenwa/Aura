@@ -64,7 +64,7 @@ fn wave(count: usize) -> Vec<f32> {
 }
 
 fn unpacked(words: &Value, [format, rows, inner]: [i64; 3], dtype: i64) -> Value {
-    node_op(words, 20, &[format, rows, inner, dtype]).unwrap()
+    node_op(words, 30, &[format, rows, inner, dtype]).unwrap()
 }
 
 #[test]
@@ -274,20 +274,20 @@ fn misuse_of_a_packed_matrix_is_reported() {
     assert!(pair_op(&small, &words, 7, &[format, rows, inner, 2]).is_ok());
     assert!(pair_op(&x, &words, 7, &[format, rows, inner, 2]).is_err());
     // A packed matrix gives floats of 32 bits or fewer.
-    assert!(node_op(&words, 20, &[format, rows, inner, 3]).is_err());
+    assert!(node_op(&words, 30, &[format, rows, inner, 3]).is_err());
 
     // Rounding takes a float matrix of whole blocks.
     let flat = tensor(float32(&wave(64), &[2, 32]), cpu);
-    let packed = node_op(&flat, 21, &[8]).unwrap();
+    let packed = node_op(&flat, 31, &[8]).unwrap();
     let back = array(&unpacked(&packed, [8, 2, 32], 2));
     for (found, expected) in floats(&back).iter().zip(wave(64)) {
         assert!((found - f64::from(expected)).abs() < 0.005);
     }
-    assert!(node_op(&flat, 21, &[12]).is_err());
-    assert!(node_op(&flat, 21, &[99]).is_err());
-    assert!(node_op(&short, 21, &[8]).is_ok());
-    assert!(node_op(&counts, 21, &[8]).is_err());
-    assert!(node_op(&tensor(float32(&wave(32), &[32]), cpu), 21, &[8]).is_err());
+    assert!(node_op(&flat, 31, &[12]).is_err());
+    assert!(node_op(&flat, 31, &[99]).is_err());
+    assert!(node_op(&short, 31, &[8]).is_ok());
+    assert!(node_op(&counts, 31, &[8]).is_err());
+    assert!(node_op(&tensor(float32(&wave(32), &[32]), cpu), 31, &[8]).is_err());
 }
 
 #[test]

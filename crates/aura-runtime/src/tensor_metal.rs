@@ -445,6 +445,11 @@ impl Graph {
                         Operation::Packed(_) => {
                             unreachable!("a packed matrix runs in host memory on this device")
                         }
+                        Operation::Paged(_) | Operation::Sample => {
+                            unreachable!(
+                                "paged caches and picks of tokens run in host memory on Metal"
+                            )
+                        }
                     };
                     let mut operands = [-1_i32; 3];
                     for (operand, &input) in operands.iter_mut().zip(inputs) {

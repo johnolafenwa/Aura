@@ -633,7 +633,7 @@ public class PackedTensor:
     public def to_float32(self) -> Tensor[float32]:
         """The matrix as floats."""
         ensures result.shape() == self.shape()
-        return Tensor[float32](node=tensor.__aura_node_op(self.node, 20, [self.kind, self.outputs, self.inputs, 2]))
+        return Tensor[float32](node=tensor.__aura_node_op(self.node, 30, [self.kind, self.outputs, self.inputs, 2]))
 
 
 @trusted("the host reads the matrix and gives the three numbers that describe it, the last two at least 1; each error it gives is a formatted message naming the file or tensor, never empty")
@@ -670,7 +670,7 @@ public def pack(matrix: Tensor[float32], format: str) -> Result[PackedTensor, st
         kind = 2
     elif format != "q8_0":
         return Err("`tensor.pack` expects the format `q8_0` or `q4_0`")
-    return Ok(PackedTensor(node=tensor.__aura_node_op(matrix.node, 21, [kind]), kind=kind, outputs=outputs, inputs=inputs))
+    return Ok(PackedTensor(node=tensor.__aura_node_op(matrix.node, 31, [kind]), kind=kind, outputs=outputs, inputs=inputs))
 
 
 @trusted("the host reads the file; each error it gives is a formatted message naming the file or key, never empty")

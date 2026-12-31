@@ -43,7 +43,7 @@ def products[T](name: str, weights: list[PackedTensor], xs: list[Tensor[T]], tok
         tensor.evaluate(results)
         view last = results[results.len() - 1]
         last.max().eval()
-        spent = (time.monotonic() - start).total_seconds() * 1000.0
+        spent = (time.monotonic() - start).to_ms()
         if rep == 0:
             first = spent
         elif spent < best:

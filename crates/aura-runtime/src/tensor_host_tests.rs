@@ -838,6 +838,14 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
         std::fs::create_dir_all(&directory).unwrap();
         let (input, output) = (directory.join("plan.cpp"), directory.join("plan.so"));
         std::fs::write(&input, format!("{HARNESS}{source}")).unwrap();
+        // `scripts/check_cuda_kernels.py` gives these to NVIDIA's compiler.
+        if let Some(kept) = std::env::var_os("AURA_TEST_KERNEL_SOURCES") {
+            std::fs::write(
+                std::path::Path::new(&kept).join(format!("{tag}.cu")),
+                source,
+            )
+            .unwrap();
+        }
         let status = std::process::Command::new("c++")
             .args([
                 "-std=c++14",
@@ -904,12 +912,7 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
         }
         let finished = tensor_codegen::finished_buffers(&program, plan);
         for (index, action) in program.actions.iter().enumerate() {
-            let read: &[usize] = match action {
-                Action::Kernel { inputs, .. } => inputs,
-                Action::Matmul { left, right, .. } => &[*left, *right],
-                Action::Alias { input, .. } => std::slice::from_ref(input),
-            };
-            for &buffer in read {
+            for buffer in action.reads() {
                 assert!(
                     !buffers[buffer].is_empty(),
                     "an action reads a buffer an earlier one let go of"
@@ -924,8 +927,12 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
                     inputs,
                     clear,
                     more,
+                    onto,
                 } => {
-                    let mut made = vec![if *clear { 0 } else { 0xAA_u8 }; *bytes];
+                    let mut made = match onto {
+                        Some(onto) => buffers[onto.buffer].clone(),
+                        None => vec![if *clear { 0 } else { 0xAA_u8 }; *bytes],
+                    };
                     let kernel = function(library, name);
                     // The buffers written beside the first come before
                     // the ones the kernel reads.
