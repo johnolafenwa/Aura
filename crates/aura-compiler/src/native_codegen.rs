@@ -2883,89 +2883,8 @@ impl<'a> NativeCodegen<'a> {
                     self.borrowing.get(name)
                 })
             },
+            |_| false,
         );
-        // `str` locals that hold a list element as words (see
-        // `str_slots::element_slots`), each with its `ptr` and `len`.
-        let str_elements = match self.freestanding.is_some()
-            || self.module.ownership != crate::mir::MirOwnership::Explicit
-        {
-            true => str_slots::ElementSlots::default(),
-            false => str_slots::element_slots(
-                function,
-                |place| explicit_locals.tracked.contains(place),
-                |instruction| {
-                    if let Some(receiver) = self.shared_method_receiver(instruction) {
-                        return vec![receiver];
-                    }
-                    crate::mir::ownership::callee_borrowed_operands(instruction, |name| {
-                        self.borrowing.get(name)
-                    })
-                },
-                &self.result_slot_plan.views,
-            ),
-        };
-        let word_copies = if self.debug_info
-            || self.freestanding.is_some()
-            || self.module.ownership != crate::mir::MirOwnership::Explicit
-            || !self.module.borrowing.contains(&function.name)
-        {
-            HashMap::new()
-        } else {
-            str_slots::word_copies(function, |name| explicit_locals.tracked.contains(name))
-        };
-        let (decoded_locals, decoded_temporaries) = if !self.debug_info
-            && self.freestanding.is_none()
-            && self.module.ownership == crate::mir::MirOwnership::Explicit
-        {
-            let locals = decoded::locals(self.module, function, &self.byte_decoders, |name| {
-                explicit_locals.tracked.contains(name)
-            });
-            // Named views require a fresh, private source and exclude
-            // all aliases. Immediate appends accept a wider set of lists.
-            let mut temps = if self.safepoints_enabled {
-                HashMap::new()
-            } else {
-                decoded::appends(function, &self.byte_decoders)
-            };
-            temps.extend(
-                locals
-                    .values()
-                    .map(|temp| (temp.clone(), decoded::Consumer::View)),
-            );
-            (locals, temps)
-        } else {
-            (HashMap::new(), HashMap::new())
-        };
-        let mut stored_copies = str_slots::stored_copies(function);
-        stored_copies.extend(
-            word_copies
-                .values()
-                .map(|copy| (copy.temp.clone(), copy.loan.clone())),
-        );
-        let integer_formats = if self.debug_info
-            || self.freestanding.is_some()
-            || self.module.ownership != crate::mir::MirOwnership::Explicit
-        {
-            HashMap::new()
-        } else {
-            str_slots::integer_formats(
-                function,
-                &self.result_slot_plan.decimal_helpers,
-                |place| explicit_locals.tracked.contains(place),
-                &self.result_slot_plan.views,
-            )
-        };
-        let mut str_slots = str_slots;
-        str_slots.extend(str_slots::declare_local_slots(
-            builder,
-            str_elements
-                .lists
-                .keys()
-                .chain(integer_formats.values().map(|format| &format.local))
-                .chain(word_copies.keys())
-                .chain(decoded_locals.keys()),
-            &mut variable_index,
-        ));
         let callable_locals = function
             .params
             .iter()
@@ -3111,6 +3030,92 @@ impl<'a> NativeCodegen<'a> {
                 })
             },
         );
+        // `str` locals that hold a list element as words (see
+        // `str_slots::element_slots`), each with its `ptr` and `len`.
+        let str_elements = match self.freestanding.is_some()
+            || self.module.ownership != crate::mir::MirOwnership::Explicit
+        {
+            true => str_slots::ElementSlots::default(),
+            false => str_slots::element_slots(
+                function,
+                |place| explicit_locals.tracked.contains(place),
+                |instruction| {
+                    if let Some(receiver) = self.shared_method_receiver(instruction) {
+                        return vec![receiver];
+                    }
+                    crate::mir::ownership::callee_borrowed_operands(instruction, |name| {
+                        self.borrowing.get(name)
+                    })
+                },
+                &self.result_slot_plan.views,
+                |place| {
+                    lent_element_reads.lists.contains_key(place)
+                        || lent_element_reads.payloads.contains_key(place)
+                },
+            ),
+        };
+        let word_copies = if self.debug_info
+            || self.freestanding.is_some()
+            || self.module.ownership != crate::mir::MirOwnership::Explicit
+            || !self.module.borrowing.contains(&function.name)
+        {
+            HashMap::new()
+        } else {
+            str_slots::word_copies(function, |name| explicit_locals.tracked.contains(name))
+        };
+        let (decoded_locals, decoded_temporaries) = if !self.debug_info
+            && self.freestanding.is_none()
+            && self.module.ownership == crate::mir::MirOwnership::Explicit
+        {
+            let locals = decoded::locals(self.module, function, &self.byte_decoders, |name| {
+                explicit_locals.tracked.contains(name)
+            });
+            // Named views require a fresh, private source and exclude
+            // all aliases. Immediate appends accept a wider set of lists.
+            let mut temps = if self.safepoints_enabled {
+                HashMap::new()
+            } else {
+                decoded::appends(function, &self.byte_decoders)
+            };
+            temps.extend(
+                locals
+                    .values()
+                    .map(|temp| (temp.clone(), decoded::Consumer::View)),
+            );
+            (locals, temps)
+        } else {
+            (HashMap::new(), HashMap::new())
+        };
+        let mut stored_copies = str_slots::stored_copies(function);
+        stored_copies.extend(
+            word_copies
+                .values()
+                .map(|copy| (copy.temp.clone(), copy.loan.clone())),
+        );
+        let integer_formats = if self.debug_info
+            || self.freestanding.is_some()
+            || self.module.ownership != crate::mir::MirOwnership::Explicit
+        {
+            HashMap::new()
+        } else {
+            str_slots::integer_formats(
+                function,
+                &self.result_slot_plan.decimal_helpers,
+                |place| explicit_locals.tracked.contains(place),
+                &self.result_slot_plan.views,
+            )
+        };
+        let mut str_slots = str_slots;
+        str_slots.extend(str_slots::declare_local_slots(
+            builder,
+            str_elements
+                .lists
+                .keys()
+                .chain(integer_formats.values().map(|format| &format.local))
+                .chain(word_copies.keys())
+                .chain(decoded_locals.keys()),
+            &mut variable_index,
+        ));
         // A `json.Value` literal whose every part is spelled in place is
         // built as one tape (see `json_literals`). A debugger shows each
         // part as the source names it, so a debug build makes them all.

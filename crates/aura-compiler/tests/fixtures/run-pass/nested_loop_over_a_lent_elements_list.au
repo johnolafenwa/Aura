@@ -1,0 +1,61 @@
+# `for chunk in group.chunks` inside `for group in groups` reads each chunk
+# after the copy of `chunks` it came from is freed, unless it owns the chunk.
+enum Limits:
+    None
+    Whole(low: int64)
+
+class Chunk:
+    offset: int64
+    limits: Limits
+
+class Group:
+    chunks: list[Chunk]
+    names: list[str]
+
+def total(groups: list[Group]) -> int64:
+    mut sum = 0
+    for group in groups:
+        for chunk in group.chunks:
+            sum += chunk.offset
+    return sum
+
+def indexed(groups: list[Group]) -> int64:
+    mut sum = 0
+    for group in groups:
+        for i in range(len(group.chunks)):
+            sum += group.chunks[i].offset
+    return sum
+
+def low(limits: Limits) -> int64:
+    match limits:
+        case Limits.Whole(low):
+            return low
+        case Limits.None:
+            return 0
+
+def lows(groups: list[Group]) -> int64:
+    mut sum = 0
+    for group in groups:
+        for chunk in group.chunks:
+            sum += low(chunk.limits)
+    return sum
+
+def names(groups: list[Group]):
+    for group in groups:
+        for name in group.names:
+            print(name)
+
+def main():
+    mut groups: list[Group] = []
+    for n in range(3):
+        mut chunks: list[Chunk] = []
+        for i in range(5):
+            chunks.append(Chunk(offset=n * 10 + i, limits=Limits.Whole(i)))
+        groups.append(Group(chunks=chunks, names=[f"group {n}", f"also {n}"]))
+    # The first loops read lists of values, and the later ones lists whose
+    # elements earlier loops moved into boxes.
+    for _ in range(3):
+        print(total(groups))
+        print(indexed(groups))
+        print(lows(groups))
+    names(groups)
