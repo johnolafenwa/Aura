@@ -26,7 +26,10 @@ Last updated: 2026-12-31
 - Done: ADR-0400 to ADR-0402, checkpoint 120, payloads used in their boxes,
   layouts for generic and self-holding classes, and four enum defects.
   [Work note](2026-12-31-enums-and-heaps.md)
-- Remaining: CI on the combined speed PR.
+- Done, second round: ADR-0403, optional fields as one pointer, returned
+  tuples as words, and builds that skip functions nothing reaches.
+  [Work note](2026-12-31-optional-fields-and-returned-tuples.md)
+- Remaining: CI on the combined speed PR, then on the second one.
 
 ## Objects inside objects (in review)
 
