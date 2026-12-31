@@ -29,7 +29,7 @@ licence each crate declares on crates.io on 31 December 2026:
 | hash tables | hashbrown 0.17.2 | MIT OR Apache-2.0 |
 | tasks and TCP | tokio 1.55.1 | MIT |
 | HTTP service | axum 0.8.9 on hyper 1.13.1 | MIT |
-| table queries | polars 0.55.2 | MIT |
+| table queries | hashbrown 0.17.2, faster here than polars 0.55.2 | MIT OR Apache-2.0 |
 | Markdown | pulldown-cmark 0.13.6 | MIT |
 | graphs | petgraph 0.8.3 | MIT OR Apache-2.0 |
 | parallel loops | rayon 1.12.0 | MIT OR Apache-2.0 |
@@ -39,7 +39,7 @@ licence each crate declares on crates.io on 31 December 2026:
 | scripting language | rhai 1.28.0 | MIT OR Apache-2.0 |
 | physics | rapier2d 0.36.1 | Apache-2.0 |
 | templates | minijinja 3.1.0 | Apache-2.0 |
-| images | image 0.25.10 | MIT OR Apache-2.0 |
+| images | fast_image_resize 6.2.0, rapid-qoi 0.6.3 | MIT OR Apache-2.0 |
 | hashing | blake3 1.8.9 | CC0-1.0 OR Apache-2.0 |
 
 The Benchmarks Game's fastest Rust entries belong here too. They are under a

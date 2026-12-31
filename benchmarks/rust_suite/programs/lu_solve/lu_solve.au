@@ -1,0 +1,90 @@
+# Solves dense linear systems by elimination with row swaps, then substitution.
+import sys
+
+RIGHT_SIDES = 4
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def random_matrix(n: int64, rng: mut Rng) -> list[list[float64]]:
+    mut rows: list[list[float64]] = []
+    for _ in range(n):
+        rows.append(
+            [rng.next().to_float() / 2147483647.0 - 0.5 for _column in range(n)]
+        )
+    for i in range(n):
+        rows[i][i] += 4.0
+    return rows
+
+
+# Turns `a` into its two triangles in place, and returns the order of its rows.
+def factor(a: mut list[list[float64]]) -> list[int64]:
+    n = a.len()
+    mut order = list(range(n))
+    for k in range(n):
+        mut best = k
+        for i in range(k + 1, n):
+            if abs(a[i][k]) > abs(a[best][k]):
+                best = i
+        if best != k:
+            a.swap(k, best)
+            order.swap(k, best)
+        pivot = a[k][k]
+        for i in range(k + 1, n):
+            scale = a[i][k] / pivot
+            a[i][k] = scale
+            for j in range(k + 1, n):
+                # `a[i][j] -= scale * a[k][j]` is refused: both rows are elements of `a`.
+                value = a[i][j] - scale * a[k][j]
+                a[i][j] = value
+    return order
+
+
+def solve(
+    a: list[list[float64]],
+    order: list[int64],
+    b: list[float64],
+) -> list[float64]:
+    n = a.len()
+    mut x = [b[row] for row in order]
+    for i in range(n):
+        mut total = x[i]
+        for j in range(i):
+            total -= a[i][j] * x[j]
+        x[i] = total
+    for i in reversed(range(n)):
+        mut total = x[i]
+        for j in range(i + 1, n):
+            total -= a[i][j] * x[j]
+        x[i] = total / a[i][i]
+    return x
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = to_int(sys.args()[0])
+    mut rng = Rng(state=101)
+    mut a = random_matrix(n, rng)
+    order = factor(a)
+    mut sum = 0.0
+    mut largest = 0.0
+    for _ in range(RIGHT_SIDES):
+        b = [(rng.next() % 1000).to_float() / 100.0 for _row in range(n)]
+        for value in solve(a, order, b):
+            sum += value
+            largest = max(largest, abs(value))
+    print(f"lu_solve n={n} sum={sum:.6f} largest={largest:.6f}")

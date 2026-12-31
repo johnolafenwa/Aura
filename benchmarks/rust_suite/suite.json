@@ -660,6 +660,1749 @@
           "licence": "Apache-2.0"
         }
       }
+    },
+    "blake3_hash": {
+      "tier": "well_known",
+      "category": "encoding",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1"
+        ],
+        "small": [
+          "10"
+        ],
+        "medium": [
+          "100"
+        ],
+        "large": [
+          "1000"
+        ]
+      },
+      "expected": "blake3_hash bytes=100000 digest=c1f79d853b99d7dbd0c3837b5dc1eb0fd77fef4495e8af981f21accf9b87c982 short=750792399",
+      "rust": {
+        "ordinary": {
+          "bin": "blake3_hash_ordinary",
+          "source": "Written here from the BLAKE3 specification",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "blake3_hash_expert",
+          "source": "blake3 1.8.9, update_rayon() on every CPU",
+          "licence": "CC0-1.0 OR Apache-2.0"
+        }
+      }
+    },
+    "grep_literal": {
+      "tier": "well_known",
+      "category": "text",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1"
+        ],
+        "small": [
+          "10"
+        ],
+        "medium": [
+          "150"
+        ],
+        "large": [
+          "500"
+        ]
+      },
+      "expected": "grep_literal bytes=307769 lines=4000 matched=214 line_numbers=423689 matched_bytes=16731",
+      "rust": {
+        "ordinary": {
+          "bin": "grep_literal_ordinary",
+          "source": "Written here, str::contains on each line",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "grep_literal_expert",
+          "source": "ripgrep: grep-searcher 0.1.17, grep-regex 0.1.14",
+          "licence": "Unlicense OR MIT"
+        }
+      }
+    },
+    "grep_regex": {
+      "tier": "well_known",
+      "category": "text",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1"
+        ],
+        "small": [
+          "10"
+        ],
+        "medium": [
+          "150"
+        ],
+        "large": [
+          "500"
+        ]
+      },
+      "expected": "grep_regex bytes=307769 lines=4000 matched=102 line_numbers=240687 matched_bytes=7785",
+      "rust": {
+        "ordinary": {
+          "bin": "grep_regex_ordinary",
+          "source": "regex 1.13.2, is_match on each line",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "grep_regex_expert",
+          "source": "ripgrep: grep-searcher 0.1.17, grep-regex 0.1.14",
+          "licence": "Unlicense OR MIT"
+        }
+      }
+    },
+    "grep_tree": {
+      "tier": "well_known",
+      "category": "storage",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "100",
+          "{workdir}"
+        ],
+        "small": [
+          "500",
+          "{workdir}"
+        ],
+        "medium": [
+          "2000",
+          "{workdir}"
+        ],
+        "large": [
+          "20000",
+          "{workdir}"
+        ]
+      },
+      "expected": "grep_tree files=100 hits=820 lines=1790 line_numbers=249070",
+      "rust": {
+        "ordinary": {
+          "bin": "grep_tree_ordinary",
+          "source": "Written here, std::fs and one thread per CPU",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "grep_tree_expert",
+          "source": "ripgrep: ignore 0.4.35, grep-searcher 0.1.17, grep-regex 0.1.14",
+          "licence": "Unlicense OR MIT"
+        }
+      }
+    },
+    "image_qoi": {
+      "tier": "well_known",
+      "category": "encoding",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1"
+        ],
+        "small": [
+          "2"
+        ],
+        "medium": [
+          "20"
+        ],
+        "large": [
+          "100"
+        ]
+      },
+      "expected": "image_qoi turns=1 same=1 encoded=865468",
+      "rust": {
+        "ordinary": {
+          "bin": "image_qoi_ordinary",
+          "source": "Written here from the QOI specification",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "image_qoi_expert",
+          "source": "rapid-qoi 0.6.3",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "image_resize": {
+      "tier": "well_known",
+      "category": "numeric",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1"
+        ],
+        "small": [
+          "2"
+        ],
+        "medium": [
+          "40"
+        ],
+        "large": [
+          "200"
+        ]
+      },
+      "expected": "image_resize turns=1 bytes=921600 average=122",
+      "rust": {
+        "ordinary": {
+          "bin": "image_resize_ordinary",
+          "source": "Written here, the image crate's method",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "image_resize_expert",
+          "source": "fast_image_resize 6.2.0",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "json_points": {
+      "tier": "well_known",
+      "category": "parsing",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "10"
+        ],
+        "small": [
+          "50"
+        ],
+        "medium": [
+          "800"
+        ],
+        "large": [
+          "5000"
+        ]
+      },
+      "expected": "json_points documents=10 bytes=606261 points=20000 area=-60964.275 north=89.998349",
+      "rust": {
+        "ordinary": {
+          "bin": "json_points_ordinary",
+          "source": "serde_json 1.0.158",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "json_points_expert",
+          "source": "simd-json 0.19.0 with reused buffers",
+          "licence": "Apache-2.0 OR MIT"
+        }
+      }
+    },
+    "json_typed": {
+      "tier": "well_known",
+      "category": "parsing",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "5000"
+        ],
+        "medium": [
+          "70000"
+        ],
+        "large": [
+          "700000"
+        ]
+      },
+      "expected": "json_typed orders=1000 bytes=504016 paid=503 emails=791 quantity=20382 value=5080170.50 text=108822",
+      "rust": {
+        "ordinary": {
+          "bin": "json_typed_ordinary",
+          "source": "serde_json 1.0.158",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "json_typed_expert",
+          "source": "simd-json 0.19.0 with borrowed text",
+          "licence": "Apache-2.0 OR MIT"
+        }
+      }
+    },
+    "json_value": {
+      "tier": "well_known",
+      "category": "parsing",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "5000"
+        ],
+        "medium": [
+          "50000"
+        ],
+        "large": [
+          "500000"
+        ]
+      },
+      "expected": "json_value events=1000 read=290630 fields=7435 written=264266 last=14646",
+      "rust": {
+        "ordinary": {
+          "bin": "json_value_ordinary",
+          "source": "serde_json 1.0.158, Value",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "json_value_expert",
+          "source": "simd-json 0.19.0, borrowed Value",
+          "licence": "Apache-2.0 OR MIT"
+        }
+      }
+    },
+    "json_write": {
+      "tier": "well_known",
+      "category": "encoding",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "10000"
+        ],
+        "medium": [
+          "100000"
+        ],
+        "large": [
+          "1000000"
+        ]
+      },
+      "expected": "json_write reports=1000 bytes=475154 checksum=901879227",
+      "rust": {
+        "ordinary": {
+          "bin": "json_write_ordinary",
+          "source": "serde_json 1.0.158, to_string",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "json_write_expert",
+          "source": "serde_json 1.0.158, to_writer into one buffer",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "markdown_html": {
+      "tier": "well_known",
+      "category": "text",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "10"
+        ],
+        "small": [
+          "50"
+        ],
+        "medium": [
+          "300"
+        ],
+        "large": [
+          "2000"
+        ]
+      },
+      "expected": "markdown_html documents=10 read=403521 written=676384 checksum=938788043",
+      "rust": {
+        "ordinary": {
+          "bin": "markdown_html_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "markdown_html_expert",
+          "source": "pulldown-cmark 0.13.6 into one buffer",
+          "licence": "MIT"
+        }
+      }
+    },
+    "sql_parse": {
+      "tier": "well_known",
+      "category": "parsing",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "2000"
+        ],
+        "medium": [
+          "5000"
+        ],
+        "large": [
+          "30000"
+        ]
+      },
+      "expected": "sql_parse queries=1000 read=472362 written=470649 joins=1000 checksum=227654680",
+      "rust": {
+        "ordinary": {
+          "bin": "sql_parse_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "sql_parse_expert",
+          "source": "sqlparser 0.64.0 with a reused token list and output",
+          "licence": "Apache-2.0"
+        }
+      }
+    },
+    "table_group": {
+      "tier": "well_known",
+      "category": "collections",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "10000"
+        ],
+        "small": [
+          "100000"
+        ],
+        "medium": [
+          "2000000"
+        ],
+        "large": [
+          "20000000"
+        ]
+      },
+      "expected": "table_group rows=10000 groups=25687 checksum=24043520",
+      "rust": {
+        "ordinary": {
+          "bin": "table_group_ordinary",
+          "source": "Written here, standard library HashMap and 4 threads",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "table_group_expert",
+          "source": "hashbrown 0.17.2 with foldhash, and 4 threads",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "table_join": {
+      "tier": "well_known",
+      "category": "collections",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "10000"
+        ],
+        "small": [
+          "100000"
+        ],
+        "medium": [
+          "1000000"
+        ],
+        "large": [
+          "10000000"
+        ]
+      },
+      "expected": "table_join orders=10000 matched=9074 categories=258 best=sport/32 revenue=2650726 checksum=245230119",
+      "rust": {
+        "ordinary": {
+          "bin": "table_join_ordinary",
+          "source": "Written here, standard library HashMap",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "table_join_expert",
+          "source": "hashbrown 0.17.2 with foldhash",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "template_page": {
+      "tier": "well_known",
+      "category": "text",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "20"
+        ],
+        "small": [
+          "200"
+        ],
+        "medium": [
+          "1000"
+        ],
+        "large": [
+          "10000"
+        ]
+      },
+      "expected": "template_page pages=20 bytes=179928 checksum=464022873",
+      "rust": {
+        "ordinary": {
+          "bin": "template_page_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "template_page_expert",
+          "source": "minijinja 3.1.0 with converted page data and one buffer",
+          "licence": "Apache-2.0"
+        }
+      }
+    },
+    "lu_solve": {
+      "tier": "coverage",
+      "category": "numeric",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "60"
+        ],
+        "small": [
+          "300"
+        ],
+        "medium": [
+          "1500"
+        ],
+        "large": [
+          "3000"
+        ]
+      },
+      "expected": "lu_solve n=60 sum=317.325307 largest=4.724015",
+      "rust": {
+        "ordinary": {
+          "bin": "lu_solve_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "lu_solve_expert",
+          "source": "Written here, blocked; matrixmultiply 0.3.11",
+          "licence": "MIT; MIT/Apache-2.0"
+        }
+      }
+    },
+    "fft_spectrum": {
+      "tier": "coverage",
+      "category": "numeric",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "8",
+          "2"
+        ],
+        "small": [
+          "14",
+          "10"
+        ],
+        "medium": [
+          "16",
+          "80"
+        ],
+        "large": [
+          "20",
+          "40"
+        ]
+      },
+      "expected": "fft_spectrum size=256 peak=50 kept=8 power=5.486713 energy=322.8336",
+      "rust": {
+        "ordinary": {
+          "bin": "fft_spectrum_ordinary",
+          "source": "Written here, the same method as the Aura version; num-complex 0.4.6",
+          "licence": "MIT; MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "fft_spectrum_expert",
+          "source": "rustfft 6.4.1",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "prime_sieve": {
+      "tier": "coverage",
+      "category": "numeric",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "200000"
+        ],
+        "small": [
+          "8000000"
+        ],
+        "medium": [
+          "250000000"
+        ],
+        "large": [
+          "2000000000"
+        ]
+      },
+      "expected": "prime_sieve limit=200000 count=17984 twins=2160 widest=86 last=199999 checksum=70550524",
+      "rust": {
+        "ordinary": {
+          "bin": "prime_sieve_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "prime_sieve_expert",
+          "source": "primal 0.3.3",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "pi_digits": {
+      "tier": "coverage",
+      "category": "numeric",
+      "threads": "one",
+      "hot_code": "rust_library",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "20000"
+        ],
+        "medium": [
+          "150000"
+        ],
+        "large": [
+          "1000000"
+        ]
+      },
+      "expected": "pi_digits digits=1000 last=9216420198 counts=93,116,103,103,93,97,94,95,101,105",
+      "rust": {
+        "ordinary": {
+          "bin": "pi_digits_ordinary",
+          "source": "num-bigint 0.4.8",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "pi_digits_expert",
+          "source": "dashu-int 0.6.5",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "decimal_invoices": {
+      "tier": "coverage",
+      "category": "numeric",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "300"
+        ],
+        "small": [
+          "20000"
+        ],
+        "medium": [
+          "1000000"
+        ],
+        "large": [
+          "5000000"
+        ]
+      },
+      "expected": "decimal_invoices invoices=300 totals=1110230.55/210943.83/1321174.38,1295639.28/90694.81/1386334.09,1355097.61/111795.53/1466893.14",
+      "rust": {
+        "ordinary": {
+          "bin": "decimal_invoices_ordinary",
+          "source": "bigdecimal 0.4.11",
+          "licence": "MIT/Apache-2.0"
+        },
+        "expert": {
+          "bin": "decimal_invoices_expert",
+          "source": "Written here, whole cents",
+          "licence": "MIT"
+        }
+      }
+    },
+    "option_prices": {
+      "tier": "coverage",
+      "category": "numeric",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "100",
+          "20"
+        ],
+        "small": [
+          "20000",
+          "2000"
+        ],
+        "medium": [
+          "600000",
+          "60000"
+        ],
+        "large": [
+          "4000000",
+          "400000"
+        ]
+      },
+      "expected": "option_prices options=100 paths=20 formula=1946.5538 average=5.941421",
+      "rust": {
+        "ordinary": {
+          "bin": "option_prices_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "option_prices_expert",
+          "source": "wide 1.8.0",
+          "licence": "Zlib OR Apache-2.0 OR MIT"
+        }
+      }
+    },
+    "heat_grid": {
+      "tier": "coverage",
+      "category": "numeric",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "40",
+          "60"
+        ],
+        "small": [
+          "200",
+          "200"
+        ],
+        "medium": [
+          "500",
+          "500"
+        ],
+        "large": [
+          "1000",
+          "4000"
+        ]
+      },
+      "expected": "heat_grid size=40 steps=60 change=0.526407372 middle=4.193344985 mean=22.246520338",
+      "rust": {
+        "ordinary": {
+          "bin": "heat_grid_ordinary",
+          "source": "ndarray 0.17.2",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "heat_grid_expert",
+          "source": "Written here, whole rows of f64",
+          "licence": "MIT"
+        }
+      }
+    },
+    "churn_regression": {
+      "tier": "coverage",
+      "category": "numeric",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "203",
+          "20"
+        ],
+        "small": [
+          "8000",
+          "20"
+        ],
+        "medium": [
+          "60000",
+          "100"
+        ],
+        "large": [
+          "300000",
+          "200"
+        ]
+      },
+      "expected": "churn_regression rows=203 rounds=20 loss=0.076709155 right=192 norm=3.564891915",
+      "rust": {
+        "ordinary": {
+          "bin": "churn_regression_ordinary",
+          "source": "ndarray 0.17.2",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "churn_regression_expert",
+          "source": "wide 1.8.0",
+          "licence": "Zlib OR Apache-2.0 OR MIT"
+        }
+      }
+    },
+    "miller_rabin": {
+      "tier": "coverage",
+      "category": "numeric",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "300"
+        ],
+        "small": [
+          "10000"
+        ],
+        "medium": [
+          "400000"
+        ],
+        "large": [
+          "4000000"
+        ]
+      },
+      "expected": "miller_rabin count=300 primes=17 largest=9073691415719865079 digits=99",
+      "rust": {
+        "ordinary": {
+          "bin": "miller_rabin_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "miller_rabin_expert",
+          "source": "Written here, Montgomery form",
+          "licence": "MIT"
+        }
+      }
+    },
+    "orbit_solver": {
+      "tier": "coverage",
+      "category": "numeric",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "50000"
+        ],
+        "medium": [
+          "1200000"
+        ],
+        "large": [
+          "10000000"
+        ]
+      },
+      "expected": "orbit_solver steps=1000 planet=0.558586,0.939132 weather=-9.3786,29.3623 animals=2.881093,6.067428",
+      "rust": {
+        "ordinary": {
+          "bin": "orbit_solver_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "orbit_solver_expert",
+          "source": "Written here",
+          "licence": "MIT"
+        }
+      }
+    },
+    "word_counts": {
+      "tier": "coverage",
+      "category": "text",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "3000"
+        ],
+        "small": [
+          "100000"
+        ],
+        "medium": [
+          "1500000"
+        ],
+        "large": [
+          "10000000"
+        ]
+      },
+      "expected": "word_counts words=3000 bytes=18537 different=2631 once=2305 top=kufe:4,nibra:4,pibra:4,stabra:4,stice:4",
+      "rust": {
+        "ordinary": {
+          "bin": "word_counts_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "word_counts_expert",
+          "source": "Written here; hashbrown 0.17.2",
+          "licence": "MIT; MIT OR Apache-2.0"
+        }
+      }
+    },
+    "edit_distance": {
+      "tier": "coverage",
+      "category": "text",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "200",
+          "20"
+        ],
+        "small": [
+          "1000",
+          "80"
+        ],
+        "medium": [
+          "3000",
+          "900"
+        ],
+        "large": [
+          "10000",
+          "3000"
+        ]
+      },
+      "expected": "edit_distance words=200 queries=20 restored=20 total=36 last=kuks>ukukse",
+      "rust": {
+        "ordinary": {
+          "bin": "edit_distance_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "edit_distance_expert",
+          "source": "rapidfuzz 0.5.0",
+          "licence": "MIT"
+        }
+      }
+    },
+    "unicode_clean": {
+      "tier": "coverage",
+      "category": "text",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "200"
+        ],
+        "small": [
+          "10000"
+        ],
+        "medium": [
+          "130000"
+        ],
+        "large": [
+          "1000000"
+        ]
+      },
+      "expected": "unicode_clean messages=200 characters=18955 bytes=25053 latin=10503 greek=1456 cyrillic=1170 asian=1098 emoji=272 checksum=174928534 last=ship it 🚀🎉 now naïve ca…",
+      "rust": {
+        "ordinary": {
+          "bin": "unicode_clean_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "unicode_clean_expert",
+          "source": "Written here",
+          "licence": "MIT"
+        }
+      }
+    },
+    "log_scan": {
+      "tier": "coverage",
+      "category": "text",
+      "threads": "one",
+      "hot_code": "rust_library",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "30000"
+        ],
+        "medium": [
+          "250000"
+        ],
+        "large": [
+          "2000000"
+        ]
+      },
+      "expected": "log_scan lines=1000 matched=1000 bytes=45183205 slow=173 worst=/:38",
+      "rust": {
+        "ordinary": {
+          "bin": "log_scan_ordinary",
+          "source": "regex 1.13.2",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "log_scan_expert",
+          "source": "Written here, no regular expression; memchr 2.8.4; hashbrown 0.17.2",
+          "licence": "MIT; Unlicense OR MIT; MIT OR Apache-2.0"
+        }
+      }
+    },
+    "stock_report": {
+      "tier": "coverage",
+      "category": "text",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "130"
+        ],
+        "small": [
+          "10000"
+        ],
+        "medium": [
+          "200000"
+        ],
+        "large": [
+          "1500000"
+        ]
+      },
+      "expected": "stock_report rows=130 bytes=9781 checksum=550152126 last=39590853.06",
+      "rust": {
+        "ordinary": {
+          "bin": "stock_report_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "stock_report_expert",
+          "source": "Written here",
+          "licence": "MIT"
+        }
+      }
+    },
+    "repeated_text": {
+      "tier": "coverage",
+      "category": "text",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "4000"
+        ],
+        "small": [
+          "60000"
+        ],
+        "medium": [
+          "900000"
+        ],
+        "large": [
+          "4000000"
+        ]
+      },
+      "expected": "repeated_text size=4000 longest=16 starts=cdbacabccbbb distinct=7981223 checksum=729942261",
+      "rust": {
+        "ordinary": {
+          "bin": "repeated_text_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "repeated_text_expert",
+          "source": "divsufsort 2.0.0",
+          "licence": "MIT"
+        }
+      }
+    },
+    "line_wrap": {
+      "tier": "coverage",
+      "category": "text",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "50"
+        ],
+        "small": [
+          "2000"
+        ],
+        "medium": [
+          "25000"
+        ],
+        "large": [
+          "200000"
+        ]
+      },
+      "expected": "line_wrap paragraphs=50 lines=636 checksum=684364333 last=morning of between old.",
+      "rust": {
+        "ordinary": {
+          "bin": "line_wrap_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "line_wrap_expert",
+          "source": "Written here",
+          "licence": "MIT"
+        }
+      }
+    },
+    "huffman_pack": {
+      "tier": "coverage",
+      "category": "text",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "20000"
+        ],
+        "small": [
+          "400000"
+        ],
+        "medium": [
+          "6000000"
+        ],
+        "large": [
+          "50000000"
+        ]
+      },
+      "expected": "huffman_pack size=20000 packed=10424 longest=9 checksum=921785215 same=true",
+      "rust": {
+        "ordinary": {
+          "bin": "huffman_pack_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "huffman_pack_expert",
+          "source": "Written here",
+          "licence": "MIT"
+        }
+      }
+    },
+    "order_sort": {
+      "tier": "coverage",
+      "category": "collections",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "20000"
+        ],
+        "medium": [
+          "500000"
+        ],
+        "large": [
+          "3000000"
+        ]
+      },
+      "expected": "order_sort count=1000 sums=[175821915, 282706280, 292674869, 545160064] first=customer-65 cents=998505",
+      "rust": {
+        "ordinary": {
+          "bin": "order_sort_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "order_sort_expert",
+          "source": "Written here",
+          "licence": "MIT"
+        }
+      }
+    },
+    "request_window": {
+      "tier": "coverage",
+      "category": "collections",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "3000"
+        ],
+        "small": [
+          "20000"
+        ],
+        "medium": [
+          "3000000"
+        ],
+        "large": [
+          "30000000"
+        ]
+      },
+      "expected": "request_window count=3000 refused=1351 slowest=1475838 averages=741798 middles=745365",
+      "rust": {
+        "ordinary": {
+          "bin": "request_window_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "request_window_expert",
+          "source": "Written here",
+          "licence": "MIT"
+        }
+      }
+    },
+    "room_bookings": {
+      "tier": "coverage",
+      "category": "collections",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2000"
+        ],
+        "small": [
+          "10000"
+        ],
+        "medium": [
+          "1000000"
+        ],
+        "large": [
+          "5000000"
+        ]
+      },
+      "expected": "room_bookings requests=2000 booked=456 cancelled=190 left=266 gaps=13599 busy=43074 letters=1683",
+      "rust": {
+        "ordinary": {
+          "bin": "room_bookings_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "room_bookings_expert",
+          "source": "Written here",
+          "licence": "MIT"
+        }
+      }
+    },
+    "tag_search": {
+      "tier": "coverage",
+      "category": "collections",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "500",
+          "30"
+        ],
+        "small": [
+          "20000",
+          "100"
+        ],
+        "medium": [
+          "100000",
+          "2500"
+        ],
+        "large": [
+          "300000",
+          "10000"
+        ]
+      },
+      "expected": "tag_search pictures=500 searches=30 found=2515 ids=4457663 subsets=13",
+      "rust": {
+        "ordinary": {
+          "bin": "tag_search_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "tag_search_expert",
+          "source": "Written here, one bit for each picture and tag",
+          "licence": "MIT"
+        }
+      }
+    },
+    "endless_life": {
+      "tier": "coverage",
+      "category": "collections",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "16",
+          "20"
+        ],
+        "small": [
+          "60",
+          "60"
+        ],
+        "medium": [
+          "400",
+          "800"
+        ],
+        "large": [
+          "800",
+          "1500"
+        ]
+      },
+      "expected": "endless_life size=16 steps=20 living=70 most=92 from=-4 to=14 sum=3278488",
+      "rust": {
+        "ordinary": {
+          "bin": "endless_life_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "endless_life_expert",
+          "source": "Written here, 64 cells at a time",
+          "licence": "MIT"
+        }
+      }
+    },
+    "sales_groups": {
+      "tier": "coverage",
+      "category": "collections",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "50000"
+        ],
+        "medium": [
+          "1000000"
+        ],
+        "large": [
+          "8000000"
+        ]
+      },
+      "expected": "sales_groups count=1000 groups=48 middles=2405577 best=east/product 5:1465229",
+      "rust": {
+        "ordinary": {
+          "bin": "sales_groups_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "sales_groups_expert",
+          "source": "Written here; hashbrown 0.17.2; itoa 1.0.19",
+          "licence": "MIT; MIT OR Apache-2.0; MIT OR Apache-2.0"
+        }
+      }
+    },
+    "event_stream": {
+      "tier": "coverage",
+      "category": "collections",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2000"
+        ],
+        "small": [
+          "60000"
+        ],
+        "medium": [
+          "2000000"
+        ],
+        "large": [
+          "15000000"
+        ]
+      },
+      "expected": "event_stream count=2000 sessions=380 spent=102653 longest=437 checksum=404784908 squares=211049",
+      "rust": {
+        "ordinary": {
+          "bin": "event_stream_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "event_stream_expert",
+          "source": "Written here; itoa 1.0.19",
+          "licence": "MIT; MIT OR Apache-2.0"
+        }
+      }
+    },
+    "shape_scene": {
+      "tier": "coverage",
+      "category": "collections",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "100",
+          "20"
+        ],
+        "small": [
+          "4000",
+          "50"
+        ],
+        "medium": [
+          "100000",
+          "100"
+        ],
+        "large": [
+          "300000",
+          "300"
+        ]
+      },
+      "expected": "shape_scene count=100 frames=20 visible=1018 area=443540.742 size=1020.187503x1030.518243",
+      "rust": {
+        "ordinary": {
+          "bin": "shape_scene_ordinary",
+          "source": "Written here, dyn Trait",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "shape_scene_expert",
+          "source": "Written here",
+          "licence": "MIT"
+        }
+      }
+    },
+    "build_order": {
+      "tier": "coverage",
+      "category": "collections",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "500"
+        ],
+        "small": [
+          "10000"
+        ],
+        "medium": [
+          "150000"
+        ],
+        "large": [
+          "1000000"
+        ]
+      },
+      "expected": "build_order count=500 built=500 longest=10 rebuilt=11 last=package-480 checksum=759749784",
+      "rust": {
+        "ordinary": {
+          "bin": "build_order_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "build_order_expert",
+          "source": "Written here; hashbrown 0.17.2",
+          "licence": "MIT; MIT OR Apache-2.0"
+        }
+      }
+    },
+    "price_rules": {
+      "tier": "coverage",
+      "category": "collections",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "5000"
+        ],
+        "small": [
+          "100000"
+        ],
+        "medium": [
+          "3000000"
+        ],
+        "large": [
+          "20000000"
+        ]
+      },
+      "expected": "price_rules count=5000 full=249793099 paid=211517251 free=27",
+      "rust": {
+        "ordinary": {
+          "bin": "price_rules_ordinary",
+          "source": "Written here, boxed closures",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "price_rules_expert",
+          "source": "Written here, rules as plain numbers",
+          "licence": "MIT"
+        }
+      }
+    },
+    "word_trie": {
+      "tier": "coverage",
+      "category": "memory",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "500"
+        ],
+        "small": [
+          "8000"
+        ],
+        "medium": [
+          "400000"
+        ],
+        "large": [
+          "2000000"
+        ]
+      },
+      "expected": "word_trie count=500 matches=613 letters=3253 checksum=64635016 left=250",
+      "rust": {
+        "ordinary": {
+          "bin": "word_trie_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "word_trie_expert",
+          "source": "Written here, a sorted list",
+          "licence": "MIT"
+        }
+      }
+    },
+    "score_tree": {
+      "tier": "coverage",
+      "category": "memory",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "500"
+        ],
+        "small": [
+          "2000"
+        ],
+        "medium": [
+          "400000"
+        ],
+        "large": [
+          "3000000"
+        ]
+      },
+      "expected": "score_tree count=500 left=374 best=91 checksum=637436952",
+      "rust": {
+        "ordinary": {
+          "bin": "score_tree_ordinary",
+          "source": "Written here, a treap",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "score_tree_expert",
+          "source": "Written here, sorted blocks",
+          "licence": "MIT"
+        }
+      }
+    },
+    "mark_sweep": {
+      "tier": "coverage",
+      "category": "memory",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "5000",
+          "2500"
+        ],
+        "small": [
+          "8000",
+          "4000"
+        ],
+        "medium": [
+          "4000000",
+          "100000"
+        ],
+        "large": [
+          "30000000",
+          "1000000"
+        ]
+      },
+      "expected": "mark_sweep steps=5000 limit=2500 collections=463 freed=2671 living=2329 sum=12656244",
+      "rust": {
+        "ordinary": {
+          "bin": "mark_sweep_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "mark_sweep_expert",
+          "source": "Written here",
+          "licence": "MIT"
+        }
+      }
+    },
+    "formula_slope": {
+      "tier": "coverage",
+      "category": "memory",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "100"
+        ],
+        "small": [
+          "1000"
+        ],
+        "medium": [
+          "30000"
+        ],
+        "large": [
+          "300000"
+        ]
+      },
+      "expected": "formula_slope count=100 before=65893 after=40339 total=33.726917",
+      "rust": {
+        "ordinary": {
+          "bin": "formula_slope_ordinary",
+          "source": "Written here, boxed enums",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "formula_slope_expert",
+          "source": "Written here, one flat list of nodes",
+          "licence": "MIT"
+        }
+      }
+    },
+    "undo_history": {
+      "tier": "coverage",
+      "category": "memory",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "5",
+          "30",
+          "200"
+        ],
+        "small": [
+          "50",
+          "40",
+          "300"
+        ],
+        "medium": [
+          "4500",
+          "40",
+          "300"
+        ],
+        "large": [
+          "20000",
+          "60",
+          "500"
+        ]
+      },
+      "expected": "undo_history documents=5 paragraphs=30 edits=200 undone=307 left=150 bytes=5563 styles=172 links=91",
+      "rust": {
+        "ordinary": {
+          "bin": "undo_history_ordinary",
+          "source": "Written here, whole copies",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "undo_history_expert",
+          "source": "Written here, only what changed",
+          "licence": "MIT"
+        }
+      }
+    },
+    "photo_turn": {
+      "tier": "coverage",
+      "category": "memory",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "64",
+          "3"
+        ],
+        "small": [
+          "512",
+          "5"
+        ],
+        "medium": [
+          "2000",
+          "10"
+        ],
+        "large": [
+          "6000",
+          "20"
+        ]
+      },
+      "expected": "photo_turn width=48 height=64 rounds=3 checksum=75044404",
+      "rust": {
+        "ordinary": {
+          "bin": "photo_turn_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "photo_turn_expert",
+          "source": "Written here, small squares in one pass",
+          "licence": "MIT"
+        }
+      }
+    },
+    "sql_database": {
+      "tier": "application",
+      "category": "storage",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "200",
+          "{workdir}"
+        ],
+        "small": [
+          "500",
+          "{workdir}"
+        ],
+        "medium": [
+          "2000",
+          "{workdir}"
+        ],
+        "large": [
+          "20000",
+          "{workdir}"
+        ]
+      },
+      "expected": "sql_database orders=200 statements=2117 rows=199 pages=26 frames=614 checksum=690135511898955556",
+      "rust": {
+        "ordinary": {
+          "bin": "sql_database_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "sql_database_expert",
+          "source": "Written here from SPEC.md with an arena; bumpalo 3.20.4, hashbrown 0.17.2, crc32fast 1.5.6, memmap2 0.9.12",
+          "licence": "MIT; MIT OR Apache-2.0"
+        }
+      }
+    },
+    "columnar_pipeline": {
+      "tier": "application",
+      "category": "collections",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2000",
+          "{workdir}"
+        ],
+        "small": [
+          "20000",
+          "{workdir}"
+        ],
+        "medium": [
+          "200000",
+          "{workdir}"
+        ],
+        "large": [
+          "1000000",
+          "{workdir}"
+        ]
+      },
+      "expected": "columnar_pipeline rows=2000 rejected=4 stored=27901 files=3612406215 checksum=10962906957120825312",
+      "rust": {
+        "ordinary": {
+          "bin": "columnar_pipeline_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "columnar_pipeline_expert",
+          "source": "Written here from SPEC.md with SIMD and packed keys; memchr 2.8.4, crc32fast 1.5.6, mimalloc 3.7.3",
+          "licence": "MIT; Unlicense OR MIT; MIT OR Apache-2.0"
+        }
+      }
     }
   }
 }

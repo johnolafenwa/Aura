@@ -6,26 +6,50 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
+
+# Overflow checks stay off, as they are by default.
+# Rust's normal release build, with the settings that make it fastest.
 axum = "=0.8.9"
+bigdecimal = "=0.4.11"
+blake3 = { version = "=1.8.9", features = ["rayon"] }
 bumpalo = { version = "=3.20.4", features = ["allocator-api2", "collections"] }
 crc32fast = "=1.5.6"
 csv = "=1.4.0"
+dashu-int = "=0.6.5"
+divsufsort = "=2.0.0"
+fast_image_resize = "=6.2.0"
+grep-regex = "=0.1.14"
+grep-searcher = "=0.1.17"
 hashbrown = "=0.17.2"
+ignore = "=0.4.35"
+itoa = "=1.0.19"
+matrixmultiply = "=0.3.11"
 memchr = "=2.8.4"
 memmap2 = "=0.9.12"
 mimalloc = { version = "=3.7.3", default-features = false }
+minijinja = { version = "=3.1.0", features = ["serde", "speedups"] }
+ndarray = "=0.17.2"
+num-bigint = "=0.4.8"
+num-complex = "=0.4.6"
 petgraph = "=0.8.3"
+primal = "=0.3.3"
+pulldown-cmark = { version = "=0.13.6", features = ["simd"] }
+rapid-qoi = "=0.6.3"
+rapidfuzz = "=0.5.0"
 rapier2d = "=0.36.1"
 rayon = "=1.12.0"
 redb = "=5.0.1"
+regex = "=1.13.2"
 rhai = { version = "=1.28.0", features = ["grain"] }
-serde = { version = "=1.0.228", features = ["derive"] }
+rustfft = "=6.4.1"
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.158"
+simd-json = "=0.19.0"
+sqlparser = "=0.64.0"
 tantivy = "=0.27.0"
 tokio = { version = "=1.55.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync"] }
+wide = "=1.8.0"
 
-# Rust's normal release build, with the settings that make it fastest.
-# Overflow checks stay off, as they are by default.
 [profile.release]
 opt-level = 3
 lto = "fat"
@@ -198,6 +222,398 @@ path = "../programs/rapier_pyramid/ordinary.rs"
 [[bin]]
 name = "rapier_pyramid_expert"
 path = "../programs/rapier_pyramid/expert.rs"
+
+[[bin]]
+name = "blake3_hash_ordinary"
+path = "../programs/blake3_hash/ordinary.rs"
+
+[[bin]]
+name = "blake3_hash_expert"
+path = "../programs/blake3_hash/expert.rs"
+
+[[bin]]
+name = "grep_literal_ordinary"
+path = "../programs/grep_literal/ordinary.rs"
+
+[[bin]]
+name = "grep_literal_expert"
+path = "../programs/grep_literal/expert.rs"
+
+[[bin]]
+name = "grep_regex_ordinary"
+path = "../programs/grep_regex/ordinary.rs"
+
+[[bin]]
+name = "grep_regex_expert"
+path = "../programs/grep_regex/expert.rs"
+
+[[bin]]
+name = "grep_tree_ordinary"
+path = "../programs/grep_tree/ordinary.rs"
+
+[[bin]]
+name = "grep_tree_expert"
+path = "../programs/grep_tree/expert.rs"
+
+[[bin]]
+name = "image_qoi_ordinary"
+path = "../programs/image_qoi/ordinary.rs"
+
+[[bin]]
+name = "image_qoi_expert"
+path = "../programs/image_qoi/expert.rs"
+
+[[bin]]
+name = "image_resize_ordinary"
+path = "../programs/image_resize/ordinary.rs"
+
+[[bin]]
+name = "image_resize_expert"
+path = "../programs/image_resize/expert.rs"
+
+[[bin]]
+name = "json_points_ordinary"
+path = "../programs/json_points/ordinary.rs"
+
+[[bin]]
+name = "json_points_expert"
+path = "../programs/json_points/expert.rs"
+
+[[bin]]
+name = "json_typed_ordinary"
+path = "../programs/json_typed/ordinary.rs"
+
+[[bin]]
+name = "json_typed_expert"
+path = "../programs/json_typed/expert.rs"
+
+[[bin]]
+name = "json_value_ordinary"
+path = "../programs/json_value/ordinary.rs"
+
+[[bin]]
+name = "json_value_expert"
+path = "../programs/json_value/expert.rs"
+
+[[bin]]
+name = "json_write_ordinary"
+path = "../programs/json_write/ordinary.rs"
+
+[[bin]]
+name = "json_write_expert"
+path = "../programs/json_write/expert.rs"
+
+[[bin]]
+name = "markdown_html_ordinary"
+path = "../programs/markdown_html/ordinary.rs"
+
+[[bin]]
+name = "markdown_html_expert"
+path = "../programs/markdown_html/expert.rs"
+
+[[bin]]
+name = "sql_parse_ordinary"
+path = "../programs/sql_parse/ordinary.rs"
+
+[[bin]]
+name = "sql_parse_expert"
+path = "../programs/sql_parse/expert.rs"
+
+[[bin]]
+name = "table_group_ordinary"
+path = "../programs/table_group/ordinary.rs"
+
+[[bin]]
+name = "table_group_expert"
+path = "../programs/table_group/expert.rs"
+
+[[bin]]
+name = "table_join_ordinary"
+path = "../programs/table_join/ordinary.rs"
+
+[[bin]]
+name = "table_join_expert"
+path = "../programs/table_join/expert.rs"
+
+[[bin]]
+name = "template_page_ordinary"
+path = "../programs/template_page/ordinary.rs"
+
+[[bin]]
+name = "template_page_expert"
+path = "../programs/template_page/expert.rs"
+
+[[bin]]
+name = "lu_solve_ordinary"
+path = "../programs/lu_solve/ordinary.rs"
+
+[[bin]]
+name = "lu_solve_expert"
+path = "../programs/lu_solve/expert.rs"
+
+[[bin]]
+name = "fft_spectrum_ordinary"
+path = "../programs/fft_spectrum/ordinary.rs"
+
+[[bin]]
+name = "fft_spectrum_expert"
+path = "../programs/fft_spectrum/expert.rs"
+
+[[bin]]
+name = "prime_sieve_ordinary"
+path = "../programs/prime_sieve/ordinary.rs"
+
+[[bin]]
+name = "prime_sieve_expert"
+path = "../programs/prime_sieve/expert.rs"
+
+[[bin]]
+name = "pi_digits_ordinary"
+path = "../programs/pi_digits/ordinary.rs"
+
+[[bin]]
+name = "pi_digits_expert"
+path = "../programs/pi_digits/expert.rs"
+
+[[bin]]
+name = "decimal_invoices_ordinary"
+path = "../programs/decimal_invoices/ordinary.rs"
+
+[[bin]]
+name = "decimal_invoices_expert"
+path = "../programs/decimal_invoices/expert.rs"
+
+[[bin]]
+name = "option_prices_ordinary"
+path = "../programs/option_prices/ordinary.rs"
+
+[[bin]]
+name = "option_prices_expert"
+path = "../programs/option_prices/expert.rs"
+
+[[bin]]
+name = "heat_grid_ordinary"
+path = "../programs/heat_grid/ordinary.rs"
+
+[[bin]]
+name = "heat_grid_expert"
+path = "../programs/heat_grid/expert.rs"
+
+[[bin]]
+name = "churn_regression_ordinary"
+path = "../programs/churn_regression/ordinary.rs"
+
+[[bin]]
+name = "churn_regression_expert"
+path = "../programs/churn_regression/expert.rs"
+
+[[bin]]
+name = "miller_rabin_ordinary"
+path = "../programs/miller_rabin/ordinary.rs"
+
+[[bin]]
+name = "miller_rabin_expert"
+path = "../programs/miller_rabin/expert.rs"
+
+[[bin]]
+name = "orbit_solver_ordinary"
+path = "../programs/orbit_solver/ordinary.rs"
+
+[[bin]]
+name = "orbit_solver_expert"
+path = "../programs/orbit_solver/expert.rs"
+
+[[bin]]
+name = "word_counts_ordinary"
+path = "../programs/word_counts/ordinary.rs"
+
+[[bin]]
+name = "word_counts_expert"
+path = "../programs/word_counts/expert.rs"
+
+[[bin]]
+name = "edit_distance_ordinary"
+path = "../programs/edit_distance/ordinary.rs"
+
+[[bin]]
+name = "edit_distance_expert"
+path = "../programs/edit_distance/expert.rs"
+
+[[bin]]
+name = "unicode_clean_ordinary"
+path = "../programs/unicode_clean/ordinary.rs"
+
+[[bin]]
+name = "unicode_clean_expert"
+path = "../programs/unicode_clean/expert.rs"
+
+[[bin]]
+name = "log_scan_ordinary"
+path = "../programs/log_scan/ordinary.rs"
+
+[[bin]]
+name = "log_scan_expert"
+path = "../programs/log_scan/expert.rs"
+
+[[bin]]
+name = "stock_report_ordinary"
+path = "../programs/stock_report/ordinary.rs"
+
+[[bin]]
+name = "stock_report_expert"
+path = "../programs/stock_report/expert.rs"
+
+[[bin]]
+name = "repeated_text_ordinary"
+path = "../programs/repeated_text/ordinary.rs"
+
+[[bin]]
+name = "repeated_text_expert"
+path = "../programs/repeated_text/expert.rs"
+
+[[bin]]
+name = "line_wrap_ordinary"
+path = "../programs/line_wrap/ordinary.rs"
+
+[[bin]]
+name = "line_wrap_expert"
+path = "../programs/line_wrap/expert.rs"
+
+[[bin]]
+name = "huffman_pack_ordinary"
+path = "../programs/huffman_pack/ordinary.rs"
+
+[[bin]]
+name = "huffman_pack_expert"
+path = "../programs/huffman_pack/expert.rs"
+
+[[bin]]
+name = "order_sort_ordinary"
+path = "../programs/order_sort/ordinary.rs"
+
+[[bin]]
+name = "order_sort_expert"
+path = "../programs/order_sort/expert.rs"
+
+[[bin]]
+name = "request_window_ordinary"
+path = "../programs/request_window/ordinary.rs"
+
+[[bin]]
+name = "request_window_expert"
+path = "../programs/request_window/expert.rs"
+
+[[bin]]
+name = "room_bookings_ordinary"
+path = "../programs/room_bookings/ordinary.rs"
+
+[[bin]]
+name = "room_bookings_expert"
+path = "../programs/room_bookings/expert.rs"
+
+[[bin]]
+name = "tag_search_ordinary"
+path = "../programs/tag_search/ordinary.rs"
+
+[[bin]]
+name = "tag_search_expert"
+path = "../programs/tag_search/expert.rs"
+
+[[bin]]
+name = "endless_life_ordinary"
+path = "../programs/endless_life/ordinary.rs"
+
+[[bin]]
+name = "endless_life_expert"
+path = "../programs/endless_life/expert.rs"
+
+[[bin]]
+name = "sales_groups_ordinary"
+path = "../programs/sales_groups/ordinary.rs"
+
+[[bin]]
+name = "sales_groups_expert"
+path = "../programs/sales_groups/expert.rs"
+
+[[bin]]
+name = "event_stream_ordinary"
+path = "../programs/event_stream/ordinary.rs"
+
+[[bin]]
+name = "event_stream_expert"
+path = "../programs/event_stream/expert.rs"
+
+[[bin]]
+name = "shape_scene_ordinary"
+path = "../programs/shape_scene/ordinary.rs"
+
+[[bin]]
+name = "shape_scene_expert"
+path = "../programs/shape_scene/expert.rs"
+
+[[bin]]
+name = "build_order_ordinary"
+path = "../programs/build_order/ordinary.rs"
+
+[[bin]]
+name = "build_order_expert"
+path = "../programs/build_order/expert.rs"
+
+[[bin]]
+name = "price_rules_ordinary"
+path = "../programs/price_rules/ordinary.rs"
+
+[[bin]]
+name = "price_rules_expert"
+path = "../programs/price_rules/expert.rs"
+
+[[bin]]
+name = "word_trie_ordinary"
+path = "../programs/word_trie/ordinary.rs"
+
+[[bin]]
+name = "word_trie_expert"
+path = "../programs/word_trie/expert.rs"
+
+[[bin]]
+name = "score_tree_ordinary"
+path = "../programs/score_tree/ordinary.rs"
+
+[[bin]]
+name = "score_tree_expert"
+path = "../programs/score_tree/expert.rs"
+
+[[bin]]
+name = "mark_sweep_ordinary"
+path = "../programs/mark_sweep/ordinary.rs"
+
+[[bin]]
+name = "mark_sweep_expert"
+path = "../programs/mark_sweep/expert.rs"
+
+[[bin]]
+name = "formula_slope_ordinary"
+path = "../programs/formula_slope/ordinary.rs"
+
+[[bin]]
+name = "formula_slope_expert"
+path = "../programs/formula_slope/expert.rs"
+
+[[bin]]
+name = "undo_history_ordinary"
+path = "../programs/undo_history/ordinary.rs"
+
+[[bin]]
+name = "undo_history_expert"
+path = "../programs/undo_history/expert.rs"
+
+[[bin]]
+name = "photo_turn_ordinary"
+path = "../programs/photo_turn/ordinary.rs"
+
+[[bin]]
+name = "photo_turn_expert"
+path = "../programs/photo_turn/expert.rs"
 
 # Not a member of the Aura workspace.
 [workspace]

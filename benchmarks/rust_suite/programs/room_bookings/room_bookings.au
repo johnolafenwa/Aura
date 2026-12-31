@@ -1,0 +1,95 @@
+# Books rooms without overlaps, cancels some, and answers questions about the calendar.
+import sys
+from collections import SortedMap
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Booking:
+    end: int64
+    guest: str
+
+
+class Room:
+    # Bookings by the minute they start.
+    bookings: SortedMap[int64, Booking]
+
+    def is_free(self, start: int64, end: int64) -> bool:
+        match self.bookings.floor(end - 1):
+            case Lookup.Found(entry):
+                return entry[1].end <= start
+            case Lookup.Missing:
+                return true
+
+    def book(mut self, start: int64, end: int64, guest: own str) -> bool:
+        if not self.is_free(start, end):
+            return false
+        self.bookings.set(start, Booking(end=end, guest=guest))
+        return true
+
+    # The first gap of at least `length` minutes from `time` on.
+    def next_gap(self, time: int64, length: int64) -> int64:
+        mut start = time
+        match self.bookings.floor(time):
+            case Lookup.Found(entry):
+                start = max(start, entry[1].end)
+            case Lookup.Missing:
+                pass
+        while true:
+            match self.bookings.ceiling(start):
+                case Lookup.Found(entry):
+                    if entry[0] - start >= length:
+                        return start
+                    start = entry[1].end
+                case Lookup.Missing:
+                    return start
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    requests = to_int(sys.args()[0])
+    minutes = requests * 8
+    mut rng = Rng(state=181)
+    mut room = Room(bookings=SortedMap[int64, Booking]())
+    mut booked = 0
+    mut cancelled = 0
+    mut gaps = 0
+    mut busy = 0
+    mut letters = 0
+    for request in range(requests):
+        time = rng.next() % minutes
+        action = rng.next() % 10
+        if action < 6:
+            if room.book(time, time + 10 + rng.next() % 50, f"guest {request}"):
+                booked += 1
+        elif action == 6:
+            match own room.bookings.floor(time):
+                case Lookup.Found(entry):
+                    start, booking = entry
+                    letters += booking.guest.len()
+                    _ = room.bookings.remove(start)
+                    cancelled += 1
+                case Lookup.Missing:
+                    pass
+        elif action < 9:
+            gaps += room.next_gap(time, 30) - time
+        else:
+            for start, booking in own room.bookings.range(time, time + 600):
+                busy += booking.end - start
+    print(
+        f"room_bookings requests={requests} booked={booked} cancelled={cancelled} left={room.bookings.len()} gaps={gaps} busy={busy} letters={letters}"
+    )

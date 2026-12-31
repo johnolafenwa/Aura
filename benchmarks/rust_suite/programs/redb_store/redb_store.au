@@ -147,7 +147,7 @@ def decode(page: Span[uint8]) -> Node:
         for _ in range(count):
             node.keys.append(get_int(page, at, 8))
             size = get_int(page, at + 8, 2)
-            node.values.append(page[at + 10 : at + 10 + size])
+            node.values.append(page[at + 10:at + 10 + size])
             at += 10 + size
     else:
         for i in range(count):
@@ -171,7 +171,13 @@ class Tree:
     committed: int64
 
     def create() -> Tree:
-        return Tree(nodes={0: Node(leaf=true)}, root=0, count=0, next_page=1, committed=0)
+        return Tree(
+            nodes={0: Node(leaf=true)},
+            root=0,
+            count=0,
+            next_page=1,
+            committed=0,
+        )
 
     # Moves a page that is already in the file to a new place before a change.
     def writable(mut self, page: int64) -> int64:
@@ -190,7 +196,12 @@ class Tree:
         self.next_page += 1
         return page
 
-    def insert_at(mut self, start: int64, key: int64, value: own list[uint8]) -> Inserted:
+    def insert_at(
+        mut self,
+        start: int64,
+        key: int64,
+        value: own list[uint8],
+    ) -> Inserted:
         page = self.writable(start)
         if self.nodes[page].leaf:
             match mut self.nodes.lookup(page):
@@ -222,7 +233,11 @@ class Tree:
                     node.keys.insert(index, separator)
                     node.children.insert(index + 1, right_page)
                     if node.keys.len() > FANOUT:
-                        return Inserted(page=page, split=split_branch(node), added=added)
+                        return Inserted(
+                            page=page,
+                            split=split_branch(node),
+                            added=added,
+                        )
             case Lookup.Missing:
                 pass
         return Inserted(page=page, split=None, added=added)
@@ -286,20 +301,26 @@ class Tree:
     def open(map: fs.Mmap) -> Result[Tree, io.Error]:
         mut page = map.len() // PAGE - 1
         while page >= 0:
-            view last = map[page * PAGE : (page + 1) * PAGE]
+            view last = map[page * PAGE:(page + 1) * PAGE]
             root = get_int(last, 8, 8)
             count = get_int(last, 16, 8)
             if get_int(last, 0, 8) == MAGIC and root < page:
                 if get_int(last, 24, 8) == commit_sum(root, count, page):
                     return Result.Ok(
-                        Tree(nodes={}, root=root, count=count, next_page=page + 1, committed=page + 1)
+                        Tree(
+                            nodes={},
+                            root=root,
+                            count=count,
+                            next_page=page + 1,
+                            committed=page + 1,
+                        )
                     )
             page -= 1
         return Result.Err(io.Error.InvalidData)
 
     def load(mut self, map: fs.Mmap, page: int64):
         if not (page in self.nodes):
-            self.nodes[page] = decode(map[page * PAGE : (page + 1) * PAGE])
+            self.nodes[page] = decode(map[page * PAGE:(page + 1) * PAGE])
 
     # The leaf that would hold `key`, and the least key of the next leaf or -1.
     def find_leaf(mut self, map: fs.Mmap, key: int64) -> (int64, int64):

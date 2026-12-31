@@ -1,0 +1,113 @@
+# Finds the longest passage that occurs twice, with a suffix array built by doubling.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def make_text(size: int64, rng: mut Rng) -> str:
+    mut parts: list[str] = []
+    mut length = 0
+    while length < size:
+        # Now and then a stretch of earlier text comes back.
+        if length > 1000 and rng.next() % 40 == 0:
+            part = parts[rng.next() % parts.len()] + parts[rng.next() % parts.len()]
+            length += part.len()
+            parts.append(part)
+        else:
+            mut letters: list[str] = []
+            for _ in range(8):
+                letters.append(chr(97 + rng.next() % 4))
+            parts.append("".join(letters))
+            length += 8
+    return "".join(parts)[:size]
+
+
+# The start of every suffix, in the order of the suffixes.
+def suffix_order(text: list[uint8]) -> list[int64]:
+    n = text.len()
+    mut order = list(range(n))
+    mut rank = [byte as int64 for byte in text]
+    mut length = 1
+    while true:
+        order.sort(
+            key=lambda [rank, length, n] i: (
+                rank[i],
+                rank[i + length] if i + length < n else -1,
+            )
+        )
+        mut next = [0] * n
+        for at in range(1, n):
+            before = order[at - 1]
+            here = order[at]
+            same = (
+                rank[
+                    before
+                ] == rank[here] and before + length < n and here + length < n and rank[
+                    before + length
+                ] == rank[here + length]
+            )
+            step = next[before] + (0 if same else 1)
+            next[here] = step
+        rank = next
+        if rank[order[n - 1]] == n - 1:
+            return order
+        length *= 2
+
+
+# How many bytes each suffix shares with the one before it in the order (Kasai's method).
+def shared_lengths(text: list[uint8], order: list[int64]) -> list[int64]:
+    n = text.len()
+    mut place = [0] * n
+    for at in range(n):
+        place[order[at]] = at
+    mut shared = [0] * n
+    mut length = 0
+    for start in range(n):
+        if place[start] == 0:
+            length = 0
+            continue
+        other = order[place[start] - 1]
+        while start + length < n and other + length < n and text[
+            start + length
+        ] == text[other + length]:
+            length += 1
+        shared[place[start]] = length
+        length = max(length - 1, 0)
+    return shared
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    size = to_int(sys.args()[0])
+    mut rng = Rng(state=157)
+    text = make_text(size, rng)
+    bytes = text.to_bytes()
+    order = suffix_order(bytes)
+    shared = shared_lengths(bytes, order)
+    mut best = 0
+    mut checksum = 0
+    for at in range(size):
+        if shared[at] > shared[best]:
+            best = at
+        checksum = (checksum * 31 + order[at]) % 1000000007
+    # A text of n letters has n(n+1)/2 passages; the shared ones are counted once.
+    distinct = size * (size + 1) // 2 - sum(shared)
+    start = order[best]
+    passage = text[start:start + shared[best]]
+    print(
+        f"repeated_text size={size} longest={passage.len()} starts={passage[:12]} distinct={distinct} checksum={checksum}"
+    )

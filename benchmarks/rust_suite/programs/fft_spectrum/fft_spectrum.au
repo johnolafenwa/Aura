@@ -1,0 +1,91 @@
+# Finds the tones in a noisy signal: a fast Fourier transform there, a filter, and back.
+import math
+import sys
+from numbers import Complex
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def make_signal(size: int64, rng: mut Rng) -> list[Complex]:
+    mut signal: list[Complex] = []
+    for i in range(size):
+        t = i.to_float() / size.to_float()
+        tone = math.sin(math.tau * 50.0 * t) + 0.5 * math.sin(math.tau * 120.0 * t)
+        noise = rng.next().to_float() / 2147483647.0 - 0.5
+        signal.append(Complex(re=tone + noise, im=0.0))
+    return signal
+
+
+# In place, for a power of two. `sign` is -1.0 to transform and 1.0 to go back.
+def transform(values: mut list[Complex], sign: float64):
+    n = values.len()
+    mut j = 0
+    for i in range(1, n):
+        mut bit = n >> 1
+        while j & bit != 0:
+            j ^= bit
+            bit >>= 1
+        j |= bit
+        if i < j:
+            values.swap(i, j)
+    turns = [
+        Complex.from_polar(
+            1.0,
+            sign * math.tau * k.to_float() / n.to_float(),
+        ) for k in range(n // 2)
+    ]
+    mut width = 2
+    while width <= n:
+        half = width // 2
+        step = n // width
+        for start in range(0, n, width):
+            for k in range(half):
+                low = values[start + k]
+                high = values[start + k + half] * turns[k * step]
+                values[start + k] = low + high
+                values[start + k + half] = low - high
+        width *= 2
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    size = 1 << to_int(sys.args()[0])
+    rounds = to_int(sys.args()[1])
+    mut rng = Rng(state=103)
+    mut peak = 0
+    mut power = 0.0
+    mut kept = 0
+    mut energy = 0.0
+    for _ in range(rounds):
+        mut values = make_signal(size, rng)
+        transform(values, -1.0)
+        for k in range(1, size // 2):
+            power += values[k].abs()
+            if values[k].abs() > values[peak].abs():
+                peak = k
+        limit = values[peak].abs() / 4.0
+        for value in mut values:
+            if value.abs() < limit:
+                value = Complex(re=0.0, im=0.0)
+            else:
+                kept += 1
+        transform(values, 1.0)
+        for value in values:
+            energy += value.re * value.re / size.to_float()
+    print(
+        f"fft_spectrum size={size} peak={peak} kept={kept} power={power / size.to_float():.6f} energy={energy / size.to_float():.4f}"
+    )

@@ -2,12 +2,12 @@
 //! one-word, "or" and "and" queries with the ten best documents. The index keeps no
 //! word positions, words are cut at spaces only, and queries are built directly
 //! instead of being parsed.
+use std::fmt::Write;
 use tantivy::collector::{Count, TopDocs};
 use tantivy::query::{BooleanQuery, Query, TermQuery};
 use tantivy::schema::{IndexRecordOption, Schema, TextFieldIndexing, TextOptions};
 use tantivy::tokenizer::WhitespaceTokenizer;
 use tantivy::{Index, IndexWriter, TantivyDocument, Term};
-use std::fmt::Write;
 
 const WORDS: i64 = 5000;
 const BEST: usize = 10;
@@ -38,7 +38,9 @@ fn main() -> tantivy::Result<()> {
     let mut schema = Schema::builder();
     let body = schema.add_text_field("body", options);
     let index = Index::create_in_ram(schema.build());
-    index.tokenizers().register("spaces", WhitespaceTokenizer::default());
+    index
+        .tokenizers()
+        .register("spaces", WhitespaceTokenizer::default());
     // One thread numbers the documents in order, as the other versions do.
     let mut writer: IndexWriter = index.writer_with_num_threads(1, 1_000_000_000)?;
     let mut rng = Rng { state: 113 };

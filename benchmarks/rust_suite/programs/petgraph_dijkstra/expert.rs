@@ -82,7 +82,11 @@ fn total(graph: &Graph) -> (usize, i64, i64) {
             if distance > best[node as usize] {
                 continue;
             }
-            for (&target, &weight) in graph.neighbors_slice(node).iter().zip(graph.edges_slice(node)) {
+            for (&target, &weight) in graph
+                .neighbors_slice(node)
+                .iter()
+                .zip(graph.edges_slice(node))
+            {
                 let next = distance + weight;
                 let slot = &mut best[target as usize];
                 if next < *slot {

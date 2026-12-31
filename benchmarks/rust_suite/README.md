@@ -117,11 +117,22 @@ nearest one that builds, say so in a comment, and report the defect.
 | Program | Category | Expert Rust |
 | --- | --- | --- |
 | `axum_json` | concurrency | axum 0.8.9; serde_json 1.0.158; tokio 1.55.1; hashbrown 0.17.2 |
+| `blake3_hash` | encoding | blake3 1.8.9, update_rayon() on every CPU |
 | `csv_report` | text | csv 1.4.0, read_byte_record into one record; hashbrown 0.17.2 |
 | `fannkuch_redux` | numeric | Benchmarks Game, Rust entry by Henry Jayakusuma, adapted; rayon 1.12.0 |
+| `grep_literal` | text | ripgrep: grep-searcher 0.1.17, grep-regex 0.1.14 |
+| `grep_regex` | text | ripgrep: grep-searcher 0.1.17, grep-regex 0.1.14 |
+| `grep_tree` | storage | ripgrep: ignore 0.4.35, grep-searcher 0.1.17, grep-regex 0.1.14 |
 | `hash_join` | collections | hashbrown 0.17.2 with foldhash |
+| `image_qoi` | encoding | rapid-qoi 0.6.3 |
+| `image_resize` | numeric | fast_image_resize 6.2.0 |
+| `json_points` | parsing | simd-json 0.19.0 with reused buffers |
+| `json_typed` | parsing | simd-json 0.19.0 with borrowed text |
+| `json_value` | parsing | simd-json 0.19.0, borrowed Value |
+| `json_write` | encoding | serde_json 1.0.158, to_writer into one buffer |
 | `k_nucleotide` | text | Benchmarks Game, Rust entry by Alexander, adapted; hashbrown 0.17.2 |
 | `mandelbrot` | numeric | Benchmarks Game, Rust entry by Matt Watson and TeXitoi, adapted; rayon 1.12.0 |
+| `markdown_html` | text | pulldown-cmark 0.13.6 into one buffer |
 | `petgraph_components` | collections | petgraph 0.8.3, TarjanScc over Csr and UnionFind |
 | `petgraph_dijkstra` | collections | petgraph 0.8.3 |
 | `rapier_pyramid` | numeric | rapier2d 0.36.1, continuous collision detection off, sized up front |
@@ -131,15 +142,24 @@ nearest one that builds, say so in a comment, and report the defect.
 | `redb_store` | storage | redb 5.0.1, changes in key order written into the page |
 | `rhai_script` | interpreters | rhai 1.28.0, grain bytecode machine, full optimisation |
 | `spectral_norm` | numeric | Benchmarks Game, Rust entry by Matt Brubeck and others, adapted; rayon 1.12.0 |
+| `sql_parse` | parsing | sqlparser 0.64.0 with a reused token list and output |
+| `table_group` | collections | hashbrown 0.17.2 with foldhash, and 4 threads |
+| `table_join` | collections | hashbrown 0.17.2 with foldhash |
 | `tantivy_search` | text | tantivy 0.27.0, no positions, queries built directly |
+| `template_page` | text | minijinja 3.1.0 with converted page data and one buffer |
 | `tokio_channels` | concurrency | tokio 1.55.1 |
 | `tokio_echo` | concurrency | tokio 1.55.1, whole reads and reused buffers |
 | `tokio_tasks` | concurrency | tokio 1.55.1 |
 
 ## First results
 
-Measured on 31 December 2026 with the released Aura 0.19.0, on one Intel Linux
-container with 4 CPUs at the `medium` size. Times are medians of 11 runs.
+Measured on 31 December 2026 with the released Aura 0.19.0, on Intel Linux
+containers with 4 CPUs at the `medium` size. Times are medians of 11 runs.
+Two containers were used, one for each part of the programs, so compare
+ratios and not times between rows. Six of the second part were timed again on
+the first container, three runs each, and their ratios to ordinary Rust came
+within 12%. These
+are first results, not evidence for a claim.
 
 | Program | Aura ms | Ordinary Rust ms | Expert Rust ms | Aura / ordinary | Aura / expert |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -148,26 +168,42 @@ container with 4 CPUs at the `medium` size. Times are medians of 11 runs.
 | `fannkuch_redux` | 981 | 921 | 339 | 1.06x | 2.89x |
 | `tokio_channels` | 232 | 194 | 111 | 1.20x | 2.10x |
 | `rayon_life` | 2,183 | 1,410 | 39 | 1.55x | 56x |
+| `json_value` | 172 | 106 | 83 | 1.6x | 2.1x |
 | `k_nucleotide` | 412 | 236 | 123 | 1.75x | 3.35x |
 | `spectral_norm` | 249 | 133 | 83 | 1.87x | 2.99x |
 | `tokio_echo` | 175 | 84 | 82 | 2.10x | 2.15x |
 | `petgraph_components` | 1,191 | 407 | 148 | 2.93x | 8.07x |
 | `tokio_tasks` | 382 | 121 | 72 | 3.15x | 5.28x |
+| `grep_regex` | 1,219 | 200 | 141 | 6.1x | 8.6x |
+| `sql_parse` | 604 | 69 | 273 | 8.7x | 8.7x |
+| `json_write` | 547 | 63 | 53 | 8.8x | 10x |
+| `grep_literal` | 2,185 | 239 | 87 | 9.2x | 25x |
+| `table_join` | 2,026 | 207 | 133 | 9.8x | 15x |
+| `markdown_html` | 741 | 72 | 130 | 10x | 10x |
+| `template_page` | 1,408 | 131 | 79 | 11x | 18x |
 | `csv_report` | 1,264 | 119 | 83 | 11x | 15x |
+| `grep_tree` | 2,140 | 163 | 180 | 13x | 13x |
 | `hash_join` | 3,654 | 194 | 88 | 19x | 41x |
+| `json_points` | 2,724 | 82 | 80 | 33x | 34x |
+| `image_qoi` | 3,082 | 91 | 66 | 34x | 47x |
 | `rayon_nbody` | 7,963 | 182 | 88 | 44x | 91x |
+| `json_typed` | 4,037 | 92 | 73 | 44x | 55x |
+| `table_group` | 7,381 | 126 | 78 | 59x | 95x |
 | `axum_json` | 3,685 | 57 | 56 | 64x | 65x |
 | `redb_store` | 4,014 | 61 | 96 | 66x | 66x |
 | `tantivy_search` | 6,645 | 72 | 102 | 92x | 92x |
 | `petgraph_dijkstra` * | 43,723 | 121 | 72 | 361x | 607x |
 | `rapier_pyramid` * | 124,911 | 297 | 129 | 421x | 968x |
+| `image_resize` * | 351,516 | 735 | 53 | 478x | 6,636x |
+| `blake3_hash` * | 63,185 | 116 | 80 | 546x | 795x |
 | `rhai_script` * | 117,274 | 124 | 88 | 946x | 1,333x |
 
-\* One Aura run, with the three programs side by side on their own CPUs.
+\* One Aura run, because it takes minutes.
 
 Aura is 4% ahead of ordinary Rust on `rayon_sort`, level on `mandelbrot` and
-behind on the other 17. The median program takes 3.2 times ordinary Rust's time and 15 times expert Rust's.
-Nine programs take more than ten times as long as ordinary Rust. The
+behind on the other 32. The median program takes about 10.5 times ordinary
+Rust's time and 16.5 times expert Rust's. Eighteen programs take more than ten
+times as long as ordinary Rust. The
 [work note](../../work/2026-12-31-rust-comparison-suite.md) has the causes
 found so far.
 
@@ -177,3 +213,9 @@ those files were rewritten on the same day, after a first timing, to do what
 the Aura version does. Aura's ratio fell for the physics and rose for the
 other two. In those two the plain version is also faster than the crate, which
 does more work, so it is the time to beat for both claims.
+
+`blake3_hash`, `image_qoi`, `image_resize`, `markdown_html`, `sql_parse` and
+`template_page` were changed in the same way. `markdown_html`, `sql_parse` and
+`grep_tree` are also faster in plain Rust than with the crate. The JSON programs
+call each language's usual JSON library, so Aura's library is part of what they
+measure.

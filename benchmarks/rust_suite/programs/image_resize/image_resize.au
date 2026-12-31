@@ -1,0 +1,118 @@
+# Makes smaller copies of a photo with a triangle filter, as the image crate does.
+import math
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Image:
+    width: int64
+    height: int64
+    pixels: list[uint8]
+
+
+# The source pixels that make up one output pixel.
+class Window:
+    first: int64
+    weights: list[float32]
+
+
+def generate(width: int64, height: int64) -> Image:
+    mut rng = Rng(state=127)
+    mut pixels: list[uint8] = []
+    for y in range(height):
+        for x in range(width):
+            pixels.append(((x * x // 512 + y) % 256) as uint8)
+            pixels.append(((x + y * y // 256 + rng.next() % 16) % 256) as uint8)
+            pixels.append((x * y // 1024 % 256) as uint8)
+    return Image(width=width, height=height, pixels=pixels)
+
+
+def windows(source: int64, target: int64) -> list[Window]:
+    ratio = source as float32 / target as float32
+    scale: float32 = max(ratio, 1.0)
+    mut result: list[Window] = []
+    for index in range(target):
+        middle: float32 = ((index as float32) + 0.5) * ratio
+        first = min(
+            max(math.floor((middle - scale) as float64) as int64, 0),
+            source - 1,
+        )
+        last = min(
+            max(math.ceil((middle + scale) as float64) as int64, first + 1),
+            source,
+        )
+        mut weights: list[float32] = []
+        for position in range(first, last):
+            distance = abs(((position as float32) - (middle - 0.5)) / scale)
+            weights.append(1.0 - distance if distance < 1.0 else 0.0)
+        total = sum(weights)
+        for weight in mut weights:
+            weight = weight / total
+        result.append(Window(first=first, weights=weights))
+    return result
+
+
+def to_byte(value: float32) -> uint8:
+    return ((min(max(value, 0.0), 255.0) + 0.5) as int64) as uint8
+
+
+def resize(image: Image, width: int64, height: int64) -> Image:
+    # Down the columns first, in float32, then along the rows.
+    row = image.width * 3
+    mut tall: list[float32] = []
+    for window in windows(image.height, height):
+        for x in range(row):
+            mut value: float32 = 0.0
+            for offset, weight in enumerate(window.weights):
+                value += (
+                    image.pixels[(window.first + offset) * row + x] as float32
+                ) * weight
+            tall.append(value)
+    columns = windows(image.width, width)
+    mut pixels: list[uint8] = []
+    for y in range(height):
+        for window in columns:
+            mut red: float32 = 0.0
+            mut green: float32 = 0.0
+            mut blue: float32 = 0.0
+            for offset, weight in enumerate(window.weights):
+                at = y * row + (window.first + offset) * 3
+                red += tall[at] * weight
+                green += tall[at + 1] * weight
+                blue += tall[at + 2] * weight
+            pixels.append(to_byte(red))
+            pixels.append(to_byte(green))
+            pixels.append(to_byte(blue))
+    return Image(width=width, height=height, pixels=pixels)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    turns = to_int(sys.args()[0])
+    photo = generate(1600, 1200)
+    mut bytes = 0
+    mut light = 0
+    for turn in range(turns):
+        small = resize(photo, 640 - turn % 5 * 100, 480 - turn % 5 * 75)
+        bytes += small.pixels.len()
+        for value in small.pixels:
+            light += value as int64
+    # The average only, because the two crates round single pixels differently.
+    print(f"image_resize turns={turns} bytes={bytes} average={light // bytes}")
+    if len(sys.args()) > 1:
+        print(f"light={light}")

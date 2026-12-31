@@ -1,0 +1,110 @@
+# Filters a sales table and totals it by two columns, one task per part of the rows.
+import sys
+
+PARTS = 4
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Sales:
+    region: list[int64]
+    product: list[int64]
+    quantity: list[int64]
+    price: list[int64]
+
+
+copy class Total:
+    orders: int64
+    revenue: int64
+    largest: int64
+
+
+def generate(rows: int64) -> Sales:
+    mut rng = Rng(state=67)
+    mut sales = Sales(region=[], product=[], quantity=[], price=[])
+    for _ in range(rows):
+        r = rng.next()
+        sales.region.append(r % 50)
+        sales.product.append(r // 50 % 200)
+        sales.quantity.append(r // 10000 % 20 + 1)
+        sales.price.append(r // 200000 % 5000 + 100)
+    return sales
+
+
+def part_of(sales: Sales, part: int64) -> Sales:
+    rows = sales.region.len()
+    start = rows * part // PARTS
+    end = rows * (part + 1) // PARTS
+    return Sales(
+        region=sales.region[start:end],
+        product=sales.product[start:end],
+        quantity=sales.quantity[start:end],
+        price=sales.price[start:end],
+    )
+
+
+def add(totals: mut dict[(int64, int64), Total], key: (int64, int64), more: Total):
+    match mut totals.lookup(key):
+        case Lookup.Found(total):
+            total.orders += more.orders
+            total.revenue += more.revenue
+            total.largest = max(total.largest, more.largest)
+        case Lookup.Missing:
+            totals[key] = more
+
+
+def group(sales: Sales, minimum: int64) -> dict[(int64, int64), Total]:
+    mut totals: dict[(int64, int64), Total] = {}
+    for row in range(sales.region.len()):
+        quantity = sales.quantity[row]
+        if quantity >= minimum:
+            revenue = quantity * sales.price[row]
+            key = (sales.region[row], sales.product[row])
+            add(totals, key, Total(orders=1, revenue=revenue, largest=revenue))
+    return totals
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    rows = to_int(sys.args()[0])
+    sales = generate(rows)
+    mut groups = 0
+    mut checksum = 0
+    for minimum in [1, 3, 5, 10, 15, 18]:
+        mut totals: dict[(int64, int64), Total] = {}
+        with tasks = TaskGroup():
+            mut parts: list[Task[dict[(int64, int64), Total]]] = []
+            for part in range(PARTS):
+                parts.append(tasks.start(group, part_of(sales, part), minimum))
+            for task in own parts:
+                match own task.result():
+                    case TaskResult.Ready(found):
+                        for key, total in found.items():
+                            add(totals, key, total)
+                    case _:
+                        print("a part failed")
+        mut order: list[(int64, int64, int64)] = []
+        for key, total in totals.items():
+            order.append((-total.revenue, key[0], key[1]))
+        order.sort()
+        groups += order.len()
+        for revenue, region, product in order:
+            total = totals[(region, product)]
+            checksum = (
+                checksum * 31 - revenue + region * 200 + product + total.orders + total.largest
+            ) % 1000000007
+    print(f"table_group rows={rows} groups={groups} checksum={checksum}")

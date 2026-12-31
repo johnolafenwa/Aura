@@ -1,0 +1,164 @@
+# Moves and measures a drawing made of different shapes, each behind one shared trait.
+import math
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+copy class Box:
+    left: float64
+    top: float64
+    right: float64
+    bottom: float64
+
+    def join(self, other: Box) -> Box:
+        return Box(
+            left=min(self.left, other.left),
+            top=min(self.top, other.top),
+            right=max(self.right, other.right),
+            bottom=max(self.bottom, other.bottom),
+        )
+
+
+trait Shape:
+    def area(self) -> float64
+    def bounds(self) -> Box
+    def move(mut self, dx: float64, dy: float64)
+
+
+class Circle:
+    x: float64
+    y: float64
+    radius: float64
+
+
+class Rectangle:
+    x: float64
+    y: float64
+    width: float64
+    height: float64
+
+
+class Polygon:
+    points: list[(float64, float64)]
+
+
+impl Shape for Circle:
+    def area(self) -> float64:
+        return math.pi * self.radius * self.radius
+
+    def bounds(self) -> Box:
+        return Box(
+            left=self.x - self.radius,
+            top=self.y - self.radius,
+            right=self.x + self.radius,
+            bottom=self.y + self.radius,
+        )
+
+    def move(mut self, dx: float64, dy: float64):
+        self.x += dx
+        self.y += dy
+
+
+impl Shape for Rectangle:
+    def area(self) -> float64:
+        return self.width * self.height
+
+    def bounds(self) -> Box:
+        return Box(
+            left=self.x,
+            top=self.y,
+            right=self.x + self.width,
+            bottom=self.y + self.height,
+        )
+
+    def move(mut self, dx: float64, dy: float64):
+        self.x += dx
+        self.y += dy
+
+
+impl Shape for Polygon:
+    def area(self) -> float64:
+        mut twice = 0.0
+        mut last = self.points[self.points.len() - 1]
+        for point in self.points:
+            twice += last[0] * point[1] - point[0] * last[1]
+            last = point
+        return abs(twice) / 2.0
+
+    def bounds(self) -> Box:
+        x, y = self.points[0]
+        mut box = Box(left=x, top=y, right=x, bottom=y)
+        for px, py in self.points:
+            box = box.join(Box(left=px, top=py, right=px, bottom=py))
+        return box
+
+    def move(mut self, dx: float64, dy: float64):
+        for point in mut self.points:
+            point = (point[0] + dx, point[1] + dy)
+
+
+def make_scene(count: int64, rng: mut Rng) -> list[dyn Shape]:
+    mut scene: list[dyn Shape] = []
+    for _ in range(count):
+        kind = rng.next() % 3
+        x = rng.unit() * 1000.0
+        y = rng.unit() * 1000.0
+        if kind == 0:
+            scene.append(Circle(x=x, y=y, radius=rng.unit() * 20.0))
+        elif kind == 1:
+            scene.append(
+                Rectangle(x=x, y=y, width=rng.unit() * 40.0, height=rng.unit() * 40.0)
+            )
+        else:
+            sides = 3 + rng.next() % 5
+            mut points: list[(float64, float64)] = []
+            for side in range(sides):
+                angle = math.tau * side.to_float() / sides.to_float()
+                points.append((x + 15.0 * math.cos(angle), y + 15.0 * math.sin(angle)))
+            scene.append(Polygon(points=points))
+    return scene
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    frames = to_int(sys.args()[1])
+    mut rng = Rng(state=211)
+    mut scene = make_scene(count, rng)
+    mut area = 0.0
+    mut visible = 0
+    mut whole = scene[0].bounds()
+    for _ in range(frames):
+        dx = rng.unit() * 2.0 - 1.0
+        dy = rng.unit() * 2.0 - 1.0
+        whole = scene[0].bounds()
+        for shape in mut scene:
+            shape.move(dx, dy)
+            box = shape.bounds()
+            whole = whole.join(box)
+            if box.right > 0.0 and box.left < 800.0 and box.bottom > 0.0 and box.top < 600.0:
+                visible += 1
+                area += shape.area()
+    width = whole.right - whole.left
+    height = whole.bottom - whole.top
+    print(
+        f"shape_scene count={count} frames={frames} visible={visible} area={area:.3f} size={width:.6f}x{height:.6f}"
+    )

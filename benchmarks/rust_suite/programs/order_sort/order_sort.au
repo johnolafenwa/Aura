@@ -1,0 +1,75 @@
+# Sorts orders four ways: by their own order, by a key, by several keys, and by a rule.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Order:
+    priority: int64
+    customer: str
+    cents: int64
+    id: int64
+
+
+impl Ord for Order
+
+
+def make_orders(count: int64, rng: mut Rng) -> list[Order]:
+    mut orders: list[Order] = []
+    for id in range(count):
+        orders.append(
+            Order(
+                priority=rng.next() % 5,
+                customer=f"customer-{rng.next() % (count // 10 + 1)}",
+                cents=rng.next() % 1000000,
+                id=id,
+            )
+        )
+    return orders
+
+
+def checksum(orders: list[Order]) -> int64:
+    mut sum = 0
+    for order in orders:
+        sum = (sum * 31 + order.id) % 1000000007
+    return sum
+
+
+# Large orders first, then whoever ordered first.
+def by_size(a: Order, b: Order) -> int64:
+    if a.cents // 1000 != b.cents // 1000:
+        return b.cents // 1000 - a.cents // 1000
+    return a.id - b.id
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=173)
+    mut orders = make_orders(count, rng)
+    mut sums: list[int64] = []
+    orders.sort()
+    sums.append(checksum(orders))
+    orders.sort(key=lambda order: order.cents)
+    sums.append(checksum(orders))
+    orders.sort(key=lambda order: (order.customer.clone(), -order.cents))
+    sums.append(checksum(orders))
+    orders.sort(compare=by_size)
+    sums.append(checksum(orders))
+    print(
+        f"order_sort count={count} sums={sums} first={orders[0].customer} cents={orders[0].cents}"
+    )

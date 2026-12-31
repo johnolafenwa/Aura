@@ -1,0 +1,50 @@
+# Spreads heat over a metal plate until it settles, on a two-dimensional Array.
+import sys
+
+
+def start_plate(size: int64) -> Array[float64]:
+    mut plate = Array[float64].zeros([size, size])
+    for i in range(size):
+        plate[0, i] = 100.0
+        plate[i, 0] = 75.0
+        plate[i, size - 1] = 50.0
+    return plate
+
+
+# Writes one step into `next` and returns the largest change.
+def spread(plate: Array[float64], next: mut Array[float64], size: int64) -> float64:
+    mut change = 0.0
+    for row in range(1, size - 1):
+        for column in range(1, size - 1):
+            old = plate[row, column]
+            around = plate[row - 1, column] + plate[row + 1, column] + plate[
+                row,
+                column - 1,
+            ] + plate[row, column + 1]
+            new = old + 0.2 * (around - 4.0 * old)
+            next[row, column] = new
+            change = max(change, abs(new - old))
+    return change
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    size = to_int(sys.args()[0])
+    steps = to_int(sys.args()[1])
+    mut plate = start_plate(size)
+    mut next = plate.clone()
+    mut change = 0.0
+    for _ in range(steps // 2):
+        change = spread(plate, next, size)
+        change = spread(next, plate, size)
+    print(
+        f"heat_grid size={size} steps={steps} change={change:.9f} middle={plate[size // 4, size // 2]:.9f} mean={plate.mean():.9f}"
+    )

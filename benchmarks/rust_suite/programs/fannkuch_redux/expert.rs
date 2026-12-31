@@ -36,13 +36,13 @@
 // functions that need it instead of for the whole build, and has NEON versions
 // of the two shuffles and the byte read.
 
+use rayon::prelude::*;
 #[cfg(target_arch = "aarch64")]
 use std::arch::aarch64::{uint8x16_t, vqtbl1q_u8};
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::{__m128i, _mm_shuffle_epi8};
 use std::cmp::max;
 use std::mem::transmute;
-use rayon::prelude::*;
 
 #[cfg(target_arch = "x86_64")]
 #[inline]
@@ -129,7 +129,9 @@ fn advance_array(mut array: u128, count: &mut [u8; 16]) -> u128 {
     for layer in 1..16 {
         array = rotate_array(array, layer);
         count[layer] += 1;
-        if count[layer] <= layer as u8 { break; }
+        if count[layer] <= layer as u8 {
+            break;
+        }
         count[layer] = 0;
     }
     array
@@ -168,9 +170,15 @@ fn fannkuchredux(n: usize) -> (i32, i32) {
     let count = [0u8; 16];
 
     // Trivial cases, not implemented
-    if n == 0 { return (0, 0); }
-    if n == 1 { return (0, 0); }
-    if n == 2 { return (-1, 1); }
+    if n == 0 {
+        return (0, 0);
+    }
+    if n == 1 {
+        return (0, 0);
+    }
+    if n == 2 {
+        return (-1, 1);
+    }
 
     // Divide work blocks for each n element rotation
     let mut arrays = vec![current];
@@ -178,32 +186,45 @@ fn fannkuchredux(n: usize) -> (i32, i32) {
         current = rotate_array(current, n - 1);
         arrays.push(current);
     }
-    (0..n).into_par_iter().map(|rotate_count| {
-        let mut current = arrays[rotate_count];
-        let mut count = count.clone();
-        count[n - 1] = rotate_count as u8;
-
-        // Divide work blocks for each n - 1 element rotation
-        let mut arrays = vec![current];
-        for _ in 1..n - 1 {
-            current = rotate_array(current, n - 2);
-            arrays.push(current);
-        }
-        (0..n - 1).into_par_iter().map(|rotate_count| {
-            let current = arrays[rotate_count];
+    (0..n)
+        .into_par_iter()
+        .map(|rotate_count| {
+            let mut current = arrays[rotate_count];
             let mut count = count.clone();
-            count[n - 2] = rotate_count as u8;
+            count[n - 1] = rotate_count as u8;
 
-            // SAFETY: main checked that the CPU has these instructions.
-            unsafe { run_block(current, count, n, rotate_count) }
-        }).reduce(|| (0, 0), |(cs1, mr1), (cs2, mr2)| (cs1 + cs2, max(mr1, mr2)))
-    }).reduce(|| (0, 0), |(cs1, mr1), (cs2, mr2)| (cs1 + cs2, max(mr1, mr2)))
+            // Divide work blocks for each n - 1 element rotation
+            let mut arrays = vec![current];
+            for _ in 1..n - 1 {
+                current = rotate_array(current, n - 2);
+                arrays.push(current);
+            }
+            (0..n - 1)
+                .into_par_iter()
+                .map(|rotate_count| {
+                    let current = arrays[rotate_count];
+                    let mut count = count.clone();
+                    count[n - 2] = rotate_count as u8;
+
+                    // SAFETY: main checked that the CPU has these instructions.
+                    unsafe { run_block(current, count, n, rotate_count) }
+                })
+                .reduce(
+                    || (0, 0),
+                    |(cs1, mr1), (cs2, mr2)| (cs1 + cs2, max(mr1, mr2)),
+                )
+        })
+        .reduce(
+            || (0, 0),
+            |(cs1, mr1), (cs2, mr2)| (cs1 + cs2, max(mr1, mr2)),
+        )
 }
 
 pub fn main() {
     #[cfg(target_arch = "x86_64")]
     assert!(std::is_x86_feature_detected!("sse4.1"));
-    let n = std::env::args().nth(1)
+    let n = std::env::args()
+        .nth(1)
         .and_then(|n| n.parse().ok())
         .unwrap_or(7);
     let (checksum, max_rev) = fannkuchredux(n);

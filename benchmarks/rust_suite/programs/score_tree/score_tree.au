@@ -1,0 +1,121 @@
+# Keeps players in order of their scores in a balanced tree (a treap): adds, removes, and
+# finds the player in a given place.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Node:
+    score: int64
+    player: int64
+    priority: int64
+    size: int64
+    left: indirect Node | None
+    right: indirect Node | None
+
+
+def size_of(tree: Node | None) -> int64:
+    match tree:
+        case Node as node:
+            return node.size
+        case None:
+            return 0
+
+
+def update(node: mut Node):
+    node.size = 1 + size_of(node.left) + size_of(node.right)
+
+
+# Splits a tree into the players below `score` and the rest.
+def split(tree: own Node | None, score: int64) -> (Node | None, Node | None):
+    match own tree:
+        case Node as root:
+            mut node = root
+            if node.score < score:
+                low, high = split(node.right, score)
+                node.right = low
+                update(node)
+                return (node, high)
+            low, high = split(node.left, score)
+            node.left = high
+            update(node)
+            return (low, node)
+        case None:
+            return (None, None)
+
+
+# Joins two trees when every score in the first is below every score in the second.
+def join(low: own Node | None, high: own Node | None) -> Node | None:
+    if low is None:
+        return high
+    if high is None:
+        return low
+    if low.priority > high.priority:
+        mut root = low
+        root.right = join(root.right, high)
+        update(root)
+        return root
+    mut root = high
+    root.left = join(low, root.left)
+    update(root)
+    return root
+
+
+def player_at(tree: Node | None, place: int64) -> int64:
+    match tree:
+        case Node as node:
+            before = size_of(node.left)
+            if place < before:
+                return player_at(node.left, place)
+            if place == before:
+                return node.player
+            return player_at(node.right, place - before - 1)
+        case None:
+            return -1
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=233)
+    mut tree: Node | None = None
+    mut scores: list[int64] = []
+    mut checksum = 0
+    for step in range(count):
+        # The player's number makes each score different.
+        score = rng.next() % 1000000 * 1000000 + step
+        low, high = split(tree, score)
+        node = Node(
+            score=score,
+            player=step,
+            priority=rng.next(),
+            size=1,
+            left=None,
+            right=None,
+        )
+        tree = join(join(low, node), high)
+        scores.append(score)
+        if step % 3 == 2:
+            old = scores[rng.next() % scores.len()]
+            before, rest = split(tree, old)
+            _, after = split(rest, old + 1)
+            tree = join(before, after)
+        place = rng.next() % size_of(tree)
+        checksum = (checksum * 31 + player_at(tree, place)) % 1000000007
+    print(
+        f"score_tree count={count} left={size_of(tree)} best={player_at(tree, size_of(tree) - 1)} checksum={checksum}"
+    )

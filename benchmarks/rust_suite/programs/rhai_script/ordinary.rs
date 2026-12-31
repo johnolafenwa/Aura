@@ -98,7 +98,9 @@ results
 "#;
 
 fn main() {
-    let rounds = std::env::args().nth(1).expect("usage: rhai_script <rounds>");
+    let rounds = std::env::args()
+        .nth(1)
+        .expect("usage: rhai_script <rounds>");
     let engine = Engine::new();
     let results = engine
         .eval::<Array>(&SCRIPT.replace("ROUNDS", &rounds))

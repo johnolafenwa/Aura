@@ -60,7 +60,14 @@ type Store = Arc<[Mutex<Items>; SHARDS]>;
 type Answer = (StatusCode, [(HeaderName, HeaderValue); 1], Bytes);
 
 fn answer(status: StatusCode, body: Bytes) -> Answer {
-    (status, [(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))], body)
+    (
+        status,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )],
+        body,
+    )
 }
 
 fn shard(store: &Store, id: i64) -> &Mutex<Items> {
@@ -70,21 +77,31 @@ fn shard(store: &Store, id: i64) -> &Mutex<Items> {
 
 async fn create(State(store): State<Store>, body: Bytes) -> Answer {
     let Ok(item) = serde_json::from_slice::<Posted>(&body) else {
-        return answer(StatusCode::BAD_REQUEST, Bytes::from_static(b"{\"error\":\"bad item\"}"));
+        return answer(
+            StatusCode::BAD_REQUEST,
+            Bytes::from_static(b"{\"error\":\"bad item\"}"),
+        );
     };
     let json = Bytes::from(serde_json::to_vec(&item).unwrap());
     let mut items = shard(&store, item.id).lock().unwrap();
     items.total += item.price;
     items.items.insert(item.id, json);
     drop(items);
-    let created = serde_json::to_vec(&Created { id: item.id, ok: true }).unwrap();
+    let created = serde_json::to_vec(&Created {
+        id: item.id,
+        ok: true,
+    })
+    .unwrap();
     answer(StatusCode::CREATED, created.into())
 }
 
 async fn read(State(store): State<Store>, Path(id): Path<i64>) -> Answer {
     match shard(&store, id).lock().unwrap().items.get(&id) {
         Some(json) => answer(StatusCode::OK, json.clone()),
-        None => answer(StatusCode::NOT_FOUND, Bytes::from_static(b"{\"error\":\"not found\"}")),
+        None => answer(
+            StatusCode::NOT_FOUND,
+            Bytes::from_static(b"{\"error\":\"not found\"}"),
+        ),
     }
 }
 
@@ -106,7 +123,10 @@ struct Summary {
 }
 
 /// Reads one response and returns its status and body.
-async fn receive(stream: &mut BufReader<TcpStream>, line: &mut String) -> std::io::Result<(usize, Vec<u8>)> {
+async fn receive(
+    stream: &mut BufReader<TcpStream>,
+    line: &mut String,
+) -> std::io::Result<(usize, Vec<u8>)> {
     line.clear();
     stream.read_line(line).await?;
     let status = line.split(' ').nth(1).unwrap().parse().unwrap();
@@ -147,7 +167,12 @@ async fn talk(address: SocketAddr, client: i64, count: i64) -> std::io::Result<S
     let mut stream = BufReader::new(TcpStream::connect(address).await?);
     stream.get_ref().set_nodelay(true)?;
     let mut line = String::new();
-    let mut summary = Summary { statuses: 0, prices: 0, bytes: 0, times: Vec::new() };
+    let mut summary = Summary {
+        statuses: 0,
+        prices: 0,
+        bytes: 0,
+        times: Vec::new(),
+    };
     let first = client * 1000000;
     for i in 0..count {
         let started = Instant::now();
@@ -161,7 +186,14 @@ async fn talk(address: SocketAddr, client: i64, count: i64) -> std::io::Result<S
             let body = serde_json::to_string(&item).unwrap();
             call(&mut stream, &mut line, "POST", "/items", &body).await?
         } else if i % 10 == 9 {
-            call(&mut stream, &mut line, "GET", &format!("/items/{}", first + i), "").await?
+            call(
+                &mut stream,
+                &mut line,
+                "GET",
+                &format!("/items/{}", first + i),
+                "",
+            )
+            .await?
         } else {
             let path = format!("/items/{}", first + i / 2 / 2 * 2);
             let reply = call(&mut stream, &mut line, "GET", &path, "").await?;
@@ -179,7 +211,12 @@ async fn talk(address: SocketAddr, client: i64, count: i64) -> std::io::Result<S
 fn print_latency(mut times: Vec<u64>) {
     times.sort_unstable();
     let n = times.len();
-    eprintln!("latency_us p50={} p99={} max={}", times[n / 2], times[n * 99 / 100], times[n - 1]);
+    eprintln!(
+        "latency_us p50={} p99={} max={}",
+        times[n / 2],
+        times[n * 99 / 100],
+        times[n - 1]
+    );
 }
 
 async fn run(clients: i64, count: i64) -> std::io::Result<()> {
@@ -196,7 +233,12 @@ async fn run(clients: i64, count: i64) -> std::io::Result<()> {
     let tasks: Vec<_> = (0..clients)
         .map(|client| tokio::spawn(talk(address, client, count)))
         .collect();
-    let mut total = Summary { statuses: 0, prices: 0, bytes: 0, times: Vec::new() };
+    let mut total = Summary {
+        statuses: 0,
+        prices: 0,
+        bytes: 0,
+        times: Vec::new(),
+    };
     for task in tasks {
         let summary = task.await.unwrap()?;
         total.statuses += summary.statuses;

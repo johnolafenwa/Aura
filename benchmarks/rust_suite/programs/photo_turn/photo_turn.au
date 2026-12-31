@@ -1,0 +1,88 @@
+# Turns a photo by a quarter, darkens it, lays a mark over it, and mirrors it. Each pixel
+# is one 32-bit number: alpha, red, green and blue.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Photo:
+    width: int64
+    height: int64
+    pixels: list[uint32]
+
+
+def make_photo(width: int64, height: int64, rng: mut Rng) -> Photo:
+    mut pixels: list[uint32] = []
+    for y in range(height):
+        for x in range(width):
+            noise = rng.next() % 32
+            red = (x * 200 // width + noise) as uint32
+            green = (y * 200 // height + noise) as uint32
+            pixels.append(0xff000000 | red << 16 | green << 8 | (noise as uint32))
+    return Photo(width=width, height=height, pixels=pixels)
+
+
+def turn(photo: Photo) -> Photo:
+    mut pixels: list[uint32] = []
+    for y in range(photo.width):
+        for x in range(photo.height):
+            pixels.append(photo.pixels[(photo.height - 1 - x) * photo.width + y])
+    return Photo(width=photo.height, height=photo.width, pixels=pixels)
+
+
+def darken(photo: mut Photo, part: uint32):
+    for pixel in mut photo.pixels:
+        red = (pixel >> 16 & 255) * part >> 8
+        green = (pixel >> 8 & 255) * part >> 8
+        blue = (pixel & 255) * part >> 8
+        pixel = pixel & 0xff000000 | red << 16 | green << 8 | blue
+
+
+# Lays a half-clear white square with `side` pixels over the middle.
+def add_mark(photo: mut Photo, side: int64):
+    left = (photo.width - side) // 2
+    top = (photo.height - side) // 2
+    for y in range(top, top + side):
+        for x in range(left, left + side):
+            old = photo.pixels[y * photo.width + x]
+            photo.pixels[y * photo.width + x] = (old >> 1 & 0x7f7f7f7f) + 0x7f7f7f7f
+
+
+def mirror(photo: mut Photo):
+    for y in range(photo.height):
+        for x in range(photo.width // 2):
+            photo.pixels.swap(y * photo.width + x, (y + 1) * photo.width - 1 - x)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    width = to_int(sys.args()[0])
+    height = width * 3 // 4
+    rounds = to_int(sys.args()[1])
+    mut rng = Rng(state=257)
+    mut photo = make_photo(width, height, rng)
+    for _ in range(rounds):
+        photo = turn(photo)
+        darken(photo, 250)
+        add_mark(photo, height // 4)
+        mirror(photo)
+    mut checksum = 0
+    for pixel in photo.pixels:
+        checksum = (checksum * 31 + (pixel as int64)) % 1000000007
+    print(
+        f"photo_turn width={photo.width} height={photo.height} rounds={rounds} checksum={checksum}"
+    )
