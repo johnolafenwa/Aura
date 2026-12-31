@@ -8,6 +8,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 [ $# -ge 1 ] || { sed -n '2,6s/^# \{0,1\}//p' "$0"; exit 2; }
 [ -n "${LLVM_SYS_221_PREFIX:-}" ] || eval "$(bash scripts/install-llvm.sh | grep '^export ')"
+# Without the prover a build keeps every run-time check, and a step is slower.
+command -v z3 >/dev/null || eval "$(bash scripts/install-z3.sh | grep '^export ')"
 export RUST_MIN_STACK=33554432
 # Quicker to build than a release, and as fast in the parts that run here:
 # the kernels are compiled by NVRTC.
