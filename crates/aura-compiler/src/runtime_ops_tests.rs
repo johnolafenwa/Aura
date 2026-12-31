@@ -755,6 +755,10 @@ fn named_builtins_resolve_by_precedence_and_yield_to_user_functions() {
             RuntimeOp::Function(FunctionOp::ArrayFromList),
         ),
         ("set", RuntimeOp::Function(FunctionOp::SetEmpty)),
+        (
+            "callable::__aura_captured",
+            RuntimeOp::Function(FunctionOp::CapturedValue),
+        ),
         ("fs::exists", RuntimeOp::Function(FunctionOp::FsExists)),
         // A dedicated helper wins over the host table entry of one name.
         (

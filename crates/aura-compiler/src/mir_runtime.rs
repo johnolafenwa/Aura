@@ -34,8 +34,7 @@ use crate::runtime_ops::{
     SELECT_WORDS_MEMBER, SLICE_STEP_MEMBER, SORT_BY_KEYS_MEMBER, SORT_MEMBER, UPDATE_WORDS_MEMBER,
 };
 use crate::runtime_value::{
-    captured_value,
-    append_string_checked, cast_numeric_value, catch_lightweight_task_failure,
+    append_string_checked, captured_value, cast_numeric_value, catch_lightweight_task_failure,
     claim_task_result_observations, clone_json_codec_source, concat_text_checked,
     decode_process_restart_policy, decode_process_stdio, divmod_numeric_values,
     duration_to_host_timer, duration_to_milliseconds, duration_to_seconds,

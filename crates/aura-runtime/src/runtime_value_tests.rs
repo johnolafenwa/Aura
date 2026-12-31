@@ -38,6 +38,7 @@ use super::{
 };
 use super::{install_after_select_queue_commit_hook, install_after_select_source_validation_hook};
 use crate::integer::IntegerKind;
+use crate::runtime_value::captured_value;
 
 #[test]
 fn recovered_trap_exposes_the_innermost_path_position_and_shortened_chain() {
@@ -22303,6 +22304,39 @@ fn mutable_direct_callable_clone_without_environment_releases_the_words() {
     drop(func);
     drop(callable);
     assert_eq!(DROPS.load(Ordering::SeqCst), 1, "a release runs only once");
+}
+
+#[test]
+fn a_captured_value_is_found_through_the_closures_on_its_path() {
+    let capture = |value: Value| ClosureCaptureValue {
+        name: "x".to_string(),
+        ty: Type::named("Unknown"),
+        value,
+        source_place: None,
+        mutable: false,
+    };
+    let closure = |captures: Vec<ClosureCaptureValue>| {
+        Value::Function(Arc::new(FunctionValue {
+            name: "rule".to_string(),
+            signature: Type::Unit,
+            source_path: None,
+            entry_span: Span::new(1, 1),
+            direct_thunk: None,
+            direct_default_binder: None,
+            closure_environment: Some(Arc::new(ClosureEnvironment::new(captures, false))),
+            direct_callable: None,
+        }))
+    };
+    let number = |value: i64| Value::Int(IntegerValue::from_i64(value));
+    let inner = closure(vec![capture(number(7)), capture(number(8))]);
+    let outer = closure(vec![capture(number(1)), capture(inner)]);
+    assert_eq!(captured_value(&outer, 1).unwrap(), number(1));
+    // The second value of the closure captured second.
+    assert_eq!(captured_value(&outer, 2 + 2 * 1024).unwrap(), number(8));
+    for path in [3, 1024, 1 + 1024] {
+        let error = captured_value(&outer, path).expect_err("no value lies there");
+        assert!(error.message.contains("expected a closure"), "{path}");
+    }
 }
 
 #[test]

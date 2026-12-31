@@ -116,7 +116,10 @@ fn split(function: &MirFunction) -> Option<Split> {
         }
     }
     let target = targets.first()?.1.target.clone();
-    if targets.iter().any(|(_, returned)| returned.target != target) {
+    if targets
+        .iter()
+        .any(|(_, returned)| returned.target != target)
+    {
         return None;
     }
     if target.projection.is_none() {
@@ -304,8 +307,14 @@ fn position_function(
                 trap,
             },
         };
-        let blocks = ["from_start", "from_end", "found", "found_from_end", "missing"]
-            .map(|part| format!("{label}_view_{part}"));
+        let blocks = [
+            "from_start",
+            "from_end",
+            "found",
+            "found_from_end",
+            "missing",
+        ]
+        .map(|part| format!("{label}_view_{part}"));
         let [start, end, found, found_end, missing] = &blocks;
         let branch = |condition: &str, yes: &String, no: &String| Terminator::Branch {
             condition: place(condition),
@@ -518,8 +527,7 @@ fn end_after(function: &mut MirFunction, loan: &str, held: &str) {
     for block in &mut function.blocks {
         let mut at = 0;
         while at < block.instructions.len() {
-            let ends =
-                matches!(&block.instructions[at], Instruction::EndLoan { loan: ended } if ended == loan);
+            let ends = matches!(&block.instructions[at], Instruction::EndLoan { loan: ended } if ended == loan);
             at += 1;
             if ends {
                 block.instructions.insert(
@@ -554,12 +562,11 @@ fn plan(
 ) -> Option<Change> {
     let [Instruction::Assign {
         target: copied,
-        value:
-            Rvalue::Call {
-                callee,
-                args,
-                type_args,
-            },
+        value: Rvalue::Call {
+            callee,
+            args,
+            type_args,
+        },
     }, Instruction::BeginReturnedLoan {
         loan,
         origin,

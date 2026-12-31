@@ -62,7 +62,11 @@ impl Known {
             Known::Function(name) => name.clone(),
             Known::Closure { function, captures } => format!(
                 "{function}({})",
-                captures.iter().map(Known::key).collect::<Vec<_>>().join(", ")
+                captures
+                    .iter()
+                    .map(Known::key)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
             Known::Constant(value) => format!("{value:?}"),
             Known::Unknown => "?".to_string(),
@@ -259,13 +263,11 @@ impl Copies<'_> {
         depth: usize,
         effects: &mut bool,
     ) -> Option<Known> {
-        let function = self
-            .function(name)
-            .filter(|function| {
-                depth < MAX_CALL_DEPTH
-                    && function.receiver.is_none()
-                    && function.params.len() == args.len()
-            });
+        let function = self.function(name).filter(|function| {
+            depth < MAX_CALL_DEPTH
+                && function.receiver.is_none()
+                && function.params.len() == args.len()
+        });
         let Some(function) = function else {
             *effects = true;
             return None;
@@ -289,9 +291,7 @@ impl Copies<'_> {
                         definitions
                             .entry(place_root(target))
                             .and_modify(|definition| *definition = None)
-                            .or_insert(
-                                (!target.contains('.')).then_some(Definition::Value(value)),
-                            );
+                            .or_insert((!target.contains('.')).then_some(Definition::Value(value)));
                         *effects |= !self.quiet(value, depth);
                         // A call may write back into its arguments.
                         match value {
@@ -483,9 +483,7 @@ impl Copies<'_> {
             Known::Constant(_) | Known::Unknown | Known::Kept(..) => return None,
         };
         let (params, return_type) = match contract {
-            Type::Callable(callable) if !callable.task => {
-                (&callable.params, &callable.return_type)
-            }
+            Type::Callable(callable) if !callable.task => (&callable.params, &callable.return_type),
             Type::Function {
                 params,
                 return_type,
@@ -540,9 +538,7 @@ impl Copies<'_> {
             .map(|(index, _)| function.params.get(*index).map(|param| param.name.clone()))
             .collect::<Option<Vec<_>>>()?;
         function.name = copied.clone();
-        function
-            .params
-            .retain(|param| !names.contains(&param.name));
+        function.params.retain(|param| !names.contains(&param.name));
         // The copy may call itself, so its name is taken before its calls
         // are read. What it makes goes with it when it cannot be made.
         let made = self.made.len();
@@ -568,10 +564,9 @@ impl Copies<'_> {
         for (name, value) in values {
             match value {
                 Known::Unknown => return None,
-                Known::Constant(value) => constants.push((
-                    name.as_str(),
-                    Rvalue::Use(value.clone()),
-                )),
+                Known::Constant(value) => {
+                    constants.push((name.as_str(), Rvalue::Use(value.clone())))
+                }
                 Known::Kept(key, initializer) => constants.push((
                     name.as_str(),
                     Rvalue::ModuleConstant {

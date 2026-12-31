@@ -115,13 +115,7 @@ fn find(function: &MirFunction, block: usize) -> Option<(usize, Map)> {
         })
 }
 
-fn write(
-    function: &mut MirFunction,
-    block: usize,
-    at: usize,
-    map: Map,
-    named: &BTreeSet<String>,
-) {
+fn write(function: &mut MirFunction, block: usize, at: usize, map: Map, named: &BTreeSet<String>) {
     let mut next = function
         .local_types
         .iter()
@@ -177,7 +171,12 @@ fn write(
         span: function.span,
         trap,
     };
-    let label = |part: &str| format!("{}_array_map_{part}_{block}_{at}", function.blocks[block].label);
+    let label = |part: &str| {
+        format!(
+            "{}_array_map_{part}_{block}_{at}",
+            function.blocks[block].label
+        )
+    };
     let [dispatch, body, done] = ["dispatch", "body", "done"].map(label);
     let callee = match &map.callback {
         Operand::Function { name, .. } if named.contains(name) => CallTarget::Name(name.clone()),

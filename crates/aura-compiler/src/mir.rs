@@ -4,9 +4,9 @@ mod module_state;
 mod regex_lengths;
 mod regex_offsets;
 mod returned_views;
-mod static_callables;
 #[path = "mir_shared.rs"]
 mod shared;
+mod static_callables;
 use crate::ast::{
     Argument, AssignStmt, AssignTarget, BinaryOp, BindingTarget, CompareLink, CompareOp,
     ComprehensionClause, ComprehensionOutput, DestructureStmt, Expr, ExprKind, IfStmt,
@@ -25795,7 +25795,10 @@ impl<'a> Lowerer<'a> {
         self.emit_span_iteration_bound(&length, &index, body, done, span);
         let element = self.new_typed_temp(element_ty.clone());
         if lent {
-            if !self.view_sources.contains_key(list.split('.').next().unwrap_or(&list)) {
+            if !self
+                .view_sources
+                .contains_key(list.split('.').next().unwrap_or(&list))
+            {
                 self.emit(Instruction::IndexInRange {
                     list: list.clone(),
                     index: index.clone(),
