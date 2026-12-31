@@ -225,3 +225,4 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 376. [ADR-0376: Aura writes Metal kernels for language models](0376-metal-kernels.md) — Accepted; the CUDA generator also writes Metal, MPSGraph keeps the training plans, `float16` and `bfloat16` on Metal
 377. [ADR-0377: Metal kernels start without waiting](0377-metal-timeline.md) — Accepted; numbered command buffers, a barrier only where kernels share memory, cache writes in place
 378. [ADR-0378: Matrix products on Apple GPUs](0378-metal-products.md) — Accepted; one kernel for few tokens and one of 8 by 8 tiles for many, packed matrices decoded as they are read
+379. [ADR-0379: A draft model guesses ahead inside the engine](0379-guessing-ahead.md) — Accepted; `draft.au`, `Step.drafts`, one page table for both caches

@@ -198,13 +198,14 @@ impl Stored {
     }
 }
 
-/// The tensor `name` of the file at `path`, as the file stores it. The
-/// file is a safetensors or a GGUF one, whichever its first bytes say.
+/// The tensor `name` of the file at `path`, as the file stores it. The file
+/// is a safetensors or a GGUF one, whichever its first bytes say. A packed
+/// matrix of a GGUF file is given as floats.
 pub(super) fn read(path: &str, name: &str) -> std::result::Result<Stored, String> {
     if tensor_gguf::is_gguf(path) {
-        let (kept, shape, bytes) = tensor_gguf::load_plain(path, name)?;
+        let (dtype, shape, bytes) = tensor_gguf::load_plain(path, name)?;
         return Ok(Stored {
-            dtype: kept.to_string(),
+            dtype: dtype.to_owned(),
             shape,
             bytes,
         });
@@ -242,6 +243,12 @@ pub(super) fn read(path: &str, name: &str) -> std::result::Result<Stored, String
     })
 }
 
+/// The tensor `name` of the file at `path`, as elements of `dtype`.
+#[cfg(test)]
+fn load(path: &str, name: &str, dtype: ArrayDType) -> std::result::Result<ArrayValue, String> {
+    decode(&read(path, name)?, name, dtype)
+}
+
 /// The bytes of one element of tensor `name`, whose dtype in the file is
 /// `kept`.
 fn element_width(name: &str, kept: &str) -> std::result::Result<usize, String> {
@@ -258,12 +265,6 @@ fn element_width(name: &str, kept: &str) -> std::result::Result<usize, String> {
     })
 }
 
-/// The tensor `name` of the file at `path`, as elements of `dtype`.
-#[cfg(test)]
-fn load(path: &str, name: &str, dtype: ArrayDType) -> std::result::Result<ArrayValue, String> {
-    decode(&read(path, name)?, name, dtype)
-}
-
 /// The elements of tensor `name`, which a file stores as `entry`, in
 /// `dtype`. A float tensor of any width converts to either float dtype,
 /// and an integer tensor to either integer dtype.
@@ -273,8 +274,6 @@ pub(super) fn decode(
     dtype: ArrayDType,
 ) -> std::result::Result<ArrayValue, String> {
     let kept = entry.dtype.as_str();
-    let width = element_width(name, kept)?;
-    let count = entry.bytes.len() / width;
     let float_source = matches!(kept, "F64" | "F32" | "F16" | "BF16");
     let float_target = matches!(dtype, ArrayDType::Float32 | ArrayDType::Float64);
     if float_source != float_target || dtype == ArrayDType::Bool || kept == "BOOL" {
@@ -284,6 +283,9 @@ pub(super) fn decode(
             dtype.runtime_type_name()
         ));
     }
+    let count = entry.shape.iter().product::<usize>();
+    // An empty tensor has no bytes to divide.
+    let width = entry.bytes.len().checked_div(count).unwrap_or(1).max(1);
     let chunks = entry.bytes.chunks_exact(width);
     let floats = || {
         chunks.clone().map(|chunk| match kept {

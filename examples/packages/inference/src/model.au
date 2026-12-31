@@ -3,23 +3,50 @@ import json
 import config
 import tensor
 from config import Config
-from tensor import Device, PageTable, RotaryTable, Tensor, bfloat16
+from tensor import Device, PackedTensor, PageTable, RotaryTable, Tensor, bfloat16
 
 
-class Weight:
-    """The matrix of a linear layer, of shape `[outputs, inputs]`."""
+public class Weight:
+    """The matrix of a linear layer or an embedding, of shape
+    `[outputs, inputs]`. It is `matrix`, or `packed` in 4 to 8 bits an
+    element when the file has it so."""
 
-    matrix: Tensor[bfloat16]
+    public matrix: Tensor[bfloat16]
+    public packed: PackedTensor | None
 
     @trusted(
         "the runtime checks the shape of every tensor. The verifier does not model `matmul` of a transposed matrix"
     )
-    def apply(self, x: Tensor[bfloat16]) -> Tensor[bfloat16]:
+    public def apply(self, x: Tensor[bfloat16]) -> Tensor[bfloat16]:
+        """The layer's output for each row of `x`."""
+        ensures len(result.shape()) == len(x.shape())
+        packed = self.packed
+        if packed is not None:
+            return packed.linear(x)
         return x.matmul(self.matrix.transpose())
 
+    @trusted(
+        "the runtime checks the shape of every tensor. The verifier does not model `index_select`"
+    )
+    public def rows(self, ids: Tensor[int64]) -> Tensor[bfloat16]:
+        """The row of the matrix for each id."""
+        ensures len(result.shape()) == len(ids.shape()) + 1
+        packed = self.packed
+        if packed is not None:
+            return packed.rows(ids, self.matrix)
+        return self.matrix.index_select(0, ids)
 
-class Layer:
-    before_attention: Tensor[bfloat16]
+    def clone(self) -> Weight:
+        """Another handle to the same memory."""
+        mut packed: PackedTensor | None = None
+        kept = self.packed
+        if kept is not None:
+            packed = kept.clone()
+        return Weight(matrix=self.matrix.clone(), packed=packed)
+
+
+public class Layer:
+    public before_attention: Tensor[bfloat16]
     query: Weight
     key: Weight
     value: Weight
@@ -37,7 +64,7 @@ public class Model:
     """The weights of a model, on one device."""
 
     public config: Config
-    embedding: Tensor[bfloat16]
+    embedding: Weight
     layers: list[Layer]
     final_norm: Tensor[bfloat16]
     # The embedding again, in a model that is tied.
@@ -78,6 +105,12 @@ public def make_cache(
     return Cache(keys=keys, values=values)
 
 
+public def no_cache() -> Cache:
+    """The cache of a model without layers."""
+    ensures len(result.keys) == 0 and len(result.values) == 0
+    return Cache(keys=list[Tensor[bfloat16]](), values=list[Tensor[bfloat16]]())
+
+
 @trusted(
     "the runtime checks the shape of every tensor. The verifier does not model `reshape` with sizes that come from a file"
 )
@@ -98,65 +131,89 @@ def heads_of(
 @trusted(
     "the runtime checks the shape of every tensor. The verifier does not model what the parts of a model hold"
 )
+public def run_layer(
+    layer: Layer,
+    sizes: Config,
+    turns: RotaryTable,
+    cache: mut Cache,
+    hidden: Tensor[bfloat16],
+    normed: Tensor[bfloat16],
+    positions: Tensor[int64],
+    table: PageTable,
+) -> Tensor[bfloat16]:
+    """The hidden rows after one layer. Its attention reads `normed`, which
+    a draft model makes wider than `hidden`. The first cache of the lists is
+    this layer's. It goes to their end again, so after the last layer they
+    are in order."""
+    ensures result.shape() == hidden.shape()
+    count = positions.len()
+    epsilon = sizes.norm_epsilon
+    query = heads_of(
+        layer.query.apply(normed),
+        count,
+        sizes.heads,
+        sizes.head_width,
+        layer.query_norm,
+        epsilon,
+    )
+    key = heads_of(
+        layer.key.apply(normed),
+        count,
+        sizes.cache_heads,
+        sizes.head_width,
+        layer.key_norm,
+        epsilon,
+    )
+    value = layer.value.apply(normed).reshape(
+        [count, sizes.cache_heads, sizes.head_width]
+    )
+    keys = tensor.write_pages(cache.keys.pop(0), turns.rotate(key, positions), table)
+    values = tensor.write_pages(cache.values.pop(0), value, table)
+    mixed = tensor.paged_attention(turns.rotate(query, positions), keys, values, table)
+    cache.keys.append(keys)
+    cache.values.append(values)
+    attended = hidden + layer.output.apply(
+        mixed.reshape([count, sizes.heads * sizes.head_width])
+    )
+    inner = tensor.rms_norm(attended, layer.before_inner, epsilon)
+    gate = layer.gate.apply(inner)
+    opened = gate * gate.sigmoid() * layer.up.apply(inner)
+    return attended + layer.down.apply(opened)
+
+
+@trusted(
+    "the runtime checks the shape of every tensor. The verifier does not model what the parts of a model hold"
+)
 public def hidden_rows(
     model: Model,
     cache: mut Cache,
     tokens: Tensor[int64],
     positions: Tensor[int64],
     table: PageTable,
+    taps: list[int64],
+    tapped: mut list[Tensor[bfloat16]],
 ) -> Tensor[bfloat16]:
     """The last hidden row of each token of a step. The keys and values of
-    the tokens are written to `cache`."""
+    the tokens are written to `cache`. The hidden rows after as many layers
+    as each number of `taps` says are added to `tapped`."""
     ensures result.shape() == [tokens.len(), model.config.hidden]
-    count = tokens.len()
     sizes = model.config
-    epsilon = sizes.norm_epsilon
-    mut hidden = model.embedding.index_select(0, tokens)
+    mut hidden = model.embedding.rows(tokens)
     for at in range(len(model.layers)):
         view layer = model.layers[at]
-        normed = tensor.rms_norm(hidden, layer.before_attention, epsilon)
-        query = heads_of(
-            layer.query.apply(normed),
-            count,
-            sizes.heads,
-            sizes.head_width,
-            layer.query_norm,
-            epsilon,
-        )
-        key = heads_of(
-            layer.key.apply(normed),
-            count,
-            sizes.cache_heads,
-            sizes.head_width,
-            layer.key_norm,
-            epsilon,
-        )
-        value = layer.value.apply(normed).reshape(
-            [count, sizes.cache_heads, sizes.head_width]
-        )
-        # The first cache of the lists is this layer's. It goes to their end
-        # again, so after the last layer they are in order.
-        keys = tensor.write_pages(
-            cache.keys.pop(0),
-            model.turns.rotate(key, positions),
+        normed = tensor.rms_norm(hidden, layer.before_attention, sizes.norm_epsilon)
+        hidden = run_layer(
+            layer,
+            sizes,
+            model.turns,
+            cache,
+            hidden,
+            normed,
+            positions,
             table,
         )
-        values = tensor.write_pages(cache.values.pop(0), value, table)
-        mixed = tensor.paged_attention(
-            model.turns.rotate(query, positions),
-            keys,
-            values,
-            table,
-        )
-        cache.keys.append(keys)
-        cache.values.append(values)
-        attended = hidden + layer.output.apply(
-            mixed.reshape([count, sizes.heads * sizes.head_width])
-        )
-        inner = tensor.rms_norm(attended, layer.before_inner, epsilon)
-        gate = layer.gate.apply(inner)
-        opened = gate * gate.sigmoid() * layer.up.apply(inner)
-        hidden = attended + layer.down.apply(opened)
+        if at + 1 in taps:
+            tapped.append(hidden.clone())
     return hidden
 
 
@@ -170,37 +227,77 @@ public def scores_of(model: Model, hidden: Tensor[bfloat16]) -> Tensor[bfloat16]
     return model.scores.apply(normed)
 
 
-class Files:
+def gguf_name(name: str) -> str:
+    """What a GGUF file calls the tensor that Hugging Face calls `name`."""
+    mut found = name.clone()
+    for (theirs, ours) in [
+        ("model.embed_tokens", "token_embd"),
+        ("model.norm", "output_norm"),
+        ("lm_head", "output"),
+        ("model.layers", "blk"),
+        ("self_attn.o_proj", "attn_output"),
+        ("self_attn.", "attn_"),
+        ("input_layernorm", "attn_norm"),
+        ("post_attention_layernorm", "ffn_norm"),
+        ("mlp.", "ffn_"),
+        ("_proj", ""),
+    ]:
+        found = found.replace(theirs, ours)
+    return found
+
+
+public class Files:
     """Which file holds each tensor of a model."""
 
-    folder: str
+    public folder: str
     # Empty when one file holds them all.
-    places: dict[str, str]
-    device: Device
+    public places: dict[str, str]
+    public device: Device
+    # Whether `folder` is one GGUF file and not a folder.
+    public gguf: bool
 
-    def load(self, name: str) -> Result[Tensor[bfloat16], str]:
-        ensures match result:
-            case Ok(_): true
-            case Err(message): message != ""
-        mut file = "model.safetensors"
+    def path(self, name: str) -> str:
+        """The file that holds the tensor `name`."""
+        if self.gguf:
+            return self.folder.clone()
         match self.places.get(name):
             case Lookup.Found(place):
-                file = place.clone()
+                return f"{self.folder}/{place}"
             case Lookup.Missing:
-                pass
-        return tensor.load_bfloat16(f"{self.folder}/{file}", name, self.device)
+                return f"{self.folder}/model.safetensors"
 
-    def weight(self, name: str) -> Result[Weight, str]:
+    public def load(self, name: str) -> Result[Tensor[bfloat16], str]:
         ensures match result:
             case Ok(_): true
             case Err(message): message != ""
-        return Result.Ok(Weight(matrix=try self.load(name)))
+        named = gguf_name(name) if self.gguf else name.clone()
+        return tensor.load_bfloat16(self.path(name), named, self.device)
 
-    def layer(self, at: int64, scaled_heads: bool) -> Result[Layer, str]:
+    public def load_ids(self, name: str) -> Result[Tensor[int64], str]:
         ensures match result:
             case Ok(_): true
             case Err(message): message != ""
-        name = f"model.layers.{at}"
+        return tensor.load_int64(self.path(name), name, self.device)
+
+    public def weight(self, name: str) -> Result[Weight, str]:
+        ensures match result:
+            case Ok(_): true
+            case Err(message): message != ""
+        if self.gguf:
+            match own tensor.load_packed(self.path(name), gguf_name(name), self.device):
+                case Result.Ok(packed):
+                    # The matrix only says which dtype a row has.
+                    nothing = Tensor[bfloat16].zeros([1], self.device)
+                    return Result.Ok(Weight(matrix=nothing, packed=packed))
+                case Result.Err(_):
+                    # A GGUF file can hold some matrices as floats.
+                    pass
+        return Result.Ok(Weight(matrix=try self.load(name), packed=None))
+
+    public def layer(self, name: str, scaled_heads: bool) -> Result[Layer, str]:
+        ensures match result:
+            case Ok(_): true
+            case Err(message): message != ""
         mut query_norm: Tensor[bfloat16] | None = None
         mut key_norm: Tensor[bfloat16] | None = None
         if scaled_heads:
@@ -243,13 +340,25 @@ def places_of(folder: str) -> dict[str, str]:
     return places
 
 
+public def files_of(folder: str, device: Device) -> Files:
+    """The files of the model in `folder`, or one GGUF file."""
+    ensures result.folder == folder and result.device == device
+    gguf = folder.ends_with(".gguf")
+    return Files(
+        folder=folder.clone(),
+        places=dict[str, str]() if gguf else places_of(folder),
+        device=device,
+        gguf=gguf,
+    )
+
+
 public def load_model(
     folder: str,
     longest_context: int64,
     device: Device,
 ) -> Result[Model, str]:
-    """The model whose files are in `folder`, for texts of up to
-    `longest_context` tokens."""
+    """The model whose Hugging Face files are in `folder`, or the one in the
+    GGUF file `folder`, for texts of up to `longest_context` tokens."""
     requires 1 <= longest_context and longest_context <= 0x1000000
     ensures match result:
         case Ok(_): true
@@ -259,12 +368,16 @@ public def load_model(
         return Result.Err(
             f"the engine runs qwen3 and llama models, and this one is `{sizes.family}`"
         )
-    files = Files(folder=folder.clone(), places=places_of(folder), device=device)
+    if folder.ends_with(".gguf") and sizes.family == "llama":
+        # These files hold the heads of Llama's queries and keys in another
+        # order.
+        return Result.Err("the engine runs llama models from Hugging Face files only")
+    files = files_of(folder, device)
     mut layers = list[Layer]()
     for at in range(sizes.layers):
-        layers.append(try files.layer(at, sizes.family == "qwen3"))
-    embedding = try files.load("model.embed_tokens.weight")
-    mut scores = Weight(matrix=embedding.clone())
+        layers.append(try files.layer(f"model.layers.{at}", sizes.family == "qwen3"))
+    embedding = try files.weight("model.embed_tokens.weight")
+    mut scores = embedding.clone()
     if not sizes.tied:
         scores = try files.weight("lm_head.weight")
     final_norm = try files.load("model.norm.weight")

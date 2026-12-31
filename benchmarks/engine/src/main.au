@@ -1,13 +1,17 @@
 """Checks and times the inference engine on a real model, without a server.
 
-Run it with a model folder, then `gpu` for the GPU, then `check` or `speed`.
+Run it with a model folder or a GGUF file, then `gpu` for the GPU, then `check` or `speed`.
 `check` picks 24 tokens after three texts and compares them with the tokens
 of Hugging Face `transformers` for Qwen3-0.6B. `speed` runs 1 to 128 texts at
-once and prints how fast they grow."""
+once and prints how fast they grow, and `speed=8x512` runs 8 texts of 512
+tokens. `tokens` prints 24 tokens after each
+text of `check`, for any model that shares its words. `guess=<folder>` grows each text of
+`check` alone, first plainly and then with the EAGLE-3 draft model in that
+folder, and compares the tokens and the times."""
 import inference.engine
 import sys
 from inference.engine import Settings
-from inference.step import Runner, Sampling, Step
+from inference.step import Draft, Runner, Sampling, Step
 from tensor import Device
 
 
@@ -153,6 +157,7 @@ def step_of(
     positions: own list[int64],
     wanted: own list[int64],
     carried: int64,
+    guessed: int64 = 0,
 ) -> Step:
     count = len(wanted)
     return Step(
@@ -167,6 +172,8 @@ def step_of(
         row_count=shape.rows,
         pages_per_row=shape.pages_per_row,
         carried=carried,
+        drafts=list[Draft](),
+        guessed=guessed,
     )
 
 
@@ -180,6 +187,9 @@ def check(folder: str, device: Device) -> Result[None, str]:
         token_sizes=[3, 32],
         wanted_sizes=[3],
         row_count=3,
+        draft=None,
+        guesses=0,
+        draft_sizes=list[int64](),
     )
     mut runner = try inference.engine.make_engine(folder, settings, device)
     shape = Shape(vocabulary=runner.limits().vocabulary, rows=3, pages_per_row=16)
@@ -241,6 +251,9 @@ def speed(
         token_sizes=[at_once, 512],
         wanted_sizes=[at_once],
         row_count=at_once,
+        draft=None,
+        guesses=0,
+        draft_sizes=list[int64](),
     )
     start = sys.monotonic_time_ms()
     mut runner = try inference.engine.make_engine(folder, settings, device)
@@ -309,10 +322,95 @@ def speed(
     return Result.Ok(None)
 
 
+def grown(
+    folder: str,
+    helper: str | None,
+    device: Device,
+    text: list[int64],
+    count: int64,
+) -> Result[list[int64], str]:
+    """The `count` tokens after `text`, alone on the device."""
+    each = 0 if helper is None else 3
+    mut settings = Settings(
+        page_count=32,
+        page_tokens=16,
+        longest_context=512,
+        token_sizes=[1 + each, 32],
+        wanted_sizes=[1 + each],
+        row_count=1,
+        draft=None,
+        guesses=each,
+        draft_sizes=list[int64](),
+    )
+    if helper is not None:
+        settings.draft = helper.clone()
+        settings.draft_sizes = [1]
+    mut runner = try inference.engine.make_engine(folder, settings, device)
+    shape = Shape(vocabulary=runner.limits().vocabulary, rows=1, pages_per_row=32)
+    length = len(text)
+    try runner.begin(
+        step_of(
+            shape,
+            [text[at] if at < length else 0 for at in range(32)],
+            [0 if at < length else -1 for at in range(32)],
+            [at if at < length else 0 for at in range(32)],
+            [length - 1 for _ in range(1 + each)],
+            0,
+        )
+    )
+    mut made = [(try runner.finish())[0]]
+    mut kept = 0
+    mut rounds = 0
+    start = sys.monotonic_time_ms()
+    while len(made) < count:
+        end = length + len(made) - 1
+        mut step = step_of(
+            shape,
+            [made[len(made) - 1] if at == 0 else -at for at in range(1 + each)],
+            [0 for _ in range(1 + each)],
+            [end + at for at in range(1 + each)],
+            [at for at in range(1 + each)],
+            0,
+            each,
+        )
+        if each > 0:
+            step.drafts = [Draft(row=0, place=kept, position=end - 1)]
+        try runner.begin(step)
+        found = try runner.finish()
+        kept = 0
+        made.append(found[0])
+        while kept < each and found[1 + each + kept] == found[kept]:
+            kept += 1
+            made.append(found[kept])
+        rounds += 1
+    spent = max(1, sys.monotonic_time_ms() - start)
+    print(
+        f"{'plain' if each == 0 else 'guess'}: {(len(made) - 1) * 1000 // spent} tokens/s, {(len(made) - 1) as float64 / max(1, rounds) as float64} tokens a step, {spent as float64 / max(1, rounds) as float64} ms a step, {runner.compiles()} kernels compiled late"
+    )
+    while len(made) > count:
+        _ = made.pop()
+    return Result.Ok(made)
+
+
+def guess(folder: str, helper: str, device: Device) -> Result[None, str]:
+    """Checks that a draft model changes the time and not the tokens."""
+    count = 256 if device.is_gpu() else 6
+    for (at, text) in enumerate(texts()):
+        plain = try grown(folder, None, device, text.tokens, count)
+        guessed = try grown(folder, helper, device, text.tokens, count)
+        mut same = 0
+        while same < count and plain[same] == guessed[same]:
+            same += 1
+        print(f"text {at}: the first {same} of {count} tokens are the same")
+        if not device.is_gpu():
+            break
+    return Result.Ok(None)
+
+
 def main() -> int32:
     args = sys.args()
     if len(args) < 2:
-        print("usage: engine <model folder> [gpu] check|speed")
+        print("usage: engine <model folder or GGUF file> [gpu] check|tokens|speed|speed=<texts>x<tokens>|guess=<draft folder>")
         return 2
     mut device = Device.cpu()
     if "gpu" in args:
@@ -329,12 +427,40 @@ def main() -> int32:
             case Result.Err(problem):
                 print(problem)
                 failed = true
-    if "speed" in args:
-        for (at_once, context) in [(1, 512), (8, 512), (32, 512), (128, 256)]:
-            match speed(folder, device, at_once, context):
+    for arg in args:
+        if arg.starts_with("guess="):
+            match guess(folder, arg[6:], device):
                 case Result.Ok(_):
                     pass
                 case Result.Err(problem):
                     print(problem)
                     failed = true
+    if "tokens" in args:
+        for text in texts():
+            match grown(folder, None, device, text.tokens, 24):
+                case Result.Ok(made):
+                    print(f"{made}")
+                case Result.Err(problem):
+                    print(problem)
+                    failed = true
+    mut shapes = list[(int64, int64)]()
+    if "speed" in args:
+        shapes = [(1, 512), (8, 512), (32, 512), (128, 256)]
+    for arg in args:
+        if arg.starts_with("speed="):
+            sizes = arg[6:].split("x")
+            if len(sizes) == 2:
+                match (parse_int64(sizes[0]), parse_int64(sizes[1])):
+                    case (Result.Ok(at_once), Result.Ok(context)):
+                        shapes.append((at_once, context))
+                    case _:
+                        print(f"{arg} is not a number of texts and a number of tokens")
+                        failed = true
+    for (at_once, context) in shapes:
+        match speed(folder, device, at_once, context):
+            case Result.Ok(_):
+                pass
+            case Result.Err(problem):
+                print(problem)
+                failed = true
     return 1 if failed else 0

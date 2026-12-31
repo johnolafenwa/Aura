@@ -979,14 +979,21 @@ fn the_inference_engine_picks_the_reference_tokens() {
         .expect("the tests should start");
     let printed = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success() && printed.contains("3 passed; 0 failed"),
+        output.status.success() && printed.contains("6 passed; 0 failed"),
         "{printed}{}",
         String::from_utf8_lossy(&output.stderr)
     );
     let solver = Command::new("z3").arg("--version").output().is_ok();
     if solver {
         let output = Command::new(aura_bin())
-            .args(["verify", "--strict", "src/engine.au", "src/config.au"])
+            .args([
+                "verify",
+                "--strict",
+                "src/config.au",
+                "src/draft.au",
+                "src/engine.au",
+                "src/model.au",
+            ])
             .current_dir(&package)
             .output()
             .expect("the proof should start");

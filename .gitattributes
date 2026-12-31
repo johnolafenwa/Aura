@@ -1,3 +1,4 @@
 # Sources and test fixtures are compared byte for byte, so every checkout
 # keeps the line endings the repository stores.
 * text=auto eol=lf
+*.gguf binary

@@ -17,6 +17,8 @@ Last updated: 2026-12-31
 - Done: `bfloat16`, paged cache and attention, sampling on the device, work
   that starts without waiting, Qwen3 and Llama models. ADR-0360 to ADR-0364,
   checkpoint 110. [Work note](2026-12-31-inference-core.md)
+- Built, waiting for the scheduler: an EAGLE-3 draft model that guesses the
+  next tokens, ADR-0379.
 - Remaining: the first run on an NVIDIA GPU, and its speed.
 
 ## Inference engine on Apple GPUs (in progress)

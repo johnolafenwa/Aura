@@ -22,6 +22,29 @@ run on a GPU yet**, so no speed is known.
 
 The design is in [checkpoint 110](../architecture_docs/110-inference-core-design-checkpoint.md).
 
+## Guessing Ahead
+
+`src/draft.au` runs an EAGLE-3 draft model (ADR-0379). On a made-up model of
+seven layers its guesses equal those of a PyTorch version in all ten rounds,
+for two texts that share every step, one with an accepted guess. The
+published draft model for Qwen3-8B has not run yet, so nothing is known about
+its speed or how often it is right.
+
+## Packed Weights
+
+`load_model` takes a GGUF file in place of a folder, and `Weight` then keeps a
+`PackedTensor`. Qwen3-0.6B in `Q4_K_M` was compared with `transformers`, which
+unpacks the same file to `float32`. Of 72 tokens, 70 are the reference's best
+token after the same text. The other two are its second, by 0.036 and 0.051.
+`transformers` multiplies `bfloat16` by `bfloat16` here, and the packed
+product adds in `float32`, so ties fall differently.
+
+Llama GGUF files are refused: they keep the query and key heads in another
+order, and the stretched rates as a tensor.
+
+`tests/data/tiny.gguf` is a made-up Qwen3 model with `Q8_0` and `Q4_0`
+matrices, written with llama.cpp's `gguf` package.
+
 ## Proofs
 
 `aura verify --std tensor --strict` proves 406 of 406 checks. The package is

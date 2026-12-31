@@ -75,7 +75,14 @@ def integer(fields: dict[str, json.Value], name: str) -> int64 | None:
             return None
 
 
-def integer_or(fields: dict[str, json.Value], name: str, otherwise: int64) -> int64:
+public def integer_or(
+    fields: dict[str, json.Value],
+    name: str,
+    otherwise: int64,
+) -> int64:
+    ensures name in fields or result == otherwise
+    if name not in fields:
+        return otherwise
     value = integer(fields, name)
     if value is None:
         return otherwise
@@ -106,8 +113,11 @@ def number(fields: dict[str, json.Value], name: str, otherwise: float64) -> floa
             return otherwise
 
 
-def integers(fields: dict[str, json.Value], name: str) -> list[int64]:
+public def integers(fields: dict[str, json.Value], name: str) -> list[int64]:
     """One integer or a list of them."""
+    ensures name in fields or len(result) == 0
+    if name not in fields:
+        return list[int64]()
     mut found = list[int64]()
     match fields.get(name):
         case Lookup.Found(json.Value.Int(value)):
@@ -167,12 +177,116 @@ def rope_base_of(fields: dict[str, json.Value]) -> float64:
             return number(fields, "rope_theta", 10000.0)
 
 
-public def read_config(folder: str) -> Result[Config, str]:
-    """The sizes of the model whose files are in `folder`."""
+def gguf_size(path: str, key: str) -> Result[int64, str]:
+    """A size that the model cannot work without, from a GGUF file."""
+    ensures match result:
+        case Ok(value): 1 <= value and value <= 0x1000000
+        case Err(message): message != ""
+    values = try tensor.gguf_ints(path, key)
+    if len(values) != 1 or values[0] < 1 or values[0] > 0x1000000:
+        return Result.Err(f"{path} needs a size for `{key}`")
+    return Result.Ok(values[0])
+
+
+def gguf_number(path: str, key: str, otherwise: float64) -> float64:
+    match tensor.gguf_floats(path, key):
+        case Result.Ok(values):
+            if len(values) == 1:
+                return values[0]
+            return otherwise
+        case Result.Err(_):
+            return otherwise
+
+
+def read_gguf(path: str) -> Result[Config, str]:
+    """The sizes of the model in a GGUF file."""
     ensures match result:
         case Ok(_): true
         case Err(message): message != ""
+    families = try tensor.gguf_strings(path, "general.architecture")
+    if len(families) != 1:
+        return Result.Err(f"{path} does not name one kind of model")
+    family = families[0].clone()
+    hidden = try gguf_size(path, f"{family}.embedding_length")
+    heads = try gguf_size(path, f"{family}.attention.head_count")
+    cache_heads = try gguf_size(path, f"{family}.attention.head_count_kv")
+    mut head_width = hidden // heads
+    match gguf_size(path, f"{family}.attention.key_length"):
+        case Result.Ok(width):
+            head_width = width
+        case Result.Err(_):
+            pass
+    if heads > 65536 or cache_heads > heads or heads % cache_heads != 0:
+        return Result.Err(f"{path} has heads that do not share out evenly")
+    if head_width < 2 or head_width > 65536 or head_width % 2 != 0:
+        return Result.Err(f"{path} needs heads of an even width")
+    rope_base = gguf_number(path, f"{family}.rope.freq_base", 10000.0)
+    if not (rope_base >= 1.0):
+        return Result.Err(f"{path} needs a rope base of at least 1")
+    words = try tensor.gguf_strings(path, "tokenizer.ggml.tokens")
+    if len(words) < 1 or len(words) > 0x1000000:
+        return Result.Err(f"{path} has no words")
+    mut ends = list[int64]()
+    for key in ["eos_token_id", "eot_token_id", "eom_token_id"]:
+        match own tensor.gguf_ints(path, f"tokenizer.ggml.{key}"):
+            case Result.Ok(found):
+                ends.extend(found)
+            case Result.Err(_):
+                pass
+    # A model without a matrix for the scores uses its embedding.
+    mut tied = true
+    for name in try tensor.weight_names(path):
+        if name == "output.weight":
+            tied = false
+    return Result.Ok(
+        Config(
+            vocabulary=len(words),
+            hidden=hidden,
+            inner=try gguf_size(path, f"{family}.feed_forward_length"),
+            layers=try gguf_size(path, f"{family}.block_count"),
+            heads=heads,
+            cache_heads=cache_heads,
+            head_width=head_width,
+            longest_context=try gguf_size(path, f"{family}.context_length"),
+            rope_base=rope_base,
+            stretch=None,
+            norm_epsilon=gguf_number(
+                path,
+                f"{family}.attention.layer_norm_rms_epsilon",
+                0.000001,
+            ),
+            tied=tied,
+            ends=ends,
+            family=family,
+        )
+    )
+
+
+public def read_config(folder: str) -> Result[Config, str]:
+    """The sizes of the model whose files are in `folder`, or that the GGUF
+    file `folder` holds."""
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
+    if folder.ends_with(".gguf"):
+        return read_gguf(folder)
     fields = try read_object(f"{folder}/config.json")
+    mut sizes = try config_of(fields)
+    match read_object(f"{folder}/generation_config.json"):
+        case Result.Ok(more):
+            found = integers(more, "eos_token_id")
+            if len(found) > 0:
+                sizes.ends = found
+        case Result.Err(_):
+            pass
+    return Result.Ok(sizes)
+
+
+public def config_of(fields: dict[str, json.Value]) -> Result[Config, str]:
+    """The sizes in the members of a `config.json`."""
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
     mut family = ""
     match fields.get("model_type"):
         case Lookup.Found(json.Value.String(name)):
@@ -190,14 +304,7 @@ public def read_config(folder: str) -> Result[Config, str]:
     rope_base = rope_base_of(fields)
     if not (rope_base >= 1.0):
         return Result.Err("config.json needs a `rope_theta` of at least 1")
-    mut ends = integers(fields, "eos_token_id")
-    match read_object(f"{folder}/generation_config.json"):
-        case Result.Ok(more):
-            found = integers(more, "eos_token_id")
-            if len(found) > 0:
-                ends = found
-        case Result.Err(_):
-            pass
+    ends = integers(fields, "eos_token_id")
     mut tied = false
     match fields.get("tie_word_embeddings"):
         case Lookup.Found(json.Value.Bool(value)):
