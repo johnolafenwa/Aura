@@ -1,0 +1,37 @@
+# Reads computed properties of objects in a list.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Box:
+    width: int64
+    height: int64
+
+    @property
+    def area(self) -> int64:
+        return self.width * self.height
+
+    @property
+    def is_wide(self) -> bool:
+        return self.width > self.height
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 29
+    mut boxes: list[Box] = []
+    for _ in range(n):
+        seed = step(seed)
+        boxes.append(Box(width=seed % 100, height=seed // 256 % 100))
+    mut wide = 0
+    mut area = 0
+    for _ in range(5):
+        for box in boxes:
+            if box.is_wide:
+                wide += 1
+                area += box.area
+    print(f"object_property_reads n={n} wide={wide} area={area}")

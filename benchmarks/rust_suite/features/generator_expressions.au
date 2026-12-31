@@ -1,0 +1,24 @@
+# Reduces lists with generator expressions.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 11
+    mut values: list[int64] = []
+    for _ in range(n):
+        seed = step(seed)
+        values.append(seed % 10000)
+    limit = 5000
+    squares = sum(value * value for value in values)
+    top = max(value % 997 for value in values if value < limit)
+    has = any(value == 10001 for value in values)
+    small = sum(1 for value in values if value < limit)
+    print(
+        f"generator_expressions n={n} squares={squares} top={top} has={has} small={small}"
+    )

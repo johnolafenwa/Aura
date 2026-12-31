@@ -1,0 +1,35 @@
+# Runs a list of rules, each an object that holds a function.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Rule:
+    name: str
+    matches: def(int64) -> bool
+    points: int64
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut rules: list[Rule] = []
+    for i in range(6):
+        limit = i * 150
+        rules.append(
+            Rule(name=f"over{limit}", matches=lambda value: value > limit, points=i + 1)
+        )
+    rules.append(Rule(name="even", matches=lambda value: value % 2 == 0, points=10))
+    mut seed = 11
+    mut score = 0
+    mut letters = 0
+    for _ in range(n):
+        seed = step(seed)
+        value = seed % 1000
+        for rule in rules:
+            if rule.matches(value):
+                score += rule.points
+                letters += rule.name.byte_len()
+    print(f"closure_in_object n={n} score={score} letters={letters}")

@@ -1,0 +1,40 @@
+# Sorts a list in place with quicksort on spans.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+def quicksort(values: mut Span[int64]):
+    if len(values) < 2:
+        return
+    middle = len(values) // 2
+    values.swap(0, middle)
+    pivot = values[0]
+    mut split = 0
+    for i in range(1, len(values)):
+        if values[i] < pivot:
+            split += 1
+            values.swap(i, split)
+    values.swap(0, split)
+    quicksort(values[:split])
+    quicksort(values[split + 1:])
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 11
+    mut values: list[int64] = []
+    for _ in range(n):
+        seed = step(seed)
+        values.append(seed)
+    quicksort(values)
+    mut check = 0
+    mut wrong = 0
+    for i in range(1, n):
+        if values[i] < values[i - 1]:
+            wrong += 1
+        check = (check * 31 + values[i] % 1000) % 1000000007
+    print(f"span_recursive_sort n={n} wrong={wrong} check={check}")

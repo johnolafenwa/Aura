@@ -1,0 +1,26 @@
+# Sorts each short list inside a longer list.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 17
+    mut rows: list[list[int64]] = []
+    for i in range(n):
+        mut row: list[int64] = []
+        for k in range(24):
+            seed = step(seed)
+            row.append(seed % 1000)
+        rows.append(row)
+    for row in mut rows:
+        row.sort()
+    mut middle = 0
+    for row in rows:
+        middle += row[12]
+    backwards = [sorted(row, reverse=true)[0] for row in rows]
+    print(f"sort_nested_lists n={n} middle={middle} top={sum(backwards)}")

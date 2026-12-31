@@ -1,0 +1,43 @@
+# Keeps pairs of a copy object and a number in a list.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+copy class Span2:
+    start: int64
+    end: int64
+
+    def overlaps(self, other: Span2) -> bool:
+        return self.start < other.end and other.start < self.end
+
+
+def widest(rows: list[(Span2, int64)]) -> (Span2, int64):
+    mut best = rows[0]
+    for row in rows:
+        if row[0].end - row[0].start > best[0].end - best[0].start:
+            best = row
+    return best
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 59
+    mut rows: list[(Span2, int64)] = []
+    for i in range(n):
+        seed = step(seed)
+        start = seed % 10000
+        rows.append((Span2(start=start, end=start + seed // 64 % 500), i))
+    mut meets = 0
+    mut last = Span2(start=0, end=10000)
+    for span, number in rows:
+        if span.overlaps(last):
+            meets += number % 10
+        last = span
+    best, number = widest(rows)
+    print(
+        f"copy_nested_in_tuple n={n} meets={meets} best={best.start}-{best.end} at={number}"
+    )

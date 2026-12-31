@@ -1,0 +1,25 @@
+# Loops over numbers made by a generator.
+import sys
+from iter import Generator
+
+
+def collatz(start: int64) -> Generator[int64]:
+    mut value = start
+    while value != 1:
+        yield value
+        if value % 2 == 0:
+            value = value // 2
+        else:
+            value = value * 3 + 1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut steps = 0
+    mut total = 0
+    for start in range(1, n // 100 + 2):
+        for value in collatz(start):
+            steps += 1
+            total += value % 1000
+    print(f"generator_simple_loop n={n} steps={steps} total={total}")

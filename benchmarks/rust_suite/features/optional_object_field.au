@@ -1,0 +1,46 @@
+# Reads and replaces an optional object held by another object.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Badge:
+    code: int64
+    label: str
+
+
+class Worker:
+    name: str
+    badge: Badge | None
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut workers: list[Worker] = []
+    for i in range(n // 5 + 1):
+        workers.append(Worker(name=f"w{i}", badge=None))
+    mut seed = 13
+    for _ in range(n):
+        seed = step(seed)
+        at = seed % len(workers)
+        if seed % 3 == 0:
+            workers[at].badge = None
+        else:
+            workers[at].badge = Badge(code=seed % 1000, label=f"L{seed % 7}")
+    mut codes = 0
+    mut letters = 0
+    mut without = 0
+    for _ in range(10):
+        for worker in workers:
+            view badge = worker.badge
+            if badge is None:
+                without += 1
+            else:
+                codes += badge.code
+                letters += badge.label.byte_len() + worker.name.byte_len()
+    print(
+        f"optional_object_field n={n} codes={codes} letters={letters} without={without}"
+    )

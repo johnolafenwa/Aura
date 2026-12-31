@@ -1,0 +1,15 @@
+# Builds two dictionaries with comprehensions and merges them.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut merged = {i: i * i % 1000 for i in range(n)}
+    extra = {i * 2: i % 77 for i in range(n) if i % 3 != 0}
+    merged.update(extra)
+    total = sum(merged.values())
+    big = [key for key, value in merged.items() if value > 500]
+    print(
+        f"dict_comprehension_merge n={n} keys={len(merged)} total={total} big={len(big)} last={sum(big)}"
+    )

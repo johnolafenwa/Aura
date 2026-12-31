@@ -1,0 +1,25 @@
+# Updates a block of numbers three lists deep.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut block: list[list[list[float64]]] = []
+    for i in range(n):
+        mut plane: list[list[float64]] = []
+        for j in range(16):
+            plane.append([(i * j + k).to_float() for k in range(32)])
+        block.append(plane)
+    for round in range(20):
+        for i in range(n):
+            for j in range(16):
+                for k in range(32):
+                    old = block[i][j][k]
+                    block[i][j][k] = old * 0.5 + (round + k).to_float()
+    mut total = 0.0
+    for plane in block:
+        for row in plane:
+            for value in row:
+                total += value
+    print(f"list_three_deep n={n} total={total:.4f}")

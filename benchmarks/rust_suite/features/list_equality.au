@@ -1,0 +1,21 @@
+# Compares lists of numbers and of texts with ==.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut rows: list[list[int64]] = []
+    mut texts: list[list[str]] = []
+    for i in range(n):
+        rows.append([(i % 7) * k % 5 for k in range(20)])
+        texts.append([f"t{i % 5}", "same", f"u{i % 3}"])
+    mut same = 0
+    mut alike = 0
+    for gap in range(1, 21):
+        for i in range(n - gap):
+            if rows[i] == rows[i + gap]:
+                same += 1
+            if texts[i] == texts[i + gap]:
+                alike += 1
+    print(f"list_equality n={n} same={same} alike={alike}")

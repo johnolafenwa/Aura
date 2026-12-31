@@ -1,0 +1,25 @@
+# Walks two generators together and counts positions.
+import sys
+from iter import Generator
+
+
+def ups(count: int64) -> Generator[int64]:
+    for i in range(count):
+        yield i % 97
+
+
+def downs(count: int64) -> Generator[int64]:
+    for i in range(count):
+        yield (count - i) % 89
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut dot = 0
+    for a, b in zip(ups(n), downs(n)):
+        dot += a * b
+    mut moment = 0
+    for i, a in enumerate(ups(n), start=1):
+        moment += i % 10 * a
+    print(f"iterator_zip_generators n={n} dot={dot} moment={moment}")

@@ -1,0 +1,26 @@
+# Turns rows of scores into probabilities, as a model's last layer does.
+import math
+import sys
+
+
+def softmax(row: mut list[float32]):
+    mut top = row[0]
+    for value in row:
+        top = max(top, value)
+    mut total: float32 = 0.0
+    for value in mut row:
+        value = math.exp((value - top) as float64) as float32
+        total += value
+    for value in mut row:
+        value /= total
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut check = 0.0
+    for i in range(n):
+        mut row = [((i + k * 7) % 23) as float32 / 5.0 for k in range(64)]
+        softmax(row)
+        check += row[i % 64] as float64
+    print(f"float_softmax n={n} check={check:.4f}")

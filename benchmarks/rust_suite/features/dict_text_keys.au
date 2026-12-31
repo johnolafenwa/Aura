@@ -1,0 +1,19 @@
+# Builds text keys with f-strings and looks them up again.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut ages: dict[str, int64] = {}
+    for i in range(n):
+        ages[f"user-{i * 7 % n}"] = i
+    mut total = 0
+    mut missing = 0
+    for i in range(n * 2):
+        key = f"user-{i}"
+        if key in ages:
+            total += ages[key]
+        else:
+            missing += 1
+    print(f"dict_text_keys n={n} users={len(ages)} total={total} missing={missing}")

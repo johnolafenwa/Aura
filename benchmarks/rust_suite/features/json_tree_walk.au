@@ -1,0 +1,40 @@
+# Reads JSON text and adds up the numbers in the tree.
+import json
+import sys
+
+
+def total(value: json.Value) -> float64:
+    match value:
+        case json.Value.Int(number):
+            return number.to_float()
+        case json.Value.Float(number):
+            return number
+        case json.Value.Array(items):
+            mut sum_all = 0.0
+            for item in items:
+                sum_all += total(item)
+            return sum_all
+        case json.Value.Object(fields):
+            mut sum_all = 0.0
+            for name, item in fields.items():
+                sum_all += total(item) + name.byte_len().to_float()
+            return sum_all
+        case _:
+            return 1.0
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    parts = [
+        f"{{\"id\": {i}, \"score\": {(i % 9).to_float() / 4.0 + 0.125}, \"tags\": [\"a\", \"b{i % 5}\"], \"ok\": true}}" for i in range(
+            n
+        )
+    ]
+    text = "[" + ",".join(parts) + "]"
+    answer = match json.parse(text):
+        case Result.Ok(value):
+            total(value)
+        case Result.Err(_):
+            -1.0
+    print(f"json_tree_walk n={n} bytes={text.byte_len()} total={answer:.3f}")

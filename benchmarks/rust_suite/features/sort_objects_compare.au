@@ -1,0 +1,35 @@
+# Sorts objects with a comparison of two fields.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Match:
+    points: int64
+    goals: int64
+    team: str
+
+
+def better(a: Match, b: Match) -> int64:
+    if a.points != b.points:
+        return b.points - a.points
+    return b.goals - a.goals
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 11
+    mut table: list[Match] = []
+    for i in range(n):
+        seed = step(seed)
+        table.append(Match(points=seed % 50, goals=seed // 64 % 100, team=f"t{i}"))
+    table.sort(compare=better)
+    mut check = 0
+    for i, row in enumerate(table):
+        check = (
+            check * 31 + row.points * i + row.goals + row.team.byte_len()
+        ) % 1000000007
+    print(f"sort_objects_compare n={n} check={check} first={table[0].team}")

@@ -1,0 +1,58 @@
+# Moves particles whose position and speed are objects of their own.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Point:
+    x: float64
+    y: float64
+
+    def add(mut self, other: Point, scale: float64):
+        self.x += other.x * scale
+        self.y += other.y * scale
+
+
+class Particle:
+    place: Point
+    speed: Point
+    hits: int64
+
+    def advance(mut self):
+        self.place.add(self.speed, 0.5)
+        if self.place.x < 0.0 or self.place.x > 100.0:
+            self.speed.x = -self.speed.x
+            self.hits += 1
+        if self.place.y < 0.0 or self.place.y > 100.0:
+            self.speed.y = -self.speed.y
+            self.hits += 1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 7
+    mut particles: list[Particle] = []
+    for _ in range(n):
+        seed = step(seed)
+        particles.append(
+            Particle(
+                place=Point(
+                    x=(seed % 100).to_float(),
+                    y=(seed // 128 % 100).to_float(),
+                ),
+                speed=Point(x=(seed % 7 - 3).to_float(), y=(seed % 5 - 2).to_float()),
+                hits=0,
+            )
+        )
+    for _ in range(10):
+        for particle in mut particles:
+            particle.advance()
+    mut hits = 0
+    mut total = 0.0
+    for particle in particles:
+        hits += particle.hits
+        total += particle.place.x + particle.place.y
+    print(f"object_in_object n={n} hits={hits} total={total:.1f}")

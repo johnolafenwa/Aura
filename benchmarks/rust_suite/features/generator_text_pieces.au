@@ -1,0 +1,24 @@
+# Yields words from lines held by a generator.
+import sys
+from iter import Generator
+
+
+def words(lines: own list[str]) -> Generator[str]:
+    for line in lines:
+        for word in line.split(" "):
+            yield word.clone()
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut lines: list[str] = []
+    for i in range(n // 4 + 1):
+        lines.append(f"alpha b{i} gamma{i % 10} d")
+    mut count = 0
+    mut letters = 0
+    for word in words(lines):
+        count += 1
+        if word.byte_len() > 2:
+            letters += word.byte_len()
+    print(f"generator_text_pieces n={n} words={count} letters={letters}")

@@ -1,0 +1,32 @@
+# Calls small functions that call themselves.
+import sys
+
+
+def paths(row: int64, column: int64) -> int64:
+    if row == 0 or column == 0:
+        return 1
+    return paths(row - 1, column) + paths(row, column - 1)
+
+
+def is_even(value: int64) -> bool:
+    if value == 0:
+        return true
+    return is_odd(value - 1)
+
+
+def is_odd(value: int64) -> bool:
+    if value == 0:
+        return false
+    return is_even(value - 1)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut total = 0
+    mut even = 0
+    for i in range(n):
+        total += paths(4 + i % 3, 5)
+        if is_even(i % 200):
+            even += 1
+    print(f"integer_recursion n={n} total={total} even={even}")

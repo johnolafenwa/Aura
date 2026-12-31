@@ -1,0 +1,24 @@
+# Keeps successes and failures side by side in a list.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut results: list[Result[float64, int64]] = []
+    for i in range(n):
+        if i % 6 == 1:
+            results.append(Result.Err(i % 13))
+        else:
+            results.append(Result.Ok((i % 50).to_float()))
+    mut total = 0.0
+    mut codes = 0
+    for round in range(3):
+        for result in results:
+            match result:
+                case Result.Ok(value):
+                    total += value
+                case Result.Err(code):
+                    codes += code
+    good = len([1 for result in results if result.is_ok()])
+    print(f"result_in_list n={n} total={total:.1f} codes={codes} good={good}")

@@ -1,0 +1,55 @@
+# Keeps numbers in a generic search tree stored in a list.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Leaf[K]:
+    key: K
+    left: int64
+    right: int64
+
+
+class Tree[K]:
+    nodes: list[Leaf[K]]
+
+
+def place[K: Ord[K]](tree: mut Tree[K], key: own K) -> bool:
+    if len(tree.nodes) == 0:
+        tree.nodes.append(Leaf[K](key=key, left=-1, right=-1))
+        return true
+    mut at = 0
+    fresh = len(tree.nodes)
+    while true:
+        if key < tree.nodes[at].key:
+            if tree.nodes[at].left < 0:
+                tree.nodes[at].left = fresh
+                break
+            at = tree.nodes[at].left
+        elif tree.nodes[at].key < key:
+            if tree.nodes[at].right < 0:
+                tree.nodes[at].right = fresh
+                break
+            at = tree.nodes[at].right
+        else:
+            return false
+    tree.nodes.append(Leaf[K](key=key, left=-1, right=-1))
+    return true
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut tree = Tree[int64](nodes=[])
+    mut seed = 23
+    mut fresh = 0
+    for _ in range(n):
+        seed = step(seed)
+        if place(tree, seed % (n * 2)):
+            fresh += 1
+    mut check = 0
+    for node in tree.nodes:
+        check = (check * 31 + node.key + node.left - node.right) % 1000000007
+    print(f"generic_tree_map n={n} fresh={fresh} check={check}")

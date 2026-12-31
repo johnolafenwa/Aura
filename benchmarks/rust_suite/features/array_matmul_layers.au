@@ -1,0 +1,30 @@
+# Multiplies a batch through a list of weight matrices.
+import sys
+
+
+class Net:
+    layers: list[Array[float64]]
+
+    def forward(self, batch: Array[float64]) -> Array[float64]:
+        mut now = batch.clone()
+        for weights in self.layers:
+            now = now.matmul(weights).maximum(0.0)
+        return now
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    size = 48
+    layers = [
+        Array[float64].from_list(
+            [((i * salt) % 9 - 4).to_float() / 32.0 for i in range(size * size)],
+            [size, size],
+        ) for salt in range(5, 8)
+    ]
+    net = Net(layers=layers)
+    mut total = 0.0
+    for i in range(n):
+        batch = Array[float64].full([size, size], (i % 4 + 1).to_float())
+        total += net.forward(batch).sum()
+    print(f"array_matmul_layers n={n} total={total:.4f}")

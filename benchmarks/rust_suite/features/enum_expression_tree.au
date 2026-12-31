@@ -1,0 +1,37 @@
+# Builds a tree of sums and products and works it out.
+import sys
+
+
+enum Expr:
+    Number(int64)
+    Add(indirect Expr, indirect Expr)
+    Multiply(indirect Expr, indirect Expr)
+
+
+def build(low: int64, high: int64) -> Expr:
+    if high - low <= 1:
+        return Expr.Number(low % 7 + 1)
+    middle = (low + high) // 2
+    if (high - low) % 5 == 0:
+        return Expr.Multiply(build(low, middle), build(middle, high))
+    return Expr.Add(build(low, middle), build(middle, high))
+
+
+def evaluate(expr: Expr) -> int64:
+    match expr:
+        case Expr.Number(value):
+            return value
+        case Expr.Add(left, right):
+            return (evaluate(left) + evaluate(right)) % 1000003
+        case Expr.Multiply(left, right):
+            return evaluate(left) * evaluate(right) % 1000003
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    tree = build(0, n)
+    mut total = 0
+    for _ in range(5):
+        total += evaluate(tree)
+    print(f"enum_expression_tree n={n} total={total}")

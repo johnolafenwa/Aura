@@ -1,0 +1,29 @@
+# Keeps the state of a rotating filter in an object.
+import math
+import sys
+
+
+class Filter:
+    phase: float64
+    rate: float64
+    low: float64
+    high: float64
+
+    def step(mut self, sample: float64) -> float64:
+        self.phase += self.rate
+        if self.phase > 6.283185307179586:
+            self.phase -= 6.283185307179586
+        self.low = self.low * 0.9 + sample * 0.1
+        self.high = sample - self.low
+        return self.high * math.sin(self.phase) + self.low * math.cos(self.phase)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut filter = Filter(phase=0.0, rate=0.013, low=0.0, high=0.0)
+    mut energy = 0.0
+    for i in range(n):
+        out = filter.step((i % 100).to_float() / 50.0 - 1.0)
+        energy += out * out
+    print(f"float_waves_in_object n={n} energy={energy:.5f} low={filter.low:.6f}")

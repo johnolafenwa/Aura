@@ -1,0 +1,30 @@
+# Fills an ordered map and asks for the nearest keys.
+import sys
+from collections import SortedMap
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 13
+    mut prices = SortedMap[int64, float64]()
+    for i in range(n):
+        seed = step(seed)
+        prices.set(seed % 1000000, (i % 100).to_float())
+    mut found = 0
+    mut total = 0.0
+    for _ in range(n):
+        seed = step(seed)
+        match prices.floor(seed % 1000000):
+            case Lookup.Found((key, price)):
+                found += key % 10
+                total += price
+            case Lookup.Missing:
+                found += 1
+    print(
+        f"sorted_map_lookups n={n} size={prices.len()} found={found} total={total:.1f}"
+    )

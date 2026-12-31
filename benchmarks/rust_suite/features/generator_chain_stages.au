@@ -1,0 +1,30 @@
+# Feeds one generator into another, three stages long.
+import sys
+from iter import Generator
+
+
+def numbers(count: int64) -> Generator[int64]:
+    for i in range(count):
+        yield i * 37 % 1001
+
+
+def positive(source: own Generator[int64]) -> Generator[int64]:
+    for value in source:
+        if value % 3 != 0:
+            yield value
+
+
+def running(source: own Generator[int64]) -> Generator[int64]:
+    mut total = 0
+    for value in source:
+        total = (total + value) % 100003
+        yield total
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut check = 0
+    for value in running(positive(numbers(n))):
+        check += value % 11
+    print(f"generator_chain_stages n={n} check={check}")

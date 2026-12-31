@@ -1,0 +1,68 @@
+# Runs a small program of enum instructions on a stack.
+import sys
+
+
+enum Op:
+    Push(int64)
+    Load(int64)
+    Store(int64)
+    Add
+    Less
+    JumpIfFalse(int64)
+    Jump(int64)
+    Halt
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    code = [
+        Op.Load(0),
+        Op.Push(n),
+        Op.Less,
+        Op.JumpIfFalse(13),
+        Op.Load(1),
+        Op.Load(0),
+        Op.Add,
+        Op.Store(1),
+        Op.Load(0),
+        Op.Push(1),
+        Op.Add,
+        Op.Store(0),
+        Op.Jump(0),
+        Op.Halt,
+    ]
+    mut stack: list[int64] = []
+    mut slots = [0, 0]
+    mut at = 0
+    mut steps = 0
+    mut running = true
+    while running:
+        steps += 1
+        match code[at]:
+            case Op.Push(value):
+                stack.append(value)
+            case Op.Load(slot):
+                stack.append(slots[slot])
+            case Op.Store(slot):
+                slots[slot] = stack.pop()
+            case Op.Add:
+                right = stack.pop()
+                left = stack.pop()
+                stack.append(left + right)
+            case Op.Less:
+                right = stack.pop()
+                left = stack.pop()
+                if left < right:
+                    stack.append(1)
+                else:
+                    stack.append(0)
+            case Op.JumpIfFalse(target):
+                if stack.pop() == 0:
+                    at = target - 1
+            case Op.Jump(target):
+                at = target - 1
+            case Op.Halt:
+                running = false
+        at += 1
+    print(f"enum_bytecode_loop n={n} total={slots[1]} steps={steps}")

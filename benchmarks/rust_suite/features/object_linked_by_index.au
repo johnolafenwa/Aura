@@ -1,0 +1,31 @@
+# Follows a linked list kept as objects that name the next position.
+import sys
+
+
+class Node:
+    value: int64
+    after: int64 | None
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut nodes: list[Node] = []
+    for i in range(n):
+        nodes.append(Node(value=i * 7 % 1000, after=None))
+    mut at = 0
+    for _ in range(n - 1):
+        other = (at + 7919) % n
+        if other == 0:
+            break
+        nodes[at].after = other
+        at = other
+    mut total = 0
+    mut length = 0
+    for _ in range(4):
+        mut here: int64 | None = 0
+        while here is not None:
+            total += nodes[here].value * (length % 3)
+            length += 1
+            here = nodes[here].after
+    print(f"object_linked_by_index n={n} length={length} total={total}")

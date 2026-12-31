@@ -1,0 +1,30 @@
+# Keeps running state inside a closure.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+def averager() -> Callable[mut def(int64) -> int64]:
+    mut total = 0
+    mut count = 0
+
+    def add(value: int64) -> int64:
+        total += value
+        count += 1
+        return total // count
+
+    return add
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut average = averager()
+    mut seed = 13
+    mut check = 0
+    for _ in range(n):
+        seed = step(seed)
+        check += average(seed % 1000)
+    print(f"closure_mutable_state n={n} check={check} last={average(500)}")

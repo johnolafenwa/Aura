@@ -1,0 +1,34 @@
+# Sorts objects by an order the compiler writes.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Release:
+    major: int64
+    minor: int64
+    name: str
+
+
+impl Ord for Release
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 31
+    mut releases: list[Release] = []
+    for _ in range(n):
+        seed = step(seed)
+        releases.append(
+            Release(major=seed % 20, minor=seed // 32 % 50, name=f"r{seed % 1000}")
+        )
+    releases.sort()
+    mut check = 0
+    for i, release in enumerate(releases):
+        check = (
+            check * 31 + release.major * 7 + release.minor + release.name.byte_len() * i
+        ) % 1000000007
+    print(f"trait_derived_order n={n} check={check} last={releases[-1].name}")

@@ -1,0 +1,33 @@
+# Turns objects into text through their own display method.
+import sys
+
+
+copy class Money:
+    cents: int64
+
+
+class Line:
+    name: str
+    price: Money
+
+
+impl Display for Money:
+    def display(self) -> str:
+        return f"${self.cents // 100}.{self.cents % 100:02}"
+
+
+impl Display for Line:
+    def display(self) -> str:
+        return f"{self.name}: {self.price}"
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut total = 0
+    mut last = ""
+    for i in range(n):
+        line = Line(name=f"item{i % 100}", price=Money(cents=i * 13 % 100000))
+        last = f"[{line}]"
+        total += last.byte_len()
+    print(f"text_print_objects n={n} total={total} last={last}")

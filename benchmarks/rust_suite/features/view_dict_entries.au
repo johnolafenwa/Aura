@@ -1,0 +1,34 @@
+# Changes dictionary values through views.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Series:
+    points: list[float64]
+    peak: float64
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut table: dict[str, Series] = {}
+    names = [f"s{i}" for i in range(50)]
+    for name in names:
+        table[name.clone()] = Series(points=[], peak=0.0)
+    mut seed = 13
+    for i in range(n):
+        seed = step(seed)
+        view mut series = table[names[i % 50]]
+        value = (seed % 1000).to_float()
+        series.points.append(value)
+        series.peak = max(series.peak, value)
+    mut total = 0.0
+    mut points = 0
+    for name in names:
+        view series = table[name]
+        total += series.peak
+        points += len(series.points)
+    print(f"view_dict_entries n={n} total={total:.1f} points={points}")

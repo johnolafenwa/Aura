@@ -1,0 +1,38 @@
+# Uses one generic stack class for numbers and for texts.
+import sys
+
+
+class Stack[T]:
+    items: list[T]
+
+    def push(mut self, item: own T):
+        self.items.append(item)
+
+    def pop(mut self) -> T | None:
+        if len(self.items) == 0:
+            return None
+        return self.items.pop()
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut numbers = Stack[int64](items=[])
+    mut texts = Stack[str](items=[])
+    mut total = 0
+    mut letters = 0
+    for i in range(n):
+        numbers.push(i)
+        if i % 3 == 0:
+            value = numbers.pop()
+            if value is not None:
+                total += value
+        if i % 8 == 0:
+            texts.push(f"t{i}")
+        if i % 16 == 0:
+            text = texts.pop()
+            if text is not None:
+                letters += text.byte_len()
+    print(
+        f"generic_stack_mixed n={n} total={total} letters={letters} left={len(numbers.items)},{len(texts.items)}"
+    )

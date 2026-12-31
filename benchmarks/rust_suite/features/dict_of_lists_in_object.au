@@ -1,0 +1,38 @@
+# An index object maps words to the lines that hold them.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Index:
+    lines_by_word: dict[str, list[int64]]
+
+    def add(mut self, word: str, line: int64):
+        if word in self.lines_by_word:
+            self.lines_by_word[word].append(line)
+        else:
+            self.lines_by_word[word.clone()] = [line]
+
+    def last(self, word: str) -> int64:
+        if word in self.lines_by_word:
+            return self.lines_by_word[word][-1]
+        return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    words = n // 20 + 1
+    mut seed = 53
+    mut index = Index(lines_by_word={})
+    for line in range(n):
+        seed = step(seed)
+        index.add(f"word{seed % words}", line)
+    mut total = 0
+    for i in range(words):
+        total += index.last(f"word{i}")
+    print(
+        f"dict_of_lists_in_object n={n} words={len(index.lines_by_word)} total={total}"
+    )

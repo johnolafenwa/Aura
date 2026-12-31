@@ -1,0 +1,33 @@
+# Matches short lists by their shape.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+def worth(cards: list[int64]) -> int64:
+    match cards:
+        case []:
+            return 0
+        case [only]:
+            return only
+        case [first, second]:
+            return first * second
+        case [first, *rest]:
+            return first + sum(rest)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 31
+    mut hands: list[list[int64]] = []
+    for _ in range(n):
+        seed = step(seed)
+        hands.append([(seed // (k + 1)) % 13 for k in range(seed % 5)])
+    mut total = 0
+    for _ in range(4):
+        for hand in hands:
+            total += worth(hand)
+    print(f"list_sequence_patterns n={n} total={total}")

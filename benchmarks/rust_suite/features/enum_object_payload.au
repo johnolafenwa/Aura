@@ -1,0 +1,49 @@
+# Matches enum values that hold whole objects.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Order:
+    item: int64
+    amount: int64
+    note: str
+
+
+enum Change:
+    Placed(Order)
+    Cancelled(item: int64)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut changes: list[Change] = []
+    mut seed = 17
+    for _ in range(n):
+        seed = step(seed)
+        if seed % 5 == 0:
+            changes.append(Change.Cancelled(item=seed % 100))
+        else:
+            changes.append(
+                Change.Placed(
+                    Order(
+                        item=seed % 100,
+                        amount=seed // 128 % 20,
+                        note=f"o{seed % 10}",
+                    )
+                )
+            )
+    mut stock = [0] * 100
+    mut letters = 0
+    for _ in range(4):
+        for change in changes:
+            match change:
+                case Change.Placed(order):
+                    stock[order.item] += order.amount
+                    letters += order.note.byte_len()
+                case Change.Cancelled(item):
+                    stock[item] //= 2
+    print(f"enum_object_payload n={n} total={sum(stock)} letters={letters}")

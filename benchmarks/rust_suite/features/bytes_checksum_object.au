@@ -1,0 +1,37 @@
+# Updates a CRC-32 kept in an object, one byte at a time.
+import sys
+
+
+class Checksum:
+    table: list[uint32]
+    state: uint32
+
+    def update(mut self, data: list[uint8]):
+        for value in data:
+            at = ((self.state ^ value as uint32) & 255) as int64
+            self.state = self.table[at] ^ (self.state >> 8)
+
+
+def make_table() -> list[uint32]:
+    mut table: list[uint32] = []
+    for i in range(256):
+        mut value = i as uint32
+        for _ in range(8):
+            if value & 1 == 1:
+                value = (value >> 1) ^ 0xEDB88320
+            else:
+                value = value >> 1
+        table.append(value)
+    return table
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    data = "123456789".repeat(n // 9 + 1).to_bytes()
+    mut sum_all = Checksum(table=make_table(), state=0xFFFFFFFF)
+    sum_all.update("123456789".to_bytes())
+    known = sum_all.state ^ 0xFFFFFFFF
+    for _ in range(4):
+        sum_all.update(data)
+    print(f"bytes_checksum_object n={n} known={known:x} crc={sum_all.state:x}")

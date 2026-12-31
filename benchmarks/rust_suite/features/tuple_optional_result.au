@@ -1,0 +1,31 @@
+# Splits numbers with a function that returns a pair or nothing.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+def split(value: int64) -> (int64, int64) | None:
+    if value % 3 == 0:
+        return None
+    return (value // 100, value % 100)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 31
+    mut whole = 0
+    mut rest = 0
+    mut missing = 0
+    for _ in range(n):
+        seed = step(seed)
+        pair = split(seed % 100000)
+        if pair is None:
+            missing += 1
+        else:
+            high, low = pair
+            whole += high
+            rest += low
+    print(f"tuple_optional_result n={n} whole={whole} rest={rest} missing={missing}")

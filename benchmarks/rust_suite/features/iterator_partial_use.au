@@ -1,0 +1,30 @@
+# Stops a loop over a generator early and goes on later.
+import sys
+from iter import Generator
+
+
+def readings(count: int64) -> Generator[int64]:
+    mut seed = 17
+    for _ in range(count):
+        seed = seed * 48271 % 2147483647
+        yield seed % 100
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut source = readings(n)
+    mut groups = 0
+    mut best = 0
+    mut more = true
+    while more:
+        more = false
+        mut total = 0
+        for value in mut source:
+            total += value
+            if value > 95:
+                more = true
+                break
+        groups += 1
+        best = max(best, total)
+    print(f"iterator_partial_use n={n} groups={groups} best={best}")

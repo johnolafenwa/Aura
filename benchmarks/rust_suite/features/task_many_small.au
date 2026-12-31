@@ -1,0 +1,32 @@
+# Starts many short tasks in groups, as a request server does.
+import sys
+
+
+def handle(id: int64, size: int64) -> (int64, float64):
+    mut total = 0.0
+    for i in range(size):
+        total += (id * i % 11).to_float()
+    return (id, total)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut check = 0.0
+    mut done = 0
+    for start in range(0, n, 64):
+        with group = TaskGroup():
+            tasks = [
+                group.start(handle, i, 200 + i % 50) for i in range(
+                    start,
+                    min(start + 64, n),
+                )
+            ]
+            match wait_all(tasks):
+                case WaitAll.Ready(results):
+                    for id, total in results:
+                        check += total * (id % 3).to_float()
+                        done += 1
+                case _:
+                    done = -1
+    print(f"task_many_small n={n} done={done} check={check:.1f}")

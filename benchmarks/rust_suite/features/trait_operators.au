@@ -1,0 +1,33 @@
+# Multiplies 2x2 matrices with an operator defined by a trait.
+import sys
+
+
+trait Mul[Rhs, Out]:
+    def mul(self, rhs: Rhs) -> Out
+
+
+copy class Square:
+    a: int64
+    b: int64
+    c: int64
+    d: int64
+
+
+impl Mul[Square, Square] for Square:
+    def mul(self, rhs: Square) -> Square:
+        return Square(
+            a=(self.a * rhs.a + self.b * rhs.c) % 1000003,
+            b=(self.a * rhs.b + self.b * rhs.d) % 1000003,
+            c=(self.c * rhs.a + self.d * rhs.c) % 1000003,
+            d=(self.c * rhs.b + self.d * rhs.d) % 1000003,
+        )
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut power = Square(a=1, b=0, c=0, d=1)
+    base = Square(a=1, b=1, c=1, d=0)
+    for _ in range(n):
+        power = power * base
+    print(f"trait_operators n={n} a={power.a} b={power.b}")

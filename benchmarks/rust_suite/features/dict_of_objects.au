@@ -1,0 +1,36 @@
+# Updates the fields of objects held in a dictionary.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Account:
+    owner: str
+    balance: int64
+    moves: int64
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    accounts = n // 10 + 1
+    mut table: dict[int64, Account] = {}
+    for i in range(accounts):
+        table[i] = Account(owner=f"owner{i}", balance=100, moves=0)
+    mut seed = 59
+    for _ in range(n):
+        seed = step(seed)
+        key = seed % accounts
+        table[key].balance += seed % 21 - 10
+        table[key].moves += 1
+    mut richest = 0
+    mut total = 0
+    mut letters = 0
+    for i in range(accounts):
+        view account = table[i]
+        richest = max(richest, account.balance)
+        total += account.balance * (account.moves % 5)
+        letters += account.owner.byte_len()
+    print(f"dict_of_objects n={n} richest={richest} total={total} letters={letters}")

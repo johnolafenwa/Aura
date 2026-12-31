@@ -1,0 +1,43 @@
+# Reads records whose fields have different sizes.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+copy class Reading:
+    sensor: uint8
+    flag: bool
+    count: int32
+    level: float32
+    time: int64
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 47
+    mut readings: list[Reading] = []
+    for i in range(n):
+        seed = step(seed)
+        readings.append(
+            Reading(
+                sensor=(seed % 200) as uint8,
+                flag=seed % 3 == 0,
+                count=(seed % 5000) as int32,
+                level=(seed % 64) as float32 / 4.0,
+                time=i,
+            )
+        )
+    mut counts = 0
+    mut levels = 0.0
+    mut times = 0
+    for _ in range(3):
+        for reading in readings:
+            if reading.flag:
+                counts += reading.count as int64 + reading.sensor as int64
+                levels += reading.level as float64
+            else:
+                times += reading.time % 13
+    print(f"copy_mixed_widths n={n} counts={counts} levels={levels:.2f} times={times}")

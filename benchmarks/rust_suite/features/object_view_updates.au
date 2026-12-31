@@ -1,0 +1,38 @@
+# Changes several fields through one view of an element.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Body:
+    name: str
+    mass: float64
+    speed: float64
+    trail: list[float64]
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut bodies: list[Body] = []
+    for i in range(n // 10 + 1):
+        bodies.append(
+            Body(name=f"b{i}", mass=1.0 + (i % 5).to_float(), speed=0.0, trail=[])
+        )
+    mut seed = 31
+    for _ in range(n):
+        seed = step(seed)
+        view mut body = bodies[seed % len(bodies)]
+        body.speed += (seed % 11 - 5).to_float() / body.mass
+        body.trail.append(body.speed)
+        if len(body.trail) > 16:
+            body.trail.clear()
+    mut points = 0
+    mut total = 0.0
+    for body in bodies:
+        points += len(body.trail) + body.name.byte_len()
+        for value in body.trail:
+            total += value
+    print(f"object_view_updates n={n} points={points} total={total:.4f}")

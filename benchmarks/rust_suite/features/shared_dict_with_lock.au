@@ -1,0 +1,29 @@
+# Updates one dictionary from four tasks behind a lock.
+import sync
+import sys
+
+
+def add_counts(table: sync.Mutex[dict[int64, int64]], start: int64, end: int64):
+    for i in range(start, end):
+        key = i * 7919 % 512
+        with counts = table.lock():
+            if key in counts:
+                counts[key] += 1
+            else:
+                counts[key] = 1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    table = sync.Mutex[dict[int64, int64]](dict[int64, int64]())
+    with group = TaskGroup():
+        for part in range(4):
+            group.start_soon(add_counts, table, n * part // 4, n * (part + 1) // 4)
+    mut size = 0
+    mut check = 0
+    with counts = table.lock():
+        size = counts.len()
+        for key, value in counts.items():
+            check += key * value
+    print(f"shared_dict_with_lock n={n} size={size} check={check}")

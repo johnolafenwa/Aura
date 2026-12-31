@@ -1,0 +1,39 @@
+# Reaches elements through a method that returns a view.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Node:
+    label: str
+    count: int64
+
+
+class Graph:
+    nodes: list[Node]
+
+    def node(mut self, at: int64) -> view mut Node from self:
+        return view mut self.nodes[at]
+
+    def peek(self, at: int64) -> view Node from self:
+        return view self.nodes[at]
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut graph = Graph(nodes=[Node(label=f"n{i}", count=0) for i in range(500)])
+    mut seed = 17
+    mut letters = 0
+    for _ in range(n):
+        seed = step(seed)
+        view mut node = graph.node(seed % 500)
+        node.count += seed % 3
+    for i in range(n):
+        view node = graph.peek(i % 500)
+        letters += node.label.byte_len() + node.count % 2
+    print(
+        f"view_from_method n={n} letters={letters} total={sum([node.count for node in graph.nodes])}"
+    )
