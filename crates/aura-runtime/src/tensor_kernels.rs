@@ -628,8 +628,8 @@ pub(crate) fn round_narrow(elements: &ArrayValue, narrow: Narrow) -> Result<Arra
 }
 
 /// The bits of a `float32` Array's elements in `narrow`, little-endian,
-/// as the CUDA device and a safetensors file keep them.
-#[cfg(any(target_os = "linux", test))]
+/// as a GPU device and a safetensors file keep them.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(crate) fn narrow_bytes(elements: &ArrayValue, narrow: Narrow) -> Result<Vec<u8>> {
     Ok(wide_elements(elements, narrow)?
         .into_iter()
@@ -638,8 +638,11 @@ pub(crate) fn narrow_bytes(elements: &ArrayValue, narrow: Narrow) -> Result<Vec<
 }
 
 /// A `float32` Array of `shape` from the bits of `narrow` floats.
-// Only the CUDA device reads them back as bytes.
-#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+// Only a GPU device reads them back as bytes.
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos", test)),
+    allow(dead_code)
+)]
 pub(crate) fn from_narrow_bytes(
     shape: &[usize],
     bytes: &[u8],

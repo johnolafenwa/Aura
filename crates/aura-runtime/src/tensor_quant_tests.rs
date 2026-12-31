@@ -229,18 +229,17 @@ fn the_kernels_of_packed_matrices_compute_what_the_cpu_computes() {
 
 #[test]
 fn packed_matrices_on_the_gpu_compute_what_the_cpu_computes() {
-    if !TensorDevice::Cuda.is_available() {
-        eprintln!("SKIPPED: this machine has no CUDA device");
-        return;
-    }
-    for format in FORMATS {
-        for dtype in FLOATS {
-            let gpu = expressions(format, TensorDevice::Cuda, dtype);
-            let cpu = expressions(format, TensorDevice::Cpu, dtype);
-            for ((name, gpu), (_, cpu)) in gpu.iter().zip(&cpu) {
-                close_products(name, &array(gpu), &array(cpu), dtype);
+    for device in gpus() {
+        for format in FORMATS {
+            for dtype in FLOATS {
+                let gpu = expressions(format, device, dtype);
+                let cpu = expressions(format, TensorDevice::Cpu, dtype);
+                for ((name, gpu), (_, cpu)) in gpu.iter().zip(&cpu) {
+                    close_products(name, &array(gpu), &array(cpu), dtype);
+                }
             }
         }
+        println!("RAN: packed matrices on the {} device", device.name());
     }
 }
 

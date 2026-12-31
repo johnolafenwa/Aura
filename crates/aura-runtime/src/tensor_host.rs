@@ -26,11 +26,11 @@ use tensor_quant::{Format, Layout, PackedKind, PackedOp};
 #[path = "tensor_metal.rs"]
 pub(crate) mod tensor_metal;
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 #[path = "tensor_codegen.rs"]
 pub(crate) mod tensor_codegen;
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 #[path = "tensor_paged_codegen.rs"]
 pub(crate) mod tensor_paged_codegen;
 
@@ -272,6 +272,11 @@ impl Storage {
             Self::Host(elements) => Ok(elements.clone()),
             #[cfg(target_os = "linux")]
             Self::Cuda(buffer) if Narrow::from_code(dtype).is_some() => {
+                let narrow = Narrow::from_code(dtype).expect("the guard checked the dtype");
+                buffer.to_narrow_array(shape, narrow)
+            }
+            #[cfg(target_os = "macos")]
+            Self::Metal(buffer) if Narrow::from_code(dtype).is_some() => {
                 let narrow = Narrow::from_code(dtype).expect("the guard checked the dtype");
                 buffer.to_narrow_array(shape, narrow)
             }
@@ -879,7 +884,7 @@ impl Plan {
     ) -> Result<Vec<Storage>> {
         #[cfg(target_os = "macos")]
         if device == TensorDevice::Metal {
-            return tensor_metal::run(self, leaves);
+            return tensor_metal::run(self, leaves, spent);
         }
         #[cfg(target_os = "linux")]
         if device == TensorDevice::Cuda {
@@ -1076,6 +1081,14 @@ fn planned_result(
     Ok(Some((dtype, shape)))
 }
 
+/// Whether the Metal device runs the kernels Aura writes.
+fn metal_kernels() -> bool {
+    #[cfg(target_os = "macos")]
+    return tensor_metal::has_kernels();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 fn planned_result_candidate(
     operation: &Operation,
     inputs: &[&TensorValue],
@@ -1092,8 +1105,11 @@ fn planned_result_candidate(
     // CUDA has `float64`. Metal does not.
     let double = inputs[0].device() == TensorDevice::Cuda;
     let half = inputs.iter().any(|input| input.narrow().is_some());
-    // The Metal device keeps a 16-bit float tensor in host memory for now.
-    if inputs[0].device() == TensorDevice::Metal
+    let metal = inputs[0].device() == TensorDevice::Metal;
+    // Whether the device runs the kernels Aura writes. A Mac older than
+    // the M1 keeps a 16-bit float tensor in host memory.
+    let kernels = !metal || metal_kernels();
+    if !kernels
         && (half
             || matches!(
                 operation,
@@ -1119,10 +1135,12 @@ fn planned_result_candidate(
     };
     // The Metal device moves elements by index where its library can,
     // and makes random floats where it makes the CPU kernel's floats.
-    let metal = inputs[0].device() == TensorDevice::Metal;
-    // The Metal library gathers and scatters elements as `float32`, which
-    // rounds an integer past 2^24, so it moves floats and masks only.
-    let gathered = !metal || !matches!(dtype, Int32 | Int64);
+    // It gathers and scatters elements as `float32`, which rounds an
+    // integer past 2^24, so it moves floats and masks only. A kernel moves
+    // integers that wait for other kernels, and the CPU the others.
+    let gathered = !metal
+        || !matches!(dtype, Int32 | Int64)
+        || (kernels && inputs.iter().any(|input| !input.is_ready()));
     #[cfg(target_os = "macos")]
     let (indexed, random) = (
         !metal || tensor_metal::moves_by_index(),
@@ -1334,7 +1352,7 @@ fn planned_result_candidate(
         }),
         Operation::ArgReduce { axis, .. } => (indexed && number)
             .then(|| (Int64, tensor_kernels::lane_shape(inputs[0].shape(), *axis))),
-        Operation::Sample => (!metal && dtype == Float32)
+        Operation::Sample => (kernels && dtype == Float32)
             .then(|| {
                 let shapes: Vec<&[usize]> = inputs.iter().map(|input| input.shape()).collect();
                 tensor_sample::result_shape(&shapes)
@@ -1345,7 +1363,7 @@ fn planned_result_candidate(
             let floats = &inputs[..inputs.len() - 1];
             // The kernels hold one tile of a page for each lane of 32.
             let width = inputs[0].shape()[inputs[0].shape().len() - 1];
-            (!metal && dtype == Float32 && width <= tensor_paged_codegen::MAX_WIDTH)
+            (kernels && dtype == Float32 && width <= tensor_paged_codegen::MAX_WIDTH)
                 .then(|| {
                     let shapes: Vec<&[usize]> = inputs.iter().map(|input| input.shape()).collect();
                     debug_assert!(floats.iter().all(|input| input.dtype() == dtype));
@@ -1375,9 +1393,8 @@ fn planned_result_candidate(
             (random && counted && !shape.contains(&0) && (dtype == Float32 || double))
                 .then(|| (dtype, shape.clone().into()))
         }
-        // Metal has no kernels for packed matrices yet.
         Operation::Packed(packed) => {
-            (!metal).then(|| (Float32, packed.shape(inputs[0].shape()).into()))
+            kernels.then(|| (Float32, packed.shape(inputs[0].shape()).into()))
         }
     })
 }
@@ -1699,9 +1716,10 @@ fn evaluate_early(roots: &[TensorValue]) -> Result<()> {
 }
 
 /// Starts the work of `nodes` and the copy of their elements to host
-/// memory. The CPU and Metal devices finish the work here. The CUDA
-/// device goes on by itself, and a later read of one of `nodes` waits
-/// for that one only, not for work started after it.
+/// memory. The CPU device finishes the work here. The GPU devices go on
+/// by themselves, and a later read of one of `nodes` waits for that one
+/// only, not for work started after it. A read on the Metal device needs
+/// no copy, since both address one memory.
 fn start(nodes: &[TensorValue]) -> Result<()> {
     evaluate_early(nodes)?;
     #[cfg(target_os = "linux")]
@@ -1900,6 +1918,19 @@ fn place_as(device: TensorDevice, elements: ArrayValue, narrow: Option<Narrow>) 
         return place_whole(device, elements);
     };
     let elements = tensor_kernels::round_narrow(&elements, narrow)?;
+    #[cfg(target_os = "macos")]
+    if device == TensorDevice::Metal && !elements.is_empty() && metal_kernels() {
+        let buffer = tensor_metal::Buffer::from_narrow_array(&elements, narrow)?;
+        return Ok(Value::Tensor(
+            TensorValue::ready(
+                device,
+                ArrayDType::Float32,
+                elements.shape.clone(),
+                Storage::Metal(Arc::new(buffer)),
+            )
+            .narrowed(Some(narrow)),
+        ));
+    }
     #[cfg(target_os = "linux")]
     if device == TensorDevice::Cuda && elements.len() * 2 > SMALL_LEAF_BYTES {
         let buffer = tensor_cuda::Buffer::from_narrow_array(&elements, narrow)?;
@@ -2542,7 +2573,9 @@ pub fn host_tensor_node_op(args: Vec<Value>, _: Option<&[String]>) -> Result<Val
         21 => {
             #[cfg(target_os = "linux")]
             let count = tensor_cuda::compiled_plans();
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "macos")]
+            let count = tensor_metal::compiled_plans();
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             let count = 0;
             place(
                 operand.device(),
@@ -3090,6 +3123,22 @@ pub fn host_tensor_weights_load(args: Vec<Value>, _: Option<&[String]>) -> Resul
             return tensor_cuda::Buffer::from_bytes(&stored.bytes)
                 .map(|buffer| {
                     let storage = Storage::Cuda(Arc::new(buffer));
+                    let node =
+                        TensorValue::ready(device, ArrayDType::Float32, stored.shape(), storage);
+                    Value::Tensor(node.narrowed(Some(narrow)))
+                })
+                .map_err(|error| error.message);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(narrow) = narrow.filter(|&narrow| {
+            device == TensorDevice::Metal
+                && metal_kernels()
+                && stored.is_narrow(narrow)
+                && !stored.bytes.is_empty()
+        }) {
+            return tensor_metal::Buffer::from_bytes(&stored.bytes)
+                .map(|buffer| {
+                    let storage = Storage::Metal(Arc::new(buffer));
                     let node =
                         TensorValue::ready(device, ArrayDType::Float32, stored.shape(), storage);
                     Value::Tensor(node.narrowed(Some(narrow)))

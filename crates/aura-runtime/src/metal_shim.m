@@ -13,6 +13,7 @@
 #include <objc/runtime.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -24,6 +25,9 @@ static Class aura_number_class;
 static Class aura_array_class;
 static Class aura_dictionary_class;
 static Class aura_bytes_class;
+static Class aura_string_class;
+static Class aura_compile_class;
+static Class aura_pipeline_class;
 static int aura_ready;
 static int aura_indexed;
 
@@ -59,6 +63,9 @@ static void aura_metal_load(void) {
         aura_array_class = objc_getClass("NSMutableArray");
         aura_dictionary_class = objc_getClass("NSMutableDictionary");
         aura_bytes_class = objc_getClass("NSData");
+        aura_string_class = objc_getClass("NSString");
+        aura_compile_class = objc_getClass("MTLCompileOptions");
+        aura_pipeline_class = objc_getClass("MTLComputePipelineDescriptor");
         if (aura_queue == nil || aura_graph_class == Nil || aura_data_class == Nil ||
             aura_number_class == Nil || aura_array_class == Nil || aura_dictionary_class == Nil ||
             aura_bytes_class == Nil) {
@@ -714,6 +721,183 @@ int32_t aura_metal_graph_run(void *handle, int32_t feeds, const int32_t *placeho
             return 0;
         } @catch (id thrown) {
             return -1;
+        }
+    }
+}
+
+// The kernels Aura writes itself. See `tensor_metal_run.rs`.
+
+// Whether the device runs them. They need the matrix instructions and the
+// groups of 32 threads of an M1 or a later chip.
+int32_t aura_metal_kernels(void) {
+    return aura_metal_available() && aura_string_class != Nil && aura_compile_class != Nil &&
+           aura_pipeline_class != Nil && [aura_device supportsFamily:MTLGPUFamilyApple7];
+}
+
+static void aura_explain(NSError *error, char *text, size_t room) {
+    if (room == 0) {
+        return;
+    }
+    const char *words = error == nil ? NULL : [[error localizedDescription] UTF8String];
+    strlcpy(text, words == NULL ? "no reason was given" : words, room);
+}
+
+// Compiles `source`. Gives a retained library, or NULL and the reason in
+// `text`.
+void *aura_metal_library(const char *source, char *text, size_t room) {
+    @autoreleasepool {
+        @try {
+            MTLCompileOptions *options = [[aura_compile_class alloc] init];
+            // The kernels test for a NaN and round by hand.
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+            if (@available(macOS 15.0, *)) {
+                options.mathMode = MTLMathModeSafe;
+            } else
+#endif
+            {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                options.fastMathEnabled = NO;
+#pragma clang diagnostic pop
+            }
+            if (@available(macOS 13.0, *)) {
+                options.languageVersion = MTLLanguageVersion3_0;
+            } else {
+                options.languageVersion = MTLLanguageVersion2_3;
+            }
+            NSError *error = nil;
+            id<MTLLibrary> library = [aura_device newLibraryWithSource:[aura_string_class stringWithUTF8String:source]
+                                                               options:options
+                                                                 error:&error];
+            if (library == nil) {
+                aura_explain(error, text, room);
+                return NULL;
+            }
+            return (__bridge_retained void *)library;
+        } @catch (id thrown) {
+            aura_explain(nil, text, room);
+            return NULL;
+        }
+    }
+}
+
+// Makes the pipeline of the kernel `name` for groups of 256 threads.
+void *aura_metal_pipeline(void *library, const char *name, char *text, size_t room) {
+    @autoreleasepool {
+        @try {
+            id<MTLFunction> function =
+                [(__bridge id<MTLLibrary>)library newFunctionWithName:[aura_string_class stringWithUTF8String:name]];
+            MTLComputePipelineDescriptor *wanted = [[aura_pipeline_class alloc] init];
+            wanted.computeFunction = function;
+            wanted.maxTotalThreadsPerThreadgroup = 256;
+            wanted.threadGroupSizeIsMultipleOfThreadExecutionWidth = YES;
+            NSError *error = nil;
+            id<MTLComputePipelineState> made = nil;
+            if (function != nil) {
+                made = [aura_device newComputePipelineStateWithDescriptor:wanted
+                                                                  options:MTLPipelineOptionNone
+                                                               reflection:nil
+                                                                    error:&error];
+            }
+            if (made == nil) {
+                aura_explain(error, text, room);
+                return NULL;
+            }
+            if (made.threadExecutionWidth != 32 || made.maxTotalThreadsPerThreadgroup < 256 ||
+                made.staticThreadgroupMemoryLength > aura_device.maxThreadgroupMemoryLength) {
+                snprintf(text, room, "groups of %lu threads, %lu at once, %lu bytes",
+                         (unsigned long)made.maxTotalThreadsPerThreadgroup, (unsigned long)made.threadExecutionWidth,
+                         (unsigned long)made.staticThreadgroupMemoryLength);
+                return NULL;
+            }
+            return (__bridge_retained void *)made;
+        } @catch (id thrown) {
+            aura_explain(nil, text, room);
+            return NULL;
+        }
+    }
+}
+
+typedef struct {
+    void *pipeline;
+    // Groups of 256 threads, or, when it is zero, `threads` threads that
+    // may end in a part of a group.
+    uint64_t groups;
+    uint64_t threads;
+    // The kernel's buffers, as places in the list of them all.
+    uint32_t first;
+    uint32_t count;
+    // Whether the kernel waits for the ones before it.
+    uint32_t waits;
+    uint32_t unused;
+} AuraLaunch;
+
+// Starts `count` kernels and gives the retained command buffer that runs
+// them, or NULL.
+void *aura_metal_start(const AuraLaunch *launches, uint32_t count, void *const *buffers) {
+    @autoreleasepool {
+        @try {
+            id<MTLCommandBuffer> commands = [aura_queue commandBuffer];
+            id<MTLComputeCommandEncoder> encoder =
+                [commands computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+            if (encoder == nil) {
+                return NULL;
+            }
+            void *pipeline = NULL;
+            for (uint32_t index = 0; index < count; index++) {
+                const AuraLaunch *launch = &launches[index];
+                if (launch->waits) {
+                    [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                }
+                if (launch->pipeline != pipeline) {
+                    pipeline = launch->pipeline;
+                    [encoder setComputePipelineState:(__bridge id<MTLComputePipelineState>)pipeline];
+                }
+                for (uint32_t place = 0; place < launch->count; place++) {
+                    [encoder setBuffer:(__bridge id<MTLBuffer>)buffers[launch->first + place] offset:0 atIndex:place];
+                }
+                if (launch->groups != 0) {
+                    [encoder dispatchThreadgroups:MTLSizeMake(launch->groups, 1, 1)
+                            threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+                } else {
+                    [encoder dispatchThreads:MTLSizeMake(launch->threads, 1, 1)
+                        threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+                }
+            }
+            [encoder endEncoding];
+            [commands commit];
+            return (__bridge_retained void *)commands;
+        } @catch (id thrown) {
+            return NULL;
+        }
+    }
+}
+
+// Whether the kernels of a command buffer have ended.
+int32_t aura_metal_ended(void *commands) {
+    return [(__bridge id<MTLCommandBuffer>)commands status] >= MTLCommandBufferStatusCompleted;
+}
+
+// Waits for the kernels of a command buffer. Returns 0 when they ran, and
+// otherwise writes the reason to `text`. `seconds` is the time the GPU
+// spent on them.
+int32_t aura_metal_finish(void *handle, double *seconds, char *text, size_t room) {
+    @autoreleasepool {
+        id<MTLCommandBuffer> commands = (__bridge id<MTLCommandBuffer>)handle;
+        [commands waitUntilCompleted];
+        *seconds = [commands GPUEndTime] - [commands GPUStartTime];
+        if ([commands status] == MTLCommandBufferStatusError) {
+            aura_explain([commands error], text, room);
+            return -1;
+        }
+        return 0;
+    }
+}
+
+void aura_metal_release(void *object) {
+    if (object != NULL) {
+        @autoreleasepool {
+            (void)(__bridge_transfer id)object;
         }
     }
 }

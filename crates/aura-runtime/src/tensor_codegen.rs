@@ -120,6 +120,7 @@ impl Action {
     /// Whether this product's matrices are not one after another, so the
     /// device is given the address of each: the kernel named
     /// [`ADDRESSES_KERNEL`] writes them.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub(crate) fn is_tabled(&self) -> bool {
         matches!(self, Self::Matmul { spread, wide, .. }
             if spread.is_some() || wide.0.is_some() || wide.1.is_some())
@@ -343,6 +344,7 @@ pub(crate) const BLOCK_THREADS: usize = 256;
 /// product: three tables of `count` byte offsets, each added to the
 /// start of its buffer. The device makes the table, since a copy from
 /// the host would wait for the kernels already launched.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) const ADDRESSES_KERNEL: &str = "aura_addresses";
 const ADDRESSES: &str = "extern \"C\" __global__ void aura_addresses(unsigned long long* out, \
 const unsigned long long* offsets, unsigned long long a, unsigned long long b, \
@@ -2739,6 +2741,7 @@ fn unary(code: i64, dtype: Kind, operand: &str) -> String {
 }
 
 /// The CUDA C for `plan` and the actions that run it.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn generate(plan: &Plan) -> Result<Program> {
     Generator::new(plan, Target::Cuda)?.generate()
 }

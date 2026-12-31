@@ -4,13 +4,18 @@
 //! device and the CPU kernels.
 //!
 //! Every test that runs a plan's CUDA kernels on the CPU runs its Metal
-//! kernels too.
+//! kernels too. On a Mac the GPU runs them, so no harness is needed.
 
-use super::generated_kernels::{build, filled_buffers, function, keep, outputs_of};
+use super::generated_kernels::keep;
+#[cfg(target_os = "linux")]
+use super::generated_kernels::{build, filled_buffers, function, outputs_of};
 use super::*;
 use tensor_codegen::tensor_metal_codegen::{self, MetalProgram};
-use tensor_codegen::{Action, BLOCK_THREADS};
+use tensor_codegen::Action;
+#[cfg(target_os = "linux")]
+use tensor_codegen::BLOCK_THREADS;
 
+#[cfg(target_os = "linux")]
 const HARNESS: &str = include_str!("tensor_metal_harness.h");
 
 /// Whether the Metal device has every dtype of `plan`.
@@ -36,12 +41,9 @@ pub(super) fn run_beside(plan: &Plan, leaves: &[Storage], tag: usize) -> Option<
     )
 }
 
-fn run(
-    plan: &Plan,
-    leaves: &[Storage],
-    metal: &MetalProgram,
-    tag: usize,
-) -> Option<Vec<ArrayValue>> {
+/// Keeps the text of `metal` where a check outside this program can read
+/// it.
+fn keep_text(metal: &MetalProgram, tag: usize) -> String {
     let mut source = String::new();
     for kernel in &metal.kernels {
         source.push_str(&kernel.source);
@@ -50,6 +52,57 @@ fn run(
         &format!("{}{source}", tensor_metal_codegen::prologue()),
         &format!("{tag}.metal"),
     );
+    source
+}
+
+/// Runs the kernels on the GPU of this machine.
+#[cfg(target_os = "macos")]
+fn run(
+    plan: &Plan,
+    leaves: &[Storage],
+    metal: &MetalProgram,
+    tag: usize,
+) -> Option<Vec<ArrayValue>> {
+    keep_text(metal, tag);
+    if !TensorDevice::Metal.is_available() || !tensor_metal::has_kernels() {
+        eprintln!("SKIPPED: this machine has no GPU that runs the kernels");
+        return None;
+    }
+    let outputs = tensor_metal::run_kernels(plan, leaves, &vec![false; leaves.len()])
+        .unwrap()
+        .expect("the kernels cover the plan");
+    Some(
+        plan.outputs
+            .iter()
+            .zip(outputs)
+            .map(|(&output, storage)| {
+                let (Slot::Leaf { dtype, shape } | Slot::Step { dtype, shape, .. }) =
+                    &plan.slots[output];
+                storage.to_host(*dtype, shape).unwrap()
+            })
+            .collect(),
+    )
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn run(
+    _plan: &Plan,
+    _leaves: &[Storage],
+    metal: &MetalProgram,
+    tag: usize,
+) -> Option<Vec<ArrayValue>> {
+    keep_text(metal, tag);
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn run(
+    plan: &Plan,
+    leaves: &[Storage],
+    metal: &MetalProgram,
+    tag: usize,
+) -> Option<Vec<ArrayValue>> {
+    let source = keep_text(metal, tag);
     let entries: String = metal
         .kernels
         .iter()
@@ -311,7 +364,7 @@ fn a_plan_metal_cannot_run_is_an_error() {
 
 /// The arithmetic the picks of tokens do without 64-bit floats.
 #[test]
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn the_integer_arithmetic_of_a_pick_rounds_as_64_bit_floats_do() {
     let source = format!(
         "{HARNESS}{}extern \"C\" ulong share(ulong total, float part) {{ return aura_share(total, part); }}\n\

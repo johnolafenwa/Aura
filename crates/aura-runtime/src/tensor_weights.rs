@@ -178,7 +178,7 @@ pub(super) struct Stored {
 impl Stored {
     /// Whether the bytes are elements of `narrow`, as a device keeps
     /// them.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn is_narrow(&self, narrow: Narrow) -> bool {
         self.dtype
             == match narrow {
