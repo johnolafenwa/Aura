@@ -351,14 +351,7 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
         let (root, path) = place.split_once('.').unwrap_or((place, ""));
         let mut ty = self.program.root_type(self.function, root)?;
         for field in path.split('.').filter(|field| !field.is_empty()) {
-            ty = self
-                .program
-                .inline_class(&ty)?
-                .fields
-                .iter()
-                .find(|candidate| candidate.name == field)?
-                .ty
-                .clone();
+            ty = self.program.inline_class_field(&ty, field)?;
         }
         Some(ty)
     }
