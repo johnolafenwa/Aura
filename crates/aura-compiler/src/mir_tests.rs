@@ -17423,7 +17423,6 @@ fn host_contracts_of_modules_a_program_never_imports_are_not_lowered() {
     assert!(clauses_in(&with, "image::__aura_encode") > 0);
 }
 
-<<<<<<< ours
 fn known_callable(function: &str, returns: &str) -> ValidatedCallable {
     ValidatedCallable {
         function: Some(function.to_string()),
@@ -17519,7 +17518,8 @@ def total(rules: list[Rule], one: Rule, i: int64) -> int64:
     assert!(second.starts_with('%') && second.ends_with(".price"));
     // An argument names the object, so the function is read out first.
     assert!(third.starts_with('%') && !third.contains('.'));
-=======
+}
+
 #[test]
 fn a_lazy_generator_that_captures_a_local_keeps_its_item_type() {
     let source = concat!(
@@ -17538,5 +17538,4 @@ fn a_lazy_generator_that_captures_a_local_keeps_its_item_type() {
     );
     let output = crate::run_source(source).expect("the program runs");
     assert_eq!(output.stdout, "112\n6\n");
->>>>>>> theirs
 }

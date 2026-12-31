@@ -1,0 +1,74 @@
+# A method reads a field of a module constant from a copy, since the constant
+# may not change. An element the loop reads from that copy must outlive it.
+enum Kind:
+    Empty
+    Named(str)
+
+
+class Entry:
+    id: int64
+    kind: Kind
+
+
+class Board:
+    rows: list[list[int64]]
+    entries: list[Entry]
+    names: list[str]
+    table: dict[str, list[int64]]
+
+    def total(self) -> int64:
+        mut sum = 0
+        for row in self.rows:
+            sum += row.len()
+            for value in row:
+                sum += value
+        for entry in self.entries:
+            sum += entry.id
+            match entry.kind:
+                case Named(text):
+                    sum += text.len()
+                case Empty:
+                    sum += 100
+        for name in self.names:
+            sum += name.len()
+        for i in range(self.rows.len()):
+            sum += self.rows[i].len() * i
+        match self.table.get("a"):
+            case Found(row):
+                sum += row.len()
+            case Missing:
+                sum += 1000
+        return sum
+
+
+BOARD: Board = Board(
+    rows=[[1], [2, 3], []],
+    entries=[Entry(id=1, kind=Kind.Named("one")), Entry(id=2, kind=Kind.Empty)],
+    names=["first name", "second"],
+    table={"a": [7, 8]},
+)
+
+
+def total_of(board: Board) -> int64:
+    mut sum = 0
+    for row in board.rows:
+        sum += row.len()
+        sum += row.len()
+    for entry in board.entries:
+        sum += entry.id
+        sum += entry.id
+    return sum
+
+
+def main():
+    print(BOARD.total())
+    print(total_of(BOARD))
+    mine = Board(
+        rows=[[4, 5]],
+        entries=[Entry(id=9, kind=Kind.Named("mine"))],
+        names=["x"],
+        table={"a": [1]},
+    )
+    print(mine.total())
+    print(total_of(mine))
+    print(BOARD.total())

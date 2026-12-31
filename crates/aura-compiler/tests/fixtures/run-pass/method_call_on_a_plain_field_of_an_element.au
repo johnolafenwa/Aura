@@ -1,0 +1,77 @@
+# A read-only method call on a plain record field of a list element reads the
+# record and leaves the list where it is, so the element's other fields and a
+# loop's view of the list stay valid after the call.
+
+
+class Inner:
+    id: int64
+    other: int64
+
+    def key(self) -> int64:
+        return self.id * 3
+
+    def bump(mut self, by: int64):
+        self.id += by
+
+
+class Plain:
+    inner: Inner
+    id: int64
+
+
+class Mid:
+    inner: Inner
+    id: int64
+    name: str
+
+
+class Group:
+    plains: list[Plain]
+    mids: list[Mid]
+
+
+def total(groups: list[Group]) -> int64:
+    mut sum = 0
+    for group in groups:
+        for p in group.plains:
+            sum += p.inner.key()
+            sum += p.id
+        for m in group.mids:
+            sum += m.inner.key()
+            sum += m.id + len(m.name)
+    return sum
+
+
+def main():
+    mut groups: list[Group] = []
+    for g in range(3):
+        groups.append(
+            Group(
+                plains=[Plain(inner=Inner(id=j, other=g), id=j + g) for j in range(4)],
+                mids=[
+                    Mid(
+                        inner=Inner(id=j, other=g),
+                        id=j + g,
+                        name=f"n{j}",
+                    ) for j in range(4)
+                ],
+            )
+        )
+    print(total(groups))
+    print(total(groups))
+    copy = groups[:]
+    print(total(copy))
+    print(total(groups))
+    mut plains = [Plain(inner=Inner(id=j, other=j), id=j) for j in range(4)]
+    for i in range(len(plains)):
+        view x = plains[i]
+        print(x.inner.key())
+        print(x.id)
+    for w in mut plains:
+        w.inner.bump(1)
+        w.id += w.inner.key()
+        print(w.id)
+    pairs: dict[str, Plain] = {"a": Plain(inner=Inner(id=2, other=3), id=9)}
+    view p = pairs["a"]
+    print(p.inner.key())
+    print(p.id)
