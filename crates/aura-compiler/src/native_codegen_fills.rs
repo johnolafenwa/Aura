@@ -58,6 +58,8 @@ pub(super) struct CountedLoop<'a> {
     pub(super) cursor: &'a str,
     pub(super) limit: &'a str,
     pub(super) flag: &'a str,
+    /// The cursor itself when nothing reads the index. Only a fill
+    /// accepts such a loop.
     pub(super) binding: &'a str,
 }
 
@@ -95,7 +97,7 @@ pub(super) fn range_head<'a>(
     blocks: &HashMap<&str, &'a BasicBlock>,
 ) -> Option<CountedLoop<'a>> {
     let header = next(entry, blocks)?;
-    parse_head(entry, blocks, header, header)
+    parse_head(entry, blocks, header, header).filter(|range| range.binding != range.cursor)
 }
 
 fn parse_head<'a>(
@@ -142,14 +144,18 @@ fn parse_head<'a>(
 
     let step = *blocks.get(then_label.as_str())?;
     let (bind, increment) = match step.instructions.as_slice() {
-        [bind, increment] if std::ptr::eq(header, condition) => (bind, increment),
+        [bind, increment] if std::ptr::eq(header, condition) => (Some(bind), increment),
         [increment] if !std::ptr::eq(header, condition) => {
-            (header.instructions.first()?, increment)
+            (Some(header.instructions.first()?), increment)
         }
+        // An invariant was the only reader of the index and is gone.
+        [increment] => (None, increment),
         _ => return None,
     };
-    let (binding, Rvalue::Use(Operand::Place(index))) = assignment(bind)? else {
-        return None;
+    let (binding, index) = match bind.map(assignment) {
+        None => (cursor, cursor),
+        Some(Some((binding, Rvalue::Use(Operand::Place(index))))) => (binding, index.as_str()),
+        Some(_) => return None,
     };
     let (
         updated,
@@ -270,7 +276,10 @@ fn plan<'a>(
     {
         return None;
     }
-    let temps = [cursor, limit, flag, binding, saved, result];
+    let mut temps = vec![cursor, limit, flag, saved, result];
+    if binding != cursor {
+        temps.push(binding);
+    }
     if !std::ptr::eq(header, condition) {
         length_clause(header, list, binding, &temps)?;
     }
@@ -324,7 +333,7 @@ fn plan<'a>(
         mentions.extend(terminator_place_mentions(&block.terminator));
         if mentions
             .iter()
-            .any(|name| [binding, saved, result].contains(name))
+            .any(|name| *name != cursor && [binding, saved, result].contains(name))
         {
             return None;
         }
