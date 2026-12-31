@@ -169,12 +169,6 @@ each since 0.18.0. `file_io` syncs a file to disk in all three versions.
 All 34 Aura programs take 4.4 seconds, against 40.0 seconds for Python and
 6.7 seconds for Rust. The median program takes 0.13 times Python's time and
 1.19 times Rust's. Every program is faster than Python, `file_io` included.
-
-`payments_ledger` came after this run and is not in the table or the totals. On
-another machine its 50,000 payments took 76 ms in Python, 3 ms in Rust and
-3,495 ms in Aura. `aura build` proves every contract of the ledger and drops
-the stop for a failed check, but the program still computes the conditions,
-and several of them read all 1,000 balances on each payment.
 Twelve take less time than Rust. The highest ratio is `sql_engine` at 3.2x.
 
 `payments_ledger` came after this run and is not in the table or the totals. On
