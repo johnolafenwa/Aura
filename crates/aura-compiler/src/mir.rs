@@ -553,6 +553,48 @@ fn adjusted_binary_operand_types(
     (left_ty, right_ty)
 }
 
+fn is_list_type(ty: &Type) -> bool {
+    matches!(ty, Type::Named(name, args) if name == "list" && args.len() == 1)
+}
+
+/// Whether the checker gives the list `expr` its element type from the place
+/// it is written in, as it does for the literal in `bytes + [0] * n`. A
+/// comprehension is not here because the checker records its type.
+fn takes_list_type_from_context(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::List(_) => true,
+        ExprKind::Group(inner) => takes_list_type_from_context(inner),
+        ExprKind::Conditional {
+            then_expr,
+            else_expr,
+            ..
+        } => takes_list_type_from_context(then_expr) || takes_list_type_from_context(else_expr),
+        ExprKind::Match { arms, .. } => arms
+            .iter()
+            .any(|arm| takes_list_type_from_context(&arm.value)),
+        ExprKind::Binary {
+            op: BinaryOp::Add | BinaryOp::Mul,
+            left,
+            ..
+        } => takes_list_type_from_context(left),
+        _ => false,
+    }
+}
+
+/// The type of the right operand of `left + right`. The checker reads it
+/// with the type of `left` as its context, so a literal there takes the
+/// element type of the list on the left.
+fn right_list_operand_type(left_ty: &Type, right: &Expr, right_ty: Type) -> Type {
+    if is_list_type(left_ty)
+        && is_list_type(&right_ty)
+        && !type_contains_unknown(left_ty)
+        && (type_contains_unknown(&right_ty) || takes_list_type_from_context(right))
+    {
+        return left_ty.clone();
+    }
+    right_ty
+}
+
 fn default_return_operand(ty: &Type) -> Operand {
     match ty {
         Type::Unit => Operand::Unit,
@@ -17386,6 +17428,7 @@ impl<'a> Lowerer<'a> {
             if let (BinaryOp::Add, Some(target_ty), Some(value_ty)) =
                 (op, &target_ty, self.infer_expr_type(&assign.value))
             {
+                let value_ty = right_list_operand_type(target_ty, &assign.value, value_ty);
                 let concatenates = matches!(target_ty, Type::Named(name, _) if name == "list")
                     && list_binary_result_type(op, target_ty, &value_ty).is_some();
                 if concatenates {
@@ -23812,7 +23855,7 @@ impl<'a> Lowerer<'a> {
                 if let Some(equal) = self.lower_span_equality(*op, left, right, expr.span) {
                     return equal;
                 }
-                if let Some(list) = self.lower_list_binary(expr, *op, left, right) {
+                if let Some(list) = self.lower_list_binary(expr, *op, left, right, None) {
                     return list;
                 }
                 if let Some(method) = self
@@ -24559,16 +24602,54 @@ impl<'a> Lowerer<'a> {
         target: &str,
         span: Span,
     ) {
+        let values = grouped_mir_expr(values);
+        if is_list_type(values_ty)
+            && matches!(values.kind, ExprKind::List(_) | ExprKind::Binary { .. })
+        {
+            // A fresh list needs no copy. It is built with the element type
+            // the checker gave it.
+            let list = match self.lower_expr_with_expected(values, Some(values_ty)) {
+                Operand::Place(place) => Operand::MovePlace(place),
+                other => other,
+            };
+            self.emit(Instruction::Assign {
+                target: target.to_string(),
+                value: Rvalue::Use(list),
+            });
+            return;
+        }
         if matches!(values_ty, Type::Named(name, _) if matches!(name.as_str(), "list" | "Span")) {
+            const LIST: &str = "%list_operand";
+            let typed_by_context = is_list_type(values_ty)
+                && self
+                    .infer_expr_type(values)
+                    .is_none_or(|ty| type_contains_unknown(&ty) || &ty != values_ty);
+            let object = if typed_by_context {
+                let lowered = self.lower_expr_with_expected(values, Some(values_ty));
+                let (Operand::Place(place) | Operand::MovePlace(place)) = lowered else {
+                    unreachable!("a list value is lowered to a place")
+                };
+                self.scoped_names
+                    .push(std::collections::HashMap::from([(LIST.to_string(), place)]));
+                Expr {
+                    kind: ExprKind::Name(LIST.to_string()),
+                    span: values.span,
+                }
+            } else {
+                values.clone()
+            };
             let copy = self.lower_expr(&Expr {
                 kind: ExprKind::Slice {
-                    object: Box::new(values.clone()),
+                    object: Box::new(object),
                     start: None,
                     end: None,
                     colon_span: span,
                 },
                 span: values.span,
             });
+            if typed_by_context {
+                self.scoped_names.pop();
+            }
             let copy = match copy {
                 Operand::Place(place) => Operand::MovePlace(place),
                 other => other,
@@ -24639,9 +24720,22 @@ impl<'a> Lowerer<'a> {
         op: BinaryOp,
         left: &Expr,
         right: &Expr,
+        expected: Option<&Type>,
     ) -> Option<Operand> {
-        let left_ty = self.infer_expr_type(left)?;
-        let right_ty = self.infer_expr_type(right)?;
+        let mut left_ty = self.infer_expr_type(left)?;
+        let mut right_ty = self.infer_expr_type(right)?;
+        if let Some(expected) = expected {
+            if is_list_type(expected)
+                && is_list_type(&left_ty)
+                && !type_contains_unknown(expected)
+                && (type_contains_unknown(&left_ty) || takes_list_type_from_context(left))
+            {
+                left_ty = expected.clone();
+            }
+        }
+        if op == BinaryOp::Add {
+            right_ty = right_list_operand_type(&left_ty, right, right_ty);
+        }
         let list_ty = list_binary_result_type(op, &left_ty, &right_ty)?;
         let element_ty =
             sequence_builtin_element_type(&list_ty, false).expect("a list binary result is a list");
@@ -26054,6 +26148,13 @@ impl<'a> Lowerer<'a> {
                 condition,
                 else_expr,
             } => self.lower_conditional_expr(then_expr, condition, else_expr, expected, false),
+            ExprKind::Binary {
+                op: op @ (BinaryOp::Add | BinaryOp::Mul),
+                left,
+                right,
+            } if expected.is_some_and(is_list_type) => self
+                .lower_list_binary(expr, *op, left, right, expected)
+                .unwrap_or_else(|| self.lower_expr(expr)),
             ExprKind::Int(value) => {
                 if let Some(value) = expected
                     .and_then(|expected| contextual_float_literal_operand(*value, false, expected))
@@ -33209,8 +33310,11 @@ impl<'a> Lowerer<'a> {
                 }
                 let left_ty = self.infer_expr_type(left)?;
                 let right_ty = self.infer_expr_type(right)?;
-                let (left_ty, right_ty) =
+                let (left_ty, mut right_ty) =
                     adjusted_binary_operand_types(left, left_ty, right, right_ty);
+                if *op == BinaryOp::Add {
+                    right_ty = right_list_operand_type(&left_ty, right, right_ty);
+                }
                 if crate::call::set_binary_method(*op, &left_ty, &right_ty).is_some() {
                     return Some(left_ty);
                 }
