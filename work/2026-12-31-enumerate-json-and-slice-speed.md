@@ -50,10 +50,25 @@ to ordinary Rust from the same run:
 These are three-run timings on a shared machine, so differences below about
 ten percent mean nothing.
 
+## With the Combined Speed Branch
+
+Merged with the tuple, dict, nested object and generator work, `json_points`
+takes 270 ms, 2.4 times ordinary Rust, because its points are no longer
+boxed. `table_join` takes 1,102 ms and `json_typed` 485 ms.
+
+A fifth of what was left in `json_points` tested whether each decimal is a
+whole number. The JSON parser now adds up the digits of a number while it
+scans them. That settles whole numbers of up to 18 digits, and decimals
+whose digits an `f64` holds exactly. Other numbers are read as before.
+`json_points` runs 37% fewer instructions for it (224 million against 356
+million for 60 documents), and took about a quarter less time in five
+paired runs on a busy machine.
+
 ## What Is Left
 
-- `json_points` spends most of its remaining time on boxed tuples in lists.
-- In `json_typed`, matching on `Ok(order)` copies the decoded lists.
+- `json_typed` spends its time in many small places: the parse about 21%,
+  the parts about 18%, and building the objects about 27%. Taking each text
+  from its list goes through a general runtime call, about 9%.
 - `in`, `index` and `count` on a span make a runtime call and copy the
   elements of an unboxed list first.
 - `[7, 20] + [3] * 20` passes `aura check` and then fails in `aura run` and

@@ -1314,7 +1314,7 @@ fn short_number(negative: bool, digits: u64, decimals: usize) -> Option<JsonNumb
     }
     // A fraction that ends in zero may be a whole number. Dividing two
     // numbers that are both exact rounds once, to the nearest `f64`.
-    if digits % 10 == 0 || digits > 1 << f64::MANTISSA_DIGITS {
+    if digits.is_multiple_of(10) || digits > 1 << f64::MANTISSA_DIGITS {
         return None;
     }
     let value = digits as f64 / POWERS[decimals];

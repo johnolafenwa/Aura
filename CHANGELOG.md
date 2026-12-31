@@ -46,6 +46,8 @@ in this file.
   elements. A step over `int64` elements takes about 1 ns against 290 ns.
 - Reading JSON into a class with a derived `json.Codec` takes one pass over
   the document. Reading 70,000 orders takes 0.58 s against 4.6 s.
+- `json.parse` reads decimal numbers with fewer steps. A document made mostly
+  of coordinates takes about a quarter less time.
 - Passing a slice such as `data[i:]` to a `Span` parameter costs the same as
   passing the list and a position. It took over three times as long before.
 
