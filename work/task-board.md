@@ -2,6 +2,15 @@
 
 Last updated: 2026-12-31
 
+## Tuples, sorting and trait calls (in review)
+
+- Target: tuples of numbers cost the same as copy classes. Sorts, trait calls
+  on mixed lists and calls of stored functions use objects in place.
+- Done: ADR-0412 to ADR-0414, checkpoint 125, and the AU2999 failure for
+  lists of functions that grow.
+  [Work note](2026-12-31-tuples-sorting-trait-calls.md)
+- Remaining: CI on the PR, which lands after the 0.20 native performance work.
+
 ## Objects inside objects (in review)
 
 - Target: calls, reads and writes on an object that another object or a list
