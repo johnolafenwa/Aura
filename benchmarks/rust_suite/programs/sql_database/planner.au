@@ -1,0 +1,896 @@
+# Resolves names and chooses access paths, SPEC.md sections 4 and 8.
+import bound
+import values
+from ast import Assignment
+from ast import Call
+from ast import Cases
+from ast import Expr
+from ast import Item
+from ast import OrderItem
+from ast import Pair
+from ast import Query
+from ast import Relation
+from ast import Select
+from ast import Source
+from bound import Bound
+from bound import BoundArm
+from bound import BoundCall
+from bound import BoundCases
+from bound import BoundConversion
+from bound import BoundInterval
+from bound import BoundMembership
+from bound import BoundPair
+from bound import BoundQueryMembership
+from catalog import Catalog
+from catalog import Index
+from catalog import Table
+from faults import Fault
+from plan import Access
+from plan import Aggregate
+from plan import AssignmentPlan
+from plan import ChangePlan
+from plan import HashKey
+from plan import IndexPath
+from plan import Limits
+from plan import Plan
+from plan import Purpose
+from plan import Rows
+from plan import SelectPlan
+from plan import SortKey
+from plan import SourcePlan
+from plan import StoredTable
+from plan import SubqueryPlan
+from plan import Summary
+from values import Value
+
+
+class ScopeSource:
+    """A source's name, its columns and its first slot."""
+    name: str
+    columns: list[str]
+    first: int64
+
+
+public class Scope:
+    """What the names in an expression can refer to."""
+    sources: list[ScopeSource]
+    # How many of the sources can be seen. An `ON` sees only those up to its
+    # own.
+    visible: int64
+    # The number of slots, and which of them some expression reads.
+    width: int64
+    used: list[bool]
+    allows_aggregates: bool
+    aggregates: list[Aggregate]
+
+    def add(mut self, name: str, columns: own list[str]):
+        self.sources.append(ScopeSource(name=name.clone(), columns=columns, first=self.width))
+        self.visible = len(self.sources)
+        self.width += len(self.sources[-1].columns)
+        while len(self.used) < self.width:
+            decreases self.width - len(self.used)
+            self.used.append(false)
+
+    def matches(self, source: str, name: str) -> list[int64]:
+        """The slots that `source.name`, or `name` alone, can mean."""
+        mut found: list[int64] = []
+        for i in range(min(self.visible, len(self.sources))):
+            view candidate = self.sources[i]
+            if source != "" and candidate.name != source:
+                continue
+            for j in range(len(candidate.columns)):
+                if candidate.columns[j] == name:
+                    found.append(candidate.first + j)
+        return found
+
+    def use(mut self, slot: int64) -> Bound:
+        """Reads a slot, and notes that it is needed."""
+        if 0 <= slot and slot < len(self.used):
+            self.used[slot] = true
+        return Bound.Slot(slot)
+
+    def resolve(mut self, source: str, name: str) -> Result[Bound, Fault]:
+        found = self.matches(source, name)
+        if len(found) == 0:
+            return Result.Err(Fault.NoColumn)
+        if len(found) > 1:
+            return Result.Err(Fault.Ambiguous)
+        slot = found[0]
+        return Result.Ok(self.use(slot))
+
+    def source_at(self, slot: int64) -> int64:
+        """The source that has a slot. Slots below every source count as the
+        first one's."""
+        ensures result >= 0
+        mut found = 0
+        for i in range(len(self.sources)):
+            invariant found >= 0
+            if self.sources[i].first <= slot:
+                found = i
+        return found
+
+
+def new_scope(allows_aggregates: bool) -> Scope:
+    return Scope(
+        sources=[],
+        visible=0,
+        width=0,
+        used=[],
+        allows_aggregates=allows_aggregates,
+        aggregates=[],
+    )
+
+
+class PlannedSelect:
+    """A select's plan with what the query around it needs."""
+    plan: SelectPlan
+    # The output columns' names, for a derived table.
+    names: list[str]
+    # Their names as `ORDER BY` sees them. Empty for a column without one.
+    aliases: list[str]
+    order: list[SortKey]
+
+
+class Reading:
+    """A source's rows, and the conditions of its own `LEFT JOIN`."""
+    rows: Rows
+    matches: list[Bound]
+
+
+class Outputs:
+    """The select list while it is bound."""
+    values: list[Bound]
+    names: list[str]
+    aliases: list[str]
+
+
+class Candidate:
+    """A condition that can find a source's rows: `column relation value`."""
+    column: int64
+    relation: Relation
+    value: Bound
+
+
+public class Planner:
+    """Plans one statement. Its subqueries are numbered as they are finished,
+    so that each comes after the ones inside it."""
+    public subqueries: list[SubqueryPlan]
+
+    # Expressions.
+
+    def bind(
+        mut self,
+        expression: Expr,
+        scope: mut Scope,
+        catalog: Catalog,
+    ) -> Result[Bound, Fault]:
+        """The expression with its names resolved."""
+        match expression:
+            case Expr.Literal(value):
+                return Result.Ok(Bound.Constant(values.copied(value)))
+            case Expr.Column(source, name):
+                return scope.resolve(source, name)
+            case Expr.Unary(operator, operand):
+                inner = try self.bind(operand, scope, catalog)
+                return Result.Ok(Bound.Unary(operator, inner))
+            case Expr.And(sides):
+                return Result.Ok(Bound.And(try self.bind_pair(sides, scope, catalog)))
+            case Expr.Or(sides):
+                return Result.Ok(Bound.Or(try self.bind_pair(sides, scope, catalog)))
+            case Expr.Arithmetic(operator, sides):
+                both = try self.bind_pair(sides, scope, catalog)
+                return Result.Ok(Bound.Arithmetic(operator, both))
+            case Expr.Compare(relation, sides):
+                both = try self.bind_pair(sides, scope, catalog)
+                return Result.Ok(Bound.Compare(relation, both))
+            case Expr.Concat(sides):
+                return Result.Ok(Bound.Concat(try self.bind_pair(sides, scope, catalog)))
+            case Expr.Like(sides):
+                return Result.Ok(Bound.Like(try self.bind_pair(sides, scope, catalog)))
+            case Expr.Between(interval):
+                operand = try self.bind(interval.operand, scope, catalog)
+                low = try self.bind(interval.low, scope, catalog)
+                high = try self.bind(interval.high, scope, catalog)
+                return Result.Ok(
+                    Bound.Between(BoundInterval(operand=operand, low=low, high=high))
+                )
+            case Expr.InList(test):
+                operand = try self.bind(test.operand, scope, catalog)
+                items = try self.bind_all(test.items, scope, catalog)
+                return Result.Ok(Bound.InList(BoundMembership(operand=operand, items=items)))
+            case Expr.InQuery(test):
+                operand = try self.bind(test.operand, scope, catalog)
+                query = try self.add_subquery(test.query, Purpose.ForMembership, catalog)
+                return Result.Ok(
+                    Bound.InQuery(BoundQueryMembership(operand=operand, query=query))
+                )
+            case Expr.Exists(query):
+                number = try self.add_subquery(query, Purpose.ForExistence, catalog)
+                return Result.Ok(Bound.Exists(number))
+            case Expr.Scalar(query):
+                number = try self.add_subquery(query, Purpose.ForValue, catalog)
+                return Result.Ok(Bound.Scalar(number))
+            case Expr.Case(cases):
+                return self.bind_cases(cases, scope, catalog)
+            case Expr.Cast(cast):
+                operand = try self.bind(cast.operand, scope, catalog)
+                return Result.Ok(Bound.Cast(BoundConversion(operand=operand, kind=cast.kind)))
+            case Expr.Call(call):
+                return self.bind_call(call, scope, catalog)
+
+    def bind_pair(
+        mut self,
+        sides: Pair,
+        scope: mut Scope,
+        catalog: Catalog,
+    ) -> Result[BoundPair, Fault]:
+        left = try self.bind(sides.left, scope, catalog)
+        right = try self.bind(sides.right, scope, catalog)
+        return Result.Ok(BoundPair(left=left, right=right))
+
+    def bind_all(
+        mut self,
+        expressions: list[Expr],
+        scope: mut Scope,
+        catalog: Catalog,
+    ) -> Result[list[Bound], Fault]:
+        mut found: list[Bound] = []
+        for expression in expressions:
+            found.append(try self.bind(expression, scope, catalog))
+        return Result.Ok(found)
+
+    def bind_optional(
+        mut self,
+        expression: Expr | None,
+        scope: mut Scope,
+        catalog: Catalog,
+    ) -> Result[Bound | None, Fault]:
+        if expression is None:
+            return Result.Ok(None)
+        return Result.Ok(try self.bind(expression, scope, catalog))
+
+    def bind_cases(
+        mut self,
+        cases: Cases,
+        scope: mut Scope,
+        catalog: Catalog,
+    ) -> Result[Bound, Fault]:
+        subject = try self.bind_optional(cases.subject, scope, catalog)
+        mut arms: list[BoundArm] = []
+        for arm in cases.arms:
+            condition = try self.bind(arm.condition, scope, catalog)
+            result = try self.bind(arm.result, scope, catalog)
+            arms.append(BoundArm(condition=condition, result=result))
+        otherwise = try self.bind_optional(cases.otherwise, scope, catalog)
+        return Result.Ok(Bound.Case(BoundCases(subject=subject, arms=arms, otherwise=otherwise)))
+
+    def bind_call(
+        mut self,
+        call: Call,
+        scope: mut Scope,
+        catalog: Catalog,
+    ) -> Result[Bound, Fault]:
+        summary = summary_of(call)
+        if summary is None:
+            function = try bound.function_named(call.name, len(call.arguments))
+            arguments = try self.bind_all(call.arguments, scope, catalog)
+            return Result.Ok(Bound.Call(BoundCall(function=function, arguments=arguments)))
+        if not scope.allows_aggregates:
+            return Result.Err(Fault.Aggregate)
+        mut argument = Bound.Constant(Value.Null)
+        if summary != Summary.CountRows:
+            if len(call.arguments) != 1:
+                return Result.Err(Fault.NoFunction)
+            # An aggregate cannot stand inside an aggregate.
+            scope.allows_aggregates = false
+            argument = try self.bind(call.arguments[0], scope, catalog)
+            scope.allows_aggregates = true
+        slot = scope.width + len(scope.aggregates)
+        scope.aggregates.append(Aggregate(summary=summary, argument=argument))
+        return Result.Ok(Bound.Slot(slot))
+
+    def add_subquery(
+        mut self,
+        query: Query,
+        purpose: Purpose,
+        catalog: Catalog,
+    ) -> Result[int64, Fault]:
+        """Plans a query inside an expression and returns its number."""
+        planned = try self.plan_query(query, catalog)
+        if purpose != Purpose.ForExistence and len(planned.names) != 1:
+            return Result.Err(Fault.Columns)
+        self.subqueries.append(SubqueryPlan(purpose=purpose, plan=planned))
+        return Result.Ok(len(self.subqueries) - 1)
+
+    # Queries.
+
+    public def plan_query(mut self, query: Query, catalog: Catalog) -> Result[Plan, Fault]:
+        mut selects: list[SelectPlan] = []
+        mut names: list[str] = []
+        mut order: list[SortKey] = []
+        if len(query.selects) == 1:
+            only = try self.plan_select(query.selects[0], query.order, catalog)
+            names = only.names
+            order = only.order
+            selects.append(only.plan)
+        else:
+            nothing: list[OrderItem] = []
+            mut aliases: list[str] = []
+            for i in range(len(query.selects)):
+                planned = try self.plan_select(query.selects[i], nothing, catalog)
+                if i == 0:
+                    names = planned.names
+                    aliases = planned.aliases
+                elif len(planned.names) != len(names):
+                    return Result.Err(Fault.Columns)
+                selects.append(planned.plan)
+            for item in query.order:
+                column = try output_position(item.key, aliases)
+                if column is None:
+                    return Result.Err(Fault.NoColumn)
+                order.append(SortKey(column=column, descending=item.descending))
+        mut constants = new_scope(false)
+        limit = try self.bind_optional(query.limit, constants, catalog)
+        offset = try self.bind_optional(query.offset, constants, catalog)
+        return Result.Ok(
+            Plan(
+                selects=selects,
+                keeps_all=query.keeps_all.copy(),
+                names=names,
+                order=order,
+                limit=limit,
+                offset=offset,
+            )
+        )
+
+    def plan_select(
+        mut self,
+        select: Select,
+        order: list[OrderItem],
+        catalog: Catalog,
+    ) -> Result[PlannedSelect, Fault]:
+        mut scope = new_scope(false)
+        mut inputs: list[Rows] = []
+        for source in select.sources:
+            inputs.append(try self.add_source(source, scope, catalog))
+        # The conditions, which cannot hold aggregates.
+        mut shared: list[Bound] = []
+        filter = try self.bind_optional(select.filter, scope, catalog)
+        if filter is not None:
+            bound.split_conjuncts(filter, shared)
+        mut readings: list[Reading] = []
+        for rows in own inputs:
+            i = len(readings)
+            view source = select.sources[i]
+            scope.visible = i + 1
+            condition = try self.bind_optional(source.condition, scope, catalog)
+            mut conjuncts: list[Bound] = []
+            if condition is not None:
+                if source.is_left:
+                    bound.split_conjuncts(condition, conjuncts)
+                else:
+                    bound.split_conjuncts(condition, shared)
+            readings.append(Reading(rows=rows, matches=conjuncts))
+        # The outputs and what is computed from groups.
+        scope.allows_aggregates = true
+        mut outputs = try self.bind_items(select.items, scope, catalog)
+        group = try self.bind_group(select.group, outputs, scope, catalog)
+        having = try self.bind_optional(select.having, scope, catalog)
+        mut keys: list[SortKey] = []
+        for item in order:
+            mut column = len(outputs.values)
+            named = try output_position(item.key, outputs.aliases)
+            if named is not None:
+                column = named
+            elif select.distinct:
+                return Result.Err(Fault.NoColumn)
+            else:
+                outputs.values.append(try self.bind(item.key, scope, catalog))
+            keys.append(SortKey(column=column, descending=item.descending))
+        is_grouped = len(group) > 0 or having is not None or len(scope.aggregates) > 0
+        width = scope.width
+        mut tests: list[Bound] = []
+        mut sources: list[SourcePlan] = []
+        if readings.is_empty():
+            tests = shared
+        else:
+            sources = place_conditions(select.sources, readings, shared, scope, catalog)
+        return Result.Ok(
+            PlannedSelect(
+                plan=SelectPlan(
+                    sources=sources,
+                    width=width,
+                    tests=tests,
+                    is_grouped=is_grouped,
+                    group=group,
+                    aggregates=scope.aggregates,
+                    having=having,
+                    outputs=outputs.values,
+                    distinct=select.distinct,
+                ),
+                names=outputs.names,
+                aliases=outputs.aliases,
+                order=keys,
+            )
+        )
+
+    def add_source(
+        mut self,
+        source: Source,
+        scope: mut Scope,
+        catalog: Catalog,
+    ) -> Result[Rows, Fault]:
+        """Puts a source's columns into the scope."""
+        view query = source.query
+        if query is not None:
+            planned = try self.plan_query(query, catalog)
+            scope.add(source.name, planned.names.copy())
+            return Result.Ok(Rows.Derived(planned))
+        if source.table not in catalog.tables:
+            return Result.Err(Fault.NoTable)
+        view table = catalog.tables[source.table]
+        scope.add(source.name, table.column_names())
+        return Result.Ok(stored(table))
+
+    def bind_items(
+        mut self,
+        items: list[Item],
+        scope: mut Scope,
+        catalog: Catalog,
+    ) -> Result[Outputs, Fault]:
+        mut outputs = Outputs(values=[], names=[], aliases=[])
+        for item in items:
+            match item:
+                case Item.Everything:
+                    if scope.sources.is_empty():
+                        return Result.Err(Fault.Columns)
+                    for i in range(len(scope.sources)):
+                        add_columns(outputs, scope, i)
+                case Item.EverythingOf(source):
+                    mut found = false
+                    for i in range(len(scope.sources)):
+                        if scope.sources[i].name == source:
+                            found = true
+                            add_columns(outputs, scope, i)
+                    if not found:
+                        return Result.Err(Fault.NoTable)
+                case Item.Output(value, alias):
+                    outputs.values.append(try self.bind(value, scope, catalog))
+                    mut name = alias.clone()
+                    if name == "":
+                        name = column_name(value)
+                    outputs.aliases.append(name.clone())
+                    if name == "":
+                        name = f"column{len(outputs.values)}"
+                    outputs.names.append(name)
+        return Result.Ok(outputs)
+
+    def bind_group(
+        mut self,
+        keys: list[Expr],
+        outputs: Outputs,
+        scope: mut Scope,
+        catalog: Catalog,
+    ) -> Result[list[Bound], Fault]:
+        """The `GROUP BY` keys. A position or an alias stands for an output,
+        but a source's column goes before an alias."""
+        mut group: list[Bound] = []
+        for key in keys:
+            mut position: int64 | None = None
+            mut is_column = false
+            match key:
+                case Expr.Column(source, name):
+                    is_column = source != "" or len(scope.matches(source, name)) > 0
+                case _:
+                    pass
+            if not is_column:
+                position = try output_position(key, outputs.aliases)
+            if position is not None:
+                # A plain copy first: 0.19.0 cannot build a view at an index
+                # whose type was narrowed from an optional one.
+                place = position
+                view output = outputs.values[place]
+                if bound.last_slot(output) >= scope.width:
+                    return Result.Err(Fault.Aggregate)
+                group.append(bound.copied(output))
+            else:
+                scope.allows_aggregates = false
+                group.append(try self.bind(key, scope, catalog))
+                scope.allows_aggregates = true
+        return Result.Ok(group)
+
+    # Changes.
+
+    public def plan_change(
+        mut self,
+        table: Table,
+        assignments: list[Assignment],
+        filter: Expr | None,
+        catalog: Catalog,
+    ) -> Result[ChangePlan, Fault]:
+        """Plans an `UPDATE`, or a `DELETE` when there are no assignments."""
+        mut scope = new_scope(false)
+        scope.add(table.name, table.column_names())
+        mut shared: list[Bound] = []
+        condition = try self.bind_optional(filter, scope, catalog)
+        if condition is not None:
+            bound.split_conjuncts(condition, shared)
+        path = access_path(table, shared, 0, 0)
+        mut rows = stored(table)
+        match mut rows:
+            case Rows.Table(reading):
+                reading.used = scope.used.copy()
+            case Rows.Derived(_):
+                pass
+        width = scope.width
+        mut changes: list[AssignmentPlan] = []
+        for assignment in assignments:
+            column = table.column_named(assignment.column)
+            if column < 0:
+                return Result.Err(Fault.NoColumn)
+            value = try self.bind(assignment.value, scope, catalog)
+            changes.append(AssignmentPlan(column=column, value=value))
+        return Result.Ok(
+            ChangePlan(
+                source=SourcePlan(
+                    name=table.name.clone(),
+                    rows=rows,
+                    first=0,
+                    width=width,
+                    access=path,
+                    is_left=false,
+                    matches=[],
+                    tests=shared,
+                ),
+                assignments=changes,
+            )
+        )
+
+    public def bind_constants(
+        mut self,
+        expressions: list[Expr],
+        catalog: Catalog,
+    ) -> Result[list[Bound], Fault]:
+        """The expressions of one row of `VALUES`, which see no columns."""
+        mut scope = new_scope(false)
+        return self.bind_all(expressions, scope, catalog)
+
+    public def bind_check(
+        mut self,
+        condition: Expr,
+        columns: own list[str],
+        catalog: Catalog,
+    ) -> Result[Bound, Fault]:
+        """A `CHECK` over the columns of its own table."""
+        mut scope = new_scope(false)
+        scope.add("", columns)
+        return self.bind(condition, scope, catalog)
+
+
+public def new_planner() -> Planner:
+    return Planner(subqueries=[])
+
+
+def summary_of(call: Call) -> Summary | None:
+    """The aggregate that a call names, if it is one."""
+    return match call.name:
+        case "count": counting(call)
+        case "sum": Summary.Sum
+        case "avg": Summary.Average
+        case "min": Summary.Least
+        case "max": Summary.Greatest
+        case _: None
+
+
+def counting(call: Call) -> Summary:
+    if call.star:
+        return Summary.CountRows
+    if call.distinct:
+        return Summary.CountDistinct
+    return Summary.Count
+
+
+def column_name(expression: Expr) -> str:
+    """The name of an output that is a plain column, or an empty text."""
+    match expression:
+        case Expr.Column(_, name):
+            return name.clone()
+        case _:
+            return ""
+
+
+def add_columns(outputs: mut Outputs, scope: mut Scope, source: int64):
+    """Adds every column of a source to the select list."""
+    first = scope.sources[source].first
+    for i in range(len(scope.sources[source].columns)):
+        name = scope.sources[source].columns[i].clone()
+        outputs.values.append(scope.use(first + i))
+        outputs.aliases.append(name.clone())
+        outputs.names.append(name)
+
+
+def output_position(key: Expr, aliases: list[str]) -> Result[int64 | None, Fault]:
+    """The output that a sort or group key names by its position or its alias.
+    None when the key is an expression of another kind."""
+    match key:
+        case Expr.Literal(value):
+            match value:
+                case Value.Int(number):
+                    if number < 1 or number > len(aliases):
+                        return Result.Err(Fault.NoColumn)
+                    return Result.Ok(number - 1)
+                case _:
+                    return Result.Ok(None)
+        case Expr.Column(source, name):
+            if source == "":
+                for i in range(len(aliases)):
+                    if aliases[i] == name:
+                        return Result.Ok(i)
+            return Result.Ok(None)
+        case _:
+            return Result.Ok(None)
+
+
+def stored(table: Table) -> Rows:
+    """A stored table's rows. The columns that are read come later."""
+    return Rows.Table(
+        StoredTable(
+            root=table.root,
+            kinds=table.kinds.copy(),
+            rowid_column=table.rowid_column,
+            used=[],
+        )
+    )
+
+
+# Access paths.
+
+
+def place_conditions(
+    sources: list[Source],
+    readings: own list[Reading],
+    shared: own list[Bound],
+    scope: Scope,
+    catalog: Catalog,
+) -> list[SourcePlan]:
+    """Chooses each source's access path, then puts every condition where all
+    of its columns are known."""
+    mut plans: list[SourcePlan] = []
+    for reading in own readings:
+        i = len(plans)
+        view source = sources[i]
+        first = scope.sources[i].first
+        width = len(scope.sources[i].columns)
+        matches = reading.matches
+        mut rows = reading.rows
+        match mut rows:
+            case Rows.Table(table):
+                table.used = scope.used[first : first + width]
+            case Rows.Derived(_):
+                pass
+        mut access = Access.Scan
+        if source.is_left:
+            access = source_path(source, matches, i, first, width, catalog)
+        else:
+            access = source_path(source, shared, i, first, width, catalog)
+        plans.append(
+            SourcePlan(
+                name=source.name.clone(),
+                rows=rows,
+                first=first,
+                width=width,
+                access=access,
+                is_left=source.is_left,
+                matches=matches,
+                tests=[],
+            )
+        )
+    for condition in own shared:
+        place = scope.source_at(bound.last_slot(condition))
+        if place < len(plans):
+            plans[place].tests.append(condition)
+    return plans
+
+
+def source_path(
+    source: Source,
+    conditions: list[Bound],
+    place: int64,
+    first: int64,
+    width: int64,
+    catalog: Catalog,
+) -> Access:
+    if source.query is None and source.table in catalog.tables:
+        view table = catalog.tables[source.table]
+        return access_path(table, conditions, place, first)
+    return joined_path(find_candidates(conditions, first, width), place)
+
+
+def flipped(relation: Relation) -> Relation:
+    """The relation seen from its right side."""
+    return match relation:
+        case Relation.Less: Relation.Greater
+        case Relation.LessEqual: Relation.GreaterEqual
+        case Relation.Greater: Relation.Less
+        case Relation.GreaterEqual: Relation.LessEqual
+        case Relation.Equal: Relation.Equal
+        case Relation.Unequal: Relation.Unequal
+
+
+def find_candidates(conditions: list[Bound], first: int64, width: int64) -> list[Candidate]:
+    """The conditions that can find rows of the source whose slots start at
+    `first`, from the values of the sources before it."""
+    mut found: list[Candidate] = []
+    for condition in conditions:
+        match condition:
+            case Bound.Compare(relation, sides):
+                if relation != Relation.Unequal:
+                    consider(sides.left, relation, sides.right, first, width, found)
+            case Bound.Between(interval):
+                consider(
+                    interval.operand, Relation.GreaterEqual, interval.low, first, width, found
+                )
+                consider(
+                    interval.operand, Relation.LessEqual, interval.high, first, width, found
+                )
+            case _:
+                pass
+    return found
+
+
+def consider(
+    left: Bound,
+    relation: Relation,
+    right: Bound,
+    first: int64,
+    width: int64,
+    found: mut list[Candidate],
+):
+    """Adds `left relation right` when one side is a column of the source and
+    the other is known before it."""
+    column = own_column(left, first, width)
+    if column >= 0 and bound.last_slot(right) < first:
+        found.append(Candidate(column=column, relation=relation, value=bound.copied(right)))
+        return
+    other = own_column(right, first, width)
+    if other >= 0 and bound.last_slot(left) < first:
+        found.append(
+            Candidate(column=other, relation=flipped(relation), value=bound.copied(left))
+        )
+
+
+def own_column(side: Bound, first: int64, width: int64) -> int64:
+    """The source's column that an expression is, or -1."""
+    ensures result >= -1
+    match side:
+        case Bound.Slot(index):
+            if index >= first and index < first + width:
+                return index - first
+            return -1
+        case _:
+            return -1
+
+
+def equality(candidates: list[Candidate], column: int64) -> int64:
+    """The first candidate that gives the column's value, or -1."""
+    ensures -1 <= result and result < len(candidates)
+    for i in range(len(candidates)):
+        if candidates[i].column == column and candidates[i].relation == Relation.Equal:
+            return i
+    return -1
+
+
+def has_range(candidates: list[Candidate], column: int64) -> bool:
+    for candidate in candidates:
+        if candidate.column == column and candidate.relation != Relation.Equal:
+            return true
+    return false
+
+
+def limits(candidates: list[Candidate], column: int64) -> Limits:
+    """The first lower and the first upper bound of a column."""
+    mut low: Bound | None = None
+    mut high: Bound | None = None
+    for candidate in candidates:
+        if candidate.column != column:
+            continue
+        match candidate.relation:
+            case Relation.Greater | Relation.GreaterEqual:
+                if low is None:
+                    low = bound.copied(candidate.value)
+            case Relation.Less | Relation.LessEqual:
+                if high is None:
+                    high = bound.copied(candidate.value)
+            case _:
+                pass
+    return Limits(low=low, high=high)
+
+
+def access_path(table: Table, conditions: list[Bound], place: int64, first: int64) -> Access:
+    """The first rule of SPEC.md section 8 that applies to a stored table."""
+    candidates = find_candidates(conditions, first, len(table.columns))
+    if candidates.is_empty():
+        return Access.Scan
+    by_rowid = equality(candidates, table.rowid_column)
+    if by_rowid >= 0:
+        return Access.RowidEqual(bound.copied(candidates[by_rowid].value))
+    best = best_index(table.indexes, candidates)
+    if best >= 0:
+        return index_path(table, table.indexes[best], candidates)
+    if has_range(candidates, table.rowid_column):
+        return Access.RowidRange(limits(candidates, table.rowid_column))
+    for index in table.indexes:
+        if has_range(candidates, index.columns[0]):
+            return index_path(table, index, candidates)
+    return joined_path(candidates, place)
+
+
+def leading_equalities(index: Index, candidates: list[Candidate]) -> int64:
+    """How many of the index's first columns have a value."""
+    ensures 0 <= result and result <= len(index.columns)
+    mut count = 0
+    while count < len(index.columns) and equality(candidates, index.columns[count]) >= 0:
+        invariant 0 <= count and count <= len(index.columns)
+        decreases len(index.columns) - count
+        count += 1
+    return count
+
+
+def best_index(indexes: list[Index], candidates: list[Candidate]) -> int64:
+    """The index with the most leading equalities, then a unique one, then one
+    with a range on its next column, then the oldest. -1 when no index has an
+    equality."""
+    ensures -1 <= result and result < len(indexes)
+    mut best = -1
+    mut best_score = 0
+    for i in range(len(indexes)):
+        invariant -1 <= best and best < len(indexes)
+        view index = indexes[i]
+        count = leading_equalities(index, candidates)
+        if count == 0:
+            continue
+        mut score = count * 4
+        if index.is_unique:
+            score += 2
+        if count < len(index.columns) and has_range(candidates, index.columns[count]):
+            score += 1
+        if score > best_score:
+            best = i
+            best_score = score
+    return best
+
+
+def index_path(table: Table, index: Index, candidates: list[Candidate]) -> Access:
+    count = leading_equalities(index, candidates)
+    mut equals: list[Bound] = []
+    for i in range(count):
+        found = equality(candidates, index.columns[i])
+        if found >= 0:
+            equals.append(bound.copied(candidates[found].value))
+    mut range_part: Limits | None = None
+    if count < len(index.columns) and has_range(candidates, index.columns[count]):
+        range_part = limits(candidates, index.columns[count])
+    return Access.Lookup(
+        IndexPath(
+            name=index.name.clone(),
+            root=index.root,
+            equals=equals,
+            kinds=[table.kinds[column] for column in index.columns],
+            range=range_part,
+        )
+    )
+
+
+def joined_path(candidates: list[Candidate], place: int64) -> Access:
+    """A hash join when an equality connects the source to one before it, or
+    else a scan."""
+    mut keys: list[HashKey] = []
+    if place > 0:
+        for candidate in candidates:
+            if candidate.relation == Relation.Equal and bound.last_slot(candidate.value) >= 0:
+                keys.append(
+                    HashKey(column=candidate.column, value=bound.copied(candidate.value))
+                )
+    if keys.is_empty():
+        return Access.Scan
+    return Access.Hash(keys)

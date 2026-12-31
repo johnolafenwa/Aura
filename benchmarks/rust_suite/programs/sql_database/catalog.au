@@ -1,0 +1,71 @@
+# What the database knows about its tables, as read from the catalog tree.
+from bound import Bound
+from values import ColumnType
+from values import Value
+
+
+public class Column:
+    public name: str
+    public kind: ColumnType
+    # A primary key counts as `NOT NULL` too, unless it is the rowid.
+    public not_null: bool
+    public default: Value
+
+
+public class Index:
+    public name: str
+    # Positions in the table's columns.
+    public columns: list[int64]
+    public is_unique: bool
+    public root: int64
+    # Its rowid in the catalog.
+    public entry: int64
+
+
+public class Table:
+    public name: str
+    public columns: list[Column]
+    public kinds: list[ColumnType]
+    # The column that is the rowid, or -1.
+    public rowid_column: int64
+    # The columns' `CHECK` conditions over one row, in column order.
+    public checks: list[Bound]
+    # In the order of their creation.
+    public indexes: list[Index]
+    public root: int64
+    public entry: int64
+
+    public def column_named(self, name: str) -> int64:
+        """The position of a column, or -1."""
+        ensures -1 <= result and result < len(self.columns)
+        for i in range(len(self.columns)):
+            if self.columns[i].name == name:
+                return i
+        return -1
+
+    public def column_names(self) -> list[str]:
+        ensures len(result) == len(self.columns)
+        return [column.name.clone() for column in self.columns]
+
+
+public class Catalog:
+    public tables: dict[str, Table]
+
+    public def owner(self, index: str) -> str | None:
+        """The table that has the index called `index`."""
+        for name in self.tables.keys():
+            view table = self.tables[name]
+            for candidate in table.indexes:
+                if candidate.name == index:
+                    return name.clone()
+        return None
+
+    public def has_name(self, name: str) -> bool:
+        """Whether a table or an index is called `name`."""
+        if name in self.tables:
+            return true
+        return self.owner(name) is not None
+
+
+public def empty_catalog() -> Catalog:
+    return Catalog(tables={})

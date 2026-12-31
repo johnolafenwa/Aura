@@ -1,8 +1,0 @@
-import parser
-def main():
-    for s in ["SELECT a.b, 'it''s' || 12.5 x FROM t LEFT JOIN u ON a=1 WHERE NOT x IN (SELECT 1) ORDER BY 1 LIMIT 3;", "CREATE TABLE t (a INTEGER PRIMARY KEY, b TEXT DEFAULT 'x' CHECK (b > 1))", "SELECT", "INSERT INTO t VALUES (1,2),(3,4)"]:
-        match parser.parse(s):
-            case Result.Ok(_):
-                print("ok")
-            case Result.Err(_):
-                print("err")

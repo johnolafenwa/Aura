@@ -1,0 +1,187 @@
+# `.check`: that every tree is sound, that every index matches its table, and
+# that every page has exactly one use. SPEC.md section 10.
+import btree
+import changes
+import codec
+import pages
+import search
+from btree import Key
+from catalog import Catalog
+from catalog import Index
+from catalog import Table
+from faults import Fault
+from pager import Pager
+from pages import Page
+from values import Value
+
+
+class Bounds:
+    """The keys that a page may hold: above `low` and up to `high`. None is no
+    bound."""
+    low: list[uint8] | None
+    high: list[uint8] | None
+
+
+class Auditor:
+    """What has been seen so far."""
+    # Whether each page has a use.
+    seen: list[bool]
+    # The leaves of the current tree from left to right, and their depth.
+    leaves: list[int64]
+    leaf_depth: int64
+    cells: int64
+
+    def claim(mut self, number: int64) -> Result[None, Fault]:
+        """Notes that a page is used. It cannot be used twice."""
+        if number < 0 or number >= len(self.seen):
+            return Result.Err(Fault.Corrupt)
+        if self.seen[number]:
+            return Result.Err(Fault.Corrupt)
+        self.seen[number] = true
+        return Result.Ok(None)
+
+    def walk_tree(mut self, pager: Pager, root: int64, is_table: bool) -> Result[int64, Fault]:
+        """Checks a tree and returns the number of its leaf cells."""
+        self.leaves = []
+        self.leaf_depth = -1
+        self.cells = 0
+        try self.walk(pager, root, is_table, 0, Bounds(low=None, high=None))
+        # The leaves link to each other in key order.
+        for i in range(len(self.leaves)):
+            mut next = 0
+            if i + 1 < len(self.leaves):
+                next = self.leaves[i + 1]
+            if pager.pages[self.leaves[i]].link() != next:
+                return Result.Err(Fault.Corrupt)
+        return Result.Ok(self.cells)
+
+    def walk(
+        mut self,
+        pager: Pager,
+        number: int64,
+        is_table: bool,
+        depth: int64,
+        bounds: Bounds,
+    ) -> Result[None, Fault]:
+        try self.claim(number)
+        view page = pager.pages[number]
+        if not kind_fits(page.kind(), is_table):
+            return Result.Err(Fault.Corrupt)
+        try check_keys(page, bounds)
+        if page.is_leaf():
+            if self.leaf_depth < 0:
+                self.leaf_depth = depth
+            if self.leaf_depth != depth:
+                return Result.Err(Fault.Corrupt)
+            self.leaves.append(number)
+            self.cells += page.count()
+            return Result.Ok(None)
+        count = page.count()
+        for i in range(count + 1):
+            mut below = Bounds(low=copied(bounds.low), high=copied(bounds.high))
+            if i > 0:
+                below.low = key_at(page, i - 1)
+            if i < count:
+                below.high = key_at(page, i)
+            try self.walk(pager, page.child(i), is_table, depth + 1, below)
+        return Result.Ok(None)
+
+    def walk_free(mut self, pager: Pager) -> Result[None, Fault]:
+        """Claims the pages of the free list."""
+        mut number = pager.first_free()
+        mut count = 0
+        while number != 0:
+            try self.claim(number)
+            if pager.pages[number].kind() != pages.FREE:
+                return Result.Err(Fault.Corrupt)
+            count += 1
+            number = pager.pages[number].link()
+        if count != pager.free_count():
+            return Result.Err(Fault.Corrupt)
+        return Result.Ok(None)
+
+
+def kind_fits(kind: int64, is_table: bool) -> bool:
+    """Whether a page of this kind belongs in a table's or an index's tree."""
+    if is_table:
+        return kind == pages.TABLE_LEAF or kind == pages.TABLE_INTERIOR
+    return kind == pages.INDEX_LEAF or kind == pages.INDEX_INTERIOR
+
+
+def copied(key: list[uint8] | None) -> list[uint8] | None:
+    if key is None:
+        return None
+    return key.copy()
+
+
+def key_at(page: Page, index: int64) -> list[uint8]:
+    """The key of a cell in a form that compares as bytes."""
+    mut key: list[uint8] = []
+    if page.is_table():
+        codec.append_key_rowid(key, page.rowid(index))
+        return key
+    start, end = page.key_bounds(index)
+    return page.data[start:end]
+
+
+def check_keys(page: Page, bounds: Bounds) -> Result[None, Fault]:
+    """That a page's keys ascend and stay within the separators above it."""
+    mut before = copied(bounds.low)
+    for i in range(page.count()):
+        key = key_at(page, i)
+        if before is not None:
+            if codec.compare_bytes(before, 0, len(before), key) >= 0:
+                return Result.Err(Fault.Corrupt)
+        view high = bounds.high
+        if high is not None:
+            if codec.compare_bytes(key, 0, len(key), high) > 0:
+                return Result.Err(Fault.Corrupt)
+        before = key
+    return Result.Ok(None)
+
+
+def check_index(
+    pager: Pager,
+    table: Table,
+    index: Index,
+    entries: int64,
+) -> Result[None, Fault]:
+    """That an index has one entry for each row and nothing else."""
+    reading = changes.whole(table)
+    mut rows = 0
+    mut cursor = btree.first(pager, table.root)
+    while cursor.page != 0:
+        mut row = [Value.Null for _ in table.columns]
+        try search.load(pager, reading, cursor, row, 0)
+        rowid = pager.pages[cursor.page].rowid(cursor.index)
+        key = try changes.index_key(index, row, rowid)
+        if not btree.contains(pager, index.root, Key.Bytes(key)):
+            return Result.Err(Fault.Corrupt)
+        rows += 1
+        cursor = btree.advance(pager, cursor)
+    if rows != entries:
+        return Result.Err(Fault.Corrupt)
+    return Result.Ok(None)
+
+
+public def check(pager: Pager, catalog: Catalog) -> Result[None, Fault]:
+    """Checks the whole database."""
+    mut auditor = Auditor(
+        seen=[false for _ in range(pager.page_count())],
+        leaves=[],
+        leaf_depth=-1,
+        cells=0,
+    )
+    try auditor.claim(0)
+    _ = try auditor.walk_tree(pager, pager.catalog_root(), true)
+    for name in catalog.tables.keys():
+        view table = catalog.tables[name]
+        _ = try auditor.walk_tree(pager, table.root, true)
+        for index in table.indexes:
+            entries = try auditor.walk_tree(pager, index.root, false)
+            try check_index(pager, table, index, entries)
+    try auditor.walk_free(pager)
+    for is_used in auditor.seen:
+        if not is_used:
+            return Result.Err(Fault.Corrupt)
+    return Result.Ok(None)

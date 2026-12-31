@@ -1,0 +1,365 @@
+# The catalog tree, and the statements that change it. SPEC.md sections 6
+# and 9.
+import btree
+import changes
+import codec
+import pages
+import parser
+import search
+import values
+from ast import IndexDefinition
+from ast import Statement
+from ast import TableDefinition
+from btree import Key
+from catalog import Catalog
+from catalog import Column
+from catalog import Index
+from catalog import Table
+from catalog import empty_catalog
+from faults import Fault
+from pager import Pager
+from plan import StoredTable
+from planner import new_planner
+from values import ColumnType
+from values import Value
+
+TABLE_ENTRY: int64 = 1
+INDEX_ENTRY: int64 = 2
+
+
+class Entry:
+    """A row of the catalog tree."""
+    kind: int64
+    name: str
+    table: str
+    root: int64
+    definition: str
+
+
+def number_in(value: Value) -> Result[int64, Fault]:
+    match value:
+        case Value.Int(number):
+            return Result.Ok(number)
+        case _:
+            return Result.Err(Fault.Corrupt)
+
+
+def text_in(value: Value) -> Result[str, Fault]:
+    match value:
+        case Value.Text(text):
+            return Result.Ok(text.clone())
+        case _:
+            return Result.Err(Fault.Corrupt)
+
+
+def entry_of(row: list[Value]) -> Result[Entry, Fault]:
+    requires len(row) == 5
+    return Result.Ok(
+        Entry(
+            kind=try number_in(row[0]),
+            name=try text_in(row[1]),
+            table=try text_in(row[2]),
+            root=try number_in(row[3]),
+            definition=try text_in(row[4]),
+        )
+    )
+
+
+def add_entry(pager: mut Pager, entry: Entry) -> Result[int64, Fault]:
+    """Writes an entry, and returns its rowid."""
+    row = [
+        Value.Int(entry.kind),
+        Value.Text(entry.name.clone()),
+        Value.Text(entry.table.clone()),
+        Value.Int(entry.root),
+        Value.Text(entry.definition.clone()),
+    ]
+    data = try codec.encode_row(row, -1)
+    rowid = pager.next_catalog_rowid()
+    root = pager.catalog_root()
+    btree.insert(pager, root, Key.Rowid(rowid), pages.table_leaf_cell(rowid, data))
+    return Result.Ok(rowid)
+
+
+# Tables.
+
+
+def own_index_name(table: str, column: str) -> str:
+    return f"{table}_{column}"
+
+
+def makes_index(definition: TableDefinition, column: int64, rowid_column: int64) -> bool:
+    """Whether the column's options need an index."""
+    view options = definition.columns[column]
+    return options.is_unique or (options.is_primary and column != rowid_column)
+
+
+def make_table(
+    definition: TableDefinition,
+    root: int64,
+    entry: int64,
+) -> Result[Table, Fault]:
+    """A table without its indexes, with its conditions bound."""
+    mut columns: list[Column] = []
+    mut kinds: list[ColumnType] = []
+    mut names: list[str] = []
+    mut rowid_column = -1
+    for i in range(len(definition.columns)):
+        view column = definition.columns[i]
+        if column.name in names:
+            return Result.Err(Fault.Columns)
+        names.append(column.name.clone())
+        kinds.append(column.kind)
+        if column.is_primary and column.kind == ColumnType.Integer:
+            rowid_column = i
+        columns.append(
+            Column(
+                name=column.name.clone(),
+                kind=column.kind,
+                not_null=column.not_null or column.is_primary,
+                default=values.copied(column.default),
+            )
+        )
+    nothing = empty_catalog()
+    mut planner = new_planner()
+    mut table = Table(
+        name=definition.name.clone(),
+        columns=columns,
+        kinds=kinds,
+        rowid_column=rowid_column,
+        checks=[],
+        indexes=[],
+        root=root,
+        entry=entry,
+    )
+    for column in definition.columns:
+        view check = column.check
+        if check is not None:
+            table.checks.append(try planner.bind_check(check, names.copy(), nothing))
+    return Result.Ok(table)
+
+
+def index_columns(table: Table, names: list[str]) -> Result[list[int64], Fault]:
+    """The positions of an index's columns."""
+    mut found: list[int64] = []
+    for name in names:
+        column = table.column_named(name)
+        if column < 0:
+            return Result.Err(Fault.NoColumn)
+        if column in found:
+            return Result.Err(Fault.Columns)
+        found.append(column)
+    return Result.Ok(found)
+
+
+# Reading the catalog.
+
+
+public def load(pager: Pager) -> Result[Catalog, Fault]:
+    """Every table and index of an open database. Entries are in the order of
+    their creation, so a table comes before its indexes."""
+    mut found = empty_catalog()
+    reading = StoredTable(
+        root=pager.catalog_root(),
+        kinds=[
+            ColumnType.Integer,
+            ColumnType.Text,
+            ColumnType.Text,
+            ColumnType.Integer,
+            ColumnType.Text,
+        ],
+        rowid_column=-1,
+        used=[true, true, true, true, true],
+    )
+    mut cursor = btree.first(pager, reading.root)
+    while cursor.page != 0:
+        mut row = [Value.Null, Value.Null, Value.Null, Value.Null, Value.Null]
+        try search.load(pager, reading, cursor, row, 0)
+        if len(row) != 5:
+            return Result.Err(Fault.Corrupt)
+        rowid = pager.pages[cursor.page].rowid(cursor.index)
+        try add_loaded(found, try entry_of(row), rowid)
+        cursor = btree.advance(pager, cursor)
+    return Result.Ok(found)
+
+
+def add_loaded(catalog: mut Catalog, entry: Entry, rowid: int64) -> Result[None, Fault]:
+    if entry.kind == TABLE_ENTRY:
+        match try parser.parse(entry.definition):
+            case Statement.CreateTable(definition):
+                table = try make_table(definition, entry.root, rowid)
+                catalog.tables[entry.name.clone()] = table
+                return Result.Ok(None)
+            case _:
+                return Result.Err(Fault.Corrupt)
+    if entry.table not in catalog.tables:
+        return Result.Err(Fault.Corrupt)
+    index = try loaded_index(catalog.tables[entry.table], entry, rowid)
+    catalog.tables[entry.table].indexes.append(index)
+    return Result.Ok(None)
+
+
+def loaded_index(table: Table, entry: Entry, rowid: int64) -> Result[Index, Fault]:
+    mut columns: list[int64] = []
+    mut is_unique = true
+    if entry.definition == "":
+        # Made by `UNIQUE` or `PRIMARY KEY`, whose column is in its name.
+        for i in range(len(table.columns)):
+            if own_index_name(table.name, table.columns[i].name) == entry.name:
+                columns.append(i)
+    else:
+        match try parser.parse(entry.definition):
+            case Statement.CreateIndex(definition):
+                columns = try index_columns(table, definition.columns)
+                is_unique = definition.is_unique
+            case _:
+                return Result.Err(Fault.Corrupt)
+    if columns.is_empty():
+        return Result.Err(Fault.Corrupt)
+    return Result.Ok(
+        Index(
+            name=entry.name.clone(),
+            columns=columns,
+            is_unique=is_unique,
+            root=entry.root,
+            entry=rowid,
+        )
+    )
+
+
+# Statements.
+
+
+public def create_table(
+    pager: mut Pager,
+    catalog: mut Catalog,
+    definition: TableDefinition,
+) -> Result[None, Fault]:
+    if catalog.has_name(definition.name):
+        return Result.Err(Fault.Exists)
+    mut table = try make_table(definition, 0, 0)
+    mut names = [definition.name.clone()]
+    for i in range(len(definition.columns)):
+        if makes_index(definition, i, table.rowid_column):
+            name = own_index_name(definition.name, definition.columns[i].name)
+            if catalog.has_name(name) or name in names:
+                return Result.Err(Fault.Exists)
+            names.append(name)
+    table.root = pager.allocate(pages.TABLE_LEAF)
+    table.entry = try add_entry(
+        pager,
+        Entry(
+            kind=TABLE_ENTRY,
+            name=definition.name.clone(),
+            table=definition.name.clone(),
+            root=table.root,
+            definition=definition.text.clone(),
+        ),
+    )
+    for i in range(len(definition.columns)):
+        if makes_index(definition, i, table.rowid_column):
+            name = own_index_name(definition.name, definition.columns[i].name)
+            table.indexes.append(try new_index(pager, definition.name, name, [i], true, ""))
+    catalog.tables[definition.name.clone()] = table
+    return Result.Ok(None)
+
+
+def new_index(
+    pager: mut Pager,
+    table: str,
+    name: str,
+    columns: own list[int64],
+    is_unique: bool,
+    definition: str,
+) -> Result[Index, Fault]:
+    """Allocates an empty index and adds its entry."""
+    root = pager.allocate(pages.INDEX_LEAF)
+    entry = try add_entry(
+        pager,
+        Entry(
+            kind=INDEX_ENTRY,
+            name=name.clone(),
+            table=table.clone(),
+            root=root,
+            definition=definition.clone(),
+        ),
+    )
+    return Result.Ok(
+        Index(name=name.clone(), columns=columns, is_unique=is_unique, root=root, entry=entry)
+    )
+
+
+public def create_index(
+    pager: mut Pager,
+    catalog: mut Catalog,
+    definition: IndexDefinition,
+) -> Result[None, Fault]:
+    if definition.table not in catalog.tables:
+        return Result.Err(Fault.NoTable)
+    if catalog.has_name(definition.name):
+        return Result.Err(Fault.Exists)
+    columns = try index_columns(catalog.tables[definition.table], definition.columns)
+    index = try new_index(
+        pager,
+        definition.table,
+        definition.name,
+        columns,
+        definition.is_unique,
+        definition.text,
+    )
+    try fill_index(pager, catalog.tables[definition.table], index)
+    catalog.tables[definition.table].indexes.append(index)
+    return Result.Ok(None)
+
+
+def fill_index(pager: mut Pager, table: Table, index: Index) -> Result[None, Fault]:
+    """Adds the keys of the rows that the table already has."""
+    reading = changes.whole(table)
+    mut cursor = btree.first(pager, table.root)
+    while cursor.page != 0:
+        mut row = [Value.Null for _ in table.columns]
+        try search.load(pager, reading, cursor, row, 0)
+        rowid = pager.pages[cursor.page].rowid(cursor.index)
+        key = try changes.index_key(index, row, rowid)
+        try changes.check_unique(pager, index, row, None)
+        changes.add_entry(pager, index, key)
+        cursor = btree.advance(pager, cursor)
+    return Result.Ok(None)
+
+
+public def drop_table(
+    pager: mut Pager,
+    catalog: mut Catalog,
+    name: str,
+) -> Result[None, Fault]:
+    match own catalog.tables.remove(name):
+        case Lookup.Missing:
+            return Result.Err(Fault.NoTable)
+        case Lookup.Found(table):
+            btree.drop_tree(pager, table.root)
+            for index in table.indexes:
+                btree.drop_tree(pager, index.root)
+            root = pager.catalog_root()
+            _ = btree.remove(pager, root, Key.Rowid(table.entry))
+            for index in table.indexes:
+                _ = btree.remove(pager, root, Key.Rowid(index.entry))
+            return Result.Ok(None)
+
+
+public def drop_index(
+    pager: mut Pager,
+    catalog: mut Catalog,
+    name: str,
+) -> Result[None, Fault]:
+    owner = catalog.owner(name)
+    if owner is None:
+        return Result.Err(Fault.NoIndex)
+    mut place = 0
+    for i in range(len(catalog.tables[owner].indexes)):
+        if catalog.tables[owner].indexes[i].name == name:
+            place = i
+    index = catalog.tables[owner].indexes.pop(place)
+    btree.drop_tree(pager, index.root)
+    root = pager.catalog_root()
+    _ = btree.remove(pager, root, Key.Rowid(index.entry))
+    return Result.Ok(None)

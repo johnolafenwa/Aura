@@ -1,0 +1,183 @@
+# What the planner decides about a statement, SPEC.md section 8.
+from bound import Bound
+from values import ColumnType
+
+
+public enum Access:
+    """How one source's rows are found."""
+    Scan
+    RowidEqual(value: Bound)
+    RowidRange(range: Limits)
+    Lookup(path: IndexPath)
+    Hash(keys: list[HashKey])
+
+
+public class Limits:
+    """The bounds of a range. Rows just outside may be read too, since every
+    condition is tested again."""
+    public low: Bound | None
+    public high: Bound | None
+
+
+public class IndexPath:
+    """A search in an index: equal values for its first columns, then perhaps
+    a range on the next one."""
+    public name: str
+    public root: int64
+    public equals: list[Bound]
+    # The types of the index's columns.
+    public kinds: list[ColumnType]
+    public range: Limits | None
+
+
+public class HashKey:
+    """`column`, counted within its source, equals `value`."""
+    public column: int64
+    public value: Bound
+
+
+public enum Rows:
+    """What a source reads."""
+    Table(table: StoredTable)
+    Derived(plan: indirect Plan)
+
+
+public class StoredTable:
+    public root: int64
+    public kinds: list[ColumnType]
+    # The column that is the rowid, or -1.
+    public rowid_column: int64
+    # The columns that the statement reads.
+    public used: list[bool]
+
+
+public class SourcePlan:
+    public name: str
+    public rows: Rows
+    # Its first slot, and its number of slots.
+    public first: int64
+    public width: int64
+    public access: Access
+    public is_left: bool
+    # What decides a match in a `LEFT JOIN`.
+    public matches: list[Bound]
+    # What is tested once this source is joined.
+    public tests: list[Bound]
+
+
+public enum Summary:
+    """The aggregate functions."""
+    CountRows
+    Count
+    CountDistinct
+    Sum
+    Average
+    Least
+    Greatest
+
+
+public class Aggregate:
+    public summary: Summary
+    # Unused for `COUNT(*)`.
+    public argument: Bound
+
+
+public class SelectPlan:
+    public sources: list[SourcePlan]
+    # The number of source slots. Aggregates come after them.
+    public width: int64
+    # Tests of a select without sources.
+    public tests: list[Bound]
+    public is_grouped: bool
+    public group: list[Bound]
+    public aggregates: list[Aggregate]
+    public having: Bound | None
+    # The output columns, then the keys that only `ORDER BY` needs.
+    public outputs: list[Bound]
+    public distinct: bool
+
+
+public copy class SortKey:
+    """A column of the output, and its direction."""
+    public column: int64
+    public descending: bool
+
+
+public class Plan:
+    """A query's plan."""
+    public selects: list[SelectPlan]
+    public keeps_all: list[bool]
+    public names: list[str]
+    public order: list[SortKey]
+    public limit: Bound | None
+    public offset: Bound | None
+
+
+public enum Purpose:
+    """What a subquery's rows are for."""
+    ForValue
+    ForExistence
+    ForMembership
+
+
+public class SubqueryPlan:
+    public purpose: Purpose
+    public plan: Plan
+
+
+public class AssignmentPlan:
+    public column: int64
+    public value: Bound
+
+
+public class ChangePlan:
+    """An `UPDATE` or a `DELETE`: the rows to find and the new values."""
+    public source: SourcePlan
+    public assignments: list[AssignmentPlan]
+
+
+public def describe(plan: Plan) -> list[str]:
+    """The lines that `EXPLAIN` prints."""
+    mut lines: list[str] = []
+    for select in plan.selects:
+        if select.sources.is_empty():
+            lines.append("row")
+        for source in select.sources:
+            describe_source(source, lines)
+        if select.is_grouped:
+            lines.append("group")
+        if select.distinct:
+            lines.append("distinct")
+    if len(plan.selects) > 1:
+        lines.append("union")
+    if len(plan.order) > 0:
+        lines.append("sort")
+    if plan.limit is not None:
+        lines.append("limit")
+    return lines
+
+
+def describe_source(source: SourcePlan, lines: mut list[str]):
+    match source.rows:
+        case Rows.Derived(plan):
+            lines.extend(describe(plan))
+        case Rows.Table(_):
+            pass
+    mut suffix = ""
+    if source.is_left:
+        suffix = " left"
+    name = source.name
+    line = match source.access:
+        case Access.Scan: f"scan {name}"
+        case Access.RowidEqual(_): f"rowid {name} eq"
+        case Access.RowidRange(_): f"rowid {name} range"
+        case Access.Lookup(path): describe_lookup(name, path)
+        case Access.Hash(keys): f"hash {name} keys={len(keys)}"
+    lines.append(line + suffix)
+
+
+def describe_lookup(name: str, path: IndexPath) -> str:
+    mut ranges = 0
+    if path.range is not None:
+        ranges = 1
+    return f"index {name} {path.name} eq={len(path.equals)} range={ranges}"

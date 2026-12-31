@@ -1,0 +1,74 @@
+# The aggregate functions, SPEC.md section 4.
+import eval
+import numbers64
+import values
+from ast import Operator
+from faults import Fault
+from plan import Summary
+from values import Value
+
+
+public class Tally:
+    """What one aggregate has seen of one group."""
+    count: int64
+    total: Value
+    best: Value
+    seen: set[Value]
+
+    public def add(mut self, summary: Summary, value: own Value) -> Result[None, Fault]:
+        """Takes one row's value into account. Aggregates skip NULL."""
+        if summary == Summary.CountRows:
+            self.count += 1
+            return Result.Ok(None)
+        if values.is_null(value):
+            return Result.Ok(None)
+        match summary:
+            case Summary.CountRows | Summary.Count:
+                self.count += 1
+            case Summary.CountDistinct:
+                self.seen.add(values.canonical(value))
+            case Summary.Sum | Summary.Average:
+                if values.rank(value) == 2:
+                    return Result.Err(Fault.Type)
+                self.count += 1
+                if values.is_null(self.total):
+                    self.total = value
+                else:
+                    self.total = try eval.arithmetic(Operator.Add, self.total, value)
+            case Summary.Least:
+                if values.is_null(self.best) or values.compare(value, self.best) < 0:
+                    self.best = value
+            case Summary.Greatest:
+                if values.is_null(self.best) or values.compare(value, self.best) > 0:
+                    self.best = value
+        return Result.Ok(None)
+
+    public def result(self, summary: Summary) -> Result[Value, Fault]:
+        match summary:
+            case Summary.CountRows | Summary.Count:
+                return Result.Ok(Value.Int(self.count))
+            case Summary.CountDistinct:
+                return Result.Ok(Value.Int(len(self.seen)))
+            case Summary.Sum:
+                return Result.Ok(values.copied(self.total))
+            case Summary.Average:
+                return self.average()
+            case Summary.Least | Summary.Greatest:
+                return Result.Ok(values.copied(self.best))
+
+    def average(self) -> Result[Value, Fault]:
+        """The mean in hundredths, rounded half away from zero."""
+        if self.count == 0:
+            return Result.Ok(Value.Null)
+        match self.total:
+            case Value.Int(number):
+                scaled = try numbers64.to_hundredths(number)
+                return Result.Ok(Value.Dec(try numbers64.rounded_quotient(scaled, self.count)))
+            case Value.Dec(number):
+                return Result.Ok(Value.Dec(try numbers64.rounded_quotient(number, self.count)))
+            case _:
+                return Result.Ok(Value.Null)
+
+
+public def new_tally() -> Tally:
+    return Tally(count=0, total=Value.Null, best=Value.Null, seen=set[Value]())

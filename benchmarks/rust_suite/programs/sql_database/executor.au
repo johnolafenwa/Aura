@@ -1,0 +1,473 @@
+# Runs a plan: joins its sources row by row, groups, sorts and cuts.
+import btree
+import eval
+import search
+import summaries
+import values
+from bound import Bound
+from eval import Answer
+from faults import Fault
+from pager import Pager
+from plan import Access
+from plan import ChangePlan
+from plan import HashKey
+from plan import Plan
+from plan import Purpose
+from plan import Rows
+from plan import SelectPlan
+from plan import SortKey
+from plan import SourcePlan
+from plan import StoredTable
+from plan import SubqueryPlan
+from summaries import Tally
+from values import Value
+
+
+class Input:
+    """What a source has ready before the join starts: a derived table's rows,
+    and for a hash join the rows and where each key is among them."""
+    rows: list[list[Value]]
+    places: dict[list[Value], list[int64]]
+
+
+class Group:
+    # The first row of the group, for columns outside aggregates.
+    first: list[Value]
+    tallies: list[Tally]
+
+
+class Sink:
+    """Takes the joined rows of a select, and keeps outputs or groups."""
+    rows: list[list[Value]]
+    places: dict[list[Value], int64]
+    groups: list[Group]
+
+    def take(
+        mut self,
+        select: SelectPlan,
+        row: list[Value],
+        answers: list[Answer],
+    ) -> Result[None, Fault]:
+        if not select.is_grouped:
+            self.rows.append(try evaluate_all(select.outputs, row, answers))
+            return Result.Ok(None)
+        key = values.canonical_row(try evaluate_all(select.group, row, answers))
+        mut place = len(self.groups)
+        if key in self.places:
+            place = self.places[key]
+        else:
+            self.places[key] = place
+            self.start_group(select, row)
+        for i in range(len(select.aggregates)):
+            view aggregate = select.aggregates[i]
+            value = try eval.evaluate(aggregate.argument, row, answers)
+            try self.groups[place].tallies[i].add(aggregate.summary, value)
+        return Result.Ok(None)
+
+    def start_group(mut self, select: SelectPlan, row: list[Value]):
+        self.groups.append(
+            Group(
+                first=values.copied_row(row),
+                tallies=[summaries.new_tally() for _ in range(len(select.aggregates))],
+            )
+        )
+
+    def finish_groups(
+        mut self,
+        select: SelectPlan,
+        answers: list[Answer],
+    ) -> Result[None, Fault]:
+        """Makes one output row for each group that passes `HAVING`."""
+        if self.groups.is_empty() and select.group.is_empty():
+            nothing = [Value.Null for _ in range(max(select.width, 0))]
+            self.start_group(select, nothing)
+        for i in range(len(self.groups)):
+            mut row = values.copied_row(self.groups[i].first)
+            for j in range(len(select.aggregates)):
+                summary = select.aggregates[j].summary
+                row.append(try self.groups[i].tallies[j].result(summary))
+            view having = select.having
+            if having is not None:
+                if not try eval.holds(having, row, answers):
+                    continue
+            self.rows.append(try evaluate_all(select.outputs, row, answers))
+        return Result.Ok(None)
+
+
+public def evaluate_all(
+    expressions: list[Bound],
+    row: list[Value],
+    answers: list[Answer],
+) -> Result[list[Value], Fault]:
+    ensures match result:
+        case Result.Ok(found): len(found) == len(expressions)
+        case Result.Err(_): true
+    mut found: list[Value] = []
+    for i in range(len(expressions)):
+        invariant len(found) == i
+        found.append(try eval.evaluate(expressions[i], row, answers))
+    return Result.Ok(found)
+
+
+# Joins.
+
+
+def prepare(
+    pager: Pager,
+    source: SourcePlan,
+    answers: list[Answer],
+) -> Result[Input, Fault]:
+    """Runs a derived table, and builds the table of a hash join."""
+    mut input = Input(rows=[], places={})
+    match source.rows:
+        case Rows.Derived(plan):
+            input.rows = try run_plan(pager, plan, answers)
+        case Rows.Table(table):
+            match source.access:
+                case Access.Hash(_):
+                    input.rows = try all_rows(pager, table, source.width)
+                case _:
+                    pass
+    match source.access:
+        case Access.Hash(keys):
+            for i in range(len(input.rows)):
+                key = joined_key(keys, input.rows[i])
+                if key is None:
+                    continue
+                if key in input.places:
+                    input.places[key].append(i)
+                else:
+                    input.places[key] = [i]
+        case _:
+            pass
+    return Result.Ok(input)
+
+
+def all_rows(
+    pager: Pager,
+    table: StoredTable,
+    width: int64,
+) -> Result[list[list[Value]], Fault]:
+    mut rows: list[list[Value]] = []
+    mut cursor = btree.first(pager, table.root)
+    while cursor.page != 0:
+        mut row = [Value.Null for _ in range(width)]
+        try search.load(pager, table, cursor, row, 0)
+        rows.append(row)
+        cursor = btree.advance(pager, cursor)
+    return Result.Ok(rows)
+
+
+def joined_key(keys: list[HashKey], row: list[Value]) -> list[Value] | None:
+    """The key columns of a hashed row, or None when one of them is NULL."""
+    mut found: list[Value] = []
+    for key in keys:
+        if values.is_null(row[key.column]):
+            return None
+        found.append(values.canonical(row[key.column]))
+    return found
+
+
+def probe_key(
+    keys: list[HashKey],
+    row: list[Value],
+    answers: list[Answer],
+) -> Result[list[Value] | None, Fault]:
+    """The values that the rows joined so far look for in a hash join."""
+    mut found: list[Value] = []
+    for key in keys:
+        value = try eval.evaluate(key.value, row, answers)
+        if values.is_null(value):
+            return Result.Ok(None)
+        found.append(values.canonical(value))
+    return Result.Ok(found)
+
+
+def fill(row: mut list[Value], first: int64, columns: list[Value]):
+    """Puts a source's columns into its slots."""
+    for i in range(len(columns)):
+        row[first + i] = values.copied(columns[i])
+
+
+def join(
+    pager: Pager,
+    select: SelectPlan,
+    inputs: list[Input],
+    depth: int64,
+    row: mut list[Value],
+    answers: list[Answer],
+    sink: mut Sink,
+) -> Result[None, Fault]:
+    """Joins the sources from `depth` on to the row so far."""
+    if depth >= len(select.sources):
+        return sink.take(select, row, answers)
+    matched = match select.sources[depth].rows:
+        case Rows.Table(table): try join_table(pager, select, inputs, depth, table, row, answers, sink)
+        case Rows.Derived(_): try join_input(pager, select, inputs, depth, row, answers, sink)
+    view source = select.sources[depth]
+    if matched or not source.is_left:
+        return Result.Ok(None)
+    # Nothing matched, so the left row goes on alone.
+    for i in range(source.width):
+        row[source.first + i] = Value.Null
+    if try eval.all_hold(source.tests, row, answers):
+        return join(pager, select, inputs, depth + 1, row, answers, sink)
+    return Result.Ok(None)
+
+
+def join_table(
+    pager: Pager,
+    select: SelectPlan,
+    inputs: list[Input],
+    depth: int64,
+    table: StoredTable,
+    row: mut list[Value],
+    answers: list[Answer],
+    sink: mut Sink,
+) -> Result[bool, Fault]:
+    """Joins a stored table. True when any of its rows matched."""
+    match select.sources[depth].access:
+        case Access.Hash(_):
+            return join_input(pager, select, inputs, depth, row, answers, sink)
+        case Access.Scan:
+            return join_scan(pager, select, inputs, depth, table, row, answers, sink)
+        case _:
+            return join_found(pager, select, inputs, depth, table, row, answers, sink)
+
+
+def join_input(
+    pager: Pager,
+    select: SelectPlan,
+    inputs: list[Input],
+    depth: int64,
+    row: mut list[Value],
+    answers: list[Answer],
+    sink: mut Sink,
+) -> Result[bool, Fault]:
+    """Joins rows that are ready in memory: all of them, or those that have
+    the key of a hash join."""
+    first = select.sources[depth].first
+    view input = inputs[depth]
+    mut matched = false
+    match select.sources[depth].access:
+        case Access.Hash(keys):
+            key = try probe_key(keys, row, answers)
+            if key is None or key not in input.places:
+                return Result.Ok(false)
+            view places = input.places[key]
+            for place in places:
+                fill(row, first, input.rows[place])
+                if try joins(pager, select, inputs, depth, row, answers, sink):
+                    matched = true
+        case _:
+            for i in range(len(input.rows)):
+                fill(row, first, input.rows[i])
+                if try joins(pager, select, inputs, depth, row, answers, sink):
+                    matched = true
+    return Result.Ok(matched)
+
+
+def join_scan(
+    pager: Pager,
+    select: SelectPlan,
+    inputs: list[Input],
+    depth: int64,
+    table: StoredTable,
+    row: mut list[Value],
+    answers: list[Answer],
+    sink: mut Sink,
+) -> Result[bool, Fault]:
+    """Joins every row of a stored table."""
+    first = select.sources[depth].first
+    mut matched = false
+    mut cursor = btree.first(pager, table.root)
+    while cursor.page != 0:
+        try search.load(pager, table, cursor, row, first)
+        if try joins(pager, select, inputs, depth, row, answers, sink):
+            matched = true
+        cursor = btree.advance(pager, cursor)
+    return Result.Ok(matched)
+
+
+def join_found(
+    pager: Pager,
+    select: SelectPlan,
+    inputs: list[Input],
+    depth: int64,
+    table: StoredTable,
+    row: mut list[Value],
+    answers: list[Answer],
+    sink: mut Sink,
+) -> Result[bool, Fault]:
+    """Joins the rows that a rowid or an index search gives."""
+    first = select.sources[depth].first
+    mut matched = false
+    found = try search.rowids(pager, select.sources[depth], table, row, answers)
+    for rowid in found:
+        cursor = btree.seek(pager, table.root, btree.Key.Rowid(rowid))
+        if cursor.page == 0:
+            return Result.Err(Fault.Corrupt)
+        try search.load(pager, table, cursor, row, first)
+        if try joins(pager, select, inputs, depth, row, answers, sink):
+            matched = true
+    return Result.Ok(matched)
+
+
+def joins(
+    pager: Pager,
+    select: SelectPlan,
+    inputs: list[Input],
+    depth: int64,
+    row: mut list[Value],
+    answers: list[Answer],
+    sink: mut Sink,
+) -> Result[bool, Fault]:
+    """Goes on with the row that the source at `depth` just filled in, if its
+    conditions hold. True when the row counts as a match of a `LEFT JOIN`."""
+    view source = select.sources[depth]
+    if not try eval.all_hold(source.matches, row, answers):
+        return Result.Ok(false)
+    if try eval.all_hold(source.tests, row, answers):
+        try join(pager, select, inputs, depth + 1, row, answers, sink)
+    return Result.Ok(true)
+
+
+# Queries.
+
+
+def without_repeats(rows: own list[list[Value]]) -> list[list[Value]]:
+    """The rows without those equal to an earlier one."""
+    mut seen = set[list[Value]]()
+    mut kept: list[list[Value]] = []
+    for row in own rows:
+        key = values.canonical_row(row)
+        if key not in seen:
+            seen.add(key)
+            kept.append(row)
+    return kept
+
+
+def run_select(
+    pager: Pager,
+    select: SelectPlan,
+    answers: list[Answer],
+) -> Result[list[list[Value]], Fault]:
+    mut inputs: list[Input] = []
+    for source in select.sources:
+        inputs.append(try prepare(pager, source, answers))
+    mut sink = Sink(rows=[], places={}, groups=[])
+    mut row = [Value.Null for _ in range(max(select.width, 0))]
+    if try eval.all_hold(select.tests, row, answers):
+        try join(pager, select, inputs, 0, row, answers, sink)
+    if select.is_grouped:
+        try sink.finish_groups(select, answers)
+    if select.distinct:
+        return Result.Ok(without_repeats(sink.rows))
+    return Result.Ok(sink.rows)
+
+
+def order_of(left: list[Value], right: list[Value], keys: list[SortKey]) -> int64:
+    """The order of two rows by the sort keys: negative, 0 or positive."""
+    for key in keys:
+        order = values.compare(left[key.column], right[key.column])
+        if order != 0:
+            if key.descending:
+                return 0 - order
+            return order
+    return 0
+
+
+def constant_count(
+    expression: Bound | None,
+    missing: int64,
+    answers: list[Answer],
+) -> Result[int64, Fault]:
+    """The value of a `LIMIT` or an `OFFSET`, or `missing` without one."""
+    if expression is None:
+        return Result.Ok(missing)
+    match try eval.evaluate(expression, [], answers):
+        case Value.Int(number):
+            return Result.Ok(number)
+        case _:
+            return Result.Err(Fault.Type)
+
+
+public def run_plan(
+    pager: Pager,
+    plan: Plan,
+    answers: list[Answer],
+) -> Result[list[list[Value]], Fault]:
+    """The rows of a query, in order."""
+    mut rows: list[list[Value]] = []
+    for i in range(len(plan.selects)):
+        more = try run_select(pager, plan.selects[i], answers)
+        rows.extend(more)
+        if i > 0 and not plan.keeps_all[i - 1]:
+            rows = without_repeats(rows)
+    if len(plan.order) > 0:
+        keys = plan.order.copy()
+        rows.sort(compare=lambda left, right: order_of(left, right, keys))
+    width = len(plan.names)
+    for i in range(len(rows)):
+        while len(rows[i]) > width:
+            decreases len(rows[i])
+            _ = rows[i].pop()
+    limit = try constant_count(plan.limit, -1, answers)
+    skipped = max(try constant_count(plan.offset, 0, answers), 0)
+    if limit < 0 and skipped == 0:
+        return Result.Ok(rows)
+    start = min(skipped, len(rows))
+    mut end = len(rows)
+    if limit >= 0 and limit < end - start:
+        end = start + limit
+    return Result.Ok(rows[start:end])
+
+
+public def answer_all(
+    pager: Pager,
+    subqueries: list[SubqueryPlan],
+) -> Result[list[Answer], Fault]:
+    """Runs the subqueries of a statement. Each one can use those before it."""
+    mut answers: list[Answer] = []
+    for subquery in subqueries:
+        rows = try run_plan(pager, subquery.plan, answers)
+        mut answer = eval.no_answer()
+        answer.exists = len(rows) > 0
+        match subquery.purpose:
+            case Purpose.ForExistence:
+                pass
+            case Purpose.ForValue:
+                if len(rows) > 0:
+                    answer.value = values.copied(rows[0][0])
+            case Purpose.ForMembership:
+                for row in rows:
+                    if values.is_null(row[0]):
+                        answer.has_null = true
+                    else:
+                        answer.members.add(values.canonical(row[0]))
+        answers.append(answer)
+    return Result.Ok(answers)
+
+
+public def matching_rowids(
+    pager: Pager,
+    change: ChangePlan,
+    answers: list[Answer],
+) -> Result[list[int64], Fault]:
+    """The rows that an `UPDATE` or a `DELETE` changes, in plan order."""
+    mut found: list[int64] = []
+    view source = change.source
+    match source.rows:
+        case Rows.Derived(_):
+            pass
+        case Rows.Table(table):
+            mut row = [Value.Null for _ in range(source.width)]
+            candidates = try search.rowids(pager, source, table, row, answers)
+            for rowid in candidates:
+                cursor = btree.seek(pager, table.root, btree.Key.Rowid(rowid))
+                if cursor.page == 0:
+                    return Result.Err(Fault.Corrupt)
+                try search.load(pager, table, cursor, row, 0)
+                if try eval.all_hold(source.tests, row, answers):
+                    found.append(rowid)
+    return Result.Ok(found)

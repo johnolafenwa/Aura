@@ -1,0 +1,100 @@
+# Runs a script of statements and directives, SPEC.md section 10.
+import fs
+import io
+import pager
+from database import Database
+from database import lines
+from database import open_database
+from faults import Fault
+from faults import code
+
+
+class Session:
+    """An open database that prints what its statements give."""
+    directory: str
+    database: Database
+
+    def statement(mut self, text: str):
+        match self.database.run(text):
+            case Result.Ok(outcome):
+                for line in lines(outcome):
+                    print(line)
+            case Result.Err(fault):
+                print(f"error: {code(fault)}")
+
+    def reopen(mut self) -> Result[None, Fault]:
+        """Forgets everything in memory and reads the files again."""
+        self.database = try open_database(self.directory)
+        return Result.Ok(None)
+
+    def cut(mut self, size: int64) -> Result[None, Fault]:
+        """Takes bytes off the end of the log, as a crash could."""
+        path = pager.log_path(self.directory)
+        match own cut_file(path, size):
+            case Result.Ok(_):
+                return self.reopen()
+            case Result.Err(_):
+                return Result.Err(Fault.Io)
+
+    def directive(mut self, line: str) -> Result[None, Fault]:
+        words = line.split_whitespace()
+        if len(words) == 1 and words[0] == ".reopen":
+            return self.reopen()
+        if len(words) == 1 and words[0] == ".stats":
+            pages = self.database.page_count()
+            free = self.database.free_count()
+            print(f"pages={pages} free={free} frames={self.database.frame_count()}")
+            return Result.Ok(None)
+        if len(words) == 1 and words[0] == ".check":
+            try self.database.check()
+            print("ok")
+            return Result.Ok(None)
+        if len(words) == 2 and words[0] == ".cut":
+            match parse_int64(words[1]):
+                case Result.Ok(size):
+                    return self.cut(size)
+                case Result.Err(_):
+                    pass
+        return Result.Err(Fault.Syntax)
+
+
+def cut_file(path: str, size: int64) -> Result[None, io.Error]:
+    length = len(try fs.read_bytes(path))
+    try fs.truncate(path, max(length - max(size, 0), 0))
+    return Result.Ok(None)
+
+
+def is_between_statements(line: str) -> bool:
+    """Whether a line outside a statement holds nothing to run."""
+    return line.trim() == "" or line.starts_with("--")
+
+
+public def run_script(path: str, directory: str) -> Result[None, Fault]:
+    """Runs a script and prints its output. An error that a statement reports
+    is part of the output, not a failure."""
+    mut text = ""
+    match own fs.read_to_string(path):
+        case Result.Ok(found):
+            text = found
+        case Result.Err(_):
+            return Result.Err(Fault.Io)
+    mut session = Session(directory=directory.clone(), database=try open_database(directory))
+    mut waiting: list[str] = []
+    for line in text.split("\n"):
+        if waiting.is_empty():
+            if is_between_statements(line):
+                continue
+            if line.starts_with("."):
+                match session.directive(line):
+                    case Result.Ok(_):
+                        pass
+                    case Result.Err(fault):
+                        print(f"error: {code(fault)}")
+                continue
+        waiting.append(line.clone())
+        if line.trim_end().ends_with(";"):
+            session.statement("\n".join(waiting))
+            waiting.clear()
+    if not waiting.is_empty():
+        session.statement("\n".join(waiting))
+    return Result.Ok(None)

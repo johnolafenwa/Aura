@@ -1,0 +1,220 @@
+# The benchmark: an order database that is built, used, queried, reduced and
+# opened again. SPEC.md section 11.
+import fs
+from database import Database
+from database import Outcome
+from database import lines
+from database import open_database
+from faults import Fault
+
+WORDS: list[str] = ["red", "blue", "green", "small", "large", "round", "flat", "heavy"]
+CITIES: list[str] = ["paris", "lagos", "tokyo", "lima", "oslo", "cairo", "quito", "perth"]
+
+HASH_START: uint64 = 14695981039346656037
+HASH_FACTOR: uint64 = 1099511628211
+
+SCHEMA: list[str] = [
+    "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, city TEXT, balance DECIMAL NOT NULL DEFAULT 0, email TEXT UNIQUE);",
+    "CREATE TABLE products (id INTEGER PRIMARY KEY, sku TEXT NOT NULL UNIQUE, category TEXT, price DECIMAL NOT NULL, stock INTEGER CHECK (stock >= 0));",
+    "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer INTEGER NOT NULL, day INTEGER NOT NULL, status TEXT NOT NULL, total DECIMAL);",
+    "CREATE TABLE items (id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, product INTEGER NOT NULL, qty INTEGER NOT NULL, price DECIMAL NOT NULL);",
+    "CREATE INDEX products_category ON products (category);",
+    "CREATE INDEX orders_customer ON orders (customer, day);",
+    "CREATE INDEX items_order ON items (order_id);",
+]
+
+REPORTS: list[str] = [
+    "SELECT c.city, COUNT(*) AS orders, SUM(o.total) AS revenue FROM orders o JOIN customers c ON c.id = o.customer GROUP BY c.city ORDER BY revenue DESC;",
+    "SELECT p.category, SUM(i.qty) AS units, SUM(i.qty * i.price) AS revenue, COUNT(DISTINCT i.order_id) FROM items i JOIN products p ON p.id = i.product GROUP BY p.category HAVING SUM(i.qty) > 10 ORDER BY 1;",
+    "SELECT p.id, p.sku, COUNT(i.id) FROM products p LEFT JOIN items i ON i.product = p.id AND i.qty >= 4 GROUP BY p.id ORDER BY 3 DESC, 1 LIMIT 10;",
+    "SELECT day / 30 AS month, COUNT(*), AVG(total), MAX(total) FROM orders WHERE status = 'paid' GROUP BY month ORDER BY month;",
+    "SELECT t.city, MAX(t.spent), COUNT(*) FROM (SELECT c.id AS id, c.city AS city, SUM(o.total) AS spent FROM customers c JOIN orders o ON o.customer = c.id GROUP BY c.id) t WHERE t.spent > (SELECT AVG(total) FROM orders) GROUP BY t.city ORDER BY t.city;",
+    "SELECT DISTINCT UPPER(SUBSTR(name, 1, 4)) || '-' || city AS tag FROM customers WHERE name LIKE '%r%d%' ORDER BY tag LIMIT 20;",
+    "SELECT id FROM customers WHERE id NOT IN (SELECT customer FROM orders) UNION SELECT id FROM customers WHERE balance > 5000 ORDER BY 1 LIMIT 50;",
+    "SELECT CASE WHEN total < 100 THEN 'small' WHEN total < 500 THEN 'medium' ELSE 'large' END AS size, COUNT(*), SUM(total) FROM orders GROUP BY size ORDER BY size;",
+]
+
+
+copy class Sizes:
+    """How many rows the tables get."""
+    orders: int64
+    customers: int64
+    products: int64
+
+
+class Workload:
+    database: Database
+    state: int64
+    statements: int64
+    rows: int64
+    hash: uint64
+
+    def next(mut self) -> int64:
+        """The next number of the generator."""
+        ensures 0 <= result and result < 2147483647
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    def run(mut self, text: str) -> Result[None, Fault]:
+        """Runs a statement and adds its output to the checksum."""
+        outcome = try self.database.run(text)
+        self.statements += 1
+        match outcome:
+            case Outcome.Rows(rows):
+                self.rows += len(rows)
+            case _:
+                pass
+        for line in lines(outcome):
+            self.add_line(line)
+        return Result.Ok(None)
+
+    def add_line(mut self, line: str):
+        mut hash = self.hash
+        for byte in line.to_bytes():
+            hash = (hash ^ (byte as uint64)).wrapping_mul(HASH_FACTOR)
+        self.hash = (hash ^ 10).wrapping_mul(HASH_FACTOR)
+
+    # The steps of the benchmark.
+
+    def fill(mut self, sizes: Sizes) -> Result[None, Fault]:
+        """The tables, and the customers and products."""
+        for statement in SCHEMA:
+            try self.run(statement)
+        try self.run("BEGIN")
+        mut rows: list[str] = []
+        for id in range(1, sizes.customers + 1):
+            r = self.next()
+            name = f"{WORDS[r % 8]} {WORDS[r // 8 % 8]}"
+            city = CITIES[r // 64 % 8].clone()
+            rows.append(f"({id}, '{name}', '{city}', 'user{id}@example.com')")
+            if len(rows) == 10 or id == sizes.customers:
+                listed = ", ".join(rows)
+                try self.run(f"INSERT INTO customers (id, name, city, email) VALUES {listed}")
+                rows.clear()
+        for id in range(1, sizes.products + 1):
+            r = self.next()
+            sku = f"sku-{r % 100000}-{id}"
+            category = WORDS[r // 7 % 8].clone()
+            price = f"{r % 90 + 10}.{r // 90 % 90 + 10}"
+            rows.append(f"({id}, '{sku}', '{category}', {price}, {r // 8100 % 500 + 500})")
+            if len(rows) == 10 or id == sizes.products:
+                listed = ", ".join(rows)
+                try self.run(f"INSERT INTO products VALUES {listed}")
+                rows.clear()
+        return self.run("COMMIT")
+
+    def place_order(mut self, order: int64, sizes: Sizes) -> Result[None, Fault]:
+        """One order in a transaction of its own."""
+        requires sizes.orders > 0 and sizes.customers > 0 and sizes.products > 0
+        customer = self.next() % sizes.customers + 1
+        day = order * 365 // sizes.orders
+        count = self.next() % 4 + 1
+        try self.run("BEGIN")
+        try self.run(f"INSERT INTO orders VALUES ({order}, {customer}, {day}, 'new', NULL)")
+        for _ in range(count):
+            product = self.next() % sizes.products + 1
+            quantity = self.next() % 5 + 1
+            try self.run(
+                f"INSERT INTO items (order_id, product, qty, price) SELECT {order}, id, {quantity}, price FROM products WHERE id = {product}"
+            )
+            try self.run(
+                f"UPDATE products SET stock = CASE WHEN stock >= {quantity} THEN stock - {quantity} ELSE stock + 500 END WHERE id = {product}"
+            )
+        try self.run(
+            f"UPDATE orders SET total = (SELECT SUM(qty * price) FROM items WHERE order_id = {order}), status = 'paid' WHERE id = {order}"
+        )
+        try self.run(
+            f"UPDATE customers SET balance = balance + (SELECT total FROM orders WHERE id = {order}) WHERE id = {customer}"
+        )
+        if order % 20 == 0:
+            return self.run("ROLLBACK")
+        return self.run("COMMIT")
+
+    def look_up(mut self, k: int64, sizes: Sizes) -> Result[None, Fault]:
+        """One of the short queries."""
+        requires k >= 0
+        requires sizes.orders > 0 and sizes.customers > 0
+        r = self.next()
+        match k % 5:
+            case 0:
+                return self.run(
+                    f"SELECT name, city, balance FROM customers WHERE email = 'user{r % sizes.customers + 1}@example.com'"
+                )
+            case 1:
+                first = r // 1000 % 300
+                return self.run(
+                    f"SELECT o.id, o.day, o.total FROM orders o WHERE o.customer = {r % sizes.customers + 1} AND o.day BETWEEN {first} AND {first + 60} ORDER BY o.total DESC, o.id LIMIT 5"
+                )
+            case 2:
+                return self.run(
+                    f"SELECT o.id, p.sku, i.qty * i.price AS amount FROM orders o JOIN items i ON i.order_id = o.id JOIN products p ON p.id = i.product WHERE o.id = {r % sizes.orders + 1} ORDER BY amount, p.sku"
+                )
+            case 3:
+                if k % 25 == 3:
+                    word = WORDS[r % 8].clone()
+                    return self.run(
+                        f"SELECT COUNT(*), MIN(price), MAX(price), AVG(price) FROM products WHERE category = '{word}' AND price > {r // 8 % 90 + 10}"
+                    )
+                return self.run(f"SELECT status, total FROM orders WHERE id = {r % sizes.orders + 1}")
+            case _:
+                city = CITIES[r % 8].clone()
+                return self.run(
+                    f"UPDATE customers SET city = '{city}' WHERE id = {r // 8 % sizes.customers + 1} AND balance > 0"
+                )
+
+
+public class Totals:
+    """The result line's numbers."""
+    public statements: int64
+    public rows: int64
+    public pages: int64
+    public frames: int64
+    public checksum: uint64
+
+
+def remove_file(path: str):
+    if fs.exists(path):
+        _ = fs.remove_file(path)
+
+
+public def run_workload(orders: int64, directory: str) -> Result[Totals, Fault]:
+    """Runs the whole benchmark in an empty database."""
+    requires orders >= 1 and orders <= 100000000
+    remove_file(f"{directory}/data.db")
+    remove_file(f"{directory}/data.wal")
+    sizes = Sizes(orders=orders, customers=orders // 10 + 10, products=orders // 20 + 20)
+    mut work = Workload(
+        database=try open_database(directory),
+        state=97,
+        statements=0,
+        rows=0,
+        hash=HASH_START,
+    )
+    try work.fill(sizes)
+    for order in range(1, orders + 1):
+        try work.place_order(order, sizes)
+        if order == orders // 2:
+            try work.run("CHECKPOINT")
+    for k in range(orders // 2):
+        try work.look_up(k, sizes)
+    for report in REPORTS:
+        try work.run(report)
+    quarter = orders // 4
+    try work.run(f"DELETE FROM items WHERE order_id <= {quarter}")
+    try work.run(f"DELETE FROM orders WHERE id <= {quarter}")
+    try work.run("CREATE INDEX items_product ON items (product, qty)")
+    pages = work.database.page_count()
+    frames = work.database.frame_count()
+    work.database = try open_database(directory)
+    try work.database.check()
+    try work.run("SELECT COUNT(*), SUM(total) FROM orders")
+    try work.run("SELECT product, SUM(qty) FROM items WHERE product <= 20 GROUP BY product")
+    return Result.Ok(
+        Totals(
+            statements=work.statements,
+            rows=work.rows,
+            pages=pages,
+            frames=frames,
+            checksum=work.hash,
+        )
+    )

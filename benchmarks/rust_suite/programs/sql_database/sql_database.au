@@ -1,0 +1,46 @@
+# A single-user SQL database with a write-ahead log. SPEC.md describes it.
+#
+#     sql_database <n> <dir>
+#     sql_database script <file> <dir>
+import sys
+from faults import code
+from script import run_script
+from workload import run_workload
+
+
+def benchmark(size: str, directory: str) -> int32:
+    """Runs the benchmark and returns the exit status."""
+    match parse_int64(size):
+        case Result.Ok(orders):
+            if orders < 1 or orders > 100000000:
+                return fail("the size must be between 1 and 100000000")
+            match run_workload(orders, directory):
+                case Result.Ok(summary):
+                    counts = f"statements={summary.statements} rows={summary.rows}"
+                    files = f"pages={summary.pages} frames={summary.frames}"
+                    print(
+                        f"sql_database orders={orders} {counts} {files} checksum={summary.checksum}"
+                    )
+                    return 0
+                case Result.Err(fault):
+                    return fail(code(fault))
+        case Result.Err(_):
+            return fail("the size must be a whole number")
+
+
+def fail(reason: str) -> int32:
+    print(f"error: {reason}")
+    return 1
+
+
+def main() -> int32:
+    arguments = sys.args()
+    if len(arguments) == 2:
+        return benchmark(arguments[0], arguments[1])
+    if len(arguments) == 3 and arguments[0] == "script":
+        match run_script(arguments[1], arguments[2]):
+            case Result.Ok(_):
+                return 0
+            case Result.Err(fault):
+                return fail(code(fault))
+    return fail("usage: sql_database <n> <dir> | script <file> <dir>")

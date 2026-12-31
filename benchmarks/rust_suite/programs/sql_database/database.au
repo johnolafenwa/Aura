@@ -1,0 +1,158 @@
+# An open database: runs statements and keeps transactions, SPEC.md sections 4
+# and 7.
+import audit
+import changes
+import executor
+import faults
+import pager
+import parser
+import plan
+import schema
+import values
+from ast import Query
+from ast import Statement
+from catalog import Catalog
+from faults import Fault
+from pager import Pager
+from planner import new_planner
+from values import Value
+
+
+public enum Outcome:
+    """What a statement gives."""
+    Rows(rows: list[list[Value]])
+    Changed(count: int64)
+    Done
+
+
+public class Database:
+    directory: str
+    pager: Pager
+    catalog: Catalog
+    in_transaction: bool
+    # Whether the catalog differs from its committed form.
+    catalog_changed: bool
+
+    public def run(mut self, text: str) -> Result[Outcome, Fault]:
+        """Runs one statement. On an error, nothing that it did remains."""
+        match own self.attempt(text):
+            case Result.Ok(outcome):
+                if not self.in_transaction:
+                    try self.pager.commit()
+                    self.catalog_changed = false
+                return Result.Ok(outcome)
+            case Result.Err(fault):
+                if not self.in_transaction or faults.ends_transaction(fault):
+                    self.in_transaction = false
+                    try self.undo()
+                return Result.Err(fault)
+
+    def attempt(mut self, text: str) -> Result[Outcome, Fault]:
+        """Runs a statement without looking after its transaction."""
+        match try parser.parse(text):
+            case Statement.Run(query):
+                return self.query(query)
+            case Statement.Explain(query):
+                return self.explain(query)
+            case Statement.Insert(insertion):
+                return Result.Ok(
+                    Outcome.Changed(try changes.insert(self.pager, self.catalog, insertion))
+                )
+            case Statement.Update(change):
+                return Result.Ok(
+                    Outcome.Changed(try changes.update(self.pager, self.catalog, change))
+                )
+            case Statement.Delete(removal):
+                return Result.Ok(
+                    Outcome.Changed(try changes.delete(self.pager, self.catalog, removal))
+                )
+            case Statement.CreateTable(definition):
+                self.catalog_changed = true
+                try schema.create_table(self.pager, self.catalog, definition)
+            case Statement.CreateIndex(definition):
+                self.catalog_changed = true
+                try schema.create_index(self.pager, self.catalog, definition)
+            case Statement.DropTable(name):
+                self.catalog_changed = true
+                try schema.drop_table(self.pager, self.catalog, name)
+            case Statement.DropIndex(name):
+                self.catalog_changed = true
+                try schema.drop_index(self.pager, self.catalog, name)
+            case Statement.Begin:
+                if self.in_transaction:
+                    return Result.Err(Fault.Transaction)
+                self.in_transaction = true
+            case Statement.Commit:
+                if not self.in_transaction:
+                    return Result.Err(Fault.Transaction)
+                self.in_transaction = false
+            case Statement.Rollback:
+                if not self.in_transaction:
+                    return Result.Err(Fault.Transaction)
+                self.in_transaction = false
+                try self.undo()
+            case Statement.Checkpoint:
+                if self.in_transaction:
+                    return Result.Err(Fault.Transaction)
+                try self.pager.checkpoint()
+        return Result.Ok(Outcome.Done)
+
+    def undo(mut self) -> Result[None, Fault]:
+        """Goes back to the last commit."""
+        self.pager.rollback()
+        if self.catalog_changed:
+            self.catalog = try schema.load(self.pager)
+            self.catalog_changed = false
+        return Result.Ok(None)
+
+    def query(self, query: Query) -> Result[Outcome, Fault]:
+        mut planner = new_planner()
+        planned = try planner.plan_query(query, self.catalog)
+        answers = try executor.answer_all(self.pager, planner.subqueries)
+        return Result.Ok(Outcome.Rows(try executor.run_plan(self.pager, planned, answers)))
+
+    def explain(self, query: Query) -> Result[Outcome, Fault]:
+        mut planner = new_planner()
+        planned = try planner.plan_query(query, self.catalog)
+        mut rows: list[list[Value]] = []
+        for line in plan.describe(planned):
+            rows.append([Value.Text(line.clone())])
+        return Result.Ok(Outcome.Rows(rows))
+
+    public def check(self) -> Result[None, Fault]:
+        return audit.check(self.pager, self.catalog)
+
+    public def page_count(self) -> int64:
+        return self.pager.page_count()
+
+    public def free_count(self) -> int64:
+        return self.pager.free_count()
+
+    public def frame_count(self) -> int64:
+        return self.pager.frames
+
+
+public def open_database(directory: str) -> Result[Database, Fault]:
+    """Opens the files in `directory`, or makes a new database there."""
+    opened = try pager.open_pager(directory)
+    catalog = try schema.load(opened)
+    return Result.Ok(
+        Database(
+            directory=directory.clone(),
+            pager=opened,
+            catalog=catalog,
+            in_transaction=false,
+            catalog_changed=false,
+        )
+    )
+
+
+public def lines(outcome: Outcome) -> list[str]:
+    """What a script prints for a statement."""
+    match outcome:
+        case Outcome.Rows(rows):
+            return ["|".join([values.printed(value) for value in row]) for row in rows]
+        case Outcome.Changed(count):
+            return [f"ok {count}"]
+        case Outcome.Done:
+            return ["ok"]

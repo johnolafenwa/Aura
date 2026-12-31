@@ -1,0 +1,238 @@
+# Finds rows through the trees: by rowid, by a range of rowids, and through an
+# index. SPEC.md section 8.
+import btree
+import codec
+import eval
+import values
+from btree import Cursor
+from btree import Key
+from eval import Answer
+from faults import Fault
+from numbers64 import to_hundredths
+from pager import Pager
+from plan import Access
+from plan import IndexPath
+from plan import Limits
+from plan import SourcePlan
+from plan import StoredTable
+from values import ColumnType
+from values import Value
+
+
+enum Edge:
+    """One end of a range."""
+    # The bound is NULL, so nothing matches.
+    Nothing
+    # There is no bound, or it does not limit the column.
+    Open
+    At(value: Value)
+
+
+def fitted(value: own Value, kind: ColumnType) -> Value | None:
+    """The value as a column of this type stores it, or None when no stored
+    value can equal it."""
+    if values.is_null(value):
+        return None
+    match own values.store_as(value, kind):
+        case Result.Ok(stored):
+            return stored
+        case Result.Err(_):
+            return None
+
+
+def edge(value: own Value, kind: ColumnType, is_low: bool) -> Edge:
+    """The end of a range as the column's type. A decimal bound of an integer
+    column moves outward, so that no row is lost."""
+    match own value:
+        case Value.Null:
+            return Edge.Nothing
+        case Value.Int(number):
+            match kind:
+                case ColumnType.Integer:
+                    return Edge.At(Value.Int(number))
+                case ColumnType.Decimal:
+                    match to_hundredths(number):
+                        case Result.Ok(scaled):
+                            return Edge.At(Value.Dec(scaled))
+                        case Result.Err(_):
+                            return Edge.Open
+                case ColumnType.Text:
+                    return Edge.Open
+        case Value.Dec(number):
+            match kind:
+                case ColumnType.Integer:
+                    mut whole = number // 100
+                    if not is_low and number % 100 != 0:
+                        whole += 1
+                    return Edge.At(Value.Int(whole))
+                case ColumnType.Decimal:
+                    return Edge.At(Value.Dec(number))
+                case ColumnType.Text:
+                    return Edge.Open
+        case Value.Text(text):
+            if kind == ColumnType.Text:
+                return Edge.At(Value.Text(text))
+            return Edge.Open
+
+
+class Edges:
+    low: Edge
+    high: Edge
+
+
+def edges_of(
+    limits: Limits,
+    kind: ColumnType,
+    row: list[Value],
+    answers: list[Answer],
+) -> Result[Edges, Fault]:
+    """Both ends of a range for the rows joined so far."""
+    mut found = Edges(low=Edge.Open, high=Edge.Open)
+    view low = limits.low
+    if low is not None:
+        found.low = edge(try eval.evaluate(low, row, answers), kind, true)
+    view high = limits.high
+    if high is not None:
+        found.high = edge(try eval.evaluate(high, row, answers), kind, false)
+    return Result.Ok(found)
+
+
+# Rowids.
+
+
+def rowids_equal(pager: Pager, table: StoredTable, value: own Value) -> list[int64]:
+    ensures len(result) <= 1
+    stored = fitted(value, ColumnType.Integer)
+    if stored is None:
+        return []
+    match stored:
+        case Value.Int(rowid):
+            if btree.contains(pager, table.root, Key.Rowid(rowid)):
+                return [rowid]
+        case _:
+            pass
+    return []
+
+
+def rowids_between(pager: Pager, table: StoredTable, edges: Edges) -> list[int64]:
+    """The rowids of a range, in ascending order."""
+    mut found: list[int64] = []
+    mut cursor = btree.first(pager, table.root)
+    match edges.low:
+        case Edge.Nothing:
+            return found
+        case Edge.At(value):
+            match value:
+                case Value.Int(rowid):
+                    cursor = btree.seek(pager, table.root, Key.Rowid(rowid))
+                case _:
+                    pass
+        case Edge.Open:
+            pass
+    mut last: int64 | None = None
+    match edges.high:
+        case Edge.Nothing:
+            return found
+        case Edge.At(value):
+            match value:
+                case Value.Int(rowid):
+                    last = rowid
+                case _:
+                    pass
+        case Edge.Open:
+            pass
+    while cursor.page != 0:
+        rowid = pager.pages[cursor.page].rowid(cursor.index)
+        if last is not None and rowid > last:
+            break
+        found.append(rowid)
+        cursor = btree.advance(pager, cursor)
+    return found
+
+
+# Indexes.
+
+
+def rowids_indexed(
+    pager: Pager,
+    path: IndexPath,
+    row: list[Value],
+    answers: list[Answer],
+) -> Result[list[int64], Fault]:
+    """The rowids that an index search gives, in the index's order."""
+    mut found: list[int64] = []
+    mut start: list[uint8] = []
+    for i in range(len(path.equals)):
+        stored = fitted(try eval.evaluate(path.equals[i], row, answers), path.kinds[i])
+        if stored is None:
+            return Result.Ok(found)
+        codec.append_key_value(start, stored)
+    # The key's first bytes must not come after these.
+    mut stop = start.copy()
+    view range_part = path.range
+    if range_part is not None:
+        kind = path.kinds[len(path.equals)]
+        edges = try edges_of(range_part, kind, row, answers)
+        match edges.low:
+            case Edge.Nothing:
+                return Result.Ok(found)
+            case Edge.At(value):
+                codec.append_key_value(start, value)
+            case Edge.Open:
+                # A range has no place for NULL, which sorts first.
+                start.append(1)
+        match edges.high:
+            case Edge.Nothing:
+                return Result.Ok(found)
+            case Edge.At(value):
+                codec.append_key_value(stop, value)
+            case Edge.Open:
+                pass
+    mut cursor = btree.seek(pager, path.root, Key.Bytes(start))
+    while cursor.page != 0:
+        view page = pager.pages[cursor.page]
+        begin, end = page.key_bounds(cursor.index)
+        if codec.compare_bytes(page.data, begin, min(begin + len(stop), end), stop) > 0:
+            break
+        found.append(codec.key_rowid(page.data, end))
+        cursor = btree.advance(pager, cursor)
+    return Result.Ok(found)
+
+
+public def rowids(
+    pager: Pager,
+    source: SourcePlan,
+    table: StoredTable,
+    row: list[Value],
+    answers: list[Answer],
+) -> Result[list[int64], Fault]:
+    """The rowids that a source's access path gives for the rows joined so
+    far."""
+    match source.access:
+        case Access.RowidEqual(value):
+            return Result.Ok(rowids_equal(pager, table, try eval.evaluate(value, row, answers)))
+        case Access.RowidRange(limits):
+            edges = try edges_of(limits, ColumnType.Integer, row, answers)
+            return Result.Ok(rowids_between(pager, table, edges))
+        case Access.Lookup(path):
+            return rowids_indexed(pager, path, row, answers)
+        case Access.Scan | Access.Hash(_):
+            everything = Edges(low=Edge.Open, high=Edge.Open)
+            return Result.Ok(rowids_between(pager, table, everything))
+
+
+public def load(
+    pager: Pager,
+    table: StoredTable,
+    cursor: Cursor,
+    row: mut list[Value],
+    first: int64,
+) -> Result[None, Fault]:
+    """Reads the needed columns of the row at `cursor` into the slots from
+    `first`."""
+    view page = pager.pages[cursor.page]
+    start, _ = page.row_bounds(cursor.index)
+    try codec.decode_row(page.data, start, table.kinds, table.used, row, first)
+    if table.rowid_column >= 0:
+        row[first + table.rowid_column] = Value.Int(page.rowid(cursor.index))
+    return Result.Ok(None)

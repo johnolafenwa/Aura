@@ -172,7 +172,6 @@ public def decode_row(
     first: int64,
 ) -> Result[None, Fault]:
     """Reads the needed columns of a stored row into `row` from slot `first`."""
-    requires len(needed) == len(kinds)
     mut at = start
     width = len(row)
     for i in range(len(kinds)):

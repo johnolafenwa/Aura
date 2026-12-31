@@ -1,0 +1,490 @@
+# Evaluates bound expressions over one row, SPEC.md sections 2 and 4.
+import likeness
+import numbers64
+import values
+from ast import Operator
+from ast import Relation
+from ast import UnaryOperator
+from bound import Bound
+from bound import BoundCall
+from bound import BoundCases
+from bound import BoundInterval
+from bound import BoundMembership
+from bound import BoundPair
+from bound import BoundQueryMembership
+from bound import Function
+from faults import Fault
+from values import ColumnType
+from values import Truth
+from values import Value
+
+
+public class Answer:
+    """What a subquery gave. Only the part that its purpose needs is set."""
+    public value: Value
+    public exists: bool
+    # The values of its rows in their canonical form, without NULL.
+    public members: set[Value]
+    public has_null: bool
+
+
+public def no_answer() -> Answer:
+    return Answer(value=Value.Null, exists=false, members=set[Value](), has_null=false)
+
+
+public def evaluate(
+    expression: Bound,
+    row: list[Value],
+    answers: list[Answer],
+) -> Result[Value, Fault]:
+    """The value of an expression over `row`."""
+    match expression:
+        case Bound.Constant(value):
+            return Result.Ok(values.copied(value))
+        case Bound.Slot(index):
+            return Result.Ok(values.copied(row[index]))
+        case Bound.Scalar(query):
+            return Result.Ok(values.copied(answers[query].value))
+        case Bound.Exists(query):
+            return Result.Ok(values.flag(answers[query].exists))
+        case Bound.Unary(operator, operand):
+            return unary(operator, try evaluate(operand, row, answers))
+        case Bound.And(sides):
+            return both(sides, row, answers)
+        case Bound.Or(sides):
+            return either(sides, row, answers)
+        case Bound.Arithmetic(operator, sides):
+            left = try evaluate(sides.left, row, answers)
+            right = try evaluate(sides.right, row, answers)
+            return arithmetic(operator, left, right)
+        case Bound.Compare(relation, sides):
+            left = try evaluate(sides.left, row, answers)
+            right = try evaluate(sides.right, row, answers)
+            return Result.Ok(values.of_truth(related(relation, left, right)))
+        case Bound.Concat(sides):
+            left = try evaluate(sides.left, row, answers)
+            right = try evaluate(sides.right, row, answers)
+            if values.is_null(left) or values.is_null(right):
+                return Result.Ok(Value.Null)
+            return Result.Ok(Value.Text(values.printed(left) + values.printed(right)))
+        case Bound.Like(sides):
+            left = try evaluate(sides.left, row, answers)
+            right = try evaluate(sides.right, row, answers)
+            return like(left, right)
+        case Bound.Between(interval):
+            return between(interval, row, answers)
+        case Bound.InList(test):
+            return in_list(test, row, answers)
+        case Bound.InQuery(test):
+            return in_query(test, row, answers)
+        case Bound.Case(cases):
+            return chosen_case(cases, row, answers)
+        case Bound.Cast(cast):
+            return converted(try evaluate(cast.operand, row, answers), cast.kind)
+        case Bound.Call(call):
+            return called(call, row, answers)
+
+
+public def holds(
+    condition: Bound,
+    row: list[Value],
+    answers: list[Answer],
+) -> Result[bool, Fault]:
+    """Whether a condition is true. Unknown is not true."""
+    return Result.Ok(try truth_of(condition, row, answers) == Truth.Yes)
+
+
+public def all_hold(
+    conditions: list[Bound],
+    row: list[Value],
+    answers: list[Answer],
+) -> Result[bool, Fault]:
+    """Whether every condition is true, tested in order up to the first that
+    is not."""
+    for condition in conditions:
+        if not try holds(condition, row, answers):
+            return Result.Ok(false)
+    return Result.Ok(true)
+
+
+def truth_of(
+    condition: Bound,
+    row: list[Value],
+    answers: list[Answer],
+) -> Result[Truth, Fault]:
+    return values.truth(try evaluate(condition, row, answers))
+
+
+# Logic.
+
+
+def negated(truth: Truth) -> Truth:
+    ensures (result == Truth.Unknown) == (truth == Truth.Unknown)
+    return match truth:
+        case Truth.Yes: Truth.No
+        case Truth.No: Truth.Yes
+        case Truth.Unknown: Truth.Unknown
+
+
+def conjoined(left: Truth, right: Truth) -> Truth:
+    ensures (result == Truth.Yes) == (left == Truth.Yes and right == Truth.Yes)
+    ensures (result == Truth.No) == (left == Truth.No or right == Truth.No)
+    if left == Truth.No or right == Truth.No:
+        return Truth.No
+    if left == Truth.Yes and right == Truth.Yes:
+        return Truth.Yes
+    return Truth.Unknown
+
+
+def disjoined(left: Truth, right: Truth) -> Truth:
+    ensures (result == Truth.Yes) == (left == Truth.Yes or right == Truth.Yes)
+    ensures (result == Truth.No) == (left == Truth.No and right == Truth.No)
+    if left == Truth.Yes or right == Truth.Yes:
+        return Truth.Yes
+    if left == Truth.No and right == Truth.No:
+        return Truth.No
+    return Truth.Unknown
+
+
+def both(sides: BoundPair, row: list[Value], answers: list[Answer]) -> Result[Value, Fault]:
+    left = try truth_of(sides.left, row, answers)
+    if left == Truth.No:
+        return Result.Ok(values.of_truth(left))
+    right = try truth_of(sides.right, row, answers)
+    return Result.Ok(values.of_truth(conjoined(left, right)))
+
+
+def either(sides: BoundPair, row: list[Value], answers: list[Answer]) -> Result[Value, Fault]:
+    left = try truth_of(sides.left, row, answers)
+    if left == Truth.Yes:
+        return Result.Ok(values.of_truth(left))
+    right = try truth_of(sides.right, row, answers)
+    return Result.Ok(values.of_truth(disjoined(left, right)))
+
+
+def of_bool(value: bool) -> Truth:
+    ensures result != Truth.Unknown
+    ensures (result == Truth.Yes) == value
+    if value:
+        return Truth.Yes
+    return Truth.No
+
+
+def satisfies(relation: Relation, order: int64) -> bool:
+    """Whether two values in this order (-1, 0 or 1) stand in the relation."""
+    return match relation:
+        case Relation.Equal: order == 0
+        case Relation.Unequal: order != 0
+        case Relation.Less: order < 0
+        case Relation.LessEqual: order <= 0
+        case Relation.Greater: order > 0
+        case Relation.GreaterEqual: order >= 0
+
+
+def related(relation: Relation, left: Value, right: Value) -> Truth:
+    if values.is_null(left) or values.is_null(right):
+        return Truth.Unknown
+    return of_bool(satisfies(relation, values.compare(left, right)))
+
+
+def between(
+    interval: BoundInterval,
+    row: list[Value],
+    answers: list[Answer],
+) -> Result[Value, Fault]:
+    operand = try evaluate(interval.operand, row, answers)
+    low = try evaluate(interval.low, row, answers)
+    above = related(Relation.GreaterEqual, operand, low)
+    if above == Truth.No:
+        return Result.Ok(values.of_truth(above))
+    high = try evaluate(interval.high, row, answers)
+    below = related(Relation.LessEqual, operand, high)
+    return Result.Ok(values.of_truth(conjoined(above, below)))
+
+
+def in_list(
+    test: BoundMembership,
+    row: list[Value],
+    answers: list[Answer],
+) -> Result[Value, Fault]:
+    operand = try evaluate(test.operand, row, answers)
+    mut found = Truth.No
+    for item in test.items:
+        value = try evaluate(item, row, answers)
+        found = disjoined(found, related(Relation.Equal, operand, value))
+        if found == Truth.Yes:
+            break
+    return Result.Ok(values.of_truth(found))
+
+
+def in_query(
+    test: BoundQueryMembership,
+    row: list[Value],
+    answers: list[Answer],
+) -> Result[Value, Fault]:
+    operand = try evaluate(test.operand, row, answers)
+    view answer = answers[test.query]
+    if answer.members.is_empty() and not answer.has_null:
+        return Result.Ok(values.flag(false))
+    if values.is_null(operand):
+        return Result.Ok(Value.Null)
+    if values.canonical(operand) in answer.members:
+        return Result.Ok(values.flag(true))
+    if answer.has_null:
+        return Result.Ok(Value.Null)
+    return Result.Ok(values.flag(false))
+
+
+def like(text: Value, pattern: Value) -> Result[Value, Fault]:
+    if values.is_null(text) or values.is_null(pattern):
+        return Result.Ok(Value.Null)
+    left = try text_of(text)
+    right = try text_of(pattern)
+    return Result.Ok(values.flag(likeness.matches(left.to_bytes(), right.to_bytes())))
+
+
+def chosen_case(
+    cases: BoundCases,
+    row: list[Value],
+    answers: list[Answer],
+) -> Result[Value, Fault]:
+    view subject = cases.subject
+    if subject is not None:
+        wanted = try evaluate(subject, row, answers)
+        for arm in cases.arms:
+            value = try evaluate(arm.condition, row, answers)
+            if related(Relation.Equal, wanted, value) == Truth.Yes:
+                return evaluate(arm.result, row, answers)
+    else:
+        for arm in cases.arms:
+            if try holds(arm.condition, row, answers):
+                return evaluate(arm.result, row, answers)
+    view otherwise = cases.otherwise
+    if otherwise is not None:
+        return evaluate(otherwise, row, answers)
+    return Result.Ok(Value.Null)
+
+
+# Numbers.
+
+
+def unary(operator: UnaryOperator, operand: Value) -> Result[Value, Fault]:
+    match operator:
+        case UnaryOperator.IsNull:
+            return Result.Ok(values.flag(values.is_null(operand)))
+        case UnaryOperator.Not:
+            return Result.Ok(values.of_truth(negated(try values.truth(operand))))
+        case UnaryOperator.Negate:
+            match operand:
+                case Value.Null:
+                    return Result.Ok(Value.Null)
+                case Value.Int(number):
+                    return Result.Ok(Value.Int(try numbers64.negate(number)))
+                case Value.Dec(number):
+                    return Result.Ok(Value.Dec(try numbers64.negate(number)))
+                case Value.Text(_):
+                    return Result.Err(Fault.Type)
+
+
+public def arithmetic(operator: Operator, left: Value, right: Value) -> Result[Value, Fault]:
+    """`left operator right`. Two integers give an integer, and a decimal on
+    either side makes both decimals."""
+    if values.is_null(left) or values.is_null(right):
+        return Result.Ok(Value.Null)
+    match left:
+        case Value.Int(a):
+            match right:
+                case Value.Int(b):
+                    return of_integers(operator, a, b)
+                case Value.Dec(b):
+                    return of_decimals(operator, try numbers64.to_hundredths(a), b)
+                case _:
+                    return Result.Err(Fault.Type)
+        case Value.Dec(a):
+            match right:
+                case Value.Dec(b):
+                    return of_decimals(operator, a, b)
+                case Value.Int(b):
+                    return of_decimals(operator, a, try numbers64.to_hundredths(b))
+                case _:
+                    return Result.Err(Fault.Type)
+        case _:
+            return Result.Err(Fault.Type)
+
+
+def of_integers(operator: Operator, left: int64, right: int64) -> Result[Value, Fault]:
+    match operator:
+        case Operator.Add:
+            return Result.Ok(Value.Int(try numbers64.add(left, right)))
+        case Operator.Subtract:
+            return Result.Ok(Value.Int(try numbers64.subtract(left, right)))
+        case Operator.Multiply:
+            return Result.Ok(Value.Int(try numbers64.multiply(left, right)))
+        case Operator.Divide:
+            if right == 0:
+                return Result.Ok(Value.Null)
+            return Result.Ok(Value.Int(try numbers64.truncated_quotient(left, right)))
+        case Operator.Remainder:
+            if right == 0:
+                return Result.Ok(Value.Null)
+            return Result.Ok(Value.Int(numbers64.truncated_remainder(left, right)))
+
+
+def of_decimals(operator: Operator, left: int64, right: int64) -> Result[Value, Fault]:
+    match operator:
+        case Operator.Add:
+            return Result.Ok(Value.Dec(try numbers64.add(left, right)))
+        case Operator.Subtract:
+            return Result.Ok(Value.Dec(try numbers64.subtract(left, right)))
+        case Operator.Multiply:
+            return Result.Ok(Value.Dec(try numbers64.multiply_hundredths(left, right)))
+        case Operator.Divide:
+            if right == 0:
+                return Result.Ok(Value.Null)
+            return Result.Ok(Value.Dec(try numbers64.divide_hundredths(left, right)))
+        case Operator.Remainder:
+            return Result.Err(Fault.Type)
+
+
+def converted(value: own Value, kind: ColumnType) -> Result[Value, Fault]:
+    """`CAST`, which also cuts a decimal down to an integer and reads text."""
+    if kind == ColumnType.Text:
+        if values.is_null(value):
+            return Result.Ok(Value.Null)
+        return Result.Ok(Value.Text(values.printed(value)))
+    match value:
+        case Value.Dec(number):
+            if kind == ColumnType.Integer:
+                return Result.Ok(Value.Int(try numbers64.truncated_quotient(number, 100)))
+        case Value.Text(text):
+            return values.parse_number(text, kind)
+        case _:
+            pass
+    return values.store_as(value, kind)
+
+
+# Functions.
+
+
+def text_of(value: Value) -> Result[str, Fault]:
+    match value:
+        case Value.Text(text):
+            return Result.Ok(text.clone())
+        case _:
+            return Result.Err(Fault.Type)
+
+
+def integer_of(value: Value) -> Result[int64, Fault]:
+    match value:
+        case Value.Int(number):
+            return Result.Ok(number)
+        case _:
+            return Result.Err(Fault.Type)
+
+
+def called(call: BoundCall, row: list[Value], answers: list[Answer]) -> Result[Value, Fault]:
+    if call.function == Function.Coalesce:
+        for argument in call.arguments:
+            value = try evaluate(argument, row, answers)
+            if not values.is_null(value):
+                return Result.Ok(value)
+        return Result.Ok(Value.Null)
+    mut arguments: list[Value] = []
+    for argument in call.arguments:
+        arguments.append(try evaluate(argument, row, answers))
+    if call.function == Function.NullIf:
+        if related(Relation.Equal, arguments[0], arguments[1]) == Truth.Yes:
+            return Result.Ok(Value.Null)
+        return Result.Ok(values.copied(arguments[0]))
+    for argument in arguments:
+        if values.is_null(argument):
+            return Result.Ok(Value.Null)
+    return applied(call.function, arguments)
+
+
+def applied(function: Function, arguments: list[Value]) -> Result[Value, Fault]:
+    """A function of arguments that are not NULL."""
+    match function:
+        case Function.Abs:
+            match arguments[0]:
+                case Value.Int(number):
+                    return Result.Ok(Value.Int(try numbers64.magnitude(number)))
+                case Value.Dec(number):
+                    return Result.Ok(Value.Dec(try numbers64.magnitude(number)))
+                case _:
+                    return Result.Err(Fault.Type)
+        case Function.Length:
+            text = try text_of(arguments[0])
+            return Result.Ok(Value.Int(len(text)))
+        case Function.Lower:
+            text = try text_of(arguments[0])
+            return changed_case(text, 65, 32)
+        case Function.Upper:
+            text = try text_of(arguments[0])
+            return changed_case(text, 97, -32)
+        case Function.Substr:
+            text = try text_of(arguments[0])
+            start = try integer_of(arguments[1])
+            count = try integer_of(arguments[2])
+            return Result.Ok(Value.Text(part_of(text, start, count)))
+        case Function.Replace:
+            text = try text_of(arguments[0])
+            old_part = try text_of(arguments[1])
+            new_part = try text_of(arguments[2])
+            if old_part == "":
+                return Result.Ok(Value.Text(text))
+            return Result.Ok(Value.Text(text.replace(old_part, new_part)))
+        case Function.Instr:
+            text = try text_of(arguments[0])
+            part = try text_of(arguments[1])
+            place = text.find(part)
+            if place is None:
+                return Result.Ok(Value.Int(0))
+            return Result.Ok(Value.Int(place + 1))
+        case Function.Trim:
+            text = try text_of(arguments[0])
+            return Result.Ok(Value.Text(without_spaces(text)))
+        case Function.Coalesce | Function.NullIf:
+            # `called` has handled these.
+            return Result.Err(Fault.NoFunction)
+
+
+def changed_case(text: str, first: int64, change: int64) -> Result[Value, Fault]:
+    """Moves the 26 letters from `first` by `change`."""
+    requires (first == 65 and change == 32) or (first == 97 and change == -32)
+    mut data = text.to_bytes()
+    for i in range(len(data)):
+        code = data[i] as int64
+        if code >= first and code < first + 26:
+            data[i] = (code + change) as uint8
+    match own str.from_bytes(data):
+        case Result.Ok(changed):
+            return Result.Ok(Value.Text(changed))
+        case Result.Err(_):
+            return Result.Err(Fault.Type)
+
+
+def part_of(text: str, start: int64, count: int64) -> str:
+    """`count` characters from the position `start`, counted from 1, as far as
+    the text has them."""
+    size = len(text)
+    end = min((start as int128) + (max(count, 0) as int128) - 1, size as int128)
+    first = max((start as int128) - 1, 0)
+    if first >= end:
+        return ""
+    return text[first as int64 : end as int64]
+
+
+def without_spaces(text: str) -> str:
+    """The text without the spaces at its ends. Other white space stays."""
+    mut start = 0
+    mut end = len(text)
+    while start < end and text[start] == " ":
+        invariant 0 <= start and start <= end
+        decreases end - start
+        start += 1
+    while end > start and text[end - 1] == " ":
+        invariant 0 <= start and start <= end
+        decreases end - start
+        end -= 1
+    return text[start:end]

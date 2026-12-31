@@ -1,0 +1,341 @@
+# `INSERT`, `UPDATE` and `DELETE`: the constraints, and keeping the indexes in
+# step with their table. SPEC.md section 6.
+import btree
+import codec
+import eval
+import executor
+import numbers64
+import pages
+import search
+import values
+from ast import Change
+from ast import Insertion
+from ast import Removal
+from ast import Rows
+from btree import Key
+from catalog import Catalog
+from catalog import Index
+from catalog import Table
+from eval import Answer
+from faults import Fault
+from pager import Pager
+from plan import AssignmentPlan
+from plan import StoredTable
+from planner import new_planner
+from values import Truth
+from values import Value
+
+
+public def whole(table: Table) -> StoredTable:
+    """A reading of every column of a table."""
+    return StoredTable(
+        root=table.root,
+        kinds=table.kinds.copy(),
+        rowid_column=table.rowid_column,
+        used=[true for _ in table.columns],
+    )
+
+
+# Keys.
+
+
+def key_start(index: Index, row: list[Value]) -> list[uint8]:
+    """The part of an index key that comes from the row's columns."""
+    mut key: list[uint8] = []
+    for column in index.columns:
+        codec.append_key_value(key, row[column])
+    return key
+
+
+public def index_key(index: Index, row: list[Value], rowid: int64) -> Result[list[uint8], Fault]:
+    """The key of a row in an index."""
+    mut key = key_start(index, row)
+    codec.append_key_rowid(key, rowid)
+    if len(key) > codec.KEY_LIMIT:
+        return Result.Err(Fault.TooLarge)
+    return Result.Ok(key)
+
+
+def holds_null(index: Index, row: list[Value]) -> bool:
+    for column in index.columns:
+        if values.is_null(row[column]):
+            return true
+    return false
+
+
+public def check_unique(
+    pager: Pager,
+    index: Index,
+    row: list[Value],
+    own_rowid: int64 | None,
+) -> Result[None, Fault]:
+    """Refuses a row whose columns another row already has in a unique index.
+    `own_rowid` is the row's old entry, which does not count."""
+    if not index.is_unique or holds_null(index, row):
+        return Result.Ok(None)
+    start = key_start(index, row)
+    mut cursor = btree.seek(pager, index.root, Key.Bytes(start.copy()))
+    while cursor.page != 0:
+        view page = pager.pages[cursor.page]
+        begin, end = page.key_bounds(cursor.index)
+        # Every entry ends in eight bytes of rowid.
+        if codec.compare_bytes(page.data, begin, end - 8, start) != 0:
+            break
+        if own_rowid is None or codec.key_rowid(page.data, end) != own_rowid:
+            return Result.Err(Fault.Unique)
+        cursor = btree.advance(pager, cursor)
+    return Result.Ok(None)
+
+
+# Rows.
+
+
+def convert_row(table: Table, row: own list[Value]) -> Result[list[Value], Fault]:
+    """Every value as its column's type."""
+    mut found: list[Value] = []
+    for value in own row:
+        i = len(found)
+        if i >= len(table.kinds):
+            return Result.Err(Fault.Columns)
+        found.append(try values.store_as(value, table.kinds[i]))
+    return Result.Ok(found)
+
+
+def check_row(table: Table, row: list[Value], answers: list[Answer]) -> Result[None, Fault]:
+    """`NOT NULL` and then `CHECK`, both in column order."""
+    for i in range(len(table.columns)):
+        if table.columns[i].not_null and values.is_null(row[i]):
+            return Result.Err(Fault.NotNull)
+    for condition in table.checks:
+        if try values.truth(try eval.evaluate(condition, row, answers)) == Truth.No:
+            return Result.Err(Fault.Check)
+    return Result.Ok(None)
+
+
+def next_rowid(pager: Pager, table: Table) -> Result[int64, Fault]:
+    """One more than the largest rowid, or 1 in an empty table."""
+    last = btree.largest_rowid(pager, table.root)
+    if last is None:
+        return Result.Ok(1)
+    if last == numbers64.LARGEST:
+        return Result.Err(Fault.Overflow)
+    return Result.Ok(last + 1)
+
+
+def rowid_of(value: Value) -> Result[int64, Fault]:
+    match value:
+        case Value.Int(number):
+            return Result.Ok(number)
+        case Value.Null:
+            return Result.Err(Fault.NotNull)
+        case _:
+            return Result.Err(Fault.Type)
+
+
+def insert_row(
+    pager: mut Pager,
+    table: Table,
+    given: own list[Value],
+    answers: list[Answer],
+) -> Result[None, Fault]:
+    """Checks one new row and writes it to the table and its indexes."""
+    mut row = try convert_row(table, given)
+    mut rowid = 0
+    if table.rowid_column >= 0 and not values.is_null(row[table.rowid_column]):
+        rowid = try rowid_of(row[table.rowid_column])
+    else:
+        rowid = try next_rowid(pager, table)
+        if table.rowid_column >= 0:
+            row[table.rowid_column] = Value.Int(rowid)
+    try check_row(table, row, answers)
+    if btree.contains(pager, table.root, Key.Rowid(rowid)):
+        return Result.Err(Fault.Unique)
+    mut keys: list[list[uint8]] = []
+    for index in table.indexes:
+        keys.append(try index_key(index, row, rowid))
+        try check_unique(pager, index, row, None)
+    data = try codec.encode_row(row, table.rowid_column)
+    btree.insert(pager, table.root, Key.Rowid(rowid), pages.table_leaf_cell(rowid, data))
+    for i in range(len(table.indexes)):
+        add_entry(pager, table.indexes[i], keys[i])
+    return Result.Ok(None)
+
+
+public def add_entry(pager: mut Pager, index: Index, key: list[uint8]):
+    btree.insert(pager, index.root, Key.Bytes(key.copy()), pages.index_leaf_cell(key))
+
+
+def update_row(
+    pager: mut Pager,
+    table: Table,
+    rowid: int64,
+    before: list[Value],
+    after: own list[Value],
+    answers: list[Answer],
+) -> Result[None, Fault]:
+    """Checks a row's new values and writes what changed."""
+    row = try convert_row(table, after)
+    try check_row(table, row, answers)
+    mut target = rowid
+    if table.rowid_column >= 0:
+        target = try rowid_of(row[table.rowid_column])
+    if target != rowid and btree.contains(pager, table.root, Key.Rowid(target)):
+        return Result.Err(Fault.Unique)
+    mut keys: list[list[uint8]] = []
+    for index in table.indexes:
+        keys.append(try index_key(index, row, target))
+        try check_unique(pager, index, row, rowid)
+    data = try codec.encode_row(row, table.rowid_column)
+    if target == rowid:
+        btree.replace_row(pager, table.root, rowid, data)
+    else:
+        _ = btree.remove(pager, table.root, Key.Rowid(rowid))
+        btree.insert(pager, table.root, Key.Rowid(target), pages.table_leaf_cell(target, data))
+    for i in range(len(table.indexes)):
+        view index = table.indexes[i]
+        old_key = try index_key(index, before, rowid)
+        if old_key != keys[i]:
+            _ = btree.remove(pager, index.root, Key.Bytes(old_key))
+            add_entry(pager, index, keys[i])
+    return Result.Ok(None)
+
+
+def delete_row(
+    pager: mut Pager,
+    table: Table,
+    rowid: int64,
+    row: list[Value],
+) -> Result[None, Fault]:
+    _ = btree.remove(pager, table.root, Key.Rowid(rowid))
+    for index in table.indexes:
+        key = try index_key(index, row, rowid)
+        _ = btree.remove(pager, index.root, Key.Bytes(key))
+    return Result.Ok(None)
+
+
+public def read_row(
+    pager: Pager,
+    table: Table,
+    reading: StoredTable,
+    rowid: int64,
+) -> Result[list[Value], Fault]:
+    """Every column of a row that is in the table."""
+    cursor = btree.seek(pager, table.root, Key.Rowid(rowid))
+    if cursor.page == 0:
+        return Result.Err(Fault.Corrupt)
+    mut row = [Value.Null for _ in table.columns]
+    try search.load(pager, reading, cursor, row, 0)
+    return Result.Ok(row)
+
+
+# Statements. Each returns the number of rows changed.
+
+
+def target_columns(table: Table, names: list[str]) -> Result[list[int64], Fault]:
+    """Where each value of an `INSERT` goes."""
+    if names.is_empty():
+        return Result.Ok([i for i in range(len(table.columns))])
+    mut found: list[int64] = []
+    for name in names:
+        column = table.column_named(name)
+        if column < 0:
+            return Result.Err(Fault.NoColumn)
+        if column in found:
+            return Result.Err(Fault.Columns)
+        found.append(column)
+    return Result.Ok(found)
+
+
+def spread(table: Table, columns: list[int64], given: own list[Value]) -> list[Value]:
+    """A whole row from the values given and the other columns' defaults."""
+    mut row = [values.copied(column.default) for column in table.columns]
+    mut place = 0
+    for value in own given:
+        row[columns[place]] = value
+        place += 1
+    return row
+
+
+public def insert(
+    pager: mut Pager,
+    catalog: Catalog,
+    insertion: Insertion,
+) -> Result[int64, Fault]:
+    if insertion.table not in catalog.tables:
+        return Result.Err(Fault.NoTable)
+    view table = catalog.tables[insertion.table]
+    columns = try target_columns(table, insertion.columns)
+    mut planner = new_planner()
+    mut answers: list[Answer] = []
+    mut rows: list[list[Value]] = []
+    match insertion.rows:
+        case Rows.Queried(query):
+            plan = try planner.plan_query(query, catalog)
+            if len(plan.names) != len(columns):
+                return Result.Err(Fault.Columns)
+            answers = try executor.answer_all(pager, planner.subqueries)
+            rows = try executor.run_plan(pager, plan, answers)
+        case Rows.Listed(listed):
+            for expressions in listed:
+                if len(expressions) != len(columns):
+                    return Result.Err(Fault.Columns)
+                first = len(planner.subqueries)
+                bound = try planner.bind_constants(expressions, catalog)
+                if len(planner.subqueries) > first:
+                    answers = try executor.answer_all(pager, planner.subqueries)
+                rows.append(try executor.evaluate_all(bound, [], answers))
+    count = len(rows)
+    for row in own rows:
+        try insert_row(pager, table, spread(table, columns, row), answers)
+    return Result.Ok(count)
+
+
+def changed_row(
+    before: list[Value],
+    assignments: list[AssignmentPlan],
+    answers: list[Answer],
+) -> Result[list[Value], Fault]:
+    """The row after an `UPDATE`. Every new value comes from the old row."""
+    mut after = values.copied_row(before)
+    for assignment in assignments:
+        after[assignment.column] = try eval.evaluate(assignment.value, before, answers)
+    return Result.Ok(after)
+
+
+public def update(
+    pager: mut Pager,
+    catalog: Catalog,
+    change: Change,
+) -> Result[int64, Fault]:
+    if change.table not in catalog.tables:
+        return Result.Err(Fault.NoTable)
+    view table = catalog.tables[change.table]
+    mut planner = new_planner()
+    plan = try planner.plan_change(table, change.assignments, change.filter, catalog)
+    answers = try executor.answer_all(pager, planner.subqueries)
+    rowids = try executor.matching_rowids(pager, plan, answers)
+    reading = whole(table)
+    for rowid in rowids:
+        before = try read_row(pager, table, reading, rowid)
+        after = try changed_row(before, plan.assignments, answers)
+        try update_row(pager, table, rowid, before, after, answers)
+    return Result.Ok(len(rowids))
+
+
+public def delete(
+    pager: mut Pager,
+    catalog: Catalog,
+    removal: Removal,
+) -> Result[int64, Fault]:
+    if removal.table not in catalog.tables:
+        return Result.Err(Fault.NoTable)
+    view table = catalog.tables[removal.table]
+    mut planner = new_planner()
+    plan = try planner.plan_change(table, [], removal.filter, catalog)
+    answers = try executor.answer_all(pager, planner.subqueries)
+    rowids = try executor.matching_rowids(pager, plan, answers)
+    reading = whole(table)
+    for rowid in rowids:
+        row = try read_row(pager, table, reading, rowid)
+        try delete_row(pager, table, rowid, row)
+    return Result.Ok(len(rowids))

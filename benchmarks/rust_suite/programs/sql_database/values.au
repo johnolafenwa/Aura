@@ -56,6 +56,36 @@ public def truth(value: Value) -> Result[Truth, Fault]:
             return Result.Err(Fault.Type)
 
 
+public def copied(value: Value) -> Value:
+    return match value:
+        case Value.Null: Value.Null
+        case Value.Int(number): Value.Int(number)
+        case Value.Dec(number): Value.Dec(number)
+        case Value.Text(text): Value.Text(text.clone())
+
+
+public def canonical(value: Value) -> Value:
+    """A form in which values that compare as equal are the same, for use as a
+    dictionary key: a whole decimal becomes an integer."""
+    match value:
+        case Value.Dec(number):
+            if number % 100 == 0:
+                return Value.Int(number // 100)
+            return Value.Dec(number)
+        case _:
+            return copied(value)
+
+
+public def copied_row(row: list[Value]) -> list[Value]:
+    ensures len(result) == len(row)
+    return [copied(value) for value in row]
+
+
+public def canonical_row(row: list[Value]) -> list[Value]:
+    ensures len(result) == len(row)
+    return [canonical(value) for value in row]
+
+
 public def is_null(value: Value) -> bool:
     match value:
         case Value.Null:

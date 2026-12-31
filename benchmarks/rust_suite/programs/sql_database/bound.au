@@ -1,0 +1,248 @@
+# Expressions with their names resolved. Every column of every source has a
+# slot in one flat row, and a grouped select adds a slot for each aggregate.
+import values
+from ast import Operator
+from ast import Relation
+from ast import UnaryOperator
+from faults import Fault
+from values import ColumnType
+from values import Value
+
+
+public enum Function:
+    Abs
+    Length
+    Lower
+    Upper
+    Substr
+    Replace
+    Instr
+    Trim
+    Coalesce
+    NullIf
+
+
+public enum Bound:
+    Constant(value: Value)
+    Slot(index: int64)
+    # The answers of the statement's subqueries, by their number.
+    Scalar(query: int64)
+    Exists(query: int64)
+    Unary(operator: UnaryOperator, operand: indirect Bound)
+    And(sides: indirect BoundPair)
+    Or(sides: indirect BoundPair)
+    Arithmetic(operator: Operator, sides: indirect BoundPair)
+    Compare(relation: Relation, sides: indirect BoundPair)
+    Concat(sides: indirect BoundPair)
+    Like(sides: indirect BoundPair)
+    Between(interval: indirect BoundInterval)
+    InList(test: indirect BoundMembership)
+    InQuery(test: indirect BoundQueryMembership)
+    Case(cases: indirect BoundCases)
+    Cast(cast: indirect BoundConversion)
+    Call(call: indirect BoundCall)
+
+
+public class BoundPair:
+    public left: Bound
+    public right: Bound
+
+
+public class BoundInterval:
+    public operand: Bound
+    public low: Bound
+    public high: Bound
+
+
+public class BoundMembership:
+    public operand: Bound
+    public items: list[Bound]
+
+
+public class BoundQueryMembership:
+    public operand: Bound
+    public query: int64
+
+
+public class BoundCases:
+    public subject: Bound | None
+    public arms: list[BoundArm]
+    public otherwise: Bound | None
+
+
+public class BoundArm:
+    public condition: Bound
+    public result: Bound
+
+
+public class BoundConversion:
+    public operand: Bound
+    public kind: ColumnType
+
+
+public class BoundCall:
+    public function: Function
+    public arguments: list[Bound]
+
+
+public def function_named(name: str, count: int64) -> Result[Function, Fault]:
+    """The scalar function called `name` that takes `count` arguments."""
+    ensures match result:
+        case Result.Ok(_): count >= 1
+        case Result.Err(_): true
+    if count < 1:
+        return Result.Err(Fault.NoFunction)
+    function, wanted = match name:
+        case "abs": (Function.Abs, 1)
+        case "length": (Function.Length, 1)
+        case "lower": (Function.Lower, 1)
+        case "upper": (Function.Upper, 1)
+        case "trim": (Function.Trim, 1)
+        case "instr": (Function.Instr, 2)
+        case "nullif": (Function.NullIf, 2)
+        case "substr": (Function.Substr, 3)
+        case "replace": (Function.Replace, 3)
+        case "coalesce": (Function.Coalesce, count)
+        case _: (Function.Coalesce, 0)
+    if wanted != count:
+        return Result.Err(Fault.NoFunction)
+    return Result.Ok(function)
+
+
+public def last_slot(expression: Bound) -> int64:
+    """The highest slot that the expression reads, or -1 when it reads none."""
+    ensures result >= -1
+    match expression:
+        case Bound.Constant(_) | Bound.Scalar(_) | Bound.Exists(_):
+            return -1
+        case Bound.Slot(index):
+            return max(index, -1)
+        case Bound.Unary(_, operand):
+            return last_slot(operand)
+        case Bound.And(sides) | Bound.Or(sides) | Bound.Concat(sides) | Bound.Like(sides):
+            return max(last_slot(sides.left), last_slot(sides.right))
+        case Bound.Arithmetic(_, sides):
+            return max(last_slot(sides.left), last_slot(sides.right))
+        case Bound.Compare(_, sides):
+            return max(last_slot(sides.left), last_slot(sides.right))
+        case Bound.Between(interval):
+            ends = max(last_slot(interval.low), last_slot(interval.high))
+            return max(last_slot(interval.operand), ends)
+        case Bound.InList(test):
+            return max(last_slot(test.operand), last_slot_of(test.items))
+        case Bound.InQuery(test):
+            return last_slot(test.operand)
+        case Bound.Case(cases):
+            mut last = max(last_slot_if(cases.subject), last_slot_if(cases.otherwise))
+            for arm in cases.arms:
+                invariant last >= -1
+                last = max(last, max(last_slot(arm.condition), last_slot(arm.result)))
+            return last
+        case Bound.Cast(cast):
+            return last_slot(cast.operand)
+        case Bound.Call(call):
+            return last_slot_of(call.arguments)
+
+
+def last_slot_if(expression: Bound | None) -> int64:
+    ensures result >= -1
+    if expression is None:
+        return -1
+    return last_slot(expression)
+
+
+def last_slot_of(expressions: list[Bound]) -> int64:
+    ensures result >= -1
+    mut last = -1
+    for expression in expressions:
+        invariant last >= -1
+        last = max(last, last_slot(expression))
+    return last
+
+
+public def split_conjuncts(expression: own Bound, found: mut list[Bound]):
+    """Adds the parts of a condition that `AND` joins, from left to right."""
+    match own expression:
+        case Bound.And(sides):
+            left = sides.left
+            right = sides.right
+            split_conjuncts(left, found)
+            split_conjuncts(right, found)
+        case other:
+            found.append(other)
+
+
+public def copied(expression: Bound) -> Bound:
+    """The same expression again. An access path needs a condition's operand
+    while the condition itself stays among the tests."""
+    match expression:
+        case Bound.Constant(value):
+            return Bound.Constant(values.copied(value))
+        case Bound.Slot(index):
+            return Bound.Slot(index)
+        case Bound.Scalar(query):
+            return Bound.Scalar(query)
+        case Bound.Exists(query):
+            return Bound.Exists(query)
+        case Bound.Unary(operator, operand):
+            return Bound.Unary(operator, copied(operand))
+        case Bound.And(sides):
+            return Bound.And(copied_pair(sides))
+        case Bound.Or(sides):
+            return Bound.Or(copied_pair(sides))
+        case Bound.Arithmetic(operator, sides):
+            return Bound.Arithmetic(operator, copied_pair(sides))
+        case Bound.Compare(relation, sides):
+            return Bound.Compare(relation, copied_pair(sides))
+        case Bound.Concat(sides):
+            return Bound.Concat(copied_pair(sides))
+        case Bound.Like(sides):
+            return Bound.Like(copied_pair(sides))
+        case Bound.Between(interval):
+            return Bound.Between(
+                BoundInterval(
+                    operand=copied(interval.operand),
+                    low=copied(interval.low),
+                    high=copied(interval.high),
+                )
+            )
+        case Bound.InList(test):
+            return Bound.InList(
+                BoundMembership(operand=copied(test.operand), items=copied_list(test.items))
+            )
+        case Bound.InQuery(test):
+            return Bound.InQuery(
+                BoundQueryMembership(operand=copied(test.operand), query=test.query)
+            )
+        case Bound.Case(cases):
+            mut arms: list[BoundArm] = []
+            for arm in cases.arms:
+                arms.append(BoundArm(condition=copied(arm.condition), result=copied(arm.result)))
+            return Bound.Case(
+                BoundCases(
+                    subject=copied_option(cases.subject),
+                    arms=arms,
+                    otherwise=copied_option(cases.otherwise),
+                )
+            )
+        case Bound.Cast(cast):
+            return Bound.Cast(BoundConversion(operand=copied(cast.operand), kind=cast.kind))
+        case Bound.Call(call):
+            return Bound.Call(
+                BoundCall(function=call.function, arguments=copied_list(call.arguments))
+            )
+
+
+def copied_pair(sides: BoundPair) -> BoundPair:
+    return BoundPair(left=copied(sides.left), right=copied(sides.right))
+
+
+def copied_option(expression: Bound | None) -> Bound | None:
+    if expression is None:
+        return None
+    return copied(expression)
+
+
+def copied_list(expressions: list[Bound]) -> list[Bound]:
+    ensures len(result) == len(expressions)
+    return [copied(expression) for expression in expressions]
