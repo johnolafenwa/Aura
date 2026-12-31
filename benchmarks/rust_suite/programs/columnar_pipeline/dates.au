@@ -1,0 +1,127 @@
+# Dates as days since 1970-01-01 in the Gregorian calendar, SPEC.md section 2.
+
+import amounts
+
+# 0001-01-01 and 9999-12-31.
+public FIRST_DAY: int64 = -719162
+public LAST_DAY: int64 = 2932896
+
+
+public copy class Civil:
+    """A date in its parts."""
+    public year: int64
+    public month: int64
+    public day: int64
+
+
+public def is_leap(year: int64) -> bool:
+    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+
+
+public def month_length(year: int64, month: int64) -> int64:
+    """The number of days in a month."""
+    ensures 28 <= result and result <= 31
+    if month == 2:
+        if is_leap(year):
+            return 29
+        return 28
+    if month == 4 or month == 6 or month == 9 or month == 11:
+        return 30
+    return 31
+
+
+public def is_valid(date: Civil) -> bool:
+    ensures not result or (1 <= date.year and date.year <= 9999)
+    ensures not result or (1 <= date.month and date.month <= 12)
+    ensures not result or (1 <= date.day and date.day <= 31)
+    if date.year < 1 or date.year > 9999 or date.month < 1 or date.month > 12:
+        return false
+    return date.day >= 1 and date.day <= month_length(date.year, date.month)
+
+
+public def to_days(date: Civil) -> int64:
+    """The day's number. Years are counted from March, so that the leap day
+    comes last."""
+    requires 1 <= date.year and date.year <= 9999
+    requires 1 <= date.month and date.month <= 12
+    requires 1 <= date.day and date.day <= 31
+    mut year = date.year
+    mut month = date.month - 3
+    if month < 0:
+        month += 12
+        year -= 1
+    era = year // 400
+    year_of_era = year - era * 400
+    day_of_year = (153 * month + 2) // 5 + date.day - 1
+    day_of_era = year_of_era * 365 + year_of_era // 4 - year_of_era // 100 + day_of_year
+    return era * 146097 + day_of_era - 719468
+
+
+public def from_days(days: int64) -> Civil:
+    """The parts of a day's number."""
+    requires -719162 <= days and days <= 2932896
+    shifted = days + 719468
+    era = shifted // 146097
+    day_of_era = shifted - era * 146097
+    leaps = day_of_era // 1460 - day_of_era // 36524 + day_of_era // 146096
+    year_of_era = (day_of_era - leaps) // 365
+    before = 365 * year_of_era + year_of_era // 4 - year_of_era // 100
+    day_of_year = day_of_era - before
+    month = (5 * day_of_year + 2) // 153
+    day = day_of_year - (153 * month + 2) // 5 + 1
+    if month < 10:
+        return Civil(year=year_of_era + era * 400, month=month + 3, day=day)
+    return Civil(year=year_of_era + era * 400 + 1, month=month - 9, day=day)
+
+
+public def in_range(days: int64) -> bool:
+    ensures result == (-719162 <= days and days <= 2932896)
+    return days >= FIRST_DAY and days <= LAST_DAY
+
+
+public def civil(days: int64) -> Civil:
+    """The parts of any stored date. One outside the years 1 to 9999 cannot be
+    stored, and reads as the first day."""
+    if in_range(days):
+        return from_days(days)
+    return Civil(year=1, month=1, day=1)
+
+
+public def weekday(days: int64) -> int64:
+    """0 for Monday."""
+    ensures 0 <= result and result <= 6
+    return (days % 7 + 3) % 7
+
+
+public def month_start(days: int64) -> int64:
+    return days - civil(days).day + 1
+
+
+public def text(days: int64) -> str:
+    """`2024-02-29`."""
+    date = civil(days)
+    return f"{date.year:04}-{date.month:02}-{date.day:02}"
+
+
+public def parse(data: list[uint8], start: int64, end: int64) -> int64 | None:
+    """The date written as exactly `YYYY-MM-DD`, or None."""
+    requires 0 <= start and start <= end and end <= len(data)
+    if end - start != 10 or data[start + 4] != 45 or data[start + 7] != 45:
+        return None
+    for i in range(10):
+        if i != 4 and i != 7 and not amounts.is_digit(data[start + i]):
+            return None
+    date = Civil(
+        year=pair(data, start) * 100 + pair(data, start + 2),
+        month=pair(data, start + 5),
+        day=pair(data, start + 8),
+    )
+    if not is_valid(date):
+        return None
+    return to_days(date)
+
+
+def pair(data: list[uint8], at: int64) -> int64:
+    """The value of two digits."""
+    requires 0 <= at and at + 1 < len(data)
+    return ((data[at] as int64) - 48) * 10 + (data[at + 1] as int64) - 48

@@ -1,0 +1,150 @@
+# Checked arithmetic on 64-bit integers and on hundredths, SPEC.md section 5.
+#
+# Each step is computed in 128 bits, where it cannot overflow, and then fitted
+# back into 64 bits.
+from faults import Fault
+
+public LARGEST: int64 = 9223372036854775807
+public SMALLEST: int64 = -9223372036854775808
+
+
+public def fit(value: int128) -> Result[int64, Fault]:
+    """`value` as 64 bits, or `Overflow`."""
+    ensures match result:
+        case Result.Ok(small): (small as int128) == value
+        case Result.Err(_): true
+    if value > (LARGEST as int128) or value < (SMALLEST as int128):
+        return Result.Err(Fault.Overflow)
+    return Result.Ok(value as int64)
+
+
+public def add(left: int64, right: int64) -> Result[int64, Fault]:
+    return fit((left as int128) + (right as int128))
+
+
+public def subtract(left: int64, right: int64) -> Result[int64, Fault]:
+    return fit((left as int128) - (right as int128))
+
+
+public def multiply(left: int64, right: int64) -> Result[int64, Fault]:
+    return fit((left as int128) * (right as int128))
+
+
+public def to_hundredths(value: int64) -> Result[int64, Fault]:
+    return multiply(value, 100)
+
+
+public def negate(value: int64) -> Result[int64, Fault]:
+    return fit(-(value as int128))
+
+
+public def magnitude(value: int64) -> Result[int64, Fault]:
+    """The absolute value, or `Overflow` for the smallest integer."""
+    if value < 0:
+        return negate(value)
+    return Result.Ok(value)
+
+
+public def whole_part(hundredths: int64) -> int64:
+    """A count of hundredths cut toward zero."""
+    if hundredths < 0 and hundredths % 100 != 0:
+        return hundredths // 100 + 1
+    return hundredths // 100
+
+
+public def remainder(left: int64, right: int64) -> int64:
+    """The remainder of the division that cuts toward zero. It has the sign of
+    `left`."""
+    requires right != 0
+    ensures left < 0 or result >= 0
+    ensures left > 0 or result <= 0
+    if right == -1:
+        return 0
+    rest = left % right
+    if rest != 0 and (left < 0) != (right < 0):
+        return rest - right
+    return rest
+
+
+public def multiply_hundredths(left: int64, right: int64) -> Result[int64, Fault]:
+    """The product of two counts of hundredths, rounded half away from zero."""
+    product = (left as int128) * (right as int128)
+    if product < 0:
+        return fit(-((50 - product) // 100))
+    return fit((product + 50) // 100)
+
+
+public def decimal_text(hundredths: int64) -> str:
+    """`-12.05` for -1205."""
+    if hundredths < 0:
+        size = -(hundredths as int128)
+        return f"-{size // 100}.{size % 100:02}"
+    return f"{hundredths // 100}.{hundredths % 100:02}"
+
+
+public def is_digit(byte: uint8) -> bool:
+    ensures result == (48 <= byte and byte <= 57)
+    return byte >= 48 and byte <= 57
+
+
+public def digits_end(data: list[uint8], start: int64, end: int64) -> int64:
+    """The position after the digits that begin at `start`."""
+    requires 0 <= start and start <= end and end <= len(data)
+    ensures start <= result and result <= end
+    mut at = start
+    while at < end and is_digit(data[at]):
+        invariant start <= at and at <= end
+        decreases end - at
+        at += 1
+    return at
+
+
+public def digits_value(data: list[uint8], start: int64, end: int64) -> int128 | None:
+    """The number that the digits write, or None when it has no place in 64
+    bits."""
+    requires 0 <= start and start <= end and end <= len(data)
+    mut value: int128 = 0
+    for i in range(start, end):
+        value = value * 10 + (data[i] as int128) - 48
+        if value > 100000000000000000000:
+            return None
+    return value
+
+
+public def parse_amount(data: list[uint8], start: int64, end: int64, places: int64) -> int64 | None:
+    """An optional `-`, digits, and when `places` is 2 an optional point with
+    one or two digits. The result counts units of the last place."""
+    requires 0 <= start and start <= end and end <= len(data)
+    requires places == 0 or places == 2
+    mut at = start
+    negative = at < end and data[at] == 45
+    if negative:
+        at += 1
+    whole_end = digits_end(data, at, end)
+    if whole_end == at:
+        return None
+    whole = digits_value(data, at, whole_end)
+    if whole is None:
+        return None
+    mut value: int128 = whole
+    if places == 0 and whole_end != end:
+        return None
+    if places == 2:
+        value *= 100
+        if whole_end < end:
+            if data[whole_end] != 46:
+                return None
+            count = end - whole_end - 1
+            if count < 1 or count > 2 or digits_end(data, whole_end + 1, end) != end:
+                return None
+            tens = (data[whole_end + 1] as int128) - 48
+            value += tens * 10
+            if count == 2:
+                value += (data[whole_end + 2] as int128) - 48
+    if negative:
+        value = -value
+    match fit(value):
+        case Result.Ok(number):
+            return number
+        case Result.Err(_):
+            return None

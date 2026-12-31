@@ -1,0 +1,146 @@
+# The parsed form of a script's statements, SPEC.md section 5.
+from columns import Cell
+from columns import Type
+
+
+public enum Operator:
+    Add
+    Subtract
+    Multiply
+    Divide
+    Remainder
+
+
+public enum Relation:
+    Equal
+    Unequal
+    Less
+    LessEqual
+    Greater
+    GreaterEqual
+
+
+public class Literal:
+    """A value as it was written, with its type. The type is None for
+    `null`."""
+    public type: Type | None
+    public cell: Cell
+
+
+public enum Expr:
+    Constant(literal: Literal)
+    Name(name: str)
+    Negate(operand: indirect Expr)
+    Not(operand: indirect Expr)
+    And(sides: indirect Pair)
+    Or(sides: indirect Pair)
+    Arithmetic(operator: Operator, sides: indirect Pair)
+    Compare(relation: Relation, sides: indirect Pair)
+    Between(interval: indirect Interval)
+    In(test: indirect Membership)
+    IsNull(operand: indirect Expr)
+    Call(call: indirect Call)
+
+
+public class Pair:
+    public left: Expr
+    public right: Expr
+
+
+public class Interval:
+    """`operand between low and high`."""
+    public operand: Expr
+    public low: Expr
+    public high: Expr
+
+
+public class Membership:
+    """`operand in (choices)`."""
+    public operand: Expr
+    public choices: list[Literal]
+
+
+public class Call:
+    public name: str
+    public arguments: list[Expr]
+
+
+public class Named:
+    """`name = value`, or an item of a `select`."""
+    public name: str
+    public value: Expr
+
+
+public class SortName:
+    public name: str
+    public descending: bool
+
+
+public enum JoinKind:
+    Inner
+    Left
+    Semi
+    Anti
+
+
+public class Join:
+    public kind: JoinKind
+    public table: str
+    # The key columns of the two sides, in pairs.
+    public left: list[str]
+    public right: list[str]
+
+
+public class Grouping:
+    # Empty for `agg` alone.
+    public keys: list[str]
+    public has_keys: bool
+    public values: list[Named]
+
+
+public class Windowing:
+    public by: list[str]
+    public order: list[SortName]
+    public values: list[Named]
+
+
+public enum Stage:
+    Where(condition: Expr)
+    Select(items: list[Named])
+    Derive(values: list[Named])
+    Join(join: Join)
+    Group(grouping: Grouping)
+    Sort(keys: list[SortName])
+    Limit(count: int64, offset: int64)
+    Distinct(names: list[str])
+    Window(windowing: Windowing)
+    Union(table: str)
+
+
+public class Pipeline:
+    public source: str
+    public stages: list[Stage]
+
+
+public class Field:
+    """A column of a `read` schema."""
+    public name: str
+    public type: Type
+    public required: bool
+
+
+public class Reading:
+    public file: str
+    public fields: list[Field]
+    public table: str
+
+
+public enum Statement:
+    Read(reading: Reading)
+    Write(table: str, file: str, group: int64)
+    Open(file: str, table: str)
+    Let(table: str, pipeline: Pipeline)
+    Show(pipeline: Pipeline)
+    Save(pipeline: Pipeline, file: str)
+    Stats(table: str)
+    Counters

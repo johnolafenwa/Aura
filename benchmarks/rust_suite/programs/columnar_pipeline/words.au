@@ -1,0 +1,290 @@
+# Splits a script into statements of tokens, SPEC.md section 5.
+import amounts
+import dates
+from faults import Fault
+
+
+public enum Kind:
+    """What a token is."""
+    End
+    Name
+    Whole
+    Dec
+    Date
+    Text
+    # Symbols.
+    Open
+    Close
+    Comma
+    Semicolon
+    Bar
+    Plus
+    Minus
+    Star
+    Slash
+    Percent
+    Assign
+    Equal
+    Unequal
+    Less
+    LessEqual
+    Greater
+    GreaterEqual
+    # The words that cannot be names.
+    And
+    Or
+    Not
+    In
+    Between
+    Is
+    Null
+    True
+    False
+    As
+
+
+public class Token:
+    """`text` is a name or the contents of a text, and `number` the value of a
+    number or a date."""
+    public kind: Kind
+    public text: str
+    public number: int64
+
+
+public class Chunk:
+    """The tokens of one statement, without its semicolon, or why it has
+    none."""
+    public tokens: list[Token]
+    public fault: Fault | None
+
+
+QUOTE: uint8 = 34
+BACKSLASH: uint8 = 92
+NEWLINE: uint8 = 10
+HASH: uint8 = 35
+
+
+def word_kind(word: str) -> Kind:
+    return match word:
+        case "and": Kind.And
+        case "or": Kind.Or
+        case "not": Kind.Not
+        case "in": Kind.In
+        case "between": Kind.Between
+        case "is": Kind.Is
+        case "null": Kind.Null
+        case "true": Kind.True
+        case "false": Kind.False
+        case "as": Kind.As
+        case _: Kind.Name
+
+
+def starts_name(byte: uint8) -> bool:
+    return (byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90) or byte == 95
+
+
+def continues_name(byte: uint8) -> bool:
+    return starts_name(byte) or amounts.is_digit(byte)
+
+
+def symbol(byte: uint8, next: uint8) -> (Kind, int64):
+    """The symbol that starts with these bytes and its size. `End` when there
+    is none."""
+    if next == 61:
+        match byte:
+            case 61:
+                return (Kind.Equal, 2)
+            case 33:
+                return (Kind.Unequal, 2)
+            case 60:
+                return (Kind.LessEqual, 2)
+            case 62:
+                return (Kind.GreaterEqual, 2)
+            case _:
+                pass
+    kind = match byte:
+        case 40: Kind.Open
+        case 41: Kind.Close
+        case 44: Kind.Comma
+        case 59: Kind.Semicolon
+        case 124: Kind.Bar
+        case 43: Kind.Plus
+        case 45: Kind.Minus
+        case 42: Kind.Star
+        case 47: Kind.Slash
+        case 37: Kind.Percent
+        case 61: Kind.Assign
+        case 60: Kind.Less
+        case 62: Kind.Greater
+        case _: Kind.End
+    return (kind, 1)
+
+
+class Scanner:
+    """A position in the script's bytes."""
+    data: list[uint8]
+    at: int64
+
+    def is_done(self) -> bool:
+        return self.at >= len(self.data)
+
+    def skip_space(mut self):
+        """Moves past white space and comments."""
+        while self.at < len(self.data):
+            decreases len(self.data) - self.at
+            byte = self.data[self.at]
+            if byte == HASH:
+                while self.at < len(self.data) and self.data[self.at] != NEWLINE:
+                    decreases len(self.data) - self.at
+                    self.at += 1
+            elif byte == 32 or byte == NEWLINE or byte == 9 or byte == 13:
+                self.at += 1
+            else:
+                return
+
+    def skip_statement(mut self):
+        """Moves past the next `;` outside a text, after an error."""
+        while self.at < len(self.data):
+            byte = self.data[self.at]
+            if byte == QUOTE:
+                match own self.read_text():
+                    case Result.Ok(_) | Result.Err(_):
+                        pass
+            elif byte == HASH:
+                self.skip_space()
+            else:
+                self.at += 1
+                if byte == 59:
+                    return
+
+    def text_between(self, start: int64, end: int64) -> Result[str, Fault]:
+        match own str.from_bytes(self.data[start:end]):
+            case Result.Ok(text):
+                return Result.Ok(text)
+            case Result.Err(_):
+                return Result.Err(Fault.Syntax)
+
+    def read_text(mut self) -> Result[Token, Fault]:
+        """The text that starts at a quote. One that its line does not close is
+        an error, and the scanner stops at the end of that line."""
+        mut bytes: list[uint8] = []
+        mut is_good = true
+        self.at += 1
+        while self.at < len(self.data) and self.data[self.at] != NEWLINE:
+            byte = self.data[self.at]
+            self.at += 1
+            if byte == QUOTE:
+                if not is_good:
+                    return Result.Err(Fault.Syntax)
+                match own str.from_bytes(bytes):
+                    case Result.Ok(text):
+                        return Result.Ok(Token(kind=Kind.Text, text=text, number=0))
+                    case Result.Err(_):
+                        return Result.Err(Fault.Syntax)
+            if byte != BACKSLASH:
+                bytes.append(byte)
+            elif self.at < len(self.data) and self.data[self.at] != NEWLINE:
+                match self.data[self.at]:
+                    case 34:
+                        bytes.append(QUOTE)
+                    case 92:
+                        bytes.append(BACKSLASH)
+                    case 110:
+                        bytes.append(NEWLINE)
+                    case 116:
+                        bytes.append(9)
+                    case _:
+                        is_good = false
+                self.at += 1
+        return Result.Err(Fault.Syntax)
+
+    def read_number(mut self) -> Result[Token, Fault]:
+        """An integer, or a decimal with one or two places."""
+        start = self.at
+        size = len(self.data)
+        if start < 0 or start >= size:
+            return Result.Err(Fault.Syntax)
+        whole_end = amounts.digits_end(self.data, start, size)
+        self.at = whole_end
+        if whole_end + 1 < size and self.data[whole_end] == 46:
+            if amounts.is_digit(self.data[whole_end + 1]):
+                end = amounts.digits_end(self.data, whole_end + 1, size)
+                self.at = end
+                if end - whole_end > 3:
+                    return Result.Err(Fault.Syntax)
+                return self.numeric(Kind.Dec, start, end, 2)
+        return self.numeric(Kind.Whole, start, whole_end, 0)
+
+    def numeric(self, kind: Kind, start: int64, end: int64, places: int64) -> Result[Token, Fault]:
+        requires 0 <= start and start <= end and end <= len(self.data)
+        requires places == 0 or places == 2
+        number = amounts.parse_amount(self.data, start, end, places)
+        if number is None:
+            return Result.Err(Fault.Overflow)
+        return Result.Ok(Token(kind=kind, text="", number=number))
+
+    def read_date(mut self) -> Result[Token, Fault]:
+        """`@2024-02-29`."""
+        start = self.at + 1
+        size = len(self.data)
+        if start < 1 or start + 10 > size:
+            return Result.Err(Fault.Syntax)
+        days = dates.parse(self.data, start, start + 10)
+        if days is None:
+            return Result.Err(Fault.Syntax)
+        self.at = start + 10
+        return Result.Ok(Token(kind=Kind.Date, text="", number=days))
+
+    def read_token(mut self) -> Result[Token, Fault]:
+        """The token at the position, which is not white space."""
+        byte = self.data[self.at]
+        if starts_name(byte):
+            start = self.at
+            while self.at < len(self.data) and continues_name(self.data[self.at]):
+                decreases len(self.data) - self.at
+                self.at += 1
+            word = try self.text_between(start, self.at)
+            return Result.Ok(Token(kind=word_kind(word), text=word, number=0))
+        if amounts.is_digit(byte):
+            return self.read_number()
+        if byte == QUOTE:
+            return self.read_text()
+        if byte == 64:
+            return self.read_date()
+        mut next: uint8 = 0
+        if self.at + 1 < len(self.data):
+            next = self.data[self.at + 1]
+        kind, size = symbol(byte, next)
+        if kind == Kind.End:
+            return Result.Err(Fault.Syntax)
+        self.at += size
+        return Result.Ok(Token(kind=kind, text="", number=0))
+
+    def read_statement(mut self) -> Chunk:
+        """The tokens up to the next semicolon."""
+        mut tokens: list[Token] = []
+        while true:
+            self.skip_space()
+            if self.is_done():
+                # A statement needs its semicolon.
+                return Chunk(tokens=[], fault=Fault.Syntax)
+            match own self.read_token():
+                case Result.Ok(token):
+                    if token.kind == Kind.Semicolon:
+                        tokens.append(Token(kind=Kind.End, text="", number=0))
+                        return Chunk(tokens=tokens, fault=None)
+                    tokens.append(token)
+                case Result.Err(fault):
+                    self.skip_statement()
+                    return Chunk(tokens=[], fault=fault)
+
+
+public def split(script: str) -> list[Chunk]:
+    """The statements of a script. Each ends in an `End` token."""
+    mut scanner = Scanner(data=script.to_bytes(), at=0)
+    mut found: list[Chunk] = []
+    scanner.skip_space()
+    while not scanner.is_done():
+        found.append(scanner.read_statement())
+        scanner.skip_space()
+    return found

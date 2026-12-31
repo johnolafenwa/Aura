@@ -1,0 +1,414 @@
+# Tokens to statements, SPEC.md section 5. Each method reads one rule of the
+# language and leaves the reader at the token after it.
+import amounts
+from columns import Cell
+from columns import Type
+from faults import Fault
+from reader import Reader
+from reader import new_reader
+from syntax import Call
+from syntax import Expr
+from syntax import Field
+from syntax import Grouping
+from syntax import Interval
+from syntax import Join
+from syntax import JoinKind
+from syntax import Literal
+from syntax import Membership
+from syntax import Named
+from syntax import Operator
+from syntax import Pair
+from syntax import Pipeline
+from syntax import Reading
+from syntax import Relation
+from syntax import SortName
+from syntax import Stage
+from syntax import Statement
+from syntax import Windowing
+from words import Kind
+from words import Token
+
+DEFAULT_GROUP: int64 = 65536
+
+
+class Parser:
+    input: Reader
+
+    # Expressions, from the loosest operator to the tightest.
+
+    def expression(mut self) -> Result[Expr, Fault]:
+        mut left = try self.conjunction()
+        while self.input.accept(Kind.Or):
+            right = try self.conjunction()
+            left = Expr.Or(Pair(left=left, right=right))
+        return Result.Ok(left)
+
+    def conjunction(mut self) -> Result[Expr, Fault]:
+        mut left = try self.negation()
+        while self.input.accept(Kind.And):
+            right = try self.negation()
+            left = Expr.And(Pair(left=left, right=right))
+        return Result.Ok(left)
+
+    def negation(mut self) -> Result[Expr, Fault]:
+        if self.input.accept(Kind.Not):
+            return Result.Ok(Expr.Not(try self.negation()))
+        return self.condition()
+
+    def condition(mut self) -> Result[Expr, Fault]:
+        """At most one test, since tests do not chain."""
+        left = try self.sum()
+        relation = relation_of(self.input.peek())
+        if relation is not None:
+            self.input.step()
+            right = try self.sum()
+            return Result.Ok(Expr.Compare(relation, Pair(left=left, right=right)))
+        if self.input.accept(Kind.Is):
+            negated = self.input.accept(Kind.Not)
+            try self.input.expect(Kind.Null)
+            return Result.Ok(negated_if(negated, Expr.IsNull(left)))
+        mut negated = false
+        if self.input.peek() == Kind.Not:
+            if not self.input.is_after(Kind.In) and not self.input.is_after(Kind.Between):
+                return Result.Err(Fault.Syntax)
+            self.input.step()
+            negated = true
+        if self.input.accept(Kind.In):
+            choices = try self.choices()
+            test = Expr.In(Membership(operand=left, choices=choices))
+            return Result.Ok(negated_if(negated, test))
+        if self.input.accept(Kind.Between):
+            low = try self.sum()
+            try self.input.expect(Kind.And)
+            high = try self.sum()
+            test = Expr.Between(Interval(operand=left, low=low, high=high))
+            return Result.Ok(negated_if(negated, test))
+        return Result.Ok(left)
+
+    def choices(mut self) -> Result[list[Literal], Fault]:
+        """`(literal, ...)`, where a number may have a `-` in front."""
+        try self.input.expect(Kind.Open)
+        mut found: list[Literal] = []
+        while true:
+            negative = self.input.accept(Kind.Minus)
+            literal = try self.literal()
+            if negative:
+                found.append(try negated_literal(literal))
+            else:
+                found.append(literal)
+            if not self.input.accept(Kind.Comma):
+                break
+        try self.input.expect(Kind.Close)
+        return Result.Ok(found)
+
+    def sum(mut self) -> Result[Expr, Fault]:
+        mut left = try self.product()
+        while true:
+            mut operator = Operator.Add
+            if self.input.accept(Kind.Minus):
+                operator = Operator.Subtract
+            elif not self.input.accept(Kind.Plus):
+                return Result.Ok(left)
+            right = try self.product()
+            left = Expr.Arithmetic(operator, Pair(left=left, right=right))
+
+    def product(mut self) -> Result[Expr, Fault]:
+        mut left = try self.signed()
+        while true:
+            mut operator = Operator.Multiply
+            if self.input.accept(Kind.Slash):
+                operator = Operator.Divide
+            elif self.input.accept(Kind.Percent):
+                operator = Operator.Remainder
+            elif not self.input.accept(Kind.Star):
+                return Result.Ok(left)
+            right = try self.signed()
+            left = Expr.Arithmetic(operator, Pair(left=left, right=right))
+
+    def signed(mut self) -> Result[Expr, Fault]:
+        if self.input.accept(Kind.Minus):
+            return Result.Ok(Expr.Negate(try self.signed()))
+        return self.operand()
+
+    def operand(mut self) -> Result[Expr, Fault]:
+        match self.input.peek():
+            case Kind.Name:
+                name = try self.input.name()
+                if self.input.accept(Kind.Open):
+                    return self.call(name)
+                return Result.Ok(Expr.Name(name))
+            case Kind.Null:
+                self.input.step()
+                return Result.Ok(Expr.Constant(Literal(type=None, cell=Cell.Null)))
+            case Kind.Open:
+                self.input.step()
+                inner = try self.expression()
+                try self.input.expect(Kind.Close)
+                return Result.Ok(inner)
+            case _:
+                return Result.Ok(Expr.Constant(try self.literal()))
+
+    def call(mut self, name: own str) -> Result[Expr, Fault]:
+        """A call, from after its opening parenthesis."""
+        mut arguments: list[Expr] = []
+        if not self.input.accept(Kind.Close):
+            while true:
+                arguments.append(try self.expression())
+                if not self.input.accept(Kind.Comma):
+                    break
+            try self.input.expect(Kind.Close)
+        return Result.Ok(Expr.Call(Call(name=name, arguments=arguments)))
+
+    def literal(mut self) -> Result[Literal, Fault]:
+        """A value of a known type."""
+        kind = self.input.peek()
+        number = self.input.number()
+        text = self.input.text()
+        self.input.step()
+        match kind:
+            case Kind.Whole:
+                return Result.Ok(Literal(type=Type.Int, cell=Cell.Whole(number)))
+            case Kind.Dec:
+                return Result.Ok(Literal(type=Type.Dec, cell=Cell.Whole(number)))
+            case Kind.Date:
+                return Result.Ok(Literal(type=Type.Date, cell=Cell.Whole(number)))
+            case Kind.Text:
+                return Result.Ok(Literal(type=Type.Str, cell=Cell.Text(text)))
+            case Kind.True:
+                return Result.Ok(Literal(type=Type.Bool, cell=Cell.Flag(true)))
+            case Kind.False:
+                return Result.Ok(Literal(type=Type.Bool, cell=Cell.Flag(false)))
+            case _:
+                return Result.Err(Fault.Syntax)
+
+    # Pipelines.
+
+    def pipeline(mut self) -> Result[Pipeline, Fault]:
+        try self.input.expect_word("from")
+        source = try self.input.name()
+        mut stages: list[Stage] = []
+        while self.input.accept(Kind.Bar):
+            stages.append(try self.stage())
+        return Result.Ok(Pipeline(source=source, stages=stages))
+
+    def stage(mut self) -> Result[Stage, Fault]:
+        word = try self.input.name()
+        match word:
+            case "where":
+                return Result.Ok(Stage.Where(try self.expression()))
+            case "select":
+                return Result.Ok(Stage.Select(try self.items()))
+            case "derive":
+                return Result.Ok(Stage.Derive(try self.definitions()))
+            case "join":
+                return self.join()
+            case "group":
+                keys = try self.input.names()
+                try self.input.expect_word("agg")
+                values = try self.definitions()
+                return Result.Ok(
+                    Stage.Group(Grouping(keys=keys, has_keys=true, values=values))
+                )
+            case "agg":
+                values = try self.definitions()
+                return Result.Ok(Stage.Group(Grouping(keys=[], has_keys=false, values=values)))
+            case "sort":
+                return Result.Ok(Stage.Sort(try self.sort_names()))
+            case "limit":
+                count = try self.input.whole()
+                mut offset = 0
+                if self.input.accept_word("offset"):
+                    offset = try self.input.whole()
+                return Result.Ok(Stage.Limit(count, offset))
+            case "distinct":
+                if self.input.peek() != Kind.Name:
+                    return Result.Ok(Stage.Distinct([]))
+                return Result.Ok(Stage.Distinct(try self.input.names()))
+            case "window":
+                return self.window()
+            case "union":
+                return Result.Ok(Stage.Union(try self.input.name()))
+            case _:
+                return Result.Err(Fault.Syntax)
+
+    def items(mut self) -> Result[list[Named], Fault]:
+        """The items of a `select`. One without `as` must be a name."""
+        mut found: list[Named] = []
+        while true:
+            value = try self.expression()
+            mut name = ""
+            if self.input.accept(Kind.As):
+                name = try self.input.name()
+            else:
+                match value:
+                    case Expr.Name(own_name):
+                        name = own_name.clone()
+                    case _:
+                        return Result.Err(Fault.Syntax)
+            found.append(Named(name=name, value=value))
+            if not self.input.accept(Kind.Comma):
+                return Result.Ok(found)
+
+    def definitions(mut self) -> Result[list[Named], Fault]:
+        """`name = expr, ...`."""
+        mut found: list[Named] = []
+        while true:
+            name = try self.input.name()
+            try self.input.expect(Kind.Assign)
+            value = try self.expression()
+            found.append(Named(name=name, value=value))
+            if not self.input.accept(Kind.Comma):
+                return Result.Ok(found)
+
+    def sort_names(mut self) -> Result[list[SortName], Fault]:
+        """`name [desc], ...`."""
+        mut found: list[SortName] = []
+        while true:
+            name = try self.input.name()
+            descending = self.input.accept_word("desc")
+            found.append(SortName(name=name, descending=descending))
+            if not self.input.accept(Kind.Comma):
+                return Result.Ok(found)
+
+    def join(mut self) -> Result[Stage, Fault]:
+        mut kind = JoinKind.Inner
+        mut table = try self.input.name()
+        # A kind of join is a name too, so `join left on` joins a table that is
+        # called `left`.
+        if self.input.peek() == Kind.Name and not self.input.is_word("on"):
+            kind = match table:
+                case "left": JoinKind.Left
+                case "semi": JoinKind.Semi
+                case "anti": JoinKind.Anti
+                case _: JoinKind.Inner
+            if kind == JoinKind.Inner:
+                return Result.Err(Fault.Syntax)
+            table = try self.input.name()
+        try self.input.expect_word("on")
+        mut left: list[str] = []
+        mut right: list[str] = []
+        while true:
+            left.append(try self.input.name())
+            try self.input.expect(Kind.Equal)
+            right.append(try self.input.name())
+            if not self.input.accept(Kind.Comma):
+                break
+        return Result.Ok(Stage.Join(Join(kind=kind, table=table, left=left, right=right)))
+
+    def window(mut self) -> Result[Stage, Fault]:
+        mut by: list[str] = []
+        mut order: list[SortName] = []
+        if self.input.accept_word("by"):
+            by = try self.input.names()
+        if self.input.accept_word("order"):
+            order = try self.sort_names()
+        try self.input.expect_word("derive")
+        values = try self.definitions()
+        return Result.Ok(Stage.Window(Windowing(by=by, order=order, values=values)))
+
+    # Statements.
+
+    def statement(mut self) -> Result[Statement, Fault]:
+        word = try self.input.name()
+        match word:
+            case "read":
+                return self.reading()
+            case "write":
+                table = try self.input.name()
+                try self.input.expect_word("to")
+                file = try self.input.file()
+                mut group = DEFAULT_GROUP
+                if self.input.accept_word("group"):
+                    group = try self.input.whole()
+                return Result.Ok(Statement.Write(table, file, group))
+            case "open":
+                file = try self.input.file()
+                try self.input.expect(Kind.As)
+                return Result.Ok(Statement.Open(file, try self.input.name()))
+            case "let":
+                table = try self.input.name()
+                try self.input.expect(Kind.Assign)
+                return Result.Ok(Statement.Let(table, try self.pipeline()))
+            case "show":
+                return Result.Ok(Statement.Show(try self.pipeline()))
+            case "save":
+                pipeline = try self.pipeline()
+                try self.input.expect_word("to")
+                return Result.Ok(Statement.Save(pipeline, try self.input.file()))
+            case "stats":
+                return Result.Ok(Statement.Stats(try self.input.name()))
+            case "counters":
+                return Result.Ok(Statement.Counters)
+            case _:
+                return Result.Err(Fault.Syntax)
+
+    def reading(mut self) -> Result[Statement, Fault]:
+        file = try self.input.file()
+        try self.input.expect(Kind.Open)
+        mut fields: list[Field] = []
+        while true:
+            name = try self.input.name()
+            type = try field_type(try self.input.name())
+            required = self.input.accept_word("required")
+            fields.append(Field(name=name, type=type, required=required))
+            if not self.input.accept(Kind.Comma):
+                break
+        try self.input.expect(Kind.Close)
+        try self.input.expect(Kind.As)
+        table = try self.input.name()
+        return Result.Ok(Statement.Read(Reading(file=file, fields=fields, table=table)))
+
+
+def field_type(name: str) -> Result[Type, Fault]:
+    """The type of a CSV column, which cannot be `float`."""
+    match name:
+        case "int":
+            return Result.Ok(Type.Int)
+        case "dec":
+            return Result.Ok(Type.Dec)
+        case "date":
+            return Result.Ok(Type.Date)
+        case "bool":
+            return Result.Ok(Type.Bool)
+        case "str":
+            return Result.Ok(Type.Str)
+        case _:
+            return Result.Err(Fault.Type)
+
+
+def negated_if(negated: bool, test: own Expr) -> Expr:
+    """`test`, or its opposite after a `not` inside it."""
+    if negated:
+        return Expr.Not(test)
+    return test
+
+
+public def negated_literal(literal: Literal) -> Result[Literal, Fault]:
+    """A number with a `-` in front of it."""
+    kind = literal.type
+    if kind is None or (kind != Type.Int and kind != Type.Dec):
+        return Result.Err(Fault.Syntax)
+    match literal.cell:
+        case Cell.Whole(number):
+            return Result.Ok(Literal(type=kind, cell=Cell.Whole(try amounts.negate(number))))
+        case _:
+            return Result.Err(Fault.Syntax)
+
+
+def relation_of(kind: Kind) -> Relation | None:
+    return match kind:
+        case Kind.Equal: Relation.Equal
+        case Kind.Unequal: Relation.Unequal
+        case Kind.Less: Relation.Less
+        case Kind.LessEqual: Relation.LessEqual
+        case Kind.Greater: Relation.Greater
+        case Kind.GreaterEqual: Relation.GreaterEqual
+        case _: None
+
+
+public def parse(tokens: own list[Token]) -> Result[Statement, Fault]:
+    """The statement that the tokens make."""
+    mut parser = Parser(input=try new_reader(tokens))
+    statement = try parser.statement()
+    try parser.input.expect(Kind.End)
+    return Result.Ok(statement)

@@ -1,0 +1,28 @@
+# The errors that a statement can report, SPEC.md section 7.
+
+
+public enum Fault:
+    Syntax
+    NoTable
+    NoColumn
+    NoFunction
+    Duplicate
+    Type
+    Overflow
+    Corrupt
+    Io
+
+
+public def code(fault: Fault) -> str:
+    """The text after `error: `."""
+    ensures len(result) > 0
+    return match fault:
+        case Fault.Syntax: "syntax"
+        case Fault.NoTable: "no such table"
+        case Fault.NoColumn: "no such column"
+        case Fault.NoFunction: "no such function"
+        case Fault.Duplicate: "duplicate"
+        case Fault.Type: "type"
+        case Fault.Overflow: "overflow"
+        case Fault.Corrupt: "corrupt"
+        case Fault.Io: "io"
