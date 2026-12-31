@@ -28226,14 +28226,14 @@ mod cut_appends;
 mod entry_reads;
 #[path = "native_codegen_inline_lends.rs"]
 mod inline_lends;
-#[path = "native_codegen_plain_tuples.rs"]
-mod plain_tuples;
 #[path = "native_codegen_json_walks.rs"]
 mod json_walks;
 #[path = "native_codegen_modular.rs"]
 mod modular;
 #[path = "native_codegen_nested_reads.rs"]
 mod nested_reads;
+#[path = "native_codegen_plain_tuples.rs"]
+mod plain_tuples;
 #[path = "native_codegen_private_lists.rs"]
 mod private_lists;
 #[path = "native_codegen_private_rows.rs"]

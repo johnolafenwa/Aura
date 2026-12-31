@@ -796,9 +796,12 @@ fn passed_loans<'f>(
     else {
         return Vec::new();
     };
-    // A method of the element's own type borrows the box of a read-only
-    // loan only: a mutable loan's call is `called_on_loan`'s.
-    let method = matches!(callee, CallTarget::Member { .. });
+    // A method called on the element borrows the box of a read-only loan
+    // only: a mutable loan's call is `called_on_loan`'s.
+    let method = matches!(
+        callee,
+        CallTarget::Member { .. } | CallTarget::TraitMember { .. }
+    );
     let passed = borrowed(instruction)
         .into_iter()
         .filter_map(|operand| match operand {
@@ -814,9 +817,12 @@ fn passed_loans<'f>(
         root(target) != source
             && !(method && mutable)
             && mentions.iter().all(|mention| root(mention) != source)
-            && passed.iter().enumerate().all(|(other, &(name, from, changes))| {
-                other == index || name != loan && (from != source || !mutable && !changes)
-            })
+            && passed
+                .iter()
+                .enumerate()
+                .all(|(other, &(name, from, changes))| {
+                    other == index || name != loan && (from != source || !mutable && !changes)
+                })
     };
     if !passed.iter().enumerate().all(apart) {
         return Vec::new();
