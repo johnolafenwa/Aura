@@ -86,6 +86,14 @@ class Auditor:
             try self.walk(pager, page.child(i), is_table, depth + 1, below)
         return Result.Ok(None)
 
+    def check_table(mut self, pager: Pager, table: Table) -> Result[None, Fault]:
+        """Checks a table's tree and its indexes."""
+        _ = try self.walk_tree(pager, table.root, true)
+        for index in table.indexes:
+            entries = try self.walk_tree(pager, index.root, false)
+            try check_index(pager, table, index, entries)
+        return Result.Ok(None)
+
     def walk_free(mut self, pager: Pager) -> Result[None, Fault]:
         """Claims the pages of the free list."""
         mut number = pager.first_free()
@@ -175,11 +183,8 @@ public def check(pager: Pager, catalog: Catalog) -> Result[None, Fault]:
     try auditor.claim(0)
     _ = try auditor.walk_tree(pager, pager.catalog_root(), true)
     for name in catalog.tables.keys():
-        view table = catalog.tables[name]
-        _ = try auditor.walk_tree(pager, table.root, true)
-        for index in table.indexes:
-            entries = try auditor.walk_tree(pager, index.root, false)
-            try check_index(pager, table, index, entries)
+        checked = auditor.check_table(pager, catalog.tables[name])
+        try checked
     try auditor.walk_free(pager)
     for is_used in auditor.seen:
         if not is_used:

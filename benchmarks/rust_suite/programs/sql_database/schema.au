@@ -194,7 +194,8 @@ def add_loaded(catalog: mut Catalog, entry: Entry, rowid: int64) -> Result[None,
                 return Result.Err(Fault.Corrupt)
     if entry.table not in catalog.tables:
         return Result.Err(Fault.Corrupt)
-    index = try loaded_index(catalog.tables[entry.table], entry, rowid)
+    made = loaded_index(catalog.tables[entry.table], entry, rowid)
+    index = try made
     catalog.tables[entry.table].indexes.append(index)
     return Result.Ok(None)
 
@@ -298,7 +299,10 @@ public def create_index(
         return Result.Err(Fault.NoTable)
     if catalog.has_name(definition.name):
         return Result.Err(Fault.Exists)
-    columns = try index_columns(catalog.tables[definition.table], definition.columns)
+    # `try` directly on a call that is given a dictionary's value has the same
+    # defect in 0.19.0 as the one described in changes.au.
+    found = index_columns(catalog.tables[definition.table], definition.columns)
+    columns = try found
     index = try new_index(
         pager,
         definition.table,
@@ -307,7 +311,8 @@ public def create_index(
         definition.is_unique,
         definition.text,
     )
-    try fill_index(pager, catalog.tables[definition.table], index)
+    filled = fill_index(pager, catalog.tables[definition.table], index)
+    try filled
     catalog.tables[definition.table].indexes.append(index)
     return Result.Ok(None)
 

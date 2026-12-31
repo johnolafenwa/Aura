@@ -228,7 +228,9 @@ public def read_row(
     return Result.Ok(row)
 
 
-# Statements. Each returns the number of rows changed.
+# Statements. Each returns the number of rows changed. The table goes to a
+# function of its own: in 0.19.0, a view of a dictionary's value that an early
+# return leaves behind makes the program fail when it ends.
 
 
 def target_columns(table: Table, names: list[str]) -> Result[list[int64], Fault]:
@@ -263,7 +265,15 @@ public def insert(
 ) -> Result[int64, Fault]:
     if insertion.table not in catalog.tables:
         return Result.Err(Fault.NoTable)
-    view table = catalog.tables[insertion.table]
+    return insert_table(pager, catalog.tables[insertion.table], catalog, insertion)
+
+
+def insert_table(
+    pager: mut Pager,
+    table: Table,
+    catalog: Catalog,
+    insertion: Insertion,
+) -> Result[int64, Fault]:
     columns = try target_columns(table, insertion.columns)
     mut planner = new_planner()
     mut answers: list[Answer] = []
@@ -309,7 +319,15 @@ public def update(
 ) -> Result[int64, Fault]:
     if change.table not in catalog.tables:
         return Result.Err(Fault.NoTable)
-    view table = catalog.tables[change.table]
+    return update_table(pager, catalog.tables[change.table], catalog, change)
+
+
+def update_table(
+    pager: mut Pager,
+    table: Table,
+    catalog: Catalog,
+    change: Change,
+) -> Result[int64, Fault]:
     mut planner = new_planner()
     plan = try planner.plan_change(table, change.assignments, change.filter, catalog)
     answers = try executor.answer_all(pager, planner.subqueries)
@@ -329,7 +347,15 @@ public def delete(
 ) -> Result[int64, Fault]:
     if removal.table not in catalog.tables:
         return Result.Err(Fault.NoTable)
-    view table = catalog.tables[removal.table]
+    return delete_table(pager, catalog.tables[removal.table], catalog, removal)
+
+
+def delete_table(
+    pager: mut Pager,
+    table: Table,
+    catalog: Catalog,
+    removal: Removal,
+) -> Result[int64, Fault]:
     mut planner = new_planner()
     plan = try planner.plan_change(table, [], removal.filter, catalog)
     answers = try executor.answer_all(pager, planner.subqueries)
