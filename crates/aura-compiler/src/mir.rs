@@ -20508,6 +20508,95 @@ impl<'a> Lowerer<'a> {
             place
         });
 
+        let tuple_ty = Type::Tuple(
+            enumerated
+                .then(|| Type::named("int64"))
+                .into_iter()
+                .chain(
+                    sources
+                        .iter()
+                        .map(|(_, _, element_ty, _)| element_ty.clone()),
+                )
+                .collect(),
+        );
+        // A target that names each part is bound part by part, so the loop
+        // builds no tuple.
+        let parts = match &for_stmt.target {
+            BindingTarget::Tuple { elements, .. }
+                if elements.len() == sources.len() + usize::from(enumerated)
+                    && !elements
+                        .iter()
+                        .any(|element| matches!(element, BindingTarget::Rest { .. })) =>
+            {
+                Some(elements.as_slice())
+            }
+            _ => None,
+        };
+        let target_scope = self.fresh_scoped_binding_target_slots(&for_stmt.target, &tuple_ty);
+        let part_slot =
+            |lowerer: &mut Self, part: usize, ty: &Type| match parts.map(|parts| &parts[part]) {
+                Some(BindingTarget::Name { name, .. }) => target_scope
+                    .get(name)
+                    .expect("a named loop target has a scoped slot")
+                    .clone(),
+                _ => lowerer.new_typed_temp(ty.clone()),
+            };
+
+        // The loop freezes the shape of every list it reads, so each length
+        // is read once and the bound test keeps the read in range. A set
+        // has no unchecked read by position.
+        let stops = sources
+            .iter()
+            .zip(iterables)
+            .map(|((object, receiver_place, _, span_range), iterable)| {
+                if let Some(range) = span_range {
+                    return Some(range.len.clone());
+                }
+                let is_list = matches!(
+                    self.infer_expr_type(iterable),
+                    Some(Type::Named(name, args)) if name == "list" && args.len() == 1
+                );
+                is_list.then(|| {
+                    let length = self.new_typed_temp(Type::named("int64"));
+                    self.emit(Instruction::Assign {
+                        target: length.clone(),
+                        value: Rvalue::Call {
+                            callee: CallTarget::Member {
+                                object: object.clone(),
+                                field: "len".to_string(),
+                                receiver_place: receiver_place.clone(),
+                                dispatch: None,
+                            },
+                            args: Vec::new(),
+                            type_args: Default::default(),
+                        },
+                    });
+                    length
+                })
+            })
+            .collect::<Vec<_>>();
+        // The parts whose element the body only reads in place.
+        let lent = iterables
+            .iter()
+            .enumerate()
+            .map(|(position, iterable)| {
+                let Some(BindingTarget::Name { name, .. }) =
+                    parts.map(|parts| &parts[position + usize::from(enumerated)])
+                else {
+                    return false;
+                };
+                checked_binding.is_none()
+                    && for_stmt.contracts.is_empty()
+                    && self.lendable_list_element(
+                        iterable,
+                        self.infer_expr_type(iterable).as_ref(),
+                        name,
+                        &for_stmt.body,
+                    )
+            })
+            .collect::<Vec<_>>();
+        let lends = lent.contains(&true);
+
         let index = self.new_typed_temp(Type::named("int64"));
         self.emit(Instruction::Assign {
             target: index.clone(),
@@ -20516,45 +20605,22 @@ impl<'a> Lowerer<'a> {
         self.terminate(Terminator::Goto(self.label(dispatch_block)));
         self.switch_to(dispatch_block);
 
-        let mut element_operands = Vec::with_capacity(sources.len() + 1);
-        let mut element_types = Vec::with_capacity(sources.len() + 1);
-        // The count is computed once every iterable has an element at
-        // `index`, so it never runs for the position past the end.
-        let enumerated_position = enumerated.then(|| self.new_typed_temp(Type::named("int64")));
-        if let Some(position) = &enumerated_position {
-            element_operands.push(Operand::Place(position.clone()));
-            element_types.push(Type::named("int64"));
-        }
-
-        for (position, (object, receiver_place, element_ty, span_range)) in
-            sources.iter().enumerate()
-        {
-            // A span reads its base at `start + index` while `index < len`.
-            let selector = match span_range {
-                Some(range) => {
-                    let fetch_block = self.new_block("for_lockstep_span");
-                    self.emit_span_iteration_bound(
-                        &range.len,
-                        &index,
-                        fetch_block,
-                        after_block,
-                        for_stmt.span,
-                    );
-                    let absolute = self.new_typed_temp(Type::named("int64"));
-                    self.emit(Instruction::Assign {
-                        target: absolute.clone(),
-                        value: Rvalue::Binary {
-                            op: BinaryOp::Add,
-                            left: Operand::Place(range.start.clone()),
-                            right: Operand::Place(index.clone()),
-                            span: for_stmt.span,
-                            trap: ArithmeticTrap::None,
-                        },
-                    });
-                    absolute
-                }
-                None => index.clone(),
-            };
+        // Every iterable is tested before any element is read, so an exit
+        // never leaves an element lent.
+        let mut found = Vec::with_capacity(sources.len());
+        for ((object, receiver_place, element_ty, _), stop) in sources.iter().zip(&stops) {
+            if let Some(stop) = stop {
+                let fetch_block = self.new_block("for_lockstep_fetch");
+                self.emit_span_iteration_bound(
+                    stop,
+                    &index,
+                    fetch_block,
+                    after_block,
+                    for_stmt.span,
+                );
+                found.push(None);
+                continue;
+            }
             let next_value = self.new_typed_temp(lookup_type(element_ty.clone()));
             self.emit(Instruction::Assign {
                 target: next_value.clone(),
@@ -20567,17 +20633,13 @@ impl<'a> Lowerer<'a> {
                     },
                     args: vec![MirArg {
                         name: None,
-                        value: Operand::Place(selector),
+                        value: Operand::Place(index.clone()),
                         writeback_place: None,
                     }],
                     type_args: Default::default(),
                 },
             });
-            let present_block = if position + 1 == sources.len() {
-                body_block
-            } else {
-                self.new_block("for_lockstep_next")
-            };
+            let present_block = self.new_block("for_lockstep_next");
             self.terminate(Terminator::Match {
                 scrutinee: Operand::Place(next_value.clone()),
                 arms: vec![
@@ -20597,20 +20659,82 @@ impl<'a> Lowerer<'a> {
                 otherwise: self.label(after_block),
             });
             self.switch_to(present_block);
-            let element = self.new_typed_temp(element_ty.clone());
-            self.emit(Instruction::Assign {
-                target: element.clone(),
-                value: Rvalue::VariantPayload {
-                    scrutinee: Operand::Place(next_value),
+            found.push(Some(next_value));
+        }
+
+        let mut element_operands = Vec::with_capacity(sources.len() + 1);
+        for (position, (object, receiver_place, element_ty, span_range)) in
+            sources.iter().enumerate()
+        {
+            let element = part_slot(self, position + usize::from(enumerated), element_ty);
+            element_operands.push(element.clone());
+            if lent[position] {
+                continue;
+            }
+            let value = match &found[position] {
+                Some(next_value) => Rvalue::VariantPayload {
+                    scrutinee: Operand::Place(next_value.clone()),
                     variant_name: "Found".to_string(),
                     index: 0,
                 },
+                None => {
+                    // A span reads its base at `start + index`.
+                    let selector = match span_range {
+                        Some(range) => {
+                            let absolute = self.new_typed_temp(Type::named("int64"));
+                            self.emit(Instruction::Assign {
+                                target: absolute.clone(),
+                                value: Rvalue::Binary {
+                                    op: BinaryOp::Add,
+                                    left: Operand::Place(range.start.clone()),
+                                    right: Operand::Place(index.clone()),
+                                    span: for_stmt.span,
+                                    trap: ArithmeticTrap::None,
+                                },
+                            });
+                            absolute
+                        }
+                        None => index.clone(),
+                    };
+                    if let Operand::Place(list) = object {
+                        self.emit(Instruction::IndexInRange {
+                            list: list.clone(),
+                            index: selector.clone(),
+                        });
+                    }
+                    let mut args = vec![Operand::Place(selector)];
+                    args.extend(
+                        [for_stmt.span.line, for_stmt.span.column]
+                            .map(|coordinate| Operand::Int(coordinate as u128)),
+                    );
+                    Rvalue::Call {
+                        callee: CallTarget::Member {
+                            object: object.clone(),
+                            field: INTERNAL_VEC_INDEX_FIELD.to_string(),
+                            receiver_place: receiver_place.clone(),
+                            dispatch: None,
+                        },
+                        args: args
+                            .into_iter()
+                            .map(|value| MirArg {
+                                name: None,
+                                value,
+                                writeback_place: None,
+                            })
+                            .collect(),
+                        type_args: Default::default(),
+                    }
+                }
+            };
+            self.emit(Instruction::Assign {
+                target: element,
+                value,
             });
-            element_operands.push(Operand::Place(element));
-            element_types.push(element_ty.clone());
         }
 
-        if let Some(position) = enumerated_position {
+        // The count is computed once every iterable has an element at
+        // `index`, so it never runs for the position past the end.
+        if enumerated {
             let value = match &start {
                 // The count can pass `int64` max for a start near it.
                 Some(start) => Rvalue::Binary {
@@ -20622,16 +20746,15 @@ impl<'a> Lowerer<'a> {
                 },
                 None => Rvalue::Use(Operand::Place(index.clone())),
             };
+            let position = part_slot(self, 0, &Type::named("int64"));
             self.emit(Instruction::Assign {
-                target: position,
+                target: position.clone(),
                 value,
             });
+            element_operands.insert(0, position);
         }
 
-        // Advancing here rather than at the loop tail keeps `continue` correct:
-        // every path back to the dispatch block has already moved past the
-        // position it just read.
-        self.emit(Instruction::Assign {
+        let advance = Instruction::Assign {
             target: index.clone(),
             value: Rvalue::Binary {
                 op: BinaryOp::Add,
@@ -20640,46 +20763,157 @@ impl<'a> Lowerer<'a> {
                 span: for_stmt.span,
                 trap: ArithmeticTrap::None,
             },
-        });
+        };
+        // A lent element is selected by the index, which then advances only
+        // once the loan has ended. Any other loop advances here. Both keep
+        // `continue` correct: it goes through the safepoint block.
+        if !lends {
+            self.emit(advance.clone());
+        }
+        self.terminate(Terminator::Goto(self.label(body_block)));
+        self.switch_to(body_block);
 
-        let tuple_ty = Type::Tuple(element_types.clone());
-        let tuple_place = self.new_typed_temp(tuple_ty.clone());
-        self.emit(Instruction::Assign {
-            target: tuple_place.clone(),
-            value: Rvalue::TupleLiteral {
-                elements: element_operands,
-                element_types,
-            },
-        });
-
+        let loan_depth = self.loan_scopes.len();
+        if lends {
+            self.loan_scopes.push(Vec::new());
+        }
         self.loop_stack.push(LoopLabels {
             owner_depth: self.binding_blocks.len(),
             break_label: self.label(after_block),
             continue_label: self.label(safepoint_block),
             cleanup_depth: self.with_stack.len(),
-            loan_depth: self.loan_scopes.len(),
+            loan_depth,
             outer_loans: self.view_sources.keys().cloned().collect(),
         });
-        let target_scope = self.fresh_scoped_binding_target_slots(&for_stmt.target, &tuple_ty);
-        self.scoped_names.push(target_scope);
-        self.lower_scoped_binding_target_from_place(
-            &for_stmt.target,
-            &tuple_place,
-            &tuple_ty,
-            false,
-        );
+        self.scoped_names.push(target_scope.clone());
+        if let Some(parts) = parts {
+            for (position, part) in parts.iter().enumerate() {
+                match part {
+                    BindingTarget::Name { name, .. } => {
+                        let source = position.wrapping_sub(usize::from(enumerated));
+                        if lent.get(source) == Some(&true) {
+                            self.lend_iteration_element(
+                                iterables[source],
+                                &index,
+                                element_operands[position].clone(),
+                                name.clone(),
+                                false,
+                            );
+                        }
+                    }
+                    part => {
+                        let Type::Tuple(types) = &tuple_ty else {
+                            unreachable!("a lockstep loop yields a tuple");
+                        };
+                        self.lower_scoped_binding_target_from_place(
+                            part,
+                            &element_operands[position],
+                            &types[position],
+                            false,
+                        );
+                    }
+                }
+            }
+        } else {
+            let Type::Tuple(element_types) = &tuple_ty else {
+                unreachable!("a lockstep loop yields a tuple");
+            };
+            let tuple_place = self.new_typed_temp(tuple_ty.clone());
+            self.emit(Instruction::Assign {
+                target: tuple_place.clone(),
+                value: Rvalue::TupleLiteral {
+                    elements: element_operands.into_iter().map(Operand::Place).collect(),
+                    element_types: element_types.clone(),
+                },
+            });
+            self.lower_scoped_binding_target_from_place(
+                &for_stmt.target,
+                &tuple_place,
+                &tuple_ty,
+                false,
+            );
+        }
         lower_body(self);
         if !self.current_terminated() {
+            if lends {
+                self.emit_loan_cleanup_from(loan_depth, None);
+            }
             self.terminate(Terminator::Goto(self.label(safepoint_block)));
         }
         self.pop_scoped_names();
         self.loop_stack.pop();
+        if lends {
+            self.end_iteration_loans();
+        }
 
         self.switch_to(safepoint_block);
+        if lends {
+            self.emit(advance);
+        }
         self.emit(Instruction::Safepoint);
         self.terminate(Terminator::Goto(self.label(dispatch_block)));
 
         self.switch_to(after_block);
+    }
+
+    /// Lends element `index` of the list `iterable` to `binding` for one
+    /// iteration. The caller has tested the index against a length the loop
+    /// keeps fixed.
+    fn lend_iteration_element(
+        &mut self,
+        iterable: &Expr,
+        index: &str,
+        binding: String,
+        target_name: String,
+        mutable: bool,
+    ) {
+        let element = Expr {
+            kind: ExprKind::Index {
+                object: Box::new(iterable.clone()),
+                index: Box::new(Expr {
+                    kind: ExprKind::Name(index.to_string()),
+                    span: iterable.span,
+                }),
+            },
+            span: iterable.span,
+        };
+        let (collection, selector, projection, selector_span) = self
+            .element_loan_source(&element, mutable)
+            .expect("a lent list iterable is an element-loan source");
+        // The bound check, under a shape the loop freezes, keeps the
+        // selected element in range.
+        if let Operand::Place(selected) = &selector {
+            if projection.is_empty() && !self.view_sources.contains_key(&collection) {
+                self.emit(Instruction::IndexInRange {
+                    list: collection.clone(),
+                    index: selected.clone(),
+                });
+            }
+        }
+        self.emit_element_loan(
+            &binding,
+            &collection,
+            selector,
+            projection,
+            mutable,
+            selector_span,
+        );
+        self.view_sources.insert(binding.clone(), collection);
+        self.loan_source_names.insert(binding.clone(), target_name);
+        if let Some(scope) = self.loan_scopes.last_mut() {
+            scope.push(binding);
+        }
+    }
+
+    /// Forgets the loans of the iteration scope that a loop body has left.
+    fn end_iteration_loans(&mut self) {
+        let iteration_loans = self
+            .loan_scopes
+            .pop()
+            .unwrap_or_default()
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        self.remove_loans_from_lowering_state(&iteration_loans);
     }
 
     fn lower_for(&mut self, for_stmt: &crate::ast::ForStmt) {
@@ -21572,6 +21806,21 @@ impl<'a> Lowerer<'a> {
         {
             return false;
         }
+        let BindingTarget::Name { name: binding, .. } = &for_stmt.target else {
+            return false;
+        };
+        self.lendable_list_element(&for_stmt.iterable, iterable_ty, binding, &for_stmt.body)
+    }
+
+    /// Whether each element of `iterable` can be lent to `binding` while a
+    /// loop runs `body`.
+    fn lendable_list_element(
+        &self,
+        iterable: &Expr,
+        iterable_ty: Option<&Type>,
+        binding: &str,
+        body: &[Stmt],
+    ) -> bool {
         let Some(Type::Named(name, args)) = iterable_ty else {
             return false;
         };
@@ -21583,10 +21832,7 @@ impl<'a> Lowerer<'a> {
         {
             return false;
         }
-        let BindingTarget::Name { name: binding, .. } = &for_stmt.target else {
-            return false;
-        };
-        let ExprKind::Name(iterable) = &grouped_mir_expr(&for_stmt.iterable).kind else {
+        let ExprKind::Name(iterable) = &grouped_mir_expr(iterable).kind else {
             return false;
         };
         if self.resolve_constant_info(iterable).is_some() {
@@ -21595,7 +21841,7 @@ impl<'a> Lowerer<'a> {
         let local = self.render_local_name(iterable);
         self.local_types.contains_key(&local)
             && !self.view_sources.contains_key(&local)
-            && crate::mir_copies::body_only_borrows(&for_stmt.body, binding, &args[0])
+            && crate::mir_copies::body_only_borrows(body, binding, &args[0])
     }
 
     /// `for x in mut items`, and a shared loop that only reads `x` in place:
@@ -21920,46 +22166,11 @@ impl<'a> Lowerer<'a> {
             outer_loans: self.view_sources.keys().cloned().collect(),
         });
         self.scoped_names.push(target_scope);
-        let element = Expr {
-            kind: ExprKind::Index {
-                object: Box::new(for_stmt.iterable.clone()),
-                index: Box::new(Expr {
-                    kind: ExprKind::Name(index.clone()),
-                    span: for_stmt.iterable.span,
-                }),
-            },
-            span: for_stmt.iterable.span,
-        };
-        let (collection, selector, projection, selector_span) = self
-            .element_loan_source(&element, mutable)
-            .expect("a lent list iterable is an element-loan source");
-        // The bound check above, under a shape the loop freezes, keeps the
-        // selected element in range.
-        if let Operand::Place(selected) = &selector {
-            if projection.is_empty() && !self.view_sources.contains_key(&collection) {
-                self.emit(Instruction::IndexInRange {
-                    list: collection.clone(),
-                    index: selected.clone(),
-                });
-            }
-        }
-        self.emit_element_loan(
-            &binding,
-            &collection,
-            selector,
-            projection,
-            mutable,
-            selector_span,
-        );
-        self.view_sources.insert(binding.clone(), collection);
         let target_name = match &for_stmt.target {
             BindingTarget::Name { name, .. } => name.clone(),
             BindingTarget::Tuple { .. } | BindingTarget::Rest { .. } => binding.clone(),
         };
-        self.loan_source_names.insert(binding.clone(), target_name);
-        if let Some(scope) = self.loan_scopes.last_mut() {
-            scope.push(binding);
-        }
+        self.lend_iteration_element(&for_stmt.iterable, &index, binding, target_name, mutable);
 
         lower_body(self);
         if !self.current_terminated() {
@@ -21968,13 +22179,7 @@ impl<'a> Lowerer<'a> {
         }
         self.pop_scoped_names();
         self.loop_stack.pop();
-        let iteration_loans = self
-            .loan_scopes
-            .pop()
-            .unwrap_or_default()
-            .into_iter()
-            .collect::<BTreeSet<_>>();
-        self.remove_loans_from_lowering_state(&iteration_loans);
+        self.end_iteration_loans();
 
         self.switch_to(continue_block);
         self.emit(Instruction::Assign {

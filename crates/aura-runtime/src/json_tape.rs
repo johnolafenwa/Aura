@@ -751,6 +751,37 @@ impl JsonNode {
         }))
     }
 
+    /// The tag of the node at `index` in this value's tape.
+    pub(crate) fn tag_at(&self, index: u32) -> JsonTag {
+        self.tape.node(index).tag
+    }
+
+    /// The value of the `Int` node at `index`, or the bits of a `Float`.
+    pub(crate) fn int_at(&self, index: u32) -> i64 {
+        self.tape.node(index).b as i64
+    }
+
+    /// The element or entry count of the container node at `index`.
+    pub(crate) fn count_at(&self, index: u32) -> u32 {
+        self.tape.node(index).a
+    }
+
+    /// The text of the node at `index`, if it is a string.
+    pub(crate) fn str_at_index(&self, index: u32) -> Option<&str> {
+        let node = self.tape.node(index);
+        (node.tag == JsonTag::String).then(|| self.tape.str_at(node))
+    }
+
+    /// The node at `index` as a `json.Value`.
+    pub(crate) fn value_at(&self, index: u32) -> Value {
+        self.child(index)
+    }
+
+    /// The node just past the one at `index` and everything it holds.
+    pub(crate) fn after(&self, index: u32) -> u32 {
+        self.tape.next(index)
+    }
+
     /// The number of nodes this value spans, keys included.
     pub fn span(&self) -> usize {
         (self.tape.next(self.index) - self.index) as usize
