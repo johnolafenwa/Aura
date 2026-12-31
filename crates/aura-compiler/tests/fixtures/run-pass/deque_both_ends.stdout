@@ -1,11 +1,11 @@
-int64: 118 popped, 0 left
-uint8: 118 popped, 0 left
-float64: 118 popped, 0 left
-bool: 118 popped, 0 left
-str: 118 popped, 0 left
-Job: 118 popped, 0 left
-list: 118 popped, 0 left
-tuple: 118 popped, 0 left
+int64: 38 popped, 0 left
+uint8: 38 popped, 0 left
+float64: 38 popped, 0 left
+bool: 38 popped, 0 left
+str: 38 popped, 0 left
+Job: 38 popped, 0 left
+list: 38 popped, 0 left
+tuple: 38 popped, 0 left
 179
 true
 false
