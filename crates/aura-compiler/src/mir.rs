@@ -21008,6 +21008,7 @@ impl<'a> Lowerer<'a> {
                 let binding = simple_binding
                     .clone()
                     .expect("tuple targets are rejected for Range iteration by sema");
+                let iterable = self.range_cursor(iterable);
                 self.terminate(Terminator::Goto(self.label(dispatch_block)));
                 self.switch_to(dispatch_block);
                 self.terminate(Terminator::ForRange {
@@ -21454,6 +21455,7 @@ impl<'a> Lowerer<'a> {
                 let binding = simple_binding
                     .clone()
                     .expect("tuple targets require a statically known iterable element type");
+                let iterable = self.range_cursor(iterable);
                 self.terminate(Terminator::Goto(self.label(dispatch_block)));
                 self.switch_to(dispatch_block);
                 self.terminate(Terminator::ForRange {
@@ -21711,6 +21713,24 @@ impl<'a> Lowerer<'a> {
         self.terminate(Terminator::Goto(self.label(ready_block)));
         self.switch_to(ready_block);
         last
+    }
+
+    /// The place a `ForRange` over `iterable` steps. Native code keeps the
+    /// range that is left in this place, so a range the program can still
+    /// read, or that a caller owns, is held in a temporary of the loop's own.
+    fn range_cursor(&mut self, iterable: Operand) -> Operand {
+        let Operand::Place(place) = &iterable else {
+            return iterable;
+        };
+        if place.starts_with("%t") && !place.contains('.') {
+            return iterable;
+        }
+        let cursor = self.new_typed_temp(Type::named("Range"));
+        self.emit(Instruction::Assign {
+            target: cursor.clone(),
+            value: Rvalue::Use(iterable),
+        });
+        Operand::Place(cursor)
     }
 
     /// Ends a stepped range's iteration: advances the cursor while it is
