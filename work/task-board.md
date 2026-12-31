@@ -1,6 +1,6 @@
 # Task Board
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
 
 ## Release 0.19.0-preview (in progress)
 
@@ -9,6 +9,15 @@ Last updated: 2026-12-30
   Marketplace, Open VSX, Homebrew and apt.
   [Work note](2026-12-30-v0.19.0-preview-release.md)
 - Remaining: Chocolatey's moderators must approve the package.
+
+## Inference engine: GPU core and models (in review)
+
+- Target: a language model step that is faster than vLLM's and llama.cpp's on
+  one NVIDIA GPU.
+- Done: `bfloat16`, paged cache and attention, sampling on the device, work
+  that starts without waiting, Qwen3 and Llama models. ADR-0360 to ADR-0364,
+  checkpoint 110. [Work note](2026-12-31-inference-core.md)
+- Remaining: the first run on an NVIDIA GPU, its speed, and Metal kernels.
 
 ## Fast rebuilds after an edit (in review)
 

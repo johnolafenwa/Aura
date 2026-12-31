@@ -11,6 +11,14 @@ in this file.
   models are published in. `to_bfloat16()` converts a tensor,
   `load_bfloat16` reads a safetensors one, and `save` writes `BF16`. On
   CUDA the elements and the matrix products stay in 16 bits.
+- Tensors: a program can run a language model for many texts at once.
+  `page_table`, `write_pages` and `paged_attention` keep the keys and values
+  of every text in one cache of small pages. `sample` picks the next tokens
+  on the GPU, and `start` runs a step without waiting for it, so the next
+  one can be prepared meanwhile. `rms_norm`, `rotary_rates` and
+  `rotary_table` are the other parts of Qwen3 and Llama models.
+- `examples/packages/inference` runs Qwen3 and Llama models from their
+  Hugging Face files.
 - `aura build --dev` builds a program for quick rebuilds. It keeps compiled
   code in Aura's cache, so a build after an edit compiles only what changed:
   the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s

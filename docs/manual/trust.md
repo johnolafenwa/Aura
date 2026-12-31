@@ -444,7 +444,7 @@ nothing about its result.
 
 ### Library Functions Written in Aura
 
-123 library functions in 16 modules.
+132 library functions in 16 modules.
 
 ::: details collections: 23
 
@@ -604,7 +604,7 @@ nothing about its result.
 
 :::
 
-::: details tensor: 43
+::: details tensor: 52
 
 | Function | Why it is trusted |
 | --- | --- |
@@ -619,8 +619,10 @@ nothing about its result.
 | `Tensor.to_int32` | the host operation gives every element converted, in the same shape |
 | `Tensor.to_int64` | the host operation gives every element converted, in the same shape |
 | `Tensor.to_float16` | the host operation gives every element converted, in the same shape |
+| `Tensor.to_bfloat16` | the host operation gives every element converted, in the same shape |
 | `Tensor.to_float32` | the host operation gives every element converted, in the same shape |
 | `Tensor.to_float64` | the host operation gives every element converted, in the same shape |
+| `compiled_plans` | the host counts the plans the CUDA device has compiled |
 | `weight_names` | the host reads the file; each error it gives is a formatted message naming the file or tensor, never empty |
 | `load_float32` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
 | `load_float16` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
@@ -632,6 +634,13 @@ nothing about its result.
 | `dropout` | `rand` of the shape of `x` compared with one element has the shape of `x`, as has `x / (1 - p)`, and `where` broadcasts them with one element; the verifier does not model the shapes of tensor parameters inside module `tensor` |
 | `linear` | the result is reshaped to the shape of `x` with the last axis replaced by `weight.shape()[1]`, which has no `-1` since no dimension is negative; the verifier does not model the shapes of tensor parameters inside module `tensor`, so the index checks stay at run time |
 | `layer_norm` | every step broadcasts `x` with tensors that keep its rank or with `weight` and `bias`, so the result has at least the axes of `x`; the host steps that widen a `float16` tensor and narrow the result keep the shape, and the verifier does not model them |
+| `rms_norm` | every step broadcasts `x` with tensors that keep its rank or with `weight`, so the result has at least the axes of `x`; the host steps that widen a 16-bit float tensor and narrow the result keep the shape, and the verifier does not model them |
+| `RotaryTable.rotate` | `index_select` gives a row of the table for each position; the verifier does not model the shapes of tensors inside module `tensor` |
+| `rotary_rates` | the verifier does not model `**` on floats; a base above zero and an exponent from -1 to 0 give a finite number |
+| `rotary_table` | a position below 2^24 times a rate of at most a million is finite, as `math.cos` and `math.sin` ask; the solver does not decide products of floats in time |
+| `write_pages` | the host gives a cache of the same shape |
+| `paged_attention` | the host gives one vector for each query |
+| `sample` | the host gives one token for each row of `scores` |
 | `scaled_dot_product_attention` | `shape[rank - 1] as float64` is exact only up to 2^53, and a last axis of length zero makes the scale divide by zero; the verifier cannot bound the host's dimensions, so those checks stay at run time. The result is a product with `value`, so a matrix `value` gives its last axis |
 | `MultiheadAttention.split` | `x` comes from a `Linear` layer applied to the `[batch, length, width]` input, so it has three axes; a tensor with fewer fails the index check, which stays at run time |
 | `MultiheadAttention.forward` | `split` gives tensors of four axes, which meet the `requires` of `scaled_dot_product_attention`; the verifier does not model the shapes of tensors inside module `tensor`, so that check stays at run time. The output layer keeps the rank of `x` |

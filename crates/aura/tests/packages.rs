@@ -962,3 +962,39 @@ fn build_cfg_reaches_unsaved_source_and_the_package_test_runner() {
         );
     }
 }
+
+/// The inference package's tiny Qwen3 and Llama models pick the tokens that
+/// Hugging Face picks, and the code that turns a step into device input is
+/// proved. A machine without a solver skips the proof.
+#[test]
+fn the_inference_engine_picks_the_reference_tokens() {
+    let temp = TempDir::new("aura-cli-inference");
+    let package = temp.path().join("inference");
+    copy_dir_recursive(&repo_root().join("examples/packages/inference"), &package);
+    let output = Command::new(aura_bin())
+        .args(["test", "--no-verify", "--timeout-ms", "300000"])
+        .arg("tests/tiny_model.au")
+        .current_dir(&package)
+        .output()
+        .expect("the tests should start");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && printed.contains("3 passed; 0 failed"),
+        "{printed}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let solver = Command::new("z3").arg("--version").output().is_ok();
+    if solver {
+        let output = Command::new(aura_bin())
+            .args(["verify", "--strict", "src/engine.au", "src/config.au"])
+            .current_dir(&package)
+            .output()
+            .expect("the proof should start");
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

@@ -214,3 +214,7 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 331. [ADR-0331: Development builds share a linked runtime and prove in parallel](0331-shared-development-runtime.md) — Accepted; runtime linked once as a shared library in the cache on Linux and macOS, link after the proofs pass, unused entries removed after 30 days
 340. [ADR-0340: One public page lists what proofs trust](0340-trust-page.md) — Accepted; `docs/manual/trust.md`, its library list generated from `@trusted` markers and checked in CI
 360. [ADR-0360: `bfloat16` is a second 16-bit tensor dtype](0360-bfloat16-tensors.md) — Accepted; `Tensor[bfloat16]`, `Narrow` in the runtime, `float32` arithmetic in the CUDA kernels and products, `load_bfloat16`
+361. [ADR-0361: A key-value cache in pages, read by one attention operation](0361-paged-attention.md) — Accepted; `page_table`, `write_pages`, `paged_attention`, one kernel for any mix of texts, in place when nothing else holds the cache
+362. [ADR-0362: `tensor.start` runs work without waiting for it](0362-started-work.md) — Accepted; results copied to host memory behind an event, so reading one step does not wait for the next
+363. [ADR-0363: The device picks tokens, the same way on every device](0363-sampling-on-the-device.md) — Accepted; `sample` with temperature, top-k, top-p, seed and place per row, chances added as integers
+364. [ADR-0364: Rotary positions come from a table made in `float64`](0364-rotary-tables.md) — Accepted; `rotary_rates`, `rotary_table`, `RotaryTable.rotate`, `rms_norm`

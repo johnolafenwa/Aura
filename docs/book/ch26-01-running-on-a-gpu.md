@@ -200,9 +200,17 @@ ms in Aura and 369 to 372 in PyTorch. Converting the weights with
 `to_float16()` and running the model through `tensor.linear`,
 `tensor.layer_norm` and `tensor.scaled_dot_product_attention` brings
 that to 100 ms, against PyTorch's 126, and the model names the same
-tokens. Not every program is ahead. Writing text one token at a time is
-about twice as slow as PyTorch, and training a character model like
-Chapter 24's at a larger size is 1.2 times slower.
+tokens. Not every program is ahead. Writing text one token at a time by
+running the whole text again is about twice as slow as PyTorch, and
+training a character model like Chapter 24's at a larger size is 1.2
+times slower.
+
+Programs that serve a language model keep the keys and values of the
+tokens they have read, so each new token costs one row and not the
+whole text. The manual's
+[Running Language Models](/manual/tensors#running-language-models) lists
+the functions for that, and `examples/packages/inference` runs published
+models with them.
 
 The CPU device is a different story, and you have felt it in the last two
 chapters. It is the reference for what every operation means. It runs one

@@ -32212,7 +32212,7 @@ there.
 
 ## Dtypes
 
-`T` is `float32`, `float16`, `int32`, `int64`, or `bool` on every
+`T` is `float32`, `float16`, `bfloat16`, `int32`, `int64`, or `bool` on every
 device, and also `float64` on the CPU and CUDA devices. A mask, the
 result of a comparison, is a `Tensor[bool]`.
 
@@ -32265,6 +32265,19 @@ enough to run a trained transformer in half precision.
 On the CUDA device a `float16` tensor is stored as halves and its
 products are cuBLAS half products. On the Metal device it is kept in
 host memory for now, and its operations run on the CPU.
+
+### bfloat16
+
+`tensor.bfloat16` names the other 16-bit float. It has the range of
+`float32` and about two decimal digits, so it does not overflow where a
+half does. Most language models are published in it. A
+`Tensor[bfloat16]` follows the rules above for a `Tensor[float16]`: it
+takes and gives `float32` numbers and arrays, rounds each result to the
+nearest `bfloat16`, and adds in `float32` inside a sum or a product.
+
+`to_bfloat16()` converts a tensor, and `load_bfloat16` reads one from a
+file. The two 16-bit floats do not mix with each other or with `float32`
+in one operation.
 
 Metal has no `float64`. Making a `Tensor[float64]` on the Metal device, or
 converting one to `float64` there, is error `AU4007`. A tensor never
@@ -32379,7 +32392,7 @@ one.
 | `index_add(indices, size, dim=0)` | The reverse of `index_select`: a tensor with `size` entries along `dim`, where entry `k` is the sum of this tensor's entries whose index is `k`. |
 | `cat(tensors, dim=0)` | A module function: the tensors of a list, one after another along `dim`. |
 | `expand(shape)` | This tensor repeated to a shape that its own broadcasts to. |
-| `to_int32()`, `to_int64()`, `to_float16()`, `to_float32()`, `to_float64()` | Each element converted. A float that does not fit the integer type is an error. A value that no half holds is rounded to the nearest one. |
+| `to_int32()`, `to_int64()`, `to_float16()`, `to_bfloat16()`, `to_float32()`, `to_float64()` | Each element converted. A float that does not fit the integer type is an error. A value that a 16-bit float does not hold is rounded to the nearest one. |
 | `to(device)` | This tensor on another device. |
 | `shape()`, `len()`, `device()` | The shape as `list[int64]`, the element count, and the device. |
 | `clone()` | Another handle to the same memory. Nothing is copied. |
@@ -32564,6 +32577,7 @@ fields are layers. See [Modules](#modules).
 | `scaled_dot_product_attention(query, key, value, is_causal=false)` | Attention over the last two axes, for float tensors of any dtype. With `is_causal`, row `i` attends to rows `0` to `i` only. |
 | `linear(x, weight, bias)` | What a `Linear` layer computes, for float tensors of any dtype: the last axis of `x` times the `[in, out]` matrix `weight`, plus `bias`. |
 | `layer_norm(x, weight, bias, eps=0.00001)` | What a `LayerNorm` layer computes, for float tensors of any dtype. |
+| `rms_norm(x, weight, eps=0.000001)` | `x` divided by the root of the mean of its squares along the last axis, times `weight`, for float tensors of any dtype. |
 | `cross_entropy(logits, targets)` | The mean over the rows of `logits` of the negative logarithm of the softmax entry the row's target names. |
 | `SGD(params, lr)` | `step()` moves each parameter against its gradient. |
 | `AdamW(params, lr=0.001, weight_decay=0.01)` | `step()` takes one Adam step with weight decay. |
@@ -32727,11 +32741,13 @@ Hugging Face libraries read and write.
 | `weight_names(path) -> Result[list[str], str]` | The names of the tensors in a file, in the file's order. |
 | `load_float32(path, name, device) -> Result[Tensor[float32], str]` | One float tensor of a file. A tensor stored as `float16`, `bfloat16`, or `float64` is converted. |
 | `load_float16(path, name, device) -> Result[Tensor[float16], str]` | One float tensor of a file as halves. A tensor stored at another width is rounded. |
+| `load_bfloat16(path, name, device) -> Result[Tensor[bfloat16], str]` | One float tensor of a file as `bfloat16` floats. A tensor stored at another width is rounded. |
 | `load_int64(path, name, device) -> Result[Tensor[int64], str]` | One integer tensor of a file. |
 
 The error is a message that names the file and what is wrong with it. A
 tensor the file stores with no axes loads with shape `[1]`. `save`
-writes a `Tensor[float16]` as the format's `F16`, two bytes an element.
+writes a `Tensor[float16]` as the format's `F16` and a
+`Tensor[bfloat16]` as its `BF16`, two bytes an element.
 
 ## When the Work Runs
 
@@ -32784,8 +32800,9 @@ On a GPU device these run on the GPU:
 - conversions from an integer dtype to a float dtype, and from `int32` to
   `int64`
 
-A float tensor is `float32` on Metal and `float16`, `float32` or
-`float64` on CUDA. `index_add` on a `float16` tensor runs on the CPU.
+A float tensor is `float32` on Metal and `float16`, `bfloat16`, `float32`
+or `float64` on CUDA. `index_add` on a 16-bit float tensor runs on the
+CPU.
 
 An attention splits `[batch, length, width]` rows into heads with a
 `reshape` and a `permute`. On CUDA the products of the attention read
@@ -32816,6 +32833,60 @@ in `cuda-kernels` under `~/.cache/aura` (or under `AURA_CACHE_DIR` when
 it is set), so a later run of the program does not compile them again.
 The directory can be deleted at any time.
 
+## Running Language Models
+
+These functions run a language model that serves many texts at once. The
+texts share one cache of keys and values, and each step reads tokens from any
+mix of them. The [inference example](https://github.com/johnolafenwa/Aura/tree/main/examples/packages/inference)
+runs Qwen3 and Llama models with them.
+
+| Function | Meaning |
+| --- | --- |
+| `page_table(rows, positions, pages, pages_per_row, page_tokens, page_count, device) -> Result[PageTable, str]` | Where the tokens of a step belong. Token `i` is at place `positions[i]` of the text in row `rows[i]`. `pages` lists the pages of each row in order, with -1 past the end. |
+| `write_pages(cache, values, table)` | The cache with the `[tokens, heads, width]` entries `values` in their places. A cache has the shape `[pages, heads, page_tokens, width]`. |
+| `paged_attention(query, keys, values, table)` | The attention of each token over its own text, up to and including itself. |
+| `rotary_rates(width, base)` | The usual rates of rotary positions, `width / 2` of them. |
+| `rotary_table(rates, count, device) -> RotaryTable` | The angles of positions below `count`. |
+| `RotaryTable.rotate(x, positions)` | The `[tokens, heads, width]` vectors of `x` turned by their positions. |
+| `sample(scores, limits, choices)` | One token for each row of `scores`. |
+| `start(tensors)` | Starts the work of the tensors and does not wait for it. |
+| `compiled_plans() -> int64` | How many pieces of work the program has made kernels for. |
+
+A text may hold its pages in any order, and several texts may read the same
+page, for example when they begin with the same words. A token with row -1
+fills a step up to a fixed size: it writes nothing and gives zeros. The
+kernels depend on the number of tokens in a step and not on whose they are,
+so a server compiles a few sizes before its first request and none later.
+
+`write_pages` gives a new cache and leaves the old one as it was. When nothing
+else holds the old cache, a CUDA device writes into its memory and copies
+nothing. So move the cache in, and keep only the result:
+
+```aura fragment
+keys = write_pages(keys, new_keys, table)
+values = write_pages(values, new_values, table)
+mixed = paged_attention(query, keys, values, table)
+```
+
+A cache may have fewer heads than the queries. Each of its heads then serves
+the same number of query heads.
+
+`sample` takes a temperature and a top-p for each row in `limits`, a
+`[rows, 2]` tensor, and a top-k, a seed and a place in the text in `choices`,
+a `[rows, 3]` tensor. A temperature of zero takes the best token. Top-k keeps
+that many of the best tokens, or all of them when it is zero. Top-p then
+keeps the best tokens whose chances add up to it. The same scores, seed and
+place give the same token on every device, whatever the other rows hold.
+
+`start` lets a program prepare its next step while a CUDA device runs this
+one. The next step can use a tensor of the running one, such as the tokens it
+picks. Reading a started tensor waits for that tensor and not for work that
+was started after it. On the CPU and Metal devices the work is done when
+`start` returns.
+
+The paged operations and `sample` run on CUDA and on the CPU. A Metal tensor
+computes them on the CPU.
+
 ## Results Across Devices
 
 | Operation | GPU result compared with the CPU device |
@@ -32824,10 +32895,11 @@ The directory can be deleted at any time.
 | `+`, `-`, `*`, `/`, `sqrt`, `abs`, `minimum`, `maximum`, `min`, `max` on `float32` | Equal. |
 | `sum`, `mean`, `matmul` | Within a few units in the last place. The GPU adds in a different order. |
 | `exp`, `log`, `sin`, `cos`, `pow`, `tanh`, `sigmoid`, `erf`, `randn` | Within a few units in the last place. |
-| `slice`, `index_select`, `cat`, `expand`, `argmax`, `argmin`, `rand` | Equal. |
-| `+`, `-`, `*`, `/`, `sqrt` and the conversions on `float16` | Equal. |
-| `sum`, `mean` and the functions on `float16` | Within a few half-precision steps. |
-| `matmul` on `float16` | Close. Both devices add the terms of a product in `float32` and round the sum once. |
+| `slice`, `index_select`, `cat`, `expand`, `argmax`, `argmin`, `rand`, `write_pages`, `sample` | Equal. |
+| `paged_attention` | Within a few units in the last place. |
+| `+`, `-`, `*`, `/`, `sqrt` and the conversions on `float16` and `bfloat16` | Equal. |
+| `sum`, `mean` and the functions on `float16` and `bfloat16` | Within a few steps of the dtype. |
+| `matmul` on `float16` and `bfloat16` | Close. Both devices add the terms of a product in `float32` and round the sum once. |
 | `index_add` | Within a few units in the last place. The GPU adds in a different order, and the order can differ from one run to the next. |
 
 The test suite checks these on a machine with a GPU. The hosted CI
@@ -32850,9 +32922,8 @@ CI run.
 - Convolution and pooling take square kernels over two dimensions, with
   one stride and one padding for both. There is no dilation, no groups,
   and no one- or three-dimensional form.
-- No `float16` number, array, layer or optimizer: `float16` is a
-  tensor dtype for inference. No `bfloat16` tensors: a `bfloat16` file
-  loads as `float32` or `float16`.
+- No `float16` or `bfloat16` number, array, layer or optimizer: both are
+  tensor dtypes for inference.
 - One GPU. A tensor does not span devices or machines.
 - No way yet to write your own GPU operation. That is the planned kernel
   layer, which will work on these same tensors without copying them.
@@ -33543,7 +33614,7 @@ nothing about its result.
 
 ### Library Functions Written in Aura
 
-122 library functions in 16 modules.
+132 library functions in 16 modules.
 
 ::: details collections: 23
 
@@ -33703,7 +33774,7 @@ nothing about its result.
 
 :::
 
-::: details tensor: 42
+::: details tensor: 52
 
 | Function | Why it is trusted |
 | --- | --- |
@@ -33718,11 +33789,14 @@ nothing about its result.
 | `Tensor.to_int32` | the host operation gives every element converted, in the same shape |
 | `Tensor.to_int64` | the host operation gives every element converted, in the same shape |
 | `Tensor.to_float16` | the host operation gives every element converted, in the same shape |
+| `Tensor.to_bfloat16` | the host operation gives every element converted, in the same shape |
 | `Tensor.to_float32` | the host operation gives every element converted, in the same shape |
 | `Tensor.to_float64` | the host operation gives every element converted, in the same shape |
+| `compiled_plans` | the host counts the plans the CUDA device has compiled |
 | `weight_names` | the host reads the file; each error it gives is a formatted message naming the file or tensor, never empty |
 | `load_float32` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
 | `load_float16` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
+| `load_bfloat16` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
 | `load_int64` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
 | `Linear.__init__` | `in_features as float64` is exact only up to 2^53 (and at some larger values), which the verifier cannot bound; that conversion check stays at run time, and the division is by `sqrt(in_features) >= 1` |
 | `Linear.forward` | `weight` is the `[in_features, out_features]` matrix `__init__` makes, and a parameter keeps its shape; only a `weight` field replaced by hand with a tensor of fewer axes fails the index check, which stays at run time. The result is reshaped to the shape of `x` with a new last axis |
@@ -33730,6 +33804,13 @@ nothing about its result.
 | `dropout` | `rand` of the shape of `x` compared with one element has the shape of `x`, as has `x / (1 - p)`, and `where` broadcasts them with one element; the verifier does not model the shapes of tensor parameters inside module `tensor` |
 | `linear` | the result is reshaped to the shape of `x` with the last axis replaced by `weight.shape()[1]`, which has no `-1` since no dimension is negative; the verifier does not model the shapes of tensor parameters inside module `tensor`, so the index checks stay at run time |
 | `layer_norm` | every step broadcasts `x` with tensors that keep its rank or with `weight` and `bias`, so the result has at least the axes of `x`; the host steps that widen a `float16` tensor and narrow the result keep the shape, and the verifier does not model them |
+| `rms_norm` | every step broadcasts `x` with tensors that keep its rank or with `weight`, so the result has at least the axes of `x`; the host steps that widen a 16-bit float tensor and narrow the result keep the shape, and the verifier does not model them |
+| `RotaryTable.rotate` | `index_select` gives a row of the table for each position; the verifier does not model the shapes of tensors inside module `tensor` |
+| `rotary_rates` | the verifier does not model `**` on floats; a base above zero and an exponent from -1 to 0 give a finite number |
+| `rotary_table` | a position below 2^24 times a rate of at most a million is finite, as `math.cos` and `math.sin` ask; the solver does not decide products of floats in time |
+| `write_pages` | the host gives a cache of the same shape |
+| `paged_attention` | the host gives one vector for each query |
+| `sample` | the host gives one token for each row of `scores` |
 | `scaled_dot_product_attention` | `shape[rank - 1] as float64` is exact only up to 2^53, and a last axis of length zero makes the scale divide by zero; the verifier cannot bound the host's dimensions, so those checks stay at run time. The result is a product with `value`, so a matrix `value` gives its last axis |
 | `MultiheadAttention.split` | `x` comes from a `Linear` layer applied to the `[batch, length, width]` input, so it has three axes; a tensor with fewer fails the index check, which stays at run time |
 | `MultiheadAttention.forward` | `split` gives tensors of four axes, which meet the `requires` of `scaled_dot_product_attention`; the verifier does not model the shapes of tensors inside module `tensor`, so that check stays at run time. The output layer keeps the rank of `x` |
@@ -80082,9 +80163,17 @@ ms in Aura and 369 to 372 in PyTorch. Converting the weights with
 `to_float16()` and running the model through `tensor.linear`,
 `tensor.layer_norm` and `tensor.scaled_dot_product_attention` brings
 that to 100 ms, against PyTorch's 126, and the model names the same
-tokens. Not every program is ahead. Writing text one token at a time is
-about twice as slow as PyTorch, and training a character model like
-Chapter 24's at a larger size is 1.2 times slower.
+tokens. Not every program is ahead. Writing text one token at a time by
+running the whole text again is about twice as slow as PyTorch, and
+training a character model like Chapter 24's at a larger size is 1.2
+times slower.
+
+Programs that serve a language model keep the keys and values of the
+tokens they have read, so each new token costs one row and not the
+whole text. The manual's
+[Running Language Models](/manual/tensors#running-language-models) lists
+the functions for that, and `examples/packages/inference` runs published
+models with them.
 
 The CPU device is a different story, and you have felt it in the last two
 chapters. It is the reference for what every operation means. It runs one
