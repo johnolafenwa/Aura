@@ -32,6 +32,14 @@ in this file.
 - `aura build` no longer compiles functions of an imported module that the
   program never reaches. A program that imports `tensor` builds in about half
   the time.
+- `json.encode` of a class or enum with a derived codec writes the document in
+  one pass. Encoding records and writing them as text takes less than half the
+  time.
+- An inner loop over a list in a class element, such as `for w in
+  window.weights`, no longer copies the list at every step.
+- A branch that tests a field through a view of a list element, such as `if
+  slot.marked` after `view mut slot = self.slots[i]`, reads and changes the
+  element where it lies.
 - Tuples of numbers and booleans are kept unboxed in lists, class fields,
   parameters and returns, as copy classes are.
 - `sort` with `key=` or `compare=`, trait methods on a list of several classes,

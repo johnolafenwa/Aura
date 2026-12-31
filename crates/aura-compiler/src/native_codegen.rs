@@ -4005,6 +4005,8 @@ impl<'a> NativeCodegen<'a> {
             pushed_str_view: None,
             lent_temps: HashMap::new(),
             read_only_field_lends: classes::read_only_field_lends(function, &field_lend_temps),
+            element_field_reads: elements::field_lends_only_read(function, &field_lend_temps),
+            element_field_copies: HashMap::new(),
             field_lend_temps,
             field_lends: HashMap::new(),
             record_lends: HashMap::new(),
@@ -6000,6 +6002,12 @@ struct FunctionCompiler<'a> {
     /// The field lend temporaries whose one operation only reads the list.
     /// See `classes::read_only_field_lends`.
     read_only_field_lends: HashSet<String>,
+    /// The field lend temporaries whose one operation only reads a list,
+    /// scalars or not. See `elements::field_lends_only_read`.
+    element_field_reads: HashSet<String>,
+    /// The lends in progress of a lent element's field that read it where
+    /// it lies, each with the copy its runtime path made, or null.
+    element_field_copies: HashMap<String, Var>,
     /// The field lends in progress that lent a box as it is, by temporary.
     field_lends: HashMap<String, classes::FieldLend>,
     /// The lends of a plain record to a method call in progress that read
@@ -8459,7 +8467,20 @@ impl<'a> FunctionCompiler<'a> {
                     self.release_root(place)?;
                 }
             }
-            // A part of a lent element is copied, since the element's box
+            // A list in a lent element that the lend only reads is read where
+            // it lies.
+            Instruction::Lend { place, temp, .. }
+                if self.element_field_reads.contains(temp)
+                    && self
+                        .lent_elements
+                        .contains_key(place.split('.').next().unwrap_or(place)) =>
+            {
+                self.lend_element_field(place, temp)?;
+            }
+            Instruction::EndLend { temp, .. } if self.element_field_copies.contains_key(temp) => {
+                self.end_element_field_lend(temp)?;
+            }
+            // Any other part of a lent element is copied, since the element's box
             // belongs to its list, and the copy is released at the end.
             Instruction::Lend { place, temp, .. }
                 if self
@@ -9553,6 +9574,42 @@ impl<'a> FunctionCompiler<'a> {
         let loaded = loaded?;
         let copy = self.builder.use_var(copy);
         Ok((loaded, copy))
+    }
+
+    /// Lends `place`, a list in a field of a lent element, to `temp` for
+    /// one operation that only reads it. Nothing between the lend and its
+    /// end can reach the element, so its box keeps the field.
+    fn lend_element_field(&mut self, place: &str, temp: &str) -> std::result::Result<(), String> {
+        let ty = self.local_type(temp)?;
+        let (loaded, copy) = self.load_borrowed_field(&Operand::Place(place.to_string()), &ty)?;
+        let word = loaded.values[0];
+        // A read that lent nothing hands over a value of its own, or one
+        // that something else keeps.
+        let copy = if self.temporary_owns_opaque(&loaded) {
+            self.clear_temporary_opaque_owned(&loaded);
+            word
+        } else {
+            copy
+        };
+        self.lent_temps.insert(temp.to_string(), false);
+        let temp_var = self.local_vars(temp)?[0];
+        self.builder.def_var(temp_var, word);
+        let kept = self.declare_word_var();
+        self.builder.def_var(kept, copy);
+        self.element_field_copies.insert(temp.to_string(), kept);
+        Ok(())
+    }
+
+    fn end_element_field_lend(&mut self, temp: &str) -> std::result::Result<(), String> {
+        let Some(copy) = self.element_field_copies.remove(temp) else {
+            return Ok(());
+        };
+        let temp_var = self.local_vars(temp)?[0];
+        let zero = self.builder.iconst(types::I64, 0);
+        self.builder.def_var(temp_var, zero);
+        let copy = self.builder.use_var(copy);
+        self.release_opaque_handle(copy);
+        Ok(())
     }
 
     /// Takes the next variable for the copy a borrowed field read makes on

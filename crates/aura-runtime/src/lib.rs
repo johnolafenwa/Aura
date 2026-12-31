@@ -63,6 +63,7 @@ pub mod image_codec;
 pub mod json_codec;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod json_tape;
+pub mod json_typed_encode;
 pub mod json_typed_parts;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod list_elements;

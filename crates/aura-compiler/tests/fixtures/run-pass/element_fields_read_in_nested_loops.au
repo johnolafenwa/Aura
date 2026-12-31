@@ -1,0 +1,92 @@
+# An inner loop over a list in a class element reads the list where the
+# element keeps it, whatever the list holds and however the element is held.
+class Point:
+    x: int64
+    label: str
+
+
+class Window:
+    first: int64
+    weights: list[float32]
+    names: list[str]
+    points: list[Point]
+
+
+def windows(count: int64) -> list[Window]:
+    mut result: list[Window] = []
+    for index in range(count):
+        mut weights: list[float32] = []
+        mut names: list[str] = []
+        mut points: list[Point] = []
+        for step in range(index + 1):
+            weights.append(0.5)
+            names.append(f"a name that is long enough for the heap {index}.{step}")
+            points.append(Point(x=step, label=f"p{step}"))
+        result.append(Window(first=index, weights=weights, names=names, points=points))
+    return result
+
+
+def total(windows: list[Window]) -> float32:
+    mut sum: float32 = 0.0
+    for window in windows:
+        for repeat in range(2):
+            for offset, weight in enumerate(window.weights):
+                sum += weight * ((window.first + offset + repeat) as float32)
+        for weight in window.weights:
+            sum += weight
+    return sum
+
+
+def lengths(windows: list[Window]) -> int64:
+    mut sum = 0
+    for window in windows:
+        for name in window.names:
+            sum += name.byte_len()
+        for index, name in enumerate(window.names):
+            sum += index * name.byte_len()
+    return sum
+
+
+def held(windows: list[Window]) -> list[str]:
+    # Each element read outlives the loop's step.
+    mut kept: list[str] = []
+    mut last = "none"
+    for window in windows:
+        for name in window.names:
+            last = name.clone()
+        kept.append(last.clone())
+    return kept
+
+
+def far(windows: list[Window]) -> int64:
+    mut best = 0
+    for window in windows:
+        for point in window.points:
+            if point.x * point.label.len() > best:
+                best = point.x * point.label.len()
+    return best
+
+
+def grow(windows: mut list[Window]) -> int64:
+    # The outer list changes while the inner loop walks a list of one of its
+    # elements.
+    mut seen = 0
+    for turn in range(3):
+        window = windows[turn].weights.copy()
+        for weight in window:
+            seen += 1
+            windows[turn].weights.append(weight)
+    return seen
+
+
+def main():
+    mut all = windows(6)
+    print(total(all))
+    print(lengths(all))
+    for name in held(all):
+        print(name)
+    print(far(all))
+    print(grow(all))
+    print(total(all))
+    print(f"{all[0].weights.len()} {all[2].weights.len()} {all[5].weights.len()}")
+    print(f"{windows(0).len()} {total([])}")

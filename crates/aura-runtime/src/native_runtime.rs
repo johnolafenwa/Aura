@@ -4697,6 +4697,10 @@ pub const DYNAMIC_HOST_ABI: &[DynamicHostAbi] = &[
         params: &[owned("value")],
     },
     DynamicHostAbi {
+        name: crate::json_typed_encode::ENCODED,
+        params: &[borrowed("value"), borrowed("shape")],
+    },
+    DynamicHostAbi {
         name: crate::json_typed_parts::TYPED_PARTS,
         params: &[borrowed("value"), borrowed("shape")],
     },
@@ -5792,6 +5796,15 @@ fn direct_json_into_array(args: &DirectHostArgBuffer) -> std::result::Result<Val
             None => optional_absent(member),
         },
     )
+}
+
+fn direct_json_encoded(args: &DirectHostArgBuffer) -> std::result::Result<Value, Diagnostic> {
+    let name = crate::json_typed_encode::ENCODED;
+    args.with_borrow(name, 0, |value| {
+        args.with_borrow(name, 1, |shape| {
+            crate::json_typed_encode::encoded_value(value, shape)
+        })
+    })
 }
 
 fn direct_json_typed_parts(args: &DirectHostArgBuffer) -> std::result::Result<Value, Diagnostic> {
@@ -24516,6 +24529,7 @@ host_builtin_entries! {
     borrowed "json::into_string" => aura_host_json_into_string(direct_json_into_string);
     borrowed "json::into_array" => aura_host_json_into_array(direct_json_into_array);
     borrowed "json::into_object" => aura_host_json_into_object(direct_json_into_object);
+    borrowed "json::__aura_encoded" => aura_host_json_encoded(direct_json_encoded);
     borrowed "json::__aura_typed_parts" => aura_host_json_typed_parts(direct_json_typed_parts);
     borrowed "bytes::hex_encode" => aura_host_bytes_hex_encode(|args| direct_bytes_unary("bytes::hex_encode", args, host_builtins::host_bytes_hex_encode_ref));
     borrowed "bytes::hex_decode" => aura_host_bytes_hex_decode(|args| direct_bytes_unary("bytes::hex_decode", args, host_builtins::host_bytes_hex_decode_ref));

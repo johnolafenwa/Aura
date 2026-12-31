@@ -252,6 +252,35 @@ fn only_reads_list(instruction: &Instruction, list: &str) -> bool {
     }
 }
 
+/// The temporaries of `temps` (see `classes::field_lend_temps`) that hold
+/// a list their one operation only reads. Such a lend of a field of a lent
+/// element needs no copy: the field's box stays where it is until the lend
+/// ends.
+pub(super) fn field_lends_only_read(
+    function: &MirFunction,
+    temps: &HashSet<String>,
+) -> HashSet<String> {
+    let mut read = HashSet::new();
+    for block in &function.blocks {
+        for (index, instruction) in block.instructions.iter().enumerate() {
+            let Instruction::Lend { temp, .. } = instruction else {
+                continue;
+            };
+            let only_read = temps.contains(temp)
+                && block.instructions[index + 1..]
+                    .iter()
+                    .take_while(|later| {
+                        !matches!(later, Instruction::EndLend { temp: ended, .. } if ended == temp)
+                    })
+                    .all(|later| only_reads_list(later, temp));
+            if only_read {
+                read.insert(temp.clone());
+            }
+        }
+    }
+    read
+}
+
 /// The roots `instruction` names, as targets, operands, or places it reads.
 fn mentioned_roots(instruction: &Instruction) -> HashSet<&str> {
     let mut mentions = Vec::new();
