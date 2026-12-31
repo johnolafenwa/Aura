@@ -848,6 +848,38 @@ impl TypedFields {
         }
     }
 
+    /// Puts `stored` in the place the field path `segments` reaches through
+    /// classes and tuples held inline, or moves its value out when `stored`
+    /// is `None`, and returns the value the place held: `Unit` when a store
+    /// drops it. A place held inline that is moved out stays zeroed until a
+    /// store fills it, so nothing reads the instances around it as a value
+    /// meanwhile. A box stays in its slot. `stored` comes back when the path
+    /// leaves the block.
+    pub fn exchange_path(
+        &mut self,
+        segments: &[&str],
+        stored: Option<Value>,
+    ) -> Result<Result<Value, String>, Option<Value>> {
+        let Some(place) = self.path_place(segments) else {
+            return Err(stored);
+        };
+        let held = if self.is_box(place) && self.is_present(place) {
+            self.edit(place, |held| {
+                std::mem::replace(held, stored.unwrap_or(Value::Unit))
+            })
+        } else if let Some(value) = stored {
+            self.set(place, value).map(|()| Value::Unit)
+        } else {
+            self.take(place).ok_or_else(|| {
+                format!(
+                    "a field of class `{}` was used after it moved out",
+                    self.layout.class_name
+                )
+            })
+        };
+        Ok(held)
+    }
+
     /// The fields as a map, which [`Self::from_map`] turns back.
     pub fn into_map(self) -> BTreeMap<String, Value> {
         let mut this = std::mem::ManuallyDrop::new(self);
