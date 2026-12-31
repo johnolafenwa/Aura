@@ -113,6 +113,12 @@ impl<'a> Exec<'a> {
         false
     }
 
+    /// Whether a value of type `ty` is or holds an object that keeps the
+    /// invariants of its class across a function boundary.
+    pub(super) fn may_hold_objects(&self, ty: &Type) -> bool {
+        self.holds_objects(ty, TYPE_SEARCH_DEPTH)
+    }
+
     fn has_invariant(&self, class: &str) -> bool {
         self.cx
             .class_invariant(class)
@@ -365,6 +371,15 @@ impl<'a> Exec<'a> {
             }
         }
         self.erasing = erasing;
+    }
+
+    /// Proves the invariants of each object inside `value`, an object of
+    /// `class` that becomes a trait object. A generic class has no guarded
+    /// method, so its fields need no type arguments here.
+    pub(super) fn prove_held_objects(&mut self, state: &State, class: &str, value: &Val) {
+        let ty = Type::Named(class.to_string(), Vec::new());
+        let place = "in the value a trait object takes";
+        self.prove_inner_invariants(state, &ty, value, class, place, self.span);
     }
 
     /// Assumes the invariants of each object inside `value`.

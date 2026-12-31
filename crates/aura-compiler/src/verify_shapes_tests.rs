@@ -1393,4 +1393,96 @@ def main():
         assert!(kept.is_proved(), "{kept:#?}");
         assert!(!wrong.is_proved(), "{wrong:#?}");
     }
+
+// ----- Objects inside a value nothing is proved of -----------------------
+
+const COUNTER: &str = r#"
+class Counter:
+    count: int64
+    invariant self.count >= 0
+
+    public def read(self) -> int64:
+        ensures result >= 0
+        return self.count
+
+    public def bump(mut self):
+        requires self.count < 1000
+        self.count += 1
+
+    def raw(mut self, n: int64):
+        self.count = n
+"#;
+
+#[test]
+fn a_function_value_that_takes_objects_inside_a_value_is_not_proved() {
+    let Some(report) = verify(&format!(
+        r#"{COUNTER}
+def first(xs: list[Counter]) -> int64:
+    requires len(xs) > 0
+    ensures result >= 0
+    return xs[0].count
+
+def count(xs: list[Counter]) -> int64:
+    ensures result >= 0
+    return xs[0].count if len(xs) > 0 else 0
+
+def none(xs: list[Counter]) -> int64:
+    ensures result >= 0
+    return 0
+
+def pick(all: bool) -> def(list[Counter]) -> int64:
+    return count if all else none
+
+def main() -> int32:
+    f = pick(true)
+    mut c = Counter(count=1)
+    c.count = -7
+    print(f([c]))
+    return 0
+"#
+    )) else {
+        return;
+    };
+    assert!(!report.is_proved(), "{report:#?}");
+}
+
+#[test]
+fn a_trait_object_proves_the_objects_inside_what_it_takes() {
+    let program = |count: i64| {
+        format!(
+            r#"{COUNTER}
+trait Go:
+    def go(self) -> int64
+
+class Holder:
+    counter: Counter
+    n: int64
+    invariant self.n >= 0
+
+impl Go for Holder:
+    def go(self) -> int64:
+        ensures result >= 0
+        return self.counter.count
+
+def run(g: dyn Go) -> int64:
+    return g.go()
+
+def main() -> int32:
+    mut h = Holder(counter=Counter(count=1), n=1)
+    h.counter.count = {count}
+    gs: list[dyn Go] = [h]
+    print(run(gs[0]))
+    return 0
+"#
+        )
+    };
+    assert_proved(&program(4));
+    let Some(report) = verify(&program(-9)) else {
+        return;
+    };
+    assert_eq!(
+        open_messages(&report),
+        ["class invariant holds for `Holder.counter` in the value a trait object takes: `self.count >= 0`"],
+        "{report:#?}"
+    );
 }

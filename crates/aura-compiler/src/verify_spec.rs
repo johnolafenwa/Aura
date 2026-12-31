@@ -708,8 +708,9 @@ impl Exec<'_> {
     }
 
     /// A value that becomes a trait object holds its class invariant when
-    /// a trait implementation method of its class assumes it: a call on
-    /// the object proves nothing about what it holds.
+    /// a trait implementation method of its class assumes it, and so do
+    /// the objects inside it: a call on the object proves nothing about
+    /// what it holds.
     pub(super) fn prove_held_invariant(&mut self, state: &State, value: &Val) {
         let Val::Record(class, _) = value else {
             return;
@@ -717,6 +718,7 @@ impl Exec<'_> {
         if !self.cx.guards_class(class) {
             return;
         }
+        self.prove_held_objects(state, class, value);
         let (inv_module, clauses) = self.record_invariant(value).expect("a guarded class");
         let env: Env = [("self".to_string(), value.clone())].into();
         let erasing = self.erasing;

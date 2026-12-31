@@ -1981,11 +1981,12 @@ impl<'a> Exec<'a> {
             );
             self.library_call = library_call;
         }
+        // A `None | Account` or a `list[Account]` holds objects as well.
         let has_param_invariant = self.guarded_invariant(name).is_some()
             || self.cx.function(name).is_some_and(|func| {
-                func.params.iter().any(|param| {
-                    matches!(&param.ty, Type::Named(class, _) if self.cx.class_invariant(class).is_some_and(|(_, clauses)| !clauses.is_empty()))
-                })
+                func.params
+                    .iter()
+                    .any(|param| self.may_hold_objects(&param.ty))
             });
         if has_param_invariant {
             let span = self.span;
