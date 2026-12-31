@@ -386,3 +386,26 @@ def main():
             Instruction::BeginElementLoan { selector: Operand::Place(place), .. } if place == *key
         )));
 }
+
+/// The marker of a debug build's match arm does not hide the second read
+/// of the key.
+#[test]
+fn a_debug_build_keeps_the_same_tested_keys() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/run-pass/dict_str_keys_lent_from_a_list.au");
+    let reads = |module: crate::mir::MirModule| {
+        module
+            .functions
+            .iter()
+            .find(|function| function.name == "count_views")
+            .expect("the function lowers")
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .filter(|instruction| matches!(instruction, crate::mir::Instruction::ReadLoan { .. }))
+            .count()
+    };
+    let normal = crate::lower_path_to_mir(&path).expect("the fixture lowers");
+    let debug = crate::lower_path_to_mir_with_source_locations(&path).expect("the fixture lowers");
+    assert_eq!(reads(debug), reads(normal));
+}
