@@ -1,0 +1,6 @@
+public class Big:
+    public n: int64
+
+public def serve(app: own Big, names: Queue[str]) -> Result[int64, str]:
+    _ = names.put(f"{app.n}")
+    return Result.Ok(app.n)

@@ -96,6 +96,32 @@ mutable view `shelf` is refused beside `box`, a view of `shelf.boxes[1]`. The
 message advised the view the program already used. It now names `box` and says
 to take a view of each part.
 
+## The First Large Machine Learning Applications
+
+Eight reports. One, a narrowed field passed to a `mut` parameter, already
+worked. The others, with what they had in common:
+
+- **Names in an imported module.** Four faults, all from lowering an imported
+  module with something of the entry file. The type of a narrowed local kept
+  its short name. The prelude's `Result` methods were missing unless the entry
+  file used them too. A function passed to `group.start` was looked up in the
+  entry file first. A function of the entry file named `enumerate` or `zip`
+  hid the builtin one from every module, which nobody had reported.
+- **`value = change.value` inside `for change in edits`.** The build moved the
+  field out of an element the list keeps. It failed for every field that is
+  not a copy, and with `enumerate`, `zip` and unpacked pairs. The local now
+  shares the field, as it does for a parameter.
+- **A proved value used in a loop with a `match`.** Lowering emits an edge for
+  "no arm matched" even when the arms cover every variant. The ownership pass
+  leaves that edge out and the loan validator followed it, to a loop where the
+  value had been released. Both now leave it out.
+- **`total(sources[0].map[0:4])`.** The mapping's handle was read at the place
+  `sources.0.map`, which names a tuple position. The element is now lent for
+  the read, also from a dictionary.
+- **A local `metrics.au`.** The standard library wins over a local file with
+  the same name. That stays, and the error for a name the standard module
+  lacks now says that the file was not read.
+
 ## The Build That Did Not End
 
 LLVM inlines a function the compiler marked at every call, whatever its size,

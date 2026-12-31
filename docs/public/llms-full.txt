@@ -26522,6 +26522,12 @@ An import path maps to a `.au` file below the selected source root. Import
 traversal cannot escape that root, including through canonicalized filesystem
 paths. Cyclic source imports are rejected.
 
+A standard library module wins over a local file of the same name. With a
+`src/metrics.au` in the package, `import metrics` still means the standard
+library's `metrics`, and the file can't be imported. When a program uses a name
+that the standard module lacks, the error says that the file was not read. Give
+the file another name.
+
 Imported modules contribute declarations, not runtime initialization. Their
 top-level executable statements do not run on import in Aura 0.19.
 [Names And Scopes](/manual/names-and-scopes#imports) specifies visibility and

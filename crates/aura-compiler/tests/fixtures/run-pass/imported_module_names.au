@@ -1,0 +1,35 @@
+# A module that another file imports keeps its own meaning for the names it
+# uses, whatever the importing file declares or imports.
+import imported_module_names_support.loops
+import imported_module_names_support.picks
+import imported_module_names_support.tasks
+import imported_module_names_support.texts
+from imported_module_names_support.work import Big
+from imported_module_names_support.work import serve
+
+
+def enumerate(n: int64) -> int64:
+    return n + 500
+
+
+def zip(n: int64) -> int64:
+    return n + 900
+
+
+def job(n: int64) -> int64:
+    return n + 100
+
+
+def main():
+    print(imported_module_names_support.picks.describe(0))
+    print(imported_module_names_support.picks.describe(1))
+    print(imported_module_names_support.texts.text_of([104, 105]))
+    print(imported_module_names_support.texts.text_of([255]))
+    print(imported_module_names_support.tasks.run_both())
+    print(imported_module_names_support.loops.walk(["a", "bb"]))
+    print(enumerate(1) + zip(1) + job(1))
+    match serve(Big(n=1), Queue[str]()):
+        case Result.Ok(n):
+            print(n)
+        case Result.Err(reason):
+            print(reason)
