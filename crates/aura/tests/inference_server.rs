@@ -1,11 +1,36 @@
 //! Talks to the inference package's server over HTTP, with its stand-in
-//! model. The proofs of the package are checked in `packages.rs`.
+//! model. The docs workflow proves the package and runs its own tests.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
+
+fn package() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/packages/inference")
+}
+
+/// Builds a program of the package with every check in it.
+fn build(name: &str, source: &Path) -> PathBuf {
+    let binary = std::env::temp_dir().join(format!(
+        "aura-inference-{name}-{}{}",
+        std::process::id(),
+        std::env::consts::EXE_SUFFIX
+    ));
+    let built = Command::new(env!("CARGO_BIN_EXE_aura"))
+        .args(["build", "--no-verify", "-o"])
+        .arg(&binary)
+        .arg(source)
+        .output()
+        .expect("build the program");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    binary
+}
 
 struct Server {
     child: Child,
@@ -15,24 +40,7 @@ struct Server {
 
 impl Server {
     fn start() -> Self {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/packages/inference/src/main.au");
-        let binary = std::env::temp_dir().join(format!(
-            "aura-inference-server-{}{}",
-            std::process::id(),
-            std::env::consts::EXE_SUFFIX
-        ));
-        let built = Command::new(env!("CARGO_BIN_EXE_aura"))
-            .args(["build", "--no-verify", "-o"])
-            .arg(&binary)
-            .arg(&source)
-            .output()
-            .expect("build the server");
-        assert!(
-            built.status.success(),
-            "{}",
-            String::from_utf8_lossy(&built.stderr)
-        );
+        let binary = build("server", &package().join("src/main.au"));
         // Few pages and few rows, so that the build with every check in it
         // is quick enough, and requests have to wait for each other.
         let mut child = Command::new(&binary)
@@ -149,6 +157,35 @@ fn count(answer: &str, name: &str) -> i64 {
         .collect::<String>()
         .parse()
         .expect("a number")
+}
+
+#[test]
+fn the_scheduler_gives_each_request_its_own_answer() {
+    let copy = std::env::temp_dir().join(format!("aura-inference-package-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&copy);
+    for folder in ["", "src", "src/text"] {
+        std::fs::create_dir_all(copy.join(folder)).expect("a folder");
+        for file in std::fs::read_dir(package().join(folder)).expect("the package") {
+            let file = file.expect("a file").path();
+            if file.is_file() {
+                let name = file.file_name().expect("a name");
+                std::fs::copy(&file, copy.join(folder).join(name)).expect("copy a file");
+            }
+        }
+    }
+    let source = copy.join("src/check_schedule.au");
+    std::fs::write(&source, include_str!("fixtures/inference_schedule.au")).expect("the program");
+    let binary = build("schedule", &source);
+    let ran = Command::new(&binary).output().expect("run the program");
+    let _ = std::fs::remove_file(&binary);
+    let _ = std::fs::remove_dir_all(&copy);
+    let printed = String::from_utf8_lossy(&ran.stdout);
+    assert_eq!(
+        printed.trim(),
+        "every answer is right",
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
 }
 
 #[test]

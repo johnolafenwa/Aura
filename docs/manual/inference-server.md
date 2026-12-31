@@ -11,6 +11,17 @@ aura build -o inference examples/packages/inference/src/main.au
 ./inference serve --model Qwen3-8B --port 8000 --max-requests 64
 ```
 
+The first build proves the whole server, which takes about 8 minutes on four
+cores. Later builds read the proof cache. Look for this line at the end:
+
+```text
+aura: 2027 checks proved and removed (446 bounds, 817 arithmetic, 764 assertion)
+```
+
+The server is meant to run without those checks. They read the whole page table
+at every step, so with them a step can take a second or more. They stay in when
+you build with `--no-verify` or when the build finds no [Z3](/manual/verification).
+
 The folder holds a model as Hugging Face publishes it: `config.json`,
 `tokenizer.json` and the `safetensors` files. Without a GPU or a model, try
 the server with a model that answers random letters:
@@ -33,6 +44,10 @@ the server with a model that answers random letters:
 | `--no-share` | Do not share the pages of equal prompt openings | shared |
 | `--stand-in` | Use a model of random letters | off |
 | `--step-ms <n>` | How long a step of the stand-in takes | 5 |
+
+Give the cache enough pages: a request needs one for each 16 tokens of its
+prompt and answer. 128 requests of 768 tokens need `--pages 6144`. With fewer,
+requests wait for each other.
 
 The server has no TLS and no access control. Keep it on the local address, or
 put a proxy in front of it.
@@ -94,8 +109,9 @@ and starts again later. Its client sees a pause and no change in the answer.
 
 It does not prove that the answers are right. Tests compare the answers of
 random mixed requests with the answer each gives alone. The kernels on the
-GPU are trusted. So is the loading of a model and the step from text to
-tokens at the server. Each such function carries `@trusted` with the reason.
+GPU are trusted. So are the functions that build the model from its layers,
+because the verifier does not follow every tensor shape. Each one carries
+`@trusted` with the reason.
 
 ## Limits
 

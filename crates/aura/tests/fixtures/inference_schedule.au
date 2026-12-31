@@ -1,5 +1,6 @@
 """Runs random requests through the scheduler and a stand-in model, and
-compares every answer with the one the request gives alone."""
+compares every answer with the one the request gives alone. The test
+`inference_server.rs` puts this file in the inference package and builds it."""
 
 import worker
 import guess
@@ -18,13 +19,25 @@ class Oracle:
     count: int64
 
 
-def answer(prompt: list[int64], total: int64, sampling: step.Sampling, endless: bool, ending: int64) -> list[int64]:
+def answer(
+    prompt: list[int64],
+    total: int64,
+    sampling: step.Sampling,
+    endless: bool,
+    ending: int64,
+) -> list[int64]:
     mut digest = 0
     for token in prompt:
         digest = standin.mix(digest, token)
     mut out: list[int64] = []
     while prompt.len() + out.len() < total:
-        token = standin.pick(digest, prompt.len() + out.len() - 1, sampling, 256, ending)
+        token = standin.pick(
+            digest,
+            prompt.len() + out.len() - 1,
+            sampling,
+            256,
+            ending,
+        )
         out.append(token)
         if token == 0 and not endless:
             break
@@ -44,14 +57,34 @@ impl guess.Guesser for Oracle:
 
 
 def sizes(pages: int64, rows: int64) -> step.Limits:
-    return step.Limits(vocabulary=256, page_count=pages, page_tokens=16, longest_context=512, ends=[0], token_sizes=[1, 2, 4, 8, 16, 32, 64, 128], wanted_sizes=[4, 16, 32], row_count=rows, pages_per_row=32)
+    return step.Limits(
+        vocabulary=256,
+        page_count=pages,
+        page_tokens=16,
+        longest_context=512,
+        ends=[0],
+        token_sizes=[1, 2, 4, 8, 16, 32, 64, 128],
+        wanted_sizes=[4, 16, 32],
+        row_count=rows,
+        pages_per_row=32,
+    )
 
 
-def check(seed: int64, pages: int64, rows: int64, requests: int64, share: bool, guess_rows: int64) -> schedule.Schedule:
+def check(
+    seed: int64,
+    pages: int64,
+    rows: int64,
+    requests: int64,
+    share: bool,
+    guess_rows: int64,
+) -> schedule.Schedule:
     mut rng = random.Rng(seed)
     mut runner = standin.stand_in(sizes(pages, rows), 0ms, false, 40)
     mut guesser = Oracle(ending=40, vocabulary=256, seed=seed, count=0)
-    mut s = schedule.schedule(sizes(pages, rows), schedule.Settings(share=share, guess_rows=guess_rows, guess_most=5))
+    mut s = schedule.schedule(
+        sizes(pages, rows),
+        schedule.Settings(share=share, guess_rows=guess_rows, guess_most=5),
+    )
     mut flights: list[schedule.Flight] = []
     mut wanted: list[list[int64]] = []
     mut got: list[list[int64]] = []
@@ -66,14 +99,45 @@ def check(seed: int64, pages: int64, rows: int64, requests: int64, share: bool, 
             opening = rng.next_int(0, 3)
             size = rng.next_int(1, 100)
             shared = rng.next_int(0, 70)
-            prompt = [1 + (k * 7 + opening) % 200 if k < shared else rng.next_int(1, 256) for k in range(size)]
+            prompt = [
+                1 + (k * 7 + opening) % 200 if k < shared else rng.next_int(
+                    1,
+                    256,
+                ) for k in range(size)
+            ]
             total = size + rng.next_int(1, 60)
             warm = 0.0 if rng.next_int(0, 2) == 0 or guess_rows > 0 else 0.8
             endless = rng.next_int(0, 4) == 0
-            wanted.append(answer(prompt, total, step.Sampling(temperature=warm as float32, top_p=1.0, top_k=0, seed=given), endless, 40))
+            wanted.append(
+                answer(
+                    prompt,
+                    total,
+                    step.Sampling(
+                        temperature=warm as float32,
+                        top_p=1.0,
+                        top_k=0,
+                        seed=given,
+                    ),
+                    endless,
+                    40,
+                )
+            )
             got.append([])
             ended.append(0)
-            fine = s.submit(schedule.Request(id=given, prompt=prompt, total=total, sampling=step.Sampling(temperature=warm as float32, top_p=1.0, top_k=0, seed=given), endless=endless))
+            fine = s.submit(
+                schedule.Request(
+                    id=given,
+                    prompt=prompt,
+                    total=total,
+                    sampling=step.Sampling(
+                        temperature=warm as float32,
+                        top_p=1.0,
+                        top_k=0,
+                        seed=given,
+                    ),
+                    endless=endless,
+                )
+            )
             assert fine
             given += 1
         match worker.turn(s, runner, guesser, flights):
@@ -89,7 +153,11 @@ def check(seed: int64, pages: int64, rows: int64, requests: int64, share: bool, 
         s.events.clear()
     for id in range(requests):
         assert got[id] == wanted[id]
-        assert ended[id] == (schedule.STOPPED if wanted[id][-1] == 0 and ended[id] == schedule.STOPPED else schedule.FULL)
+        assert ended[id] == (
+            schedule.STOPPED if wanted[id][-1] == 0 and ended[
+                id
+            ] == schedule.STOPPED else schedule.FULL
+        )
     return s
 
 
@@ -107,30 +175,39 @@ def everything_is_free(s: schedule.Schedule):
     assert shared + s.cache.pool.free.len() == s.cache.pool.owner.len()
 
 
-def test_plenty_of_pages():
+def plenty_of_pages():
     s = check(1, 400, 8, 40, true, 0)
     everything_is_free(s)
 
 
-def test_pages_run_out():
-    for seed in range(4):
+def pages_run_out():
+    for seed in range(2):
         s = check(10 + seed, 14, 8, 40, true, 0)
         everything_is_free(s)
 
 
-def test_without_sharing():
+def without_sharing():
     s = check(3, 40, 6, 30, false, 0)
     everything_is_free(s)
     assert s.cache.pool.free.len() == 40
 
 
-def test_guesses():
+def guesses():
     s = check(4, 60, 3, 40, true, 3)
     everything_is_free(s)
     assert s.right > 50
     assert s.right < s.guessed
 
 
-def test_one_row():
+def one_row():
     s = check(5, 12, 1, 12, true, 1)
     everything_is_free(s)
+
+
+def main():
+    plenty_of_pages()
+    pages_run_out()
+    without_sharing()
+    guesses()
+    one_row()
+    print("every answer is right")

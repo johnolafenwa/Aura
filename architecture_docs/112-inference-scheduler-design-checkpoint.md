@@ -56,10 +56,9 @@ it takes out of one.
 ## Where It Is Checked
 
 - `aura verify --strict` proves the package.
-- `tests/schedule.au` runs random requests against the stand-in model and
-  compares every answer with the one the request gives alone.
-- `crates/aura/tests/inference_server.rs` builds the server and talks to it
-  over HTTP.
+- `crates/aura/tests/inference_server.rs` runs random requests against the
+  stand-in model and compares every answer with the one the request gives
+  alone. It also builds the server and talks to it over HTTP.
 
 ## Gaps Left
 
