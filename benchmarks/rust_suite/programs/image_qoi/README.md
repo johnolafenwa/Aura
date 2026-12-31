@@ -5,8 +5,8 @@ Encodes an 800 by 600 RGBA image in the
 compares the pixels.
 
 - **Aura** follows the specification. It leaves out RGB files without alpha.
-- **Ordinary Rust** is the `image` crate, which uses `qoi`.
+- **Ordinary Rust** does the same.
 - **Expert Rust** is `rapid-qoi` with reused buffers.
 
-A run of one pixel has two valid codes. The Rust crates pick the other one, so
+A run of one pixel has two valid codes. `rapid-qoi` picks the other one, so
 the files have the same size and different bytes. The output shows the size.

@@ -13,7 +13,6 @@ grep-regex = "=0.1.14"
 grep-searcher = "=0.1.17"
 hashbrown = "=0.17.2"
 ignore = "=0.4.35"
-image = { version = "=0.25.10", default-features = false, features = ["qoi"] }
 memchr = "=2.8.4"
 minijinja = { version = "=3.1.0", features = ["serde", "speedups"] }
 pulldown-cmark = { version = "=0.13.6", features = ["simd"] }

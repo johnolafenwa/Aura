@@ -25,8 +25,8 @@
       "rust": {
         "ordinary": {
           "bin": "blake3_hash_ordinary",
-          "source": "blake3 1.8.9, hash()",
-          "licence": "CC0-1.0 OR Apache-2.0"
+          "source": "Written here from the BLAKE3 specification",
+          "licence": "MIT"
         },
         "expert": {
           "bin": "blake3_hash_expert",
@@ -227,8 +227,8 @@
       "rust": {
         "ordinary": {
           "bin": "image_qoi_ordinary",
-          "source": "image 0.25.10, which uses qoi 0.4.1",
-          "licence": "MIT OR Apache-2.0"
+          "source": "Written here from the QOI specification",
+          "licence": "MIT"
         },
         "expert": {
           "bin": "image_qoi_expert",
@@ -260,8 +260,8 @@
       "rust": {
         "ordinary": {
           "bin": "image_resize_ordinary",
-          "source": "image 0.25.10, imageops::resize",
-          "licence": "MIT OR Apache-2.0"
+          "source": "Written here, the image crate's method",
+          "licence": "MIT"
         },
         "expert": {
           "bin": "image_resize_expert",
@@ -415,7 +415,7 @@
           "50"
         ],
         "medium": [
-          "200"
+          "300"
         ],
         "large": [
           "2000"
@@ -425,7 +425,7 @@
       "rust": {
         "ordinary": {
           "bin": "markdown_html_ordinary",
-          "source": "pulldown-cmark 0.13.6",
+          "source": "Written here",
           "licence": "MIT"
         },
         "expert": {
@@ -448,7 +448,7 @@
           "2000"
         ],
         "medium": [
-          "3000"
+          "5000"
         ],
         "large": [
           "30000"
@@ -458,8 +458,8 @@
       "rust": {
         "ordinary": {
           "bin": "sql_parse_ordinary",
-          "source": "sqlparser 0.64.0, parse_sql()",
-          "licence": "Apache-2.0"
+          "source": "Written here",
+          "licence": "MIT"
         },
         "expert": {
           "bin": "sql_parse_expert",
@@ -557,8 +557,8 @@
       "rust": {
         "ordinary": {
           "bin": "template_page_ordinary",
-          "source": "minijinja 3.1.0",
-          "licence": "Apache-2.0"
+          "source": "Written here",
+          "licence": "MIT"
         },
         "expert": {
           "bin": "template_page_expert",
