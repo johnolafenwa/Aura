@@ -118,7 +118,7 @@ impl Small {
     /// Whether the method owns `param` and hands it on, so that nothing is
     /// left of it to release at the method's end.
     fn moves(&self, param: &MirParam) -> bool {
-        param.passing == MirReceiverKind::Move
+        param.passing == MirReceiverKind::Value
             && self.instructions.iter().any(|instruction| {
                 matches!(instruction, Instruction::Assign {
                     value: Rvalue::Call { args, .. },

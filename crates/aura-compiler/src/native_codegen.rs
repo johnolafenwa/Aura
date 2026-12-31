@@ -177,6 +177,8 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
     // These lends need the hosted runtime's boxes.
     if crate::freestanding_mode::freestanding_check_target().is_none() {
         row_loops::hold_rows(&mut module);
+        entry_forms::state_entry_reads(&mut module);
+        entry_boxes::hold_entries(&mut module);
         opened_elements::open_elements(&mut module);
         view_locals::hold_views(&mut module);
         nested_reads::borrow_nested_reads(&mut module);
@@ -185,6 +187,10 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
     Ok(module)
 }
 
+#[path = "native_codegen_entry_boxes.rs"]
+mod entry_boxes;
+#[path = "native_codegen_entry_forms.rs"]
+mod entry_forms;
 #[path = "native_codegen_index_choices.rs"]
 mod index_choices;
 
@@ -4010,6 +4016,7 @@ impl<'a> NativeCodegen<'a> {
             lookup_word_found: None,
             emptied_store_root: None,
             str_append_root: None,
+            append_reads: str_places::AppendReads::new(),
             appended_slice: false,
             owned_string_receiver: None,
             owned_clone_receiver: None,
@@ -4041,6 +4048,7 @@ impl<'a> NativeCodegen<'a> {
             split_part_done: HashSet::new(),
             split_part_locals: HashSet::new(),
             push_entry_loans: element_loans::push_entry_loans(function),
+            held_entry_loans: entry_boxes::held_entry_loans(function),
             field_entry_loans: element_loans::field_entry_loans(function),
             fused_entry_probes,
             pending_try_read: None,
@@ -5992,6 +6000,9 @@ struct FunctionCompiler<'a> {
     /// The `str` root that the current instruction appends to, as
     /// [`str_append_root`] finds it.
     str_append_root: Option<String>,
+    /// The reads of a `str` left out because the text is only appended to
+    /// (see `str_places`).
+    append_reads: str_places::AppendReads,
     /// The next instruction moves the current slice into a collection.
     appended_slice: bool,
     /// The string whose box the current instruction can take over.
@@ -6075,6 +6086,9 @@ struct FunctionCompiler<'a> {
     /// The element loans the function names only through their fields, with
     /// the places it names (see `element_loans::field_entry_loans`).
     field_entry_loans: HashMap<String, HashSet<String>>,
+    /// The loans of dict entries whose values locals hold (see
+    /// `entry_boxes::hold_entries`).
+    held_entry_loans: HashSet<String>,
     /// The `contains_key` tests whose entry loan shares their probe, and
     /// the probes those tests made, by loan.
     fused_entry_probes: HashMap<String, element_loans::FusedEntryProbe>,
@@ -7400,6 +7414,10 @@ impl<'a> FunctionCompiler<'a> {
             if self.compile_split_part_step(&block.label, instruction_index)? {
                 continue;
             }
+            if let Some(covered) = self.compile_str_place_append(block, instruction_index)? {
+                skipped = covered - 1;
+                continue;
+            }
             if self.freestanding.is_some() && self.compile_scale_offset(block, instruction_index)? {
                 skipped = 3;
                 continue;
@@ -8502,6 +8520,12 @@ impl<'a> FunctionCompiler<'a> {
                 if !self.keep_spare_list(place)? {
                     self.release_root(place)?;
                 }
+            }
+            Instruction::Lend { place, temp, .. } if entry_boxes::is_entry_local(temp) => {
+                self.open_entry(place, temp)?;
+            }
+            Instruction::EndLend { temp, .. } if entry_boxes::is_entry_local(temp) => {
+                self.close_entry(temp)?;
             }
             // A list in a lent element that the lend only reads is read where
             // it lies.
@@ -15093,6 +15117,35 @@ impl<'a> FunctionCompiler<'a> {
         let taken = self.owned_opaque_result(inst.results, element_type);
         let ty = self.type_of_place(place)?;
         self.coerce_value(taken, &ty)
+    }
+
+    /// Walks to the entry `loan` selects and moves its value into a box, as
+    /// `aura_direct_entry_open` does for an entry a probe found.
+    fn walk_to_entry(&mut self, loan: &str) -> std::result::Result<Val, String> {
+        let resolved = self.resolve_view_place(loan)?;
+        let [alternative] = resolved.alternatives.as_slice() else {
+            return Err(format!(
+                "direct backend held the entry of loan `{loan}` with more than one alternative"
+            ));
+        };
+        let elements = alternative.elements.clone();
+        let (collection, projection) = self.load_element_path_root(&alternative.place.clone())?;
+        let path = self.element_path_operands(&projection, &elements)?;
+        Ok(self
+            .builder
+            .call(
+                self.runtime[RuntimeFn::ElementPathOpen],
+                &[
+                    collection.values[0],
+                    path.path_ptr,
+                    path.path_len,
+                    path.selectors_ptr,
+                    path.count,
+                    path.line,
+                    path.column,
+                ],
+            )
+            .results[0])
     }
 
     /// `xs.append(x)` of a scalar through an element or entry loan, as the
@@ -22874,7 +22927,7 @@ impl<'a> FunctionCompiler<'a> {
     /// Whether `dict[key]` is read from the entry a probe finds: a value
     /// that is a record of numbers, or an `int64` under a tuple key.
     fn finds_entry_slot(
-        &self,
+        &mut self,
         key: &Operand,
         value: &DirectType,
     ) -> std::result::Result<bool, String> {
@@ -23284,15 +23337,20 @@ impl<'a> FunctionCompiler<'a> {
             DictOp::SetIndex if self.is_tuple_key(&args[0].value)? => {
                 // The words are looked up where they lie, and boxed only
                 // for a new entry.
-                let value = self.load_operand_as_opaque_direct(&args[1].value, &value_direct_ty)?;
-                let value = self.transfer_owned_opaque_value(&value);
+                let (store, value) = if value_direct_ty == DirectType::Scalar(ScalarKind::Int64) {
+                    let value = self.load_word(args[1], ScalarKind::Int64, true)?;
+                    (RuntimeFn::MapSetIndexInt64Words, value)
+                } else {
+                    let value =
+                        self.load_operand_as_opaque_direct(&args[1].value, &value_direct_ty)?;
+                    let value = self.transfer_owned_opaque_value(&value);
+                    (RuntimeFn::MapSetIndexWords, value)
+                };
                 let [key, count, kinds] = self
                     .tuple_key_words(&args[0].value)?
                     .ok_or("direct backend found no words for a dict key")?;
-                self.builder.call(
-                    self.runtime[RuntimeFn::MapSetIndexWords],
-                    &[map, key, count, kinds, value],
-                );
+                self.builder
+                    .call(self.runtime[store], &[map, key, count, kinds, value]);
                 self.store_receiver_back(receiver_place, &object)?;
                 Ok(unit_value(&mut *self.builder))
             }
@@ -23469,6 +23527,18 @@ impl<'a> FunctionCompiler<'a> {
                     values: self.runtime_call_results(function, &[set, value.values[0]]),
                     ty: DirectType::Scalar(ScalarKind::Bool),
                 })
+            }
+            SetOp::Add if self.is_words_element(&args[0].value, &element_direct_ty)? => {
+                // A value is made only for a new element.
+                let [key, count, kinds] = self
+                    .tuple_key_words(&args[0].value)?
+                    .ok_or("direct backend found no words for a set element")?;
+                self.builder.call(
+                    self.runtime[RuntimeFn::SetInsertWords],
+                    &[set, key, count, kinds],
+                );
+                self.store_receiver_back(receiver_place, &object)?;
+                Ok(unit_value(&mut *self.builder))
             }
             SetOp::Add => {
                 let value =
@@ -29104,6 +29174,8 @@ mod rows;
 mod shadow_reads;
 #[path = "native_codegen_str_chains.rs"]
 mod str_chains;
+#[path = "native_codegen_str_places.rs"]
+mod str_places;
 
 #[path = "native_codegen_fixed_arrays.rs"]
 mod fixed_arrays;

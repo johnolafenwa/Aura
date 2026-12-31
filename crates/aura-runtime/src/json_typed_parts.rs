@@ -442,7 +442,8 @@ fn parts_value(parts: Parts) -> Value {
                     vec![aura_core::types::Type::named(element)],
                 )
             })
-            .to_vec(),
+            .into_iter()
+            .collect(),
         elements: vec![
             list("int64", ints),
             list("float64", floats),

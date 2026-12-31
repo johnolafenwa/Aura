@@ -132,7 +132,7 @@ fn book_fields(prefix: &str) -> BTreeMap<String, Value> {
         (
             "pos".to_string(),
             Value::Tuple(TupleValue {
-                element_types: vec![Type::named("int64"), Type::named("int64")],
+                element_types: vec![Type::named("int64"), Type::named("int64")].into(),
                 elements: vec![int64(3), int64(4)],
             }),
         ),
