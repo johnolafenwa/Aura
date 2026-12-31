@@ -1,0 +1,130 @@
+"""Finds the shared pages a new request can start from.
+
+Two requests with the same opening need its keys and values only once. This
+index remembers which 16 tokens each shared page stands for, and which page
+came before it. A page fits a request when the tokens are equal and the page
+before it is the one the request already uses, so everything up to the end of
+the page is the same text.
+"""
+
+
+spec def whole(x: Prefixes) -> bool:
+    """The lengths of the lists fit together."""
+    return 0 < len(x.key) and len(x.key) <= 0x10000000 and len(x.text) == 16 * len(x.key) and len(x.serial) == len(x.key) and len(x.before) == len(x.key) and len(x.readers) == len(x.key) and len(x.recent) == len(x.key) and 0 <= x.last and x.last <= 0x4000000000000000 and 0 <= x.hand and x.hand < len(x.key)
+
+
+public class Prefixes:
+    """The text of the shared pages."""
+
+    # From a hash of a page's tokens and of the page before it to the page.
+    public find: dict[int64, int64]
+    # The 16 tokens of page `p` are at `16 * p`.
+    public text: list[int64]
+    public key: list[int64]
+    # A number no other page ever had, given when the page was shared, and the
+    # number of the page before it, or 0 for the first page of a request.
+    public serial: list[int64]
+    public before: list[int64]
+    public last: int64
+    # How many rows hold the page, which finds unused pages quickly, and
+    # whether it was used since the last search. `Pages.unread` decides.
+    public readers: list[int64]
+    public recent: list[bool]
+    public hand: int64
+
+    invariant whole(self)
+
+    public def match_page(self, tokens: list[int64], at: int64, before: int64) -> int64 | None:
+        """The page that holds the 16 tokens at `at` and follows the page
+        numbered `before`."""
+        requires 0 <= at and at + 16 <= len(tokens)
+        ensures result is None or (0 <= result and result < len(self.key) and self.before[result] == before and forall(j in range(16), self.text[16 * result + j] == tokens[at + j]))
+        match self.find.get(hash_page(tokens, at, before)):
+            case Lookup.Missing:
+                return None
+            case Lookup.Found(page):
+                if page < 0 or page >= len(self.key) or self.before[page] != before:
+                    return None
+                for j in range(16):
+                    invariant forall(i in range(j), self.text[16 * page + i] == tokens[at + i])
+                    if self.text[16 * page + j] != tokens[at + j]:
+                        return None
+                return page
+
+    public def remember(mut self, page: int64, tokens: list[int64], at: int64, before: int64) -> int64:
+        """Records that the shared `page` holds the 16 tokens at `at`. Returns
+        its number."""
+        requires 0 <= page and page < len(self.key)
+        requires 0 <= at and at + 16 <= len(tokens)
+        requires self.last < 0x4000000000000000
+        ensures result > 0
+        ensures len(self.key) == len(old(self.key))
+        pages = len(self.key)
+        last = self.last
+        for j in range(16):
+            invariant whole(self) and len(self.key) == pages and self.last == last
+            self.text[16 * page + j] = tokens[at + j]
+        key = hash_page(tokens, at, before)
+        self.find[key] = page
+        self.key[page] = key
+        self.last += 1
+        self.serial[page] = self.last
+        self.before[page] = before
+        self.recent[page] = true
+        return self.last
+
+    public def forget(mut self, page: int64):
+        """Drops a page that is no longer shared."""
+        requires 0 <= page and page < len(self.key)
+        ensures len(self.key) == len(old(self.key))
+        ensures self.serial[page] == 0
+        key = self.key[page]
+        match self.find.get(key):
+            case Lookup.Found(found):
+                if found == page:
+                    _ = self.find.remove(key)
+            case Lookup.Missing:
+                pass
+        self.serial[page] = 0
+
+    public def read(mut self, page: int64):
+        """Counts one more row that holds `page`."""
+        requires 0 <= page and page < len(self.key)
+        ensures len(self.key) == len(old(self.key))
+        count = self.readers[page]
+        self.readers[page] = count.saturating_add(1)
+        self.recent[page] = true
+
+    public def leave(mut self, page: int64):
+        """Counts one row less."""
+        requires 0 <= page and page < len(self.key)
+        ensures len(self.key) == len(old(self.key))
+        count = self.readers[page]
+        self.readers[page] = count.saturating_sub(1)
+
+
+@allow("missing-contract")
+def hash_page(tokens: list[int64], at: int64, before: int64) -> int64:
+    requires 0 <= at and at + 16 <= len(tokens)
+    mut h = before
+    for j in range(16):
+        h = (h ^ tokens[at + j]).wrapping_mul(0x5851F42D4C957F2D)
+        h = h ^ (h >> 29)
+    return h
+
+
+public def prefixes(pages: int64) -> Prefixes:
+    """An index that knows no page."""
+    requires 0 < pages and pages <= 0x10000000
+    ensures len(result.key) == pages
+    return Prefixes(
+        find=dict[int64, int64](),
+        text=[0 for _ in range(16 * pages)],
+        key=[0 for _ in range(pages)],
+        serial=[0 for _ in range(pages)],
+        before=[0 for _ in range(pages)],
+        last=0,
+        readers=[0 for _ in range(pages)],
+        recent=[false for _ in range(pages)],
+        hand=0,
+    )

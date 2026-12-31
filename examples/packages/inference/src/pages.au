@@ -30,18 +30,18 @@ public class Pages:
 
     # For each page, its state and its place: in `free` when it is free, in
     # its row otherwise. A shared page has the same place in every row.
-    owner: list[int64]
-    place: list[int64]
-    free: list[int64]
+    public owner: list[int64]
+    public place: list[int64]
+    public free: list[int64]
     # The pages of row `r` are at `4096 * r` and after, in order. The rest of
     # a row holds -1.
-    table: list[int64]
+    public table: list[int64]
     # For each row, how many pages it holds, and how many of them, from the
     # front, are shared.
-    used: list[int64]
-    fixed: list[int64]
+    public used: list[int64]
+    public fixed: list[int64]
     # The most pages one row may hold.
-    most: int64
+    public most: int64
 
     invariant shaped(self) and sound(self)
 
