@@ -1,0 +1,133 @@
+# Suffix LCS gives a minimum edit script over whole tokens. All ties
+# favor deletion, so repeated words have a reproducible alignment.
+import protocol
+from archive import Archive
+from articles import Article
+
+
+def words(article: Article, title: bool) -> list[str]:
+    if not article.live:
+        return []
+    if title:
+        return [token.word.clone() for token in article.title.tokens]
+    return [token.word.clone() for token in article.body.tokens]
+
+
+def longer(first: int64, second: int64) -> int64:
+    ensures result >= first and result >= second
+    ensures result == first or result == second
+    return first if first > second else second
+
+
+class Suffixes:
+    stride: int64
+    sizes: list[int64]
+
+    def length(self, i: int64, j: int64) -> int64:
+        return self.sizes[i * self.stride + j]
+
+    def choose_delete(self, i: int64, j: int64) -> bool:
+        return self.length(i + 1, j) >= self.length(i, j + 1)
+
+    def solve(mut self, left: list[str], right: list[str]):
+        for row in range(left.len()):
+            i = left.len() - 1 - row
+            for column in range(right.len()):
+                j = right.len() - 1 - column
+                mut best = 0
+                if left[i] == right[j]:
+                    best = self.length(i + 1, j + 1) + 1
+                else:
+                    after_delete = self.length(i + 1, j)
+                    after_insert = self.length(i, j + 1)
+                    best = longer(after_delete, after_insert)
+                self.sizes[i * self.stride + j] = best
+
+    def trace(self, left: list[str], right: list[str]) -> str:
+        mut rows: list[str] = []
+        mut i = 0
+        mut j = 0
+        while i < left.len() and j < right.len():
+            if left[i] == right[j]:
+                rows.append("=" + left[i])
+                i += 1
+                j += 1
+            elif self.choose_delete(i, j):
+                rows.append("-" + left[i])
+                i += 1
+            else:
+                rows.append("+" + right[j])
+                j += 1
+        while i < left.len():
+            rows.append("-" + left[i])
+            i += 1
+        while j < right.len():
+            rows.append("+" + right[j])
+            j += 1
+        return protocol.rows(rows)
+
+
+def align(left: list[str], right: list[str]) -> Suffixes:
+    stride = right.len() + 1
+    size = (left.len() + 1) * stride
+    mut suffixes = Suffixes(stride=stride, sizes=[0 for _ in range(size)])
+    suffixes.solve(left, right)
+    return suffixes
+
+
+def script(store: Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 5)
+    id = try protocol.number(parts[1])
+    first = try protocol.number(parts[2])
+    second = try protocol.number(parts[3])
+    field = try protocol.field(parts[4], false)
+    row = try store.row(id)
+    view history = store.records[row]
+    old = try history.row(first)
+    new = try history.row(second)
+    left = words(history.versions[old], field == "title")
+    right = words(history.versions[new], field == "title")
+    table = align(left, right)
+    return Result.Ok(table.trace(left, right))
+
+
+class Churn:
+    kept: int64
+    deleted: int64
+    inserted: int64
+
+    def include(mut self, left: list[str], right: list[str]):
+        suffixes = align(left, right)
+        shared = suffixes.length(0, 0)
+        self.kept += shared
+        self.deleted += left.len() - shared
+        self.inserted += right.len() - shared
+
+    def describe(self, revision: int64) -> str:
+        return f"{revision}:{self.kept}:{self.deleted}:{self.inserted}"
+
+
+def churn(store: Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 2)
+    id = try protocol.number(parts[1])
+    row = try store.row(id)
+    view history = store.records[row]
+    mut rows: list[str] = []
+    mut last_title: list[str] = []
+    mut last_body: list[str] = []
+    for i, revision in enumerate(history.versions):
+        title = words(revision, true)
+        body = words(revision, false)
+        mut counts = Churn(kept=0, deleted=0, inserted=0)
+        counts.include(last_title, title)
+        counts.include(last_body, body)
+        rows.append(counts.describe(i + 1))
+        last_title = title
+        last_body = body
+    return Result.Ok(protocol.rows(rows))
+
+
+public def execute(store: Archive, parts: list[str]) -> Result[str, str]:
+    if parts[0] == "ALIGN":
+        return script(store, parts)
+    return churn(store, parts)

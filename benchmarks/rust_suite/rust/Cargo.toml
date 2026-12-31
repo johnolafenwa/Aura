@@ -823,5 +823,13 @@ path = "../programs/settlement_sim/ordinary.rs"
 name = "settlement_sim_expert"
 path = "../programs/settlement_sim/expert.rs"
 
+[[bin]]
+name = "positional_search_ordinary"
+path = "../programs/positional_search/ordinary.rs"
+
+[[bin]]
+name = "positional_search_expert"
+path = "../programs/positional_search/expert.rs"
+
 # Not a member of the Aura workspace.
 [workspace]

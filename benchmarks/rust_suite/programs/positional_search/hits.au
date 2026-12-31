@@ -1,0 +1,131 @@
+# Evidence survives Boolean combinations, including repeated occurrences.
+# Evidence endpoints count tokens and both endpoints are included.
+from archive import Archive
+
+
+public class Evidence:
+    public title: bool
+    public start: int64
+    public end: int64
+
+    public def describe(self) -> str:
+        prefix = "t" if self.title else "b"
+        return f"{prefix}{self.start}-{self.end}"
+
+    public def copy(self) -> Evidence:
+        return Evidence(title=self.title, start=self.start, end=self.end)
+
+    public def contained(self, start: int64, end: int64) -> bool:
+        return self.start >= start and self.end <= end
+
+
+public class Hit:
+    public id: int64
+    public score: int64
+    public spans: list[Evidence]
+
+    public def include(mut self, other: Hit):
+        self.score += other.score
+        for span in other.spans:
+            self.spans.append(span.copy())
+
+    public def evidence(mut self, title: bool, start: int64, end: int64):
+        self.spans.append(Evidence(title=title, start=start, end=end))
+        if title:
+            self.score += 3
+        else:
+            self.score += 1
+
+    public def positions(mut self, title: bool, locations: list[int64]):
+        for position in locations:
+            self.evidence(title, position, position)
+
+    public def ordered(self, title: bool) -> list[Evidence]:
+        mut spans: list[Evidence] = []
+        for span in self.spans:
+            if span.title == title:
+                spans.append(span.copy())
+        spans.sort(key=lambda span: (span.start, span.end))
+        return spans
+
+
+public def empty_hit(id: int64) -> Hit:
+    return Hit(id=id, score=0, spans=[])
+
+
+public class Matches:
+    public index: dict[int64, int64]
+    public entries: list[Hit]
+
+    public def contains(self, id: int64) -> bool:
+        return id in self.index
+
+    public def count(self) -> int64:
+        return self.entries.len()
+
+    public def sum(self) -> int64:
+        mut total = 0
+        for hit in self.entries:
+            total += hit.score
+        return total
+
+    public def add(mut self, hit: own Hit):
+        self.index[hit.id] = self.entries.len()
+        self.entries.append(hit)
+
+    public def score(mut self, id: int64, amount: int64):
+        match self.index.get(id):
+            case Lookup.Found(i):
+                self.entries[i].score += amount
+            case Lookup.Missing:
+                self.add(Hit(id=id, score=amount, spans=[]))
+
+    public def absorb(mut self, hit: Hit):
+        match self.index.get(hit.id):
+            case Lookup.Found(i):
+                self.entries[i].include(hit)
+            case Lookup.Missing:
+                mut copy = empty_hit(hit.id)
+                copy.include(hit)
+                self.add(copy)
+
+    public def extend(mut self, other: Matches):
+        for hit in other.entries:
+            self.absorb(hit)
+
+    public def scale(mut self, factor: int64):
+        for i in range(self.entries.len()):
+            self.entries[i].score *= factor
+
+
+public def empty() -> Matches:
+    return Matches(index={}, entries=[])
+
+
+public def complement(store: Archive, input: Matches) -> Matches:
+    mut output = empty()
+    for i, history in enumerate(store.records):
+        if history.live() and not input.contains(i + 1):
+            output.add(empty_hit(i + 1))
+    return output
+
+
+public def intersect(left: Matches, right: Matches) -> Matches:
+    mut output = empty()
+    for hit in left.entries:
+        match right.index.get(hit.id):
+            case Lookup.Found(i):
+                mut combined = empty_hit(hit.id)
+                combined.include(hit)
+                combined.include(right.entries[i])
+                output.add(combined)
+            case Lookup.Missing:
+                pass
+    return output
+
+
+public def union(left: Matches, right: Matches) -> Matches:
+    mut output = empty()
+    output.extend(left)
+    output.extend(right)
+    return output

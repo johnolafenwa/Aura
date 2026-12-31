@@ -1,0 +1,167 @@
+# All edit preconditions are checked before touching the inverted index.
+# Rollback to a prior article appends a new version to preserve history.
+import articles
+import protocol
+from archive import Archive
+from articles import Article
+from articles import Field
+from articles import History
+
+
+def changed(id: int64, revision: int64) -> str:
+    return f"ok {id}:{revision}"
+
+
+def add(store: mut Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.minimum(parts, 4)
+    article = try articles.parse(parts[1], parts[2], protocol.tail(parts, 3), true)
+    id = store.insert(article)
+    return Result.Ok(changed(id, 1))
+
+
+def edit(store: mut Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.minimum(parts, 6)
+    id = try protocol.number(parts[1])
+    rev = try protocol.number(parts[2])
+    row = try store.update_allowed(id, rev, false)
+    next = try articles.parse(parts[3], parts[4], protocol.tail(parts, 5), true)
+    store.revise(row, next)
+    return Result.Ok(changed(id, rev + 1))
+
+
+def remove(store: mut Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 3)
+    id = try protocol.number(parts[1])
+    rev = try protocol.number(parts[2])
+    row = try store.update_allowed(id, rev, false)
+    tombstone = store.records[row].versions[rev - 1].duplicate(false)
+    store.revise(row, tombstone)
+    return Result.Ok(changed(id, rev + 1))
+
+
+def restore(store: mut Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 4)
+    id = try protocol.number(parts[1])
+    rev = try protocol.number(parts[2])
+    source = try protocol.number(parts[3])
+    row = try store.update_allowed(id, rev, true)
+    index = try store.records[row].row(source)
+    live = store.records[row].versions[index].live
+    restored = store.records[row].versions[index].duplicate(live)
+    store.revise(row, restored)
+    return Result.Ok(changed(id, rev + 1))
+
+
+class Bag:
+    counts: dict[str, int64]
+
+    def include(mut self, field: Field):
+        for token in field.tokens:
+            count = self.frequency(token.word)
+            self.counts[token.word.clone()] = count + 1
+
+    def frequency(self, word: str) -> int64:
+        match self.counts.get(word):
+            case Lookup.Found(n):
+                return n
+            case Lookup.Missing:
+                return 0
+
+
+def bag(article: Article) -> Bag:
+    mut words = Bag(counts={})
+    if article.live:
+        words.include(article.title)
+        words.include(article.body)
+    return words
+
+
+def differences(history: History, left: int64, right: int64) -> Result[str, str]:
+    a = try history.row(left)
+    b = try history.row(right)
+    old = bag(history.versions[a])
+    new = bag(history.versions[b])
+    mut keys = set[str]()
+    for word in old.counts.keys():
+        keys.add(word.clone())
+    for word in new.counts.keys():
+        keys.add(word.clone())
+    mut rows: list[str] = []
+    for word in sorted(keys):
+        before = old.frequency(word)
+        after = new.frequency(word)
+        if before != after:
+            rows.append(f"{word}:{before}:{after}")
+    return Result.Ok(protocol.rows(rows))
+
+
+def diff(store: Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 4)
+    id = try protocol.number(parts[1])
+    left = try protocol.number(parts[2])
+    right = try protocol.number(parts[3])
+    row = try store.row(id)
+    return differences(store.records[row], left, right)
+
+
+class Group:
+    ids: list[int64]
+
+
+def duplicates(store: Archive) -> str:
+    # The normalized pair is unambiguous because tokens contain neither
+    # the comma within a field nor the vertical bar between fields.
+    mut positions: dict[str, int64] = {}
+    mut groups: list[Group] = []
+    for i, history in enumerate(store.records):
+        if not history.live():
+            continue
+        key = history.versions[history.last()].normalized()
+        match positions.get(key):
+            case Lookup.Found(position):
+                groups[position].ids.append(i + 1)
+            case Lookup.Missing:
+                positions[key] = groups.len()
+                groups.append(Group(ids=[i + 1]))
+    mut rows: list[str] = []
+    for group in groups:
+        if group.ids.len() > 1:
+            rows.append(protocol.csv(group.ids))
+    return protocol.rows(rows)
+
+
+public def execute(store: mut Archive, parts: list[str]) -> Result[str, str]:
+    match parts[0]:
+        case "ADD":
+            return add(store, parts)
+        case "EDIT":
+            return edit(store, parts)
+        case "REMOVE":
+            return remove(store, parts)
+        case "RESTORE":
+            return restore(store, parts)
+        case "GET":
+            try protocol.arity(parts, 2)
+            return store.get(try protocol.number(parts[1]))
+        case "READ":
+            try protocol.arity(parts, 3)
+            id = try protocol.number(parts[1])
+            rev = try protocol.number(parts[2])
+            return store.read(id, rev)
+        case "HISTORY":
+            try protocol.arity(parts, 2)
+            id = try protocol.number(parts[1])
+            row = try store.row(id)
+            return Result.Ok(store.records[row].describe())
+        case "TOKENS":
+            try protocol.arity(parts, 3)
+            id = try protocol.number(parts[1])
+            field = try protocol.field(parts[2], false)
+            return store.tokens(id, field == "title")
+        case "DIFF":
+            return diff(store, parts)
+        case "DUPLICATES":
+            try protocol.arity(parts, 1)
+            return Result.Ok(duplicates(store))
+        case _:
+            return Result.Err(protocol.syntax())

@@ -1,0 +1,142 @@
+# Shared parsers for command arguments and the text snapshot format.
+# A protocol failure yields a reply. File errors propagate to main.
+public def syntax() -> str:
+    return "syntax"
+
+
+public def query_error() -> str:
+    return "query"
+
+
+public def alphanumeric(c: uint8) -> bool:
+    if 48 <= c <= 57:
+        return true
+    if 65 <= c <= 90:
+        return true
+    return 97 <= c <= 122
+
+
+public def word(value: str) -> bool:
+    if value.byte_len() == 0 or value.byte_len() > 32:
+        return false
+    for c in value.to_bytes():
+        if not alphanumeric(c):
+            return false
+    return true
+
+
+public def name(value: str) -> Result[str, str]:
+    if not word(value):
+        return Result.Err(syntax())
+    return Result.Ok(value.to_lower())
+
+
+public def decimal(text: str) -> int64:
+    """Return -1 if the argument is outside the canonical decimal language."""
+    ensures -1 <= result <= 1000000
+    length = text.byte_len()
+    if length == 0 or length > 7:
+        return -1
+    if length > 1 and text.starts_with("0"):
+        return -1
+    mut n = 0
+    for digit in text.to_bytes():
+        if digit < 48 or digit > 57:
+            return -1
+        n = n * 10 + (digit as int64) - 48
+    if n > 1000000 or n < 0:
+        return -1
+    return n
+
+
+public def bounded(text: str, lower: int64, upper: int64) -> Result[int64, str]:
+    value = decimal(text)
+    if value < lower or value > upper:
+        return Result.Err(syntax())
+    return Result.Ok(value)
+
+
+public def number(text: str) -> Result[int64, str]:
+    return bounded(text, 0, 1000000)
+
+
+public def year(text: str) -> Result[int64, str]:
+    return bounded(text, 1000, 9999)
+
+
+public def limit(text: str) -> Result[int64, str]:
+    return bounded(text, 1, 100)
+
+
+public def field(text: str, allow_any: bool) -> Result[str, str]:
+    if text == "title" or text == "body":
+        return Result.Ok(text.clone())
+    if allow_any and text == "any":
+        return Result.Ok("any")
+    return Result.Err(syntax())
+
+
+public def flag(value: bool) -> int64:
+    ensures result == 0 or result == 1
+    ensures (result == 1) == value
+    return 1 if value else 0
+
+
+public def joined(values: list[str], separator: str) -> str:
+    if values.is_empty():
+        return "-"
+    return separator.join(values)
+
+
+public def rows(values: list[str]) -> str:
+    return joined(values, ";")
+
+
+public def csv(values: list[int64]) -> str:
+    mut strings: list[str] = []
+    for value in values:
+        strings.append(f"{value}")
+    return joined(strings, ",")
+
+
+public def tail(parts: list[str], first: int64) -> str:
+    mut suffix: list[str] = []
+    for i in range(first, parts.len()):
+        suffix.append(parts[i].clone())
+    return " ".join(suffix)
+
+
+public def arity(parts: list[str], size: int64) -> Result[None, str]:
+    if parts.len() != size:
+        return Result.Err(syntax())
+    return Result.Ok(None)
+
+
+public def minimum(parts: list[str], size: int64) -> Result[None, str]:
+    if parts.len() < size:
+        return Result.Err(syntax())
+    return Result.Ok(None)
+
+
+public def reply(answer: Result[str, str]) -> str:
+    match answer:
+        case Result.Ok(value):
+            return value.clone()
+        case Result.Err(reason):
+            return "error " + reason
+
+
+def append_byte(previous: int64, value: uint8) -> int64:
+    requires 0 <= previous < 1000000007
+    ensures 0 <= result < 1000000007
+    return (previous * 131 + (value as int64)) % 1000000007
+
+
+public def digest(previous: int64, text: str) -> int64:
+    requires 0 <= previous < 1000000007
+    ensures 0 <= result < 1000000007
+    mut hash = previous
+    for byte in text.to_bytes():
+        invariant 0 <= hash < 1000000007
+        hash = append_byte(hash, byte)
+    return hash

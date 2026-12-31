@@ -1,0 +1,87 @@
+# Phrase evaluation uses positions only. A document can contribute
+# several overlapping spans. A phrase can never cross a field boundary.
+import hits
+from atoms import Atom
+from hits import Hit
+from hits import Matches
+from postings import Dictionary
+from postings import Locations
+
+
+def successor(positions: list[int64], after: int64) -> int64:
+    for position in positions:
+        if position > after:
+            return position
+    return -1
+
+
+def next_position(
+    locations: Locations,
+    title: bool,
+    after: int64,
+) -> int64:
+    if title:
+        return successor(locations.title, after)
+    return successor(locations.body, after)
+
+
+class Phrase:
+    slots: list[int64]
+    slack: int64
+
+    def end(
+        self,
+        index: Dictionary,
+        id: int64,
+        title: bool,
+        first: int64,
+    ) -> int64:
+        mut previous = first
+        for i in range(1, self.slots.len()):
+            slot = self.slots[i]
+            match index.terms[slot].documents.get(id):
+                case Lookup.Missing:
+                    return -1
+                case Lookup.Found(locations):
+                    position = next_position(locations, title, previous)
+                    if position < 0 or position - first - i > self.slack:
+                        return -1
+                    previous = position
+        return previous
+
+    def collect(
+        self,
+        index: Dictionary,
+        hit: mut Hit,
+        title: bool,
+        starts: list[int64],
+    ):
+        for first in starts:
+            end = self.end(index, hit.id, title, first)
+            if end >= first:
+                hit.evidence(title, first, end)
+
+    def evaluate(self, index: Dictionary, atom: Atom) -> Matches:
+        mut output = hits.empty()
+        view first = index.terms[self.slots[0]]
+        for id in first.documents.keys():
+            view locations = first.documents[id]
+            mut hit = hits.empty_hit(id)
+            if atom.title():
+                self.collect(index, hit, true, locations.title)
+            if atom.body():
+                self.collect(index, hit, false, locations.body)
+            if not hit.spans.is_empty():
+                output.add(hit)
+        return output
+
+
+public def evaluate(index: Dictionary, atom: Atom) -> Matches:
+    mut slots: list[int64] = []
+    for word in atom.words:
+        slot = index.lookup(word)
+        if slot < 0:
+            return hits.empty()
+        slots.append(slot)
+    search = Phrase(slots=slots, slack=atom.distance)
+    return search.evaluate(index, atom)

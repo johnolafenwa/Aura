@@ -1,0 +1,154 @@
+# Documents never change their ID. Only the head revision participates
+# in search. Historical reads are independent of the live dictionary.
+import postings
+from articles import Article
+from articles import History
+from postings import Dictionary
+
+
+public class Archive:
+    public generation: int64
+    public records: list[History]
+    public versions: int64
+    public live: int64
+    public index: Dictionary
+    public searches: dict[str, str]
+
+    public def stats(self) -> str:
+        ids = self.records.len()
+        head = f"generation={self.generation} ids={ids} live={self.live}"
+        counts = f"versions={self.versions} words={self.index.active} tokens={self.index.tokens}"
+        return head + " " + counts
+
+    public def row(self, id: int64) -> Result[int64, str]:
+        if id < 1 or id > self.records.len():
+            return Result.Err("missing")
+        return Result.Ok(id - 1)
+
+    public def current(self, id: int64) -> Result[int64, str]:
+        i = try self.row(id)
+        if not self.records[i].live():
+            return Result.Err("removed")
+        return Result.Ok(self.records[i].last())
+
+    public def update_allowed(
+        self,
+        id: int64,
+        revision: int64,
+        include_removed: bool,
+    ) -> Result[int64, str]:
+        i = try self.row(id)
+        if self.records[i].count() != revision:
+            return Result.Err("stale")
+        if not include_removed and not self.records[i].live():
+            return Result.Err("removed")
+        return Result.Ok(i)
+
+    public def year(self, id: int64) -> int64:
+        view history = self.records[id - 1]
+        return history.versions[history.last()].year
+
+    public def category(self, id: int64) -> str:
+        view history = self.records[id - 1]
+        return history.versions[history.last()].category.clone()
+
+    public def insert(mut self, article: own Article) -> int64:
+        id = self.records.len() + 1
+        self.index.index(id, article)
+        self.records.append(History(versions=[article]))
+        self.versions += 1
+        self.live += 1
+        return id
+
+    public def revise(mut self, row: int64, article: own Article):
+        id = row + 1
+        previous = self.records[row].last()
+        if self.records[row].live():
+            self.index.discard(id, self.records[row].versions[previous])
+            self.live -= 1
+        if article.live:
+            self.index.index(id, article)
+            self.live += 1
+        self.records[row].versions.append(article)
+        self.versions += 1
+
+    public def get(self, id: int64) -> Result[str, str]:
+        last = try self.current(id)
+        view article = self.records[id - 1].versions[last]
+        return Result.Ok(article.describe(id, last + 1))
+
+    public def read(self, id: int64, revision: int64) -> Result[str, str]:
+        i = try self.row(id)
+        index = try self.records[i].row(revision)
+        view article = self.records[i].versions[index]
+        return Result.Ok(article.describe(id, revision))
+
+    public def tokens(self, id: int64, title: bool) -> Result[str, str]:
+        # A call to article.title.describe() through this nested view
+        # raises AU4001 in native Aura 0.19. Let Article select the field.
+        last = try self.current(id)
+        view article = self.records[id - 1].versions[last]
+        return Result.Ok(article.tokens(title))
+
+    def forward_check(self) -> bool:
+        mut revisions = 0
+        mut live = 0
+        mut tokens = 0
+        for i, history in enumerate(self.records):
+            if not history.valid():
+                return false
+            revisions += history.count()
+            if not history.live():
+                continue
+            live += 1
+            view article = history.versions[history.last()]
+            tokens += article.size()
+            if not self.index.contains(i + 1, article.title, true):
+                return false
+            if not self.index.contains(i + 1, article.body, false):
+                return false
+        return revisions == self.versions and live == self.live and tokens == self.index.tokens
+
+    def reverse_check(self) -> bool:
+        if self.index.slots.len() != self.index.terms.len():
+            return false
+        mut active = 0
+        mut tokens = 0
+        for slot, term in enumerate(self.index.terms):
+            if term.word not in self.index.slots:
+                return false
+            if self.index.slots[term.word] != slot:
+                return false
+            mut count = 0
+            for id in term.documents.keys():
+                if id < 1 or id > self.records.len():
+                    return false
+                view history = self.records[id - 1]
+                if not history.live():
+                    return false
+                # Aura 0.19 rejects a nested element borrow directly in
+                # the condition with AU2999. Finish the call first.
+                matched = term.matches(id, history.versions[history.last()])
+                if not matched:
+                    return false
+                count += term.documents[id].count()
+            if count != term.total:
+                return false
+            if count > 0:
+                active += 1
+            tokens += count
+        return active == self.index.active and tokens == self.index.tokens
+
+    public def valid(self) -> bool:
+        return self.forward_check() and self.reverse_check()
+
+
+public def empty() -> Archive:
+    return Archive(
+        generation=0,
+        records=[],
+        versions=0,
+        live=0,
+        index=postings.empty(),
+        searches={},
+    )

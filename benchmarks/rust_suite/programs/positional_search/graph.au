@@ -1,0 +1,255 @@
+# An implicit undirected graph. Expand one vertex by reading the
+# documents indexed for each distinct word. Dense graphs need not be
+# materialized as quadratically many persistent edges.
+import protocol
+from archive import Archive
+from articles import Article
+from articles import Field
+from postings import Dictionary
+from postings import Term
+
+
+def collect(
+    slots: mut set[int64],
+    index: Dictionary,
+    field: Field,
+):
+    for token in field.tokens:
+        slots.add(index.slots[token.word])
+
+
+def vocabulary(index: Dictionary, article: Article) -> set[int64]:
+    mut slots = set[int64]()
+    collect(slots, index, article.title)
+    collect(slots, index, article.body)
+    return slots
+
+
+class Edge:
+    target: int64
+    weight: int64
+
+    def describe(self) -> str:
+        return f"{self.target}:{self.weight}"
+
+
+class Adjacency:
+    source: int64
+    weights: dict[int64, int64]
+
+    def include(mut self, term: Term):
+        for id in term.documents.keys():
+            if id == self.source:
+                continue
+            match self.weights.get(id):
+                case Lookup.Found(count):
+                    self.weights[id] = count + 1
+                case Lookup.Missing:
+                    self.weights[id] = 1
+
+    def nearest(self, threshold: int64, limit: int64) -> str:
+        mut edges: list[Edge] = []
+        for id in self.weights.keys():
+            weight = self.weights[id]
+            if weight >= threshold:
+                edges.append(Edge(target=id, weight=weight))
+        edges.sort(key=lambda edge: (-edge.weight, edge.target))
+        mut rows: list[str] = []
+        for edge in edges:
+            if rows.len() == limit:
+                break
+            rows.append(edge.describe())
+        return protocol.rows(rows)
+
+    def targets(self, threshold: int64) -> list[int64]:
+        mut adjacent: list[int64] = []
+        for id in self.weights.keys():
+            if self.weights[id] >= threshold:
+                adjacent.append(id)
+        adjacent.sort()
+        return adjacent
+
+
+def expand(store: Archive, source: int64) -> Adjacency:
+    mut edges = Adjacency(source=source, weights={})
+    view history = store.records[source - 1]
+    view article = history.versions[history.last()]
+    for slot in vocabulary(store.index, article):
+        edges.include(store.index.terms[slot])
+    return edges
+
+
+def threshold(text: str) -> Result[int64, str]:
+    return protocol.bounded(text, 1, 512)
+
+
+def neighbors(store: Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 4)
+    source = try protocol.number(parts[1])
+    minimum = try threshold(parts[2])
+    limit = try protocol.limit(parts[3])
+    _ = try store.current(source)
+    edges = expand(store, source)
+    return Result.Ok(edges.nearest(minimum, limit))
+
+
+class Traversal:
+    threshold: int64
+    # A zero parent means not yet discovered. Each component root is
+    # its own parent. No deleted document is ever enqueued.
+    parent: list[int64]
+    queue: list[int64]
+    cursor: int64
+
+    def visited(self, id: int64) -> bool:
+        return self.parent[id - 1] != 0
+
+    def begin(mut self, id: int64):
+        self.queue = [id]
+        self.cursor = 0
+        self.parent[id - 1] = id
+
+    def discover(mut self, current: int64, id: int64):
+        if self.visited(id):
+            return
+        self.parent[id - 1] = current
+        self.queue.append(id)
+
+    def step(mut self, store: Archive):
+        current = self.queue[self.cursor]
+        self.cursor += 1
+        edges = expand(store, current)
+        for id in edges.targets(self.threshold):
+            self.discover(current, id)
+
+    def path(self, target: int64) -> str:
+        if not self.visited(target):
+            return "-"
+        mut ids: list[int64] = [target]
+        mut previous = target
+        while self.parent[previous - 1] != previous:
+            previous = self.parent[previous - 1]
+            ids.append(previous)
+        mut forward: list[int64] = []
+        while not ids.is_empty():
+            forward.append(ids.pop())
+        return protocol.csv(forward)
+
+    def seek(
+        mut self,
+        store: Archive,
+        source: int64,
+        target: int64,
+    ) -> str:
+        self.begin(source)
+        # Within each layer, children appear in parent path order and
+        # then ID order. The first discovery fixes the winning path.
+        while self.cursor < self.queue.len() and not self.visited(target):
+            self.step(store)
+        return self.path(target)
+
+    def component(mut self, store: Archive, source: int64) -> str:
+        self.begin(source)
+        while self.cursor < self.queue.len():
+            self.step(store)
+        self.queue.sort()
+        return protocol.csv(self.queue)
+
+
+def traversal(store: Archive, minimum: int64) -> Traversal:
+    return Traversal(
+        threshold=minimum,
+        parent=[0 for _ in range(store.records.len())],
+        queue=[],
+        cursor=0,
+    )
+
+
+def chain(store: Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 4)
+    source = try protocol.number(parts[1])
+    target = try protocol.number(parts[2])
+    minimum = try threshold(parts[3])
+    _ = try store.current(source)
+    _ = try store.current(target)
+    mut search = traversal(store, minimum)
+    return Result.Ok(search.seek(store, source, target))
+
+
+def clusters(store: Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 2)
+    minimum = try threshold(parts[1])
+    mut search = traversal(store, minimum)
+    mut components: list[str] = []
+    for i, history in enumerate(store.records):
+        id = i + 1
+        if history.live() and not search.visited(id):
+            components.append(search.component(store, id))
+    return Result.Ok(protocol.rows(components))
+
+
+class Shared:
+    word: str
+    source: int64
+    target: int64
+    minimum: int64
+
+    def describe(self) -> str:
+        return f"{self.word}:{self.source}:{self.target}"
+
+
+def shared(term: Term, source: int64, target: int64) -> Shared:
+    first = term.documents[source].count()
+    second = term.documents[target].count()
+    return Shared(
+        word=term.word.clone(),
+        source=first,
+        target=second,
+        minimum=first if first < second else second,
+    )
+
+
+def common_terms(
+    store: Archive,
+    source: int64,
+    target: int64,
+    limit: int64,
+) -> str:
+    view history = store.records[source - 1]
+    view article = history.versions[history.last()]
+    mut terms: list[Shared] = []
+    for slot in vocabulary(store.index, article):
+        view term = store.index.terms[slot]
+        if target in term.documents:
+            terms.append(shared(term, source, target))
+    terms.sort(key=lambda entry: (-entry.minimum, entry.word.clone()))
+    mut output: list[str] = []
+    for term in terms:
+        if output.len() >= limit:
+            break
+        output.append(term.describe())
+    return protocol.rows(output)
+
+
+def common(store: Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 4)
+    source = try protocol.number(parts[1])
+    target = try protocol.number(parts[2])
+    limit = try protocol.limit(parts[3])
+    _ = try store.current(source)
+    _ = try store.current(target)
+    return Result.Ok(common_terms(store, source, target, limit))
+
+
+public def execute(store: Archive, parts: list[str]) -> Result[str, str]:
+    match parts[0]:
+        case "NEIGHBORS":
+            return neighbors(store, parts)
+        case "CHAIN":
+            return chain(store, parts)
+        case "CLUSTERS":
+            return clusters(store, parts)
+        case "COMMON":
+            return common(store, parts)
+        case _:
+            return Result.Err(protocol.syntax())

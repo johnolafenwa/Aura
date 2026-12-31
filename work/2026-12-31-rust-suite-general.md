@@ -402,3 +402,133 @@ def main():
 | Program | Category | Aura | Ordinary Rust | Expert Rust | Runs | Check |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | `settlement_sim` | collections | 22624.8 | 228.2 | 95.6 | 3 | Pass |
+
+### Positional Search
+
+#### Wrong result in the native timeline
+
+After adding five documents, the query `TIMELINE 2000 2024 cats`
+in tests/analysis.txt printed only `2010:1:1:3:1`. Both Rust versions
+and the independent fixture expected
+`2010:2:1:3:1;2011:2:1:3:2;2020:1:0:0:0`. The Aura interpreter
+gave the expected rows on a standalone reduction of the loop. In the
+native build an indexed field increment followed by a conditional
+method call on the same bucket lost updates. The application borrows
+one bucket for the whole update in observe. This keeps the workload
+and query unchanged.
+
+This smaller case printed 1 1, 0 1 and 0 0 and then exited with signal
+11. The interpreter printed 2 1, 2 1 and 1 0, as expected.
+
+```text
+class Hit:
+    score: int64
+
+class Bucket:
+    total: int64
+    hits: int64
+
+    def include(mut self, points: Hit):
+        self.hits += points.score
+
+def count(ids: list[int64], entries: dict[int64,int64], entries_list: list[Hit]):
+    mut buckets = [Bucket(total=0,hits=0) for _ in range(3)]
+    for i, id in enumerate(ids):
+        buckets[id].total += 1
+        match entries.get(i):
+            case Lookup.Found(points):
+                buckets[id].include(entries_list[points])
+            case Lookup.Missing:
+                pass
+    for bucket in buckets:
+        print(f"{bucket.total} {bucket.hits}")
+
+def main():
+    count([0,1,1,2,0], {0:0,1:1},[Hit(score=1),Hit(score=1)])
+```
+
+#### Reverse index validation
+
+A view and a call in the condition below triggered AU2999, ending
+the parent loan before the child. The expected output is true.
+Testing the result in a local avoids it.
+
+```text
+class Row:
+    name: str
+
+class History:
+    versions: list[Row]
+
+def live(row: Row) -> bool:
+    return row.name != ""
+
+def valid(records: list[History]) -> bool:
+    for i in range(records.len()):
+        view history = records[i]
+        if not live(history.versions[0]):
+            return false
+    return true
+
+def main():
+    print(valid([History(versions=[Row(name="abc")])]))
+```
+
+#### Token display
+
+The token command raised AU4001 when reading the nested field through
+a view. The expected lines are one and two. The interpreter prints
+both. Delegating to a method on the article avoids the native error.
+
+```text
+class Field:
+    words: list[str]
+
+    def describe(self) -> str:
+        return ",".join(self.words)
+
+class Article:
+    title: Field
+    body: Field
+
+class Record:
+    versions: list[Article]
+
+class Archive:
+    records: list[Record]
+
+    def tokens(self, id: int64, field: str) -> str:
+        view article = self.records[id - 1].versions[0]
+        if field == "title":
+            return article.title.describe()
+        return article.body.describe()
+
+def main():
+    item = Article(title=Field(words=["one"]), body=Field(words=["two"]))
+    archive = Archive(records=[Record(versions=[item])])
+    print(archive.tokens(1, "title"))
+    print(archive.tokens(1, "body"))
+```
+
+#### Comparison
+
+The 5,022 Aura lines proved all 33 contract checks. The test driver covers
+five script files, generated documents, exact snapshot bytes, revisions
+and invalid archives. Both ordinary implementations index title and
+body positions, update postings incrementally, collect match evidence,
+combine sets for Boolean expressions, rank matches and reload the index.
+Aura uses a postfix plan and Rust uses a tree. Expert Rust caches posting
+scores and restricts candidate sets.
+
+Initially the Rust driver accepted an injected zero score. Both Rust
+clients now retain an independent manifest and check membership, scores,
+ordering, counts, vocabulary and facets against the generated articles,
+matching the Aura client's checks. Repeating the injection caused the
+driver to reject it. No synthetic replies appear in the timed runs.
+
+
+The independent model matched the medium output for 1,024 documents.
+
+| Program | Category | Aura | Ordinary Rust | Expert Rust | Runs | Check |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `positional_search` | text | 22309.9 | 103.1 | 74.1 | 3 | Pass |

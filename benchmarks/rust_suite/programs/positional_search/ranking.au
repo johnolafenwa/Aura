@@ -1,0 +1,123 @@
+# Rank lightweight records. Evidence stays with the matching ID and
+# need not move when the caller asks for another ordering of the hits.
+import hits
+import protocol
+import search
+from archive import Archive
+from articles import Field
+from hits import Matches
+from postings import Term
+
+
+public class Page:
+    public order: str
+    public skip: int64
+    public limit: int64
+
+
+public def page(order: str, skip: str, limit: str) -> Result[Page, str]:
+    match order:
+        case "rank" | "id" | "newest" | "oldest":
+            first = try protocol.number(skip)
+            size = try protocol.limit(limit)
+            return Result.Ok(Page(order=order.clone(), skip=first, limit=size))
+        case _:
+            return Result.Err(protocol.syntax())
+
+
+class Row:
+    id: int64
+    score: int64
+    year: int64
+
+    def describe(self) -> str:
+        return f"{self.id}:{self.score}"
+
+
+def order_by(rows: mut list[Row], order: str):
+    match order:
+        case "id":
+            rows.sort(key=lambda row: row.id)
+        case "newest":
+            rows.sort(key=lambda row: (-row.year, -row.score, row.id))
+        case "oldest":
+            rows.sort(key=lambda row: (row.year, -row.score, row.id))
+        case _:
+            rows.sort(key=lambda row: (-row.score, row.id))
+
+
+public def display(store: Archive, results: Matches, request: Page) -> str:
+    mut ranked: list[Row] = []
+    for hit in results.entries:
+        year = store.year(hit.id)
+        ranked.append(Row(id=hit.id, score=hit.score, year=year))
+    order_by(ranked, request.order)
+    mut output: list[str] = []
+    for i in range(request.skip, ranked.len()):
+        if output.len() >= request.limit:
+            break
+        output.append(ranked[i].describe())
+    return protocol.rows(output)
+
+
+public def find(store: Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.minimum(parts, 4)
+    request = try page(parts[1], parts[2], parts[3])
+    query = protocol.tail(parts, 4)
+    results = try search.run(store, query)
+    return Result.Ok(display(store, results, request))
+
+
+public def count(store: Archive, parts: list[str]) -> Result[str, str]:
+    query = protocol.tail(parts, 1)
+    results = try search.run(store, query)
+    return Result.Ok(f"hits={results.count()} score={results.sum()}")
+
+
+def lesser(left: int64, right: int64) -> int64:
+    ensures result <= left and result <= right
+    ensures result == left or result == right
+    if left < right:
+        return left
+    return right
+
+
+def shared(
+    results: mut Matches,
+    term: Term,
+    source: int64,
+    documents: int64,
+):
+    # Compare against documents in the posting, skipping the source.
+    # A word occurring in both title and body contributes only once.
+    frequency = term.frequency()
+    if frequency == 0 or source not in term.documents:
+        return
+    weight = 1 + documents // frequency
+    own_count = term.documents[source].count()
+    for id in term.documents.keys():
+        if id == source:
+            continue
+        count = term.documents[id].count()
+        results.score(id, lesser(own_count, count) * weight)
+
+
+def collect(slots: mut set[int64], store: Archive, field: Field):
+    for token in field.tokens:
+        slots.add(store.index.slots[token.word])
+
+
+public def related(store: Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 3)
+    id = try protocol.number(parts[1])
+    limit = try protocol.limit(parts[2])
+    revision = try store.current(id)
+    view article = store.records[id - 1].versions[revision]
+    mut slots = set[int64]()
+    collect(slots, store, article.title)
+    collect(slots, store, article.body)
+    mut results = hits.empty()
+    for slot in slots:
+        shared(results, store.index.terms[slot], id, store.live)
+    request = Page(order="rank", skip=0, limit=limit)
+    return Result.Ok(display(store, results, request))

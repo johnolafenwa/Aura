@@ -1,0 +1,188 @@
+# Compile an expression to a postfix program. Atoms live in a separate
+# pool so a query can be validated without touching the index.
+import atoms
+import protocol
+from atoms import Atom
+
+
+def lex(text: str) -> Result[list[str], str]:
+    # Only a quoted phrase can extend beyond a space. The atom parser
+    # checks where quotes are legal and validates the phrase contents.
+    if text == "":
+        return Result.Err(protocol.query_error())
+    bytes = text.to_bytes()
+    mut quoted = false
+    mut start = 0
+    mut tokens: list[str] = []
+    for i, c in enumerate(bytes):
+        if c < 32 or c > 126:
+            return Result.Err(protocol.query_error())
+        if c == 34:
+            quoted = not quoted
+        elif c == 32 and not quoted:
+            if i == start:
+                return Result.Err(protocol.query_error())
+            tokens.append(text[start:i])
+            start = i + 1
+    if quoted or start == bytes.len():
+        return Result.Err(protocol.query_error())
+    tokens.append(text[start:])
+    return Result.Ok(tokens)
+
+
+def precedence(symbol: str) -> int64:
+    ensures 0 <= result <= 3
+    match symbol:
+        case "NOT":
+            return 3
+        case "AND":
+            return 2
+        case "OR":
+            return 1
+        case _:
+            return 0
+
+
+public enum Action:
+    Push
+    Complement
+    Intersect
+    Union
+
+
+public class Instruction:
+    public action: Action
+    public index: int64
+
+
+public class Program:
+    public constants: list[Atom]
+    public steps: list[Instruction]
+
+    def push(mut self, atom: own Atom):
+        index = self.constants.len()
+        self.constants.append(atom)
+        self.steps.append(Instruction(action=Action.Push, index=index))
+
+    def emit(mut self, symbol: str) -> Result[None, str]:
+        match symbol:
+            case "NOT":
+                self.steps.append(Instruction(action=Action.Complement, index=-1))
+            case "AND":
+                self.steps.append(Instruction(action=Action.Intersect, index=-1))
+            case "OR":
+                self.steps.append(Instruction(action=Action.Union, index=-1))
+            case _:
+                return Result.Err(protocol.query_error())
+        return Result.Ok(None)
+
+    def balanced(self) -> bool:
+        # Every operator must have its arguments available when executed.
+        # The evaluator consumes exactly one final set.
+        mut depth = 0
+        for instruction in self.steps:
+            match instruction.action:
+                case Action.Push:
+                    if instruction.index < 0 or instruction.index >= self.constants.len():
+                        return false
+                    depth += 1
+                case Action.Complement:
+                    if depth < 1:
+                        return false
+                case Action.Intersect | Action.Union:
+                    if depth < 2:
+                        return false
+                    depth -= 1
+        return depth == 1
+
+
+class Parser:
+    output: Program
+    stack: list[str]
+    operand: bool
+    depth: int64
+
+    def open(mut self) -> Result[None, str]:
+        if not self.operand or self.depth >= 16:
+            return Result.Err(protocol.query_error())
+        self.depth += 1
+        self.stack.append("(")
+        return Result.Ok(None)
+
+    def close(mut self) -> Result[None, str]:
+        if self.operand or self.depth == 0:
+            return Result.Err(protocol.query_error())
+        while not self.stack.is_empty():
+            symbol = self.stack.pop()
+            if symbol == "(":
+                self.depth -= 1
+                return Result.Ok(None)
+            try self.output.emit(symbol)
+        return Result.Err(protocol.query_error())
+
+    def binary(mut self, symbol: str) -> Result[None, str]:
+        if self.operand:
+            return Result.Err(protocol.query_error())
+        incoming = precedence(symbol)
+        while not self.stack.is_empty():
+            last = self.stack.len() - 1
+            if precedence(self.stack[last]) < incoming:
+                break
+            symbol_to_apply = self.stack.pop()
+            try self.output.emit(symbol_to_apply)
+        self.stack.append(symbol.clone())
+        self.operand = true
+        return Result.Ok(None)
+
+    def prefix(mut self) -> Result[None, str]:
+        if not self.operand:
+            return Result.Err(protocol.query_error())
+        # Prefix operators associate right to left. Delay all of them
+        # until reaching a binary operator or the end of a group.
+        self.stack.append("NOT")
+        return Result.Ok(None)
+
+    def add(mut self, text: str) -> Result[None, str]:
+        if not self.operand or self.output.constants.len() >= 64:
+            return Result.Err(protocol.query_error())
+        atom = try atoms.parse(text)
+        self.output.push(atom)
+        self.operand = false
+        return Result.Ok(None)
+
+    def accept(mut self, token: str) -> Result[None, str]:
+        match token:
+            case "(":
+                return self.open()
+            case ")":
+                return self.close()
+            case "NOT":
+                return self.prefix()
+            case "AND" | "OR":
+                return self.binary(token)
+            case _:
+                return self.add(token)
+
+    def finish(mut self) -> Result[None, str]:
+        if self.operand or self.depth != 0:
+            return Result.Err(protocol.query_error())
+        while not self.stack.is_empty():
+            symbol = self.stack.pop()
+            try self.output.emit(symbol)
+        if not self.output.balanced():
+            return Result.Err(protocol.query_error())
+        return Result.Ok(None)
+
+
+public def compile(text: str) -> Result[Program, str]:
+    tokens = try lex(text)
+    mut parser = Parser(
+        output=Program(constants=[], steps=[]),
+        stack=[],
+        operand=true,
+        depth=0,
+    )
+    for token in tokens:
+        try parser.accept(token)
+    try parser.finish()
+    return Result.Ok(parser.output)

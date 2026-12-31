@@ -3289,6 +3289,43 @@
           "licence": "MIT"
         }
       }
+    },
+    "positional_search": {
+      "tier": "application",
+      "category": "text",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "64",
+          "{workdir}"
+        ],
+        "small": [
+          "128",
+          "{workdir}"
+        ],
+        "medium": [
+          "1024",
+          "{workdir}"
+        ],
+        "large": [
+          "8192",
+          "{workdir}"
+        ]
+      },
+      "expected": "positional_search documents=64 requests=104 matches=46 checksum=370265388",
+      "rust": {
+        "ordinary": {
+          "bin": "positional_search_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "positional_search_expert",
+          "source": "Written here from SPEC.md, cached posting scores, sorted merges and candidate filtering",
+          "licence": "MIT"
+        }
+      }
     }
   }
 }

@@ -1,0 +1,199 @@
+# A text atom carries its field restriction, normalized words and modifiers.
+# Filters describe metadata only and never contribute to relevance scores.
+import protocol
+
+
+public enum Kind:
+    Literal
+    Glob
+    Fuzzy
+    Phrase
+    Category
+    Year
+    Every
+
+
+public class Atom:
+    public kind: Kind
+    public field: str
+    public words: list[str]
+    public distance: int64
+    public weight: int64
+    public first_year: int64
+    public last_year: int64
+
+    public def title(self) -> bool:
+        return self.field != "body"
+
+    public def body(self) -> bool:
+        return self.field != "title"
+
+
+def universal() -> Atom:
+    return Atom(
+        kind=Kind.Every,
+        field="any",
+        words=[],
+        distance=0,
+        weight=0,
+        first_year=0,
+        last_year=0,
+    )
+
+
+def category_filter(value: str) -> Result[Atom, str]:
+    if not protocol.word(value):
+        return Result.Err(protocol.query_error())
+    return Result.Ok(
+        Atom(
+            kind=Kind.Category,
+            field="category",
+            words=[value.to_lower()],
+            distance=0,
+            weight=0,
+            first_year=0,
+            last_year=0,
+        )
+    )
+
+
+def year_filter(value: str) -> Result[Atom, str]:
+    range_parts = value.split("..")
+    if range_parts.is_empty() or range_parts.len() > 2:
+        return Result.Err(protocol.query_error())
+    lower = protocol.decimal(range_parts[0])
+    upper = protocol.decimal(range_parts[range_parts.len() - 1])
+    if lower < 1000 or upper > 9999 or upper < lower:
+        return Result.Err(protocol.query_error())
+    return Result.Ok(
+        Atom(
+            kind=Kind.Year,
+            field="year",
+            words=[],
+            distance=0,
+            weight=0,
+            first_year=lower,
+            last_year=upper,
+        )
+    )
+
+
+class Modifiers:
+    base: str
+    weight: int64
+    distance: int64
+
+
+def modifiers(value: str) -> Result[Modifiers, str]:
+    # The boost is outermost. Parsing it first makes e.g. foo^2~1 fail
+    # as a malformed boost rather than accidentally reordering modifiers.
+    boosted = value.split("^")
+    if boosted.is_empty() or boosted.len() > 2:
+        return Result.Err(protocol.query_error())
+    mut weight = 1
+    if boosted.len() == 2:
+        weight = protocol.decimal(boosted[1])
+        if weight < 1 or weight > 9:
+            return Result.Err(protocol.query_error())
+    proximity = boosted[0].split("~")
+    if proximity.is_empty() or proximity.len() > 2:
+        return Result.Err(protocol.query_error())
+    mut distance = -1
+    if proximity.len() == 2:
+        distance = protocol.decimal(proximity[1])
+        if distance < 0:
+            return Result.Err(protocol.query_error())
+    return Result.Ok(
+        Modifiers(
+            base=proximity[0].clone(),
+            weight=weight,
+            distance=distance,
+        )
+    )
+
+
+def phrase(field: str, term: Modifiers) -> Result[Atom, str]:
+    n = term.base.byte_len()
+    if n < 3 or not term.base.ends_with("\""):
+        return Result.Err(protocol.query_error())
+    if term.distance > 8:
+        return Result.Err(protocol.query_error())
+    content = term.base[1:n - 1]
+    words = content.to_lower().split(" ")
+    if words.len() < 1 or words.len() > 8:
+        return Result.Err(protocol.query_error())
+    for word in words:
+        if not protocol.word(word):
+            return Result.Err(protocol.query_error())
+    distance = term.distance if term.distance >= 0 else 0
+    return Result.Ok(
+        Atom(
+            kind=Kind.Phrase,
+            field=field.clone(),
+            words=words,
+            distance=distance,
+            weight=term.weight,
+            first_year=0,
+            last_year=0,
+        )
+    )
+
+
+def pattern(text: str) -> bool:
+    if text.byte_len() < 1 or text.byte_len() > 32:
+        return false
+    for c in text.to_bytes():
+        if not protocol.alphanumeric(c) and c != 42 and c != 63:
+            return false
+    return true
+
+
+def single(field: str, term: Modifiers) -> Result[Atom, str]:
+    mut kind = Kind.Literal
+    if term.distance >= 0:
+        if term.distance > 2 or not protocol.word(term.base):
+            return Result.Err(protocol.query_error())
+        kind = Kind.Fuzzy
+    elif not protocol.word(term.base):
+        if not pattern(term.base):
+            return Result.Err(protocol.query_error())
+        if field == "any" and term.base == "*":
+            return Result.Err(protocol.query_error())
+        kind = Kind.Glob
+    return Result.Ok(
+        Atom(
+            kind=kind,
+            field=field.clone(),
+            words=[term.base.to_lower()],
+            distance=term.distance,
+            weight=term.weight,
+            first_year=0,
+            last_year=0,
+        )
+    )
+
+
+def text_atom(field: str, value: str) -> Result[Atom, str]:
+    terms = try modifiers(value)
+    if terms.base.starts_with("\""):
+        return phrase(field, terms)
+    return single(field, terms)
+
+
+public def parse(text: str) -> Result[Atom, str]:
+    if text == "*":
+        return Result.Ok(universal())
+    parts = text.split(":")
+    if parts.len() == 1:
+        return text_atom("any", text)
+    if parts.len() != 2:
+        return Result.Err(protocol.query_error())
+    match parts[0]:
+        case "year":
+            return year_filter(parts[1])
+        case "category":
+            return category_filter(parts[1])
+        case "title" | "body":
+            return text_atom(parts[0], parts[1])
+        case _:
+            return Result.Err(protocol.query_error())

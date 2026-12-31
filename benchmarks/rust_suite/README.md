@@ -212,6 +212,7 @@ nearest one that builds, say so in a comment, and report the defect.
 | `rill_compiler` | parsing | Written here from SPEC.md, register bytecode |
 | `session_service` | concurrency | Written here from SPEC.md, indexed storage and buffered I/O |
 | `settlement_sim` | collections | Written here from SPEC.md, cached routes, sliding-window cargo choices and grouped tile checksums |
+| `positional_search` | text | Written here from SPEC.md, cached posting scores, sorted merges and candidate filtering |
 
 ## First results
 

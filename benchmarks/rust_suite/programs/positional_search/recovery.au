@@ -1,0 +1,261 @@
+# Rebuild the expected dictionary from the forward records while reading
+# a snapshot. Validate each supplied posting against that reconstruction.
+# Strict order plus equal cardinality rules out missing postings as well
+# as extra ones. Revert installs the result only after all checks pass.
+import archive
+import decoding
+import fs
+import io
+import saved
+import snapshot
+from archive import Archive
+from decoding import Document
+from decoding import Posting
+from decoding import Trailer
+from postings import Dictionary
+from snapshot import Summary
+
+
+enum Section:
+    Header
+    Documents
+    Searches
+    Postings
+    Done
+
+
+def add_record(
+    store: mut Archive,
+    change: own Document,
+) -> Result[None, io.Error]:
+    count = store.records.len()
+    if change.id == count + 1:
+        if change.revision != 1 or not change.article.live:
+            return Result.Err(io.Error.InvalidData)
+        _ = store.insert(change.article)
+        return Result.Ok(None)
+    if change.id != count or count == 0:
+        return Result.Err(io.Error.InvalidData)
+    row = count - 1
+    if change.revision != store.records[row].count() + 1:
+        return Result.Err(io.Error.InvalidData)
+    if not store.records[row].accepts(change.revision - 1, change.article):
+        return Result.Err(io.Error.InvalidData)
+    if store.versions - count >= 100000:
+        return Result.Err(io.Error.InvalidData)
+    store.revise(row, change.article)
+    return Result.Ok(None)
+
+
+class PostingOrder:
+    word: str
+    id: int64
+    words: int64
+    tokens: int64
+
+    def follows(self, posting: Posting) -> bool:
+        if posting.word < self.word:
+            return false
+        if posting.word == self.word and posting.id <= self.id:
+            return false
+        return true
+
+    def verify(
+        mut self,
+        index: Dictionary,
+        posting: Posting,
+    ) -> Result[None, io.Error]:
+        if not self.follows(posting):
+            return Result.Err(io.Error.InvalidData)
+        slot = index.lookup(posting.word)
+        if slot < 0:
+            return Result.Err(io.Error.InvalidData)
+        match index.terms[slot].documents.get(posting.id):
+            case Lookup.Missing:
+                return Result.Err(io.Error.InvalidData)
+            case Lookup.Found(expected):
+                if not posting.agrees(expected):
+                    return Result.Err(io.Error.InvalidData)
+        if self.word != posting.word:
+            self.words += 1
+        self.tokens += posting.entry.count()
+        self.word = posting.word.clone()
+        self.id = posting.id
+        return Result.Ok(None)
+
+    def complete(self, index: Dictionary, rows: int64) -> bool:
+        if self.tokens != index.tokens or self.words != index.active:
+            return false
+        mut expected = 0
+        for term in index.terms:
+            expected += term.frequency()
+        return rows == expected
+
+
+class Reader:
+    section: Section
+    counts: Summary
+    postings: PostingOrder
+    previous_name: str
+    total_size: int64
+
+    def header(
+        mut self,
+        store: mut Archive,
+        line: str,
+    ) -> Result[None, io.Error]:
+        store.generation = try decoding.generation(line)
+        self.section = Section.Documents
+        return Result.Ok(None)
+
+    def document(
+        mut self,
+        store: mut Archive,
+        line: str,
+    ) -> Result[None, io.Error]:
+        match self.section:
+            case Section.Documents:
+                change = try decoding.document(line)
+                try add_record(store, change)
+                self.counts.versions += 1
+                return Result.Ok(None)
+            case _:
+                return Result.Err(io.Error.InvalidData)
+
+    def expression(
+        mut self,
+        store: mut Archive,
+        line: str,
+    ) -> Result[None, io.Error]:
+        match mut self.section:
+            case Section.Documents | Section.Searches:
+                self.section = Section.Searches
+            case _:
+                return Result.Err(io.Error.InvalidData)
+        search = try decoding.expression(line)
+        if search.name <= self.previous_name:
+            return Result.Err(io.Error.InvalidData)
+        if not saved.valid(search.name, search.text):
+            return Result.Err(io.Error.InvalidData)
+        self.previous_name = search.name.clone()
+        store.searches[search.name] = search.text
+        self.counts.searches += 1
+        return Result.Ok(None)
+
+    def posting(
+        mut self,
+        store: Archive,
+        line: str,
+    ) -> Result[None, io.Error]:
+        match mut self.section:
+            case Section.Documents | Section.Searches | Section.Postings:
+                self.section = Section.Postings
+            case _:
+                return Result.Err(io.Error.InvalidData)
+        row = try decoding.posting(line)
+        try self.postings.verify(store.index, row)
+        self.counts.postings += 1
+        return Result.Ok(None)
+
+    def agrees(self, trailer: Trailer) -> bool:
+        if self.counts.versions != trailer.documents:
+            return false
+        if self.counts.searches != trailer.searches:
+            return false
+        if self.counts.postings != trailer.postings:
+            return false
+        return self.counts.hash == trailer.hash
+
+    def finish(
+        mut self,
+        store: Archive,
+        line: str,
+    ) -> Result[None, io.Error]:
+        trailer = try decoding.trailer(line)
+        if not self.agrees(trailer):
+            return Result.Err(io.Error.InvalidData)
+        if not self.postings.complete(store.index, trailer.postings):
+            return Result.Err(io.Error.InvalidData)
+        self.total_size = self.counts.bytes + line.byte_len() + 1
+        self.section = Section.Done
+        return Result.Ok(None)
+
+    def accept(
+        mut self,
+        store: mut Archive,
+        line: str,
+    ) -> Result[None, io.Error]:
+        mut first = false
+        match self.section:
+            case Section.Done:
+                return Result.Err(io.Error.InvalidData)
+            case Section.Header:
+                first = true
+            case _:
+                pass
+        if first:
+            try self.header(store, line)
+            return self.counts.account(line)
+        if line.starts_with("END "):
+            return self.finish(store, line)
+        if line.starts_with("D "):
+            try self.document(store, line)
+        elif line.starts_with("S "):
+            try self.expression(store, line)
+        elif line.starts_with("P "):
+            try self.posting(store, line)
+        else:
+            return Result.Err(io.Error.InvalidData)
+        return self.counts.account(line)
+
+    def complete(self, size: int64) -> bool:
+        match self.section:
+            case Section.Done:
+                return self.total_size == size
+            case _:
+                return false
+
+
+def reader() -> Reader:
+    return Reader(
+        section=Section.Header,
+        counts=snapshot.summary(),
+        postings=PostingOrder(word="", id=0, words=0, tokens=0),
+        previous_name="",
+        total_size=0,
+    )
+
+
+def restore(
+    file: mut fs.File,
+    size: int64,
+) -> Result[Archive, io.Error]:
+    mut state = reader()
+    mut store = archive.empty()
+    while true:
+        lines = try file.read_lines(256)
+        if lines.is_empty():
+            break
+        for line in lines:
+            try state.accept(store, line)
+    # read_lines removes the line terminator. This rejects CRLF, a
+    # missing final LF or a partial trailer even if all fields parse.
+    if not state.complete(size):
+        return Result.Err(io.Error.InvalidData)
+    return Result.Ok(store)
+
+
+public def open(directory: str) -> Result[Archive, io.Error]:
+    path = snapshot.path(directory)
+    size = (try fs.metadata(path)).size
+    with file = try fs.open(path):
+        return restore(file, size)
+
+
+public def initial(
+    directory: str,
+    reset: bool,
+) -> Result[Archive, io.Error]:
+    if reset or not fs.exists(snapshot.path(directory)):
+        return Result.Ok(archive.empty())
+    return open(directory)

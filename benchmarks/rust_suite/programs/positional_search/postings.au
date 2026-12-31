@@ -1,0 +1,164 @@
+# The dictionary maps spellings to stable slots. Within a slot a posting
+# is keyed by document ID, with separate position lists for the two fields.
+import protocol
+from articles import Article
+from articles import Field
+
+
+public class Locations:
+    public title: list[int64]
+    public body: list[int64]
+
+    public def count(self) -> int64:
+        return self.title.len() + self.body.len()
+
+    public def describe(self, id: int64) -> str:
+        left = protocol.csv(self.title)
+        right = protocol.csv(self.body)
+        return f"{id}:{left}:{right}"
+
+    public def serialize(self, word: str, id: int64) -> str:
+        left = protocol.csv(self.title)
+        right = protocol.csv(self.body)
+        return f"P {word} {id} {left} {right}"
+
+    public def includes(self, title: bool, position: int64) -> bool:
+        if title:
+            return position in self.title
+        return position in self.body
+
+
+def agrees(word: str, field: Field, positions: list[int64]) -> bool:
+    mut previous = -1
+    for position in positions:
+        if position <= previous or position >= field.tokens.len():
+            return false
+        if field.tokens[position].word != word:
+            return false
+        previous = position
+    return true
+
+
+public class Term:
+    public word: str
+    public documents: dict[int64, Locations]
+    public total: int64
+
+    public def frequency(self) -> int64:
+        return self.documents.len()
+
+    public def summary(self) -> str:
+        return f"{self.word}:{self.documents.len()}:{self.total}"
+
+    public def describe(self) -> str:
+        mut rows: list[str] = []
+        for id in sorted(self.documents.keys()):
+            rows.append(self.documents[id].describe(id))
+        return protocol.rows(rows)
+
+    public def insert(mut self, id: int64, title: bool, position: int64):
+        if id not in self.documents:
+            self.documents[id] = Locations(title=[], body=[])
+        if title:
+            self.documents[id].title.append(position)
+        else:
+            self.documents[id].body.append(position)
+        self.total += 1
+
+    public def discard(mut self, id: int64):
+        match own self.documents.remove(id):
+            case Lookup.Found(locations):
+                self.total -= locations.count()
+            case Lookup.Missing:
+                pass
+
+    public def matches(self, id: int64, article: Article) -> bool:
+        match self.documents.get(id):
+            case Lookup.Missing:
+                return false
+            case Lookup.Found(entry):
+                if entry.count() == 0:
+                    return false
+                if not agrees(self.word, article.title, entry.title):
+                    return false
+                return agrees(self.word, article.body, entry.body)
+
+
+public class Dictionary:
+    public slots: dict[str, int64]
+    public terms: list[Term]
+    public tokens: int64
+    public active: int64
+
+    public def lookup(self, word: str) -> int64:
+        match self.slots.get(word):
+            case Lookup.Missing:
+                return -1
+            case Lookup.Found(slot):
+                if self.terms[slot].total == 0:
+                    return -1
+                return slot
+
+    def intern(mut self, word: str) -> int64:
+        match self.slots.get(word):
+            case Lookup.Found(slot):
+                return slot
+            case Lookup.Missing:
+                slot = self.terms.len()
+                self.slots[word.clone()] = slot
+                self.terms.append(Term(word=word.clone(), documents={}, total=0))
+                return slot
+
+    def index_field(mut self, id: int64, field: Field, title: bool):
+        for position, token in enumerate(field.tokens):
+            slot = self.intern(token.word)
+            if self.terms[slot].total == 0:
+                self.active += 1
+            self.terms[slot].insert(id, title, position)
+        self.tokens += field.tokens.len()
+
+    public def index(mut self, id: int64, article: Article):
+        if article.live:
+            self.index_field(id, article.title, true)
+            self.index_field(id, article.body, false)
+
+    def clear_field(mut self, id: int64, field: Field):
+        # Removing a document's posting also drops repeated occurrences
+        # and matches in the other field. Charge each posting only once.
+        for token in field.tokens:
+            slot = self.slots[token.word]
+            if id in self.terms[slot].documents:
+                self.terms[slot].discard(id)
+                if self.terms[slot].total == 0:
+                    self.active -= 1
+        self.tokens -= field.tokens.len()
+
+    public def discard(mut self, id: int64, article: Article):
+        if article.live:
+            self.clear_field(id, article.title)
+            self.clear_field(id, article.body)
+
+    public def words(self) -> list[str]:
+        mut words: list[str] = []
+        for term in self.terms:
+            if term.total > 0:
+                words.append(term.word.clone())
+        words.sort()
+        return words
+
+    public def contains(self, id: int64, field: Field, title: bool) -> bool:
+        for position, token in enumerate(field.tokens):
+            slot = self.lookup(token.word)
+            if slot < 0:
+                return false
+            match self.terms[slot].documents.get(id):
+                case Lookup.Missing:
+                    return false
+                case Lookup.Found(positions):
+                    if not positions.includes(title, position):
+                        return false
+        return true
+
+
+public def empty() -> Dictionary:
+    return Dictionary(slots={}, terms=[], tokens=0, active=0)

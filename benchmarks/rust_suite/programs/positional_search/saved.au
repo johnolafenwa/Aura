@@ -1,0 +1,207 @@
+# A named search preserves the expression, not the set of matching
+# documents. Every use evaluates it against the latest revisions.
+import parser
+import protocol
+import ranking
+import search
+from archive import Archive
+from hits import Matches
+from postings import Term
+
+
+public def valid(name: str, query: str) -> bool:
+    if not protocol.word(name) or name != name.to_lower():
+        return false
+    match parser.compile(query):
+        case Result.Ok(_):
+            return true
+        case Result.Err(_):
+            return false
+
+
+def save(store: mut Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.minimum(parts, 2)
+    name = try protocol.name(parts[1])
+    if name in store.searches:
+        return Result.Err("exists")
+    query = protocol.tail(parts, 2)
+    _ = try parser.compile(query)
+    store.searches[name] = query
+    return Result.Ok("ok")
+
+
+def drop(store: mut Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 2)
+    name = try protocol.name(parts[1])
+    match own store.searches.remove(name):
+        case Lookup.Missing:
+            return Result.Err("absent")
+        case Lookup.Found(_):
+            return Result.Ok("ok")
+
+
+def listing(store: Archive) -> str:
+    mut output: list[str] = []
+    for name in sorted(store.searches.keys()):
+        output.append(name + ":" + store.searches[name])
+    return protocol.rows(output)
+
+
+def evaluate(store: Archive, name: str) -> Result[Matches, str]:
+    match store.searches.get(name):
+        case Lookup.Missing:
+            return Result.Err("absent")
+        case Lookup.Found(query):
+            return search.run(store, query)
+
+
+def run(store: Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 5)
+    name = try protocol.name(parts[1])
+    page = try ranking.page(parts[2], parts[3], parts[4])
+    results = try evaluate(store, name)
+    return Result.Ok(ranking.display(store, results, page))
+
+
+def alerts(store: Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 2)
+    id = try protocol.number(parts[1])
+    _ = try store.current(id)
+    mut rows: list[str] = []
+    for name in sorted(store.searches.keys()):
+        results = try evaluate(store, name)
+        match results.index.get(id):
+            case Lookup.Found(i):
+                points = results.entries[i].score
+                rows.append(f"{name}:{points}")
+            case Lookup.Missing:
+                pass
+    return Result.Ok(protocol.rows(rows))
+
+
+def count_in(term: Term, results: Matches) -> int64:
+    mut frequency = 0
+    for id in term.documents.keys():
+        if results.contains(id):
+            frequency += term.documents[id].count()
+    return frequency
+
+
+def magnitude(value: int64) -> int64:
+    ensures result >= 0
+    if value < 0:
+        return -value
+    return value
+
+
+class Contrast:
+    word: str
+    left: int64
+    right: int64
+    difference: int64
+
+    def describe(self) -> str:
+        delta = self.left - self.right
+        return f"{self.word}:{self.left}:{self.right}:{delta}"
+
+
+def compare(
+    store: Archive,
+    first: Matches,
+    second: Matches,
+    limit: int64,
+) -> str:
+    mut contrasts: list[Contrast] = []
+    for term in store.index.terms:
+        if term.total == 0:
+            continue
+        left = count_in(term, first)
+        right = count_in(term, second)
+        if left == right:
+            continue
+        contrasts.append(
+            Contrast(
+                word=term.word.clone(),
+                left=left,
+                right=right,
+                difference=magnitude(left - right),
+            )
+        )
+    contrasts.sort(key=lambda row: (-row.difference, row.word.clone()))
+    mut rows: list[str] = []
+    for contrast in contrasts:
+        if rows.len() == limit:
+            break
+        rows.append(contrast.describe())
+    return protocol.rows(rows)
+
+
+def comparison(store: Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 4)
+    first = try protocol.name(parts[1])
+    second = try protocol.name(parts[2])
+    limit = try protocol.limit(parts[3])
+    left = try evaluate(store, first)
+    right = try evaluate(store, second)
+    return Result.Ok(compare(store, left, right, limit))
+
+
+class Membership:
+    name: str
+    ids: set[int64]
+
+    def common(self, other: Membership) -> int64:
+        mut shared = 0
+        for id in self.ids:
+            if id in other.ids:
+                shared += 1
+        return shared
+
+    def describe(self, other: Membership, shared: int64) -> str:
+        either = self.ids.len() + other.ids.len() - shared
+        return f"{self.name}:{other.name}:{shared}:{either}"
+
+
+def membership(store: Archive, name: str) -> Result[Membership, str]:
+    results = try evaluate(store, name)
+    mut ids = set[int64]()
+    for hit in results.entries:
+        ids.add(hit.id)
+    return Result.Ok(Membership(name=name.clone(), ids=ids))
+
+
+def overlap(store: Archive) -> Result[str, str]:
+    mut groups: list[Membership] = []
+    for name in sorted(store.searches.keys()):
+        group = try membership(store, name)
+        if not group.ids.is_empty():
+            groups.append(group)
+    mut rows: list[str] = []
+    for i, left in enumerate(groups):
+        for j in range(i + 1, groups.len()):
+            count = left.common(groups[j])
+            if count > 0:
+                rows.append(left.describe(groups[j], count))
+    return Result.Ok(protocol.rows(rows))
+
+
+public def execute(store: mut Archive, parts: list[str]) -> Result[str, str]:
+    match parts[0]:
+        case "SAVE":
+            return save(store, parts)
+        case "DROP":
+            return drop(store, parts)
+        case "SAVED":
+            try protocol.arity(parts, 1)
+            return Result.Ok(listing(store))
+        case "RUN":
+            return run(store, parts)
+        case "ALERTS":
+            return alerts(store, parts)
+        case "COMPARE":
+            return comparison(store, parts)
+        case "OVERLAP":
+            try protocol.arity(parts, 1)
+            return overlap(store)
+        case _:
+            return Result.Err(protocol.syntax())

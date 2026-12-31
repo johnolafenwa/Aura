@@ -1,0 +1,234 @@
+# Request generation, client-side response validation and the summary
+# are part of the workload along with indexing and search.
+import expectations
+import generator
+import io
+import protocol
+import responses
+from commands import Engine
+from expectations import Corpus
+from generator import Document
+from generator import Pair
+from generator import Stream
+from responses import Ranked
+from responses import Total
+
+
+class Summary:
+    requests: int64
+    matches: int64
+    checksum: int64
+
+    def record(mut self, reply: str) -> Result[None, io.Error]:
+        if reply.starts_with("error "):
+            return Result.Err(io.Error.Other(message=reply.clone()))
+        previous = self.checksum
+        if previous < 0 or previous >= 1000000007:
+            return Result.Err(io.Error.Other(message="bad response checksum"))
+        self.checksum = protocol.digest(previous, reply + "\n")
+        self.requests += 1
+        return Result.Ok(None)
+
+    def line(self, count: int64) -> str:
+        prefix = f"positional_search documents={count} requests={self.requests}"
+        return f"{prefix} matches={self.matches} checksum={self.checksum}"
+
+
+class Client:
+    summary: Summary
+    corpus: Corpus
+
+    def send(
+        mut self,
+        engine: mut Engine,
+        request: str,
+    ) -> Result[str, io.Error]:
+        reply = try engine.command(request)
+        try self.summary.record(reply)
+        return Result.Ok(reply)
+
+    def add(
+        mut self,
+        engine: mut Engine,
+        id: int64,
+        article: own Document,
+    ) -> Result[None, io.Error]:
+        command = "ADD " + article.content()
+        reply = try self.send(engine, command)
+        try responses.changed(reply, id, 1)
+        self.corpus.append(article)
+        return Result.Ok(None)
+
+    def remove(
+        mut self,
+        engine: mut Engine,
+        id: int64,
+    ) -> Result[None, io.Error]:
+        reply = try self.send(engine, f"REMOVE {id} 1")
+        try responses.changed(reply, id, 2)
+        self.corpus.remove(id)
+        return Result.Ok(None)
+
+    def edit(
+        mut self,
+        engine: mut Engine,
+        id: int64,
+    ) -> Result[None, io.Error]:
+        article = generator.replacement(id)
+        command = f"EDIT {id} 1 " + article.content()
+        reply = try self.send(engine, command)
+        try responses.changed(reply, id, 2)
+        self.corpus.replace(id, article)
+        return Result.Ok(None)
+
+    def index(
+        mut self,
+        engine: mut Engine,
+        stream: mut Stream,
+        count: int64,
+    ) -> Result[None, io.Error]:
+        for id in range(1, count + 1):
+            article = try stream.document()
+            try self.add(engine, id, article)
+        for id in range(1, count + 1):
+            if id % 11 == 0:
+                try self.remove(engine, id)
+        for id in range(1, count + 1):
+            if id % 13 == 0 and id % 11 != 0:
+                try self.edit(engine, id)
+        return Result.Ok(None)
+
+    def save(
+        mut self,
+        engine: mut Engine,
+        name: str,
+        expression: str,
+    ) -> Result[None, io.Error]:
+        reply = try self.send(engine, f"SAVE {name} {expression}")
+        return responses.ok(reply)
+
+    def publish(mut self, engine: mut Engine) -> Result[None, io.Error]:
+        try self.save(engine, "roads", "\"old road\"")
+        try self.save(engine, "recent", "year:2020..2024 AND category:c1")
+        published = try self.send(engine, "PUBLISH")
+        try responses.published(published, 1)
+        restored = try self.send(engine, "REVERT")
+        try responses.published(restored, 1)
+        verification = try self.send(engine, "CHECK")
+        try responses.ok(verification)
+        stats = try self.send(engine, "STATS")
+        counts = try responses.statistics(stats)
+        return self.corpus.check(counts)
+
+    def intersection(
+        mut self,
+        engine: mut Engine,
+        pair: Pair,
+    ) -> Result[list[Ranked], io.Error]:
+        reply = try self.send(engine, pair.ranked())
+        page = try responses.ranking(reply, 5)
+        try self.corpus.ranked(pair, page)
+        return Result.Ok(page)
+
+    def union(
+        mut self,
+        engine: mut Engine,
+        pair: Pair,
+    ) -> Result[None, io.Error]:
+        reply = try self.send(engine, pair.newest())
+        page = try responses.ranking(reply, 3)
+        return self.corpus.newest(pair, page)
+
+    def count(
+        mut self,
+        engine: mut Engine,
+        pair: Pair,
+    ) -> Result[Total, io.Error]:
+        reply = try self.send(engine, pair.total())
+        total = try responses.count(reply, self.corpus.live)
+        self.summary.matches += total.hits
+        return Result.Ok(total)
+
+    def categories(
+        mut self,
+        engine: mut Engine,
+        pair: Pair,
+    ) -> Result[None, io.Error]:
+        reply = try self.send(engine, pair.facets())
+        groups = try responses.facets(reply, 3, self.corpus.live)
+        return self.corpus.facets(groups)
+
+    def exclusion(
+        mut self,
+        engine: mut Engine,
+        pair: Pair,
+    ) -> Result[list[Ranked], io.Error]:
+        reply = try self.send(engine, pair.filtered())
+        page = try responses.ranking(reply, 4)
+        try self.corpus.filtered(pair, page)
+        return Result.Ok(page)
+
+    def query(
+        mut self,
+        engine: mut Engine,
+        pair: Pair,
+    ) -> Result[None, io.Error]:
+        ranked = try self.intersection(engine, pair)
+        try self.union(engine, pair)
+        count = try self.count(engine, pair)
+        try self.categories(engine, pair)
+        filtered = try self.exclusion(engine, pair)
+        return expectations.verify_round(count, ranked, filtered, pair)
+
+
+def rounds(documents: int64) -> int64:
+    requires 1 <= documents <= 100000
+    ensures 1 <= result <= 6251
+    return documents // 16 + 1
+
+
+def removed(count: int64) -> int64:
+    requires 1 <= count <= 100000
+    ensures 0 <= result <= count
+    return count // 11
+
+
+def edited(count: int64) -> int64:
+    requires 1 <= count <= 100000
+    ensures 0 <= result <= count
+    # Multiples of both divisors were already removed.
+    return count // 13 - count // 143
+
+
+def verify_counts(
+    client: Client,
+    count: int64,
+) -> Result[None, io.Error]:
+    if count < 1 or count > 100000:
+        return Result.Err(io.Error.InvalidData)
+    if client.corpus.live != count - removed(count):
+        return Result.Err(io.Error.Other(message="missing removals"))
+    versions = count + removed(count) + edited(count)
+    if client.corpus.versions != versions:
+        return Result.Err(io.Error.Other(message="missing revisions"))
+    expected = versions + 6 + 5 * rounds(count)
+    if client.summary.requests != expected:
+        return Result.Err(io.Error.Other(message="incomplete request stream"))
+    return Result.Ok(None)
+
+
+public def run(engine: mut Engine, count: int64) -> Result[str, io.Error]:
+    if count < 1 or count > 100000:
+        return Result.Err(io.Error.InvalidData)
+    mut stream = generator.start()
+    mut client = Client(
+        summary=Summary(requests=0, matches=0, checksum=17),
+        corpus=expectations.empty(),
+    )
+    try client.index(engine, stream, count)
+    try client.publish(engine)
+    for _ in range(rounds(count)):
+        pair = try stream.query()
+        try client.query(engine, pair)
+    try verify_counts(client, count)
+    return Result.Ok(client.summary.line(count))

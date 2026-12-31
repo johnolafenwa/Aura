@@ -1,0 +1,115 @@
+# Dispatch scripts and the generated workload through the same command
+# engine. Only publication and reload access the directory.
+import alignment
+import contexts
+import fs
+import graph
+import integrity
+import io
+import lexicon
+import protocol
+import ranking
+import recovery
+import rendering
+import revisions
+import saved
+import snapshot
+import summaries
+from archive import Archive
+
+
+def archive_command(
+    store: Archive,
+    parts: list[str],
+) -> Result[str, str]:
+    try protocol.arity(parts, 1)
+    match parts[0]:
+        case "STATS":
+            return Result.Ok(store.stats())
+        case "CHECK":
+            if not integrity.check(store):
+                return Result.Err("invariant")
+            return Result.Ok("ok")
+        case _:
+            return Result.Err(protocol.syntax())
+
+
+def search_command(
+    store: Archive,
+    parts: list[str],
+) -> Result[str, str]:
+    match parts[0]:
+        case "FIND":
+            return ranking.find(store, parts)
+        case "COUNT":
+            return ranking.count(store, parts)
+        case "RELATED":
+            return ranking.related(store, parts)
+        case "EXPLAIN" | "MARK" | "SNIP" | "PASSAGES":
+            return rendering.execute(store, parts)
+        case "FACET" | "TIMELINE" | "PAIRS" | "NGRAM":
+            return summaries.execute(store, parts)
+        case _:
+            return Result.Err(protocol.syntax())
+
+
+def execute(store: mut Archive, parts: list[str]) -> Result[str, str]:
+    match parts[0]:
+        case "STATS" | "CHECK":
+            return archive_command(store, parts)
+        case "ADD" | "EDIT" | "REMOVE" | "RESTORE":
+            return revisions.execute(store, parts)
+        case "GET" | "READ" | "HISTORY" | "DIFF" | "TOKENS" | "DUPLICATES":
+            return revisions.execute(store, parts)
+        case "ALIGN" | "CHURN":
+            return alignment.execute(store, parts)
+        case "POSTINGS" | "TERMS" | "SPELL" | "FREQ":
+            return lexicon.execute(store, parts)
+        case "CONCORDANCE" | "ASSOCIATES" | "NEAR":
+            return contexts.execute(store, parts)
+        case "NEIGHBORS" | "CHAIN" | "CLUSTERS" | "COMMON":
+            return graph.execute(store, parts)
+        case "SAVE" | "DROP" | "SAVED" | "ALERTS" | "RUN" | "COMPARE" | "OVERLAP":
+            return saved.execute(store, parts)
+        case _:
+            return search_command(store, parts)
+
+
+public class Engine:
+    public store: Archive
+    directory: str
+
+    def revert(mut self) -> Result[str, io.Error]:
+        if not fs.exists(snapshot.path(self.directory)):
+            return Result.Ok("error empty")
+        recovered = try recovery.open(self.directory)
+        self.store = recovered
+        return Result.Ok(f"ok {self.store.generation}")
+
+    public def command(mut self, line: str) -> Result[str, io.Error]:
+        if line == "PUBLISH":
+            return snapshot.publish(self.directory, self.store)
+        if line == "REVERT":
+            return self.revert()
+        if line == "":
+            return Result.Ok("error syntax")
+        parts = line.split(" ")
+        result = execute(self.store, parts)
+        return Result.Ok(protocol.reply(result))
+
+    public def script(mut self, path: str) -> Result[None, io.Error]:
+        with input = try fs.open(path):
+            while true:
+                match own try input.read_line():
+                    case None:
+                        return Result.Ok(None)
+                    case str as line:
+                        if line == "" or line.starts_with("#"):
+                            continue
+                        reply = try self.command(line)
+                        print(reply)
+
+
+public def start(directory: str, reset: bool) -> Result[Engine, io.Error]:
+    store = try recovery.initial(directory, reset)
+    return Result.Ok(Engine(store=store, directory=directory.clone()))

@@ -1,0 +1,163 @@
+# Operators receive whole result sets. Filter results carry a zero score.
+# A glob contributes one independently weighted set per expanded term.
+import hits
+import matching
+import parser
+import phrase
+import protocol
+from archive import Archive
+from articles import Article
+from atoms import Atom
+from atoms import Kind
+from hits import Matches
+from parser import Action
+from parser import Program
+from postings import Term
+
+
+def multiplier(live: int64, frequency: int64) -> int64:
+    requires 0 <= live <= 100000
+    requires 1 <= frequency <= 100000
+    ensures 1 <= result <= 100001
+    return 1 + live // frequency
+
+
+def weight(
+    result_set: mut Matches,
+    live: int64,
+    factor: int64,
+) -> Result[None, str]:
+    frequency = result_set.count()
+    if frequency == 0:
+        return Result.Ok(None)
+    if live < 0 or live > 100000 or frequency < 1 or frequency > 100000:
+        return Result.Err("invariant")
+    value = multiplier(live, frequency)
+    result_set.scale(factor * value)
+    return Result.Ok(None)
+
+
+def filter_matches(atom: Atom, article: Article) -> bool:
+    match atom.kind:
+        case Kind.Every:
+            return true
+        case Kind.Category:
+            return article.category == atom.words[0]
+        case Kind.Year:
+            return atom.first_year <= article.year and article.year <= atom.last_year
+        case _:
+            return false
+
+
+def filter_documents(store: Archive, atom: Atom) -> Matches:
+    mut output = hits.empty()
+    for i, history in enumerate(store.records):
+        if not history.live():
+            continue
+        if filter_matches(atom, history.versions[history.last()]):
+            output.add(hits.empty_hit(i + 1))
+    return output
+
+
+def term_matches(
+    term: Term,
+    atom: Atom,
+    live: int64,
+) -> Result[Matches, str]:
+    mut output = hits.empty()
+    for id in term.documents.keys():
+        view posting = term.documents[id]
+        mut hit = hits.empty_hit(id)
+        if atom.title():
+            hit.positions(true, posting.title)
+        if atom.body():
+            hit.positions(false, posting.body)
+        if not hit.spans.is_empty():
+            output.add(hit)
+    try weight(output, live, atom.weight)
+    return Result.Ok(output)
+
+
+def literal(store: Archive, atom: Atom) -> Result[Matches, str]:
+    slot = store.index.lookup(atom.words[0])
+    if slot < 0:
+        return Result.Ok(hits.empty())
+    return term_matches(store.index.terms[slot], atom, store.live)
+
+
+def accepts(atom: Atom, word: str) -> bool:
+    match atom.kind:
+        case Kind.Glob:
+            return matching.glob(atom.words[0], word)
+        case Kind.Fuzzy:
+            return matching.within(word, atom.words[0], atom.distance)
+        case _:
+            return false
+
+
+def expand(store: Archive, atom: Atom) -> Result[Matches, str]:
+    mut output = hits.empty()
+    for term in store.index.terms:
+        if term.total == 0 or not accepts(atom, term.word):
+            continue
+        result_set = try term_matches(term, atom, store.live)
+        output.extend(result_set)
+    return Result.Ok(output)
+
+
+def evaluate_atom(store: Archive, atom: Atom) -> Result[Matches, str]:
+    match atom.kind:
+        case Kind.Literal:
+            return literal(store, atom)
+        case Kind.Fuzzy | Kind.Glob:
+            return expand(store, atom)
+        case Kind.Phrase:
+            mut result_set = phrase.evaluate(store.index, atom)
+            try weight(result_set, store.live, atom.weight * atom.words.len())
+            return Result.Ok(result_set)
+        case Kind.Category | Kind.Year | Kind.Every:
+            return Result.Ok(filter_documents(store, atom))
+
+
+def unary(store: Archive, stack: mut list[Matches]) -> Result[None, str]:
+    if stack.is_empty():
+        return Result.Err(protocol.query_error())
+    previous = stack.pop()
+    stack.append(hits.complement(store, previous))
+    return Result.Ok(None)
+
+
+def binary(stack: mut list[Matches], intersection: bool) -> Result[None, str]:
+    if stack.len() < 2:
+        return Result.Err(protocol.query_error())
+    right = stack.pop()
+    left = stack.pop()
+    if intersection:
+        stack.append(hits.intersect(left, right))
+    else:
+        stack.append(hits.union(left, right))
+    return Result.Ok(None)
+
+
+public def evaluate(store: Archive, program: Program) -> Result[Matches, str]:
+    mut stack: list[Matches] = []
+    for instruction in program.steps:
+        match instruction.action:
+            case Action.Push:
+                view atom = program.constants[instruction.index]
+                matches = try evaluate_atom(store, atom)
+                stack.append(matches)
+            case Action.Complement:
+                try unary(store, stack)
+            case Action.Intersect:
+                try binary(stack, true)
+            case Action.Union:
+                try binary(stack, false)
+    if stack.len() != 1:
+        return Result.Err(protocol.query_error())
+    return Result.Ok(stack.pop())
+
+
+public def run(store: Archive, query: str) -> Result[Matches, str]:
+    program = try parser.compile(query)
+    return evaluate(store, program)

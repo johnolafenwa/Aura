@@ -1,0 +1,215 @@
+# Decode replies at the benchmark client boundary. A plausible checksum
+# alone does not establish that ranks, IDs or counts obey the protocol.
+import io
+import protocol
+
+
+def bad(detail: str) -> io.Error:
+    return io.Error.Other(message="invalid search reply: " + detail)
+
+
+def natural(text: str) -> Result[int64, io.Error]:
+    # A score can exceed the input argument bound. Use the full signed
+    # integer parser after checking canonical decimal spelling.
+    if text == "":
+        return Result.Err(bad("empty number"))
+    if text.byte_len() > 1 and text.starts_with("0"):
+        return Result.Err(bad("leading zero"))
+    for c in text.to_bytes():
+        if c < 48 or c > 57:
+            return Result.Err(bad("expected decimal digits"))
+    match parse_int64(text):
+        case Result.Err(_):
+            return Result.Err(bad("number out of range"))
+        case Result.Ok(n):
+            if n < 0:
+                return Result.Err(bad("negative number"))
+            return Result.Ok(n)
+
+
+def named(text: str, key: str) -> Result[int64, io.Error]:
+    parts = text.split("=")
+    if parts.len() != 2 or parts[0] != key:
+        return Result.Err(bad("expected " + key))
+    return natural(parts[1])
+
+
+public def ok(line: str) -> Result[None, io.Error]:
+    if line != "ok":
+        return Result.Err(bad(line))
+    return Result.Ok(None)
+
+
+public def published(line: str, generation: int64) -> Result[None, io.Error]:
+    fields = line.split(" ")
+    if fields.len() != 2 or fields[0] != "ok":
+        return Result.Err(bad("publication"))
+    actual = try natural(fields[1])
+    if actual != generation:
+        return Result.Err(bad("unexpected generation"))
+    return Result.Ok(None)
+
+
+public def changed(
+    line: str,
+    id: int64,
+    revision: int64,
+) -> Result[None, io.Error]:
+    fields = line.split(" ")
+    if fields.len() != 2 or fields[0] != "ok":
+        return Result.Err(bad("update"))
+    key = fields[1].split(":")
+    if key.len() != 2:
+        return Result.Err(bad("expected document and revision"))
+    received = try natural(key[0])
+    version = try natural(key[1])
+    if received != id or version != revision:
+        return Result.Err(bad("unexpected revision"))
+    return Result.Ok(None)
+
+
+public class Statistics:
+    public generation: int64
+    public ids: int64
+    public live: int64
+    public versions: int64
+    public words: int64
+    public tokens: int64
+
+
+public def statistics(line: str) -> Result[Statistics, io.Error]:
+    fields = line.split(" ")
+    if fields.len() != 6:
+        return Result.Err(bad("expected archive statistics"))
+    generation = try named(fields[0], "generation")
+    ids = try named(fields[1], "ids")
+    live = try named(fields[2], "live")
+    versions = try named(fields[3], "versions")
+    words = try named(fields[4], "words")
+    tokens = try named(fields[5], "tokens")
+    if ids > versions or live > ids:
+        return Result.Err(bad("inconsistent document counts"))
+    if tokens < live * 2 or tokens < words:
+        return Result.Err(bad("inconsistent token counts"))
+    return Result.Ok(
+        Statistics(
+            generation=generation,
+            ids=ids,
+            live=live,
+            versions=versions,
+            words=words,
+            tokens=tokens,
+        )
+    )
+
+
+public class Total:
+    public hits: int64
+    public points: int64
+
+
+public def count(line: str, live: int64) -> Result[Total, io.Error]:
+    fields = line.split(" ")
+    if fields.len() != 2:
+        return Result.Err(bad("expected total"))
+    hits = try named(fields[0], "hits")
+    score = try named(fields[1], "score")
+    if hits > live or (hits == 0 and score != 0):
+        return Result.Err(bad("inconsistent result total"))
+    return Result.Ok(Total(hits=hits, points=score))
+
+
+public class Ranked:
+    public id: int64
+    public score: int64
+
+    public def follows(self, previous: Ranked) -> bool:
+        if self.score > previous.score:
+            return false
+        if self.score == previous.score:
+            return self.id > previous.id
+        return true
+
+
+def ranked(text: str) -> Result[Ranked, io.Error]:
+    parts = text.split(":")
+    if parts.len() != 2:
+        return Result.Err(bad("expected a ranked row"))
+    id = try natural(parts[0])
+    score = try natural(parts[1])
+    if id == 0:
+        return Result.Err(bad("invalid document ID"))
+    return Result.Ok(Ranked(id=id, score=score))
+
+
+public def ranking(line: str, limit: int64) -> Result[list[Ranked], io.Error]:
+    mut rows: list[Ranked] = []
+    if line == "-":
+        return Result.Ok(rows)
+    mut seen = set[int64]()
+    for text in line.split(";"):
+        if rows.len() == limit:
+            return Result.Err(bad("oversized search page"))
+        row = try ranked(text)
+        if row.id in seen:
+            return Result.Err(bad("repeated document ID"))
+        seen.add(row.id)
+        rows.append(row)
+    if rows.is_empty():
+        return Result.Err(bad("missing empty list marker"))
+    return Result.Ok(rows)
+
+
+public class Facet:
+    public label: str
+    public count: int64
+    public sum: int64
+
+    def follows(self, previous: Facet) -> bool:
+        if self.count != previous.count:
+            return self.count < previous.count
+        if self.sum != previous.sum:
+            return self.sum < previous.sum
+        return self.label > previous.label
+
+
+def facet(text: str) -> Result[Facet, io.Error]:
+    parts = text.split(":")
+    if parts.len() != 3:
+        return Result.Err(bad("expected a facet"))
+    label = parts[0].clone()
+    if not protocol.word(label) or label != label.to_lower():
+        return Result.Err(bad("invalid category"))
+    count = try natural(parts[1])
+    points = try natural(parts[2])
+    if count == 0:
+        return Result.Err(bad("empty facet"))
+    return Result.Ok(Facet(label=label, count=count, sum=points))
+
+
+public def facets(
+    line: str,
+    limit: int64,
+    live: int64,
+) -> Result[list[Facet], io.Error]:
+    mut rows: list[Facet] = []
+    if line == "-":
+        return Result.Ok(rows)
+    mut seen = set[str]()
+    mut total = 0
+    for text in line.split(";"):
+        if rows.len() == limit:
+            return Result.Err(bad("oversized facet page"))
+        group = try facet(text)
+        if group.label in seen:
+            return Result.Err(bad("repeated category"))
+        total += group.count
+        if total > live:
+            return Result.Err(bad("too many documents in facets"))
+        if not rows.is_empty() and not group.follows(rows[rows.len() - 1]):
+            return Result.Err(bad("out of order facets"))
+        seen.add(group.label.clone())
+        rows.append(group)
+    if rows.is_empty():
+        return Result.Err(bad("empty facet list without marker"))
+    return Result.Ok(rows)

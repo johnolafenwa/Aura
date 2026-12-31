@@ -1,0 +1,175 @@
+# Parse the canonical row formats in isolation. Each decoder checks
+# spelling and bounds before an ID or position can index an array.
+import articles
+import io
+import protocol
+from articles import Article
+from postings import Locations
+
+
+def positive(text: str, maximum: int64) -> Result[int64, io.Error]:
+    n = protocol.decimal(text)
+    if n < 1 or n > maximum:
+        return Result.Err(io.Error.InvalidData)
+    return Result.Ok(n)
+
+
+def normalized(text: str) -> bool:
+    return protocol.word(text) and text.to_lower() == text
+
+
+def flag(text: str) -> Result[bool, io.Error]:
+    if text == "0":
+        return Result.Ok(false)
+    if text == "1":
+        return Result.Ok(true)
+    return Result.Err(io.Error.InvalidData)
+
+
+public def generation(line: str) -> Result[int64, io.Error]:
+    fields = line.split(" ")
+    if fields.len() != 3:
+        return Result.Err(io.Error.InvalidData)
+    if fields[0] != "ARCHIVE" or fields[1] != "1":
+        return Result.Err(io.Error.InvalidData)
+    return positive(fields[2], 1000000)
+
+
+public class Document:
+    public id: int64
+    public revision: int64
+    public article: Article
+
+
+def content(
+    year: str,
+    category: str,
+    text: str,
+    live: bool,
+) -> Result[Article, io.Error]:
+    if not normalized(category):
+        return Result.Err(io.Error.InvalidData)
+    match own articles.parse(year, category, text, live):
+        case Result.Err(_):
+            return Result.Err(io.Error.InvalidData)
+        case Result.Ok(article):
+            return Result.Ok(article)
+
+
+public def document(line: str) -> Result[Document, io.Error]:
+    fields = line.split(" ")
+    if fields.len() < 7 or fields[0] != "D":
+        return Result.Err(io.Error.InvalidData)
+    id = try positive(fields[1], 100000)
+    revision = try positive(fields[2], 100001)
+    live = try flag(fields[3])
+    text = protocol.tail(fields, 6)
+    article = try content(fields[4], fields[5], text, live)
+    if article.serialize(id, revision) != line:
+        return Result.Err(io.Error.InvalidData)
+    return Result.Ok(Document(id=id, revision=revision, article=article))
+
+
+public class Expression:
+    public name: str
+    public text: str
+
+
+public def expression(line: str) -> Result[Expression, io.Error]:
+    fields = line.split(" ")
+    if fields.len() < 3 or fields[0] != "S":
+        return Result.Err(io.Error.InvalidData)
+    if not normalized(fields[1]):
+        return Result.Err(io.Error.InvalidData)
+    text = protocol.tail(fields, 2)
+    return Result.Ok(Expression(name=fields[1].clone(), text=text))
+
+
+def positions(text: str) -> Result[list[int64], io.Error]:
+    mut values: list[int64] = []
+    if text == "-":
+        return Result.Ok(values)
+    mut previous = -1
+    for part in text.split(","):
+        n = protocol.decimal(part)
+        if n <= previous or n > 255:
+            return Result.Err(io.Error.InvalidData)
+        values.append(n)
+        previous = n
+    return Result.Ok(values)
+
+
+public class Posting:
+    public word: str
+    public id: int64
+    public entry: Locations
+
+    public def agrees(self, expected: Locations) -> bool:
+        if self.entry.title.len() != expected.title.len():
+            return false
+        if self.entry.body.len() != expected.body.len():
+            return false
+        for i, value in enumerate(expected.title):
+            if self.entry.title[i] != value:
+                return false
+        for i, value in enumerate(expected.body):
+            if self.entry.body[i] != value:
+                return false
+        return true
+
+
+public def posting(line: str) -> Result[Posting, io.Error]:
+    fields = line.split(" ")
+    if fields.len() != 5 or fields[0] != "P":
+        return Result.Err(io.Error.InvalidData)
+    if not normalized(fields[1]):
+        return Result.Err(io.Error.InvalidData)
+    id = try positive(fields[2], 100000)
+    title = try positions(fields[3])
+    body = try positions(fields[4])
+    if title.is_empty() and body.is_empty():
+        return Result.Err(io.Error.InvalidData)
+    entry = Locations(title=title, body=body)
+    return Result.Ok(Posting(word=fields[1].clone(), id=id, entry=entry))
+
+
+def counter(text: str, limit: int64) -> Result[int64, io.Error]:
+    # The total number of posting rows and the rolling checksum may
+    # exceed the command argument bound of one million.
+    if text.byte_len() == 0 or text.byte_len() > 10:
+        return Result.Err(io.Error.InvalidData)
+    if text.byte_len() > 1 and text.starts_with("0"):
+        return Result.Err(io.Error.InvalidData)
+    mut value = 0
+    for digit in text.to_bytes():
+        if digit < 48 or digit > 57:
+            return Result.Err(io.Error.InvalidData)
+        value = value * 10 + (digit as int64) - 48
+        if value > limit:
+            return Result.Err(io.Error.InvalidData)
+    return Result.Ok(value)
+
+
+public class Trailer:
+    public documents: int64
+    public searches: int64
+    public postings: int64
+    public hash: int64
+
+
+public def trailer(line: str) -> Result[Trailer, io.Error]:
+    fields = line.split(" ")
+    if fields.len() != 5 or fields[0] != "END":
+        return Result.Err(io.Error.InvalidData)
+    versions = try counter(fields[1], 200000)
+    searches = try counter(fields[2], 1000)
+    rows = try counter(fields[3], 51200000)
+    hash = try counter(fields[4], 1000000006)
+    return Result.Ok(
+        Trailer(
+            documents=versions,
+            searches=searches,
+            postings=rows,
+            hash=hash,
+        )
+    )

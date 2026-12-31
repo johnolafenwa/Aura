@@ -1,0 +1,120 @@
+# The corpus generator owns the only random stream. Drawing a query
+# continues from the seed after the final generated article.
+import io
+
+
+def advance(seed: int64) -> int64:
+    requires 0 <= seed < 2147483647
+    ensures 0 <= result < 2147483647
+    return seed * 48271 % 2147483647
+
+
+def spelling(value: int64) -> str:
+    return f"w{value}"
+
+
+public class Document:
+    public year: int64
+    public category: str
+    public title: list[str]
+    public body: list[str]
+    public live: bool
+
+    public def content(self) -> str:
+        title = " ".join(self.title)
+        body = " ".join(self.body)
+        return f"{self.year} {self.category} {title}|{body}"
+
+    def occurrences(self, terms: list[str], word: str) -> int64:
+        mut count = 0
+        for term in terms:
+            if term == word:
+                count += 1
+        return count
+
+    public def title_points(self, word: str) -> int64:
+        return 3 * self.occurrences(self.title, word)
+
+    public def body_points(self, word: str) -> int64:
+        return self.occurrences(self.body, word)
+
+    public def points(self, word: str) -> int64:
+        return self.title_points(word) + self.body_points(word)
+
+    public def includes(self, word: str) -> bool:
+        return word in self.title or word in self.body
+
+
+public def replacement(id: int64) -> Document:
+    word = spelling(id % 128)
+    return Document(
+        year=2024,
+        category="c1",
+        title=["Field", "update", word.clone()],
+        body=["New", "road", "old", "road", word],
+        live=true,
+    )
+
+
+public class Pair:
+    public first: str
+    public second: str
+
+    public def ranked(self) -> str:
+        return f"FIND rank 0 5 {self.first} AND {self.second}"
+
+    public def newest(self) -> str:
+        return f"FIND newest 0 3 title:{self.first} OR body:{self.second}"
+
+    public def total(self) -> str:
+        return f"COUNT \"old road\" AND {self.first}"
+
+    public def facets(self) -> str:
+        return f"FACET category 3 {self.second}"
+
+    public def filtered(self) -> str:
+        return f"FIND id 0 4 {self.first} AND NOT category:c2"
+
+
+public class Stream:
+    seed: int64
+
+    def draw(mut self) -> Result[int64, io.Error]:
+        current = self.seed
+        if current < 0 or current >= 2147483647:
+            return Result.Err(io.Error.Other(message="bad seed"))
+        next = advance(current)
+        self.seed = next
+        return Result.Ok(next)
+
+    def word(mut self) -> Result[str, io.Error]:
+        value = try self.draw()
+        return Result.Ok(spelling(value % 128))
+
+    public def document(mut self) -> Result[Document, io.Error]:
+        year = 2000 + (try self.draw()) % 25
+        category = (try self.draw()) % 5
+        mut title: list[str] = ["Field", "notes"]
+        mut body: list[str] = ["Old", "road"]
+        for _ in range(4):
+            title.append(try self.word())
+        for _ in range(20):
+            body.append(try self.word())
+        return Result.Ok(
+            Document(
+                year=year,
+                category=f"c{category}",
+                title=title,
+                body=body,
+                live=true,
+            )
+        )
+
+    public def query(mut self) -> Result[Pair, io.Error]:
+        first = try self.word()
+        second = try self.word()
+        return Result.Ok(Pair(first=first, second=second))
+
+
+public def start() -> Stream:
+    return Stream(seed=73)

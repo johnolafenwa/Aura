@@ -1,0 +1,41 @@
+ADD 2020 News Red FOX|red and fox, Red fox! -> ok 1:1
+ADD 2005 Blog A fox|the red hen -> ok 2:1
+ADD 2020 NEWS Blue Hen|A blue hen. -> ok 3:1
+FIND rank 0 5 red -> 1:10;2:2
+COUNT red OR fox -> hits=2 score=28
+FIND newest 0 4 red OR hen -> 1:10;3:8;2:4
+FIND oldest 1 2 red OR hen -> 1:10;3:8
+FIND id 0 4 title:red OR body:hen -> 1:12;2:2;3:2
+FIND rank 0 3 "red fox" -> 1:32
+FIND rank 0 3 "red fox"~1^2 -> 1:80
+FIND rank 0 3 "red fox"~2 AND NOT title:hen -> 1:40
+FIND id 0 5 NOT NOT red -> 1:0;2:0
+FIND id 0 5 blue OR red AND category:blog -> 2:2;3:16
+COUNT ( blue OR red ) AND category:blog -> hits=1 score=2
+FIND rank 0 4 year:2020 AND category:news -> 1:0;3:0
+FIND id 0 2 year:2000..2010 -> 2:0
+FIND id 2 5 * -> 3:0
+COUNT NOT * -> hits=0 score=0
+FIND rank 0 10 f?x -> 1:10;2:6
+FIND rank 0 10 f*x -> 1:10;2:6
+FIND rank 0 10 *e* -> 3:24;1:10;2:8
+FIND rank 0 10 rEd~1 -> 1:10;2:2
+FIND rank 0 10 title:fog~1^3 -> 1:18;2:18
+FACET category 4 red OR hen -> news:2:18;blog:1:4
+FACET year 1 * -> 2020:2:0
+EXPLAIN 1 red OR "red fox"~1 -> score=50 spans=t0-0,t0-1,b0-0,b0-2,b3-3,b3-4
+EXPLAIN 2 red AND blue -> none
+EXPLAIN 2 NOT blue -> score=0 spans=-
+MARK 1 red OR "red fox"~1 -> [Red FOX]|[red and fox], [Red fox]!
+MARK 1 red AND fox -> [Red] [FOX]|[red] and [fox], [Red] [fox]!
+MARK 2 hen AND category:news -> none
+SNIP 1 3 "red fox"~1 -> body:0:2 [red and fox]
+SNIP 1 3 red OR fox -> body:2:4 [fox], [Red] [fox]
+SNIP 1 2 * -> title:0:1 Red FOX
+SNIP 2 2 blue -> none
+SPELL fOx 1 10 -> fox:0:2
+SPELL hen 2 3 -> hen:0:2;red:2:2;the:2:1
+CONCORDANCE any fox 2 10 -> 1:t:1:red:-;1:b:2:red,and:red,fox;1:b:4:fox,red:-;2:t:1:a:-
+PAIRS any 3 * -> blue:hen:2;red:fox:2;a:blue:1
+RELATED 2 3 -> 1:4;3:4
+CHECK -> ok
