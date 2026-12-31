@@ -16058,6 +16058,13 @@ impl<'a> FunctionCompiler<'a> {
                     ))
                 }
             };
+            // The callee boxed a key it holds as several words, such as a
+            // 128-bit integer (see `begin_element_loan`).
+            let selector_ty = if selector_ty.value_count() > 1 {
+                DirectType::Opaque(direct_type_to_type(&selector_ty))
+            } else {
+                selector_ty
+            };
             let fields = fields.trim_matches('.').to_string();
             ty = ensure_direct_type(&element, &self.classes, "returned element")?;
             for field in fields.split('.').filter(|part| !part.is_empty()) {

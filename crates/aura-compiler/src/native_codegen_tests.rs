@@ -13051,7 +13051,10 @@ fn native_codegen_constructor_initializes_runtime_function_surface() {
 
     assert_eq!(codegen.program_path, "/tmp/direct_constructor.au");
     assert!(codegen.program_source.contains("return 0"));
-    assert!(codegen.classes.is_empty());
+    // Only the records of the 128-bit integers, which no program declares.
+    let mut classes: Vec<_> = codegen.classes.keys().map(String::as_str).collect();
+    classes.sort_unstable();
+    assert_eq!(classes, ["int128", "uint128"]);
     assert!(codegen.method_receivers.is_empty());
     assert!(codegen.string_data.is_empty());
     assert!(codegen.functions.contains_key("main"));

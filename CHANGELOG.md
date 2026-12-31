@@ -40,6 +40,8 @@ in this file.
   faster. An LU factorization that took 7.5 s to verify takes 0.1 s, and its
   index checks now show a counterexample in place of "could not decide".
 - A loop that indexes a constant table, such as CRC-32, runs twice as fast.
+- Fixed native programs that read wrong memory through a view returned from a
+  function when the dictionary's key is a `copy class` with several fields.
 - `aura build --dev` builds a program for quick rebuilds. It keeps compiled
   code in Aura's cache, so a build after an edit compiles only what changed:
   the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s
