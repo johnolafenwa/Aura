@@ -526,11 +526,11 @@ fn adr0038_direct_tuple_place_errors_reach_codegen_after_constructor_setup() {
         }],
     };
 
-    // A tuple of numbers is a record, so its positions are fields. A tuple
-    // with a `str` is a box, read by position.
+    // A tuple of numbers is a record and a tuple with a `str` is a box. Both
+    // refuse a bad position in the same words.
     for (second, projection, expected) in [
-        ("bool", "not_an_index", "does not know field `not_an_index`"),
-        ("bool", "9", "does not know field `9`"),
+        ("bool", "not_an_index", "is not a fixed position"),
+        ("bool", "9", "has no element at index 9"),
         ("str", "not_an_index", "is not a fixed position"),
         ("str", "9", "has no element at index 9"),
     ] {
