@@ -619,7 +619,7 @@ impl Copies<'_> {
                 }
                 // A constant is read and never moved or changed.
                 if let Instruction::Assign { target, value } = instruction {
-                    if written(target) || takes(value, &written) {
+                    if written(target) || takes(value, written) {
                         return None;
                     }
                 }

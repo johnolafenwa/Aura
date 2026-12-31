@@ -84,7 +84,7 @@ fn method_calls(module: &MirModule, function: &str) -> Vec<String> {
 #[test]
 fn a_method_of_one_line_that_cannot_fail_runs_in_its_caller() {
     let module = crate::lower_source_to_mir(QUEUES).expect("the source lowers");
-    assert_eq!(method_calls(&module, "small"), [String::new(); 0]);
+    assert!(method_calls(&module, "small").is_empty());
 }
 
 #[test]
