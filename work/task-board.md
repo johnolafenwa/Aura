@@ -19,6 +19,15 @@ Last updated: 2026-12-31
   [Work note](2026-12-31-tuples-sorting-trait-calls.md)
 - Remaining: CI on the PR, which lands after the 0.20 native performance work.
 
+## Enums, unions and heaps of classes (in review)
+
+- Target: matching an enum or a union, and a `Heap` of classes, cost no copy
+  of what they hold.
+- Done: ADR-0400 to ADR-0402, checkpoint 120, payloads used in their boxes,
+  layouts for generic and self-holding classes, and four enum defects.
+  [Work note](2026-12-31-enums-and-heaps.md)
+- Remaining: CI on the combined speed PR.
+
 ## Objects inside objects (in review)
 
 - Target: calls, reads and writes on an object that another object or a list
