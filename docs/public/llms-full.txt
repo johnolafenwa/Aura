@@ -25343,8 +25343,8 @@ shape `[3, 2, 4]`. Each of the three products is the plain product above.
 
 A large float product runs on several threads. Each thread computes its own
 elements of the result, so the bits are the same on any number of threads.
-A `float32` product uses them from an `n * k * m` of about half a million,
-and a `float64` product of two matrices from about four million.
+A `float32` product uses them from an `n * k * m` of about half a million
+when products follow each other closely, and of four million otherwise, and a `float64` product of two matrices from about four million.
 `AURA_ARRAY_THREADS` sets the most threads one product may use. The default
 is the number of CPUs the process may run on, a product never uses more than
 16, and `AURA_ARRAY_THREADS=1` keeps every product on the calling thread.

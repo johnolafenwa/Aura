@@ -22,7 +22,7 @@
 //! - **Columns** for a matrix and a vector. The matrix is turned so many
 //!   rows of the result advance in one register.
 
-use crate::array_pool::share;
+use crate::array_pool::{ran_alone, share, suits_short_job};
 use crate::array_simd::{array_thread_limit, kernel_level, KernelLevel};
 use std::cell::Cell;
 
@@ -45,6 +45,10 @@ const STRIP_INNER: usize = 8;
 const STRIP_SHARE: usize = 64;
 /// The multiply-adds that pay for one more thread.
 const THREAD_WORK: usize = 1 << 18;
+/// The multiply-adds that pay for waking helper threads that have gone to
+/// sleep, about those of a product of 160 by 160. A smaller product runs
+/// alone unless they are awake or it closely follows another.
+const WAKE_WORK: usize = 1 << 22;
 /// Elements [`pack_left`] may write past a panel.
 const PANEL_SLACK: usize = 16;
 /// The most lanes a tile has: 14 rows of 32 columns with AVX-512.
@@ -547,15 +551,14 @@ pub(crate) fn float32_matmul(
     inner: usize,
     columns: usize,
 ) {
+    let shape = [rows, inner, columns];
     let threads = threads_for(rows, inner, columns, array_thread_limit());
-    matmul_with(
-        selected(),
-        threads,
-        left,
-        right,
-        output,
-        [rows, inner, columns],
-    );
+    let short = threads > 1 && rows.saturating_mul(inner).saturating_mul(columns) < WAKE_WORK;
+    if short && !suits_short_job(threads) {
+        matmul_with(selected(), 1, left, right, output, shape);
+        return ran_alone();
+    }
+    matmul_with(selected(), threads, left, right, output, shape);
 }
 
 /// [`float32_matmul`] with `kernels`, which this CPU can run, on at most

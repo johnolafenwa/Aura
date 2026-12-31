@@ -70,6 +70,18 @@ struct State {
     asleep: usize,
     /// Helpers started so far.
     helpers: usize,
+    /// When the last job that could use helpers ended.
+    ended: Option<Instant>,
+}
+
+impl State {
+    /// Whether a short job should use `helpers` helpers. Waking a sleeping
+    /// one takes about as long as the job, so that pays only when jobs
+    /// follow each other closely enough to keep it awake.
+    fn suits_short_job(&self, helpers: usize) -> bool {
+        let awake = self.asleep == 0 && self.helpers >= helpers;
+        awake || self.ended.is_some_and(|ended| ended.elapsed() < SPIN)
+    }
 }
 
 struct Pool {
@@ -91,6 +103,7 @@ static POOL: Pool = Pool {
         job: None,
         asleep: 0,
         helpers: 0,
+        ended: None,
     }),
     wake: Condvar::new(),
     idle: Condvar::new(),
@@ -110,6 +123,19 @@ fn spin_while(waiting: impl Fn() -> bool) {
             std::hint::spin_loop();
         }
     }
+}
+
+/// Whether a short job should run on `threads` threads now, and not on the
+/// calling one alone. A caller that then runs alone reports the end of its
+/// job to [`ran_alone`].
+pub(crate) fn suits_short_job(threads: usize) -> bool {
+    lock(&POOL.state).suits_short_job(threads.saturating_sub(1))
+}
+
+/// Notes the end of a short job, so one that follows closely wakes the
+/// helpers.
+pub(crate) fn ran_alone() {
+    lock(&POOL.state).ended = Some(Instant::now());
 }
 
 /// Runs `task(0)` to `task(tasks - 1)`, each once, on at most `threads`
@@ -182,6 +208,7 @@ impl Pool {
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
         }
+        state.ended = Some(Instant::now());
     }
 
     fn help(&self) {

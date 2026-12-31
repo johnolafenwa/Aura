@@ -71,3 +71,30 @@ fn a_panic_reaches_the_caller_and_the_helpers_survive() {
     });
     assert_eq!(done.load(Ordering::Relaxed), 64);
 }
+
+#[test]
+fn a_short_job_uses_helpers_that_are_awake_or_will_stay_awake() {
+    let mut state = State {
+        job: None,
+        asleep: 0,
+        helpers: 0,
+        ended: None,
+    };
+    // Not started yet, so they would have to be.
+    assert!(!state.suits_short_job(2));
+    state.helpers = 2;
+    assert!(state.suits_short_job(2));
+    assert!(!state.suits_short_job(3));
+    state.asleep = 1;
+    assert!(!state.suits_short_job(2));
+    // Another job has just ended, or ended long ago.
+    state.ended = Some(Instant::now() + Duration::from_secs(60));
+    assert!(state.suits_short_job(2));
+    state.ended = Some(Instant::now());
+    std::thread::sleep(SPIN * 2);
+    assert!(!state.suits_short_job(2));
+
+    // One right after another suits them.
+    ran_alone();
+    assert!(suits_short_job(1) || lock(&POOL.state).ended.unwrap().elapsed() >= SPIN);
+}

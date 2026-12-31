@@ -29,6 +29,11 @@ token times a weight matrix ran on one thread. arm64 had no tiles.
 - **Helper threads stay between products.** They look for work for 40
   microseconds, then sleep. A product uses one more thread for each 2^18
   multiply-adds.
+- **A product under 2^22 multiply-adds does not wake sleeping helpers**,
+  unless it starts within 40 microseconds of the last one. Waking them takes
+  about as long as such a product. A 128 by 128 product on four cores ran at
+  twice the speed of one core with the helpers awake, and slower than one
+  core when it had to wake them.
 - **One product uses the helpers at a time.** Another product that starts
   meanwhile runs on its own thread. The calling thread takes tasks itself
   and waits only for helpers that have taken one, so it never waits for a
