@@ -335,13 +335,13 @@ fn reads_at_no_cost(value: &Expr) -> bool {
 
 /// How often a function body assigns, binds and reads one name.
 #[derive(Clone, Copy, Debug, Default)]
-struct NameUses {
-    assigned: usize,
-    bound: usize,
-    read: usize,
+pub(super) struct NameUses {
+    pub(super) assigned: usize,
+    pub(super) bound: usize,
+    pub(super) read: usize,
 }
 
-fn target_names(target: &BindingTarget, names: &mut Vec<String>) {
+pub(super) fn target_names(target: &BindingTarget, names: &mut Vec<String>) {
     match target {
         BindingTarget::Name { name, .. } | BindingTarget::Rest { name, .. } => {
             names.push(name.clone());
@@ -371,7 +371,7 @@ fn rename_target(target: &mut BindingTarget, from: &str, to: &str) {
 
 /// Renames the reads of a generator's target. Nothing inside a foldable
 /// generator binds the name again, because a binding cannot shadow another.
-fn rename(expr: &mut Expr, from: &str, to: &str) {
+pub(super) fn rename(expr: &mut Expr, from: &str, to: &str) {
     if let ExprKind::Name(name) = &mut expr.kind {
         if name == from {
             *name = to.to_string();
@@ -382,7 +382,7 @@ fn rename(expr: &mut Expr, from: &str, to: &str) {
 
 /// Counts the names in `body`. Names a pattern, a `with` or a `view` binds
 /// matter only when something reads them, and those reads are counted.
-fn count_names(body: &[Stmt], uses: &mut BTreeMap<String, NameUses>) {
+pub(super) fn count_names(body: &[Stmt], uses: &mut BTreeMap<String, NameUses>) {
     fn expr(value: &mut Expr, uses: &mut BTreeMap<String, NameUses>) {
         if let ExprKind::Name(name) = &value.kind {
             uses.entry(name.clone()).or_default().read += 1;
@@ -417,7 +417,7 @@ fn count_names(body: &[Stmt], uses: &mut BTreeMap<String, NameUses>) {
     }
 }
 
-fn for_each_block(stmt: &mut Stmt, visit: &mut dyn FnMut(&mut Vec<Stmt>)) {
+pub(super) fn for_each_block(stmt: &mut Stmt, visit: &mut dyn FnMut(&mut Vec<Stmt>)) {
     match stmt {
         Stmt::If(if_stmt) => {
             for branch in &mut if_stmt.branches {

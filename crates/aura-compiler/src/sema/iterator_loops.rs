@@ -31,15 +31,18 @@
 
 use super::generator_exprs::GeneratorSource;
 use super::generator_loops::Candidates;
+use super::iterator_ends::{EndPlan, EndSite, HeldPlan};
+use super::iterator_pipelines::{Pipeline, Writer};
 use super::{
     BTreeMap, BTreeSet, Diagnostic, Expr, ExprKind, FunctionChecker, Item, Module, ModuleContext,
     ReceiverKind, Result, Stmt, Type,
 };
 use crate::ast::{
-    AssertStmt, AssignStmt, AssignTarget, BindingTarget, BreakStmt, ForStmt, IfBranch, IfStmt,
-    MatchArm, MatchStmt, Pattern, RestPattern, TuplePattern, VariantPattern, WhileStmt,
+    AssertStmt, AssignStmt, AssignTarget, BindingTarget, BreakStmt, ForStmt, MatchArm, MatchStmt,
+    Pattern, RestPattern, TuplePattern, VariantPattern, WhileStmt,
 };
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// The module and name of the builtin iteration trait.
 pub(crate) const ITER_MODULE: &str = "iter";
@@ -65,12 +68,12 @@ struct LoopState {
     module: String,
     discovered: BTreeSet<LoopSite>,
     /// `for` loops over `enumerate(...)` or `zip(...)` of user iterators.
-    lockstep: BTreeSet<LoopSite>,
+    lockstep: BTreeMap<LoopSite, Vec<Pipeline>>,
     /// Loop and comprehension sources that implement `IntoIterator`.
     into_iter: BTreeSet<LoopSite>,
-    /// Discovered loops that can advance with `__aura_advance` (see
-    /// `iterator_fast.rs`).
-    fast: BTreeMap<LoopSite, FastLoop>,
+    /// Discovered loops that can read their source without a boxed `Step`
+    /// for each item (see `iterator_pipelines.rs`).
+    fast: BTreeMap<LoopSite, Pipeline>,
     /// Generator expressions and how each reads its source.
     generators: BTreeMap<LoopSite, GeneratorSource>,
     /// Generator expressions passed straight to the builtin `any` or `all`.
@@ -79,6 +82,13 @@ struct LoopState {
     collected: BTreeSet<LoopSite>,
     /// Generator expressions that can run as the loop that consumes them.
     candidates: Candidates,
+    /// The types of the iterators the check has seen, by the address and
+    /// position of their expressions.
+    iterators: HashMap<(usize, LoopSite), Type>,
+    /// Calls that read an iterator to its end (see `iterator_ends.rs`).
+    ends: BTreeMap<EndSite, EndPlan>,
+    /// Chains of adapter calls that can move out of a variable.
+    held: BTreeMap<EndSite, HeldPlan>,
 }
 
 /// The loop a builtin's generator expression argument can become (ADR-0404).
@@ -88,16 +98,6 @@ pub(super) enum EagerForm {
     Reduction,
     /// `list`, `sorted` and `reversed` read a list comprehension.
     List,
-}
-
-/// How a discovered loop advances without a boxed `Step`.
-#[derive(Clone)]
-enum FastLoop {
-    /// The source's class has an `__aura_advance` method.
-    Advance,
-    /// The source calls a simple generator, whose frame builder (named
-    /// here) makes the iterator instead.
-    Frame(String),
 }
 
 thread_local! {
@@ -250,18 +250,23 @@ fn check_rewritten(
         context.module_name.clone()
     };
     let mut module = module;
+    let mut without_ends = None;
+    let mut keep_ends = false;
     loop {
         LOOP_STATE.with(|state| {
             state.borrow_mut().push(LoopState {
                 module: module_name.clone(),
                 discovered: BTreeSet::new(),
-                lockstep: BTreeSet::new(),
+                lockstep: BTreeMap::new(),
                 into_iter: BTreeSet::new(),
                 fast: BTreeMap::new(),
                 generators: BTreeMap::new(),
                 reducers: BTreeMap::new(),
                 collected: BTreeSet::new(),
                 candidates: Candidates::default(),
+                iterators: HashMap::new(),
+                ends: BTreeMap::new(),
+                held: BTreeMap::new(),
             })
         });
         struct Pop;
@@ -274,7 +279,7 @@ fn check_rewritten(
         }
         let pop = Pop;
         let result = check(module.clone(), context.clone());
-        let (discovered, lockstep, into_iter, fast, uses) = LOOP_STATE.with(|state| {
+        let (discovered, lockstep, into_iter, fast, uses, ends, held) = LOOP_STATE.with(|state| {
             state
                 .borrow_mut()
                 .last_mut()
@@ -290,6 +295,8 @@ fn check_rewritten(
                             reducers: std::mem::take(&mut state.reducers),
                             collected: std::mem::take(&mut state.collected),
                         },
+                        std::mem::take(&mut state.ends),
+                        std::mem::take(&mut state.held),
                     )
                 })
                 .unwrap_or_default()
@@ -305,9 +312,35 @@ fn check_rewritten(
         if !into_iter.is_empty() && rewrite_into_iter_sources(&mut module, &into_iter) > 0 {
             continue;
         }
+        if !keep_ends && (!ends.is_empty() || !held.is_empty()) {
+            let before = without_ends
+                .is_none()
+                .then(|| (module.clone(), context.clone()));
+            let mut moved = super::iterator_ends::move_held(&mut module, &held);
+            // The plans of this pass are about the chains as they were.
+            if moved == 0 {
+                moved = super::iterator_ends::rewrite(&mut module, &ends);
+            }
+            if moved > 0 && before.is_some() {
+                without_ends = before;
+            }
+            if moved > 0 {
+                continue;
+            }
+        }
         if (discovered.is_empty() && lockstep.is_empty())
             || rewrite_module(&mut module, &discovered, &lockstep, &fast) == 0
         {
+            // A module that does not check with such a call as a loop is
+            // checked again with all of them as written.
+            if result.is_err() {
+                if let Some((unchanged, before)) = without_ends.take() {
+                    module = unchanged;
+                    context = before;
+                    keep_ends = true;
+                    continue;
+                }
+            }
             return result;
         }
     }
@@ -399,11 +432,15 @@ pub(super) fn discover_collected_argument(module: &str, span: crate::diag::Span)
 
 /// Records that the `for` loop at `span` iterates `enumerate(...)` or
 /// `zip(...)` of user iterators, which the rewrite spells lazily.
-pub(super) fn discover_lockstep_loop(module: &str, span: crate::diag::Span) {
+pub(super) fn discover_lockstep_loop(
+    module: &str,
+    span: crate::diag::Span,
+    operands: Vec<Pipeline>,
+) {
     LOOP_STATE.with(|state| {
         if let Some(state) = state.borrow_mut().last_mut() {
             if state.module == module {
-                state.lockstep.insert(site(span));
+                state.lockstep.insert(site(span), operands);
             }
         }
     });
@@ -507,6 +544,57 @@ impl FunctionChecker<'_> {
         )
     }
 
+    /// Records `expr` when it is an iterator, or a call that reads one to
+    /// its end in a way a loop can.
+    pub(super) fn note_iterator(
+        &self,
+        expr: &Expr,
+        ty: &Type,
+        locals: &HashMap<String, super::LocalBinding>,
+    ) {
+        let key = |expr: &Expr| (std::ptr::from_ref(expr) as usize, site(expr.span));
+        let known = |class: &str| {
+            class.starts_with("iter.")
+                || class.starts_with(super::iterator_fast::FRAME_CLASS_PREFIX)
+                || self
+                    .classes
+                    .get(class)
+                    .is_some_and(|info| info.methods.contains_key(super::iterator_fast::ADVANCE))
+        };
+        let with = |act: &mut dyn FnMut(&mut LoopState)| {
+            LOOP_STATE.with(|state| {
+                if let Some(state) = state.borrow_mut().last_mut() {
+                    if state.module == self.module_name {
+                        act(state);
+                    }
+                }
+            });
+        };
+        if matches!(ty, Type::Named(class, _) if known(class)) {
+            with(&mut |state| {
+                state.iterators.insert(key(expr), ty.clone());
+            });
+            if let Some(plan) = self.held_plan(expr, ty, locals) {
+                let site = super::iterator_ends::end_site(expr);
+                with(&mut |state| {
+                    state.held.insert(site, plan.clone());
+                });
+            }
+        }
+        let Some(receiver) = super::iterator_ends::end_receiver(expr) else {
+            return;
+        };
+        let mut found = None;
+        with(&mut |state| found = state.iterators.get(&key(receiver)).cloned());
+        let plan = found.and_then(|receiver| self.end_plan(expr, ty, &receiver, locals));
+        if let Some(plan) = plan {
+            let site = super::iterator_ends::end_site(expr);
+            with(&mut |state| {
+                state.ends.insert(site, plan.clone());
+            });
+        }
+    }
+
     /// Checks the header of a `for` loop over a user iterator and records it
     /// for rewriting. Returns the loop target's type.
     pub(super) fn discover_iterator_loop(
@@ -543,61 +631,35 @@ impl FunctionChecker<'_> {
             Some(ReceiverKind::BorrowMut) | None => {}
         }
         discover(self.module_name, for_stmt.span);
-        if let Some(fast) = self.fast_loop(for_stmt, iterable_ty, locals) {
+        let mut plan = self.pipeline_of(&for_stmt.iterable, iterable_ty, locals);
+        // A borrowed adapter object keeps its counters for a later loop.
+        if for_stmt.borrow_mode.is_some() && !plan.is_place() {
+            plan = Pipeline::plain();
+        }
+        if plan.is_fast() {
             LOOP_STATE.with(|state| {
                 if let Some(state) = state.borrow_mut().last_mut() {
                     if state.module == self.module_name {
-                        state.fast.insert(site(for_stmt.span), fast);
+                        state.fast.insert(site(for_stmt.span), plan);
                     }
                 }
             });
         }
         Ok(item_ty)
     }
-
-    /// How the loop can advance without a boxed `Step`, if it can.
-    fn fast_loop(
-        &self,
-        for_stmt: &ForStmt,
-        iterable_ty: &Type,
-        locals: &std::collections::HashMap<String, super::LocalBinding>,
-    ) -> Option<FastLoop> {
-        if !matches!(for_stmt.target, BindingTarget::Name { .. }) {
-            return None;
-        }
-        if for_stmt.borrow_mode.is_none() {
-            if let ExprKind::Call { callee, .. } = &for_stmt.iterable.kind {
-                if let ExprKind::Name(function) = &callee.kind {
-                    let builder = format!("{}{function}", super::iterator_fast::FRAME_NEW_PREFIX);
-                    if !locals.contains_key(function) && self.functions.contains_key(&builder) {
-                        return Some(FastLoop::Frame(builder));
-                    }
-                }
-            }
-        }
-        let Type::Named(class, args) = iterable_ty else {
-            return None;
-        };
-        self.classes
-            .get(class)
-            .filter(|info| {
-                args.is_empty() && info.methods.contains_key(super::iterator_fast::ADVANCE)
-            })
-            .map(|_| FastLoop::Advance)
-    }
 }
 
 /// Rewrites each recorded `IntoIterator` source into `source.into_iter()`.
 fn rewrite_into_iter_sources(module: &mut Module, into_iter: &BTreeSet<LoopSite>) -> usize {
     let none = BTreeSet::new();
-    rewrite_module_sources(module, &none, &none, into_iter, &BTreeMap::new())
+    rewrite_module_sources(module, &none, &BTreeMap::new(), into_iter, &BTreeMap::new())
 }
 
 fn rewrite_module(
     module: &mut Module,
     sites: &BTreeSet<LoopSite>,
-    lockstep: &BTreeSet<LoopSite>,
-    fast: &BTreeMap<LoopSite, FastLoop>,
+    lockstep: &BTreeMap<LoopSite, Vec<Pipeline>>,
+    fast: &BTreeMap<LoopSite, Pipeline>,
 ) -> usize {
     rewrite_module_sources(module, sites, lockstep, &BTreeSet::new(), fast)
 }
@@ -605,9 +667,9 @@ fn rewrite_module(
 fn rewrite_module_sources(
     module: &mut Module,
     sites: &BTreeSet<LoopSite>,
-    lockstep: &BTreeSet<LoopSite>,
+    lockstep: &BTreeMap<LoopSite, Vec<Pipeline>>,
     into_iter: &BTreeSet<LoopSite>,
-    fast: &BTreeMap<LoopSite, FastLoop>,
+    fast: &BTreeMap<LoopSite, Pipeline>,
 ) -> usize {
     let none = BTreeMap::new();
     let no_reducers = BTreeMap::new();
@@ -634,9 +696,10 @@ fn rewrite_generator_expressions(
 ) -> usize {
     let none = BTreeSet::new();
     let no_fast = BTreeMap::new();
+    let no_lockstep = BTreeMap::new();
     let mut rewriter = Rewriter {
         sites: &none,
-        lockstep: &none,
+        lockstep: &no_lockstep,
         into_iter: &none,
         fast: &no_fast,
         generators,
@@ -684,9 +747,9 @@ impl Rewriter<'_> {
 
 struct Rewriter<'a> {
     sites: &'a BTreeSet<LoopSite>,
-    lockstep: &'a BTreeSet<LoopSite>,
+    lockstep: &'a BTreeMap<LoopSite, Vec<Pipeline>>,
     into_iter: &'a BTreeSet<LoopSite>,
-    fast: &'a BTreeMap<LoopSite, FastLoop>,
+    fast: &'a BTreeMap<LoopSite, Pipeline>,
     generators: &'a BTreeMap<LoopSite, GeneratorSource>,
     reducers: &'a BTreeMap<LoopSite, String>,
     collected: &'a BTreeSet<LoopSite>,
@@ -703,8 +766,10 @@ impl Rewriter<'_> {
                 self.wrap_into_iter_source(&mut for_stmt.iterable);
             }
             let rewrite = match &body[index] {
-                Stmt::For(for_stmt) if self.lockstep.contains(&site(for_stmt.span)) => Some(true),
-                Stmt::For(for_stmt) if self.sites.contains(&site(for_stmt.span)) => Some(false),
+                Stmt::For(for_stmt) => match self.lockstep.get(&site(for_stmt.span)) {
+                    Some(operands) => Some(Some(operands)),
+                    None => self.sites.contains(&site(for_stmt.span)).then_some(None),
+                },
                 _ => None,
             };
             let Some(lockstep) = rewrite else {
@@ -714,8 +779,8 @@ impl Rewriter<'_> {
             let Stmt::For(for_stmt) = body.remove(index) else {
                 unreachable!("the statement was just matched as a `for` loop");
             };
-            let replacement = if lockstep {
-                lower_lockstep_iterator_loop(for_stmt)
+            let replacement = if let Some(operands) = lockstep {
+                lower_lockstep_iterator_loop(for_stmt, operands)
             } else if let Some(fast) = self.fast.get(&site(for_stmt.span)) {
                 lower_fast_loop(for_stmt, fast)
             } else {
@@ -989,115 +1054,36 @@ pub(super) fn target_pattern(target: BindingTarget) -> Pattern {
     }
 }
 
-/// A loop over a fast iterator:
-///
-/// ```text
-/// mut <iterator> = source        # or the frame builder's call
-/// while true:
-///     <step> = <iterator>.__aura_advance()
-///     if <step> is not None:
-///         target = <step>
-///         invariants; body
-///     else:
-///         break
-/// ```
-/// Column offset of the generated reads of a fast loop's step.
-const FAST_STEP_COLUMN: usize = 1_000_000;
-
-fn lower_fast_loop(for_stmt: ForStmt, fast: &FastLoop) -> Vec<Stmt> {
+/// A loop that reads its source as `plan` says (see
+/// `iterator_pipelines.rs`).
+fn lower_fast_loop(for_stmt: ForStmt, plan: &Pipeline) -> Vec<Stmt> {
     let span = for_stmt.span;
-    let source_span = for_stmt.iterable.span;
+    let mut writer = Writer::new(span);
     let mut stmts = Vec::new();
-    let mut iterable = for_stmt.iterable;
-    if let FastLoop::Frame(builder) = fast {
-        if let ExprKind::Call { callee, .. } = &mut iterable.kind {
-            callee.kind = ExprKind::Name(builder.clone());
-        }
-    }
-    let BindingTarget::Name {
-        name: target,
-        span: target_span,
-    } = for_stmt.target
-    else {
-        unreachable!("fast loops bind a name");
-    };
-    let receiver = if for_stmt.borrow_mode == Some(ReceiverKind::BorrowMut) {
-        iterable
-    } else {
-        let name = hidden_iterator_name(span);
-        stmts.push(Stmt::Assign(AssignStmt {
-            member_span: None,
-            mutable: true,
-            target: AssignTarget::Name(name.clone()),
-            annotation: None,
-            op: None,
-            value: iterable,
-            span,
-        }));
-        Expr {
-            kind: ExprKind::Name(name),
-            span: source_span,
-        }
-    };
-    let step = format!("step {}:{}", span.line, span.column);
-    // The checker keys expression facts by span, so each read of the step
-    // gets a span of its own: the test sees `T | None`, the binding `T`.
-    let step_read = |at: crate::diag::Span| Expr {
-        kind: ExprKind::Name(step.clone()),
-        span: crate::diag::Span::new(at.line, at.column + FAST_STEP_COLUMN),
-    };
-    let tested = step_read(source_span);
-    let bound = step_read(target_span);
-    let mut body = Vec::new();
-    if target != "_" {
-        body.push(Stmt::Assign(AssignStmt {
-            member_span: None,
-            mutable: false,
-            target: AssignTarget::Name(target),
-            annotation: None,
-            op: None,
-            value: bound,
-            span: target_span,
-        }));
-    }
-    body.extend(for_stmt.contracts.into_iter().map(invariant_check));
-    body.extend(for_stmt.body);
-    stmts.push(Stmt::While(WhileStmt {
+    let borrowed = for_stmt.borrow_mode == Some(ReceiverKind::BorrowMut);
+    let operand = writer.prepare(for_stmt.iterable, plan, borrowed, &mut stmts);
+    let body = for_stmt
+        .contracts
+        .into_iter()
+        .map(invariant_check)
+        .chain(for_stmt.body)
+        .collect();
+    let body = writer.items(vec![operand], vec![for_stmt.target], body);
+    stmts.push(forever(body, span));
+    stmts
+}
+
+/// `while true: body`.
+fn forever(body: Vec<Stmt>, span: crate::diag::Span) -> Stmt {
+    Stmt::While(WhileStmt {
         condition: Expr {
             kind: ExprKind::Bool(true),
             span,
         },
         contracts: Vec::new(),
-        body: vec![
-            Stmt::Assign(AssignStmt {
-                member_span: None,
-                mutable: false,
-                target: AssignTarget::Name(step),
-                annotation: None,
-                op: None,
-                value: method_call(receiver, super::iterator_fast::ADVANCE, source_span),
-                span,
-            }),
-            Stmt::If(IfStmt {
-                branches: vec![IfBranch {
-                    condition: Expr {
-                        kind: ExprKind::IsNone {
-                            value: Box::new(tested),
-                            negated: true,
-                            operator_span: span,
-                        },
-                        span,
-                    },
-                    body,
-                    span,
-                }],
-                else_body: Some(vec![Stmt::Break(BreakStmt { span })]),
-                span,
-            }),
-        ],
+        body,
         span,
-    }));
-    stmts
+    })
 }
 
 fn lower_iterator_loop(for_stmt: ForStmt) -> Vec<Stmt> {
@@ -1190,11 +1176,6 @@ fn invariant_check(clause: crate::ast::ContractClause) -> Stmt {
     })
 }
 
-/// `receiver.next()` at `span`.
-fn next_call(receiver: Expr, span: crate::diag::Span) -> Expr {
-    method_call(receiver, ITERATOR_NEXT, span)
-}
-
 fn name_expr(name: &str, span: crate::diag::Span) -> Expr {
     Expr {
         kind: ExprKind::Name(name.to_string()),
@@ -1269,7 +1250,7 @@ fn match_one(
 /// Each target element binds as a pattern, so it shadows an outer name the
 /// way a `for` target does. A target that is not a tuple of one element per
 /// position binds the whole tuple instead.
-fn lower_lockstep_iterator_loop(for_stmt: ForStmt) -> Vec<Stmt> {
+fn lower_lockstep_iterator_loop(for_stmt: ForStmt, plans: &[Pipeline]) -> Vec<Stmt> {
     let span = for_stmt.span;
     let source_span = for_stmt.iterable.span;
     let ExprKind::Call { callee, args } = for_stmt.iterable.kind else {
@@ -1302,48 +1283,46 @@ fn lower_lockstep_iterator_loop(for_stmt: ForStmt) -> Vec<Stmt> {
             span,
         }));
     }
-    let iterator_names: Vec<String> = (0..operands.len())
-        .map(|position| format!("iterator {site_name} {position}"))
+    let mut writer = Writer::new(span);
+    let operands: Vec<_> = operands
+        .into_iter()
+        .zip(plans)
+        .enumerate()
+        .map(|(position, (operand, plan))| {
+            // An item a later operand drops must not ask the first one again.
+            if position > 0 && plan.retries() {
+                writer.prepare(operand, &Pipeline::plain(), false, &mut stmts)
+            } else {
+                writer.prepare(operand, plan, false, &mut stmts)
+            }
+        })
         .collect();
-    for (name, operand) in iterator_names.iter().zip(operands) {
-        stmts.push(Stmt::Assign(AssignStmt {
-            member_span: None,
-            mutable: true,
-            target: AssignTarget::Name(name.clone()),
-            annotation: None,
-            op: None,
-            value: operand,
-            span,
-        }));
-    }
 
-    let positions = iterator_names.len() + usize::from(enumerate);
+    let positions = operands.len() + usize::from(enumerate);
     let target_span = for_stmt.target.span();
-    let (index_pattern, item_patterns, whole) = match for_stmt.target {
+    let (index_target, item_targets, whole) = match for_stmt.target {
         BindingTarget::Tuple { elements, .. }
             if elements.len() == positions
                 && !elements
                     .iter()
                     .any(|element| matches!(element, BindingTarget::Rest { .. })) =>
         {
-            let mut patterns = elements.into_iter().map(target_pattern);
-            let index = enumerate.then(|| patterns.next().expect("an index element"));
-            (index, patterns.collect::<Vec<_>>(), None)
+            let mut elements = elements.into_iter();
+            let index = enumerate.then(|| elements.next().expect("an index element"));
+            (index, elements.collect::<Vec<_>>(), None)
         }
         target => {
-            let items: Vec<String> = (0..iterator_names.len())
+            let items: Vec<String> = (0..operands.len())
                 .map(|position| format!("item {site_name} {position}"))
                 .collect();
-            let patterns = items
+            let targets = items
                 .iter()
-                .map(|name| {
-                    Pattern::Binding(crate::ast::BindingPattern {
-                        name: name.clone(),
-                        span: target_span,
-                    })
+                .map(|name| BindingTarget::Name {
+                    name: name.clone(),
+                    span: target_span,
                 })
                 .collect();
-            (None, patterns, Some((target, items)))
+            (None, targets, Some((target, items)))
         }
     };
 
@@ -1369,10 +1348,10 @@ fn lower_lockstep_iterator_loop(for_stmt: ForStmt) -> Vec<Stmt> {
             false,
             span,
         )];
-    } else if let Some(pattern) = index_pattern {
+    } else if let Some(target) = index_target {
         body = vec![match_one(
             name_expr(&index_name, source_span),
-            pattern,
+            target_pattern(target),
             body,
             false,
             span,
@@ -1397,24 +1376,8 @@ fn lower_lockstep_iterator_loop(for_stmt: ForStmt) -> Vec<Stmt> {
         };
         index_match.arms[0].body.insert(0, increment);
     }
-    for (name, pattern) in iterator_names.iter().zip(item_patterns).rev() {
-        body = vec![match_one(
-            next_call(name_expr(name, source_span), source_span),
-            pattern,
-            body,
-            true,
-            span,
-        )];
-    }
-    stmts.push(Stmt::While(WhileStmt {
-        condition: Expr {
-            kind: ExprKind::Bool(true),
-            span,
-        },
-        contracts: Vec::new(),
-        body,
-        span,
-    }));
+    let body = writer.items(operands, item_targets, body);
+    stmts.push(forever(body, span));
     stmts
 }
 

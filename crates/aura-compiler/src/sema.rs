@@ -101,10 +101,13 @@ pub use program::{
 mod aliases;
 mod assoc_bounds;
 mod inline_asm;
+mod iterator_ends;
 mod iterator_fast;
 mod iterator_fast_args;
 #[cfg(test)]
 mod iterator_fast_tests;
+mod iterator_frames;
+mod iterator_pipelines;
 pub(crate) use aliases::{expand_alias_callee, specialized_alias_callee};
 mod managers;
 pub(crate) use managers::{
@@ -4609,6 +4612,7 @@ impl<'a> FunctionChecker<'a> {
         }
         let mut any_non_copy = false;
         let mut iterator_operands = 0;
+        let mut pipelines = Vec::new();
         for iterable in &form.iterables {
             let iterable_ty = self.type_of_expr(iterable, locals)?;
             if self.iterator_item_type(&iterable_ty).is_none()
@@ -4618,6 +4622,7 @@ impl<'a> FunctionChecker<'a> {
             }
             if let Some(item_ty) = self.iterator_item_type(&iterable_ty) {
                 iterator_operands += 1;
+                pipelines.push(self.pipeline_of(iterable, &iterable_ty, locals));
                 element_types.push(item_ty);
                 continue;
             }
@@ -4670,7 +4675,7 @@ impl<'a> FunctionChecker<'a> {
                 loop_depth + 1,
                 allow_return,
             )?;
-            iterator_loops::discover_lockstep_loop(self.module_name, for_stmt.span);
+            iterator_loops::discover_lockstep_loop(self.module_name, for_stmt.span, pipelines);
             return Ok(());
         }
         let binding_passing = if any_non_copy {
@@ -9209,6 +9214,10 @@ impl<'a> FunctionChecker<'a> {
         self.expr_typing_depth.set(depth + 1);
         let result = self.type_of_expr_hint_marked(expr, locals, expected);
         self.expr_typing_depth.set(depth);
+        if let Ok(actual) = &result {
+            iterator_fast::note_type(self.module_name, expr, actual);
+            self.note_iterator(expr, actual, locals);
+        }
         result
     }
 

@@ -415,6 +415,12 @@ impl Spans {
         Self { base, next: 0 }
     }
 
+    /// Leaves out the next `count` positions, which another rewrite of the
+    /// same place uses.
+    pub(super) fn skip(&mut self, count: usize) {
+        self.next += count;
+    }
+
     pub(super) fn fresh(&mut self) -> Span {
         self.next += 1;
         Span::new(

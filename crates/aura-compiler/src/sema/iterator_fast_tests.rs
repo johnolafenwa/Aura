@@ -2,7 +2,7 @@
 //! take a generator's arguments, and frames with collection, class, and
 //! generator fields.
 
-use super::iterator_fast::{self, Scope};
+use super::iterator_fast::{self, Facts, Scope};
 use super::iterator_fast_args::{specialize, WITH_PREFIX};
 use super::{Item, Module, ModuleContext};
 
@@ -219,7 +219,7 @@ fn type_keys_round_trip_and_reject_what_frames_cannot_name() {
     assert_eq!(iterator_fast::parse_key("list[int64"), None);
     assert_eq!(iterator_fast::parse_key("list[int64]]"), None);
 
-    let scope = Scope::of(&module, true);
+    let scope = Scope::of(&module, true, &Facts::default());
     for (key, holds) in [
         ("int64", true),
         ("str", true),
@@ -230,7 +230,7 @@ fn type_keys_round_trip_and_reject_what_frames_cannot_name() {
         ("set[str]", true),
         ("R", false),
         ("S", false),
-        ("U", false),
+        ("U", true),
         ("list[int64, int64]", false),
         ("list[R]", false),
         ("tuple[int64]", false),
@@ -239,12 +239,9 @@ fn type_keys_round_trip_and_reject_what_frames_cannot_name() {
     ] {
         assert_eq!(scope.holds(key), holds, "{key}");
     }
-    let basic = Scope::of(&module, false);
+    let basic = Scope::of(&module, false, &Facts::default());
     assert!(basic.holds("int64") && basic.holds("str"));
     assert!(!basic.holds("P") && !basic.holds("list[int64]"));
-    assert_eq!(Scope::indexed_item("list[str]").as_deref(), Some("str"));
-    assert_eq!(Scope::indexed_item("list[P]"), None);
-    assert_eq!(Scope::indexed_item("set[int64]"), None);
     assert_eq!(Scope::element("list[P]").as_deref(), Some("P"));
     assert_eq!(Scope::element("dict[str, P]"), None);
 }
@@ -254,16 +251,17 @@ fn extended_forms_fall_back_to_the_basic_forms() {
     let context = ModuleContext::default();
     // Only basic forms: the extended expansion steps aside.
     let basic_only = parse("def main():\n    for x in upto(3):\n        print(x)\n");
-    assert!(iterator_fast::expand(&basic_only, &context, true).is_none());
-    assert!(iterator_fast::expand(&basic_only, &context, false).is_some());
+    assert!(iterator_fast::expand(&basic_only, &context, true, &Facts::default()).is_none());
+    assert!(iterator_fast::expand(&basic_only, &context, false, &Facts::default()).is_some());
     // A list parameter needs the extended form.
     let extended = parse(
         "def each(xs: own list[int64]) -> Generator[int64]:\n    for x in xs:\n        yield x\n        yield x\n\n\
          def main():\n    for x in each([1, 2]):\n        print(x)\n",
     );
-    let (module, _) = iterator_fast::expand(&extended, &context, true).expect("extended");
+    let (module, _) =
+        iterator_fast::expand(&extended, &context, true, &Facts::default()).expect("extended");
     assert!(function_names(&module).contains(&"__aura_frame_new_each".to_string()));
-    let basic = iterator_fast::expand(&extended, &context, false)
+    let basic = iterator_fast::expand(&extended, &context, false, &Facts::default())
         .map(|(module, _)| function_names(&module))
         .unwrap_or_default();
     assert!(!basic.contains(&"__aura_frame_new_each".to_string()));

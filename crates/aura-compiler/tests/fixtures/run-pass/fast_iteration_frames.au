@@ -1,0 +1,150 @@
+# Generators whose bodies read lists, tuples and other generators keep their
+# place in fields, also when the program holds them (ADR-0405).
+from iter import Generator
+
+
+copy class Point:
+    x: int64
+    y: int64
+
+
+class Tag:
+    name: str
+    size: int64
+
+
+def pairs(n: int64) -> Generator[(int64, float64)]:
+    for i in range(0, n, 2):
+        yield (i, 0.5 * (i as float64))
+
+
+def swapped(n: int64) -> Generator[(int64, int64)]:
+    mut a = 0
+    mut b = 1
+    for _ in range(n):
+        yield (a, b)
+        next_a, next_b = (b, a + b)
+        a = next_a
+        b = next_b
+
+
+def sums(n: int64) -> Generator[int64]:
+    for (a, b) in swapped(n):
+        yield a * b
+    for pair in swapped(2):
+        yield pair[0] + pair[1]
+
+
+def pieces(lines: own list[str]) -> Generator[str]:
+    for line in lines:
+        for word in line.split(" "):
+            if word.byte_len() > 1:
+                yield word.clone()
+
+
+def loud(lines: own list[str]) -> Generator[str]:
+    for word in pieces(lines):
+        yield f"{word}!"
+
+
+def labels(names: own list[str]) -> Generator[(int64, str)]:
+    for (i, name) in enumerate(names):
+        yield (i, name.clone())
+
+
+def corners(points: own list[Point]) -> Generator[int64]:
+    for point in points:
+        yield point.x
+        yield point.y
+    for step in [10, 20]:
+        yield step
+
+
+def batches(values: own list[int64], size: int64) -> Generator[list[int64]]:
+    requires size > 0
+    mut start = 0
+    while start < len(values):
+        invariant start >= 0
+        end = min(start + size, len(values))
+        yield values[start:end]
+        start = end
+
+
+def squares(n: int64) -> Generator[list[int64]]:
+    for i in range(1, n):
+        yield [k * k for k in range(i)]
+
+
+@trusted("the caller reads at most three items")
+def checked(n: int64) -> Generator[int64]:
+    for i in range(n):
+        assert i < 3, f"too many: {i}"
+        yield i
+
+
+def runs(values: own list[int64]) -> Generator[list[int64]]:
+    mut run: list[int64] = []
+    for value in values:
+        if len(run) > 0 and run[-1] > value:
+            yield run
+            run = []
+        run.append(value)
+    yield run
+
+
+def fields(line: own str) -> Generator[str]:
+    mut field = ""
+    for letter in line.split(" "):
+        if letter == ",":
+            yield field
+            field = ""
+        else:
+            field += letter
+    yield field
+
+
+def tagged(names: own list[str]) -> Generator[Tag]:
+    mut seen: list[str] = []
+    for word in pieces(names):
+        seen.append(word)
+        name = f"n{len(seen)}"
+        yield Tag(name=name, size=len(seen))
+    for word in pieces(seen):
+        yield Tag(name=word, size=0)
+
+
+def main():
+    for (index, half) in pairs(7):
+        print(f"{index} {half}")
+    for pair in swapped(4):
+        print(pair)
+    print(list(sums(5)))
+    for word in loud(["a bc", "", "def g hi"]):
+        print(word)
+    for (i, name) in labels(["x", "y"]):
+        print(f"{i} {name}")
+    print(list(corners([Point(x=1, y=2), Point(x=3, y=4)])))
+    for batch in batches([5, 6, 7, 8, 9], 2):
+        print(batch)
+    for row in squares(4):
+        print(row)
+    mut source = pieces(["one two", "three four"])
+    for word in mut source:
+        print(word)
+        if word == "two":
+            break
+    print("pause")
+    for word in mut source:
+        print(word)
+    print(len(source.collect()))
+    print({a: b for (a, b) in swapped(5)})
+    mut kept = checked(9)
+    for value in mut kept:
+        print(value)
+        if value == 1:
+            break
+    print(kept.take(1).collect())
+    print(list(runs([1, 4, 2, 3, 9, 0])))
+    print(list(fields("ab , , c")))
+    for tag in tagged(["one two", "x three"]):
+        print(f"{tag.name} {tag.size}")

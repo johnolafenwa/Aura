@@ -4401,6 +4401,88 @@ fn generator_values_lists_classes_and_pipelines_check_in_fast_form() {
     assert!(fallbacks.is_empty(), "fast forms fell back: {fallbacks:?}");
 }
 
+/// The MIR of `main` and the functions it reads iterators in, with the
+/// module that holds them, checked without a fall back to a slower form.
+fn lowered_in_fast_form(source: &str) -> crate::MirModule {
+    crate::sema::FAST_FALLBACKS.with(|fallbacks| fallbacks.borrow_mut().clear());
+    let module = lower_source_to_mir(source).expect("the program lowers");
+    let fallbacks = crate::sema::FAST_FALLBACKS.with(|fallbacks| fallbacks.take());
+    assert!(fallbacks.is_empty(), "fast forms fell back: {fallbacks:?}");
+    module
+}
+
+#[test]
+fn iterator_pipelines_ends_and_frames_check_in_fast_form() {
+    for (source, expected) in [
+        (
+            include_str!("../tests/fixtures/run-pass/fast_iteration_pipelines.au"),
+            include_str!("../tests/fixtures/run-pass/fast_iteration_pipelines.stdout"),
+        ),
+        (
+            include_str!("../tests/fixtures/run-pass/fast_iteration_ends.au"),
+            include_str!("../tests/fixtures/run-pass/fast_iteration_ends.stdout"),
+        ),
+        (
+            include_str!("../tests/fixtures/run-pass/fast_iteration_frames.au"),
+            include_str!("../tests/fixtures/run-pass/fast_iteration_frames.stdout"),
+        ),
+    ] {
+        let module = lowered_in_fast_form(source);
+        let output = crate::run_mir(&module).expect("fast iteration runs");
+        assert_eq!(output.stdout, expected);
+    }
+}
+
+#[test]
+fn a_generator_read_for_its_items_never_runs_as_a_coroutine() {
+    // Each body reads generators in one of the ways that need no `Step`.
+    let bodies = [
+        "for v in numbers(n).map(lambda v: v + 1).filter(lambda v: v > 2).take(3):\n        total += v",
+        "for v in numbers(n).skip(1).skip_while(lambda v: v < 2).take_while(lambda v: v < 4):\n        total += v",
+        "for (i, v) in numbers(n).enumerated():\n        total += i * v",
+        "for (i, v) in enumerate(numbers(n)):\n        total += i * v",
+        "for (a, b) in zip(numbers(n), numbers(n).map(lambda v: v * v)):\n        total += a * b",
+        "for (a, b) in pairs(n):\n        total += a * b",
+        "for (a, b) in pairs(n).filter(lambda p: p[1] == 1):\n        total += a * b",
+        "kept = numbers(n).map(lambda v: v * 3).filter(lambda v: v % 2 == 0)\n    for v in kept.take(4):\n        total += v",
+        "mut source = numbers(n)\n    for v in mut source:\n        total += v\n        if v == 2:\n            break\n    for v in mut source:\n        total -= v",
+        "total = len(numbers(n).filter(lambda v: v > 1).collect())",
+        "total = numbers(n).filter(lambda v: v > 1).count()",
+        "total = numbers(n).map(lambda v: v + 1).fold(0, lambda a, v: a + v)",
+        "if numbers(n).any(lambda v: v == 3):\n        total = 1",
+        "if numbers(n).map(lambda v: v + 1).all(lambda v: v < 9):\n        total = 1",
+        "total = sum(numbers(n).map(lambda v: v * 2))",
+        "total = len([v for v in numbers(n).map(lambda v: v * 2) if v > 2])",
+        "for w in words([\"a bc\", \"d e\"]):\n        total += w.byte_len()",
+        "for run in runs(n):\n        total += len(run)",
+    ];
+    for body in bodies {
+        let source = format!(
+            "from iter import Generator\n\n\
+             def numbers(n: int64) -> Generator[int64]:\n    mut i = 0\n    while i < n:\n        yield i\n        i += 1\n\n\
+             def pairs(n: int64) -> Generator[(int64, int64)]:\n    for i in range(n):\n        yield (i, i % 2)\n\n\
+             def words(lines: own list[str]) -> Generator[str]:\n    for line in lines:\n        for word in line.split(\" \"):\n            yield word.clone()\n\n\
+             def runs(n: int64) -> Generator[list[int64]]:\n    mut run: list[int64] = []\n    for i in range(n):\n        run.append(i)\n        if len(run) == 2:\n            yield run\n            run = []\n    yield run\n\n\
+             def main():\n    n = 6\n    mut total = 0\n    {body}\n    print(total)\n"
+        );
+        let module = lowered_in_fast_form(&source);
+        let main = module
+            .functions
+            .iter()
+            .find(|function| function.name == "main")
+            .expect("main is lowered");
+        let main = format!("{main:?}");
+        for slow in [
+            "iter.Generator",
+            "iter.MapIter",
+            "iter.FilterIter",
+            "iter.Step",
+        ] {
+            assert!(!main.contains(slow), "{slow} in `{body}`");
+        }
+    }
+}
+
 #[test]
 fn a_generator_of_class_items_alone_gets_a_frame() {
     // Nothing else in this module needs the extended form.

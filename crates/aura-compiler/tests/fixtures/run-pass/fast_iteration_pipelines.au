@@ -1,0 +1,140 @@
+# Chains of lazy adapters run as one loop (ADR-0405). The printed lines show
+# when each part runs: a chain does nothing until something reads it, and
+# then takes one item at a time.
+from iter import Generator, IntoIterator
+
+
+copy class Point:
+    x: int64
+    y: int64
+
+
+def upto(n: int64) -> Generator[int64]:
+    mut i = 0
+    while i < n:
+        print(f"make {i}")
+        yield i
+        i += 1
+
+
+def quiet(n: int64) -> Generator[int64]:
+    for i in range(n):
+        yield i
+
+
+def words(n: int64) -> Generator[str]:
+    for i in range(n):
+        yield f"w{i * 7}"
+
+
+def pairs(n: int64) -> Generator[(int64, int64)]:
+    for i in range(n):
+        yield (i, i * i % 5)
+
+
+def points(n: int64) -> Generator[Point]:
+    for i in range(n):
+        yield Point(x=i, y=n - i)
+
+
+def odd(value: int64) -> bool:
+    print(f"odd {value}")
+    return value % 2 == 1
+
+
+def triple(value: int64) -> int64:
+    print(f"triple {value}")
+    return value * 3
+
+
+def limit() -> int64:
+    print("limit")
+    return 2
+
+
+def stages():
+    for value in upto(4).map(triple).filter(odd):
+        print(f"got {value}")
+    for value in upto(9).skip(1).take(limit()):
+        print(f"got {value}")
+    for value in quiet(9).skip_while(lambda v: v < 3).take_while(lambda v: v != 6):
+        print(value)
+    for (position, value) in quiet(9).filter(lambda v: v % 4 == 0).enumerated():
+        print(f"{position}: {value}")
+    for item in quiet(3).enumerated().map(lambda pair: pair[0] + pair[1]):
+        print(item)
+    for _ in upto(2).take(0):
+        print("never")
+    for value in quiet(5).take(-1):
+        print(value)
+
+
+def captures(n: int64):
+    base = n * 10
+    for value in quiet(3).map(lambda v: v + base):
+        print(value)
+    # The lambda keeps the value `step` had when the chain was made.
+    mut step = 1
+    for value in quiet(3).map(lambda v: v * step):
+        step += 5
+        print(value)
+    scale = lambda (v: int64): v * 100
+    for value in quiet(3).map(scale):
+        print(value)
+
+
+def texts():
+    for size in words(4).filter(lambda w: w.byte_len() > 2).map(lambda w: w.byte_len()):
+        print(size)
+    for word in words(3).map(lambda w: f"<{w}>"):
+        print(word)
+    for total in points(3).map(lambda p: p.x * p.y):
+        print(total)
+    for (a, b) in pairs(5).filter(lambda p: p[1] > 0):
+        print(f"{a} {b}")
+    for (a, b) in quiet(3).map(lambda v: (v, v * v)):
+        print(f"{a} {b}")
+
+
+def stored():
+    picked = upto(9).map(triple).filter(lambda v: v % 2 == 0)
+    print("stored")
+    for value in picked.take(limit()):
+        print(f"got {value}")
+    first = quiet(6).filter(lambda v: v != 2)
+    second = first.map(lambda v: v * 2)
+    print(second.collect())
+    count = limit()
+    few = quiet(6).take(count + 1)
+    if count > 1:
+        for value in few:
+            print(value)
+    # Two readers take turns with one source.
+    mut shared = upto(4)
+    for value in mut shared:
+        if value == 1:
+            break
+    for value in shared.map(lambda v: v * 10):
+        print(value)
+
+
+def together():
+    for (a, b) in zip(upto(3), upto(9).filter(odd)):
+        print(f"{a} {b}")
+    for (a, b) in zip(quiet(5).filter(lambda v: v > 2), quiet(9).map(lambda v: v * 2)):
+        print(f"{a} {b}")
+    for (i, value) in enumerate(quiet(6).filter(lambda v: v % 2 == 1)):
+        if i == 1:
+            continue
+        print(f"{i} {value}")
+    listed = [4, 5, 6]
+    for (a, b) in zip(quiet(2), listed.into_iter()):
+        print(f"{a} {b}")
+
+
+def main():
+    stages()
+    captures(2)
+    texts()
+    stored()
+    together()

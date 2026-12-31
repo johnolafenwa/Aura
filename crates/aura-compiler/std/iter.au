@@ -128,6 +128,15 @@ public class ListIter[T]:
     # The remaining items, last one first, so `next` pops from the end.
     rest: list[T]
 
+    # What `next` does, without a `Step`: whether there is an item, and then
+    # the item. The loops the compiler writes over adapters call these.
+    public def __aura_advance(mut self) -> bool:
+        return len(self.rest) > 0
+
+    @trusted("called only after `__aura_advance` said there is an item")
+    public def __aura_take(mut self) -> T:
+        return self.rest.pop()
+
 
 impl[T] Iterator[T] for ListIter[T]:
     def next(mut self) -> Step[T]:
@@ -333,20 +342,28 @@ public class RangeIter:
     stop: int64
     step: int64
 
-
-impl Iterator[int64] for RangeIter:
+    # What `next` does, without a `Step`: the loops the compiler writes over
+    # adapters call this one.
     @trusted("the differences are taken in int128, where two int64 values cannot overflow, and the next value lies between the current one and the stop")
-    def next(mut self) -> Step[int64]:
+    public def __aura_advance(mut self) -> int64 | None:
         if self.step > 0 and self.current >= self.stop:
-            return Step.End
+            return None
         if self.step < 0 and self.current <= self.stop:
-            return Step.End
+            return None
         value = self.current
         left = (self.stop as int128) - (value as int128)
         if (self.step > 0 and left <= (self.step as int128)) or (self.step < 0 and left >= (self.step as int128)):
             self.current = self.stop
         else:
             self.current = value + self.step
+        return value
+
+
+impl Iterator[int64] for RangeIter:
+    def next(mut self) -> Step[int64]:
+        value = self.__aura_advance()
+        if value is None:
+            return Step.End
         return Step.Item(value)
 
 

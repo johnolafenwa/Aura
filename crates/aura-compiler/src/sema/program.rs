@@ -625,22 +625,57 @@ fn check_with_context_unprefaced(module: Module, context: ModuleContext) -> Resu
     // Fast iteration forms are an optimization: when the module with them
     // added does not check, the module is checked as written, so its
     // diagnostics are the ones the author's code earns.
+    let facts = super::iterator_fast::Facts::default();
+    let module_name = if context.module_name.is_empty() {
+        "<main>".to_string()
+    } else {
+        context.module_name.clone()
+    };
+    let mut written = None;
     for extended in [true, false] {
-        let Some((fast_module, fast_context)) =
-            super::iterator_fast::expand(&module, &context, extended)
-        else {
-            continue;
-        };
-        match check_pipeline(fast_module, fast_context, None) {
-            Ok(program) => return Ok(program),
-            Err(_error) => {
-                #[cfg(test)]
-                FAST_FALLBACKS.with(|fallbacks| fallbacks.borrow_mut().push(_error.message));
+        // A generator whose form does not check is left as it is, and the
+        // others are tried again.
+        for _ in 0..FAST_ATTEMPTS {
+            let mut fast = super::iterator_fast::expand(&module, &context, extended, &facts);
+            // Some generators need types only a check can tell.
+            // An answer can bring up the next question.
+            for _ in 0..FACT_ROUNDS {
+                if !facts.wanted() {
+                    break;
+                }
+                let answer = || check_pipeline(module.clone(), context.clone(), None);
+                written = Some(facts.answer(&module_name, answer)?);
+                fast = super::iterator_fast::expand(&module, &context, extended, &facts);
+            }
+            let Some((fast_module, fast_context)) = fast else {
+                break;
+            };
+            match check_pipeline(fast_module, fast_context, None) {
+                Ok(program) => return Ok(program),
+                Err(error) => {
+                    let again = extended && facts.refuse(&module, &error);
+                    #[cfg(test)]
+                    FAST_FALLBACKS.with(|fallbacks| fallbacks.borrow_mut().push(error.message));
+                    if !again {
+                        break;
+                    }
+                }
             }
         }
     }
-    check_pipeline(module, context, None)
+    match written {
+        Some(program) => Ok(program),
+        None => check_pipeline(module, context, None),
+    }
 }
+
+/// How often the module is checked as written for the types the fast forms
+/// ask for.
+const FACT_ROUNDS: usize = 3;
+
+/// How often the module is checked with fast forms, each time without the
+/// generator the last error was in.
+const FAST_ATTEMPTS: usize = 4;
 
 pub(super) fn check_pipeline(
     module: Module,

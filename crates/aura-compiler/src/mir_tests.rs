@@ -6320,8 +6320,10 @@ fn generators_with_one_reader_fold_into_its_loop() {
         ("in_loops", true),
         ("pairs", true),
         ("main", true),
-        // The element reads a local the body or a later statement changes.
-        ("changing", false),
+        // The element reads a local the body changes, so the loop calls the
+        // closure that kept the first value.
+        ("changing", true),
+        // A later statement changes it.
         ("changing_later", false),
         // The item is a class with no `clone`.
         ("first_big", false),
@@ -6356,7 +6358,9 @@ def main():
     print(moved(3))
 "#;
     let module = crate::lower_source_to_mir(source).expect("the generators lower");
-    assert!(adapter_calls(&module, "moved") > 0);
+    // Its adapters run as part of the loop that sums, over the copy of
+    // `source` the generator took.
+    assert_eq!(adapter_calls(&module, "moved"), 0);
     assert_eq!(crate::run_mir(&module).unwrap().stdout, "6\n9\n");
 }
 

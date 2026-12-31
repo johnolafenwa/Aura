@@ -14763,7 +14763,7 @@ def main() -> int32:
 import iter
 
 def main() -> int32:
-    doubled = iter.list_iter([1, 2, 3]).map(lambda x: x * 2).collect()
+    doubled = iter.list_iter([1, 2, 3]).map(lambda x: x * 2).chain(iter.list_iter([8])).collect()
     print(doubled)
     return 0
 "#,
