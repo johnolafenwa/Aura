@@ -49,7 +49,7 @@ fn number(like: &TensorValue, value: f64) -> Result<TensorValue> {
     match place_as(
         like.device(),
         ArrayValue::new(Box::new([1]), storage)?,
-        like.is_half(),
+        like.narrow(),
     )? {
         Value::Tensor(node) => Ok(node),
         _ => unreachable!("placing elements gives a tensor"),
@@ -354,7 +354,16 @@ fn pull(
                 run(Operation::Take { axis: *axis }, &[flow, &inputs[1]])
             })?;
         }
-        Operation::Compare(_) | Operation::ArgReduce { .. } | Operation::Random { .. } => {}
+        Operation::Paged(_) => {
+            return Err(tensor_error(
+                "tensor",
+                "cannot take the gradient of a paged cache or its attention",
+            ))
+        }
+        Operation::Compare(_)
+        | Operation::Sample
+        | Operation::ArgReduce { .. }
+        | Operation::Random { .. } => {}
     }
     Ok(pulled)
 }

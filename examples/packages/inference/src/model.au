@@ -1,0 +1,281 @@
+"""The layers of a Qwen3 or Llama model, over a cache kept in pages."""
+import json
+import config
+import tensor
+from config import Config
+from tensor import Device, PageTable, RotaryTable, Tensor, bfloat16
+
+
+class Weight:
+    """The matrix of a linear layer, of shape `[outputs, inputs]`."""
+
+    matrix: Tensor[bfloat16]
+
+    @trusted(
+        "the runtime checks the shape of every tensor. The verifier does not model `matmul` of a transposed matrix"
+    )
+    def apply(self, x: Tensor[bfloat16]) -> Tensor[bfloat16]:
+        return x.matmul(self.matrix.transpose())
+
+
+class Layer:
+    before_attention: Tensor[bfloat16]
+    query: Weight
+    key: Weight
+    value: Weight
+    output: Weight
+    # Qwen3 scales each head of the queries and keys. Llama does not.
+    query_norm: Tensor[bfloat16] | None
+    key_norm: Tensor[bfloat16] | None
+    before_inner: Tensor[bfloat16]
+    gate: Weight
+    up: Weight
+    down: Weight
+
+
+public class Model:
+    """The weights of a model, on one device."""
+
+    public config: Config
+    embedding: Tensor[bfloat16]
+    layers: list[Layer]
+    final_norm: Tensor[bfloat16]
+    # The embedding again, in a model that is tied.
+    scores: Weight
+    turns: RotaryTable
+
+
+public class Cache:
+    """The keys and values of every layer, each of shape
+    `[pages, heads, page_tokens, width]`."""
+
+    keys: list[Tensor[bfloat16]]
+    values: list[Tensor[bfloat16]]
+
+
+@trusted(
+    "the runtime checks the shape of every tensor. The verifier does not model `expand`"
+)
+public def make_cache(
+    config: Config,
+    page_count: int64,
+    page_tokens: int64,
+    device: Device,
+) -> Cache:
+    """An empty cache of `page_count` pages for each layer."""
+    requires page_count >= 1 and page_tokens >= 1
+    ensures len(result.keys) == config.layers and len(result.values) == config.layers
+    mut keys = list[Tensor[bfloat16]]()
+    mut values = list[Tensor[bfloat16]]()
+    shape = [page_count, config.cache_heads, page_tokens, config.head_width]
+    for _ in range(config.layers):
+        # One element spread out on the device, so the cache is never made
+        # in host memory.
+        keys.append(Tensor[bfloat16].zeros([1, 1, 1, 1], device).expand(shape) + 0.0)
+        values.append(Tensor[bfloat16].zeros([1, 1, 1, 1], device).expand(shape) + 0.0)
+    tensor.evaluate(keys)
+    tensor.evaluate(values)
+    return Cache(keys=keys, values=values)
+
+
+@trusted(
+    "the runtime checks the shape of every tensor. The verifier does not model `reshape` with sizes that come from a file"
+)
+def heads_of(
+    x: Tensor[bfloat16],
+    tokens: int64,
+    heads: int64,
+    width: int64,
+    norm: Tensor[bfloat16] | None,
+    epsilon: float64,
+) -> Tensor[bfloat16]:
+    split = x.reshape([tokens, heads, width])
+    if norm is None:
+        return split
+    return tensor.rms_norm(split, norm, epsilon)
+
+
+@trusted(
+    "the runtime checks the shape of every tensor. The verifier does not model what the parts of a model hold"
+)
+public def hidden_rows(
+    model: Model,
+    cache: mut Cache,
+    tokens: Tensor[int64],
+    positions: Tensor[int64],
+    table: PageTable,
+) -> Tensor[bfloat16]:
+    """The last hidden row of each token of a step. The keys and values of
+    the tokens are written to `cache`."""
+    ensures result.shape() == [tokens.len(), model.config.hidden]
+    count = tokens.len()
+    sizes = model.config
+    epsilon = sizes.norm_epsilon
+    mut hidden = model.embedding.index_select(0, tokens)
+    for at in range(len(model.layers)):
+        view layer = model.layers[at]
+        normed = tensor.rms_norm(hidden, layer.before_attention, epsilon)
+        query = heads_of(
+            layer.query.apply(normed),
+            count,
+            sizes.heads,
+            sizes.head_width,
+            layer.query_norm,
+            epsilon,
+        )
+        key = heads_of(
+            layer.key.apply(normed),
+            count,
+            sizes.cache_heads,
+            sizes.head_width,
+            layer.key_norm,
+            epsilon,
+        )
+        value = layer.value.apply(normed).reshape(
+            [count, sizes.cache_heads, sizes.head_width]
+        )
+        # The first cache of the lists is this layer's. It goes to their end
+        # again, so after the last layer they are in order.
+        keys = tensor.write_pages(
+            cache.keys.pop(0),
+            model.turns.rotate(key, positions),
+            table,
+        )
+        values = tensor.write_pages(cache.values.pop(0), value, table)
+        mixed = tensor.paged_attention(
+            model.turns.rotate(query, positions),
+            keys,
+            values,
+            table,
+        )
+        cache.keys.append(keys)
+        cache.values.append(values)
+        attended = hidden + layer.output.apply(
+            mixed.reshape([count, sizes.heads * sizes.head_width])
+        )
+        inner = tensor.rms_norm(attended, layer.before_inner, epsilon)
+        gate = layer.gate.apply(inner)
+        opened = gate * gate.sigmoid() * layer.up.apply(inner)
+        hidden = attended + layer.down.apply(opened)
+    return hidden
+
+
+@trusted(
+    "the runtime checks the shape of every tensor. The verifier does not model what the parts of a model hold"
+)
+public def scores_of(model: Model, hidden: Tensor[bfloat16]) -> Tensor[bfloat16]:
+    """The score of every id of the vocabulary after each hidden row."""
+    ensures len(result.shape()) == len(hidden.shape())
+    normed = tensor.rms_norm(hidden, model.final_norm, model.config.norm_epsilon)
+    return model.scores.apply(normed)
+
+
+class Files:
+    """Which file holds each tensor of a model."""
+
+    folder: str
+    # Empty when one file holds them all.
+    places: dict[str, str]
+    device: Device
+
+    def load(self, name: str) -> Result[Tensor[bfloat16], str]:
+        ensures match result:
+            case Ok(_): true
+            case Err(message): message != ""
+        mut file = "model.safetensors"
+        match self.places.get(name):
+            case Lookup.Found(place):
+                file = place.clone()
+            case Lookup.Missing:
+                pass
+        return tensor.load_bfloat16(f"{self.folder}/{file}", name, self.device)
+
+    def weight(self, name: str) -> Result[Weight, str]:
+        ensures match result:
+            case Ok(_): true
+            case Err(message): message != ""
+        return Result.Ok(Weight(matrix=try self.load(name)))
+
+    def layer(self, at: int64, scaled_heads: bool) -> Result[Layer, str]:
+        ensures match result:
+            case Ok(_): true
+            case Err(message): message != ""
+        name = f"model.layers.{at}"
+        mut query_norm: Tensor[bfloat16] | None = None
+        mut key_norm: Tensor[bfloat16] | None = None
+        if scaled_heads:
+            query_norm = try self.load(f"{name}.self_attn.q_norm.weight")
+            key_norm = try self.load(f"{name}.self_attn.k_norm.weight")
+        return Result.Ok(
+            Layer(
+                before_attention=try self.load(f"{name}.input_layernorm.weight"),
+                query=try self.weight(f"{name}.self_attn.q_proj.weight"),
+                key=try self.weight(f"{name}.self_attn.k_proj.weight"),
+                value=try self.weight(f"{name}.self_attn.v_proj.weight"),
+                output=try self.weight(f"{name}.self_attn.o_proj.weight"),
+                query_norm=query_norm,
+                key_norm=key_norm,
+                before_inner=try self.load(f"{name}.post_attention_layernorm.weight"),
+                gate=try self.weight(f"{name}.mlp.gate_proj.weight"),
+                up=try self.weight(f"{name}.mlp.up_proj.weight"),
+                down=try self.weight(f"{name}.mlp.down_proj.weight"),
+            )
+        )
+
+
+def places_of(folder: str) -> dict[str, str]:
+    """The file of each tensor, from the index of a model in many files."""
+    mut places = dict[str, str]()
+    match config.read_object(f"{folder}/model.safetensors.index.json"):
+        case Result.Ok(fields):
+            match fields.get("weight_map"):
+                case Lookup.Found(json.Value.Object(map)):
+                    for (name, file) in map.items():
+                        match file:
+                            case json.Value.String(text):
+                                places[name.clone()] = text.clone()
+                            case _:
+                                pass
+                case _:
+                    pass
+        case Result.Err(_):
+            pass
+    return places
+
+
+public def load_model(
+    folder: str,
+    longest_context: int64,
+    device: Device,
+) -> Result[Model, str]:
+    """The model whose files are in `folder`, for texts of up to
+    `longest_context` tokens."""
+    requires 1 <= longest_context and longest_context <= 0x1000000
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
+    sizes = try config.read_config(folder)
+    if sizes.family != "qwen3" and sizes.family != "llama":
+        return Result.Err(
+            f"the engine runs qwen3 and llama models, and this one is `{sizes.family}`"
+        )
+    files = Files(folder=folder.clone(), places=places_of(folder), device=device)
+    mut layers = list[Layer]()
+    for at in range(sizes.layers):
+        layers.append(try files.layer(at, sizes.family == "qwen3"))
+    embedding = try files.load("model.embed_tokens.weight")
+    mut scores = Weight(matrix=embedding.clone())
+    if not sizes.tied:
+        scores = try files.weight("lm_head.weight")
+    final_norm = try files.load("model.norm.weight")
+    turns = tensor.rotary_table(config.rates(sizes), longest_context, device)
+    return Result.Ok(
+        Model(
+            config=sizes,
+            embedding=embedding,
+            layers=layers,
+            final_norm=final_norm,
+            scores=scores,
+            turns=turns,
+        )
+    )

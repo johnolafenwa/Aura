@@ -9,6 +9,7 @@
 //! nothing.
 
 use super::tensor_codegen::{self, Action, Program, BLOCK_THREADS};
+use super::Narrow;
 use super::{Plan, Slot, Storage};
 use crate::runtime_value::*;
 use std::collections::HashMap;
@@ -31,8 +32,18 @@ struct Api {
     cuMemGetInfo_v2: unsafe extern "C" fn(*mut usize, *mut usize) -> Status,
     cuMemFree_v2: unsafe extern "C" fn(DevicePointer) -> Status,
     cuMemcpyHtoD_v2: unsafe extern "C" fn(DevicePointer, *const c_void, usize) -> Status,
+    cuMemcpyDtoD_v2: unsafe extern "C" fn(DevicePointer, DevicePointer, usize) -> Status,
     cuMemsetD8_v2: unsafe extern "C" fn(DevicePointer, u8, usize) -> Status,
     cuMemcpyDtoH_v2: unsafe extern "C" fn(*mut c_void, DevicePointer, usize) -> Status,
+    cuMemHostAlloc: unsafe extern "C" fn(*mut *mut c_void, usize, c_uint) -> Status,
+    cuMemcpyHtoDAsync_v2:
+        unsafe extern "C" fn(DevicePointer, *const c_void, usize, *mut c_void) -> Status,
+    cuMemcpyDtoHAsync_v2:
+        unsafe extern "C" fn(*mut c_void, DevicePointer, usize, *mut c_void) -> Status,
+    cuEventCreate: unsafe extern "C" fn(*mut *mut c_void, c_uint) -> Status,
+    cuEventRecord: unsafe extern "C" fn(*mut c_void, *mut c_void) -> Status,
+    cuEventQuery: unsafe extern "C" fn(*mut c_void) -> Status,
+    cuEventSynchronize: unsafe extern "C" fn(*mut c_void) -> Status,
     cuModuleLoadData: unsafe extern "C" fn(*mut *mut c_void, *const c_void) -> Status,
     cuModuleUnload: unsafe extern "C" fn(*mut c_void) -> Status,
     cuModuleGetFunction:
@@ -158,7 +169,7 @@ struct Api {
         i64,
         c_int,
     ) -> Status,
-    /// The `float16` products, which an old cuBLAS may lack. The one and
+    /// The 16-bit float products, which an old cuBLAS may lack. The one and
     /// the zero they take are half-precision bits.
     half: Option<HalfApi>,
     #[allow(clippy::type_complexity)]
@@ -186,6 +197,10 @@ struct Api {
 }
 
 /// An opened shared library closed automatically if loading fails partway.
+#[path = "tensor_cuda_host.rs"]
+mod tensor_cuda_host;
+pub(crate) use tensor_cuda_host::start_reading;
+
 struct Library(*mut c_void);
 
 impl Drop for Library {
@@ -280,6 +295,8 @@ struct HalfApi {
 
 /// `CUDA_R_16F`: the elements of a product are halves.
 const HALF_TYPE: c_int = 2;
+/// `CUDA_R_16BF`: the elements of a product are `bfloat16`.
+const BRAIN_TYPE: c_int = 14;
 /// `CUBLAS_COMPUTE_32F`: the terms of a product are added in `float32`,
 /// so the scale factors are `float32` too.
 const ADD_IN_SINGLE: c_int = 68;
@@ -450,8 +467,16 @@ impl Api {
             cuMemGetInfo_v2: load!(driver, cuMemGetInfo_v2),
             cuMemFree_v2: load!(driver, cuMemFree_v2),
             cuMemcpyHtoD_v2: load!(driver, cuMemcpyHtoD_v2),
+            cuMemcpyDtoD_v2: load!(driver, cuMemcpyDtoD_v2),
             cuMemsetD8_v2: load!(driver, cuMemsetD8_v2),
             cuMemcpyDtoH_v2: load!(driver, cuMemcpyDtoH_v2),
+            cuMemHostAlloc: load!(driver, cuMemHostAlloc),
+            cuMemcpyHtoDAsync_v2: load!(driver, cuMemcpyHtoDAsync_v2),
+            cuMemcpyDtoHAsync_v2: load!(driver, cuMemcpyDtoHAsync_v2),
+            cuEventCreate: load!(driver, cuEventCreate),
+            cuEventRecord: load!(driver, cuEventRecord),
+            cuEventQuery: load!(driver, cuEventQuery),
+            cuEventSynchronize: load!(driver, cuEventSynchronize),
             cuModuleLoadData: load!(driver, cuModuleLoadData),
             cuModuleUnload: load!(driver, cuModuleUnload),
             cuModuleGetFunction: load!(driver, cuModuleGetFunction),
@@ -616,6 +641,8 @@ struct Runtime {
     constants: Mutex<HashMap<Vec<u8>, Arc<Buffer>>>,
     /// The most bytes the pool keeps between runs.
     pooled: usize,
+    /// Host memory for copies the program does not wait for.
+    blocks: tensor_cuda_host::Blocks,
 }
 
 // SAFETY: the driver API and the context may be used from any thread, and
@@ -675,6 +702,7 @@ impl Runtime {
             pool: Mutex::default(),
             compiled: Mutex::default(),
             constants: Mutex::default(),
+            blocks: tensor_cuda_host::Blocks::default(),
         })
     }
 
@@ -698,15 +726,23 @@ impl Runtime {
 /// The element type of a matrix product.
 #[derive(Clone, Copy)]
 enum Element {
-    Half,
+    Narrow(Narrow),
     Single,
     Double,
+}
+
+/// The cuBLAS code of a 16-bit float element.
+const fn narrow_type(narrow: Narrow) -> c_int {
+    match narrow {
+        Narrow::Half => HALF_TYPE,
+        Narrow::Brain => BRAIN_TYPE,
+    }
 }
 
 impl Element {
     const fn bytes(self) -> usize {
         match self {
-            Self::Half => 2,
+            Self::Narrow(_) => 2,
             Self::Single => 4,
             Self::Double => 8,
         }
@@ -728,7 +764,7 @@ impl Runtime {
         self.api
             .half
             .as_ref()
-            .ok_or_else(|| cuda_error("has a cuBLAS with no float16 matrix products"))
+            .ok_or_else(|| cuda_error("has a cuBLAS with no 16-bit float matrix products"))
     }
 
     /// One product of the matrices at `a` and `b` into `c`. Each is an
@@ -749,7 +785,7 @@ impl Runtime {
         // SAFETY: the caller upholds the sizes of the three matrices.
         Ok(unsafe {
             match product.kind {
-                Element::Half => (self.half()?.cublasGemmEx)(
+                Element::Narrow(narrow) => (self.half()?.cublasGemmEx)(
                     handle,
                     ta,
                     tb,
@@ -758,14 +794,14 @@ impl Runtime {
                     k,
                     &1.0,
                     a.0,
-                    HALF_TYPE,
+                    narrow_type(narrow),
                     a.1,
                     b.0,
-                    HALF_TYPE,
+                    narrow_type(narrow),
                     b.1,
                     &0.0,
                     c.0,
-                    HALF_TYPE,
+                    narrow_type(narrow),
                     c.1,
                     ADD_IN_SINGLE,
                     DEFAULT_ALGORITHM,
@@ -799,7 +835,7 @@ impl Runtime {
         // SAFETY: the caller upholds the tables and the matrices.
         Ok(unsafe {
             match product.kind {
-                Element::Half => (self.half()?.cublasGemmBatchedEx)(
+                Element::Narrow(narrow) => (self.half()?.cublasGemmBatchedEx)(
                     handle,
                     ta,
                     tb,
@@ -808,14 +844,14 @@ impl Runtime {
                     k,
                     &1.0,
                     a.0,
-                    HALF_TYPE,
+                    narrow_type(narrow),
                     a.1,
                     b.0,
-                    HALF_TYPE,
+                    narrow_type(narrow),
                     b.1,
                     &0.0,
                     c.0,
-                    HALF_TYPE,
+                    narrow_type(narrow),
                     c.1,
                     count,
                     ADD_IN_SINGLE,
@@ -851,7 +887,7 @@ impl Runtime {
         // SAFETY: the caller upholds the sizes and the spacing.
         Ok(unsafe {
             match product.kind {
-                Element::Half => (self.half()?.cublasGemmStridedBatchedEx)(
+                Element::Narrow(narrow) => (self.half()?.cublasGemmStridedBatchedEx)(
                     handle,
                     ta,
                     tb,
@@ -860,16 +896,16 @@ impl Runtime {
                     k,
                     &1.0,
                     a.0,
-                    HALF_TYPE,
+                    narrow_type(narrow),
                     a.1,
                     a.2,
                     b.0,
-                    HALF_TYPE,
+                    narrow_type(narrow),
                     b.1,
                     b.2,
                     &0.0,
                     c.0,
-                    HALF_TYPE,
+                    narrow_type(narrow),
                     c.1,
                     c.2,
                     count,
@@ -928,6 +964,8 @@ pub(crate) struct Buffer {
     bytes: usize,
     /// The buffer this one is a part of, which owns the memory.
     part_of: Option<Arc<Buffer>>,
+    /// A copy of the elements on its way to host memory.
+    leaving: Mutex<Option<tensor_cuda_host::Leaving>>,
 }
 
 impl Drop for Buffer {
@@ -939,6 +977,9 @@ impl Drop for Buffer {
         let Some(runtime) = RUNTIME.get().and_then(Option::as_ref) else {
             return;
         };
+        if let Some(leaving) = self.leaving().take() {
+            tensor_cuda_host::forget(runtime, leaving);
+        }
         if self.part_of.is_some() {
             return;
         }
@@ -952,6 +993,12 @@ impl Drop for Buffer {
 }
 
 impl Buffer {
+    fn leaving(&self) -> std::sync::MutexGuard<'_, Option<tensor_cuda_host::Leaving>> {
+        self.leaving
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// A buffer of `bytes` bytes whose contents are not set.
     fn new(bytes: usize) -> Result<Self> {
         let runtime = started()?;
@@ -968,6 +1015,7 @@ impl Buffer {
                 pointer,
                 bytes,
                 part_of: None,
+                leaving: Mutex::default(),
             });
         }
         runtime.enter()?;
@@ -990,6 +1038,7 @@ impl Buffer {
             pointer,
             bytes,
             part_of: None,
+            leaving: Mutex::default(),
         })
     }
 
@@ -1001,13 +1050,13 @@ impl Buffer {
     }
 
     /// A buffer holding the elements of a non-empty `float32` Array as
-    /// half-precision floats: the memory of a `float16` tensor.
-    pub(crate) fn from_half_array(elements: &ArrayValue) -> Result<Self> {
-        Self::from_bytes(&super::tensor_kernels::half_bytes(elements)?)
+    /// 16-bit floats: the memory of a `float16` or `bfloat16` tensor.
+    pub(crate) fn from_narrow_array(elements: &ArrayValue, narrow: Narrow) -> Result<Self> {
+        Self::from_bytes(&super::tensor_kernels::narrow_bytes(elements, narrow)?)
     }
 
-    /// A `float32` Array holding the buffer's half-precision elements.
-    pub(crate) fn to_half_array(&self, shape: &[usize]) -> Result<ArrayValue> {
+    /// A `float32` Array holding the buffer's 16-bit float elements.
+    pub(crate) fn to_narrow_array(&self, shape: &[usize], narrow: Narrow) -> Result<ArrayValue> {
         let runtime = started()?;
         let len = checked_array_element_count(shape)?;
         if len.checked_mul(2) != Some(self.bytes) {
@@ -1018,18 +1067,19 @@ impl Buffer {
         runtime.enter()?;
         let mut bytes = vec![0_u8; self.bytes];
         // SAFETY: `bytes` has room for the buffer's bytes.
-        let status = unsafe {
-            (runtime.api.cuMemcpyDtoH_v2)(bytes.as_mut_ptr().cast(), self.pointer, self.bytes)
-        };
-        check(status, "copy elements from the device")?;
-        super::tensor_kernels::from_half_bytes(shape, &bytes)
+        unsafe { tensor_cuda_host::receive(runtime, self, bytes.as_mut_ptr().cast()) }?;
+        super::tensor_kernels::from_narrow_bytes(shape, &bytes, narrow)
     }
 
     /// A buffer holding `bytes`.
-    fn from_bytes(bytes: &[u8]) -> Result<Self> {
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let runtime = started()?;
         let buffer = Self::new(bytes.len())?;
         runtime.enter()?;
+        if bytes.len() <= tensor_cuda_host::MOST_BYTES {
+            tensor_cuda_host::send(runtime, &buffer, bytes)?;
+            return Ok(buffer);
+        }
         // SAFETY: the buffer holds `bytes.len()` bytes.
         let status = unsafe {
             (runtime.api.cuMemcpyHtoD_v2)(buffer.pointer, bytes.as_ptr().cast(), bytes.len())
@@ -1044,6 +1094,7 @@ impl Buffer {
             pointer: whole.pointer + offset as DevicePointer,
             bytes,
             part_of: Some(Arc::clone(whole)),
+            leaving: Mutex::default(),
         }
     }
 
@@ -1061,37 +1112,21 @@ impl Buffer {
             runtime: &Runtime,
             buffer: &Buffer,
             len: usize,
-            expected_bytes: usize,
         ) -> Result<Box<[T]>> {
             let mut values = try_array_buffer(len, "CUDA tensor read")?;
             values.resize(len, T::default());
-            // SAFETY: the buffer holds `expected_bytes` bytes for `len` elements
+            // SAFETY: the buffer's bytes are `len` elements
             // of `T`, and `values` has room for them.
-            let status = unsafe {
-                (runtime.api.cuMemcpyDtoH_v2)(
-                    values.as_mut_ptr().cast(),
-                    buffer.pointer,
-                    expected_bytes,
-                )
-            };
-            check(status, "copy elements from the device")?;
+            unsafe { tensor_cuda_host::receive(runtime, buffer, values.as_mut_ptr().cast()) }?;
             Ok(values.into_boxed_slice())
         }
         let storage = match dtype {
-            ArrayDType::Int32 => {
-                ArrayStorage::Int32(read::<i32>(runtime, self, len, expected_bytes)?.into())
-            }
-            ArrayDType::Int64 => {
-                ArrayStorage::Int64(read::<i64>(runtime, self, len, expected_bytes)?.into())
-            }
-            ArrayDType::Float32 => {
-                ArrayStorage::Float32(read::<f32>(runtime, self, len, expected_bytes)?.into())
-            }
-            ArrayDType::Float64 => {
-                ArrayStorage::Float64(read::<f64>(runtime, self, len, expected_bytes)?.into())
-            }
+            ArrayDType::Int32 => ArrayStorage::Int32(read::<i32>(runtime, self, len)?.into()),
+            ArrayDType::Int64 => ArrayStorage::Int64(read::<i64>(runtime, self, len)?.into()),
+            ArrayDType::Float32 => ArrayStorage::Float32(read::<f32>(runtime, self, len)?.into()),
+            ArrayDType::Float64 => ArrayStorage::Float64(read::<f64>(runtime, self, len)?.into()),
             ArrayDType::Bool => {
-                let flags: Box<[bool]> = read::<u8>(runtime, self, len, expected_bytes)?
+                let flags: Box<[bool]> = read::<u8>(runtime, self, len)?
                     .iter()
                     .map(|&byte| byte != 0)
                     .collect();
@@ -1591,11 +1626,49 @@ fn kept_constant(runtime: &Runtime, staged: &[u8]) -> Result<Arc<Buffer>> {
     Ok(whole)
 }
 
+/// The plans compiled so far.
+static COMPILED_PLANS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// How many plans this program has made kernels for.
+pub(crate) fn compiled_plans() -> i64 {
+    COMPILED_PLANS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The most compiled plans kept.
 const MAX_COMPILED_PLANS: usize = 256;
 
+/// The memory a kernel writes its output into: a new buffer, or, for a
+/// kernel that changes part of another buffer, that buffer itself when
+/// nothing reads it again, and a copy of it otherwise.
+fn start_output(
+    runtime: &Runtime,
+    bytes: usize,
+    onto: Option<tensor_codegen::Onto>,
+    buffers: &mut [Option<Arc<Buffer>>],
+    owned: &[bool],
+) -> Result<Arc<Buffer>> {
+    let Some(onto) = onto else {
+        return Buffer::new(bytes).map(Arc::new);
+    };
+    let from = buffers[onto.buffer]
+        .as_ref()
+        .expect("an action reads buffers made before it");
+    if onto.taken && owned[onto.buffer] {
+        // A copy made for a reader holds the elements before this write.
+        if let Some(leaving) = from.leaving().take() {
+            tensor_cuda_host::forget(runtime, leaving);
+        }
+        return Ok(Arc::clone(from));
+    }
+    let made = Buffer::new(bytes)?;
+    // SAFETY: both buffers hold `bytes` bytes.
+    let status = unsafe { (runtime.api.cuMemcpyDtoD_v2)(made.pointer, from.pointer, bytes) };
+    check(status, "copy a buffer")?;
+    Ok(Arc::new(made))
+}
+
 /// Runs `plan` over `leaves` and gives the buffer holding its result.
-pub(crate) fn run(plan: &Plan, leaves: &[Storage]) -> Result<Vec<Storage>> {
+pub(crate) fn run(plan: &Plan, leaves: &[Storage], spent: &[bool]) -> Result<Vec<Storage>> {
     let runtime = started()?;
     runtime.enter()?;
     let api = &runtime.api;
@@ -1622,12 +1695,16 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage]) -> Result<Vec<Storage>> {
             compiled.clear();
         }
         compiled.insert(plan.clone(), Compiled::new(runtime, plan)?);
+        COMPILED_PLANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     let compiled = &compiled[plan];
     let prepared = began.elapsed();
     let mut timings: Vec<(String, std::time::Duration)> = Vec::new();
     let mut buffers: Vec<Option<Arc<Buffer>>> = vec![None; compiled.program.buffers];
-    let mut leaves = leaves.iter();
+    // Whether nothing outside this run holds the memory of a buffer. For
+    // a leaf that is its tensor and the list given here.
+    let mut owned = vec![true; compiled.program.buffers];
+    let mut leaves = leaves.iter().zip(spent);
     let mut copied = 0_usize;
     let mut copied_elements = 0_usize;
     // The small leaves in host memory, such as the numbers of an
@@ -1637,12 +1714,13 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage]) -> Result<Vec<Storage>> {
     let mut parts: Vec<(usize, usize, usize)> = Vec::new();
     for (index, (slot, buffer)) in plan.slots.iter().zip(buffers.iter_mut()).enumerate() {
         if matches!(slot, Slot::Leaf { .. }) {
-            let leaf = leaves
+            let (leaf, spent) = leaves
                 .next()
                 .ok_or_else(|| cuda_error("received fewer leaves than the plan expects"))?;
             match leaf {
                 Storage::Cuda(held) => {
                     validate_leaf_byte_len(slot, held.bytes)?;
+                    owned[index] = *spent && held.part_of.is_none() && Arc::strong_count(held) == 2;
                     *buffer = Some(Arc::clone(held));
                 }
                 // A leaf in host memory is copied to the device for this
@@ -1651,12 +1729,12 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage]) -> Result<Vec<Storage>> {
                     copied += 1;
                     copied_elements += elements.len();
                     let storage = elements.elements()?;
-                    // A `float16` leaf goes to the device as halves.
+                    // A 16-bit float leaf goes to the device in its bits.
                     let halves = match slot {
-                        Slot::Leaf { dtype, .. } if *dtype == super::HALF_DTYPE => {
-                            Some(super::tensor_kernels::half_bytes(elements)?)
-                        }
-                        _ => None,
+                        Slot::Leaf { dtype, .. } => Narrow::from_code(*dtype)
+                            .map(|narrow| super::tensor_kernels::narrow_bytes(elements, narrow))
+                            .transpose()?,
+                        Slot::Step { .. } => None,
                     };
                     let bytes = halves.as_deref().unwrap_or_else(|| storage_bytes(&storage));
                     validate_leaf_byte_len(slot, bytes.len())?;
@@ -1706,7 +1784,8 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage]) -> Result<Vec<Storage>> {
                 inputs,
                 clear,
                 more,
-            } => Buffer::new(*bytes).and_then(|made| {
+                onto,
+            } => start_output(runtime, *bytes, *onto, &mut buffers, &owned).and_then(|made| {
                 if *clear {
                     // SAFETY: the buffer holds `bytes` bytes.
                     let status = unsafe { (api.cuMemsetD8_v2)(made.pointer, 0, *bytes) };
@@ -1724,7 +1803,7 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage]) -> Result<Vec<Storage>> {
                     .map(|argument| std::ptr::from_mut(argument).cast())
                     .collect();
                 let blocks = checked_grid_blocks(*threads)?;
-                buffers[*output] = Some(Arc::new(made));
+                buffers[*output] = Some(made);
                 // SAFETY: the kernel takes one pointer for each entry of
                 // `addresses`, and every buffer is alive and large enough
                 // for the shapes the plan compiled in.
@@ -1751,7 +1830,7 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage]) -> Result<Vec<Storage>> {
                 output,
                 bytes,
                 double,
-                half,
+                narrow,
                 rows,
                 inner,
                 columns,
@@ -1761,8 +1840,8 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage]) -> Result<Vec<Storage>> {
                 wide,
             } => Buffer::new(*bytes).and_then(|made| {
                 let (left, right) = (pointer(&buffers, *left), pointer(&buffers, *right));
-                let kind = match (*half, *double) {
-                    (true, _) => Element::Half,
+                let kind = match (*narrow, *double) {
+                    (Some(narrow), _) => Element::Narrow(narrow),
                     (_, true) => Element::Double,
                     _ => Element::Single,
                 };
@@ -2707,11 +2786,11 @@ fn validate_leaf_byte_len(slot: &Slot, actual_bytes: usize) -> Result<usize> {
     let Slot::Leaf { dtype, shape } = slot else {
         return Err(cuda_error("expected a leaf slot"));
     };
-    let expected_bytes = if *dtype == super::HALF_DTYPE {
+    let expected_bytes = if Narrow::from_code(*dtype).is_some() {
         checked_array_element_count(shape)?
             .checked_mul(2)
             .filter(|&bytes| bytes <= isize::MAX as usize)
-            .ok_or_else(|| cuda_error("float16 leaf byte size overflows"))?
+            .ok_or_else(|| cuda_error("16-bit float leaf byte size overflows"))?
     } else {
         let dtype = ArrayDType::from_code(*dtype)
             .ok_or_else(|| cuda_error("received an unknown leaf dtype"))?;

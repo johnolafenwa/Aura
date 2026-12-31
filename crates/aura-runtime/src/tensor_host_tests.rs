@@ -833,6 +833,14 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
         std::fs::create_dir_all(&directory).unwrap();
         let (input, output) = (directory.join("plan.cpp"), directory.join("plan.so"));
         std::fs::write(&input, format!("{HARNESS}{source}")).unwrap();
+        // `scripts/check_cuda_kernels.py` gives these to NVIDIA's compiler.
+        if let Some(kept) = std::env::var_os("AURA_TEST_KERNEL_SOURCES") {
+            std::fs::write(
+                std::path::Path::new(&kept).join(format!("{tag}.cu")),
+                source,
+            )
+            .unwrap();
+        }
         let status = std::process::Command::new("c++")
             .args([
                 "-std=c++14",
@@ -890,8 +898,8 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
         for (slot, buffer) in plan.slots.iter().zip(buffers.iter_mut()) {
             if let Slot::Leaf { dtype, shape } = slot {
                 let elements = leaves.next().unwrap().to_host(*dtype, shape).unwrap();
-                *buffer = if *dtype == HALF_DTYPE {
-                    tensor_kernels::half_bytes(&elements).unwrap()
+                *buffer = if let Some(narrow) = Narrow::from_code(*dtype) {
+                    tensor_kernels::narrow_bytes(&elements, narrow).unwrap()
                 } else {
                     to_bytes(&elements)
                 };
@@ -899,12 +907,7 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
         }
         let finished = tensor_codegen::finished_buffers(&program, plan);
         for (index, action) in program.actions.iter().enumerate() {
-            let read: &[usize] = match action {
-                Action::Kernel { inputs, .. } => inputs,
-                Action::Matmul { left, right, .. } => &[*left, *right],
-                Action::Alias { input, .. } => std::slice::from_ref(input),
-            };
-            for &buffer in read {
+            for buffer in action.reads() {
                 assert!(
                     !buffers[buffer].is_empty(),
                     "an action reads a buffer an earlier one let go of"
@@ -919,8 +922,12 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
                     inputs,
                     clear,
                     more,
+                    onto,
                 } => {
-                    let mut made = vec![if *clear { 0 } else { 0xAA_u8 }; *bytes];
+                    let mut made = match onto {
+                        Some(onto) => buffers[onto.buffer].clone(),
+                        None => vec![if *clear { 0 } else { 0xAA_u8 }; *bytes],
+                    };
                     let kernel = function(library, name);
                     // The buffers written beside the first come before
                     // the ones the kernel reads.
@@ -998,7 +1005,7 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
                     output,
                     bytes,
                     double,
-                    half,
+                    narrow,
                     rows,
                     inner,
                     columns,
@@ -1007,14 +1014,12 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
                     spread,
                     wide,
                 } => {
-                    assert!(!double, "the test products are float32 or float16");
-                    let width = if *half { 2 } else { 4 };
+                    assert!(!double, "the test products are not float64");
+                    let width = if narrow.is_some() { 2 } else { 4 };
                     let read = |buffer: &[u8], index: usize| {
                         let bytes = &buffer[index * width..(index + 1) * width];
-                        if *half {
-                            tensor_kernels::half_to_single(u16::from_ne_bytes(
-                                bytes.try_into().unwrap(),
-                            ))
+                        if let Some(narrow) = narrow {
+                            narrow.single(u16::from_ne_bytes(bytes.try_into().unwrap()))
                         } else {
                             f32::from_ne_bytes(bytes.try_into().unwrap())
                         }
@@ -1045,10 +1050,9 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
                                     Some((step, starts)) => starts[product] + row * step + column,
                                     None => product * rows * columns + row * columns + column,
                                 } * width;
-                                if *half {
-                                    made[at..at + 2].copy_from_slice(
-                                        &tensor_kernels::single_to_half(sum).to_ne_bytes(),
-                                    );
+                                if let Some(narrow) = narrow {
+                                    made[at..at + 2]
+                                        .copy_from_slice(&narrow.bits(sum).to_ne_bytes());
                                 } else {
                                     made[at..at + 4].copy_from_slice(&sum.to_ne_bytes());
                                 }
@@ -1074,8 +1078,9 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
                             (*dtype, shape)
                         }
                     };
-                    if dtype == HALF_DTYPE {
-                        return tensor_kernels::from_half_bytes(shape, &buffers[output]).unwrap();
+                    if let Some(narrow) = Narrow::from_code(dtype) {
+                        return tensor_kernels::from_narrow_bytes(shape, &buffers[output], narrow)
+                            .unwrap();
                     }
                     from_bytes(
                         ArrayDType::from_code(dtype).unwrap(),

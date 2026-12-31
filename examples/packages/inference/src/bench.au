@@ -1,0 +1,341 @@
+"""Checks and times the engine on a real model, without a server.
+
+Run it with `--no-verify`, because its arithmetic on times is not proved, and
+with a model folder, then `gpu` for the GPU, then either `check` or
+`speed`. `check` picks 24 tokens after three texts and compares them with the
+tokens of Hugging Face `transformers` for Qwen3-0.6B. `speed` runs 1 to 128
+texts at once and prints how fast they grow."""
+import engine
+import sys
+from engine import Settings
+from step import Runner, Sampling, Step
+from tensor import Device
+
+
+class Text:
+    tokens: list[int64]
+    expected: list[int64]
+
+
+def texts() -> list[Text]:
+    return [
+        Text(
+            tokens=[785, 6722, 315, 9625, 374],
+            expected=[
+                12095,
+                13,
+                576,
+                6722,
+                315,
+                9625,
+                374,
+                1083,
+                279,
+                6722,
+                315,
+                279,
+                8585,
+                5429,
+                13,
+                576,
+                6722,
+                315,
+                9625,
+                374,
+                1083,
+                279,
+                6722,
+                315,
+            ],
+        ),
+        Text(
+            tokens=[750, 75698, 1445, 982],
+            expected=[
+                262,
+                421,
+                308,
+                621,
+                220,
+                15,
+                510,
+                286,
+                470,
+                220,
+                15,
+                198,
+                262,
+                4409,
+                308,
+                621,
+                220,
+                16,
+                510,
+                286,
+                470,
+                220,
+                16,
+                198,
+            ],
+        ),
+        Text(
+            tokens=[
+                12522,
+                5193,
+                264,
+                882,
+                11,
+                1052,
+                572,
+                264,
+                2613,
+                12305,
+                879,
+                12163,
+                304,
+                264,
+                326,
+                57909,
+                13,
+                7209,
+                3729,
+                11,
+            ],
+            expected=[
+                279,
+                12305,
+                702,
+                311,
+                1779,
+                279,
+                12711,
+                311,
+                1281,
+                2704,
+                807,
+                525,
+                3238,
+                10277,
+                13,
+                576,
+                12305,
+                702,
+                264,
+                3281,
+                3100,
+                429,
+                646,
+                11140,
+            ],
+        ),
+    ]
+
+
+def greedy() -> Sampling:
+    return Sampling(temperature=0.0, top_p=1.0, top_k=0, seed=0)
+
+
+class Shape:
+    """How many texts run at once, and how long each may get."""
+
+    vocabulary: int64
+    rows: int64
+    pages_per_row: int64
+
+
+def pages(shape: Shape) -> list[int64]:
+    """Each row owns the pages after those of the row before."""
+    return [at for at in range(shape.rows * shape.pages_per_row)]
+
+
+def step_of(
+    shape: Shape,
+    tokens: own list[int64],
+    rows: own list[int64],
+    positions: own list[int64],
+    wanted: own list[int64],
+    carried: int64,
+) -> Step:
+    count = len(wanted)
+    return Step(
+        tokens=tokens,
+        rows=rows,
+        positions=positions,
+        pages=pages(shape),
+        wanted=wanted,
+        sampling=[greedy() for _ in range(count)],
+        vocabulary=shape.vocabulary,
+        page_count=shape.rows * shape.pages_per_row,
+        row_count=shape.rows,
+        pages_per_row=shape.pages_per_row,
+        carried=carried,
+    )
+
+
+def check(folder: str, device: Device) -> Result[None, str]:
+    """Runs the three texts together, first as one step and then a token
+    each at a time."""
+    settings = Settings(
+        page_count=48,
+        page_tokens=16,
+        longest_context=256,
+        token_sizes=[3, 32],
+        wanted_sizes=[3],
+        row_count=3,
+    )
+    mut runner = try engine.make_engine(folder, settings, device)
+    shape = Shape(vocabulary=runner.limits().vocabulary, rows=3, pages_per_row=16)
+    mut tokens = list[int64]()
+    mut rows = list[int64]()
+    mut positions = list[int64]()
+    mut wanted = list[int64]()
+    mut lengths = list[int64]()
+    all = texts()
+    for (row, text) in enumerate(all):
+        for (at, token) in enumerate(text.tokens):
+            tokens.append(token)
+            rows.append(row)
+            positions.append(at)
+        wanted.append(tokens.len() - 1)
+        lengths.append(len(text.tokens))
+    while tokens.len() < 32:
+        tokens.append(0)
+        rows.append(-1)
+        positions.append(0)
+    try runner.begin(step_of(shape, tokens, rows, positions, wanted, 0))
+    mut right = 0
+    for made in range(24):
+        if made < 23:
+            try runner.begin(
+                step_of(
+                    shape,
+                    [-1, -2, -3],
+                    [0, 1, 2],
+                    [length + made for length in lengths],
+                    [0, 1, 2],
+                    3,
+                )
+            )
+        picked = try runner.finish()
+        for (row, text) in enumerate(all):
+            if picked[row] == text.expected[made]:
+                right += 1
+            else:
+                print(
+                    f"text {row} token {made}: {picked[row]}, expected {text.expected[made]}"
+                )
+    print(f"check {right} of 72 tokens, {runner.compiles()} kernels compiled late")
+    return Result.Ok(None)
+
+
+def speed(
+    folder: str,
+    device: Device,
+    at_once: int64,
+    context: int64,
+) -> Result[None, str]:
+    """Times `at_once` texts of `context` tokens that each grow by 64."""
+    pages_per_row = (context + 80) // 16
+    settings = Settings(
+        page_count=at_once * pages_per_row,
+        page_tokens=16,
+        longest_context=16 * pages_per_row,
+        token_sizes=[at_once, 512],
+        wanted_sizes=[at_once],
+        row_count=at_once,
+    )
+    start = sys.monotonic_time_ms()
+    mut runner = try engine.make_engine(folder, settings, device)
+    loaded = sys.monotonic_time_ms() - start
+    shape = Shape(
+        vocabulary=runner.limits().vocabulary,
+        rows=at_once,
+        pages_per_row=pages_per_row,
+    )
+    total = at_once * context
+    before = sys.monotonic_time_ms()
+    mut at = 0
+    while at < total:
+        try runner.begin(
+            step_of(
+                shape,
+                [
+                    (
+                        place * 7919 + 104729
+                    ) % 50000 if place < total else 0 for place in range(at, at + 512)
+                ],
+                [
+                    place // context if place < total else -1 for place in range(
+                        at,
+                        at + 512,
+                    )
+                ],
+                [
+                    place % context if place < total else 0 for place in range(
+                        at,
+                        at + 512,
+                    )
+                ],
+                [0 for _ in range(at_once)],
+                0,
+            )
+        )
+        if at > 0:
+            try runner.finish()
+        at += 512
+    try runner.finish()
+    prompts = sys.monotonic_time_ms() - before
+    # The first step of the growing texts starts from a made-up token.
+    mut begin_ms = 0
+    before_growth = sys.monotonic_time_ms()
+    for made in range(64):
+        begun = sys.monotonic_time_ms()
+        try runner.begin(
+            step_of(
+                shape,
+                [7 if made == 0 else -1 - row for row in range(at_once)],
+                [row for row in range(at_once)],
+                [context + made for _ in range(at_once)],
+                [row for row in range(at_once)],
+                0 if made == 0 else at_once,
+            )
+        )
+        begin_ms += sys.monotonic_time_ms() - begun
+        if made > 0:
+            try runner.finish()
+    try runner.finish()
+    growth = max(1, sys.monotonic_time_ms() - before_growth)
+    print(
+        f"speed {at_once} texts of {context}: prompts {total * 1000 // max(1, prompts)} tokens/s, growing {64 * at_once * 1000 // growth} tokens/s, {growth as float64 / 64.0} ms a step, {begin_ms as float64 / 64.0} ms to begin one, ready in {loaded} ms, {runner.compiles()} kernels compiled late"
+    )
+    return Result.Ok(None)
+
+
+def main() -> int32:
+    args = sys.args()
+    if len(args) < 2:
+        print("usage: bench <model folder> [gpu] check|speed")
+        return 2
+    mut device = Device.cpu()
+    if "gpu" in args:
+        device = Device.default()
+        if not device.is_gpu():
+            print("this machine has no GPU device")
+            return 1
+    folder = args[0].clone()
+    mut failed = false
+    if "check" in args:
+        match check(folder, device):
+            case Result.Ok(_):
+                pass
+            case Result.Err(problem):
+                print(problem)
+                failed = true
+    if "speed" in args:
+        for (at_once, context) in [(1, 512), (8, 512), (32, 512), (128, 256)]:
+            match speed(folder, device, at_once, context):
+                case Result.Ok(_):
+                    pass
+                case Result.Err(problem):
+                    print(problem)
+                    failed = true
+    return 1 if failed else 0

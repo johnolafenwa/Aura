@@ -1573,6 +1573,149 @@ def main():
 }
 
 #[test]
+fn a_paged_cache_gives_the_attention_of_whole_texts() {
+    // Two texts of three and five tokens share a cache with pages of two.
+    // Their tokens come in steps, and each result equals that of plain
+    // attention over the whole text.
+    let source = r#"from tensor import Device, Tensor, cat, compiled_plans, page_table, paged_attention, randn, rms_norm, rotary_rates, rotary_table, sample, scaled_dot_product_attention, start, write_pages
+
+def whole(query: Tensor[float32], keys: Tensor[float32], values: Tensor[float32]) -> Tensor[float32]:
+    order = [1, 0, 2]
+    return scaled_dot_product_attention(query.permute(order), keys.permute(order), values.permute(order), true).permute(order)
+
+def apart(left: Tensor[float32], right: Tensor[float32]) -> bool:
+    return (left - right).abs().max().item() > 0.00001
+
+def run() -> Result[None, str]:
+    device = Device.cpu()
+    q = randn([8, 2, 4], 1, device)
+    k = randn([8, 2, 4], 2, device)
+    v = randn([8, 2, 4], 3, device)
+    rows = [0, 1, 1, 0, 1, 0, 1, 1]
+    positions = [0, 0, 1, 1, 2, 2, 3, 4]
+    pages = [5, 2, -1, 0, 3, 1]
+    mut keys = Tensor[float32].zeros([6, 2, 2, 4], device)
+    mut values = Tensor[float32].zeros([6, 2, 2, 4], device)
+    mut parts = list[Tensor[float32]]()
+    for (first, last) in [(0, 3), (3, 4), (4, 8)]:
+        table = try page_table(rows[first:last], positions[first:last], pages, 3, 2, 6, device)
+        keys = write_pages(keys, k.slice(0, first, last), table)
+        values = write_pages(values, v.slice(0, first, last), table)
+        parts.append(paged_attention(q.slice(0, first, last), keys, values, table))
+        start([keys.clone(), values.clone()])
+    mixed = cat(parts)
+    for chosen in [[0, 3, 5], [1, 2, 4, 6, 7]]:
+        at = Tensor[int64].from_array(Array[int64].from_list(chosen, [len(chosen)]), device)
+        alone = whole(q.index_select(0, at), k.index_select(0, at), v.index_select(0, at))
+        print(apart(alone, mixed.index_select(0, at)))
+    print(compiled_plans())
+
+    turns = rotary_table(rotary_rates(4, 10000.0), 8, device)
+    turned: Tensor[float32] = turns.rotate(Tensor[float32].full([2, 1, 4], 1.0, device), Tensor[int64].from_array(Array[int64].from_list([0, 1], [2]), device))
+    print(turned.to_array())
+    print(rms_norm(Tensor[float32].from_array(Array[float32].from_list([3.0, 4.0], [1, 2]), device), Tensor[float32].full([2], 5.0, device), 0.0).to_array())
+
+    scores = Tensor[float32].from_array(Array[float32].from_list([0.0, 3.0, 1.0, 2.0, 1.0, 1.0], [2, 3]), device)
+    limits = Tensor[float32].from_array(Array[float32].from_list([0.0, 1.0, 1.0, 1.0], [2, 2]), device)
+    choices = Tensor[int64].from_array(Array[int64].from_list([0, 0, 0, 1, 7, 3], [2, 3]), device)
+    print(sample(scores, limits, choices).to_array())
+    start(list[Tensor[float32]]())
+
+    for (row, position, page, per_row) in [(0, 2, 0, 2), (1, 0, 0, 2), (-2, 0, 0, 2), (0, -1, 0, 2), (0, 2, 9, 2), (0, 0, 0, 0), (0, 0, 0, 3)]:
+        match page_table([row], [position], [page, -1], per_row, 2, 6, device):
+            case Ok(_):
+                print("made")
+            case Err(message):
+                print(message)
+    match page_table([0, 0], [0], pages, 3, 2, 6, device):
+        case Ok(_):
+            print("made")
+        case Err(message):
+            print(message)
+    return Ok(None)
+
+def main() -> None:
+    match run():
+        case Ok(_):
+            pass
+        case Err(message):
+            print(message)
+"#;
+    let output = crate::run_source(source).expect("paged attention should run");
+    assert_eq!(
+        output.stdout,
+        "false\n\
+         false\n\
+         0\n\
+         Array[float32](shape=[2, 1, 4], values=[1.0, 1.0, 1.0, 1.0, -0.30116868, 0.9899502, 1.3817732, 1.0099498])\n\
+         Array[float32](shape=[1, 2], values=[4.2426405, 5.6568546])\n\
+         Array[int64](shape=[2], values=[1, 0])\n\
+         token 0 is outside the pages of its row\n\
+         token 0 is outside the pages of its row\n\
+         token 0 is outside the pages of its row\n\
+         token 0 is outside the pages of its row\n\
+         row 0 has a page past the end of the cache\n\
+         a page table needs sizes of at least 1\n\
+         a page table needs the pages of whole rows\n\
+         a page table needs a row and a position for each token\n"
+    );
+}
+
+#[test]
+fn bfloat16_tensors_take_and_give_float32_numbers() {
+    let directory = std::env::temp_dir().join(format!("aura-bfloat16-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("w.safetensors");
+    let source = r#"from tensor import Device, Tensor, bfloat16, float16, load_bfloat16, save
+
+def run() -> Result[None, str]:
+    device = Device.cpu()
+    x = Tensor[bfloat16].from_array(Array[float32].from_list([1.0, 257.0, 65536.0, -2.0], [2, 2]), device)
+    print(f"{x.dtype()} {x.to_array()}")
+    one = Tensor[bfloat16].full([2, 2], 1.0, device)
+    print((x + one - Tensor[bfloat16].zeros([2, 2], device)).to_array())
+    print(x.matmul(one).to_array())
+    print((x * x.scalar(0.5)).sum().item())
+    print(x.to_float16().to_array())
+    print(one.to_float16().to_bfloat16().dtype())
+    try save(PATH, ["x"], [x])
+    again = try load_bfloat16(PATH, "x", device)
+    print(again.to_array())
+    match load_bfloat16(PATH, "y", device):
+        case Ok(_):
+            print("found")
+        case Err(message):
+            print(message != "")
+    return Ok(None)
+
+def main() -> None:
+    match run():
+        case Ok(_):
+            pass
+        case Err(message):
+            print(message)
+"#
+    .replace("PATH", &format!("{:?}", path.to_str().unwrap()));
+    let output = crate::run_source(&source).expect("bfloat16 tensors should run");
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(
+        output.stdout,
+        "bfloat16 Array[float32](shape=[2, 2], values=[1.0, 256.0, 65536.0, -2.0])\n\
+         Array[float32](shape=[2, 2], values=[2.0, 256.0, 65536.0, -1.0])\n\
+         Array[float32](shape=[2, 2], values=[256.0, 256.0, 65536.0, 65536.0])\n\
+         32768.0\n\
+         Array[float32](shape=[2, 2], values=[1.0, 256.0, inf, -2.0])\n\
+         bfloat16\n\
+         Array[float32](shape=[2, 2], values=[1.0, 256.0, 65536.0, -2.0])\n\
+         true\n"
+    );
+    crate::check_source(
+        "from tensor import Tensor, bfloat16, float16\n\ndef bad(x: Tensor[bfloat16], y: Tensor[float16]) -> Tensor[bfloat16]:\n    return x + y\n",
+    )
+    .expect_err("the two 16-bit floats do not mix");
+}
+
+#[test]
 fn float16_tensors_take_and_give_float32_numbers() {
     let directory = std::env::temp_dir().join(format!("aura-float16-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("a directory for the weights");

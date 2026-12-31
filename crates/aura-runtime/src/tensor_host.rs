@@ -29,6 +29,10 @@ pub(crate) mod tensor_metal;
 #[path = "tensor_codegen.rs"]
 pub(crate) mod tensor_codegen;
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[path = "tensor_paged_codegen.rs"]
+pub(crate) mod tensor_paged_codegen;
+
 #[cfg(target_os = "linux")]
 #[path = "tensor_cuda.rs"]
 pub(crate) mod tensor_cuda;
@@ -41,6 +45,12 @@ mod tensor_grad;
 
 #[path = "tensor_weights.rs"]
 mod tensor_weights;
+
+#[path = "tensor_sample.rs"]
+pub(crate) mod tensor_sample;
+
+#[path = "tensor_paged.rs"]
+pub(crate) mod tensor_paged;
 
 /// Where a tensor's memory lives. The codes are the ones `std/tensor.au`
 /// passes.
@@ -167,6 +177,10 @@ pub(crate) enum Operation {
         dtype: i64,
         shape: Vec<usize>,
     },
+    /// An operation on a key-value cache in pages.
+    Paged(tensor_paged::Paged),
+    /// The next token of each row of scores.
+    Sample,
 }
 
 /// The dtype code of a `float16` tensor, in [`Operation::Cast`], in
@@ -177,6 +191,45 @@ pub(crate) enum Operation {
 /// square root of two halves closely enough that rounding it gives the
 /// half-precision result.
 pub(crate) const HALF_DTYPE: i64 = 5;
+
+/// The dtype code of a `bfloat16` tensor. Like a `float16` tensor it
+/// keeps `float32` values in host memory, each one a `bfloat16`.
+pub(crate) const BRAIN_DTYPE: i64 = 6;
+
+/// A 16-bit float dtype that only tensors have. The tensor's dtype on
+/// the host is `float32`, and every result is rounded to the narrow one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Narrow {
+    /// IEEE half precision: 5 bits of exponent and 10 of fraction.
+    Half,
+    /// The top half of a `float32`: 8 bits of exponent and 7 of fraction.
+    Brain,
+}
+
+impl Narrow {
+    /// The narrow dtype with the dtype code `code`.
+    pub(crate) const fn from_code(code: i64) -> Option<Self> {
+        match code {
+            HALF_DTYPE => Some(Self::Half),
+            BRAIN_DTYPE => Some(Self::Brain),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn code(self) -> i64 {
+        match self {
+            Self::Half => HALF_DTYPE,
+            Self::Brain => BRAIN_DTYPE,
+        }
+    }
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Half => "float16",
+            Self::Brain => "bfloat16",
+        }
+    }
+}
 
 /// The codes of the functions in [`Operation::Unary`] that `Array` does
 /// not have.
@@ -209,7 +262,10 @@ impl Storage {
         match self {
             Self::Host(elements) => Ok(elements.clone()),
             #[cfg(target_os = "linux")]
-            Self::Cuda(buffer) if dtype == HALF_DTYPE => buffer.to_half_array(shape),
+            Self::Cuda(buffer) if Narrow::from_code(dtype).is_some() => {
+                let narrow = Narrow::from_code(dtype).expect("the guard checked the dtype");
+                buffer.to_narrow_array(shape, narrow)
+            }
             #[cfg(target_os = "macos")]
             Self::Metal(buffer) => buffer.to_array(
                 ArrayDType::from_code(dtype).expect("a plan holds known dtypes"),
@@ -240,9 +296,9 @@ enum State {
 struct TensorNode {
     device: TensorDevice,
     dtype: ArrayDType,
-    /// Whether this is a `float16` tensor: `dtype` is then `float32`,
-    /// the dtype of its host memory.
-    half: bool,
+    /// The 16-bit dtype of a `float16` or `bfloat16` tensor: `dtype` is
+    /// then `float32`, the dtype of its host memory.
+    narrow: Option<Narrow>,
     shape: Box<[usize]>,
     state: Mutex<State>,
     /// Whether a gradient can be asked for with respect to this tensor:
@@ -356,7 +412,7 @@ impl TensorValue {
         Self(Arc::new(TensorNode {
             device,
             dtype,
-            half: false,
+            narrow: None,
             shape,
             state: Mutex::new(state),
             tracked: false,
@@ -382,7 +438,7 @@ impl TensorValue {
             self.shape().into(),
             self.storage()?,
         )
-        .halved(self.is_half())
+        .narrowed(self.narrow())
         .tracking(None))
     }
 
@@ -412,7 +468,7 @@ impl TensorValue {
                 depth: depth + 1,
             }),
         )
-        .halved(self.is_half())
+        .narrowed(self.narrow())
         .tracking(None);
         DEFERRED.with(|deferred| deferred.borrow_mut().push(later.clone()));
         Ok(later)
@@ -459,37 +515,31 @@ impl TensorValue {
         self
     }
 
-    /// This new tensor as a `float16` one when `half` holds.
-    fn halved(mut self, half: bool) -> Self {
-        if half {
+    /// This new tensor as one of the 16-bit dtype `narrow`, if any.
+    fn narrowed(mut self, narrow: Option<Narrow>) -> Self {
+        if narrow.is_some() {
             Arc::get_mut(&mut self.0)
                 .expect("a new tensor has one holder")
-                .half = true;
+                .narrow = narrow;
         }
         self
     }
 
-    /// Whether this is a `float16` tensor.
-    pub fn is_half(&self) -> bool {
-        self.0.half
+    /// The tensor's 16-bit float dtype, if it has one.
+    pub(crate) fn narrow(&self) -> Option<Narrow> {
+        self.0.narrow
     }
 
     /// The tensor's dtype code in a plan.
     fn code(&self) -> i64 {
-        if self.0.half {
-            HALF_DTYPE
-        } else {
-            self.0.dtype as i64
-        }
+        self.0.narrow.map_or(self.0.dtype as i64, Narrow::code)
     }
 
     /// The name of the tensor's dtype.
     fn dtype_name(&self) -> &'static str {
-        if self.0.half {
-            "float16"
-        } else {
-            self.0.dtype.runtime_type_name()
-        }
+        self.0
+            .narrow
+            .map_or_else(|| self.0.dtype.runtime_type_name(), Narrow::name)
     }
 
     /// The gradient `backward` left on this tensor, if any.
@@ -589,9 +639,9 @@ impl TensorValue {
         let deferred = Self::deferred(self.device(), &[self]);
         let mut roots = vec![self];
         roots.extend(&deferred);
-        let (plan, leaves, held) = Plan::collect_held(&roots);
+        let (plan, leaves, held, spent) = Plan::collect_with_spent(&roots);
         TRACKED_WAITS.with(|waits| waits.set(false));
-        let mut storages = plan.run(self.device(), &leaves)?.into_iter();
+        let mut storages = plan.run(self.device(), &leaves, &spent)?.into_iter();
         let storage = storages.next().expect("a plan gives its result");
         *self.state() = State::Ready(storage.clone());
         for (node, storage) in deferred.iter().chain(&held).zip(storages) {
@@ -695,7 +745,18 @@ impl Plan {
     /// again, so the run keeps its memory. Without this, a loop that
     /// computes each value from the last would compute every earlier
     /// value again on each pass.
+    #[cfg(test)]
     fn collect_held(roots: &[&TensorValue]) -> (Self, Vec<Storage>, Vec<TensorValue>) {
+        let (plan, leaves, held, _) = Self::collect_with_spent(roots);
+        (plan, leaves, held)
+    }
+
+    /// The same, and for each leaf whether only the waiting work holds
+    /// it: nothing reads such a tensor after the run, so a step may write
+    /// over its memory.
+    fn collect_with_spent(
+        roots: &[&TensorValue],
+    ) -> (Self, Vec<Storage>, Vec<TensorValue>, Vec<bool>) {
         let (mut plan, leaves, nodes) = Self::collect_nodes(roots);
         // The holders of each node that are part of the waiting work
         // itself: an operand list, a gradient record, or kept gradients.
@@ -721,17 +782,20 @@ impl Plan {
             }
         }
         let mut held = Vec::new();
+        let mut spent = Vec::with_capacity(leaves.len());
         for (slot, node) in nodes.iter().enumerate() {
             let waits = matches!(plan.slots[slot], Slot::Step { .. });
             // One holder is the list of nodes here.
             let holders = Arc::strong_count(&node.0) - 1;
             let within = inside.get(&Arc::as_ptr(&node.0)).copied().unwrap_or(0);
-            if waits && holders > within && !plan.outputs.contains(&slot) {
+            if !waits {
+                spent.push(holders <= within && !roots.contains(&node));
+            } else if holders > within && !plan.outputs.contains(&slot) {
                 plan.outputs.push(slot);
                 held.push(node.clone());
             }
         }
-        (plan, leaves, held)
+        (plan, leaves, held, spent)
     }
 
     /// The plan for `roots`, the memory of its leaves, and the tensor of
@@ -796,17 +860,23 @@ impl Plan {
         (Self { slots, outputs }, leaves, nodes)
     }
 
-    /// The memory of each output, in order.
-    fn run(&self, device: TensorDevice, leaves: &[Storage]) -> Result<Vec<Storage>> {
+    /// The memory of each output, in order. `spent` says which leaves
+    /// nothing reads after the run.
+    fn run(
+        &self,
+        device: TensorDevice,
+        leaves: &[Storage],
+        spent: &[bool],
+    ) -> Result<Vec<Storage>> {
         #[cfg(target_os = "macos")]
         if device == TensorDevice::Metal {
             return tensor_metal::run(self, leaves);
         }
         #[cfg(target_os = "linux")]
         if device == TensorDevice::Cuda {
-            return tensor_cuda::run(self, leaves);
+            return tensor_cuda::run(self, leaves, spent);
         }
-        let _ = device;
+        let _ = (device, spent);
         Ok(self
             .run_on_host(leaves)?
             .into_iter()
@@ -834,10 +904,9 @@ impl Plan {
                     let inputs: Vec<&ArrayValue> =
                         inputs.iter().map(|&input| &values[input]).collect();
                     let result = apply(operation, &inputs)?;
-                    if *dtype == HALF_DTYPE {
-                        tensor_kernels::round_half(&result)?
-                    } else {
-                        result
+                    match Narrow::from_code(*dtype) {
+                        Some(narrow) => tensor_kernels::round_narrow(&result, narrow)?,
+                        None => result,
                     }
                 }
             };
@@ -872,11 +941,11 @@ fn evaluate_together(nodes: &[TensorValue]) -> Result<()> {
     }
     let deferred = TensorValue::deferred(device, &waiting);
     let waiting: Vec<&TensorValue> = waiting.into_iter().chain(&deferred).collect();
-    let (plan, leaves, held) = Plan::collect_held(&waiting);
+    let (plan, leaves, held, spent) = Plan::collect_with_spent(&waiting);
     if !runs_early() {
         TRACKED_WAITS.with(|waits| waits.set(false));
     }
-    let storages = plan.run(device, &leaves)?;
+    let storages = plan.run(device, &leaves, &spent)?;
     for (node, storage) in waiting.iter().copied().chain(&held).zip(storages) {
         *node.state() = State::Ready(storage);
     }
@@ -1013,15 +1082,15 @@ fn planned_result_candidate(
     let same_dtype = inputs.iter().all(|input| input.dtype() == dtype);
     // CUDA has `float64`. Metal does not.
     let double = inputs[0].device() == TensorDevice::Cuda;
-    let half = inputs.iter().any(|input| input.is_half());
-    // The Metal device keeps a `float16` tensor in host memory for now.
+    let half = inputs.iter().any(|input| input.narrow().is_some());
+    // The Metal device keeps a 16-bit float tensor in host memory for now.
     if inputs[0].device() == TensorDevice::Metal
         && (half
             || matches!(
                 operation,
-                Operation::Cast(HALF_DTYPE)
+                Operation::Cast(HALF_DTYPE | BRAIN_DTYPE)
                     | Operation::Random {
-                        dtype: HALF_DTYPE,
+                        dtype: HALF_DTYPE | BRAIN_DTYPE,
                         ..
                     }
             ))
@@ -1189,13 +1258,13 @@ fn planned_result_candidate(
                 axes.iter().map(|&axis| inputs[0].shape()[axis]).collect(),
             ))
         }
-        Operation::Cast(HALF_DTYPE) => {
-            // Rounding to half precision never fails.
+        Operation::Cast(HALF_DTYPE | BRAIN_DTYPE) => {
+            // Rounding to a 16-bit float never fails.
             (number && (dtype != ArrayDType::Float64 || double))
                 .then(|| (Float32, inputs[0].shape().into()))
         }
         Operation::Cast(target) if half => {
-            // A half is a `float32` and a `float64` exactly.
+            // A 16-bit float is a `float32` and a `float64` exactly.
             let Some(target) = ArrayDType::from_code(*target) else {
                 return Ok(None);
             };
@@ -1256,8 +1325,28 @@ fn planned_result_candidate(
         }),
         Operation::ArgReduce { axis, .. } => (indexed && number)
             .then(|| (Int64, tensor_kernels::lane_shape(inputs[0].shape(), *axis))),
+        Operation::Sample => (!metal && dtype == Float32)
+            .then(|| {
+                let shapes: Vec<&[usize]> = inputs.iter().map(|input| input.shape()).collect();
+                tensor_sample::result_shape(&shapes)
+            })
+            .transpose()?
+            .map(|shape| (Int64, shape.into())),
+        Operation::Paged(paged) => {
+            let floats = &inputs[..inputs.len() - 1];
+            // The kernels hold one tile of a page for each lane of 32.
+            let width = inputs[0].shape()[inputs[0].shape().len() - 1];
+            (!metal && dtype == Float32 && width <= tensor_paged_codegen::MAX_WIDTH)
+                .then(|| {
+                    let shapes: Vec<&[usize]> = inputs.iter().map(|input| input.shape()).collect();
+                    debug_assert!(floats.iter().all(|input| input.dtype() == dtype));
+                    paged.result_shape(&shapes)
+                })
+                .transpose()?
+                .map(|shape| (dtype, shape.into()))
+        }
         Operation::Random { fill, dtype, shape } => {
-            let Some(dtype) = (if *dtype == HALF_DTYPE {
+            let Some(dtype) = (if Narrow::from_code(*dtype).is_some() {
                 Some(Float32)
             } else {
                 ArrayDType::from_code(*dtype)
@@ -1474,8 +1563,8 @@ fn apply(operation: &Operation, inputs: &[&ArrayValue]) -> Result<ArrayValue> {
         Operation::Reshape(shape) => first.reshape(shape),
         Operation::Permute(axes) if axes.is_empty() => first.transpose(),
         Operation::Permute(axes) => first.permute(axes),
-        // The caller rounds the elements of a `float16` result.
-        Operation::Cast(HALF_DTYPE) => first.cast(ArrayDType::Float32),
+        // The caller rounds the elements of a 16-bit float result.
+        Operation::Cast(HALF_DTYPE | BRAIN_DTYPE) => first.cast(ArrayDType::Float32),
         Operation::Cast(dtype) => first.cast(ArrayDType::from_code(*dtype).ok_or_else(unknown)?),
         Operation::Slice { axis, step, length } => {
             tensor_kernels::slice(first, *axis, slice_start(inputs[1])?, *step, *length)
@@ -1492,6 +1581,8 @@ fn apply(operation: &Operation, inputs: &[&ArrayValue]) -> Result<ArrayValue> {
         Operation::ArgReduce { largest, axis } => {
             tensor_kernels::arg_reduce(first, *axis, *largest)
         }
+        Operation::Paged(paged) => paged.apply(inputs),
+        Operation::Sample => tensor_sample::sample(inputs),
         Operation::Random { fill, dtype, shape } => {
             let Value::Int(seed) = first.value_at_flat(0) else {
                 return Err(unknown());
@@ -1500,7 +1591,7 @@ fn apply(operation: &Operation, inputs: &[&ArrayValue]) -> Result<ArrayValue> {
                 tensor_kernels::Fill::from_code(*fill).ok_or_else(unknown)?,
                 shape.clone().into(),
                 seed.as_i128().unwrap_or(0) as u64,
-                if *dtype == HALF_DTYPE {
+                if Narrow::from_code(*dtype).is_some() {
                     ArrayDType::Float32
                 } else {
                     ArrayDType::from_code(*dtype).ok_or_else(unknown)?
@@ -1582,10 +1673,30 @@ fn start_operands(inputs: &[&TensorValue], depth: usize) -> Result<()> {
         .filter(|input| !input.is_ready())
         .map(|input| read_in_place(input))
         .collect();
+    evaluate_early(&roots)
+}
+
+/// Runs the work `roots` wait on without waiting for the device.
+fn evaluate_early(roots: &[TensorValue]) -> Result<()> {
     EARLY.with(|early| early.set(true));
-    let outcome = evaluate_together(&roots);
+    let outcome = evaluate_together(roots);
     EARLY.with(|early| early.set(false));
     outcome
+}
+
+/// Starts the work of `nodes` and the copy of their elements to host
+/// memory. The CPU and Metal devices finish the work here. The CUDA
+/// device goes on by itself, and a later read of one of `nodes` waits
+/// for that one only, not for work started after it.
+fn start(nodes: &[TensorValue]) -> Result<()> {
+    evaluate_early(nodes)?;
+    #[cfg(target_os = "linux")]
+    for node in nodes {
+        if let Storage::Cuda(buffer) = node.storage()? {
+            tensor_cuda::start_reading(&buffer)?;
+        }
+    }
+    Ok(())
 }
 
 /// The tensor `operation` gives over `inputs`, which are on one device. A
@@ -1599,7 +1710,7 @@ fn operate(operation: Operation, inputs: &[&TensorValue]) -> Result<Value> {
         ));
     }
     let device = inputs[0].device();
-    let half = result_is_half(&operation, inputs)?;
+    let narrow = narrow_result(&operation, inputs)?;
     if defers(device) {
         if let Some((dtype, shape)) = planned_result(&operation, inputs)? {
             if matches!(operation, Operation::Matmul) && device != TensorDevice::Metal {
@@ -1616,7 +1727,7 @@ fn operate(operation: Operation, inputs: &[&TensorValue]) -> Result<Value> {
                     depth,
                 }),
             )
-            .halved(half);
+            .narrowed(narrow);
             let node = recorded(node, operation, inputs);
             if depth > MAX_PENDING_DEPTH {
                 node.storage()?;
@@ -1641,32 +1752,33 @@ fn operate(operation: Operation, inputs: &[&TensorValue]) -> Result<Value> {
     if !device.has_float64() && result.dtype() == ArrayDType::Float64 {
         return Err(float64_error(device));
     }
-    if half {
-        result = tensor_kernels::round_half(&result)?;
+    if let Some(narrow) = narrow {
+        result = tensor_kernels::round_narrow(&result, narrow)?;
     }
     Ok(Value::Tensor(recorded(
-        TensorValue::host(device, result).halved(half),
+        TensorValue::host(device, result).narrowed(narrow),
         operation,
         inputs,
     )))
 }
 
-/// Whether `operation` over `inputs` gives a `float16` tensor. Operands
+/// The 16-bit float dtype `operation` over `inputs` gives, if any. Operands
 /// that must share a dtype are checked here: a `float16` tensor and a
 /// `float32` one have the same host memory, so the Array rules cannot
 /// tell them apart.
-fn result_is_half(operation: &Operation, inputs: &[&TensorValue]) -> Result<bool> {
+fn narrow_result(operation: &Operation, inputs: &[&TensorValue]) -> Result<Option<Narrow>> {
     let together: &[&TensorValue] = match operation {
         Operation::Binary(_)
         | Operation::Compare(_)
         | Operation::Matmul
         | Operation::Concat { .. } => inputs,
         Operation::Where => &inputs[1..],
+        Operation::Paged(_) => &inputs[..inputs.len() - 1],
         _ => &inputs[..1],
     };
     if let Some(other) = together
         .iter()
-        .find(|input| input.is_half() != together[0].is_half())
+        .find(|input| input.narrow() != together[0].narrow())
     {
         return Err(tensor_error(
             "tensor",
@@ -1678,10 +1790,10 @@ fn result_is_half(operation: &Operation, inputs: &[&TensorValue]) -> Result<bool
         ));
     }
     Ok(match operation {
-        Operation::Cast(target) => *target == HALF_DTYPE,
-        Operation::Random { dtype, .. } => *dtype == HALF_DTYPE,
-        Operation::Compare(_) | Operation::ArgReduce { .. } => false,
-        _ => together[0].is_half(),
+        Operation::Cast(target) => Narrow::from_code(*target),
+        Operation::Random { dtype, .. } => Narrow::from_code(*dtype),
+        Operation::Compare(_) | Operation::ArgReduce { .. } | Operation::Sample => None,
+        _ => together[0].narrow(),
     })
 }
 
@@ -1763,19 +1875,19 @@ pub(crate) const SMALL_LEAF_BYTES: usize = 4096;
 /// A tensor of `elements` on `device`, in the device's own memory when it
 /// has one.
 fn place(device: TensorDevice, elements: ArrayValue) -> Result<Value> {
-    place_as(device, elements, false)
+    place_as(device, elements, None)
 }
 
-/// A tensor of `elements` on `device`: a `float16` tensor of them,
-/// rounded, when `half` holds.
-fn place_as(device: TensorDevice, elements: ArrayValue, half: bool) -> Result<Value> {
-    if !half {
+/// A tensor of `elements` on `device`, rounded to the 16-bit float dtype
+/// `narrow` when there is one.
+fn place_as(device: TensorDevice, elements: ArrayValue, narrow: Option<Narrow>) -> Result<Value> {
+    let Some(narrow) = narrow else {
         return place_whole(device, elements);
-    }
-    let elements = tensor_kernels::round_half(&elements)?;
+    };
+    let elements = tensor_kernels::round_narrow(&elements, narrow)?;
     #[cfg(target_os = "linux")]
     if device == TensorDevice::Cuda && elements.len() * 2 > SMALL_LEAF_BYTES {
-        let buffer = tensor_cuda::Buffer::from_half_array(&elements)?;
+        let buffer = tensor_cuda::Buffer::from_narrow_array(&elements, narrow)?;
         return Ok(Value::Tensor(
             TensorValue::ready(
                 device,
@@ -1783,11 +1895,11 @@ fn place_as(device: TensorDevice, elements: ArrayValue, half: bool) -> Result<Va
                 elements.shape.clone(),
                 Storage::Cuda(Arc::new(buffer)),
             )
-            .halved(true),
+            .narrowed(Some(narrow)),
         ));
     }
     Ok(Value::Tensor(
-        TensorValue::host(device, elements).halved(true),
+        TensorValue::host(device, elements).narrowed(Some(narrow)),
     ))
 }
 
@@ -1988,13 +2100,13 @@ pub fn host_tensor_full(args: Vec<Value>, _: Option<&[String]>) -> Result<Value>
     place_as(
         device,
         ArrayValue::full(dtype, shape, &args[1])?,
-        code == HALF_DTYPE,
+        Narrow::from_code(code),
     )
 }
 
 /// The dtype of the host memory of a tensor with the dtype code `code`.
 fn dtype_arg(code: i64, name: &str) -> Result<ArrayDType> {
-    if code == HALF_DTYPE {
+    if Narrow::from_code(code).is_some() {
         return Ok(ArrayDType::Float32);
     }
     ArrayDType::from_code(code).ok_or_else(|| tensor_error(name, "was given an unknown dtype"))
@@ -2137,7 +2249,7 @@ pub fn host_tensor_to_device(args: Vec<Value>, _: Option<&[String]>) -> Result<V
     if device == operand.device() {
         return Ok(Value::Tensor(operand.clone()));
     }
-    place_as(device, operand.elements()?, operand.is_half())
+    place_as(device, operand.elements()?, operand.narrow())
 }
 
 /// `tensor::__aura_eval`: runs the work a tensor is waiting on. The CPU
@@ -2205,7 +2317,7 @@ pub fn host_tensor_scalar_like(args: Vec<Value>, _: Option<&[String]>) -> Result
     // On the CUDA device a number stays in host memory, and a run copies
     // all the numbers of its plan to the device at once: `place_as`
     // keeps a tensor this small there.
-    place_as(like.device(), number, like.is_half())
+    place_as(like.device(), number, like.narrow())
 }
 
 /// The axis `axis` names in a tensor of `rank` axes. A negative axis
@@ -2337,7 +2449,7 @@ pub fn host_tensor_node_op(args: Vec<Value>, _: Option<&[String]>) -> Result<Val
                     operand.shape().into(),
                     state,
                 )
-                .halved(operand.is_half()),
+                .narrowed(operand.narrow()),
             ))
         }
         6 => {
@@ -2354,7 +2466,7 @@ pub fn host_tensor_node_op(args: Vec<Value>, _: Option<&[String]>) -> Result<Val
                 operand.shape().into(),
                 Storage::Host(ArrayValue::zeros(operand.dtype(), Box::new([0]))?),
             )
-            .halved(operand.is_half());
+            .narrowed(operand.narrow());
             Arc::get_mut(&mut variable.0)
                 .expect("a new tensor has one holder")
                 .variable = Some(Mutex::new(watched));
@@ -2385,15 +2497,42 @@ pub fn host_tensor_node_op(args: Vec<Value>, _: Option<&[String]>) -> Result<Val
         }
         11 => tensor_grad::kept_gradient(operand).map(Value::Tensor),
         15 => {
-            // The tensor in the dtype its sums are added in: a `float16`
-            // tensor as `float32`, and any other as it is. A mean of
-            // squares of halves overflows a half long before the
+            // The tensor in the dtype its sums are added in: a 16-bit
+            // float tensor as `float32`, and any other as it is. A mean
+            // of squares of halves overflows a half long before the
             // result does.
-            if operand.is_half() {
+            if operand.narrow().is_some() {
                 operate(Operation::Cast(ArrayDType::Float32 as i64), &[operand])
             } else {
                 Ok(Value::Tensor(operand.clone()))
             }
+        }
+        19 => {
+            // Starts the work of the tensors set aside, and of this one,
+            // and the copy of each to host memory. The program goes on.
+            let mut nodes = TOGETHER.with(|together| std::mem::take(&mut *together.borrow_mut()));
+            nodes.push(operand.clone());
+            start(&nodes)?;
+            Ok(Value::Tensor(operand.clone()))
+        }
+        16 => {
+            tensor_paged::set_aside(operand);
+            Ok(Value::Tensor(operand.clone()))
+        }
+        code @ (17 | 18) => {
+            let sizes = parameters(&args, 2, "tensor::paged_attention")?;
+            tensor_paged::operate_paged(code - 17, operand, sizes)
+        }
+        20 => tensor_paged::operate_sample(operand),
+        21 => {
+            #[cfg(target_os = "linux")]
+            let count = tensor_cuda::compiled_plans();
+            #[cfg(not(target_os = "linux"))]
+            let count = 0;
+            place(
+                operand.device(),
+                ArrayValue::new(Box::new([1]), ArrayStorage::Int64(vec![count].into()))?,
+            )
         }
         12 => {
             operand.set_grad(None);
@@ -2734,22 +2873,36 @@ pub fn host_tensor_weights_load(args: Vec<Value>, _: Option<&[String]>) -> Resul
     let code = int_arg(&args, 2, name)?;
     let dtype = dtype_arg(code, name)?;
     let device = device_arg(&args, 3, name)?;
-    let loaded = tensor_weights::load(
-        string_arg(&args, 0, name)?,
-        string_arg(&args, 1, name)?,
-        dtype,
-    );
-    Ok(result_of(match loaded {
-        Ok(elements) => {
-            place_as(device, elements, code == HALF_DTYPE).map_err(|error| error.message)
+    let (path, tensor) = (string_arg(&args, 0, name)?, string_arg(&args, 1, name)?);
+    let narrow = Narrow::from_code(code);
+    let loaded = tensor_weights::read(path, tensor).and_then(|stored| {
+        #[cfg(target_os = "linux")]
+        if let Some(narrow) = narrow.filter(|&narrow| {
+            device == TensorDevice::Cuda
+                && stored.is_narrow(narrow)
+                && stored.bytes.len() > SMALL_LEAF_BYTES
+        }) {
+            // The file holds what the device keeps, so the elements are
+            // never made as `float32` in host memory.
+            return tensor_cuda::Buffer::from_bytes(&stored.bytes)
+                .map(|buffer| {
+                    let storage = Storage::Cuda(Arc::new(buffer));
+                    let node =
+                        TensorValue::ready(device, ArrayDType::Float32, stored.shape(), storage);
+                    Value::Tensor(node.narrowed(Some(narrow)))
+                })
+                .map_err(|error| error.message);
         }
-        Err(message) => Err(message),
-    }))
+        let elements = tensor_weights::decode(&stored, tensor, dtype)?;
+        drop(stored);
+        place_as(device, elements, narrow).map_err(|error| error.message)
+    });
+    Ok(result_of(loaded))
 }
 
-/// A tensor set aside for a file: its name, its elements, and whether
-/// they are a `float16` tensor's.
-type SavedTensor = (String, ArrayValue, bool);
+/// A tensor set aside for a file: its name, its elements, and the
+/// 16-bit float dtype they are in, if any.
+type SavedTensor = (String, ArrayValue, Option<Narrow>);
 
 thread_local! {
     /// The tensors put aside for the file of each path, until the file is
@@ -2766,7 +2919,7 @@ pub fn host_tensor_weights_put(args: Vec<Value>, _: Option<&[String]>) -> Result
     let path = string_arg(&args, 0, name)?.to_string();
     let tensor_name = string_arg(&args, 1, name)?.to_string();
     let node = node_arg(&args, 2, name)?;
-    let elements = (node.elements()?, node.is_half());
+    let elements = (node.elements()?, node.narrow());
     WEIGHTS_TO_SAVE.with(|pending| {
         pending
             .borrow_mut()

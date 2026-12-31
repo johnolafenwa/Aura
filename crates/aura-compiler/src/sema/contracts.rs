@@ -37,6 +37,7 @@ pub(crate) fn tensor_dtype(ty: &Type) -> Option<&str> {
     };
     match name.as_str() {
         "tensor.float16" => Some("float16"),
+        "tensor.bfloat16" => Some("bfloat16"),
         "float32" | "float64" | "int32" | "int64" | "bool" => Some(name),
         _ => None,
     }

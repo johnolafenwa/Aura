@@ -165,14 +165,37 @@ pub(super) fn names(path: &str) -> std::result::Result<Vec<String>, String> {
     read_header(path).map(|(_, entries, _)| entries.into_iter().map(|entry| entry.name).collect())
 }
 
-/// The tensor `name` of the file at `path`, as elements of `dtype`. A
-/// float tensor of any width loads as either float dtype, and an integer
-/// tensor as either integer dtype.
-pub(super) fn load(
-    path: &str,
-    name: &str,
-    dtype: ArrayDType,
-) -> std::result::Result<ArrayValue, String> {
+/// A tensor as a file stores it.
+pub(super) struct Stored {
+    dtype: String,
+    shape: Vec<usize>,
+    pub(super) bytes: Vec<u8>,
+}
+
+impl Stored {
+    /// Whether the bytes are elements of `narrow`, as a device keeps
+    /// them.
+    pub(super) fn is_narrow(&self, narrow: Narrow) -> bool {
+        self.dtype
+            == match narrow {
+                Narrow::Half => "F16",
+                Narrow::Brain => "BF16",
+            }
+    }
+
+    /// The shape of the tensor. A tensor has at least one axis. The
+    /// format's rank-zero tensor is one element.
+    pub(super) fn shape(&self) -> Box<[usize]> {
+        if self.shape.is_empty() {
+            Box::new([1])
+        } else {
+            self.shape.clone().into()
+        }
+    }
+}
+
+/// The tensor `name` of the file at `path`, as the file stores it.
+pub(super) fn read(path: &str, name: &str) -> std::result::Result<Stored, String> {
     let (mut file, entries, data) = read_header(path)?;
     let entry = entries
         .iter()
@@ -201,7 +224,6 @@ pub(super) fn load(
     if u64::try_from(byte_count).ok() != Some(entry.end - entry.start) {
         return Err(wrongly());
     }
-    let count = byte_count / width;
     let mut bytes = Vec::new();
     if bytes.try_reserve_exact(byte_count).is_err() {
         return Err(out_of_memory(name));
@@ -210,6 +232,27 @@ pub(super) fn load(
     file.seek(SeekFrom::Start(data + entry.start))
         .and_then(|_| file.read_exact(&mut bytes))
         .map_err(|error| format!("cannot read `{path}`: {error}"))?;
+    Ok(Stored {
+        dtype: entry.dtype.clone(),
+        shape: entry.shape.clone(),
+        bytes,
+    })
+}
+
+/// The tensor `name` of the file at `path`, as elements of `dtype`.
+#[cfg(test)]
+fn load(path: &str, name: &str, dtype: ArrayDType) -> std::result::Result<ArrayValue, String> {
+    decode(&read(path, name)?, name, dtype)
+}
+
+/// The elements of tensor `name`, which a file stores as `entry`, in
+/// `dtype`. A float tensor of any width converts to either float dtype,
+/// and an integer tensor to either integer dtype.
+pub(super) fn decode(
+    entry: &Stored,
+    name: &str,
+    dtype: ArrayDType,
+) -> std::result::Result<ArrayValue, String> {
     let float_source = matches!(entry.dtype.as_str(), "F64" | "F32" | "F16" | "BF16");
     let float_target = matches!(dtype, ArrayDType::Float32 | ArrayDType::Float64);
     if float_source != float_target || dtype == ArrayDType::Bool || entry.dtype == "BOOL" {
@@ -219,7 +262,10 @@ pub(super) fn load(
             dtype.runtime_type_name()
         ));
     }
-    let chunks = bytes.chunks_exact(width);
+    let count = entry.shape.iter().product::<usize>();
+    // An empty tensor has no bytes to divide.
+    let width = entry.bytes.len().checked_div(count).unwrap_or(1).max(1);
+    let chunks = entry.bytes.chunks_exact(width);
     let floats = || {
         chunks.clone().map(|chunk| match entry.dtype.as_str() {
             "F64" => f64::from_le_bytes(chunk.try_into().expect("eight bytes")),
@@ -227,8 +273,7 @@ pub(super) fn load(
             "F16" => {
                 tensor_kernels::half_to_single(u16::from_le_bytes([chunk[0], chunk[1]])).into()
             }
-            // The top half of a float32.
-            _ => f32::from_bits(u32::from(u16::from_le_bytes([chunk[0], chunk[1]])) << 16).into(),
+            _ => tensor_kernels::brain_to_single(u16::from_le_bytes([chunk[0], chunk[1]])).into(),
         })
     };
     let integers = || {
@@ -261,14 +306,7 @@ pub(super) fn load(
             .into(),
         ),
     };
-    // A tensor has at least one axis. The format's rank-zero tensor is
-    // one element.
-    let shape: Box<[usize]> = if entry.shape.is_empty() {
-        Box::new([1])
-    } else {
-        entry.shape.clone().into()
-    };
-    ArrayValue::new(shape, storage).map_err(|error| error.message)
+    ArrayValue::new(entry.shape(), storage).map_err(|error| error.message)
 }
 
 /// Why tensor `name` could not be loaded when its memory cannot be had.
@@ -294,21 +332,29 @@ fn gather<T>(
 }
 
 /// Writes `tensors` to the file at `path` and gives the file's length.
-/// Each is a name, the elements, and whether they are a `float16`
-/// tensor's. The file appears whole or not at all.
+/// Each is a name, the elements, and the 16-bit float dtype they are in,
+/// if any. The file appears whole or not at all.
 pub(super) fn save(
     path: &str,
-    tensors: &[(String, ArrayValue, bool)],
+    tensors: &[(String, ArrayValue, Option<Narrow>)],
 ) -> std::result::Result<u64, String> {
     let mut header = serde_json::Map::new();
     let mut data: Vec<u8> = Vec::new();
-    for (name, elements, half) in tensors {
+    for (name, elements, narrow) in tensors {
         let start = data.len();
         let storage = elements.elements().map_err(|error| error.message)?;
         let dtype = match &*storage {
-            ArrayStorage::Float32(_) if *half => {
-                data.extend(tensor_kernels::half_bytes(elements).map_err(|error| error.message)?);
-                "F16"
+            ArrayStorage::Float32(values) if narrow.is_some() => {
+                let narrow = narrow.expect("the guard checked the dtype");
+                data.extend(
+                    values
+                        .iter()
+                        .flat_map(|&value| narrow.bits(value).to_le_bytes()),
+                );
+                match narrow {
+                    Narrow::Half => "F16",
+                    Narrow::Brain => "BF16",
+                }
             }
             ArrayStorage::Int32(values) => {
                 data.extend(values.iter().flat_map(|value| value.to_le_bytes()));
@@ -418,11 +464,7 @@ mod tests {
             ArrayStorage::Float32(vec![1.0, 2.0].into_boxed_slice().into()),
         )
         .unwrap();
-        let written = save(
-            target.to_str().unwrap(),
-            &[("w".to_string(), sample, false)],
-        )
-        .unwrap();
+        let written = save(target.to_str().unwrap(), &[("w".to_string(), sample, None)]).unwrap();
         assert!(written > 0);
         assert_eq!(std::fs::read(&sentinel).unwrap(), b"original-sentinel");
         let loaded = load(target.to_str().unwrap(), "w", ArrayDType::Float32).unwrap();
