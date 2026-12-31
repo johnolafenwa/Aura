@@ -19638,12 +19638,18 @@ fn promote_element_path(
 /// misses for another reason, such as one of a list of strings, costs no
 /// edit.
 /// Whether an element a missed loan reads gains from a box of its own:
-/// a collection, an instance, or an enum value, which a read copies whole.
+/// a collection, an array, an instance, or an enum value, which a read copies
+/// whole.
 /// A string keeps its copying read, which its list view makes cheap.
 fn lends_element(value: &Value) -> bool {
     matches!(
         value,
-        Value::Vec(_) | Value::Instance(_) | Value::EnumVariant(_) | Value::Map(_) | Value::Set(_)
+        Value::Vec(_)
+            | Value::Instance(_)
+            | Value::EnumVariant(_)
+            | Value::Map(_)
+            | Value::Set(_)
+            | Value::Array(_)
     )
 }
 
@@ -20128,6 +20134,30 @@ unsafe fn open_entry(slot: *mut Value) -> *mut OpaqueValue {
     held
 }
 
+/// Takes `copy`, a copy of an entry's value, for a loan that reads an entry
+/// [`aura_direct_entry_open`] must leave in place, since another thread may
+/// read it too. [`aura_direct_entry_close`] frees it.
+///
+/// # Safety
+///
+/// `copy` is a box the caller gives its one reference to.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_entry_hold_copy(
+    copy: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        if let Some(stack) = current_direct_frame_stack() {
+            // SAFETY: the stack belongs to the running task.
+            unsafe {
+                (*stack.as_ptr())
+                    .owned_values
+                    .open_entry(copy, std::ptr::null_mut())
+            };
+        }
+        copy
+    })
+}
+
 /// Moves the value of the box `held`, which [`aura_direct_entry_open`]
 /// made, back into its entry, and frees the box.
 ///
@@ -20147,7 +20177,10 @@ pub unsafe extern "C-unwind" fn aura_direct_entry_close(held: *mut OpaqueValue) 
         };
         // SAFETY: the caller's contract. The entry holds `Unit`, so the
         // write drops nothing.
-        unsafe { slot.write(consume_owned_value(held)) };
+        let value = unsafe { consume_owned_value(held) };
+        if !slot.is_null() {
+            unsafe { slot.write(value) };
+        }
     })
 }
 
@@ -20164,7 +20197,9 @@ fn close_open_entries() {
     // loan, which the failure skipped, lets the dict change.
     unsafe {
         while let Some((held, slot)) = (*stack.as_ptr()).owned_values.close_last_entry() {
-            slot.write(take_owned_contents(held));
+            if !slot.is_null() {
+                slot.write(take_owned_contents(held));
+            }
         }
     }
 }

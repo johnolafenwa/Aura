@@ -1,0 +1,50 @@
+class Page:
+    keys: list[Array[int64]]
+    rows: list[list[Array[int64]]]
+
+    def head(self, index: int64) -> int64:
+        return corner(self.keys[index])
+
+    def deep(self, index: int64) -> int64:
+        return corner(self.rows[index][index])
+
+def corner(values: Array[int64]) -> int64:
+    return values[0, 0]
+
+def bump(values: mut Array[int64], by: int64):
+    values[0, 0] += by
+
+def filled(value: int64) -> Array[int64]:
+    return Array[int64].full([2, 2], value)
+
+def through_view(pages: list[Page]) -> int64:
+    mut total = 0
+    for i in range(4):
+        view page = pages[i % len(pages)]
+        total += corner(page.keys[i % 3]) + page.head(i % 2) + page.deep(i % 2)
+    return total
+
+def main():
+    mut arrays = [filled(i) for i in range(3)]
+    print(corner(arrays[1]) + corner(arrays[2]))
+    kept = arrays.copy()
+    single = arrays[1].clone()
+    bump(arrays[1], 10)
+    arrays[2][0, 0] = 40
+    arrays.append(filled(7))
+    print(f"{corner(arrays[1])} {corner(arrays[2])} {corner(arrays[3])}")
+    print(f"{corner(kept[1])} {corner(kept[2])} {corner(single)}")
+    arrays[0] = filled(9)
+    last = arrays.pop()
+    print(f"{corner(last)} {corner(arrays[0])} {len(arrays)}")
+    for values in arrays:
+        print(values.sum())
+
+    mut pages = [
+        Page(keys=[filled(p + i) for i in range(3)], rows=[[filled(p * i) for i in range(2)] for _ in range(2)])
+        for p in range(2)
+    ]
+    print(through_view(pages))
+    bump(pages[1].keys[0], 5)
+    print(pages[1].head(0))
+    print(through_view(pages))

@@ -1,0 +1,4 @@
+Shelf(boxes=[Box(weight=1), Box(weight=10)], items=[4, 5, 7])
+abc1
+9
+2

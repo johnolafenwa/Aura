@@ -1656,6 +1656,49 @@ fn exhaustive_matches(
     exhaustive
 }
 
+/// The `(block, successor)` labels of the fall-through edges no value can
+/// take, as [`exhaustive_matches`] finds them.
+pub(super) fn untaken_edges<'f>(
+    function: &'f MirFunction,
+    context: &MirLoanValidationContext<'_>,
+) -> HashSet<(&'f str, &'f str)> {
+    if !function
+        .blocks
+        .iter()
+        .any(|block| matches!(block.terminator, Terminator::Match { .. }))
+    {
+        return HashSet::new();
+    }
+    let labels = function
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(index, block)| (block.label.as_str(), index))
+        .collect::<HashMap<_, _>>();
+    let successors = function
+        .blocks
+        .iter()
+        .map(|block| {
+            let mut targets = mir_successors(&block.terminator)
+                .into_iter()
+                .filter_map(|label| labels.get(label).copied())
+                .collect::<Vec<_>>();
+            targets.sort_unstable();
+            targets.dedup();
+            targets
+        })
+        .collect::<Vec<_>>();
+    exhaustive_matches(function, context, &labels, &successors)
+        .into_iter()
+        .map(|(block, otherwise)| {
+            (
+                function.blocks[block].label.as_str(),
+                function.blocks[otherwise].label.as_str(),
+            )
+        })
+        .collect()
+}
+
 /// The ForRange binding a terminator defines on the edge to `successor`.
 pub(super) fn edge_binding(function: &MirFunction, from: usize, successor: usize) -> Option<&str> {
     match &function.blocks[from].terminator {

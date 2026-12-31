@@ -61,3 +61,62 @@ are missing. A shorter lookup path takes back part of it.
 - The first reads of a list of objects that hold text take 100 to 160 ns each.
 - Arithmetic on short Array rows takes 0.5 to 1 us for each row, in objects and
   in locals alike. Most of it is the call and the new Array.
+
+## Lists of objects in a dictionary's entry
+
+`match mut self.tenants.lookup(name)` followed by a scan of the list it finds
+was 85 times slower than Rust in a response cache of the second fresh check.
+Every use of the list walked to the entry again. ADR-0394 holds the entry's
+value in a local, which removed the walks, but each `entries[i].expires` still
+copied the whole object, because the read went through a counted copy of the
+local. Now:
+
+- a read of a held entry names the local itself (`read_in_place` in
+  `native_codegen_entry_boxes.rs`);
+- a loan that only reads its entry is held too when the entry is a list of
+  objects and nothing named while the loan lives may lead to the dictionary, by
+  its type. A dictionary that another thread may read gives a copy instead;
+- a `view mut` of a collection in a field reads it where the field keeps it.
+
+A copied view that a `try` left with an error was never freed. That is fixed.
+
+| Shape, 3 million reads of one field | Before | After |
+| --- | ---: | ---: |
+| `match mut self.items.lookup(k)` | not timed | 4 ms |
+| `match self.items.lookup(k)` | 491 ms | 3 ms |
+| `view mut entries = self.direct` | 916 ms | 7 ms |
+
+`semantic_response_cache` with 30,000 requests takes 0.11 s, from 3.0 s. Rust
+takes 0.034 s.
+
+## Objects in an optional field, and Arrays in a list
+
+Two copies the first large machine-learning programs showed:
+
+- `self.graph.add(x)` with `graph: Graph | None` read the object out of the
+  optional for the call, so the field and the call each held it, and the
+  first change to a list in it copied the list. The inline-lend pass now
+  lends the payload: the whole optional leaves its slot for the call and
+  goes back after it. It does so for a method call, a `mut` argument, an
+  operation on a collection in the payload (`self.graph.layers.append(x)`),
+  the payload of `match mut`, and an element a loan selects. Where a drop
+  hook or a caller could see the empty slot after a failure, a copy is lent
+  as before, so what they see does not change. The other names in the call
+  may name other fields of the holder, never the optional itself.
+- `first(self.keys[i])` with `keys: list[Array[float32]]` copied the Array.
+  A read-only element loan moves a list's elements into boxes when a read of
+  one would copy it whole, but it did not count Arrays among those.
+
+In a debug build, 2,000 calls on an object with a list of 20,000 integers,
+and 100,000 calls that pass an Array of 64 by 256, in milliseconds:
+
+| Shape | Before | After |
+| --- | ---: | ---: |
+| `mut` argument | 65 | 1 |
+| Append to a list in the object | 63 | 0 |
+| Write to an element of that list | 28 | 1 |
+| Method on the optional of a loop element | 73 | 15 |
+| Array from a local list | 197 | 1 |
+| Array from a list in a field of `self` | 251 | 4 |
+
+Fixtures: `optional_objects_changed_in_place`, `array_elements_as_arguments`.

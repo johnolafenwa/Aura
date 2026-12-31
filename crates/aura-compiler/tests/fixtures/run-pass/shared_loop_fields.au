@@ -1,0 +1,82 @@
+# A local bound to a field of a `for` target shares the field, which the
+# collection keeps.
+class Value:
+    text: str
+
+    def copied(self) -> Value:
+        return Value(text=self.text.clone())
+
+
+class Edit:
+    key: str
+    value: Value | None
+    tags: list[str]
+
+
+def apply(entries: mut list[Value], edits: list[Edit]):
+    for change in edits:
+        value = change.value
+        if value is not None:
+            entries.append(value.copied())
+        else:
+            if len(entries) > 0:
+                _ = entries.pop()
+
+
+def sizes(edits: list[Edit]) -> int64:
+    mut sum = 0
+    for i, change in enumerate(edits):
+        key = change.key
+        tags = change.tags
+        sum += i + len(key) + len(tags)
+        for tag in tags:
+            same = tag
+            sum += len(same)
+    return sum
+
+
+def pairs(rows: list[(str, list[int64])], names: list[str]) -> int64:
+    mut sum = 0
+    for name, numbers in rows:
+        again = numbers
+        label = name
+        sum += len(again) + len(label)
+    for row, name in zip(rows, names):
+        _whole = row
+        label = name
+        sum += len(label)
+    return sum
+
+
+def in_dict(edits: dict[str, Edit]) -> int64:
+    mut sum = 0
+    for name, change in edits.items():
+        key = change.key
+        again = name
+        sum += len(key) + len(again)
+    return sum
+
+
+def make() -> list[Edit]:
+    return [Edit(key="new", value=None, tags=["t", "uu"])]
+
+
+def main():
+    edits = [
+        Edit(key="a", value=Value(text="one"), tags=["x"]),
+        Edit(key="bb", value=None, tags=[]),
+        Edit(key="ccc", value=Value(text="two"), tags=["y", "zz"]),
+    ]
+    mut entries: list[Value] = []
+    apply(entries, edits)
+    apply(entries, edits)
+    print(",".join([entry.text.clone() for entry in entries]))
+    print(sizes(edits))
+    print(sizes(edits))
+    rows = [("p", [1, 2]), ("qq", [3])]
+    print(pairs(rows, ["r", "s"]))
+    print(pairs(rows, ["r", "s"]))
+    print(in_dict({"k": Edit(key="dict", value=None, tags=[])}))
+    for change in make():
+        tags = change.tags
+        print(len(tags) + len(change.key))

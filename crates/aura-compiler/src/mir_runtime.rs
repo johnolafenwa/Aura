@@ -1462,13 +1462,17 @@ impl Env {
     }
 
     /// Whether a child reborrow keeps `place`, a path through `loan`, from
-    /// being used: any but one that covers other places alone.
-    fn place_is_suspended(&self, loan: &str, place: &str) -> Result<bool> {
+    /// being used: any but one that covers other places alone, and any but a
+    /// shared one where `place` is read.
+    fn place_is_suspended(&self, loan: &str, place: &str, reads: bool) -> Result<bool> {
         if !self.loan_is_suspended(loan) {
             return Ok(false);
         }
         let place = self.resolve_loan_place(place)?;
         Ok(self.loans.values().any(|child| {
+            if reads && !child.mutable {
+                return false;
+            }
             let mut parent = child.parent.as_deref();
             while let Some(name) = parent {
                 if name == loan {
@@ -1637,7 +1641,7 @@ impl Env {
 
     fn read_place(&self, place: &str) -> Result<Value> {
         let original_root = place.split('.').next().unwrap_or_default();
-        if self.place_is_suspended(original_root, place)? {
+        if self.place_is_suspended(original_root, place, true)? {
             return Err(Diagnostic::new(format!(
                 "cannot read suspended MIR loan `{original_root}` while a child reborrow remains active"
             )));
@@ -1861,7 +1865,7 @@ impl Env {
                     "cannot write through shared MIR loan `{original_root}`"
                 )));
             }
-            if self.place_is_suspended(original_root, place)? {
+            if self.place_is_suspended(original_root, place, false)? {
                 return Err(Diagnostic::new(format!(
                     "cannot write suspended MIR loan `{original_root}` while a child reborrow remains active"
                 )));
