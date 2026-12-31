@@ -79,7 +79,7 @@ class Outer:
             total += self.left.get(i % 4) * 10 + self.right.get(i % 3)
         return total
 
-    def push(mut self, value: int64) -> int64:
+    def put(mut self, value: int64) -> int64:
         self.calls += 1
         return self.left.add(value) + self.right.add(value * 2)
 
@@ -111,7 +111,7 @@ class Third:
 
     def run(mut self) -> int64:
         self.outer.left.add(7)
-        return self.outer.push(1) + self.outer.left.get(0) + peek(self.outer.right)
+        return self.outer.put(1) + self.outer.left.get(0) + peek(self.outer.right)
 
 
 def make(seed: int64) -> Inner:
@@ -182,7 +182,7 @@ def report(name: str, outer: Outer):
 def main():
     mut o = make_outer(1)
     print(o.sum(10))
-    print(o.push(5))
+    print(o.put(5))
     print(o.sum(10))
     report("push", o)
     o.merge()
