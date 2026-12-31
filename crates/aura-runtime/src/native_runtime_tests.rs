@@ -26560,6 +26560,7 @@ fn element_path_probes_move_loaned_lists_into_boxes_of_their_own() {
             1,
             3,
             9,
+            0,
         )
     };
     let header = |list: *mut OpaqueValue| unsafe { &*list };
@@ -26622,6 +26623,76 @@ fn element_path_probes_move_loaned_lists_into_boxes_of_their_own() {
     for list in [rows, copy, names, long] {
         unsafe { super::aura_direct_release_value(list) };
     }
+}
+
+/// A loop that is to change every element moves each list on its path into
+/// boxes at its first miss, and every list there has room again after it.
+#[test]
+fn a_loop_settles_every_list_on_its_path_at_once() {
+    use super::DirectListAccess;
+    use crate::list_elements::ListElements;
+    fn list_of(elements: Vec<Value>, element: Type) -> Value {
+        Value::Vec(VecValue {
+            element_type: crate::runtime_value::SharedType::from(element),
+            elements: elements.into(),
+            str_view: Default::default(),
+        })
+    }
+    let int64 = Type::named("int64");
+    let row_type = Type::Named("list".to_string(), vec![int64.clone()]);
+    let plane_type = Type::Named("list".to_string(), vec![row_type.clone()]);
+    let row = |at: i64| list_of(vec![Value::Int(IntegerValue::from_i64(at))], int64.clone());
+    let plane = || list_of((0..20).map(row).collect(), row_type.clone());
+    let cubes = boxed_value(list_of((0..20).map(|_| plane()).collect(), plane_type));
+    let probe = |at_once: i64| {
+        super::aura_direct_element_path_promote(
+            cubes,
+            "[i].[i]".as_ptr(),
+            7,
+            [3i64, 4].as_ptr(),
+            2,
+            3,
+            9,
+            at_once,
+        )
+    };
+    let access = |header: &OpaqueValue| header.list_access.load(Ordering::Relaxed);
+    let room = |header: &OpaqueValue| header.list_capacity.load(Ordering::Relaxed);
+    let boxes = DirectListAccess::Boxes as u32;
+    // One miss doesn't pay for a move of twenty elements.
+    probe(0);
+    assert_ne!(access(unsafe { &*cubes }), boxes);
+    // The second time nothing is left to move, but a read took back the
+    // room of the lists, which the loop needs again.
+    for _ in 0..2 {
+        probe(1);
+        let outer = unsafe { &*cubes };
+        assert_eq!(access(outer), boxes);
+        assert!(room(outer) > 0);
+        let Value::Vec(VecValue {
+            elements: ListElements::Boxes(planes),
+            ..
+        }) = (unsafe { &*outer.value.get() })
+        else {
+            panic!("the planes are in boxes");
+        };
+        let plane = unsafe { &*planes[3].as_ptr() };
+        assert_eq!(access(plane), boxes);
+        assert!(room(plane) > 0);
+        let Value::Vec(VecValue {
+            elements: ListElements::Boxes(rows),
+            ..
+        }) = (unsafe { &*plane.value.get() })
+        else {
+            panic!("the rows are in boxes");
+        };
+        assert!(room(unsafe { &*rows[4].as_ptr() }) > 0);
+        // A plane the path does not reach stays as it was.
+        assert_ne!(access(unsafe { &*planes[5].as_ptr() }), boxes);
+        // A read of the whole list takes its room back.
+        unsafe { value_ref(cubes) };
+    }
+    unsafe { super::aura_direct_release_value(cubes) };
 }
 
 #[test]

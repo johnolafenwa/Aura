@@ -270,8 +270,8 @@ struct Reads<'p, 'm, 'f> {
     /// one, by whether they may change it.
     views: HashSet<&'f str>,
     elements: HashMap<&'f str, bool>,
-    /// The loans of a field of an element. A row of a list of lists is not
-    /// one: generated code has forms of its own for those.
+    /// The loans of a field of an element. A row of a list of lists that is
+    /// only read is not one: generated code has forms of its own for those.
     fields: HashSet<&'f str>,
     /// The place each `view mut` borrows, for a view begun at one place of
     /// the function.
@@ -931,19 +931,23 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
         None
     }
 
-    /// An operation on a collection inside an element a loan selects, or on
-    /// an `Array` in a field of a local object, which the operation would
-    /// take a copy of. A `view mut` of such a place stands for the place: it
-    /// is the only way to it while it lives.
+    /// An operation on a collection inside an element a loan selects, on a
+    /// whole collection a loan that may change it selects, such as the row of
+    /// `for row in mut rows`, or on an `Array` in a field of a local object,
+    /// which the operation would take a copy of. A `view mut` of such a place
+    /// stands for the place: it is the only way to it while it lives.
     fn held_operation(&mut self, instructions: &[Instruction], index: usize) -> Option<Rewrite> {
         let operation = operation(&instructions[index])?;
         let place = self.borrowed_place(operation.receiver)?;
         let place = place.as_str();
         let ty = self.type_of(place)?;
-        // A row of a list of lists has forms of its own; an `Array` in a
-        // list or a dictionary has none.
-        let selected =
-            self.fields.contains(place) || (is_array(&ty) && self.elements.contains_key(place));
+        // A row of a list of lists that is only read has forms of its own; an
+        // `Array` in a list or a dictionary has none.
+        let selected = self.fields.contains(place)
+            || match self.elements.get(place) {
+                Some(mutable) => *mutable || is_array(&ty),
+                None => false,
+            };
         if place.contains('[')
             || !(place.contains('.') || selected)
             || !operation.leaves_place(operation.receiver)

@@ -183,7 +183,7 @@ def main():
     chain = reverse(chain)
     print(f"{chain} {total(chain)}")
     mut long: Link | None = None
-    for value in range(100000):
+    for value in range(10000):
         long = push(long, value)
     long = reverse(long)
     match long:

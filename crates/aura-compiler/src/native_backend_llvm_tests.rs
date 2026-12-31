@@ -2847,6 +2847,48 @@ fn define_user_of(
 }
 
 #[test]
+fn marked_functions_that_multiply_lose_their_mark() {
+    // Each of six functions calls the one before it eight times, so the
+    // last would bring a million instructions into its caller.
+    let mut module = module();
+    let sig = signature(CallConv::C, &[types::I64], &[types::I64]);
+    let mut callee = None;
+    let mut handles = Vec::new();
+    for depth in 0..6 {
+        let handle = define(
+            &mut module,
+            &format!("step{depth}"),
+            Linkage::Local,
+            &sig,
+            move |builder| {
+                let entry = builder.create_block();
+                builder.append_block_params_for_function_params(entry);
+                builder.switch_to_block(entry);
+                let mut word = builder.block_params(entry)[0];
+                let target = callee.map(|callee| builder.import_function(callee));
+                for _ in 0..8 {
+                    word = match target {
+                        Some(target) => builder.call(target, &[word]).results[0],
+                        None => builder.iadd(word, word),
+                    };
+                }
+                builder.return_(&[word]);
+            },
+        );
+        module.mark_inline(handle);
+        handles.push(handle);
+        callee = Some(handle);
+    }
+    module.limit_marked_inlining();
+    let marked = handles
+        .iter()
+        .map(|handle| module.functions[handle.0 as usize].inline)
+        .collect::<Vec<_>>();
+    // Calls of the one that lost its mark bring nothing, so the next keeps it.
+    assert_eq!(marked, [true, true, true, true, false, true]);
+}
+
+#[test]
 fn a_function_whose_one_call_a_loop_copy_doubled_is_inlined() {
     let mut module = module();
     let callee = define_copied_call(&mut module, 0, false);
