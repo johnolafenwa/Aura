@@ -18,8 +18,8 @@
 //! Both backends, the verifier, and the range proofs of a counted loop then
 //! see plain indexing, and an index out of range reports at the call. The
 //! methods keep their bodies for every other use, such as a function value.
-//! A call whose list is not a local, or that names its arguments, lowers as
-//! any other call and runs the method.
+//! A call whose list is not a local or a field of one, or that names its
+//! arguments, lowers as any other call and runs the method.
 
 use super::{Instruction, Lowerer, Operand, Rvalue};
 use crate::ast::{Argument, AssignStmt, AssignTarget, BinaryOp, Expr, ExprKind};
@@ -55,10 +55,26 @@ impl Lowerer<'_> {
     }
 
     /// The list argument of a lane load or store, or the Array argument
-    /// of an Array load or store, when it is a local.
+    /// of an Array load or store, when it is a local, or a list in a field
+    /// of one, such as `self.weights`.
     fn simd_list_argument<'e>(&self, argument: &'e Argument, holder: &str) -> Option<&'e Expr> {
-        let ExprKind::Name(name) = &argument.value.kind else {
-            return None;
+        let name = match &argument.value.kind {
+            ExprKind::Name(name) => name,
+            ExprKind::Member { object, field } if holder == "list" => {
+                let ExprKind::Name(name) = &object.kind else {
+                    return None;
+                };
+                let local = self.render_local_name(name);
+                let Some(Type::Named(class, _)) = self.local_types.get(&local) else {
+                    return None;
+                };
+                let class = self.resolve_class_info(class)?;
+                class.decl.fields.iter().find(|own| own.name == *field)?;
+                let ty = self.infer_expr_type(&argument.value)?;
+                return matches!(ty, Type::Named(list, _) if list == holder)
+                    .then_some(&argument.value);
+            }
+            _ => return None,
         };
         let local = self.render_local_name(name);
         matches!(

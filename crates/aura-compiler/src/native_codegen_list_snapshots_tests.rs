@@ -555,6 +555,17 @@ fn method_region(name: &str, keeps: bool, exclusive: bool) -> Option<ListSnapsho
 }
 
 fn all_field_regions(name: &str, keeps: bool, exclusive: bool) -> Vec<ListSnapshotRegion> {
+    regions_of_instance(name, keeps, exclusive, false)
+}
+
+/// The regions when `borrowed` says whether the function only borrows the
+/// instance.
+fn regions_of_instance(
+    name: &str,
+    keeps: bool,
+    exclusive: bool,
+    borrowed: bool,
+) -> Vec<ListSnapshotRegion> {
     let function = lower_source_to_mir(FIELD_SOURCE)
         .expect("the source should lower")
         .functions
@@ -565,6 +576,7 @@ fn all_field_regions(name: &str, keeps: bool, exclusive: bool) -> Vec<ListSnapsh
     super::field_list_snapshot_regions(
         &function,
         |_| exclusive,
+        |_| borrowed,
         &super::FieldListRules {
             lend_temps: &lend_temps,
             candidate: &|_, _| true,
@@ -593,6 +605,57 @@ fn a_loop_that_only_reads_a_list_in_a_field_reads_its_view_once() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].list, "s.weights");
     assert_eq!(found[0].temps.len(), 2, "{found:?}");
+}
+
+#[test]
+fn a_loop_that_only_reads_a_borrowed_instance_reads_its_view_once() {
+    // Others may read the instance too, and none can change it meanwhile.
+    let found = regions_of_instance("Shelf.total", false, false, true);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].list, "self.weights");
+    assert!(!found[0].writes && !found[0].method);
+}
+
+#[test]
+fn a_loop_that_writes_a_list_of_a_borrowed_instance_keeps_its_checks() {
+    let source = "\
+class Row:
+    weights: list[float64]
+
+    def scale(mut self, by: float64):
+        for i in range(self.weights.len()):
+            self.weights[i] = by
+
+def main():
+    mut row = Row(weights=[1.0, 2.0])
+    row.scale(2.0)
+    print(row.weights)
+";
+    let function = lower_source_to_mir(source)
+        .expect("the source should lower")
+        .functions
+        .into_iter()
+        .find(|function| function.name == "Row.scale")
+        .expect("the function should exist");
+    let lend_temps = super::super::classes::field_lend_temps(&function, |_| false);
+    let loops = |exclusive: bool, borrowed: bool| {
+        super::field_list_snapshot_regions(
+            &function,
+            |_| exclusive,
+            |_| borrowed,
+            &super::FieldListRules {
+                lend_temps: &lend_temps,
+                candidate: &|_, _| true,
+                scalar_field: &|_| false,
+                keeps_instances: &|_| false,
+                keeps_receiver: &|_| None,
+            },
+        )
+        .into_iter()
+        .filter(|region| !region.method)
+        .count()
+    };
+    assert_eq!((loops(true, false), loops(false, true)), (1, 0));
 }
 
 #[test]
@@ -693,6 +756,7 @@ fn keeper_regions(
     let regions = super::field_list_snapshot_regions(
         function,
         |_| true,
+        |_| false,
         &super::FieldListRules {
             lend_temps: &lend_temps,
             candidate: &|_, _| true,
