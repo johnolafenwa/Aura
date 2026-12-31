@@ -15,6 +15,10 @@
 //! dict keeps it. A loan of any other tuple still moves a box, which is
 //! taken apart or made at the read or write.
 //!
+//! A tuple may also be a key: `(row, column) in seen`, a lookup, or a
+//! store. The words are looked up where they lie, and boxed only for a
+//! store or a walk to an entry generated code cannot follow.
+//!
 //! `entry = totals[key]` and `totals[key] = (count + 1, amount)` of a dict
 //! held in a local go to the entry the same way.
 
@@ -41,6 +45,9 @@ pub(super) struct ScalarTuples {
     /// The dicts whose entries are read into `locals`. A tuple stored in one
     /// most likely replaces an entry, so it is written in place when it does.
     updated: HashSet<String>,
+    /// The words of the tuples open entry loans were begun with, by the
+    /// variable the loan's selector names.
+    selectors: HashMap<Var, Vec<Element>>,
 }
 
 impl ScalarTuples {
@@ -50,6 +57,11 @@ impl ScalarTuples {
 
     pub(super) fn has_local(&self, name: &str) -> bool {
         self.locals.contains_key(name)
+    }
+
+    /// Whether `selector` names a key kept as words.
+    pub(super) fn holds_selector(&self, selector: Var) -> bool {
+        self.selectors.contains_key(&selector)
     }
 
     /// Whether `loan` is read and written only as words.
@@ -104,6 +116,42 @@ fn entry_store(value: &Rvalue) -> Option<EntryStore<'_>> {
     })
 }
 
+/// The most elements a tuple used as a key has, as the runtime reads them
+/// (see `with_key_words` there).
+const MAX_KEY_WORDS: usize = aura_runtime::native_runtime::MAX_KEY_WORDS;
+
+/// The key a dict or set operation looks up or stores, and what else the
+/// operation names, its target aside.
+fn looked_up(value: &Rvalue) -> Option<(&str, Vec<&Operand>)> {
+    let Rvalue::Call {
+        callee:
+            CallTarget::Runtime {
+                op:
+                    RuntimeOp::Dict(
+                        DictOp::ContainsKey | DictOp::Index | DictOp::Get | DictOp::SetIndex,
+                    )
+                    | RuntimeOp::Set(SetOp::Contains | SetOp::Add),
+                receiver: Some(receiver),
+                ..
+            },
+        args,
+        ..
+    } = value
+    else {
+        return None;
+    };
+    let (key, rest) = args.split_first()?;
+    let (Operand::Place(name) | Operand::MovePlace(name)) = &key.value else {
+        return None;
+    };
+    let others = std::iter::once(receiver)
+        .chain(rest.iter().map(|arg| &arg.value))
+        .collect();
+    key.writeback_place
+        .is_none()
+        .then_some((name.as_str(), others))
+}
+
 /// The locals among `candidates`, with the arity of each, that `function`
 /// uses only as the module docs say, each with the elements it reads, and
 /// the loans only they are read from and written to.
@@ -115,11 +163,19 @@ pub(super) fn plan(
     for param in &function.params {
         candidates.remove(&param.name);
     }
+    // A loan the function returns hands its key to the caller.
+    let mut returned = HashSet::new();
     for block in &function.blocks {
         for mention in terminator_place_mentions(&block.terminator) {
             candidates.remove(root(mention));
+            returned.insert(root(mention));
         }
     }
+    let is_key = |candidates: &HashMap<String, usize>, name: &str| {
+        candidates
+            .get(name)
+            .is_some_and(|arity| (1..=MAX_KEY_WORDS).contains(arity))
+    };
     // A copy needs both of its locals, so dropping one may drop another.
     loop {
         let before = candidates.len();
@@ -143,18 +199,39 @@ pub(super) fn plan(
                             matches!(operand, Operand::Place(place) | Operand::MovePlace(place)
                                 if known(root(place)))
                         };
-                        if let Some((map, key)) = entry_read(value) {
-                            known(target) && !known(map) && !names(key)
-                        } else if let Some(store) = entry_store(value) {
-                            known(store.value)
-                                && !known(target)
-                                && !known(store.map)
-                                && !names(store.key)
+                        let key_or_other = |key: &Operand| {
+                            !names(key)
+                                || matches!(key, Operand::Place(key) | Operand::MovePlace(key)
+                                    if is_key(&candidates, key))
+                        };
+                        if let Some((map, key)) = entry_read(value).filter(|_| known(target)) {
+                            !known(map) && key_or_other(key)
+                        } else if let Some(store) =
+                            entry_store(value).filter(|store| known(store.value))
+                        {
+                            !known(target) && !known(store.map) && key_or_other(store.key)
+                        } else if let Some((key, others)) =
+                            looked_up(value).filter(|(key, _)| is_key(&candidates, key))
+                        {
+                            !known(target)
+                                && !others.iter().any(|other| names(other))
+                                && !key.contains('.')
                         } else {
                             copied(value).is_some_and(|source| known(source) && known(target))
                         }
                     }
                 },
+                Instruction::BeginElementLoan {
+                    loan,
+                    source,
+                    selector: Operand::Place(selector),
+                    ..
+                } => {
+                    is_key(&candidates, selector)
+                        && !known(root(source))
+                        && !known(loan)
+                        && !returned.contains(root(loan))
+                }
                 Instruction::ReadLoan { target, loan } => known(target) && !known(loan),
                 Instruction::WriteLoan { loan, value } => {
                     copied(value).is_some_and(known) && !known(root(loan))
@@ -180,9 +257,20 @@ pub(super) fn plan(
             break;
         }
     }
+    // A key's elements are all read.
+    let keys = instructions()
+        .filter_map(|instruction| match instruction {
+            Instruction::BeginElementLoan {
+                selector: Operand::Place(key),
+                ..
+            } => Some(key.as_str()),
+            Instruction::Assign { value, .. } => looked_up(value).map(|(key, _)| key),
+            _ => None,
+        })
+        .collect::<HashSet<_>>();
     let mut reads = candidates
         .iter()
-        .map(|(name, arity)| (name.clone(), vec![false; *arity]))
+        .map(|(name, arity)| (name.clone(), vec![keys.contains(name.as_str()); *arity]))
         .collect::<HashMap<_, _>>();
     // What a copy reads, its source must hold.
     loop {
@@ -365,6 +453,124 @@ impl FunctionCompiler<'_> {
                 }
             }
         }
+    }
+
+    /// The words of `key`, a tuple held as words: their address, their
+    /// count, and their kinds, as the runtime takes them.
+    pub(super) fn tuple_key_words(&mut self, key: &Operand) -> Option<[Val; 3]> {
+        let (Operand::Place(name) | Operand::MovePlace(name)) = key else {
+            return None;
+        };
+        let elements = self.scalar_tuples.locals.get(name)?.clone();
+        Some(self.spill_scalar_tuple(&elements))
+    }
+
+    fn spill_scalar_tuple(&mut self, elements: &[Element]) -> [Val; 3] {
+        let slot = self
+            .builder
+            .create_sized_stack_slot((8 * elements.len()) as u32, 3);
+        let address = self.builder.stack_addr(types::I64, slot, 0);
+        let mut kinds = 0;
+        for (index, element) in elements.iter().enumerate() {
+            let word = self.scalar_tuple_word(*element).values[0];
+            let bits = if element.kind.is_float() {
+                self.builder.bitcast(types::I64, word)
+            } else {
+                word
+            };
+            self.builder
+                .store(MemFlags::trusted(), bits, address, 8 * index as i32);
+            kinds |= element.kind.direct_kind_word() << (4 * index);
+        }
+        let count = self.builder.iconst(types::I64, elements.len() as i64);
+        let kinds = self.builder.iconst(types::I64, kinds);
+        [address, count, kinds]
+    }
+
+    /// The tuple `name`, when it is held as words, as a plain record's
+    /// words.
+    pub(super) fn load_scalar_tuple(
+        &mut self,
+        name: &str,
+    ) -> std::result::Result<Option<ValueRef>, String> {
+        let Some(elements) = self.scalar_tuples.locals.get(name).cloned() else {
+            return Ok(None);
+        };
+        let ty = self.local_type(name)?;
+        Ok(Some(self.scalar_tuple_record(&elements, ty)))
+    }
+
+    fn scalar_tuple_record(&mut self, elements: &[Element], ty: DirectType) -> ValueRef {
+        let values = elements
+            .iter()
+            .map(|element| self.scalar_tuple_word(*element).values[0])
+            .collect();
+        ValueRef { values, ty }
+    }
+
+    /// A box of `elements`, a tuple of type `ty`.
+    fn box_scalar_tuple(
+        &mut self,
+        elements: &[Element],
+        ty: Type,
+    ) -> std::result::Result<ValueRef, String> {
+        if elements.len() > MAX_KEY_WORDS {
+            return self.box_tuple(elements.len(), ty, |compiler, index| {
+                Ok(compiler.scalar_tuple_word(elements[index]))
+            });
+        }
+        let words = self.spill_scalar_tuple(elements);
+        let boxed = self
+            .builder
+            .call(self.runtime[RuntimeFn::TupleFromWords], &words);
+        let boxed = self.owned_opaque_result(boxed.results, ty.clone());
+        self.tag_opaque_runtime_type(&boxed, &ty)?;
+        Ok(boxed)
+    }
+
+    /// Keeps the words of `selector`, a tuple held as words, as the key of a
+    /// loan, and gives the variable that names them. The tuple may change
+    /// while the loan lives.
+    pub(super) fn hold_tuple_selector(&mut self, selector: &Operand) -> Option<Var> {
+        let Operand::Place(name) = selector else {
+            return None;
+        };
+        let elements = self.scalar_tuples.locals.get(name)?.clone();
+        let held = elements
+            .into_iter()
+            .map(|element| {
+                let word = self.scalar_tuple_word(element).values[0];
+                let variable = self.declare_scalar_var(element.kind);
+                self.builder.def_var(variable, word);
+                Element {
+                    variable,
+                    ..element
+                }
+            })
+            .collect();
+        let variable = self.declare_word_var();
+        let none = self.builder.iconst(types::I64, 0);
+        self.builder.def_var(variable, none);
+        self.scalar_tuples.selectors.insert(variable, held);
+        Some(variable)
+    }
+
+    /// The words of the key `selector` names, when
+    /// [`FunctionCompiler::hold_tuple_selector`] keeps it.
+    pub(super) fn tuple_selector_words(&mut self, selector: Var) -> Option<[Val; 3]> {
+        let elements = self.scalar_tuples.selectors.get(&selector)?.clone();
+        Some(self.spill_scalar_tuple(&elements))
+    }
+
+    /// The key `selector` names, of type `ty`, when
+    /// [`FunctionCompiler::hold_tuple_selector`] keeps it.
+    pub(super) fn load_tuple_selector(
+        &mut self,
+        selector: Var,
+        ty: &DirectType,
+    ) -> Option<ValueRef> {
+        let elements = self.scalar_tuples.selectors.get(&selector)?.clone();
+        Some(self.scalar_tuple_record(&elements, ty.clone()))
     }
 
     fn declare_scalar_var(&mut self, kind: ScalarKind) -> Var {
@@ -674,9 +880,7 @@ impl FunctionCompiler<'_> {
             self.builder.seal_block(slow_block);
             join_block
         });
-        let tuple = self.box_tuple(elements.len(), value_ty.clone(), |compiler, index| {
-            Ok(compiler.scalar_tuple_word(elements[index]))
-        })?;
+        let tuple = self.box_scalar_tuple(elements, value_ty.clone())?;
         let tuple = self.transfer_owned_opaque_value(&tuple);
         if int64 {
             self.builder.call(
@@ -748,9 +952,7 @@ impl FunctionCompiler<'_> {
         loan: &str,
     ) -> std::result::Result<ValueRef, String> {
         let ty = direct_type_to_type(&self.type_of_place(loan)?);
-        self.box_tuple(elements.len(), ty, |compiler, index| {
-            Ok(compiler.scalar_tuple_word(elements[index]))
-        })
+        self.box_scalar_tuple(elements, ty)
     }
 }
 

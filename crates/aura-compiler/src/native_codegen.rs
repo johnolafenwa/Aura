@@ -3989,6 +3989,7 @@ impl<'a> NativeCodegen<'a> {
             split_part_done: HashSet::new(),
             split_part_locals: HashSet::new(),
             push_entry_loans: element_loans::push_entry_loans(function),
+            field_entry_loans: element_loans::field_entry_loans(function),
             fused_entry_probes,
             pending_try_read: None,
             pending_try_event: None,
@@ -6001,6 +6002,9 @@ struct FunctionCompiler<'a> {
     /// The entry loans that only append scalars to their entry's list (see
     /// `element_loans::push_entry_loans`).
     push_entry_loans: HashSet<String>,
+    /// The element loans the function names only through their fields, with
+    /// the places it names (see `element_loans::field_entry_loans`).
+    field_entry_loans: HashMap<String, HashSet<String>>,
     /// The `contains_key` tests whose entry loan shares their probe, and
     /// the probes those tests made, by loan.
     fused_entry_probes: HashMap<String, element_loans::FusedEntryProbe>,
@@ -15332,6 +15336,9 @@ impl<'a> FunctionCompiler<'a> {
                 if let Some(literal) = self.deferred_empty_lists.remove(place) {
                     return self.empty_list_literal(literal);
                 }
+                if let Some(tuple) = self.load_scalar_tuple(place)? {
+                    return Ok(tuple);
+                }
                 self.take_place(place)
             }
             Operand::Function { name, signature } => {
@@ -15478,6 +15485,9 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     fn load_place(&mut self, place: &str) -> std::result::Result<ValueRef, String> {
+        if let Some(tuple) = self.load_scalar_tuple(place)? {
+            return Ok(tuple);
+        }
         if let Some(value) = self.take_fused_entry_copy(place)? {
             return Ok(value);
         }
@@ -15550,14 +15560,24 @@ impl<'a> FunctionCompiler<'a> {
             }
             _ => None,
         };
-        let loaded = match &deferred_key {
-            Some(place) => ValueRef {
+        // A tuple held as words stays so, and each walk boxes it.
+        let tuple_key = self.hold_tuple_selector(selector);
+        let loaded = match (&deferred_key, tuple_key) {
+            (_, Some(variable)) => ValueRef {
+                values: vec![self.builder.use_var(variable)],
+                ty: selector_ty.clone(),
+            },
+            (Some(place), None) => ValueRef {
                 values: vec![self.builder.use_var(self.local_vars(place)?[0])],
                 ty: selector_ty.clone(),
             },
-            None => self.load_operand_for_target(selector, &selector_ty)?,
+            (None, None) => self.load_operand_for_target(selector, &selector_ty)?,
         };
-        let selected = self.coerce_value(loaded, &selector_ty)?;
+        let selected = if tuple_key.is_some() {
+            loaded
+        } else {
+            self.coerce_value(loaded, &selector_ty)?
+        };
         // A key held as several words, such as an instance of a copy
         // class, is boxed once for the loan, whose walks read the box.
         let (selected, selector_ty) = if selected.values.len() > 1 {
@@ -15576,17 +15596,24 @@ impl<'a> FunctionCompiler<'a> {
         let lent_key = matches!(selector_ty, DirectType::Opaque(_))
             && matches!(selector, Operand::Place(place)
                 if self.tracked_roots.contains(place) || self.lent_payloads.contains(place))
-            && !self.temporary_owns_opaque(&selected);
+            && !self.temporary_owns_opaque(&selected)
+            || tuple_key.is_some();
         let words = if lent_key {
             selected.values.clone()
         } else {
             self.transfer_values(&selected)
         };
-        let abi = selector_ty.abi_types()[0];
-        let variable = Var(self.next_variable_index as u32);
-        self.next_variable_index += 1;
-        self.builder.declare_var(variable, abi);
-        self.builder.def_var(variable, words[0]);
+        let variable = match tuple_key {
+            Some(variable) => variable,
+            None => {
+                let abi = selector_ty.abi_types()[0];
+                let variable = Var(self.next_variable_index as u32);
+                self.next_variable_index += 1;
+                self.builder.declare_var(variable, abi);
+                self.builder.def_var(variable, words[0]);
+                variable
+            }
+        };
         if let Some(place) = deferred_key {
             self.deferred_entry_keys
                 .insert(loan.to_string(), (place, variable));
@@ -16105,10 +16132,11 @@ impl<'a> FunctionCompiler<'a> {
             let word = match selector.kind {
                 DirectElementKind::List => selected,
                 DirectElementKind::Dict => {
-                    let key = ValueRef {
+                    let held = self.load_tuple_selector(selector.variable, &selector.selector_ty);
+                    let key = held.unwrap_or_else(|| ValueRef {
                         values: vec![selected],
                         ty: selector.selector_ty.clone(),
-                    };
+                    });
                     self.ensure_opaque(key)?.values[0]
                 }
             };
@@ -22780,6 +22808,21 @@ impl<'a> FunctionCompiler<'a> {
                             ty: DirectType::Scalar(ScalarKind::Bool),
                         });
                     }
+                    if let Some([key, count, kinds]) = self.tuple_key_words(&key.value) {
+                        let read = self.builder.iconst(types::I64, 0);
+                        let slot = self
+                            .builder
+                            .call(
+                                self.runtime[RuntimeFn::MapProbeSlotWords],
+                                &[map, key, count, kinds, read],
+                            )
+                            .results[0];
+                        let found = self.builder.icmp_imm(IntCC::NotEqual, slot, 0);
+                        return Ok(ValueRef {
+                            values: vec![self.builder.uextend(types::I64, found)],
+                            ty: DirectType::Scalar(ScalarKind::Bool),
+                        });
+                    }
                     let key = self.load_operand_as_opaque_direct(&key.value, &key_direct_ty)?;
                     words.push(key.values[0]);
                 }
@@ -23121,6 +23164,13 @@ impl<'a> FunctionCompiler<'a> {
                 })
             }
             SetOp::Contains | SetOp::ContainsInt64 => {
+                if let Some([needle, count, kinds]) = self.tuple_key_words(&args[0].value) {
+                    let contains = self.runtime[RuntimeFn::SetContainsWords];
+                    return Ok(ValueRef {
+                        values: self.runtime_call_results(contains, &[set, needle, count, kinds]),
+                        ty: DirectType::Scalar(ScalarKind::Bool),
+                    });
+                }
                 let loaded = self.load_operand_for_target(&args[0].value, &element_direct_ty)?;
                 let value = self.coerce_value(loaded, &element_direct_ty)?;
                 // An `int64` needle is compared without a box.

@@ -1347,6 +1347,11 @@ enum LoanPlace {
     /// the address, which is read and written an element at a time (see
     /// `native_codegen_scalar_tuples.rs`).
     MapTuple,
+    /// Scalar and plain-record fields of the class instance a dict entry
+    /// holds, in the instance's block at the address: the leaves of one
+    /// such field, or none for the loan itself, which is named only through
+    /// its fields (see [`field_entry_loans`]).
+    Fields(Vec<PlainLeaf>),
 }
 
 impl NativeLoan {
@@ -1567,7 +1572,7 @@ impl FunctionCompiler<'_> {
         let list_box = self.load_loan_list(&list, slow_block)?;
         let index = self.builder.use_var(selector.variable);
         let place_address = match &target {
-            LoanTarget::Place(LoanPlace::MapValue | LoanPlace::MapTuple)
+            LoanTarget::Place(LoanPlace::MapValue | LoanPlace::MapTuple | LoanPlace::Fields(_))
             | LoanTarget::EntryList => {
                 return Err(format!(
                     "direct backend followed list loan `{loan}` to a dict entry"
@@ -1791,7 +1796,9 @@ impl FunctionCompiler<'_> {
             }
             _ => None,
         };
-        if (!tuple && self.local_type(&loan)? != DirectType::Scalar(ScalarKind::Int64))
+        if (!tuple
+            && self.local_type(&loan)? != DirectType::Scalar(ScalarKind::Int64)
+            && self.entry_class_place(&loan, None, "")?.is_none())
             || !matches!(self.loan_list(map, "dict")?, Some(LoanList::Local(_)))
             || (key_ty.is_none() && *op != DictOp::ContainsKeyInt64)
         {
@@ -1818,7 +1825,17 @@ impl FunctionCompiler<'_> {
         } else {
             std::slice::from_ref(&mutable)
         };
-        let held = self.call_with_held_str_key(&args[0].value, map_box, probe, extra)?;
+        let held = match self.tuple_key_words(&args[0].value) {
+            Some([key, count, kinds]) => Some(
+                self.builder
+                    .call(
+                        self.runtime[RuntimeFn::MapProbeSlotWords],
+                        &[map_box, key, count, kinds, mutable],
+                    )
+                    .results[0],
+            ),
+            None => self.call_with_held_str_key(&args[0].value, map_box, probe, extra)?,
+        };
         let slot = match (held, key_ty) {
             (Some(slot), _) => slot,
             (None, None) => {
@@ -2177,8 +2194,11 @@ impl FunctionCompiler<'_> {
         // A loan that only appends scalars reaches its entry's list, and
         // any other reads and writes its entry's `int64`.
         let pushes = usage.lends && usage.mutable && self.push_entry_loans.contains(loan);
+        let mut class_access = None;
         let reached = match self.local_type(loan)? {
-            DirectType::Scalar(ScalarKind::Int64) if !usage.lends => {
+            DirectType::Scalar(ScalarKind::Int64)
+                if !usage.lends && selector.projection.is_empty() =>
+            {
                 if fused.is_some_and(|(_, word)| word) {
                     LoanTarget::Place(LoanPlace::Scalar(ScalarElement::Int64))
                 } else {
@@ -2191,14 +2211,26 @@ impl FunctionCompiler<'_> {
             DirectType::PlainClass(_) if self.scalar_tuples.has_loan(loan) => {
                 LoanTarget::Place(LoanPlace::MapTuple)
             }
-            _ => return Ok(false),
+            _ => {
+                let Some((place, access)) =
+                    self.entry_class_place(loan, Some(place), &selector.projection)?
+                else {
+                    return Ok(false);
+                };
+                class_access = Some(access);
+                LoanTarget::Place(place)
+            }
         };
-        if !selector.projection.is_empty() {
+        if class_access.is_none() && !selector.projection.is_empty() {
             return Ok(false);
         }
         let find = match &selector.selector_ty {
-            DirectType::Opaque(_) => RuntimeFn::MapValueSlot,
             DirectType::Scalar(ScalarKind::Int64) => RuntimeFn::MapValueSlotInt64,
+            DirectType::Opaque(_) => RuntimeFn::MapValueSlot,
+            // A tuple held as words is found by them below.
+            DirectType::PlainClass(_) if self.scalar_tuples.holds_selector(selector.variable) => {
+                RuntimeFn::MapProbeSlotWords
+            }
             _ => return Ok(false),
         };
         let Some(map) = self.loan_list(place, "dict")? else {
@@ -2219,21 +2251,55 @@ impl FunctionCompiler<'_> {
             }
             None => {
                 let map_box = self.load_loan_list(&map, slow_block)?;
-                let key = self.builder.use_var(selector.variable);
                 let mutable = self.builder.iconst(types::I64, i64::from(usage.mutable));
-                let slot = self
-                    .builder
-                    .call(self.runtime[find], &[map_box, key, mutable])
-                    .results[0];
-                self.builder.brif(slot, found_block, &[], slow_block, &[]);
-                slot
+                match self.tuple_selector_words(selector.variable) {
+                    Some([key, count, kinds]) => {
+                        let slot = self
+                            .builder
+                            .call(
+                                self.runtime[RuntimeFn::MapProbeSlotWords],
+                                &[map_box, key, count, kinds, mutable],
+                            )
+                            .results[0];
+                        let followed = self.builder.icmp_imm(IntCC::UnsignedGreaterThan, slot, 1);
+                        self.builder
+                            .brif(followed, found_block, &[], slow_block, &[]);
+                        slot
+                    }
+                    None => {
+                        let key = self.builder.use_var(selector.variable);
+                        let slot = self
+                            .builder
+                            .call(self.runtime[find], &[map_box, key, mutable])
+                            .results[0];
+                        self.builder.brif(slot, found_block, &[], slow_block, &[]);
+                        slot
+                    }
+                }
             }
         };
 
         self.builder.switch_to_block(found_block);
         self.builder.seal_block(found_block);
-        self.builder.def_var(address, slot);
-        self.builder.jump(join_block, &[]);
+        match class_access {
+            None => {
+                self.builder.def_var(address, slot);
+                self.builder.jump(join_block, &[]);
+            }
+            // An instance kept in another form takes the walk.
+            Some(access) => {
+                let access = self.builder.iconst(types::I64, access);
+                let block = self
+                    .builder
+                    .call(
+                        self.runtime[RuntimeFn::ValueSlotClassBlock],
+                        &[slot, access],
+                    )
+                    .results[0];
+                self.builder.def_var(address, block);
+                self.builder.brif(block, join_block, &[], slow_block, &[]);
+            }
+        }
 
         self.builder.switch_to_block(slow_block);
         self.builder.seal_block(slow_block);
@@ -2257,6 +2323,85 @@ impl FunctionCompiler<'_> {
             },
         );
         Ok(true)
+    }
+
+    /// Where the entry loan `loan` lies in the block of the class instance
+    /// its dict entry holds, and the class's access code, when the loan is
+    /// of a whole plain record, of an instance it only names fields of that
+    /// lie in the block, or of the place `projection` names in either.
+    /// `place` is the dict's, which a projection needs.
+    fn entry_class_place(
+        &mut self,
+        loan: &str,
+        place: Option<&str>,
+        projection: &str,
+    ) -> std::result::Result<Option<(LoanPlace, i64)>, String> {
+        let loan_ty = self.local_type(loan)?;
+        let value_ty = if projection.is_empty() {
+            loan_ty.clone()
+        } else {
+            let Some(place) = place else {
+                return Ok(None);
+            };
+            let Ok(DirectType::Opaque(Type::Named(name, types))) = self.type_of_place(place) else {
+                return Ok(None);
+            };
+            let ("dict", [_, value]) = (name.as_str(), types.as_slice()) else {
+                return Ok(None);
+            };
+            let Some(value_ty) = direct_type(value, &self.classes) else {
+                return Ok(None);
+            };
+            value_ty
+        };
+        if let Some((class, leaves)) = self.record_class_leaves(&value_ty)? {
+            let Some(record) = self
+                .plain_record(&loan_ty)?
+                .or(self.plain_record(&value_ty)?)
+            else {
+                return Ok(None);
+            };
+            return Ok(
+                place_leaves(&leaves, &value_ty, projection, &loan_ty).map(|leaves| {
+                    let place = if projection.is_empty() {
+                        LoanPlace::Record { record, leaves }
+                    } else {
+                        LoanPlace::Leaves(leaves)
+                    };
+                    (place, class.access())
+                }),
+            );
+        }
+        if !projection.is_empty() {
+            let segments = projection.split('.').collect::<Vec<_>>();
+            return Ok(match self.class_slot(&value_ty, &segments, &loan_ty)? {
+                Some((
+                    class,
+                    ClassSlot {
+                        kind: SlotKind::Leaves(leaves),
+                        ..
+                    },
+                )) => Some((LoanPlace::Leaves(leaves), class.access())),
+                _ => None,
+            });
+        }
+        let Some(places) = self.field_entry_loans.get(loan).cloned() else {
+            return Ok(None);
+        };
+        let mut access = None;
+        for place in &places {
+            let Ok(ty) = self.type_of_place(place) else {
+                return Ok(None);
+            };
+            let segments = place.split('.').skip(1).collect::<Vec<_>>();
+            match self.class_slot(&loan_ty, &segments, &ty)? {
+                Some((class, slot)) if matches!(slot.kind, SlotKind::Leaves(_)) => {
+                    access = Some(class.access());
+                }
+                _ => return Ok(None),
+            }
+        }
+        Ok(access.map(|access| (LoanPlace::Fields(Vec::new()), access)))
     }
 
     /// The box of the list or dict a followed loan selects from, after the
@@ -2685,14 +2830,30 @@ impl FunctionCompiler<'_> {
         };
         let Some(NativeLoan {
             address,
-            target: LoanTarget::Place(LoanPlace::Record { record, leaves }),
+            target: LoanTarget::Place(target),
         }) = self.native_loans.get(loan).cloned()
         else {
             return Ok(None);
         };
+        if !matches!(target, LoanPlace::Record { .. } | LoanPlace::Fields(_)) {
+            return Ok(None);
+        }
         let loan_ty = self.local_type(loan)?;
         let Ok(place_ty) = self.type_of_place(place) else {
             return Ok(None);
+        };
+        let LoanPlace::Record { record, leaves } = target else {
+            let segments = projection.split('.').collect::<Vec<_>>();
+            return Ok(match self.class_slot(&loan_ty, &segments, &place_ty)? {
+                Some((
+                    _,
+                    ClassSlot {
+                        kind: SlotKind::Leaves(leaves),
+                        ..
+                    },
+                )) => Some((address, LoanPlace::Fields(leaves))),
+                _ => None,
+            });
         };
         Ok(
             place_leaves(&leaves, &loan_ty, projection, &place_ty).map(|leaves| {
@@ -2708,7 +2869,7 @@ impl FunctionCompiler<'_> {
         matches!(
             self.native_loans.get(root(place)),
             Some(NativeLoan {
-                target: LoanTarget::Place(LoanPlace::Record { .. }),
+                target: LoanTarget::Place(LoanPlace::Record { .. } | LoanPlace::Fields(_)),
                 ..
             })
         )
@@ -2722,7 +2883,8 @@ impl FunctionCompiler<'_> {
         &mut self,
         place: &str,
     ) -> std::result::Result<Option<ValueRef>, String> {
-        let Some((address, LoanPlace::Record { leaves, .. })) = self.native_loan_place(place)?
+        let Some((address, LoanPlace::Record { leaves, .. } | LoanPlace::Fields(leaves))) =
+            self.native_loan_place(place)?
         else {
             return Ok(None);
         };
@@ -2851,7 +3013,9 @@ impl FunctionCompiler<'_> {
                     bits
                 }]
             }
-            LoanPlace::Leaves(leaves) | LoanPlace::Record { leaves, .. } => leaves
+            LoanPlace::Leaves(leaves)
+            | LoanPlace::Fields(leaves)
+            | LoanPlace::Record { leaves, .. } => leaves
                 .iter()
                 .map(|leaf| self.load_leaf(*leaf, address))
                 .collect(),
@@ -2872,7 +3036,7 @@ impl FunctionCompiler<'_> {
         // A record's place is read here where it lies, so the missed loan
         // reads its view.
         let loaded = match &place {
-            LoanPlace::Record { .. } => self.load_view_place(loan)?,
+            LoanPlace::Record { .. } | LoanPlace::Fields(_) => self.load_view_place(loan)?,
             _ => self.load_place(loan)?,
         };
         let loaded = self.coerce_value(loaded, &loan_ty)?;
@@ -2992,7 +3156,9 @@ impl FunctionCompiler<'_> {
                 };
                 self.store_scalar_list_element(*kind, bits, address);
             }
-            LoanPlace::Leaves(leaves) | LoanPlace::Record { leaves, .. } => {
+            LoanPlace::Leaves(leaves)
+            | LoanPlace::Fields(leaves)
+            | LoanPlace::Record { leaves, .. } => {
                 for (leaf, word) in leaves.iter().zip(&value.values) {
                     self.store_leaf(*leaf, *word, address);
                 }
@@ -3865,6 +4031,61 @@ pub(super) fn consumes_counter_key(function: &MirFunction) -> bool {
         && fused_entry_probes(function)
             .get(target)
             .is_some_and(|probe| probe.zero_seeded)
+}
+
+/// The loans of whole elements `function` names only through their fields,
+/// each with the places it names: `total.orders += 1` in
+/// `match mut totals.lookup(key): case Lookup.Found(total)`. A place is read
+/// by an assignment, or read or written as a loan.
+pub(super) fn field_entry_loans(function: &MirFunction) -> HashMap<String, HashSet<String>> {
+    let mut loans = HashMap::<String, HashSet<String>>::new();
+    let mut begun = HashSet::new();
+    let mut refused = HashSet::new();
+    for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
+        let (reads, whole) = match instruction {
+            Instruction::BeginElementLoan {
+                loan, projection, ..
+            } => {
+                if projection.is_empty() && begun.insert(loan.as_str()) {
+                    loans.entry(loan.clone()).or_default();
+                } else {
+                    refused.insert(loan.clone());
+                }
+                (false, None)
+            }
+            Instruction::EndLoan { loan } => (false, Some(loan)),
+            Instruction::Assign { .. }
+            | Instruction::ReadLoan { .. }
+            | Instruction::WriteLoan { .. } => (true, None),
+            _ => (false, None),
+        };
+        let mut mentions = Vec::new();
+        instruction_place_mentions(instruction, &mut mentions);
+        if let Instruction::Assign { target, .. } = instruction {
+            // An assignment to a place inside a loan is a write this pass
+            // does not follow.
+            refused.insert(root(target).to_string());
+        }
+        for mention in mentions {
+            if reads && mention.contains('.') {
+                loans
+                    .entry(root(mention).to_string())
+                    .or_default()
+                    .insert(mention.to_string());
+            } else if whole.is_none_or(|loan| loan != mention) {
+                refused.insert(root(mention).to_string());
+            }
+        }
+    }
+    for block in &function.blocks {
+        for mention in terminator_place_mentions(&block.terminator) {
+            refused.insert(root(mention).to_string());
+        }
+    }
+    loans.retain(|loan, places| {
+        begun.contains(loan.as_str()) && !refused.contains(loan) && !places.is_empty()
+    });
+    loans
 }
 
 /// The `contains_key` temporaries of `function` whose test and following

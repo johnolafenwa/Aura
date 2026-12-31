@@ -110,6 +110,9 @@ in this file.
   nested lists no longer copy rows they only read. `csv.parse` reads a
   record in one pass. A CSV report runs in 415 ms against 1,036 ms, and a
   join over two dictionaries in 656 ms against 3,648 ms.
+- Objects held in a dictionary are read and updated in place, and a lookup
+  with a tuple of numbers as its key builds no tuple. Updating a field of an
+  object under a tuple key takes 28 times fewer instructions.
 - `match mut table.lookup(row[1])` builds when `row` is a list inside another
   list. It passed `aura check` and failed in `aura build` before.
 - Loops with `enumerate` and `zip` over lists and spans no longer box their
