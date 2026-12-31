@@ -8,7 +8,7 @@ fn split(low: i64, high: i64) -> (BigInt, BigInt, BigInt) {
             return (BigInt::from(1), BigInt::from(1), BigInt::from(13591409));
         }
         let p = BigInt::from((6 * low - 5) * (2 * low - 1)) * (6 * low - 1);
-        let q = BigInt::from(low * low) * (low * 10939058860032000);
+        let q = BigInt::from(low * low) * low * 10939058860032000i64;
         let t = &p * (13591409 + 545140134 * low);
         return (p, q, if low % 2 == 1 { -t } else { t });
     }

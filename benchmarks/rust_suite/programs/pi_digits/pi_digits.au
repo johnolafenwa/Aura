@@ -9,7 +9,7 @@ def split(low: int64, high: int64) -> (BigInt, BigInt, BigInt):
         if low == 0:
             return (BigInt.from_int(1), BigInt.from_int(1), BigInt.from_int(13591409))
         p = BigInt.from_int((6 * low - 5) * (2 * low - 1)) * BigInt.from_int(6 * low - 1)
-        q = BigInt.from_int(low * low) * BigInt.from_int(low * 10939058860032000)
+        q = BigInt.from_int(low * low) * BigInt.from_int(low) * BigInt.from_int(10939058860032000)
         t = p * BigInt.from_int(13591409 + 545140134 * low)
         return (p, q, -t if low % 2 == 1 else t)
     middle = (low + high) // 2

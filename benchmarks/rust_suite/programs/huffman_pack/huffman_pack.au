@@ -106,6 +106,7 @@ def main():
     # Low letters are far more common than high ones.
     data = [(97 + rng.next() % (1 + rng.next() % 26)) as uint8 for _ in range(size)]
     nodes = build_tree(data)
+    # Without the type written out, reading a code's fields later does not build in 0.19.0.
     mut codes: list[Code] = [Code(bits=0, length=0)] * 256
     find_codes(nodes, nodes.len() - 1, Code(bits=0, length=0), codes)
     packed = pack(data, codes)

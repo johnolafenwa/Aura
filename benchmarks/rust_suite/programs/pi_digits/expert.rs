@@ -7,7 +7,7 @@ fn split(low: i64, high: i64) -> (IBig, IBig, IBig) {
             return (IBig::ONE, IBig::ONE, IBig::from(13591409));
         }
         let p = IBig::from((6 * low - 5) as i128 * ((2 * low - 1) * (6 * low - 1)) as i128);
-        let q = IBig::from((low * low) as i128 * (low * 10939058860032000) as i128);
+        let q = IBig::from((low * low) as i128 * low as i128 * 10939058860032000);
         let t = &p * (13591409 + 545140134 * low);
         return (p, q, if low % 2 == 1 { -t } else { t });
     }

@@ -1,4 +1,4 @@
-//! Edits a document and keeps a copy of it before every change, so that changes can be
+//! Edits documents and keeps a copy of each before every change, so that changes can be
 //! taken back.
 const KEPT: usize = 50;
 
@@ -64,45 +64,50 @@ fn make_document(paragraphs: usize, rng: &mut Rng) -> Document {
 }
 
 fn main() {
-    let paragraphs: usize = std::env::args().nth(1).unwrap().parse().unwrap();
-    let edits: i64 = std::env::args().nth(2).unwrap().parse().unwrap();
+    let documents: usize = std::env::args().nth(1).unwrap().parse().unwrap();
+    let paragraphs: usize = std::env::args().nth(2).unwrap().parse().unwrap();
+    let edits: i64 = std::env::args().nth(3).unwrap().parse().unwrap();
     let mut rng = Rng { state: 251 };
-    let document = make_document(paragraphs, &mut rng);
-    let mut editor = Editor { document, history: Vec::new() };
     let mut undone = 0;
-    for edit in 0..edits {
-        let action = rng.next() % 10;
-        if action < 3 {
-            if editor.undo() {
-                undone += 1;
-            }
-            continue;
-        }
-        editor.save();
-        let paragraphs = &mut editor.document.paragraphs;
-        let at = rng.next() as usize % paragraphs.len();
-        match action {
-            3..7 => paragraphs[at].text += &format!(" Edit {edit}."),
-            7 => paragraphs[at].style = edit % 4,
-            8 => {
-                let text = format!("New {edit}.");
-                paragraphs.insert(at, Paragraph { text, style: 0, links: Vec::new() });
-            }
-            _ => {
-                paragraphs.remove(at);
-            }
-        }
-    }
-    let mut bytes = editor.document.title.chars().count();
+    let mut left = 0;
+    let mut bytes = 0;
     let mut styles = 0;
     let mut links = 0;
-    for paragraph in &editor.document.paragraphs {
-        bytes += paragraph.text.len();
-        styles += paragraph.style;
-        links += paragraph.links.len();
+    for _ in 0..documents {
+        let document = make_document(paragraphs, &mut rng);
+        let mut editor = Editor { document, history: Vec::new() };
+        for edit in 0..edits {
+            let action = rng.next() % 10;
+            if action < 3 {
+                if editor.undo() {
+                    undone += 1;
+                }
+                continue;
+            }
+            editor.save();
+            let paragraphs = &mut editor.document.paragraphs;
+            let at = rng.next() as usize % paragraphs.len();
+            match action {
+                3..7 => paragraphs[at].text += &format!(" Edit {edit}."),
+                7 => paragraphs[at].style = edit % 4,
+                8 => {
+                    let text = format!("New {edit}.");
+                    paragraphs.insert(at, Paragraph { text, style: 0, links: Vec::new() });
+                }
+                _ => {
+                    paragraphs.remove(at);
+                }
+            }
+        }
+        bytes += editor.document.title.chars().count();
+        left += editor.document.paragraphs.len();
+        for paragraph in &editor.document.paragraphs {
+            bytes += paragraph.text.len();
+            styles += paragraph.style;
+            links += paragraph.links.len();
+        }
     }
     println!(
-        "undo_history paragraphs={paragraphs} edits={edits} undone={undone} left={} bytes={bytes} styles={styles} links={links}",
-        editor.document.paragraphs.len()
+        "undo_history documents={documents} paragraphs={paragraphs} edits={edits} undone={undone} left={left} bytes={bytes} styles={styles} links={links}"
     );
 }
