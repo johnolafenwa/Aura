@@ -63,4 +63,5 @@ Found after the measurement. The programs were not changed.
   hold lists of nodes and small copy classes. The cause is not known.
 - `pratt_parser_and_folding` could not be written the natural way. Changing
   `self` inside a `match` on `self.tokens[i]` passes `aura check`, but
-  `aura build` in 0.19.0 stops with "mutates locked place `self`".
+  `aura build` in 0.19.0 stops with "mutates locked place `self`". The fixes
+  build it.
