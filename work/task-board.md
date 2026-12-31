@@ -41,19 +41,6 @@ Last updated: 2026-12-31
   [Work note](2026-12-30-v0.19.0-preview-release.md)
 - Remaining: Chocolatey's moderators must approve the package.
 
-## Rust comparison suite (in progress)
-
-- Target: a suite that can support, or refuse, a "faster than Rust" claim.
-- Done: the pass bar, the rule that draws fresh programs, the runner, and
-  70 programs: 34 well-known, 34 for wide coverage and 2 large applications.
-  ADR-0380, checkpoint 115.
-  [Work note](2026-12-31-rust-comparison-suite.md)
-- Under way: growing to about 500 programs, half of the real ones ML systems.
-  The three groups, area scores and weekly run are in place. ADR-0381.
-- Remaining: 200 feature tests, about 100 ML programs, 30 more general ones,
-  the first draw of 100 fresh programs at the 0.20 freeze, and runs on Intel,
-  AMD and Apple chips.
-
 ## Fast rebuilds after an edit (in review)
 
 - Target: rebuild `sql_engine` after a small edit in under 0.5 s.
