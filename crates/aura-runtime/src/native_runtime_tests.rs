@@ -673,7 +673,7 @@ fn adr0038_direct_nested_place_assignment_helper_covers_tuple_and_class_paths() 
         fields: BTreeMap::from([(
             "inner".to_string(),
             Value::Tuple(TupleValue {
-                element_types: vec![Type::named("int64")],
+                element_types: vec![Type::named("int64")].into(),
                 elements: vec![Value::Int(IntegerValue::from_signed(1))],
             }),
         )])
@@ -688,7 +688,7 @@ fn adr0038_direct_nested_place_assignment_helper_covers_tuple_and_class_paths() 
     .expect("nested instance and tuple assignment should succeed");
     assert!(nested.render().contains("(7,)"));
     let mut tuple_then_instance = Value::Tuple(TupleValue {
-        element_types: vec![Type::named("Inner")],
+        element_types: vec![Type::named("Inner")].into(),
         elements: vec![Value::Instance(InstanceValue {
             class_name: crate::runtime_value::RuntimeName::from("Inner".to_string()),
             fields: BTreeMap::from([(
@@ -722,7 +722,7 @@ fn adr0038_direct_nested_place_assignment_helper_covers_tuple_and_class_paths() 
     .contains("has no field `missing`"));
 
     let mut tuple = Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int64")],
+        element_types: vec![Type::named("int64")].into(),
         elements: vec![Value::Int(IntegerValue::from_signed(1))],
     });
     assert!(
@@ -1669,7 +1669,7 @@ fn direct_array_public_abi_rejects_invalid_codes_and_runtime_values_exactly() {
     );
 
     let wrong_tuple_coordinate = boxed_value(Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int32")],
+        element_types: vec![Type::named("int32")].into(),
         elements: vec![Value::Int(IntegerValue::from_i32(0))],
     }));
     let wrong_tuple_coordinate_address = wrong_tuple_coordinate as usize;
@@ -1690,7 +1690,7 @@ fn direct_array_public_abi_rejects_invalid_codes_and_runtime_values_exactly() {
     );
 
     let tuple_coordinate = boxed_value(Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int64")],
+        element_types: vec![Type::named("int64")].into(),
         elements: vec![Value::Int(IntegerValue::from_i64(0))],
     }));
     let indexed = super::aura_direct_array_index(array, tuple_coordinate, 151, 157);
@@ -2115,7 +2115,7 @@ fn direct_nested_array_collection_reads_and_clones_use_fallible_copy() {
         .contains("Array shape could not allocate"));
 
     let clone_source = boxed_value(Value::Tuple(TupleValue {
-        element_types: vec![Type::Named("Array".to_string(), vec![Type::named("int32")])],
+        element_types: vec![Type::Named("Array".to_string(), vec![Type::named("int32")])].into(),
         elements: vec![array_value(13)],
     }));
     let clone_source_address = clone_source as usize;
@@ -2172,7 +2172,7 @@ fn duration_nanoseconds_value(value: i128) -> *mut OpaqueValue {
 
 fn select_sources(element_types: Vec<Type>, elements: Vec<Value>) -> *mut OpaqueValue {
     boxed_value(Value::Tuple(TupleValue {
-        element_types,
+        element_types: element_types.into(),
         elements,
     }))
 }
@@ -2209,7 +2209,7 @@ fn direct_runtime_tuple_type_names_parse_and_match_structurally() {
     ));
 
     let value = Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int64"), Type::named("str")],
+        element_types: vec![Type::named("int64"), Type::named("str")].into(),
         elements: vec![
             Value::Int(IntegerValue::from_signed(1)),
             Value::String("one".to_string().into()),
@@ -8905,7 +8905,7 @@ fn direct_runtime_round_and_divmod_use_shared_checked_numeric_contracts() {
     assert_eq!(
         pair_value,
         Value::Tuple(TupleValue {
-            element_types: vec![Type::named("int64"), Type::named("int64")],
+            element_types: vec![Type::named("int64"), Type::named("int64")].into(),
             elements: vec![
                 Value::Int(IntegerValue::from_i64(-3)),
                 Value::Int(IntegerValue::from_i64(2)),
@@ -23244,7 +23244,8 @@ fn direct_numeric_abis_preserve_every_integer_width_across_modes_power_round_and
                 element_types: vec![
                     Type::named(kind.runtime_type_name()),
                     Type::named(kind.runtime_type_name()),
-                ],
+                ]
+                .into(),
                 elements: vec![Value::Int(typed(kind, 2)), Value::Int(typed(kind, 1))],
             }),
             "{} divmod",
@@ -23485,7 +23486,7 @@ fn coverage_native_runtime_decodes_closure_patterns_and_uses_type_fallbacks() {
     assert_eq!(super::aura_direct_value_has_runtime_type(malformed_tag), 0);
 
     let tuple = boxed_value(Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int64"), Type::named("int64")],
+        element_types: vec![Type::named("int64"), Type::named("int64")].into(),
         elements: vec![
             Value::Int(IntegerValue::from_i64(1)),
             Value::Int(IntegerValue::from_i64(2)),
@@ -23617,7 +23618,7 @@ fn coverage_native_runtime_classifies_power_bitwise_unary_and_divmod_paths() {
     assert_eq!(
         unsafe { value_ref(pair) },
         Value::Tuple(TupleValue {
-            element_types: vec![Type::named("Unknown"), Type::named("Unknown")],
+            element_types: vec![Type::named("Unknown"), Type::named("Unknown")].into(),
             elements: vec![
                 Value::Int(IntegerValue::from_signed(2)),
                 Value::Int(IntegerValue::from_signed(1)),
@@ -26475,6 +26476,49 @@ fn direct_element_path_take_and_probe_lend_entries_without_cloning() {
     assert!(not_list.contains("expected `list`"), "{not_list}");
     element_path_store(table, "[k]", &[key as i64], bucket(&[1, 2, 3, 4]));
 
+    // Text appends to a `str` where the dict keeps it, and a copy of the
+    // text stays as it was.
+    let append = |text: &str| {
+        super::aura_direct_element_path_append_str(
+            table as *mut OpaqueValue,
+            "[k]".as_ptr(),
+            3,
+            [key as i64].as_ptr(),
+            1,
+            text.as_ptr(),
+            text.len(),
+            (4 << 32) | 6,
+            3,
+            9,
+        );
+    };
+    element_path_store(table, "[k]", &[key as i64], Value::String("ab".into()));
+    let kept = element_path_load(table, "[k]", &[key as i64]);
+    append("cd");
+    append(&"é".repeat(40));
+    assert_eq!(
+        element_path_load(table, "[k]", &[key as i64]),
+        Value::String(format!("abcd{}", "é".repeat(40)).as_str().into())
+    );
+    assert_eq!(kept, Value::String("ab".into()));
+    element_path_store(table, "[k]", &[key as i64], Value::Unit);
+    let not_str = element_trap_message(move || {
+        super::aura_direct_element_path_append_str(
+            table as *mut OpaqueValue,
+            "[k]".as_ptr(),
+            3,
+            [key as i64].as_ptr(),
+            1,
+            "x".as_ptr(),
+            1,
+            0,
+            3,
+            9,
+        );
+    });
+    assert!(not_str.contains("expected `str`"), "{not_str}");
+    element_path_store(table, "[k]", &[key as i64], bucket(&[1, 2, 3, 4]));
+
     // A missing key traps at the index expression for both helpers.
     let missing = string_value("missing") as usize;
     let missing_probe = element_trap(move || {
@@ -26560,6 +26604,7 @@ fn element_path_probes_move_loaned_lists_into_boxes_of_their_own() {
             1,
             3,
             9,
+            0,
         )
     };
     let header = |list: *mut OpaqueValue| unsafe { &*list };
@@ -26622,6 +26667,76 @@ fn element_path_probes_move_loaned_lists_into_boxes_of_their_own() {
     for list in [rows, copy, names, long] {
         unsafe { super::aura_direct_release_value(list) };
     }
+}
+
+/// A loop that is to change every element moves each list on its path into
+/// boxes at its first miss, and every list there has room again after it.
+#[test]
+fn a_loop_settles_every_list_on_its_path_at_once() {
+    use super::DirectListAccess;
+    use crate::list_elements::ListElements;
+    fn list_of(elements: Vec<Value>, element: Type) -> Value {
+        Value::Vec(VecValue {
+            element_type: crate::runtime_value::SharedType::from(element),
+            elements: elements.into(),
+            str_view: Default::default(),
+        })
+    }
+    let int64 = Type::named("int64");
+    let row_type = Type::Named("list".to_string(), vec![int64.clone()]);
+    let plane_type = Type::Named("list".to_string(), vec![row_type.clone()]);
+    let row = |at: i64| list_of(vec![Value::Int(IntegerValue::from_i64(at))], int64.clone());
+    let plane = || list_of((0..20).map(row).collect(), row_type.clone());
+    let cubes = boxed_value(list_of((0..20).map(|_| plane()).collect(), plane_type));
+    let probe = |at_once: i64| {
+        super::aura_direct_element_path_promote(
+            cubes,
+            "[i].[i]".as_ptr(),
+            7,
+            [3i64, 4].as_ptr(),
+            2,
+            3,
+            9,
+            at_once,
+        )
+    };
+    let access = |header: &OpaqueValue| header.list_access.load(Ordering::Relaxed);
+    let room = |header: &OpaqueValue| header.list_capacity.load(Ordering::Relaxed);
+    let boxes = DirectListAccess::Boxes as u32;
+    // One miss doesn't pay for a move of twenty elements.
+    probe(0);
+    assert_ne!(access(unsafe { &*cubes }), boxes);
+    // The second time nothing is left to move, but a read took back the
+    // room of the lists, which the loop needs again.
+    for _ in 0..2 {
+        probe(1);
+        let outer = unsafe { &*cubes };
+        assert_eq!(access(outer), boxes);
+        assert!(room(outer) > 0);
+        let Value::Vec(VecValue {
+            elements: ListElements::Boxes(planes),
+            ..
+        }) = (unsafe { &*outer.value.get() })
+        else {
+            panic!("the planes are in boxes");
+        };
+        let plane = unsafe { &*planes[3].as_ptr() };
+        assert_eq!(access(plane), boxes);
+        assert!(room(plane) > 0);
+        let Value::Vec(VecValue {
+            elements: ListElements::Boxes(rows),
+            ..
+        }) = (unsafe { &*plane.value.get() })
+        else {
+            panic!("the rows are in boxes");
+        };
+        assert!(room(unsafe { &*rows[4].as_ptr() }) > 0);
+        // A plane the path does not reach stays as it was.
+        assert_ne!(access(unsafe { &*planes[5].as_ptr() }), boxes);
+        // A read of the whole list takes its room back.
+        unsafe { value_ref(cubes) };
+    }
+    unsafe { super::aura_direct_release_value(cubes) };
 }
 
 #[test]
@@ -26723,7 +26838,7 @@ fn adr0061_direct_element_path_helpers_read_and_write_inside_elements() {
             Type::named("str"),
         ])),
         elements: vec![Value::Tuple(TupleValue {
-            element_types: vec![Type::named("int64"), Type::named("str")],
+            element_types: vec![Type::named("int64"), Type::named("str")].into(),
             elements: vec![
                 Value::Int(IntegerValue::from_i64(1)),
                 Value::String("one".to_string().into()),
@@ -26967,7 +27082,7 @@ fn adr0061_direct_element_paths_keep_collection_field_and_tuple_storage() {
         fields: BTreeMap::from([(
             "pairs".to_string(),
             Value::Tuple(TupleValue {
-                element_types: vec![list_type.clone(), list_type],
+                element_types: vec![list_type.clone(), list_type].into(),
                 elements: vec![
                     Value::Vec(VecValue {
                         element_type: crate::runtime_value::SharedType::from(Type::named("int64")),
@@ -32075,7 +32190,7 @@ fn direct_retags_skip_values_that_already_have_the_shape() {
     assert!(changes(&map, &named("list", vec![int64()])));
     let tuple = Value::Tuple(TupleValue {
         elements: vec![Value::Bool(true), Value::Bool(false)],
-        element_types: vec![Type::named("bool"), Type::named("bool")],
+        element_types: vec![Type::named("bool"), Type::named("bool")].into(),
     });
     let pair = |ty: Type| Type::Tuple(vec![ty.clone(), ty]);
     assert!(!changes(&tuple, &pair(Type::named("bool"))));
@@ -39596,6 +39711,30 @@ fn a_confined_text_word_read_distinguishes_fallback_from_miss_and_any_integer() 
 }
 
 #[test]
+fn a_confined_text_word_read_answers_for_words_of_any_spelling() {
+    // Few words, packed or not, and enough for a table in parts.
+    for count in [3_i64, 12, 5000] {
+        for ending in ["", "-longer-than-one-word", "-λ"] {
+            let map = super::aura_direct_map_empty();
+            let read = |bytes: &[u8]| unsafe { super::confined_text_word(map, bytes) };
+            let word = |i: i64| format!("{:x}q{ending}", i * 48271 % 1_000_003);
+            for i in 0..count {
+                let key = word(i);
+                super::aura_direct_map_set_index_int64_view(map, key.as_ptr(), key.len(), i);
+            }
+            for i in 0..count {
+                assert_eq!(read(word(i).as_bytes()), Some(Some(i)));
+            }
+            assert_eq!(read(b"missing"), Some(None));
+            assert_eq!(read(b""), Some(None));
+            // Bytes that are no text take the general lookup, which says so.
+            assert_eq!(read(&[255]), None);
+            unsafe { release_value(map) };
+        }
+    }
+}
+
+#[test]
 fn a_string_map_payload_copies_short_heap_text_into_its_result_box() {
     use crate::text::Text;
     super::GENERAL_LOOKUP_COPIES.set(0);
@@ -39700,7 +39839,8 @@ fn the_elements_of_a_tuple_in_a_dict_are_read_and_written_where_they_lie() {
             Type::named("int64"),
             Type::named("float64"),
             Type::named("bool"),
-        ],
+        ]
+        .into(),
         elements: vec![
             Value::Int(IntegerValue::from_i64(7)),
             Value::Float(1.5),
@@ -39915,4 +40055,25 @@ fn a_tuple_key_passed_as_words_is_stored_and_its_entry_read_in_place() {
             }
         }
     }
+}
+
+#[test]
+fn a_text_grows_in_its_box_slot() {
+    let mut slot = super::ElementBox::new(Value::String("ab".into()));
+    let boxed = slot.as_ptr();
+    let append = |slot: &mut super::ElementBox, text: &str| {
+        // SAFETY: the slot is filled and confined to this thread.
+        unsafe { super::aura_direct_str_slot_append(slot, text.as_ptr(), text.len(), 0) };
+    };
+    append(&mut slot, "cd");
+    assert_eq!(slot.value(), &Value::String("abcd".into()));
+    assert_eq!(slot.as_ptr(), boxed);
+    // Bytes of the text itself are read before it grows.
+    let own = match slot.value() {
+        Value::String(text) => (text.as_str().as_ptr(), text.len()),
+        _ => unreachable!(),
+    };
+    // SAFETY: as above, and the words are those of the text.
+    unsafe { super::aura_direct_str_slot_append(&mut slot, own.0, own.1, 0) };
+    assert_eq!(slot.value(), &Value::String("abcdabcd".into()));
 }

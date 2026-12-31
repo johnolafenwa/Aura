@@ -1,0 +1,8 @@
+def add(tables: mut list[Array[float64]], row: Array[float64]):
+    tables[0][1, :] += row
+
+def main():
+    mut tables = [Array[float64].zeros([2, 3])]
+    add(tables, Array[float64].full([3], 2.0))
+    print(tables[0][1, 2])
+    add(tables, Array[float64].full([2], 2.0))

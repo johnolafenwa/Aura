@@ -1,0 +1,4 @@
+[Row(cells=[Cell(n=13), Cell(n=14)], widths=[3]), Row(cells=[Cell(n=15)], widths=[])]
+Table(count=42, limits={a: 13}, names=[a, n13, n14, n15], rows=[Row(cells=[Cell(n=13), Cell(n=14)], widths=[3, 13, 14]), Row(cells=[Cell(n=15)], widths=[15])])
+[Row(cells=[Cell(n=73), Cell(n=20)], widths=[1, 1, 1]), Row(cells=[Cell(n=45)], widths=[1])]
+Table(count=0, limits={a: 10}, names=[a, e, e, e], rows=[Row(cells=[Cell(n=2), Cell(n=4)], widths=[3]), Row(cells=[Cell(n=7)], widths=[])])

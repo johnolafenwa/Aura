@@ -177,21 +177,36 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
     // These lends need the hosted runtime's boxes.
     if crate::freestanding_mode::freestanding_check_target().is_none() {
         row_loops::hold_rows(&mut module);
+        entry_forms::state_entry_reads(&mut module);
+        entry_boxes::hold_entries(&mut module);
+        opened_elements::open_elements(&mut module);
+        view_locals::hold_views(&mut module);
         nested_reads::borrow_nested_reads(&mut module);
         inline_lends::lend_inline_objects(&mut module);
     }
+    lane_checks::check_lanes_once(&mut module);
     Ok(module)
 }
 
+#[path = "native_codegen_entry_boxes.rs"]
+mod entry_boxes;
+#[path = "native_codegen_entry_forms.rs"]
+mod entry_forms;
 #[path = "native_codegen_index_choices.rs"]
 mod index_choices;
 
 #[path = "native_codegen_constant_reads.rs"]
 mod constant_reads;
+#[path = "native_codegen_lane_checks.rs"]
+mod lane_checks;
+#[path = "native_codegen_opened_elements.rs"]
+mod opened_elements;
 #[path = "native_codegen_peeled_loops.rs"]
 mod peeled_loops;
 #[path = "native_codegen_row_loops.rs"]
 mod row_loops;
+#[path = "native_codegen_view_locals.rs"]
+mod view_locals;
 
 #[path = "native_codegen_nonnegative.rs"]
 mod nonnegative;
@@ -994,6 +1009,11 @@ fn bind_member_call_args(
     op: RuntimeOp,
     args: &[MirArg],
 ) -> std::result::Result<std::borrow::Cow<'_, [MirArg]>, String> {
+    // The marks of a lane test and of the accesses it covers name no
+    // parameter.
+    if lane_checks::is_marked(args) {
+        return Ok(std::borrow::Cow::Borrowed(args));
+    }
     match crate::mir::bind_runtime_op_args(op, args) {
         Ok(None) => Ok(std::borrow::Cow::Borrowed(args)),
         Ok(Some(bound)) => Ok(std::borrow::Cow::Owned(bound)),
@@ -3732,6 +3752,18 @@ impl<'a> NativeCodegen<'a> {
                             .is_none_or(|param| param.passing == MirReceiverKind::BorrowMut),
                     }
             },
+            |root| {
+                let passing = match root {
+                    "self" => function.receiver,
+                    _ => function
+                        .params
+                        .iter()
+                        .find(|param| param.name == root)
+                        .map(|param| param.passing),
+                };
+                !dev && !explicit_locals.loans.contains(root)
+                    && passing == Some(MirReceiverKind::Borrow)
+            },
             &list_snapshots::FieldListRules {
                 lend_temps: &field_lend_temps,
                 candidate: &|place, temp| {
@@ -4004,6 +4036,7 @@ impl<'a> NativeCodegen<'a> {
             lookup_word_found: None,
             emptied_store_root: None,
             str_append_root: None,
+            append_reads: str_places::AppendReads::new(),
             appended_slice: false,
             owned_string_receiver: None,
             owned_clone_receiver: None,
@@ -4014,6 +4047,8 @@ impl<'a> NativeCodegen<'a> {
             read_only_field_lends: classes::read_only_field_lends(function, &field_lend_temps),
             element_field_reads: elements::field_lends_only_read(function, &field_lend_temps),
             element_field_copies: HashMap::new(),
+            view_local_copies: HashMap::new(),
+            entry_field_loans: HashMap::new(),
             field_lend_temps,
             field_lends: HashMap::new(),
             record_lends: HashMap::new(),
@@ -4033,6 +4068,7 @@ impl<'a> NativeCodegen<'a> {
             split_part_done: HashSet::new(),
             split_part_locals: HashSet::new(),
             push_entry_loans: element_loans::push_entry_loans(function),
+            held_entry_loans: entry_boxes::held_entry_loans(function),
             field_entry_loans: element_loans::field_entry_loans(function),
             fused_entry_probes,
             pending_try_read: None,
@@ -5982,6 +6018,9 @@ struct FunctionCompiler<'a> {
     /// The `str` root that the current instruction appends to, as
     /// [`str_append_root`] finds it.
     str_append_root: Option<String>,
+    /// The reads of a `str` left out because the text is only appended to
+    /// (see `str_places`).
+    append_reads: str_places::AppendReads,
     /// The next instruction moves the current slice into a collection.
     appended_slice: bool,
     /// The string whose box the current instruction can take over.
@@ -6018,6 +6057,12 @@ struct FunctionCompiler<'a> {
     /// The lends in progress of a lent element's field that read it where
     /// it lies, each with the copy its runtime path made, or null.
     element_field_copies: HashMap<String, Var>,
+    /// The copy each view local holds, or null where it holds the viewed
+    /// place's own box. See `view_locals`.
+    view_local_copies: HashMap<String, Var>,
+    /// The place in a followed loan of a dict entry's instance each reborrow
+    /// of a field in a box names. See `element_loans::entry_field`.
+    entry_field_loans: HashMap<String, String>,
     /// The field lends in progress that lent a box as it is, by temporary.
     field_lends: HashMap<String, classes::FieldLend>,
     /// The lends of a plain record to a method call in progress that read
@@ -6059,6 +6104,9 @@ struct FunctionCompiler<'a> {
     /// The element loans the function names only through their fields, with
     /// the places it names (see `element_loans::field_entry_loans`).
     field_entry_loans: HashMap<String, HashSet<String>>,
+    /// The loans of dict entries whose values locals hold (see
+    /// `entry_boxes::hold_entries`).
+    held_entry_loans: HashSet<String>,
     /// The `contains_key` tests whose entry loan shares their probe, and
     /// the probes those tests made, by loan.
     fused_entry_probes: HashMap<String, element_loans::FusedEntryProbe>,
@@ -7384,6 +7432,10 @@ impl<'a> FunctionCompiler<'a> {
             if self.compile_split_part_step(&block.label, instruction_index)? {
                 continue;
             }
+            if let Some(covered) = self.compile_str_place_append(block, instruction_index)? {
+                skipped = covered - 1;
+                continue;
+            }
             if self.freestanding.is_some() && self.compile_scale_offset(block, instruction_index)? {
                 skipped = 3;
                 continue;
@@ -8407,6 +8459,8 @@ impl<'a> FunctionCompiler<'a> {
             // that only borrows, such as a call dispatched on a boxed
             // generic receiver, adds none.
             Instruction::IndexInRange { .. } | Instruction::Retain { .. } => {}
+            Instruction::ReadLoan { target, loan } if self.fill_view_local(target, loan)? => {}
+            Instruction::Release { place } if self.end_view_local(place)? => {}
             Instruction::Assign { target, value }
                 if self.compile_key_loop_assign(target, value)? => {}
             Instruction::Assign { target, value }
@@ -8484,6 +8538,12 @@ impl<'a> FunctionCompiler<'a> {
                 if !self.keep_spare_list(place)? {
                     self.release_root(place)?;
                 }
+            }
+            Instruction::Lend { place, temp, .. } if entry_boxes::is_entry_local(temp) => {
+                self.open_entry(place, temp)?;
+            }
+            Instruction::EndLend { temp, .. } if entry_boxes::is_entry_local(temp) => {
+                self.close_entry(temp)?;
             }
             // A list in a lent element that the lend only reads is read where
             // it lies.
@@ -8770,6 +8830,10 @@ impl<'a> FunctionCompiler<'a> {
                 }
                 self.view_places.insert(loan.clone(), source);
                 self.begin_native_field_loan(loan, parent, projection)?;
+                let place = format!("{parent}.{projection}");
+                if self.entry_field(&place)?.is_some() {
+                    self.entry_field_loans.insert(loan.clone(), place);
+                }
             }
             Instruction::ReadLoan { target, loan } => {
                 self.mark_emptied_store_root(target);
@@ -8804,7 +8868,9 @@ impl<'a> FunctionCompiler<'a> {
                     }
                 } else if self.lent_payloads.contains(target.as_str()) {
                     self.read_lent_union_payload(target, loan)?;
-                } else if !self.read_native_loan(target, loan)? {
+                } else if !self.read_native_loan(target, loan)?
+                    && !self.read_native_text(target, loan)?
+                {
                     let loaded = self.load_place(loan)?;
                     let target_ty = self.type_of_place(target)?;
                     let loaded = self.coerce_value(loaded, &target_ty)?;
@@ -8812,7 +8878,10 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
             Instruction::WriteLoan { loan, value } => {
-                if !self.write_native_loan(loan, value)? && !self.write_native_slot(loan, value)? {
+                if !self.write_native_loan(loan, value)?
+                    && !self.write_native_slot(loan, value)?
+                    && !self.write_native_text(loan, value)?
+                {
                     let target_ty = self.type_of_place(loan)?;
                     let compiled = self.compile_rvalue_for_target(value, &target_ty)?;
                     let coerced = self.coerce_value(compiled, &target_ty)?;
@@ -8839,6 +8908,10 @@ impl<'a> FunctionCompiler<'a> {
                     let key = self.builder.use_var(variable);
                     self.release_opaque_handle(key);
                 }
+            }
+            Instruction::Assign { target, value } if lane_checks::tested_lane(value).is_some() => {
+                let access = lane_checks::tested_lane(value).expect("checked above");
+                self.compile_tested_lane(target, &access)?;
             }
             Instruction::Assign { target, value }
                 if row_loops::is_row_local(target) && row_loops::row_find(value).is_some() =>
@@ -15068,6 +15141,35 @@ impl<'a> FunctionCompiler<'a> {
         self.coerce_value(taken, &ty)
     }
 
+    /// Walks to the entry `loan` selects and moves its value into a box, as
+    /// `aura_direct_entry_open` does for an entry a probe found.
+    fn walk_to_entry(&mut self, loan: &str) -> std::result::Result<Val, String> {
+        let resolved = self.resolve_view_place(loan)?;
+        let [alternative] = resolved.alternatives.as_slice() else {
+            return Err(format!(
+                "direct backend held the entry of loan `{loan}` with more than one alternative"
+            ));
+        };
+        let elements = alternative.elements.clone();
+        let (collection, projection) = self.load_element_path_root(&alternative.place.clone())?;
+        let path = self.element_path_operands(&projection, &elements)?;
+        Ok(self
+            .builder
+            .call(
+                self.runtime[RuntimeFn::ElementPathOpen],
+                &[
+                    collection.values[0],
+                    path.path_ptr,
+                    path.path_len,
+                    path.selectors_ptr,
+                    path.count,
+                    path.line,
+                    path.column,
+                ],
+            )
+            .results[0])
+    }
+
     /// `xs.append(x)` of a scalar through an element or entry loan, as the
     /// four instructions `Lend`, the push on the lent temporary, `EndLend`,
     /// and the push's unit result's `Eval` lower it: one runtime call
@@ -15830,7 +15932,7 @@ impl<'a> FunctionCompiler<'a> {
                 if checked && self.check_field_list_index(loan, alternative)? {
                     return Ok(());
                 }
-                return self.emit_element_path_probe(loan, false);
+                return self.emit_element_path_probe(loan, None);
             }
         }
         let baseline = self.layout_scratch.clone();
@@ -15860,7 +15962,7 @@ impl<'a> FunctionCompiler<'a> {
 
             self.builder.switch_to_block(slow_block);
             self.builder.seal_block(slow_block);
-            self.emit_element_path_probe(loan, false)?;
+            self.emit_element_path_probe(loan, None)?;
             self.builder.jump(join_block, &[]);
 
             self.builder.switch_to_block(join_block);
@@ -15903,7 +16005,7 @@ impl<'a> FunctionCompiler<'a> {
 
         self.builder.switch_to_block(slow_block);
         self.builder.seal_block(slow_block);
-        self.emit_element_path_probe(loan, false)?;
+        self.emit_element_path_probe(loan, None)?;
         self.builder.jump(join_block, &[]);
 
         self.builder.switch_to_block(join_block);
@@ -17902,6 +18004,23 @@ impl<'a> FunctionCompiler<'a> {
 
         self.builder.switch_to_block(slow_block);
         self.builder.seal_block(slow_block);
+        let bits = self.emit_scalar_list_read_call(list, index, kind, line, column)?;
+        self.builder.jump(join_block, &[bits]);
+
+        self.builder.switch_to_block(join_block);
+        self.builder.seal_block(join_block);
+        Ok(self.builder.block_params(join_block)[0])
+    }
+
+    /// [`Self::emit_scalar_list_read`] by the runtime call alone.
+    fn emit_scalar_list_read_call(
+        &mut self,
+        list: Val,
+        index: Val,
+        kind: ScalarElement,
+        line: Val,
+        column: Val,
+    ) -> std::result::Result<Val, String> {
         let normalized = self.emit_vec_index_failure_guard(list, index, line, column)?;
         let kind = self
             .builder
@@ -17910,12 +18029,7 @@ impl<'a> FunctionCompiler<'a> {
             self.runtime[RuntimeFn::VecIndexScalar],
             &[list, normalized, kind],
         );
-        let bits = inst.results[0];
-        self.builder.jump(join_block, &[bits]);
-
-        self.builder.switch_to_block(join_block);
-        self.builder.seal_block(join_block);
-        Ok(self.builder.block_params(join_block)[0])
+        Ok(inst.results[0])
     }
 
     /// Lends element `index` of `list`, a list of handles: the element's
@@ -22169,6 +22283,11 @@ impl<'a> FunctionCompiler<'a> {
                         });
                     }
                 }
+                if wide_numbers::signed(&object.ty).is_some() {
+                    let right = self.load_operand_for_target(&argument.value, &target)?;
+                    let right = self.coerce_value(right, &target)?;
+                    return self.wide_width_method(op, &object, &right);
+                }
                 let left = self.ensure_opaque(object)?;
                 let right = self.load_operand_as_opaque_direct(&argument.value, &target)?;
                 let mut words = vec![left.values[0], right.values[0]];
@@ -22425,7 +22544,7 @@ impl<'a> FunctionCompiler<'a> {
                         ty: DirectType::Scalar(int64),
                     });
                 }
-                ListOp::IndexScalar(_) | ListOp::IndexScalarUnchecked(_) => {
+                ListOp::Index | ListOp::IndexScalar(_) | ListOp::IndexScalarUnchecked(_) => {
                     self.publish_stack(stack, list)
                 }
                 _ => {}
@@ -22615,6 +22734,17 @@ impl<'a> FunctionCompiler<'a> {
             | ListOp::IndexScalar(_)
             | ListOp::IndexUnchecked
             | ListOp::IndexScalarUnchecked(_) => {
+                if let Some(test) = lane_checks::lane_test(mir_args) {
+                    let kind = ScalarElement::of(&element_ty)
+                        .ok_or_else(|| format!("a lane test of a list of `{element_ty}`"))?;
+                    let sink = receiver_place
+                        .and_then(|place| self.mutable_param_indices.get(place))
+                        .copied();
+                    let holds = self.emit_lane_test(list, &test, kind, sink)?;
+                    let zero = self.builder.iconst(types::I64, 0);
+                    let word = self.builder.uextend(types::I64, holds);
+                    return Ok(self.boolean_from_icmp(IntCC::NotEqual, word, zero));
+                }
                 let index = self.load_word(args[0], int64, false)?;
                 let line = self.load_word(args[1], int32, false)?;
                 let column = self.load_word(args[2], int32, false)?;
@@ -22638,8 +22768,11 @@ impl<'a> FunctionCompiler<'a> {
                     };
                 if let ListOp::IndexScalar(kind) | ListOp::IndexScalarUnchecked(kind) = op {
                     // A scalar element comes back as raw bits, with no box.
-                    let bits =
-                        self.emit_scalar_list_read(list, index, kind, proven, line, column)?;
+                    let bits = if lane_checks::is_missed(mir_args) {
+                        self.emit_scalar_list_read_call(list, index, kind, line, column)?
+                    } else {
+                        self.emit_scalar_list_read(list, index, kind, proven, line, column)?
+                    };
                     let value = if kind.is_float() {
                         self.builder.bitcast(types::F64, bits)
                     } else {
@@ -22731,7 +22864,11 @@ impl<'a> FunctionCompiler<'a> {
                 let mut words = vec![list, index, bits, line, column];
                 self.push_runtime_call_words(call, &mut words);
                 let proven = crate::mir::checks::is_proved_store(mir_args);
-                self.emit_scalar_list_write(list, index, bits, kind, proven, function, &words);
+                if lane_checks::is_missed(mir_args) {
+                    self.builder.call(function, &words);
+                } else {
+                    self.emit_scalar_list_write(list, index, bits, kind, proven, function, &words);
+                }
                 self.store_receiver_back(receiver_place, &object)?;
                 Ok(unit_value(&mut *self.builder))
             }
@@ -22847,7 +22984,7 @@ impl<'a> FunctionCompiler<'a> {
     /// Whether `dict[key]` is read from the entry a probe finds: a value
     /// that is a record of numbers, or an `int64` under a tuple key.
     fn finds_entry_slot(
-        &self,
+        &mut self,
         key: &Operand,
         value: &DirectType,
     ) -> std::result::Result<bool, String> {
@@ -23257,15 +23394,20 @@ impl<'a> FunctionCompiler<'a> {
             DictOp::SetIndex if self.is_tuple_key(&args[0].value)? => {
                 // The words are looked up where they lie, and boxed only
                 // for a new entry.
-                let value = self.load_operand_as_opaque_direct(&args[1].value, &value_direct_ty)?;
-                let value = self.transfer_owned_opaque_value(&value);
+                let (store, value) = if value_direct_ty == DirectType::Scalar(ScalarKind::Int64) {
+                    let value = self.load_word(args[1], ScalarKind::Int64, true)?;
+                    (RuntimeFn::MapSetIndexInt64Words, value)
+                } else {
+                    let value =
+                        self.load_operand_as_opaque_direct(&args[1].value, &value_direct_ty)?;
+                    let value = self.transfer_owned_opaque_value(&value);
+                    (RuntimeFn::MapSetIndexWords, value)
+                };
                 let [key, count, kinds] = self
                     .tuple_key_words(&args[0].value)?
                     .ok_or("direct backend found no words for a dict key")?;
-                self.builder.call(
-                    self.runtime[RuntimeFn::MapSetIndexWords],
-                    &[map, key, count, kinds, value],
-                );
+                self.builder
+                    .call(self.runtime[store], &[map, key, count, kinds, value]);
                 self.store_receiver_back(receiver_place, &object)?;
                 Ok(unit_value(&mut *self.builder))
             }
@@ -23442,6 +23584,18 @@ impl<'a> FunctionCompiler<'a> {
                     values: self.runtime_call_results(function, &[set, value.values[0]]),
                     ty: DirectType::Scalar(ScalarKind::Bool),
                 })
+            }
+            SetOp::Add if self.is_words_element(&args[0].value, &element_direct_ty)? => {
+                // A value is made only for a new element.
+                let [key, count, kinds] = self
+                    .tuple_key_words(&args[0].value)?
+                    .ok_or("direct backend found no words for a set element")?;
+                self.builder.call(
+                    self.runtime[RuntimeFn::SetInsertWords],
+                    &[set, key, count, kinds],
+                );
+                self.store_receiver_back(receiver_place, &object)?;
+                Ok(unit_value(&mut *self.builder))
             }
             SetOp::Add => {
                 let value =
@@ -29077,6 +29231,8 @@ mod rows;
 mod shadow_reads;
 #[path = "native_codegen_str_chains.rs"]
 mod str_chains;
+#[path = "native_codegen_str_places.rs"]
+mod str_places;
 
 #[path = "native_codegen_fixed_arrays.rs"]
 mod fixed_arrays;

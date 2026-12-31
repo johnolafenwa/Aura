@@ -1,0 +1,15 @@
+class Data:
+    flat: list[float64]
+    names: list[list[str]]
+
+def total(d: Data, n: int64) -> float64:
+    mut t = 0.0
+    view flat = d.flat
+    for i in range(n):
+        t += flat[i]
+    return t
+
+def main():
+    d = Data([1.0, 2.0], [["a"]])
+    print(total(d, 2))
+    print(total(d, 3))

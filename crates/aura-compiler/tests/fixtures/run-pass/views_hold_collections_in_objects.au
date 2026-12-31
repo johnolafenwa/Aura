@@ -1,0 +1,178 @@
+# Reads through views of collections in objects, lists, dictionaries, tuples
+# and enums, in loops and behind early exits, and writes once a view ended.
+enum Shape:
+    Poly(points: list[float64], name: str)
+    Nothing
+
+class Inner:
+    name: str
+    tags: list[str]
+    counts: dict[str, int64]
+
+class Job:
+    id: int64
+    inner: Inner
+    seen: set[int64]
+
+class Data:
+    flat: list[float64]
+    rows: list[list[float64]]
+    names: list[list[str]]
+    pairs: list[list[(int64, float64)]]
+    table: dict[str, list[float64]]
+    both: (list[float64], int64)
+    jobs: list[Job]
+    by_name: dict[str, Job]
+    shapes: list[Shape]
+
+def make() -> Data:
+    mut jobs: list[Job] = []
+    mut by_name: dict[str, Job] = {}
+    for i in range(6):
+        jobs.append(Job(i, Inner(f"job-{i}", [f"t{i}", "shared"], {"a": i, "b": i * i}), {i, i + 10}))
+        by_name[f"k{i}"] = Job(i * 2, Inner(f"named-{i}", [f"n{i}"], {"c": i}), {i})
+    return Data(
+        [1.0, 2.0, 3.0, 4.0],
+        [[1.0, 2.0], [3.0, 4.0, 5.0]],
+        [["x"], ["left", "right", "a much longer name than fits in a word"]],
+        [[], [(1, 1.5), (2, 2.5)]],
+        {"a": [1.0], "b": [5.0, 6.0]},
+        ([7.0, 8.0, 9.0], 3),
+        jobs,
+        by_name,
+        [Shape.Poly([1.0, 2.0], "line"), Shape.Nothing],
+    )
+
+def sums(d: Data) -> float64:
+    mut total = 0.0
+    view flat = d.flat
+    for i in range(flat.len()):
+        total += flat[i]
+    view row = d.rows[1]
+    for i in range(row.len()):
+        total += row[i] * 10.0
+    view entry = d.table["b"]
+    for i in range(entry.len()):
+        total += entry[i] * 100.0
+    view first = d.both[0]
+    for i in range(first.len()):
+        total += first[i] * 1000.0
+    return total
+
+def direct(d: Data) -> float64:
+    mut total = 0.0
+    for i in range(2):
+        total += d.table["b"][i] + d.both[0][i] + d.pairs[1][i][1]
+    return total
+
+def find(d: Data, wanted: str) -> int64:
+    for r in range(d.names.len()):
+        view names = d.names[r]
+        for i in range(names.len()):
+            if names[i] == wanted:
+                return r * 10 + i
+            if names[i].len() == 0:
+                break
+    return -1
+
+def tags(d: Data) -> str:
+    mut out = ""
+    for i in range(d.jobs.len()):
+        view tags = d.jobs[i].inner.tags
+        if i == 2:
+            continue
+        out += tags[0] + "," + tags[tags.len() - 1] + ";"
+        out += d.jobs[i].inner.name + d.jobs[i].inner.tags[1]
+    return out
+
+def lengths(d: Data) -> int64:
+    mut total = 0
+    for i in range(d.jobs.len()):
+        total += d.jobs[i].inner.name.len() + d.jobs[i].inner.tags[0].len()
+        total += d.jobs[i].inner.counts["b"]
+        if i + 10 in d.jobs[i].seen:
+            total += 1000
+    return total
+
+def entries(d: Data, key: str) -> int64:
+    view job = d.by_name[key]
+    mut total = job.id + job.inner.name.len()
+    view tags = job.inner.tags
+    for i in range(3):
+        total += tags[0].len() + job.inner.counts["c"]
+    return total + d.by_name[key].id + d.by_name[key].inner.name.len()
+
+def built_key(d: Data, i: int64) -> int64:
+    return d.by_name[f"k{i}"].id + d.by_name[f"k{i}"].inner.tags[0].len()
+
+def shapes(d: Data) -> float64:
+    mut total = 0.0
+    for i in range(d.shapes.len()):
+        match d.shapes[i]:
+            case Poly(points, name):
+                for k in range(points.len()):
+                    total += points[k]
+                total += name.len().to_float()
+            case Nothing:
+                total += 0.5
+    return total
+
+def change(d: mut Data):
+    mut last = 0.0
+    if d.flat.len() > 0:
+        view flat = d.flat
+        for i in range(flat.len()):
+            last = flat[i]
+    d.flat.append(last + 1.0)
+    d.flat[0] = 50.0
+    mut size = 0
+    if true:
+        view names = d.names[1]
+        size = names.len() + names[0].len()
+    d.names[1].append(f"new-{size}")
+    d.names.append(["row"])
+    d.table["b"].append(last)
+    d.by_name["k1"] = Job(99, Inner("other", ["z"], {"c": 4}), {1})
+    d.jobs[0].inner.tags[0] = "changed"
+
+SHARED: list[str] = ["one", "two", "three"]
+
+def constant() -> int64:
+    names = SHARED
+    mut total = 0
+    for i in range(names.len()):
+        total += names[i].len()
+    return total
+
+def generic[T](rows: list[list[T]], at: int64) -> int64:
+    mut total = 0
+    view row = rows[at]
+    for i in range(row.len()):
+        total += row.len() + i
+    return total
+
+def main():
+    mut d = make()
+    kept = d.names.copy()
+    for round in range(2):
+        print(sums(d))
+        print(direct(d))
+        print(find(d, "right"))
+        print(find(d, "a much longer name than fits in a word"))
+        print(find(d, "no"))
+        print(tags(d))
+        print(lengths(d))
+        print(entries(d, "k1"))
+        print(entries(d, "k5"))
+        print(built_key(d, 1))
+        print(built_key(d, 3))
+        print(shapes(d))
+        print(constant())
+        print(generic(d.names, 1))
+        print(generic(d.rows, 0))
+        change(d)
+    print(d.flat)
+    print(d.names[1])
+    print(d.table["b"])
+    print(d.jobs[0].inner.tags)
+    print(kept)

@@ -1,0 +1,6 @@
+error[AU4003]: dict key `b` was not present
+ --> crates/aura-compiler/tests/fixtures/run-fail/field_of_a_missing_entry.au:6:17
+  |
+6 |     return jobs[key].id
+  |                 ^
+  = note: Aura call chain (innermost first): identify at 5:1 -> main at 8:1

@@ -1,0 +1,63 @@
+# Collections in Objects
+
+A second round on objects inside objects. The first is
+[Nested objects](2026-12-31-nested-objects.md). See
+[ADR-0426](../architecture_docs/decisions/0426-collections-in-objects-are-read-where-they-lie.md).
+
+It started from ten programs that nobody had tuned the compiler for. The speed
+work of the week had helped them about half as much as the programs of the
+suite. The profile showed one general cause, not ten: a list, text or Array
+that lies in an object was copied or counted for each access.
+
+## Measurements
+
+On a shared x86-64 Linux host. "Before" is the second speed branch.
+
+| Access | Before | After |
+|---|---:|---:|
+| `rows[i]`, a view of a list in an object | 75 to 129 ns | 1.6 ns |
+| The same for a list in a dictionary | 575 to 716 ns | 1.9 ns |
+| `items[i].name.len()` | 240 to 577 ns | 7 ns |
+| `jobs[i].inner.name.len()` | 1,000 ns | 50 ns |
+| `d["k"].id` | 260 ns | 26 ns |
+| `children[i].method(point, x)` | 321 ns | 7 ns |
+| `self.table[7, :] += row`, 10,000 rows | 214 us | 0.7 us |
+| The same in a list or a dictionary | 200 to 310 us | 0.9 to 1.4 us |
+
+The fresh programs, in seconds of processor time, best of three runs with other
+work on the machine:
+
+| Program | Before | After | Rust |
+|---|---:|---:|---:|
+| Gradient boosted stumps | 0.484 | 0.294 | 0.190 |
+| Quadtree neighbours | 2.045 | 0.838 | 0.191 |
+| Spelling corrector | 0.827 | 0.710 | 0.215 |
+| Payroll run | 0.456 | 0.404 | 0.151 |
+| Plan graph executor | 0.787 | 0.631 | 0.220 |
+| Shard placement planner | 0.572 | 0.571 | 0.132 |
+| Filtered cosine top k | 0.594 | 0.581 | 0.189 |
+| HTTP request head parser | 1.113 | 1.180 | 0.150 |
+| Pratt parser | 0.502 | 0.551 | 0.186 |
+
+The last two run the same number of instructions as before, so the difference
+is noise. The spelling corrector was 10 to 20% slower on the second speed branch
+than in 0.19.0. The new text table of a dictionary makes a found word faster and
+a missing word about 5 ns slower, and nearly all words this program looks up
+are missing. A shorter lookup path takes back part of it.
+
+## Defects Found
+
+- `table[1, :] += row` moved a local `row`, so a second use passed `aura check`
+  and failed to build. Also in 0.19.0.
+- `tables[0][1, :] += row` failed in `aura run`, for an Array in a list element
+  or a dictionary entry. Also in 0.19.0.
+- A debug build of the compiler stopped at `d.pair[0][i]` where the tuple holds
+  a list.
+
+## Left
+
+- `d.pair[0][i]` without a view takes 300 to 400 ns, and `d.table["b"][i]`
+  about 100 ns.
+- The first reads of a list of objects that hold text take 100 to 160 ns each.
+- Arithmetic on short Array rows takes 0.5 to 1 us for each row, in objects and
+  in locals alike. Most of it is the call and the new Array.

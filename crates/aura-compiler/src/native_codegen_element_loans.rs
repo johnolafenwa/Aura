@@ -58,6 +58,7 @@ use super::classes::{receives_lent_field, ClassSlot, FieldLend, SlotKind};
 use super::inline_lends::is_inline_lend_temp;
 use super::nested_reads::is_held_temp;
 use super::plain::{place_leaves, PlainLeaf, PlainRecord};
+use super::view_locals::is_view_local;
 use super::*;
 use crate::mir::{instruction_place_mentions, terminator_place_mentions};
 
@@ -75,6 +76,11 @@ pub(super) struct LoanUse {
     /// lent as it is.
     keeps: bool,
     mutable: bool,
+    /// Whether the loan may change its place and begins in a loop, as the
+    /// element of `for row in mut rows` does. The loop is to reach most of
+    /// the list, so the first loan that misses moves the elements into
+    /// boxes of their own, and looks again.
+    settles: bool,
     /// The loan a nested selection begins on.
     parent: Option<String>,
 }
@@ -344,6 +350,11 @@ pub(super) fn native_element_loans<'f>(
                 }
                 allowed_seen = true;
                 match instruction {
+                    // A view local reads the box in the loan's slot.
+                    Instruction::ReadLoan { target, .. } if is_view_local(target) => {
+                        lends.insert(loan.to_string());
+                        reads.insert(loan.to_string());
+                    }
                     Instruction::ReadLoan { .. } | Instruction::WriteLoan { .. } => {
                         accesses.insert(loan.to_string());
                         whole.insert(loan.to_string());
@@ -419,6 +430,18 @@ pub(super) fn native_element_loans<'f>(
             }
         }
     }
+    let repeated = repeated_blocks(function);
+    let in_loops = function
+        .blocks
+        .iter()
+        .filter(|block| repeated.contains(block.label.as_str()))
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match instruction {
+            Instruction::BeginElementLoan { loan, .. }
+            | Instruction::ReborrowElement { loan, .. } => Some(loan.as_str()),
+            _ => None,
+        })
+        .collect::<HashSet<_>>();
     let mut uses = sources
         .into_iter()
         .filter(|(loan, _)| !rejected.contains(loan))
@@ -438,6 +461,7 @@ pub(super) fn native_element_loans<'f>(
             let projects = projects.contains(&loan);
             let keeps = !replaced.contains(&loan);
             let parent = parents.get(&loan).cloned();
+            let settles = mutable && in_loops.contains(loan.as_str());
             (
                 loan,
                 LoanUse {
@@ -445,6 +469,7 @@ pub(super) fn native_element_loans<'f>(
                     projects,
                     keeps,
                     mutable,
+                    settles,
                     parent,
                 },
             )
@@ -482,6 +507,28 @@ pub(super) fn native_element_loans<'f>(
         }
     }
     (uses, lend_temps)
+}
+
+/// The labels of the blocks of `function` that lie on a cycle.
+fn repeated_blocks(function: &MirFunction) -> HashSet<&str> {
+    let nodes = function
+        .blocks
+        .iter()
+        .map(|block| (block.label.as_str(), ()))
+        .collect::<HashMap<_, _>>();
+    let edges = function
+        .blocks
+        .iter()
+        .map(|block| {
+            let next = direct_terminator_successors(&block.terminator);
+            (block.label.as_str(), next)
+        })
+        .collect::<HashMap<_, _>>();
+    super::list_snapshots::strongly_connected(&nodes, &edges)
+        .into_iter()
+        .filter(|part| part.len() > 1 || part.iter().any(|label| edges[label].contains(label)))
+        .flatten()
+        .collect()
 }
 
 /// Whether a lend to `temp` leaves what it lends in its place: a collection
@@ -529,6 +576,10 @@ fn selected_fields(function: &MirFunction) -> Vec<(&str, &str, bool)> {
                 Some(parent)
             }
             Instruction::EndLoan { loan } => Some(loan),
+            Instruction::ReadLoan { target, loan } if is_view_local(target) => {
+                selecting.insert(loan.as_str());
+                Some(loan)
+            }
             _ => None,
         };
         let mut mentions = Vec::new();
@@ -969,9 +1020,9 @@ fn passed_loans<'f>(
     passed.into_iter().map(|(loan, ..)| loan).collect()
 }
 
-/// Whether `instruction` calls a trait method on the loan `loan`, which
-/// lends the element's box to the implementation. Such a call names the loan as the receiver and as the receiver's
-/// place.
+/// Whether `instruction` calls a method on the loan `loan`, which lends the
+/// element's box to the method. Such a call names the loan as the receiver and
+/// as the receiver's place.
 fn dispatches_on_loan(instruction: &Instruction, loan: &str) -> bool {
     matches!(
         instruction,
@@ -981,6 +1032,10 @@ fn dispatches_on_loan(instruction: &Instruction, loan: &str) -> bool {
                     object: Operand::Place(object),
                     dispatch:
                         Some(MethodDispatch::Static { .. } | MethodDispatch::Candidates { .. }),
+                    ..
+                } | CallTarget::Member {
+                    object: Operand::Place(object),
+                    dispatch: Some(MethodDispatch::Static { .. }),
                     ..
                 },
                 ..
@@ -1334,6 +1389,9 @@ enum LoanTarget {
     /// address, which the loan only appends scalars to (see
     /// [`push_entry_loans`]).
     EntryList,
+    /// The value of a dict entry, at the address, which a local holds while
+    /// the loan lives (see `native_codegen_entry_boxes.rs`).
+    HeldEntry,
 }
 
 #[derive(Clone, Debug)]
@@ -1509,8 +1567,21 @@ impl FunctionCompiler<'_> {
         &mut self,
         loan: &str,
     ) -> std::result::Result<bool, String> {
-        let Some(usage) = self.native_loan_uses.get(loan).cloned() else {
-            return Ok(false);
+        let held = self.held_entry_loans.contains(loan);
+        let usage = if held {
+            LoanUse {
+                lends: true,
+                projects: false,
+                keeps: true,
+                mutable: true,
+                settles: false,
+                parent: None,
+            }
+        } else {
+            let Some(usage) = self.native_loan_uses.get(loan).cloned() else {
+                return Ok(false);
+            };
+            usage
         };
         let parent = match &usage.parent {
             Some(parent) => match self.native_loans.get(parent) {
@@ -1580,11 +1651,28 @@ impl FunctionCompiler<'_> {
         let address = self.declare_word_var();
         let slow_block = self.builder.create_block();
         let join_block = self.builder.create_block();
+        // Only a list of boxes, or a list of instances or lists that may
+        // become one, gains from counting the miss.
+        let promotes = !matches!(
+            target,
+            LoanTarget::Place(LoanPlace::Scalar(_) | LoanPlace::Record { .. })
+        );
+        // A loan that settles its list looks once more after it did.
+        let again = (promotes && usage.settles).then(|| {
+            let settled = self.declare_word_var();
+            let zero = self.builder.iconst(types::I64, 0);
+            self.builder.def_var(settled, zero);
+            let look_block = self.builder.create_block();
+            self.builder.jump(look_block, &[]);
+            self.builder.switch_to_block(look_block);
+            (settled, look_block)
+        });
         let list_box = self.load_loan_list(&list, slow_block)?;
         let index = self.builder.use_var(selector.variable);
         let place_address = match &target {
             LoanTarget::Place(LoanPlace::MapValue | LoanPlace::MapTuple | LoanPlace::Fields(_))
-            | LoanTarget::EntryList => {
+            | LoanTarget::EntryList
+            | LoanTarget::HeldEntry => {
                 return Err(format!(
                     "direct backend followed list loan `{loan}` to a dict entry"
                 ));
@@ -1679,13 +1767,24 @@ impl FunctionCompiler<'_> {
 
         self.builder.switch_to_block(slow_block);
         self.builder.seal_block(slow_block);
-        // Only a list of boxes, or a list of instances or lists that may
-        // become one, gains from counting the miss.
-        let promotes = !matches!(
-            target,
-            LoanTarget::Place(LoanPlace::Scalar(_) | LoanPlace::Record { .. })
-        );
-        self.emit_element_path_probe(loan, promotes)?;
+        if let Some((settled, look_block)) = again {
+            let miss_block = self.builder.create_block();
+            let settle_block = self.builder.create_block();
+            let looked = self.builder.use_var(settled);
+            self.builder
+                .brif(looked, miss_block, &[], settle_block, &[]);
+            self.builder.switch_to_block(settle_block);
+            self.builder.seal_block(settle_block);
+            self.emit_element_path_probe(loan, Some(true))?;
+            let one = self.builder.iconst(types::I64, 1);
+            self.builder.def_var(settled, one);
+            self.builder.jump(look_block, &[]);
+            self.builder.seal_block(look_block);
+            self.builder.switch_to_block(miss_block);
+            self.builder.seal_block(miss_block);
+        } else {
+            self.emit_element_path_probe(loan, promotes.then_some(false))?;
+        }
         let missed = self.builder.iconst(types::I64, 0);
         self.builder.def_var(address, missed);
         self.builder.jump(join_block, &[]);
@@ -1773,7 +1872,7 @@ impl FunctionCompiler<'_> {
             return Ok(None);
         };
         let (loan, mutable, lent) = (probe.loan.clone(), probe.mutable, probe.lent);
-        let zero_seeded = probe.zero_seeded;
+        let (zero_seeded, projected) = (probe.zero_seeded, probe.projected);
         let Rvalue::Call {
             callee:
                 CallTarget::Runtime {
@@ -1795,8 +1894,9 @@ impl FunctionCompiler<'_> {
         {
             return self.compile_fused_entry_copy(loan, *op, map, &args[0].value);
         }
-        // The entry loans below follow only a local dict.
-        if lent || map.contains('.') {
+        // The entry loans below follow a local dict, and one a field of an
+        // object lends.
+        if lent != self.field_lends.contains_key(map) || map.contains('.') {
             return Ok(None);
         }
         // An `int64` key is looked up as a word, any other as a box of
@@ -1808,9 +1908,11 @@ impl FunctionCompiler<'_> {
             _ => None,
         };
         if (!tuple
+            && !projected
+            && !self.held_entry_loans.contains(&loan)
             && self.local_type(&loan)? != DirectType::Scalar(ScalarKind::Int64)
             && self.entry_class_place(&loan, None, "")?.is_none())
-            || !matches!(self.loan_list(map, "dict")?, Some(LoanList::Local(_)))
+            || !(lent || matches!(self.loan_list(map, "dict")?, Some(LoanList::Local(_))))
             || (key_ty.is_none() && *op != DictOp::ContainsKeyInt64)
         {
             return Ok(None);
@@ -1874,7 +1976,8 @@ impl FunctionCompiler<'_> {
             }
         };
         let variable = self.declare_word_var();
-        self.builder.def_var(variable, slot);
+        let followed = self.slot_after_lend(map, slot);
+        self.builder.def_var(variable, followed);
         self.fused_entry_slots.insert(loan, (variable, word));
         let found = self.builder.icmp_imm(IntCC::NotEqual, slot, 0);
         Ok(Some(ValueRef {
@@ -2118,7 +2221,7 @@ impl FunctionCompiler<'_> {
         self.builder.switch_to_block(missing_block);
         self.builder.seal_block(missing_block);
         let baseline = self.layout_scratch.clone();
-        self.emit_element_path_probe(loan, false)?;
+        self.emit_element_path_probe(loan, None)?;
         self.release_temporary_owned_since(&baseline);
         self.builder.jump(join_block, &[]);
         self.builder.switch_to_block(join_block);
@@ -2207,6 +2310,7 @@ impl FunctionCompiler<'_> {
         let pushes = usage.lends && usage.mutable && self.push_entry_loans.contains(loan);
         let mut class_access = None;
         let reached = match self.local_type(loan)? {
+            _ if self.held_entry_loans.contains(loan) => LoanTarget::HeldEntry,
             DirectType::Scalar(ScalarKind::Int64)
                 if !usage.lends && selector.projection.is_empty() =>
             {
@@ -2263,7 +2367,7 @@ impl FunctionCompiler<'_> {
             None => {
                 let map_box = self.load_loan_list(&map, slow_block)?;
                 let mutable = self.builder.iconst(types::I64, i64::from(usage.mutable));
-                match self.tuple_selector_words(selector.variable) {
+                match self.tuple_selector_words(selector.variable)? {
                     Some([key, count, kinds]) => {
                         let slot = self
                             .builder
@@ -2318,7 +2422,7 @@ impl FunctionCompiler<'_> {
         // The probe boxes a scalar key for the runtime walk, so its box is
         // released here, in the block that made it.
         let baseline = self.layout_scratch.clone();
-        self.emit_element_path_probe(loan, false)?;
+        self.emit_element_path_probe(loan, None)?;
         self.release_temporary_owned_since(&baseline);
         let missed = self.builder.iconst(types::I64, 0);
         self.builder.def_var(address, missed);
@@ -2396,6 +2500,10 @@ impl FunctionCompiler<'_> {
                 _ => None,
             });
         }
+        let reads_only = self
+            .native_loan_uses
+            .get(loan)
+            .is_some_and(|usage| !usage.mutable);
         let Some(places) = self.field_entry_loans.get(loan).cloned() else {
             return Ok(None);
         };
@@ -2406,7 +2514,11 @@ impl FunctionCompiler<'_> {
             };
             let segments = place.split('.').skip(1).collect::<Vec<_>>();
             match self.class_slot(&loan_ty, &segments, &ty)? {
-                Some((class, slot)) if matches!(slot.kind, SlotKind::Leaves(_)) => {
+                // A field in a box is only read.
+                Some((class, slot))
+                    if matches!(slot.kind, SlotKind::Leaves(_))
+                        || (reads_only && matches!(slot.kind, SlotKind::Handle)) =>
+                {
                     access = Some(class.access());
                 }
                 _ => return Ok(None),
@@ -2671,6 +2783,15 @@ impl FunctionCompiler<'_> {
         self.builder.seal_block(other_block);
     }
 
+    /// The variable that holds the address of the entry's value, 0 when the
+    /// loan missed, for a followed loan whose value a local holds.
+    pub(super) fn entry_slot(&self, loan: &str) -> Option<Var> {
+        self.native_loans
+            .get(loan)
+            .filter(|loan| matches!(loan.target, LoanTarget::HeldEntry))
+            .map(|loan| loan.address)
+    }
+
     /// Whether `loan` was followed to the slot of an element's box, as
     /// every loan of `box_lending_loans` is.
     pub(super) fn follows_box_slot(&self, loan: &str) -> bool {
@@ -2686,12 +2807,13 @@ impl FunctionCompiler<'_> {
     /// Checks the one selection of `loan`'s view in the runtime, as the
     /// loan's beginning does when generated code cannot follow it. A loan
     /// generated code follows and that missed `promotes`: the runtime also
-    /// counts the miss, and moves a list that misses often enough into
-    /// boxes of its own (see `aura_direct_element_path_promote`).
+    /// counts the miss, and moves a list that misses often enough, or at
+    /// once for `Some(true)`, into boxes of its own (see
+    /// `aura_direct_element_path_promote`).
     pub(super) fn emit_element_path_probe(
         &mut self,
         loan: &str,
-        promotes: bool,
+        promotes: Option<bool>,
     ) -> std::result::Result<(), String> {
         let resolved = self.resolve_view_place(loan)?;
         let [alternative] = resolved.alternatives.as_slice() else {
@@ -2701,23 +2823,23 @@ impl FunctionCompiler<'_> {
         };
         let (collection, projection) = self.load_element_path_root(&alternative.place)?;
         let path = self.element_path_operands(&projection, &alternative.elements)?;
-        let probe = if promotes {
-            RuntimeFn::ElementPathPromote
-        } else {
-            RuntimeFn::ElementPathProbe
+        let mut words = vec![
+            collection.values[0],
+            path.path_ptr,
+            path.path_len,
+            path.selectors_ptr,
+            path.count,
+            path.line,
+            path.column,
+        ];
+        let probe = match promotes {
+            Some(at_once) => {
+                words.push(self.builder.iconst(types::I64, i64::from(at_once)));
+                RuntimeFn::ElementPathPromote
+            }
+            None => RuntimeFn::ElementPathProbe,
         };
-        self.builder.call(
-            self.runtime[probe],
-            &[
-                collection.values[0],
-                path.path_ptr,
-                path.path_len,
-                path.selectors_ptr,
-                path.count,
-                path.line,
-                path.column,
-            ],
-        );
+        self.builder.call(self.runtime[probe], &words);
         Ok(())
     }
 
@@ -2801,6 +2923,20 @@ impl FunctionCompiler<'_> {
         if let Some(value) = self.load_native_record_projection(place)? {
             return Ok(Some(value));
         }
+        if let Some((address, slot, ty)) = self.entry_field(place)? {
+            let slow_block = self.builder.create_block();
+            let block = self.entry_block(address, slow_block);
+            return self
+                .load_field_slot(
+                    place,
+                    classes::FieldBlock::Block(block),
+                    slow_block,
+                    &slot,
+                    ty,
+                    classes::SlowFieldRead::View,
+                )
+                .map(Some);
+        }
         let Some((slot, ty)) = self.native_loan_projection(place)? else {
             return Ok(None);
         };
@@ -2815,6 +2951,46 @@ impl FunctionCompiler<'_> {
             classes::SlowFieldRead::View,
         )
         .map(Some)
+    }
+
+    /// The variable with the block of the instance a dict entry holds, and
+    /// the slot and type of `place`, a field of it that lies in a box, for a
+    /// followed read-only loan of the entry.
+    pub(super) fn entry_field(
+        &mut self,
+        place: &str,
+    ) -> std::result::Result<Option<(Var, ClassSlot, DirectType)>, String> {
+        let Some((loan, path)) = place.split_once('.') else {
+            return Ok(None);
+        };
+        let Some(NativeLoan {
+            address,
+            target: LoanTarget::Place(LoanPlace::Fields(_)),
+        }) = self.native_loans.get(loan)
+        else {
+            return Ok(None);
+        };
+        let address = *address;
+        let loan_ty = self.local_type(loan)?;
+        let Ok(ty) = self.type_of_place(place) else {
+            return Ok(None);
+        };
+        let segments = path.split('.').collect::<Vec<_>>();
+        Ok(self
+            .class_slot(&loan_ty, &segments, &ty)?
+            .filter(|(_, slot)| matches!(slot.kind, SlotKind::Handle))
+            .map(|(_, slot)| (address, slot, ty)))
+    }
+
+    /// The block at `address`, branching to `slow_block` when the loan
+    /// missed.
+    pub(super) fn entry_block(&mut self, address: Var, slow_block: Blk) -> Val {
+        let found_block = self.builder.create_block();
+        let block = self.builder.use_var(address);
+        self.builder.brif(block, found_block, &[], slow_block, &[]);
+        self.builder.switch_to_block(found_block);
+        self.builder.seal_block(found_block);
+        block
     }
 
     /// The address and leaves of `place`, a followed loan of a scalar or
@@ -2986,6 +3162,18 @@ impl FunctionCompiler<'_> {
         Ok(element)
     }
 
+    /// The variable with the address of the box slot the followed `loan`
+    /// lends, or 0 where it missed.
+    pub(super) fn followed_slot(&self, loan: &str) -> Option<Var> {
+        match self.native_loans.get(loan)? {
+            NativeLoan {
+                address,
+                target: LoanTarget::Slot,
+            } => Some(*address),
+            _ => None,
+        }
+    }
+
     /// Lowers `ReadLoan` of a followed loan of a scalar or plain-record
     /// place: a load where the place lies, or the runtime read when the
     /// loan missed. Returns false for any other loan.
@@ -3128,6 +3316,148 @@ impl FunctionCompiler<'_> {
         self.builder.switch_to_block(join_block);
         self.builder.seal_block(join_block);
         Ok(true)
+    }
+
+    /// The list and position `loan` selects a `str` from, when it is an
+    /// element of a list that a followed loan reaches, such as `text` in
+    /// `for row in mut rows: for text in mut row:`. The loan itself is not
+    /// followed: a list of strings keeps them unboxed.
+    fn nested_text(&self, loan: &str) -> Option<(LoanList, Var, Span)> {
+        let parent = self.native_loan_uses.get(loan)?.parent.as_ref()?;
+        let NativeLoan {
+            address,
+            target: LoanTarget::Slot,
+        } = self.native_loans.get(parent)?
+        else {
+            return None;
+        };
+        let [alternative] = self.view_places.get(loan)?.alternatives.as_slice() else {
+            return None;
+        };
+        let selector = alternative.elements.last()?;
+        (alternative.conditions.is_empty()
+            && alternative.union_payloads.is_empty()
+            && selector.kind == DirectElementKind::List
+            && selector.projection.is_empty()
+            && selector.element_type == Type::named("str"))
+        .then_some((LoanList::Loan(*address), selector.variable, selector.span))
+    }
+
+    /// Lowers `ReadLoan` of a `str` in a list a followed loan reaches (see
+    /// [`Self::nested_text`]): the copy an element of a local list gives, or
+    /// the runtime walk when the outer loan missed. Returns false for any
+    /// other loan.
+    pub(super) fn read_native_text(
+        &mut self,
+        target: &str,
+        loan: &str,
+    ) -> std::result::Result<bool, String> {
+        let Some((list, position, span)) = self.nested_text(loan) else {
+            return Ok(false);
+        };
+        let target_ty = self.type_of_place(target)?;
+        let slow_block = self.builder.create_block();
+        let join_block = self.builder.create_block();
+        self.builder.append_block_param(join_block, types::I64);
+        let list_box = self.load_loan_list(&list, slow_block)?;
+        let index = self.builder.use_var(position);
+        self.str_view_wanted = false;
+        let copy = self.emit_str_element_copy(list_box, index, span);
+        self.builder.jump(join_block, &[copy]);
+
+        self.builder.switch_to_block(slow_block);
+        self.builder.seal_block(slow_block);
+        let caller_owned = self.layout_scratch.clone();
+        let loaded = self.load_view_place(loan)?;
+        let loaded = self.transfer_owned_opaque_value(&loaded);
+        self.release_temporary_owned_since(&caller_owned);
+        self.builder.jump(join_block, &[loaded]);
+        self.layout_scratch = caller_owned;
+
+        self.builder.switch_to_block(join_block);
+        self.builder.seal_block(join_block);
+        let copy = self.builder.block_params(join_block)[0];
+        self.fresh_str_copies.insert(copy);
+        let value = self.owned_opaque_result(vec![copy], Type::named("str"));
+        let value = self.coerce_value(value, &target_ty)?;
+        self.store_place(target, value)?;
+        Ok(true)
+    }
+
+    /// Lowers `WriteLoan` of a `str` in a list a followed loan reaches (see
+    /// [`Self::nested_text`]): the store `row[i] = text` makes, or the
+    /// runtime write when the outer loan missed. Returns false for any
+    /// other loan.
+    pub(super) fn write_native_text(
+        &mut self,
+        loan: &str,
+        value: &Rvalue,
+    ) -> std::result::Result<bool, String> {
+        let Some((list, position, span)) = self.nested_text(loan) else {
+            return Ok(false);
+        };
+        let loan_ty = self.type_of_place(loan)?;
+        let compiled = self.compile_rvalue_for_target(value, &loan_ty)?;
+        let value = self.coerce_value(compiled, &loan_ty)?;
+        let boxed = self.transfer_owned_opaque_value(&value);
+        let slow_block = self.builder.create_block();
+        let join_block = self.builder.create_block();
+        let list_box = self.load_loan_list(&list, slow_block)?;
+        let index = self.builder.use_var(position);
+        let (line, column) = self.span_operands(span);
+        self.builder.call(
+            self.runtime[RuntimeFn::VecSetIndexDiscarded],
+            &[list_box, index, boxed, line, column],
+        );
+        self.builder.jump(join_block, &[]);
+
+        self.builder.switch_to_block(slow_block);
+        self.builder.seal_block(slow_block);
+        let caller_owned = self.layout_scratch.clone();
+        let owned = ValueRef {
+            values: vec![boxed],
+            ty: loan_ty,
+        };
+        self.mark_temporary_opaque_owned(&owned);
+        self.store_view_place(loan, owned)?;
+        self.release_temporary_owned_since(&caller_owned);
+        self.builder.jump(join_block, &[]);
+        self.layout_scratch = caller_owned;
+
+        self.builder.switch_to_block(join_block);
+        self.builder.seal_block(join_block);
+        Ok(true)
+    }
+
+    /// The address of the box slot that `place`, a followed loan or a field
+    /// of the class element one reaches, has its value in, with a jump to
+    /// `missed` when the loan missed. `None` for any other place.
+    pub(super) fn native_append_slot(
+        &mut self,
+        place: &str,
+        missed: Blk,
+    ) -> std::result::Result<Option<Val>, String> {
+        if let Some(NativeLoan {
+            address,
+            target: LoanTarget::Slot,
+        }) = self.native_loans.get(place)
+        {
+            let address = *address;
+            let slot_block = self.builder.create_block();
+            let address = self.builder.use_var(address);
+            self.builder.brif(address, slot_block, &[], missed, &[]);
+            self.builder.switch_to_block(slot_block);
+            self.builder.seal_block(slot_block);
+            return Ok(Some(address));
+        }
+        let Some((slot, _)) = self.native_loan_projection(place)? else {
+            return Ok(None);
+        };
+        if !matches!(slot.kind, SlotKind::Handle) {
+            return Ok(None);
+        }
+        let element = self.native_loan_element(place, missed)?;
+        self.class_append_slot(element, &slot, missed).map(Some)
     }
 
     /// Stores `value` in `loan`, a followed loan of a scalar or
@@ -3879,8 +4209,10 @@ pub(super) struct FusedEntryProbe {
     pub(super) loan: String,
     pub(super) mutable: bool,
     zero_seeded: bool,
-    /// Whether the test reads a field lent to its receiver temporary,
-    /// which only an entry copy follows.
+    /// Whether the loan is of a place inside the entry's value.
+    projected: bool,
+    /// Whether the test reads a field lent to its receiver temporary. Its
+    /// slot is kept only when the lend read the field in place.
     pub(super) lent: bool,
 }
 
@@ -4062,11 +4394,28 @@ pub(super) fn field_entry_loans(function: &MirFunction) -> HashMap<String, HashS
             Instruction::EndLoan { loan } => (false, Some(loan)),
             Instruction::Assign { .. }
             | Instruction::ReadLoan { .. }
-            | Instruction::WriteLoan { .. } => (true, None),
+            | Instruction::WriteLoan { .. }
+            | Instruction::Lend { mutable: false, .. }
+            | Instruction::EndLend { mutable: false, .. } => (true, None),
             _ => (false, None),
         };
         let mut mentions = Vec::new();
         instruction_place_mentions(instruction, &mut mentions);
+        if let Instruction::Reborrow {
+            parent,
+            projection,
+            mutable: false,
+            ..
+        } = instruction
+        {
+            if !projection.is_empty() && !parent.contains('.') {
+                loans
+                    .entry(parent.clone())
+                    .or_default()
+                    .insert(format!("{parent}.{projection}"));
+                continue;
+            }
+        }
         if let Instruction::Assign { target, .. } = instruction {
             // An assignment to a place inside a loan is a write this pass
             // does not follow.
@@ -4206,14 +4555,16 @@ pub(super) fn fused_entry_probes(function: &MirFunction) -> HashMap<String, Fuse
                 _ => None,
             });
         let same_key = selected == key || copied_from == Some(selected.as_str());
-        if source == tested && same_key && projection.is_empty() {
+        if source == tested && same_key {
             probes.insert(
                 test.clone(),
                 FusedEntryProbe {
                     loan: loan.clone(),
                     mutable: *mutable,
                     lent: lent_field.is_some(),
+                    projected: !projection.is_empty(),
                     zero_seeded: *mutable
+                        && projection.is_empty()
                         && lent_field.is_none()
                         && blocks.get(else_label.as_str()).is_some_and(|missing| {
                             zero_seeded_counter(

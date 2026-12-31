@@ -7,7 +7,7 @@
 //! signed word for `int32`, and as an unsigned one for `uint32`.
 //!
 //! A shift whose count is out of range takes the runtime operation, which
-//! reports it. The boxed 128-bit integers take the runtime operation too.
+//! reports it. The 128-bit integers compute theirs in `freestanding_i128.ll`.
 
 use super::*;
 

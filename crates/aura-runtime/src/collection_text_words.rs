@@ -755,27 +755,21 @@ impl DictEntries {
         }
     }
 
-    /// A numbered counter can answer directly from a borrowed view.
-    /// Check the representation before validating the view so every
-    /// other dictionary can go straight to its usual lookup.
+    /// [`Self::get_text_word`] of a key that may not be UTF-8, which is no
+    /// key of a dictionary. Check the representation before validating the
+    /// view so every other dictionary can go straight to its usual lookup.
     #[inline(always)]
-    pub(crate) fn numbered_text_word(&self, bytes: &[u8]) -> Option<Option<i64>> {
-        let Storage::TextWords(words) = &self.storage else {
+    pub(crate) fn text_word_of_bytes(&self, bytes: &[u8]) -> Option<Option<i64>> {
+        if !matches!(self.storage, Storage::TextWords(_)) {
             return None;
-        };
-        let Buckets::Indexed(keys) = &words.buckets else {
-            return None;
-        };
+        }
         let key = if bytes.is_ascii() {
             // SAFETY: every ASCII string is UTF-8.
             unsafe { std::str::from_utf8_unchecked(bytes) }
         } else {
             std::str::from_utf8(bytes).ok()?
         };
-        Some(
-            keys.slot(key)
-                .and_then(|i| keys.entries.get(i)?.as_ref().map(|e| e.1)),
-        )
+        self.get_text_word(key)
     }
 
     /// The outer option distinguishes a generic dictionary from a miss.

@@ -146,7 +146,7 @@ pub fn split_once(text: &str, separator: &str, from_end: bool) -> Result<Value> 
         &pair_type,
         split.map(|(before, after)| {
             Value::Tuple(TupleValue {
-                element_types: vec![str_type(), str_type()],
+                element_types: vec![str_type(), str_type()].into(),
                 elements: vec![
                     Value::String(crate::text::Text::from(before)),
                     Value::String(crate::text::Text::from(after)),

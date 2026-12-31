@@ -1,0 +1,16 @@
+class Inner:
+    name: str
+    tags: list[str]
+
+class Job:
+    id: int64
+    inner: Inner
+
+def size(jobs: list[Job], i: int64, k: int64) -> int64:
+    return jobs[i].inner.tags[k].len()
+
+def main():
+    jobs = [Job(1, Inner("one", ["a"]))]
+    print(size(jobs, 0, 0))
+    print(size(jobs, -1, -1))
+    print(size(jobs, 0, 1))

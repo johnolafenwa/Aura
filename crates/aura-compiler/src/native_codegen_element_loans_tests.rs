@@ -407,3 +407,54 @@ fn a_branch_that_tests_a_field_follows_the_loan() {
         assert_eq!(usage.projects, mutable, "{name}");
     }
 }
+
+/// The loans of a loop over the elements of a list it may change move the
+/// list into boxes at once, and a loan begun outside a loop, or one that only
+/// reads, does not.
+#[test]
+fn loans_that_change_elements_in_a_loop_settle_their_lists() {
+    let module = lower_source_to_mir(
+        r#"
+class Item:
+    name: str
+    count: int64
+
+def every(rows: mut list[list[Item]]):
+    for row in mut rows:
+        for item in mut row:
+            item.count += 1
+
+def one(items: mut list[Item], i: int64):
+    view mut item = items[i]
+    item.count += 1
+
+def total(items: list[Item]) -> int64:
+    mut sum = 0
+    for i in range(items.len()):
+        view item = items[i]
+        sum += item.count
+    return sum
+
+def main():
+    mut rows = [[Item(name="a", count=1)]]
+    every(rows)
+    one(rows[0], 0)
+    print(total(rows[0]))
+"#,
+    )
+    .expect("the source should lower");
+    let module = super::super::validated_for_emission(&module).expect("the module validates");
+    let settles = |name: &str| {
+        let function = module
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .expect("the function should exist");
+        let (uses, _) = super::native_element_loans(function, |_| Vec::new(), |_| false, |_| false);
+        assert!(!uses.is_empty(), "{name}: no loan is followed");
+        uses.values().map(|usage| usage.settles).collect::<Vec<_>>()
+    };
+    assert_eq!(settles("every"), [true, true]);
+    assert_eq!(settles("one"), [false]);
+    assert_eq!(settles("total"), [false]);
+}

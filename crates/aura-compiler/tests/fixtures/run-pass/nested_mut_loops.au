@@ -1,0 +1,227 @@
+class Point:
+    x: float64
+    y: float64
+
+
+class Named:
+    name: str
+    count: int64
+
+
+class Shelf:
+    label: str
+    items: list[int64]
+    boxes: list[list[Named]]
+
+
+enum Shape:
+    Circle(int64)
+    Label(str)
+
+
+def add_floats(rows: mut list[list[float64]]):
+    for row in mut rows:
+        for value in mut row:
+            value = value * 0.5 + 1.0
+
+
+def add_small(rows: mut list[list[uint8]]):
+    for row in mut rows:
+        for value in mut row:
+            value += 1
+
+
+def flip(rows: mut list[list[bool]]):
+    for row in mut rows:
+        for value in mut row:
+            value = not value
+
+
+def swap_pairs(rows: mut list[list[(int64, int64)]]):
+    for row in mut rows:
+        for pair in mut row:
+            pair = (pair[1], pair[0])
+
+
+def mark(rows: mut list[list[str]]):
+    for row in mut rows:
+        for text in mut row:
+            text = text + "!"
+            if text.len() > 3:
+                text = "long"
+
+
+def count_up(rows: mut list[list[Named]]):
+    for row in mut rows:
+        for item in mut row:
+            item.count += 1
+            if item.count % 2 == 0:
+                item.name = f"{item.name}{item.count}"
+
+
+def move_points(rows: mut list[list[Point]]):
+    for row in mut rows:
+        for point in mut row:
+            point.x += point.y
+            if point.x > 5.0:
+                point = Point(x=0.0, y=1.0)
+
+
+def replace(rows: mut list[list[Named]]):
+    for row in mut rows:
+        for item in mut row:
+            if item.count > 2:
+                item = Named(name="new", count=0)
+
+
+def shapes(rows: mut list[list[Shape]]):
+    for row in mut rows:
+        for shape in mut row:
+            match shape:
+                case Circle(size):
+                    shape = Shape.Label(f"was {size}")
+                case Label(_):
+                    shape = Shape.Circle(1)
+
+
+def deep(cubes: mut list[list[list[list[int64]]]]):
+    for cube in mut cubes:
+        for plane in mut cube:
+            for row in mut plane:
+                for value in mut row:
+                    value *= 2
+                size = row.len()
+                row.append(size)
+            plane.append([0])
+
+
+def shelves(all: mut list[Shelf]):
+    for shelf in mut all:
+        for item in mut shelf.items:
+            item += 1
+        size = shelf.items.len()
+        label = shelf.label.clone()
+        for box in mut shelf.boxes:
+            for named in mut box:
+                named.count += size
+            box.append(Named(name=label.clone(), count=0))
+        shelf.items.append(7)
+
+
+def grow(rows: mut list[list[int64]]):
+    for row in mut rows:
+        for value in mut row:
+            if value == 2:
+                continue
+            value += 1
+            if value > 40:
+                break
+        if row.len() < 3:
+            row.append(0)
+        last = row.len() - 1
+        row.swap(0, last)
+
+
+def tables(all: mut list[dict[str, int64]]):
+    for table in mut all:
+        size = table.len()
+        table["a"] = size
+        if "b" in table:
+            table["b"] += 10
+
+
+def in_dict(table: mut dict[str, list[int64]]):
+    for value in mut table["a"]:
+        value += 1
+
+
+def divide(rows: mut list[list[int64]], by: list[int64]):
+    for row in mut rows:
+        for i, value in enumerate(by):
+            row[i] = 100 // value
+
+
+def sum_of(rows: list[list[int64]]) -> int64:
+    mut total = 0
+    for row in rows:
+        for value in row:
+            total += value
+    return total
+
+
+def main():
+    mut floats = [[1.0, 2.0], [], [3.0]]
+    add_floats(floats)
+    print(floats)
+    mut small = [[1 as uint8] * 3 for _ in range(2)]
+    add_small(small)
+    print(small)
+    mut flags = [[true, false], [false]]
+    flip(flags)
+    print(flags)
+    mut pairs = [[(1, 2)], [(3, 4), (5, 6)]]
+    swap_pairs(pairs)
+    print(pairs)
+    mut texts = [["a", "bcd"], ["ef"]]
+    mark(texts)
+    mark(texts)
+    print(texts)
+    mut named = [[Named(name="a", count=1), Named(name="b", count=2)], [Named(name="c", count=3)]]
+    count_up(named)
+    replace(named)
+    for row in named:
+        for item in row:
+            print(f"{item.name} {item.count}")
+    mut points = [[Point(x=1.0, y=2.0), Point(x=4.0, y=2.0)]]
+    move_points(points)
+    print(f"{points[0][0].x} {points[0][1].x}")
+    mut kinds = [[Shape.Circle(4), Shape.Label("x")]]
+    shapes(kinds)
+    for kind in kinds[0]:
+        match kind:
+            case Circle(size):
+                print(f"circle {size}")
+            case Label(text):
+                print(text)
+    mut cubes = [[[[1, 2], [3]], [[4]]], [[[5]]]]
+    deep(cubes)
+    deep(cubes)
+    print(cubes)
+    mut all = [Shelf(label=f"s{i}", items=[i, i + 1], boxes=[[Named(name="n", count=i)], []]) for i in range(3)]
+    shelves(all)
+    shelves(all)
+    for shelf in all:
+        print(f"{shelf.label} {shelf.items} {shelf.boxes[0][0].count} {shelf.boxes[1].len()} {shelf.boxes[1][0].name}")
+    # A copy keeps its rows when the loop changes the other list.
+    mut rows = [[1, 2, 50], [4], [5, 6]]
+    kept = rows.copy()
+    grow(rows)
+    middle = rows.copy()
+    grow(rows)
+    print(f"{rows} {middle} {kept}")
+    # Rows that start as one list are changed one at a time.
+    row = [1, 2]
+    mut same = [row.copy(), row.copy(), row.copy()]
+    for each in mut same:
+        for value in mut each:
+            value += 1
+        if each[0] == 2:
+            break
+    print(f"{same} {row}")
+    mut dicts = [{"a": 0, "b": 1}, {"c": 2}]
+    tables(dicts)
+    print(f"{dicts[0]["a"]} {dicts[0]["b"]} {dicts[1]["a"]}")
+    mut table = {"a": [1, 2], "b": [3]}
+    in_dict(table)
+    print(f"{table["a"]} {table["b"]}")
+    mut quotients = [[0, 0], [0, 0]]
+    divide(quotients, [2, 5])
+    print(quotients)
+    mut big = [[i, i + 1] for i in range(100)]
+    for _ in range(3):
+        before = sum_of(big)
+        for line in mut big:
+            for value in mut line:
+                value += 1
+        big.append([before])
+    print(sum_of(big))

@@ -114,7 +114,7 @@ fn deep_keys_hash_without_recursion() {
     let mut value = int(0);
     for _ in 0..100_000 {
         value = Value::Tuple(TupleValue {
-            element_types: vec![Type::named("int64")],
+            element_types: vec![Type::named("int64")].into(),
             elements: vec![value],
         });
     }
@@ -193,6 +193,53 @@ fn wrapped_entries_find_the_first_equal_key() {
     assert_eq!(clone.value_of(&int(11)), Some(&int(11)));
 }
 
+/// Reads by position agree with a list of the same members through removals,
+/// insertions, packing and clones, whatever place the last read left.
+#[test]
+fn set_positions_follow_removals() {
+    let mut elements = SetElements::new();
+    let mut model: Vec<i64> = (0..400).collect();
+    for &member in &model {
+        elements.insert(int(member));
+    }
+    let mut state = 7usize;
+    let mut next = move |below: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) % below
+    };
+    for step in 0..3000 {
+        let index = next(model.len() + 2);
+        match next(8) {
+            0 => {
+                let member = 1000 + step;
+                assert!(elements.insert_i64(member));
+                model.push(member);
+            }
+            1 if model.len() > 60 => {
+                let expected = (index < model.len()).then(|| int(model.remove(index)));
+                assert_eq!(elements.remove_index(index), expected);
+            }
+            2 if model.len() > 60 && index < model.len() => {
+                let member = int(model.remove(index));
+                assert_eq!(elements.remove(&member), Some(member));
+            }
+            3 if model.len() > 60 => assert_eq!(elements.pop(), model.pop().map(int)),
+            4 => elements = elements.clone(),
+            _ => {
+                for index in index..index + 5 {
+                    let expected = model.get(index).copied().map(int);
+                    assert_eq!(elements.get(index).cloned(), expected);
+                }
+            }
+        }
+        assert_eq!(elements.len(), model.len());
+    }
+    let left: Vec<_> = model.into_iter().map(int).collect();
+    assert!(elements.iter().eq(left.iter()));
+}
+
 #[test]
 fn set_insert_contains_and_remove() {
     let mut elements = SetElements::new();
@@ -203,11 +250,11 @@ fn set_insert_contains_and_remove() {
     assert_eq!(elements.len(), 50);
     assert!(elements.contains_key(&int(147)));
     assert!(!elements.contains_key(&int(148)));
-    assert_eq!(elements.shift_remove(&int(3)), Some(int(3)));
+    assert_eq!(elements.remove(&int(3)), Some(int(3)));
     assert!(!elements.contains_key(&int(3)));
     assert_eq!(elements.get(1), Some(&int(6)));
-    assert_eq!(elements.shift_remove_index(0), Some(int(0)));
-    assert_eq!(elements.shift_remove_index(48), None);
+    assert_eq!(elements.remove_index(0), Some(int(0)));
+    assert_eq!(elements.remove_index(48), None);
     assert!(elements.contains_key(&int(147)));
     assert_eq!(elements.pop(), Some(int(147)));
     assert!(!elements.contains_key(&int(147)));
@@ -369,8 +416,8 @@ fn clones_share_storage_until_a_write() {
         assert!(!original.contains_key(&int(size as i64)));
 
         let mut removed = original.clone();
-        removed.shift_remove(&int(1));
-        assert_eq!(removed.position(&int(2)), Some(1));
+        removed.remove(&int(1));
+        assert_eq!(removed.get(1), Some(&(int(2), text("v"))));
         assert_eq!(original.position(&int(2)), Some(2));
 
         let mut holed = original.clone();
@@ -695,14 +742,14 @@ fn removal_packs_slots_once_holes_pass_half() {
     assert_eq!(entries.position(&key(36)), Some(17));
     assert_eq!(keys(&entries), (19..37).map(key).collect::<Vec<_>>());
 
-    // A shifting removal closes every hole at once.
+    // A removal by position counts the entries that are left.
     entries.remove(&key(20));
-    entries.shift_remove(&key(22));
-    assert_eq!(entries.position(&key(23)), Some(2));
+    entries.remove(&key(22));
+    assert_eq!(entries.get(2), Some(&(key(23), int(23))));
     entries.remove(&key(24));
-    assert_eq!(entries.shift_remove_index(1), Some((key(21), int(21))));
-    assert_eq!(entries.position(&key(23)), Some(1));
-    assert_eq!(entries.shift_remove_index(entries.len()), None);
+    assert_eq!(entries.remove_index(1), Some((key(21), int(21))));
+    assert_eq!(entries.get(1), Some(&(key(23), int(23))));
+    assert_eq!(entries.remove_index(entries.len()), None);
     entries.remove(&key(26));
     assert_eq!(entries.pop(), Some((key(36), int(36))));
 
@@ -1303,7 +1350,7 @@ fn shared_union_reads_and_writes_preserve_order_and_source_snapshots() {
 
     let mut second = snapshot.clone();
     let shifted = snapshot.get(120).unwrap().clone();
-    assert_eq!(second.shift_remove_index(120), Some(shifted.clone()));
+    assert_eq!(second.remove_index(120), Some(shifted.clone()));
     assert!(!second.contains_key(&shifted));
     assert!(snapshot.contains_key(&shifted));
     assert!(second.union(&union).contains_key(&int(-7)));
@@ -2521,16 +2568,14 @@ fn consecutive_integer_deletions_keep_offsets_until_a_slot_moves() {
         assert_eq!(mixed.value_of_i64(first + 4094), Some(&int(76)));
         assert_eq!(mixed.position_i64(first + 5), None);
         assert_eq!(mixed.len(), remaining.len() + 1);
-        let mut packed = entries.clone();
-        assert_eq!(
-            packed.shift_remove_index(0),
-            Some((int(first + 1), int(-1)))
-        );
-        assert_eq!(keys(&packed), remaining[1..]);
+        let mut shorter = entries.clone();
+        assert_eq!(shorter.remove_index(0), Some((int(first + 1), int(-1))));
+        assert_eq!(keys(&shorter), remaining[1..]);
         let copied = DictEntries::cloned_from(entries.iter().cloned().collect(), &entries);
         for (i, key) in remaining.iter().enumerate() {
             assert_eq!(copied.position(key), Some(i));
-            assert_eq!(packed.position(key), i.checked_sub(1));
+            assert_eq!(shorter.contains_key(key), i > 0);
+            assert_eq!(shorter.get(i).map(|entry| &entry.0), remaining.get(i + 1));
         }
         assert_eq!(entries.insert_i64(first + 5, int(333)), None);
         assert_eq!(
@@ -2613,41 +2658,56 @@ fn a_large_word_dict_reads_the_value_its_last_write_stored() {
 }
 
 #[test]
-fn a_tuple_of_scalars_is_found_by_its_elements() {
+fn a_tuple_of_scalars_is_found_by_its_words() {
     let tuple = |elements: &[Value]| {
         Value::Tuple(TupleValue {
-            element_types: Vec::new(),
+            element_types: Vec::new().into(),
             elements: elements.to_vec(),
         })
     };
     let narrow = |value| {
         Value::Int(IntegerValue::from_typed_signed(value, IntegerKind::Int8).expect("fits in int8"))
     };
+    let position = |entries: &DictEntries, elements: &[Value]| {
+        let key = tuple(elements);
+        let words = KeyWords::of(&key).expect("a key of scalars");
+        let found = entries.position_key(words.words(), |candidate| *candidate == key);
+        assert_eq!(found, entries.position(&key));
+        found
+    };
     // A small dict is scanned and a large one is indexed.
     for count in [3, 400] {
         let mut entries = DictEntries::default();
         for row in 0..count {
-            let key = [int(row), Value::Float(0.0), Value::Bool(row % 2 == 0)];
-            assert_eq!(hash_value(&tuple(&key)), hash_scalar_tuple(&key));
-            entries.insert(tuple(&key), int(row));
+            let key = tuple(&[int(row), Value::Float(0.0), Value::Bool(row % 2 == 0)]);
+            let words = KeyWords::of(&key).expect("a key of scalars");
+            let matches = |candidate: &Value| *candidate == key;
+            let words = words.words();
+            assert_eq!(words, [row, 0, i64::from(row % 2 == 0)]);
+            assert_eq!(hash_value(&key), hash_words(words.iter().copied()));
+            assert_eq!(
+                entries.insert_key(words, matches, || key.clone(), int(0)),
+                None
+            );
+            // A key the dict holds is not made again.
+            let replaced = entries.insert_key(words, matches, || unreachable!(), int(row));
+            assert_eq!(replaced, Some(int(0)));
         }
         for row in 0..count {
             let even = Value::Bool(row % 2 == 0);
             let odd = Value::Bool(row % 2 != 0);
-            let found =
-                entries.position_scalar_tuple(&[int(row), Value::Float(-0.0), even.clone()]);
+            let found = position(&entries, &[int(row), Value::Float(-0.0), even]);
             assert_eq!(found, Some(row as usize));
-            let missing = entries.position_scalar_tuple(&[int(row), Value::Float(0.0), odd]);
-            assert_eq!(missing, None);
             assert_eq!(
-                entries.position_scalar_tuple(&[int(row), Value::Float(0.0)]),
+                position(&entries, &[int(row), Value::Float(0.0), odd]),
                 None
             );
+            assert_eq!(position(&entries, &[int(row), Value::Float(0.0)]), None);
         }
         let narrowed = [narrow(1), Value::Float(0.0), Value::Bool(false)];
-        assert_eq!(entries.position_scalar_tuple(&narrowed), Some(1));
+        assert_eq!(position(&entries, &narrowed), Some(1));
         entries.insert(int(1), int(1));
-        assert_eq!(entries.position_scalar_tuple(&[int(1)]), None);
+        assert_eq!(position(&entries, &[int(1)]), None);
     }
 }
 
@@ -2655,14 +2715,14 @@ fn a_tuple_of_scalars_is_found_by_its_elements() {
 fn a_tuple_of_integers_is_found_and_stored_by_its_words() {
     let tuple = |words: &[i64]| {
         Value::Tuple(TupleValue {
-            element_types: Vec::new(),
+            element_types: Vec::new().into(),
             elements: words.iter().map(|word| int(*word)).collect(),
         })
     };
     // Every width hashes as its number, and so does a union's member.
     let narrow = Value::Int(IntegerValue::from_typed_signed(-3, IntegerKind::Int8).unwrap());
     let mixed = Value::Tuple(TupleValue {
-        element_types: Vec::new(),
+        element_types: Vec::new().into(),
         elements: vec![int(9), narrow],
     });
     assert_eq!(mixed, tuple(&[9, -3]));
@@ -2672,7 +2732,7 @@ fn a_tuple_of_integers_is_found_and_stored_by_its_words() {
     assert_ne!(hash_value(&tuple(&[1, 2])), hash_value(&tuple(&[2, 1])));
     // A number wider than `int64` and a tuple of nine take the general walk.
     let wide = Value::Tuple(TupleValue {
-        element_types: Vec::new(),
+        element_types: Vec::new().into(),
         elements: vec![Value::Int(IntegerValue::from_literal(1 << 100)), int(1)],
     });
     for general in [wide, tuple(&[1; 9])] {

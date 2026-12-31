@@ -43,4 +43,9 @@ An `Array` in a field was copied out for each element read.
 ## Consequences
 
 The order of checks and their messages stay as they were. Rows of a list of
-lists keep their own forms and are left alone.
+lists that are only read keep their own forms and are left alone.
+
+A loop such as `for row in mut rows` moves the elements of `rows` into boxes
+of their own at the first loan that misses, instead of after misses on an
+eighth of the list. The loop is to reach every element, so it pays for the
+move once. The loan then looks for its element again.

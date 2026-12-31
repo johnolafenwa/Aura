@@ -1,0 +1,39 @@
+# A method called on an element of a list in an object reads the element
+# where the list keeps it, whatever else the call passes.
+copy class Point:
+    id: int64
+    x: float64
+
+class Node:
+    x: float64
+    name: str
+    children: indirect list[Node]
+
+    def nearest(self, point: Point, best: float64) -> float64:
+        mut closest = min(best, abs(self.x - point.x))
+        for i in range(self.children.len()):
+            closest = self.children[i].nearest(point, closest)
+        return closest
+
+    def named(self, point: Point, prefix: str) -> str:
+        mut out = f"{prefix}{self.name}{point.id}"
+        for i in range(self.children.len()):
+            out = self.children[i].named(point, out)
+        return out
+
+    def push(mut self, point: Point) -> int64:
+        if self.children.len() > 0:
+            return self.children[point.id % self.children.len()].push(point) + 1
+        self.children.append(Node(point.x, f"n{point.id}", []))
+        return 0
+
+def main():
+    mut root = Node(0.0, "root", [Node(5.0, "a", []), Node(9.0, "b", [])])
+    for i in range(7):
+        print(root.push(Point(i, i.to_float() * 1.5)))
+    print(root.nearest(Point(1, 7.4), 100.0))
+    print(root.named(Point(2, 0.0), ">"))
+    before = root.nearest(Point(1, 7.4), 100.0)
+    print(root.push(Point(8, 7.4)))
+    print(root.nearest(Point(1, 7.4), 100.0))
+    print(before)

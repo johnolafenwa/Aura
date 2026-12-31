@@ -1,0 +1,6 @@
+error[AU4003]: list index `2` is out of bounds for length `2`
+ --> crates/aura-compiler/tests/fixtures/run-fail/view_of_a_field_out_of_range.au:9:19
+  |
+9 |         t += flat[i]
+  |                   ^
+  = note: Aura call chain (innermost first): total at 5:1 -> main at 12:1
