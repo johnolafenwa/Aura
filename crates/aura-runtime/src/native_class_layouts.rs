@@ -851,6 +851,13 @@ impl TypedFields {
         self.layout.lender.is_some()
     }
 
+    /// Whether the instance borrows a block of `layout`.
+    pub(super) fn borrows(&self, layout: &'static ClassLayout) -> bool {
+        self.layout
+            .lender
+            .is_some_and(|lender| std::ptr::eq(lender, layout))
+    }
+
     /// Where an instance that borrows its block keeps the block's address,
     /// so that generated code can lend it another block, or 0.
     pub(super) fn lent_block_slot(&self) -> usize {
@@ -1350,7 +1357,7 @@ impl fmt::Debug for TypedFields {
 
 #[cfg(test)]
 #[path = "native_class_layouts_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 #[path = "native_optional_fields_tests.rs"]

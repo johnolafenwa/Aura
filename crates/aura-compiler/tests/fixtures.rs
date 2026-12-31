@@ -178,7 +178,7 @@ fn run_pass_fixtures_lower_the_same_mir_with_source_locations() {
     let fixtures = fixture_files("run-pass");
     on_large_stack(move || {
         for fixture in fixtures {
-            let normal = lower_path_to_mir(&fixture)
+            let normal = aura_compiler::mir::keeping_small_calls(|| lower_path_to_mir(&fixture))
                 .unwrap_or_else(|error| panic!("{} should lower: {}", fixture.display(), error));
             let mut debug = lower_path_to_mir_with_source_locations(&fixture)
                 .unwrap_or_else(|error| panic!("{} should lower: {}", fixture.display(), error));

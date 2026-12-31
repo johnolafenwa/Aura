@@ -142,6 +142,8 @@ pub mod library;
 mod nested_boxes;
 #[path = "native_owned_values.rs"]
 mod owned_values;
+#[path = "native_spare_lends.rs"]
+mod spare_lends;
 #[path = "native_str_views.rs"]
 pub mod str_views;
 #[path = "native_union_payloads.rs"]
@@ -8048,6 +8050,23 @@ pub extern "C-unwind" fn aura_direct_closure_value_deferred(
     })
 }
 
+/// The value captured at `path` inside the closure `function` (see
+/// `captured_value`), as a new box.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_captured_value(
+    function: *mut OpaqueValue,
+    path: i64,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        let value = unsafe {
+            with_value(function, |value| {
+                crate::runtime_value::captured_value(value, path)
+            })
+        };
+        boxed_value(value.unwrap_or_else(|error| runtime_diagnostic_error(error)))
+    })
+}
+
 /// The address of the inline callable words inside the boxed function
 /// `function`, for a compiled caller whose contract has the key `abi_key`.
 /// It is 0 when the value holds none for that contract, and the caller
@@ -8712,13 +8731,14 @@ pub unsafe extern "C-unwind" fn aura_direct_release_last_owned_value(value: *mut
     // boxes a program frees most are freed here, outside the task runtime
     // boundary: a `str` with no type name, whose text and block are all
     // there is to free, and a list of unboxed scalars, which is kept as
-    // the thread's spare list. Neither calls generated code, raises a
-    // runtime error, or unwinds, and neither drops a generator, so the
+    // the thread's spare list. So is the box of an object lent from inside
+    // another, which is kept too. None of them calls generated code, raises
+    // a runtime error, or unwinds, and none drops a generator, so the
     // boundary would have nothing to count or to pass on.
     // SAFETY: `unlink_only_reference` left the box confined to this
     // thread, unlinked, and with no reference.
     unsafe {
-        if free_unlinked_str_box(value) || keep_spare_list(value) {
+        if free_unlinked_str_box(value) || keep_spare_list(value) || spare_lends::keep(value) {
             return;
         }
         free_unlinked_value(value);
@@ -8806,7 +8826,10 @@ unsafe fn release_last_owned_value(value: *mut OpaqueValue) {
                 // SAFETY: the ledger held the last reference, and
                 // `remove_last` unlinked the value and found it confined.
                 unsafe {
-                    if !keep_spare_list(value) && !free_unlinked_str_box(value) {
+                    if !keep_spare_list(value)
+                        && !free_unlinked_str_box(value)
+                        && !spare_lends::keep(value)
+                    {
                         free_direct_value(value);
                     }
                 }
@@ -24126,8 +24149,10 @@ pub unsafe extern "C-unwind" fn aura_direct_instance_lend_inline(
             runtime_error("direct runtime received a null field value");
         };
         // SAFETY: the caller's contract.
-        let fields = unsafe { TypedFields::lent(layout, block) };
-        boxed_typed_fields(layout, fields)
+        unsafe {
+            spare_lends::take(layout, block)
+                .unwrap_or_else(|| boxed_typed_fields(layout, TypedFields::lent(layout, block)))
+        }
     })
 }
 

@@ -1,0 +1,53 @@
+# Decorators that keep a text or a table, and functions passed as values.
+type Rule = Callable[def(value: int64) -> int64]
+type Maker = Callable[def(f: own Rule) -> Rule]
+
+
+def named(label: own str, f: own Rule) -> Rule:
+    return Rule(lambda [own label, own f] value: f(value) + label.len())
+
+
+def tag(label: own str) -> Maker:
+    return Maker(lambda [own label] own f: named(label.clone(), f))
+
+
+def table(f: own Rule) -> Rule:
+    known = [f(i) for i in range(64)]
+    return Rule(
+        lambda [own f, own known] value: known[value] if value < known.len() else f(
+            value
+        )
+    )
+
+
+@tag("abc")
+def labelled(value: int64) -> int64:
+    return value * 3 % 101
+
+
+@table
+def tabled(value: int64) -> int64:
+    return value * 3 % 101
+
+
+def plain(value: int64) -> int64:
+    return value * 3 % 101
+
+
+def apply(f: Rule, n: int64) -> int64:
+    mut total = 0
+    for i in range(n):
+        total += f(i % 100)
+    return total
+
+
+def main():
+    n = 2000
+    mut total = 0
+    for i in range(n):
+        total += labelled(i % 100)
+    for i in range(n):
+        total += tabled(i % 100)
+    total += apply(Rule(plain), n)
+    total += apply(Rule(labelled), n)
+    print(total)

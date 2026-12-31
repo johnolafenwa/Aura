@@ -1,0 +1,10 @@
+def add(table: mut dict[str, list[int64]], key: str):
+    for value in mut table[key]:
+        value += 10 // value
+
+
+def main():
+    mut table = {"a": [1, 2], "z": [5, 0]}
+    add(table, "a")
+    print(table)
+    add(table, "b")

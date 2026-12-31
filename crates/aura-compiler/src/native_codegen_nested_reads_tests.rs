@@ -2,7 +2,7 @@ use crate::mir::Instruction;
 
 /// The instructions of `name` in `source`, as the emitter gets them.
 pub(in super::super) fn emitted(source: &str, name: &str) -> Vec<Instruction> {
-    let module = crate::lower_source_to_mir(source).expect("the program should lower");
+    let module = crate::mir::lower_source_keeping_calls(source).expect("the program should lower");
     let module = super::super::validated_for_emission(&module).expect("the module should validate");
     module
         .functions
