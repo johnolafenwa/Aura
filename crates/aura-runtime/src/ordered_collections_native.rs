@@ -2,7 +2,7 @@
 //! its standard module, so these calls edit the very same class field.
 
 use super::*;
-use crate::runtime_value::ordered_collections::{I64Op, Store};
+use crate::runtime_value::ordered_collections::{empty_deque, I64Op, Store};
 use crate::runtime_value::InstanceFields;
 
 fn invalid_store() -> Diagnostic {
@@ -209,9 +209,7 @@ pub unsafe extern "C-unwind" fn aura_direct_ordered_local_step(
         let op =
             I64Op::from_code(code).unwrap_or_else(|| runtime_diagnostic_error(invalid_store()));
         let diagnostic = match op {
-            I64Op::PopFront | I64Op::PopBack => {
-                Diagnostic::coded("AU4003", "cannot pop from an empty deque")
-            }
+            I64Op::PopFront | I64Op::PopBack => empty_deque(),
             I64Op::HeapPop => Diagnostic::coded("AU4003", "cannot pop from an empty heap"),
             _ => invalid_store(),
         };

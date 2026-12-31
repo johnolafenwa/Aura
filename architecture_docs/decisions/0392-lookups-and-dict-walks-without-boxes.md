@@ -47,9 +47,10 @@ Two programs of the Rust comparison suite stayed far behind after
 ## Consequences
 
 - No source change is needed, and results are the same.
-- Popping an emptied `Deque` of numbers in a compiled program reports the text
-  of `list.pop()`, as one of any other type does: `list pop index -1 is out of
-  bounds for length 0`. The code, `AU4003`, does not change.
+- Popping an emptied `Deque` of numbers reports the text of `list.pop()`, as a
+  `Deque` of any other type and one never filled already did: `list pop index -1
+  is out of bounds for length 0`. The packed stores that the interpreter uses
+  say the same. The code, `AU4003`, does not change.
 - The rule for which tuples hash as words is in one function,
   `hash_integer_tuple`. A new way to look a tuple up must use it.
 

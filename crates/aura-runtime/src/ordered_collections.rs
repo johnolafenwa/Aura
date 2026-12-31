@@ -318,8 +318,7 @@ pub fn deque_pop(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
         } else {
             items.pop_back()
         };
-        let value =
-            value.ok_or_else(|| Diagnostic::coded("AU4003", "cannot pop from an empty deque"))?;
+        let value = value.ok_or_else(empty_deque)?;
         return Ok(pair(Value::CollectionStore(state), i64_value(value)));
     }
     let Data::Deque(items) = data else {
@@ -330,7 +329,7 @@ pub fn deque_pop(args: Vec<Value>, _: Option<&[String]>) -> Result<Value> {
     } else {
         items.pop_back()
     }
-    .ok_or_else(|| Diagnostic::coded("AU4003", "cannot pop from an empty deque"))?;
+    .ok_or_else(empty_deque)?;
     Ok(pair(Value::CollectionStore(state), value))
 }
 
@@ -801,9 +800,7 @@ impl Store {
                 } else {
                     items.pop_back()
                 };
-                return value
-                    .map(Some)
-                    .ok_or_else(|| Diagnostic::coded("AU4003", "cannot pop from an empty deque"));
+                return value.map(Some).ok_or_else(empty_deque);
             }
             (HeapPush, Data::I64Min(items)) => items.push(Reverse(first)),
             (HeapPush, Data::I64Max(items)) => items.push(first),
@@ -829,10 +826,7 @@ impl Store {
                 } else {
                     items.pop_back()
                 };
-                return value
-                    .ok_or_else(|| Diagnostic::coded("AU4003", "cannot pop from an empty deque"))
-                    .and_then(integer)
-                    .map(Some);
+                return value.ok_or_else(empty_deque).and_then(integer).map(Some);
             }
             (HeapPush, Data::Min(items)) => items.push(Reverse(key())),
             (HeapPush, Data::Max(items)) => items.push(key()),
@@ -863,6 +857,15 @@ impl Store {
         }
         Ok(None)
     }
+}
+
+/// The error of popping an empty deque. A deque whose values live in its two
+/// lists fails in `list.pop`, so the packed stores say the same.
+pub(crate) fn empty_deque() -> Diagnostic {
+    Diagnostic::coded(
+        "AU4003",
+        "list pop index `-1` is out of bounds for length `0`",
+    )
 }
 
 fn heap_empty() -> Result<Option<i64>> {

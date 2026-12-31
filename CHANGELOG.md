@@ -28,9 +28,9 @@ in this file.
   copy.
 - `Deque` of numbers, tuples of numbers and copy classes, `list.get` on lists of
   them, tuple keys in dicts and sets, and loops over `d.items()` with tuple keys
-  or copy-class values run without copying each value to a box. In a compiled
-  program, popping an emptied `Deque` of numbers now reports the message of
-  `list.pop()`, still with code AU4003.
+  or copy-class values run without copying each value to a box. Popping an
+  emptied `Deque` of numbers now reports the message of `list.pop()`, as every
+  other empty `Deque` did, still with code AU4003.
 - A list of functions, or of objects that hold functions, can start with
   elements and then grow in a loop. It failed to build with AU2999.
 - A `for` loop over a `Range` held in a variable, a parameter or a field leaves

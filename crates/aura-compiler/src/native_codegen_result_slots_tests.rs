@@ -186,7 +186,11 @@ fn a_slot_holds_scalars_and_single_boxes_only() {
     assert!(slot_parts(&result(int64(), Type::TypeParam("T".to_string())), &classes).is_none());
     assert!(slot_parts(&int64(), &classes).is_none());
     assert!(slot_parts(&Type::Unit, &classes).is_none());
-    assert!(slot_parts(&Type::Named("Lookup".to_string(), vec![named("str")]), &classes).is_none());
+    assert!(slot_parts(
+        &Type::Named("Lookup".to_string(), vec![named("str")]),
+        &classes
+    )
+    .is_none());
     assert!(slot_parts(
         &Type::Named("Other".to_string(), vec![int64(), int64()]),
         &classes
