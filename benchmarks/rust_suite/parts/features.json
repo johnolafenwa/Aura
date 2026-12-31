@@ -4959,7 +4959,9 @@
       "tier": "feature",
       "category": "sorting",
       "features": [
-        "sorting narrow integers and float32"
+        "sorting",
+        "narrow integers",
+        "float32"
       ],
       "threads": "one",
       "hot_code": "aura",
