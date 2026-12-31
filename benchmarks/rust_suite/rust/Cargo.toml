@@ -615,5 +615,14 @@ path = "../programs/photo_turn/ordinary.rs"
 name = "photo_turn_expert"
 path = "../programs/photo_turn/expert.rs"
 
+# ML systems.
+[[bin]]
+name = "bpe_encode_ordinary"
+path = "../programs/bpe_encode/ordinary.rs"
+
+[[bin]]
+name = "bpe_encode_expert"
+path = "../programs/bpe_encode/expert.rs"
+
 # Not a member of the Aura workspace.
 [workspace]
