@@ -886,6 +886,13 @@ impl FunctionCompiler<'_> {
                         .builder
                         .call(self.runtime[RuntimeFn::OwnLentPayload], &[boxed, object]);
                     vec![taken.results[0]]
+                } else if std::mem::take(&mut self.share_payload)
+                    && *declared != Type::named("str")
+                {
+                    let shared = self
+                        .builder
+                        .call(self.runtime[RuntimeFn::SharePayload], &[boxed, object]);
+                    vec![shared.results[0]]
                 } else if shaped && *declared == Type::named("str") {
                     vec![self.copy_str_payload(boxed)]
                 } else {

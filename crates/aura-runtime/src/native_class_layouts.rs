@@ -61,6 +61,9 @@ pub struct ClassLayout {
     access: u32,
     layout: TypedLayout,
     class_name: String,
+    /// Whether the layout is of one use of a generic class, whose type
+    /// arguments `type_tag` names.
+    generic: bool,
     /// The fields in declaration order.
     fields: Vec<ClassField>,
     /// Indices into `fields`, in name order, which is the order a map of
@@ -75,8 +78,8 @@ pub struct ClassLayout {
     /// Whether the block fits inside the value, including its alignment.
     inline: bool,
     /// Whether a list may keep instances in place, one block's bytes after
-    /// another: every field is a scalar, a `str` in a box, or a class or
-    /// tuple of such fields, and the block needs no more than 8-byte
+    /// another: the class is not generic, every field is a scalar, a `str`
+    /// in a box, or a class or tuple of such fields, and the block needs no more than 8-byte
     /// alignment.
     in_list: bool,
     /// The type tag of the class, the one generated code tags a new
@@ -104,6 +107,12 @@ impl ClassLayout {
 
     pub(super) fn type_tag(&self) -> &super::RuntimeTypeTag {
         &self.type_tag
+    }
+
+    /// The name of the type an instance of a generic class was built as,
+    /// with its type arguments. `None` for a class with none.
+    pub fn generic_type_name(&self) -> Option<&str> {
+        self.generic.then_some(&*self.type_tag.name)
     }
 
     /// The class's name for an instance of a registered layout, which
@@ -313,12 +322,7 @@ impl ClassLayout {
         else {
             return Err(format!("`{}` is not a class laid out in place", root.ty));
         };
-        if matches!(&root.ty, Type::Named(_, args) if !args.is_empty()) {
-            return Err(format!(
-                "generic class `{}` keeps its fields in a map",
-                root.ty
-            ));
-        }
+        let generic = matches!(&root.ty, Type::Named(_, args) if !args.is_empty());
         // A deep recursive value is never copied or freed by recursion.
         if table.holds_block(layout.root()) {
             return Err(format!(
@@ -346,7 +350,8 @@ impl ClassLayout {
         let drops_boxes_only = only_boxes(table, layout.root());
         let inline = layout.size() <= std::mem::size_of::<InlineFields>()
             && layout.align() <= std::mem::align_of::<InlineFields>();
-        let in_list = fits_list(table, layout.root()) && layout.align() <= 8 && layout.size() > 0;
+        let in_list = !generic
+            && fits_list(table, layout.root()) && layout.align() <= 8 && layout.size() > 0;
         let type_tag =
             super::shared_runtime_type_tag(super::canonical_runtime_type_name(&root.ty).as_bytes());
         let class_name = class_name.clone();
@@ -354,6 +359,7 @@ impl ClassLayout {
             access,
             layout,
             class_name,
+            generic,
             fields,
             by_name,
             boxes,
@@ -914,6 +920,13 @@ impl TypedFields {
             if let Some(value) = this.remove(&field.name) {
                 fields.insert(field.name.clone(), value);
             }
+        }
+        // A map has no layout to name the type arguments.
+        if let Some(name) = layout.generic_type_name() {
+            fields.insert(
+                crate::runtime_value::DIRECT_RUNTIME_TYPE_FIELD.to_string(),
+                Value::String(name.to_string().into()),
+            );
         }
         // SAFETY: every field is moved out, so the block holds nothing to
         // drop.

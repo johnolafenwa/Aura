@@ -15569,7 +15569,9 @@ impl<'a> Lowerer<'a> {
                         returned_call_loan = Some(loan);
                         Operand::Place(target)
                     } else {
-                        self.lower_expr_for_owned_value(value, Some(&return_type))
+                        let lent = self.contextual_element_loans.clone();
+                        let value = self.lower_expr_for_owned_value(value, Some(&return_type));
+                        self.end_element_loans_before_writeback(value, &lent, &return_type)
                     }
                 } else if self.initializer_self {
                     Operand::MovePlace("self".to_string())
@@ -18716,11 +18718,7 @@ impl<'a> Lowerer<'a> {
                     if let (Some(writeback_place), Some(writeback)) =
                         (writeback_root.as_ref(), pattern_writeback.as_ref())
                     {
-                        let updated = self.materialize_pattern_writeback(writeback);
-                        self.emit(Instruction::Assign {
-                            target: writeback_place.clone(),
-                            value: Rvalue::Use(updated),
-                        });
+                        self.emit_pattern_writeback(writeback_place, writeback);
                     }
                     self.terminate(Terminator::Goto(self.label(next_arm)));
                     self.switch_to(selected);
@@ -22869,7 +22867,12 @@ impl<'a> Lowerer<'a> {
             }
             ExprKind::Try(inner) => {
                 let expected = self.infer_expr_type(inner);
+                let lent = self.contextual_element_loans.clone();
                 let value = self.lower_expr_for_owned_value(inner, expected.as_ref());
+                let value = match &expected {
+                    Some(ty) => self.end_element_loans_before_writeback(value, &lent, ty),
+                    None => value,
+                };
                 // ADR-0022 Q3 counts error propagation as an exit path. `try`
                 // returns from inside an rvalue rather than through a
                 // terminator, so the writeback is applied before it. Applying
@@ -26392,11 +26395,7 @@ impl<'a> Lowerer<'a> {
                     if let (Some(writeback_place), Some(writeback)) =
                         (writeback_root.as_ref(), pattern_writeback.as_ref())
                     {
-                        let updated = self.materialize_pattern_writeback(writeback);
-                        self.emit(Instruction::Assign {
-                            target: writeback_place.clone(),
-                            value: Rvalue::Use(updated),
-                        });
+                        self.emit_pattern_writeback(writeback_place, writeback);
                     }
                     self.terminate(Terminator::Goto(self.label(next_arm)));
                     self.switch_to(selected);
@@ -26459,6 +26458,20 @@ impl<'a> Lowerer<'a> {
 
         self.switch_to(after_block);
         Operand::Place(result)
+    }
+
+    /// Stores what a `match mut` arm made of its bindings back in the
+    /// scrutinee at `place`. An arm whose pattern bound nothing leaves the
+    /// scrutinee as it is, so there is nothing to store.
+    fn emit_pattern_writeback(&mut self, place: &str, writeback: &PatternWriteback) {
+        let updated = self.materialize_pattern_writeback(writeback);
+        if matches!(&updated, Operand::Place(source) if source == place) {
+            return;
+        }
+        self.emit(Instruction::Assign {
+            target: place.to_string(),
+            value: Rvalue::Use(updated),
+        });
     }
 
     fn materialize_pattern_writeback(&mut self, writeback: &PatternWriteback) -> Operand {
@@ -26543,7 +26556,10 @@ impl<'a> Lowerer<'a> {
         let rhs_block = self.new_block("logic_rhs");
         let short_block = self.new_block("logic_short");
         let join_block = self.new_block("logic_join");
+        let lent = self.contextual_element_loans.clone();
         let left_value = self.lower_expr(left);
+        let left_value =
+            self.end_element_loans_before_writeback(left_value, &lent, &Type::named("bool"));
         // A mutable match guard may perform a successful mutation in the
         // left operand before the right operand traps. Publish that mutation
         // before control advances so runtime failure cleanup observes the
@@ -30449,6 +30465,41 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Ends the hidden element loans that `value`, just lowered, took since
+    /// `before`, when a `match mut` is about to be written back: an element
+    /// of the arm's own binding, as in `return visit(items[0])`, would keep
+    /// the binding locked while the write back reads it. `value`, of type
+    /// `ty`, is read out first when it lies in such an element.
+    fn end_element_loans_before_writeback(
+        &mut self,
+        value: Operand,
+        before: &BTreeSet<String>,
+        ty: &Type,
+    ) -> Operand {
+        if self.match_writeback_stack.is_empty()
+            || self.contextual_element_loans.is_subset(before)
+        {
+            return value;
+        }
+        let value = match value {
+            Operand::Place(place)
+                if self
+                    .contextual_element_loans
+                    .contains(place.split('.').next().unwrap_or(&place)) =>
+            {
+                let temp = self.new_typed_temp(ty.clone());
+                self.emit(Instruction::Assign {
+                    target: temp.clone(),
+                    value: Rvalue::Use(Operand::Place(place)),
+                });
+                self.move_place_for_type(temp, ty)
+            }
+            value => value,
+        };
+        self.end_contextual_element_loans_since(before);
+        value
+    }
+
     /// Ends a hidden element loan at once instead of with its statement.
     fn end_contextual_element_loan(&mut self, loan: String) {
         self.view_sources.remove(&loan);
@@ -32793,11 +32844,7 @@ impl<'a> Lowerer<'a> {
                 else_label: self.label(apply_block),
             });
             self.switch_to(apply_block);
-            let updated = self.materialize_pattern_writeback(&writeback);
-            self.emit(Instruction::Assign {
-                target: state.root.clone(),
-                value: Rvalue::Use(updated),
-            });
+            self.emit_pattern_writeback(&state.root, &writeback);
             self.terminate(Terminator::Goto(self.label(resume_block)));
             self.switch_to(resume_block);
         }
@@ -32820,11 +32867,7 @@ impl<'a> Lowerer<'a> {
         });
 
         self.switch_to(writeback_block);
-        let updated = self.materialize_pattern_writeback(writeback);
-        self.emit(Instruction::Assign {
-            target: writeback_place.to_string(),
-            value: Rvalue::Use(updated),
-        });
+        self.emit_pattern_writeback(writeback_place, writeback);
         if let Some(loan) = end_loan {
             self.emit(Instruction::EndLoan {
                 loan: loan.to_string(),

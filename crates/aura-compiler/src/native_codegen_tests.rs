@@ -14803,7 +14803,7 @@ def main():
         .find(|function| function.name == "bump")
         .expect("bump should lower");
     let (uses, lend_temps) =
-        super::element_loans::native_element_loans(bump, |_| Vec::new(), |_| true);
+        super::element_loans::native_element_loans(bump, |_| Vec::new(), |_| true, |_| false);
     // Each loan named by the list it selects from (a nested selection
     // begins on another loan) and the place inside the element.
     let mut followed = BTreeSet::new();
@@ -14968,7 +14968,7 @@ def main():
     assert_eq!(lend_temps.len(), 4);
     // No method keeps its receiver: the loans are still followed, and the
     // emitter lends a record's words only.
-    let (strict, _) = super::element_loans::native_element_loans(work, |_| Vec::new(), |_| false);
+    let (strict, _) = super::element_loans::native_element_loans(work, |_| Vec::new(), |_| false, |_| false);
     assert_eq!(strict.len(), uses.len());
     emit_host_object(&mir).expect("element call source should emit directly");
 }
@@ -18227,7 +18227,7 @@ fn direct_element_views_and_field_lists_read_in_place() {
             .find(|function| function.name == name)
             .expect("the function should lower");
         let (uses, _) =
-            super::element_loans::native_element_loans(function, |_| Vec::new(), |_| true);
+            super::element_loans::native_element_loans(function, |_| Vec::new(), |_| true, |_| false);
         uses.len()
     };
     // A read-only view of a class element whose fields are read, lent, and

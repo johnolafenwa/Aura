@@ -76,17 +76,27 @@ pub(super) struct FieldLend {
 }
 
 impl PlainRecords {
-    /// The record of `class_name`, made on first use. A generic or
-    /// recursive class keeps its fields in a map and has none.
+    /// The record of the class type `ty`, made on first use. Each concrete
+    /// use of a generic class has a record of its own. A recursive class,
+    /// and a type that names a type parameter, keeps its fields in a map
+    /// and has none.
     pub(super) fn class_record(
         &mut self,
-        class_name: &str,
+        ty: &Type,
         object: &mut dyn ModuleBackend,
     ) -> std::result::Result<Option<ClassRecord>, String> {
-        if let Some(record) = self.classes.get(class_name) {
+        let Type::Named(class_name, args) = ty else {
+            return Ok(None);
+        };
+        let key = if args.is_empty() {
+            std::borrow::Cow::Borrowed(class_name.as_str())
+        } else {
+            std::borrow::Cow::Owned(aura_core::type_descriptor::encode(ty))
+        };
+        if let Some(record) = self.classes.get(key.as_ref()) {
             return Ok(record.clone());
         }
-        let record = match self.class_layout(class_name) {
+        let record = match self.class_layout(ty) {
             Some((table, root)) => {
                 let index = self
                     .classes
@@ -107,21 +117,27 @@ impl PlainRecords {
             }
             None => None,
         };
-        self.classes.insert(class_name.to_string(), record.clone());
+        self.classes.insert(key.into_owned(), record.clone());
         Ok(record)
     }
 
-    pub(super) fn class_layout(&self, class_name: &str) -> Option<(LayoutTable, LayoutId)> {
+    pub(super) fn class_layout(&self, ty: &Type) -> Option<(LayoutTable, LayoutId)> {
+        let Type::Named(class_name, args) = ty else {
+            return None;
+        };
         if self.hooked_classes.contains(class_name) {
             return None;
         }
         let class = self.env.classes.get(class_name)?;
-        if !class.type_params.is_empty() {
+        // The runtime makes the handle a class such as `sync.Mutex[T]`
+        // wraps, so only its own calls reach the field.
+        if class.type_params.len() != args.len()
+            || (!args.is_empty() && crate::runtime_value::sync_host::is_handle_class(class_name))
+        {
             return None;
         }
-        let ty = Type::named(class_name);
         let mut builder = LayoutBuilder::new(&self.env);
-        let root = builder.layout(&ty).ok()?;
+        let root = builder.layout(ty).ok()?;
         let table = builder.into_table();
         let in_place = matches!(
             table.get(root).kind,
@@ -138,7 +154,7 @@ impl PlainRecords {
         // the field's bytes.
         let mut builder = LayoutBuilder::new(&self.env);
         let root = builder
-            .boxed_class_layout(&ty, |field| self.field_lies_inline(field))
+            .boxed_class_layout(ty, |field| self.field_lies_inline(field))
             .ok()??;
         Some((builder.into_table(), root))
     }
@@ -148,7 +164,7 @@ impl PlainRecords {
     /// `ClassLayout::keeps_in_list` decides for the same layout: every field
     /// is a scalar, a `str` in a box, or a class or tuple of such fields.
     pub(super) fn keeps_in_list(&self, class_name: &str) -> bool {
-        let Some((table, root)) = self.class_layout(class_name) else {
+        let Some((table, root)) = self.class_layout(&Type::named(class_name)) else {
             return false;
         };
         let layout = table.get(root);
@@ -736,15 +752,15 @@ impl FunctionCompiler<'_> {
         segments: &[&str],
         ty: &DirectType,
     ) -> std::result::Result<Option<(ClassRecord, ClassSlot)>, String> {
-        let DirectType::Opaque(Type::Named(class_name, args)) = root_ty else {
+        let DirectType::Opaque(class_ty @ Type::Named(class_name, _)) = root_ty else {
             return Ok(None);
         };
-        if !args.is_empty() || !self.classes.contains_key(class_name) {
+        if !self.classes.contains_key(class_name) {
             return Ok(None);
         }
         let Some(record) = self
             .plain_records
-            .class_record(class_name, self.builder.module())?
+            .class_record(class_ty, self.builder.module())?
         else {
             return Ok(None);
         };
@@ -767,8 +783,8 @@ impl FunctionCompiler<'_> {
         let Some(root_ty) = self.variable_types.get(root).cloned() else {
             return Ok(None);
         };
-        if !matches!(&root_ty, DirectType::Opaque(Type::Named(class_name, args))
-            if args.is_empty() && self.classes.contains_key(class_name))
+        if !matches!(&root_ty, DirectType::Opaque(Type::Named(class_name, _))
+            if self.classes.contains_key(class_name))
         {
             return Ok(None);
         }
@@ -1021,7 +1037,7 @@ impl FunctionCompiler<'_> {
         &mut self,
         ty: &DirectType,
     ) -> std::result::Result<Option<(i64, i64)>, String> {
-        let DirectType::Opaque(Type::Named(class_name, args)) = ty else {
+        let DirectType::Opaque(class_ty @ Type::Named(class_name, args)) = ty else {
             return Ok(None);
         };
         if !args.is_empty() || !self.plain_records.keeps_in_list(class_name) {
@@ -1029,7 +1045,7 @@ impl FunctionCompiler<'_> {
         }
         let Some(record) = self
             .plain_records
-            .class_record(class_name, self.builder.module())?
+            .class_record(class_ty, self.builder.module())?
         else {
             return Ok(None);
         };
@@ -1170,7 +1186,7 @@ impl FunctionCompiler<'_> {
             .ok_or(format!("direct backend does not know class `{class_name}`"))?;
         let record = self
             .plain_records
-            .class_record(&class_name, self.builder.module())?
+            .class_record(&Type::named(&class_name), self.builder.module())?
             .ok_or_else(|| format!("direct backend has no layout for class `{class_name}`"))?;
         let size = record.table.get(record.root).size;
         let words = size.div_ceil(8) as i32;
@@ -1654,7 +1670,7 @@ impl FunctionCompiler<'_> {
         };
         let Some(record) = self
             .plain_records
-            .class_record(&class.class_name, self.builder.module())?
+            .class_record(&Type::named(&class.class_name), self.builder.module())?
         else {
             return Ok(None);
         };
@@ -1669,8 +1685,10 @@ impl FunctionCompiler<'_> {
 
     /// Builds an instance of `class_name` in its layout: one call makes the
     /// block, then each scalar or plain-record field is stored at its
-    /// offset and each box is put into its slot. `None` when the class is
-    /// not kept in place or the literal does not name every field once.
+    /// offset and each box is put into its slot. An initializer's object,
+    /// which names no field, starts as an empty block. `None` when the class
+    /// is not kept in place or any other literal does not name every field
+    /// once.
     pub(super) fn construct_class_in_place(
         &mut self,
         class_name: &str,
@@ -1678,20 +1696,31 @@ impl FunctionCompiler<'_> {
         target_ty: &Type,
         class: &MirClass,
     ) -> std::result::Result<Option<ValueRef>, String> {
-        if !matches!(target_ty, Type::Named(name, args) if name == class_name && args.is_empty()) {
+        let Type::Named(name, args) = target_ty else {
+            return Ok(None);
+        };
+        if name != class_name || args.len() != class.type_params.len() {
             return Ok(None);
         }
-        let named_once = fields.len() == class.fields.len()
-            && class
-                .fields
-                .iter()
-                .all(|field| fields.iter().filter(|init| init.name == field.name).count() == 1);
-        if !named_once {
+        let substitutions = class
+            .type_params
+            .iter()
+            .cloned()
+            .zip(args.iter().cloned())
+            .collect::<HashMap<_, _>>();
+        // An initializer's object starts with no field, and MIR validation
+        // proves that nothing reads one before it is assigned, so the block
+        // starts with every scalar zero and every box null.
+        let named_once = class.fields.iter().all(|field| {
+            fields.iter().filter(|init| init.name == field.name).count()
+                == usize::from(!fields.is_empty())
+        });
+        if !named_once || fields.len() > class.fields.len() {
             return Ok(None);
         }
         let Some(record) = self
             .plain_records
-            .class_record(class_name, self.builder.module())?
+            .class_record(target_ty, self.builder.module())?
         else {
             return Ok(None);
         };
@@ -1701,7 +1730,7 @@ impl FunctionCompiler<'_> {
                 .fields
                 .iter()
                 .find(|candidate| candidate.name == field.name)
-                .map(|candidate| candidate.ty.clone())
+                .map(|candidate| substitute_type(&candidate.ty, &substitutions))
                 .expect("every field is named");
             let field_ty = ensure_direct_type(
                 &field_ty,

@@ -5024,23 +5024,16 @@ fn type_cannot_hold_array(ty: &Type) -> bool {
     }
 }
 
-/// A `list`, `dict`, or `set` shares its storage on clone. Only an `Array` buffer
-/// must be copied, so a collection whose types cannot hold one is shared
-/// instead of walked. The clone is constant time and never recurses.
+/// A `list`, `dict`, or `set` shares its storage on clone, whatever it
+/// holds, and the first write through either copies it. The clone takes
+/// constant time, allocates nothing for the elements, and never recurses.
 fn shared_collection_clone(value: &Value) -> Option<Value> {
     shares_collection_storage(value).then(|| value.clone())
 }
 
 /// Whether `value` is a collection that [`shared_collection_clone`] shares.
 fn shares_collection_storage(value: &Value) -> bool {
-    match value {
-        Value::Map(map) => {
-            type_cannot_hold_array(&map.key_type) && type_cannot_hold_array(&map.value_type)
-        }
-        Value::Set(set) => type_cannot_hold_array(&set.element_type),
-        Value::Vec(vector) => type_cannot_hold_array(&vector.element_type),
-        _ => false,
-    }
+    matches!(value, Value::Map(_) | Value::Set(_) | Value::Vec(_))
 }
 
 pub(crate) fn is_clone_leaf(value: &Value) -> bool {

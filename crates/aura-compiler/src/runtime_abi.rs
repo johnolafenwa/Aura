@@ -557,6 +557,7 @@ runtime_functions! {
     InstanceRestoreField => ("aura_direct_instance_restore_field", [I64, I64], None),
     InstanceCopyField => ("aura_direct_instance_copy_field", [I64], Some(I64)),
     OwnLentPayload => ("aura_direct_own_lent_payload", [I64, I64], Some(I64)),
+    SharePayload => ("aura_direct_share_payload", [I64, I64], Some(I64)),
     ValueIsFrozen => ("aura_direct_value_is_frozen", [I64], Some(I64)),
     InstanceGetField => ("aura_direct_instance_get_field", [I64, I64, I64], Some(I64)),
     InstanceTakeField => ("aura_direct_instance_take_field", [I64, I64, I64], Some(I64)),

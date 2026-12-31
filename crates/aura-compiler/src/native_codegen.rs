@@ -2954,6 +2954,7 @@ impl<'a> NativeCodegen<'a> {
                 Some(MirReceiverKind::BorrowMut) => self.receiver_keepers.contains(method),
                 _ => false,
             },
+            |loan| matches!(variable_types.get(loan), Some(DirectType::PlainClass(_))),
         );
         let mut field_lend_temps = classes::field_lend_temps(function, |instruction| {
             let Instruction::Assign {
@@ -3598,9 +3599,13 @@ impl<'a> NativeCodegen<'a> {
             else {
                 return None;
             };
-            let class = self.classes.get(class).filter(|_| args.is_empty())?;
+            let class = self.classes.get(class)?;
             let field = class.fields.iter().find(|found| found.name == field)?;
-            class.type_params.is_empty().then_some(&field.ty)
+            if class.type_params.len() != args.len() {
+                return None;
+            }
+            let arguments = class.type_params.iter().cloned().zip(args.iter().cloned());
+            Some(substitute_type(&field.ty, &arguments.collect()))
         };
         let scalar_list = |ty: Option<&DirectType>| {
             matches!(ty, Some(DirectType::Opaque(Type::Named(name, args)))
@@ -3633,7 +3638,7 @@ impl<'a> NativeCodegen<'a> {
                 scalar_field: &|place| {
                     field_type(place).is_some_and(|ty| {
                         matches!(
-                            direct_type(ty, &self.classes),
+                            direct_type(&ty, &self.classes),
                             Some(DirectType::Scalar(_) | DirectType::PlainClass(_))
                         )
                     })
@@ -3853,6 +3858,8 @@ impl<'a> NativeCodegen<'a> {
             lent_elements,
             lent_payloads: lent_element_reads.payloads.into_keys().collect(),
             take_payload: false,
+            share_payload: false,
+            shared_payloads: payload_shares::shared_payload_reads(function),
             shaped_lent_payloads: HashSet::new(),
             element_promotions: lent_element_reads.promotions,
             lend_element: false,
@@ -5472,6 +5479,8 @@ fn direct_reverse_postorder(
 
 #[path = "native_codegen_class_drop.rs"]
 mod class_drop;
+#[path = "native_codegen_payload_shares.rs"]
+mod payload_shares;
 
 struct FunctionCompiler<'a> {
     debugged: bool,
@@ -5734,6 +5743,10 @@ struct FunctionCompiler<'a> {
     /// moves out of a variant nothing else holds, and is copied out of any
     /// other (see `aura_direct_own_lent_payload`).
     take_payload: bool,
+    /// The payload reads of a `match mut` that may share the payload's box
+    /// (see `payload_shares`), and whether the read being compiled is one.
+    shared_payloads: HashSet<String>,
+    share_payload: bool,
     /// The locals of `lent_payloads` whose one read found a box that carries
     /// the local's type's tag: the variant's own box read as the type its
     /// variant declares, or a box the read tagged. A promotion only takes a
@@ -8576,7 +8589,9 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
             Instruction::WriteLoan { loan, value } => {
-                if !self.write_native_loan(loan, value)? {
+                if !self.write_native_loan(loan, value)?
+                    && !self.write_native_slot(loan, value)?
+                {
                     let target_ty = self.type_of_place(loan)?;
                     let compiled = self.compile_rvalue_for_target(value, &target_ty)?;
                     let coerced = self.coerce_value(compiled, &target_ty)?;
@@ -8759,7 +8774,10 @@ impl<'a> FunctionCompiler<'a> {
                     self.store_place(target, appended)?;
                 } else {
                     let target_ty = self.type_of_place(target)?;
-                    let compiled = self.compile_rvalue_for_target(value, &target_ty)?;
+                    self.share_payload = self.shared_payloads.contains(target);
+                    let compiled = self.compile_rvalue_for_target(value, &target_ty);
+                    self.share_payload = false;
+                    let compiled = compiled?;
                     let assignment_span = match value {
                         Rvalue::Unary { span, .. }
                         | Rvalue::Cast { span, .. }
@@ -23540,15 +23558,15 @@ impl<'a> FunctionCompiler<'a> {
             if needs_owner {
                 break;
             }
-            let Type::Named(name, args) = &candidate.ty else {
+            let Type::Named(name, _) = &candidate.ty else {
                 continue;
             };
-            if !args.is_empty() || !self.classes.contains_key(name) {
+            if !self.classes.contains_key(name) {
                 continue;
             }
             if let Some(record) = self
                 .plain_records
-                .class_record(name, self.builder.module())?
+                .class_record(&candidate.ty, self.builder.module())?
             {
                 codes.push((index, record.access()));
             }

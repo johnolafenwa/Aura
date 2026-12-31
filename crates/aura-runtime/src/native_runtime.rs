@@ -2982,6 +2982,9 @@ fn embedded_runtime_type_name(value: &Value) -> Option<String> {
             vec![Type::clone(&map.key_type), Type::clone(&map.value_type)],
         ))),
         Value::Instance(instance) => {
+            if let Some(typed) = instance.fields.typed() {
+                return typed.layout().generic_type_name().map(str::to_string);
+            }
             instance
                 .fields
                 .get(DIRECT_RUNTIME_TYPE_FIELD)
@@ -3877,8 +3880,9 @@ fn retag_value(value: &mut Value, tag: &RuntimeTypeTag) {
                 instance.fields.get(DIRECT_RUNTIME_TYPE_FIELD).as_deref(),
                 Some(Value::String(existing)) if existing == runtime_type_name
             );
-            // A generic class keeps its fields in a map.
-            if !already_tagged {
+            // An instance in a layout names its type through the layout,
+            // which its fields were built for.
+            if !already_tagged && instance.fields.typed().is_none() {
                 instance.fields.map_mut().insert(
                     DIRECT_RUNTIME_TYPE_FIELD.to_string(),
                     Value::String(runtime_type_name.to_string().into()),
@@ -22943,6 +22947,38 @@ pub unsafe extern "C-unwind" fn aura_direct_own_lent_payload(
         let copied = unsafe { with_value(payload, try_clone_array_containing_value) };
         boxed_value_with_type(direct_array_result(copied, 0, 0), runtime_type_name)
     })
+}
+
+/// A box the running task owns for `payload`, the box the variant in
+/// `scrutinee` keeps a payload in, for a `match mut` arm that changes the
+/// payload and then writes the variant back. When nothing else holds the
+/// variant, the result is the payload's own box with a reference of the
+/// task's own, so the arm changes the payload where it lies instead of
+/// first copying a collection it shares with the variant. Any other
+/// payload is copied, as [`aura_direct_instance_copy_field`] copies one.
+///
+/// # Safety
+///
+/// `payload` is a live box a typed variant in the live box `scrutinee`
+/// holds. Until the variant is written back or dropped, generated code
+/// reads it only to test it and to read its other payloads.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_share_payload(
+    payload: *mut OpaqueValue,
+    scrutinee: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    // SAFETY: the caller passes live boxes.
+    let (held, holder) = unsafe { (&*payload, &*scrutinee) };
+    let alone = |header: &OpaqueValue| {
+        header.ref_count.load(Ordering::Acquire) == 1
+            && header.shared_lock().is_none()
+            && !header.is_frozen()
+    };
+    if !alone(holder) || !alone(held) {
+        return aura_direct_instance_copy_field(payload);
+    }
+    // SAFETY: the payload's box is live and confined to this thread.
+    unsafe { aura_direct_retain_value(payload) }
 }
 
 /// Moves `payload` out of the typed variant in `scrutinee` that holds it,
