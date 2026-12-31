@@ -33821,33 +33821,42 @@ fn direct_generator_calls_pass_items_as_words_and_boxes() {
     assert_eq!(resume(handle), 0);
     assert_eq!(resume(handle), 0);
 
-    let failure = |action: &dyn Fn()| {
-        super::with_task_runtime_error_capture(|| {
-            action();
-            Ok(Value::Unit)
+    let failure = |handle: *mut super::OpaqueValue, action: fn(*mut super::OpaqueValue)| {
+        let address = handle as usize;
+        run_lightweight_root_task(move || {
+            super::with_task_runtime_error_capture(|| {
+                action(address as *mut super::OpaqueValue);
+                Ok(Value::Unit)
+            })
         })
         .expect_err("the call fails")
         .message
     };
     // Nothing is ready once the generator ended.
-    failure(&|| {
+    failure(handle, |handle| {
         take(handle);
     });
     // A `yield` needs a running body.
-    let outside = failure(&|| {
+    let outside = failure(handle, |_| {
         yield_word(1, 0);
     });
     assert!(outside.contains("outside a generator body"), "{outside}");
-    let not_a_generator = boxed_value(Value::Bool(true));
-    let wrong = failure(&|| {
-        resume(not_a_generator);
+    let wrong = failure(boxed_value(Value::Bool(true)), |handle| {
+        resume(handle);
     });
     assert!(wrong.contains("expected a generator"), "{wrong}");
-    let number = generator(Box::new(|| {
-        yield_word(3, 0);
-    }));
-    assert_eq!(resume(number), 1);
-    let mixed = failure(&|| {
+    // An item of another type than the caller asks for.
+    let mixed = failure(handle, |_| {
+        let number = boxed_value(Value::Generator(GeneratorValue::new(
+            || {
+                yield_word(3, 0);
+                Ok(())
+            },
+            DIRECT_GENERATOR_STACK_BYTES,
+            true,
+            Some(Box::new(super::DirectGeneratorFrames::default())),
+        )));
+        resume(number);
         take_word(number, 1);
     });
     assert!(mixed.contains("a generator of `bool`"), "{mixed}");

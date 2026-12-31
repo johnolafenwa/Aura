@@ -84,4 +84,6 @@ about 1.2 s to check for a build, and took 0.25 s before.
   a generator, generators in a field, and a second file. 50 were built. No
   result differed. In a built program cleanup can come earlier than in the
   interpreter, as before, so there the order of cleanup was not compared.
+- All 117 run-pass programs with generators, iterators, `zip`, `enumerate` or
+  comprehensions were built and gave their expected output.
 - 12 programs with errors in generators give the same errors as before.
