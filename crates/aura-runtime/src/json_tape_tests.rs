@@ -829,3 +829,72 @@ fn compact_source_respects_depth_node_budget_and_subtrees() {
     assert!(tape.compact_source().is_none());
     assert!(dumps(&JsonNode::root(tape), None).is_none());
 }
+
+/// Numbers read while their digits are scanned are the ones the general
+/// reader gives, at every length around the limits of an exact `f64`.
+#[test]
+fn short_numbers_read_as_the_general_reader_reads_them() {
+    let mut state = 88_172_645_463_325_252u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut lexemes = [
+        "0",
+        "-0",
+        "0.0",
+        "-0.0",
+        "0.10",
+        "1.0",
+        "100.00",
+        "0.1",
+        "-0.3",
+        "1e2",
+        "1.5e1",
+        "1.5E-3",
+        "9007199254740992",
+        "9007199254740993",
+        "9007199254.740993",
+        "900719925474099.3",
+        "0.9007199254740991",
+        "0.000000000000000001",
+        "0.0000000000000000001",
+        "999999999999999999",
+        "-999999999999999999",
+        "9223372036854775807",
+        "-9223372036854775808",
+        "9223372036854775808",
+        "12345678901234567890.5",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    for _ in 0..20_000 {
+        let digits = (next() >> (next() % 64)).to_string();
+        let decimals = (next() % 22) as usize;
+        let sign = if next() % 2 == 0 { "-" } else { "" };
+        let whole = digits.len().saturating_sub(decimals);
+        let integer = if whole == 0 { "0" } else { &digits[..whole] };
+        lexemes.push(match &digits[whole..] {
+            "" => format!("{sign}{integer}"),
+            fraction => format!(
+                "{sign}{integer}.{}{fraction}",
+                "0".repeat(decimals - fraction.len())
+            ),
+        });
+    }
+    for lexeme in lexemes {
+        let plain = !lexeme.contains(['.', 'e', 'E']);
+        let node = root(&lexeme);
+        let read = match json_codec::json_number(&lexeme, plain).expect("a number") {
+            json_codec::JsonNumber::Int(value) => (JsonTag::Int, value),
+            json_codec::JsonNumber::Float(value) => {
+                // The general reader is the standard library's.
+                assert_eq!(value.to_bits(), lexeme.parse::<f64>().unwrap().to_bits());
+                (JsonTag::Float, value.to_bits() as i64)
+            }
+        };
+        assert_eq!((node.tag_at(0), node.int_at(0)), read, "{lexeme}");
+    }
+}

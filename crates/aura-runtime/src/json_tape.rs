@@ -1227,14 +1227,17 @@ impl TapeParser<'_> {
 
     fn number(&mut self) -> Option<()> {
         let start = self.index;
-        if self.bytes.get(self.index) == Some(&b'-') {
-            self.index += 1;
-        }
+        let negative = self.bytes.get(self.index) == Some(&b'-');
+        self.index += usize::from(negative);
+        let first = self.index;
+        let mut digits = 0u64;
         match *self.bytes.get(self.index)? {
             b'0' => self.index += 1,
-            b'1'..=b'9' => self.digits(),
+            b'1'..=b'9' => self.digits(&mut digits),
             _ => return None,
         }
+        let mut count = self.index - first;
+        let mut decimals = 0;
         let mut plain = true;
         if self.bytes.get(self.index) == Some(&b'.') {
             plain = false;
@@ -1242,10 +1245,15 @@ impl TapeParser<'_> {
             if !self.bytes.get(self.index)?.is_ascii_digit() {
                 return None;
             }
-            self.digits();
+            let point = self.index;
+            self.digits(&mut digits);
+            decimals = self.index - point;
+            count += decimals;
         }
+        let mut exponent = false;
         if let Some(b'e' | b'E') = self.bytes.get(self.index) {
             plain = false;
+            exponent = true;
             self.index += 1;
             if let Some(b'+' | b'-') = self.bytes.get(self.index) {
                 self.index += 1;
@@ -1253,10 +1261,17 @@ impl TapeParser<'_> {
             if !self.bytes.get(self.index)?.is_ascii_digit() {
                 return None;
             }
-            self.digits();
+            self.digits(&mut 0);
         }
         let token = &self.source[start..self.index];
-        match json_codec::json_number(token, plain)? {
+        let read = (!exponent && count <= COUNTED_DIGITS)
+            .then(|| short_number(negative, digits, decimals))
+            .flatten();
+        let number = match read {
+            Some(number) => number,
+            None => json_codec::json_number(token, plain)?,
+        };
+        match number {
             JsonNumber::Int(value) => {
                 // Integral fractions and exponents print as integers.
                 self.compact &= plain && token != "-0";
@@ -1270,11 +1285,40 @@ impl TapeParser<'_> {
         .map(drop)
     }
 
-    fn digits(&mut self) {
-        while self.bytes.get(self.index).is_some_and(u8::is_ascii_digit) {
+    /// Reads a run of digits, and adds them to the end of `value`. The sum
+    /// wraps, so it is only the number of a run of at most
+    /// [`COUNTED_DIGITS`] digits.
+    fn digits(&mut self, value: &mut u64) {
+        while let Some(digit @ b'0'..=b'9') = self.bytes.get(self.index) {
+            *value = value.wrapping_mul(10).wrapping_add(u64::from(digit - b'0'));
             self.index += 1;
         }
     }
+}
+
+/// Any number of this many digits fits an `int64`.
+const COUNTED_DIGITS: usize = 18;
+
+/// The number of at most [`COUNTED_DIGITS`] digits, the last `decimals` of
+/// them after the point, as [`json_codec::json_number`] gives it. `None`
+/// when the digits alone do not settle it.
+fn short_number(negative: bool, digits: u64, decimals: usize) -> Option<JsonNumber> {
+    /// The powers of ten that a `f64` holds exactly.
+    const POWERS: [f64; 19] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+        1e17, 1e18,
+    ];
+    if decimals == 0 {
+        let value = digits as i64;
+        return Some(JsonNumber::Int(if negative { -value } else { value }));
+    }
+    // A fraction that ends in zero may be a whole number. Dividing two
+    // numbers that are both exact rounds once, to the nearest `f64`.
+    if digits % 10 == 0 || digits > 1 << f64::MANTISSA_DIGITS {
+        return None;
+    }
+    let value = digits as f64 / POWERS[decimals];
+    Some(JsonNumber::Float(if negative { -value } else { value }))
 }
 
 #[cfg(test)]
