@@ -32,6 +32,26 @@ const CAPACITY: u32 = 1024;
 /// The size of the chunks threads cut new small blocks from.
 const CHUNK: usize = 64 * 1024;
 
+/// The byte a runtime built with debug assertions fills every freed block
+/// with. A program that reads a value after its box was freed then reads
+/// this pattern each time, whatever reused the block, so the compiled
+/// fixtures fail on such a read instead of passing by luck. A release
+/// runtime writes nothing.
+#[cfg(debug_assertions)]
+const FREED: u8 = 0xd5;
+
+/// Fills the freed `block` of `size` bytes with [`FREED`].
+///
+/// # Safety
+///
+/// The caller frees `block`, which is `size` bytes, and nothing reads it
+/// again.
+#[cfg(debug_assertions)]
+unsafe fn scrub(block: *mut u8, size: usize) {
+    // SAFETY: the caller's contract.
+    unsafe { ptr::write_bytes(block, FREED, size) };
+}
+
 /// The allocator `aura build` executables and the Aura tools run on.
 pub struct AuraAllocator;
 
@@ -520,6 +540,11 @@ impl AuraAllocator {
     /// As for [`GlobalAlloc::dealloc`].
     #[inline(always)]
     pub(crate) unsafe fn dealloc_inline(&self, block: *mut u8, layout: Layout) {
+        #[cfg(debug_assertions)]
+        // SAFETY: the caller's contract.
+        unsafe {
+            scrub(block, layout.size())
+        };
         let Some(class) = class_of(layout) else {
             // SAFETY: the caller's contract.
             return unsafe { system_dealloc(block, layout) };
