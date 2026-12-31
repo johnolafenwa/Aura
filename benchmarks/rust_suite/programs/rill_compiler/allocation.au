@@ -1,0 +1,215 @@
+# Pack non-overlapping variables into the same machine slot. Dataflow runs
+# backwards over the optimized graph, so a loop can keep a value alive even
+# when its last textual read appears before a write in the loop body.
+from code import Instruction
+from code import Listing
+from flow import Block
+from flow import Graph
+
+
+class Usage:
+    # Inputs used before the block supplies a definition.
+    reads: set[int64]
+    writes: set[int64]
+    before: set[int64]
+    after: set[int64]
+    predecessors: list[int64]
+
+    def inspect(mut self, instruction: Instruction):
+        match instruction:
+            case Instruction.Read(slot):
+                if slot not in self.writes:
+                    self.reads.add(slot)
+            case Instruction.Write(slot):
+                self.writes.add(slot)
+            case _:
+                pass
+
+    def seed(mut self):
+        for slot in self.reads:
+            self.before.add(slot)
+
+    def receive(mut self, live: list[int64]) -> bool:
+        mut changed = false
+        for slot in live:
+            if slot not in self.after:
+                self.after.add(slot)
+                if slot not in self.writes and slot not in self.before:
+                    self.before.add(slot)
+                    changed = true
+        return changed
+
+
+def usage(block: Block, program: Listing) -> Usage:
+    mut info = Usage(
+        reads=set[int64](),
+        writes=set[int64](),
+        before=set[int64](),
+        after=set[int64](),
+        predecessors=[],
+    )
+    for index in range(block.first, block.end):
+        info.inspect(program.code[index])
+    info.seed()
+    return info
+
+
+def connect(graph: Graph, summaries: mut list[Usage]):
+    for index in range(graph.blocks.len()):
+        first = graph.blocks[index].branch
+        second = graph.blocks[index].next_block
+        if first >= 0:
+            summaries[first].predecessors.append(index)
+        if second >= 0 and second != first:
+            summaries[second].predecessors.append(index)
+
+
+def solve(summaries: mut list[Usage]):
+    """Live sets grow monotonically. Wake predecessors only for new inputs."""
+    mut pending = [i for i in range(summaries.len())]
+    mut queued = [true for _ in range(summaries.len())]
+    while not pending.is_empty():
+        index = pending.pop()
+        queued[index] = false
+        needs = [slot for slot in summaries[index].before]
+        parents = [parent for parent in summaries[index].predecessors]
+        for parent in parents:
+            changed = summaries[parent].receive(needs)
+            if changed and not queued[parent]:
+                pending.append(parent)
+                queued[parent] = true
+
+
+def liveness(graph: Graph, program: Listing) -> list[Usage]:
+    mut summaries: list[Usage] = []
+    for block in graph.blocks:
+        summaries.append(usage(block, program))
+    connect(graph, summaries)
+    solve(summaries)
+    return summaries
+
+
+class Conflicts:
+    neighbors: list[set[int64]]
+    referenced: list[bool]
+
+    def edge(mut self, left: int64, right: int64):
+        if left != right:
+            self.neighbors[left].add(right)
+            self.neighbors[right].add(left)
+
+    def entry(mut self, parameters: int64):
+        # Arguments have fixed source-order addresses when the caller
+        # transfers them into a fresh frame.
+        for a in range(parameters):
+            self.referenced[a] = true
+            for b in range(a):
+                self.edge(a, b)
+
+    def walk(mut self, info: Usage, block: Block, program: Listing):
+        mut live = set[int64]()
+        for slot in info.after:
+            live.add(slot)
+        mut cursor = block.end
+        while cursor > block.first:
+            cursor -= 1
+            match program.code[cursor]:
+                case Instruction.Read(slot):
+                    self.referenced[slot] = true
+                    live.add(slot)
+                case Instruction.Write(slot):
+                    # Even an unused result consumes a store. It cannot
+                    # overwrite another local that survives the store.
+                    self.referenced[slot] = true
+                    for other in live:
+                        self.edge(slot, other)
+                    live.discard(slot)
+                case _:
+                    pass
+
+
+def conflicts(
+    program: Listing,
+    graph: Graph,
+    summaries: list[Usage],
+    slots: int64,
+    parameters: int64,
+) -> Conflicts:
+    mut neighbors: list[set[int64]] = []
+    for _ in range(slots):
+        neighbors.append(set[int64]())
+    mut result_graph = Conflicts(
+        neighbors=neighbors,
+        referenced=[false for _ in range(slots)],
+    )
+    result_graph.entry(parameters)
+    for index in range(graph.blocks.len()):
+        result_graph.walk(summaries[index], graph.blocks[index], program)
+    return result_graph
+
+
+public class Layout:
+    public physical: list[int64]
+    public size: int64
+
+
+def available(neighbors: set[int64], physical: list[int64]) -> int64:
+    mut used = set[int64]()
+    for neighbor in neighbors:
+        slot = physical[neighbor]
+        if slot >= 0:
+            used.add(slot)
+    mut free = 0
+    while free in used:
+        free += 1
+    return free
+
+
+def color(conflict: Conflicts, parameters: int64) -> Layout:
+    mut addresses = [-1 for _ in range(conflict.neighbors.len())]
+    mut size = parameters
+    for i in range(parameters):
+        addresses[i] = i
+    mut candidates: list[int64] = []
+    for i in range(parameters, len(conflict.neighbors)):
+        if conflict.referenced[i]:
+            candidates.append(i)
+    # Process high-degree locals first to leave the others more choices.
+    degrees = [len(row) for row in conflict.neighbors]
+    candidates.sort(key=lambda i: -degrees[i])
+    for local in candidates:
+        chosen = available(conflict.neighbors[local], addresses)
+        addresses[local] = chosen
+        size = max(size, chosen + 1)
+    return Layout(physical=addresses, size=size)
+
+
+def consistent(layout: Layout, conflict: Conflicts, parameters: int64) -> bool:
+    if layout.size < parameters:
+        return false
+    for index in range(len(layout.physical)):
+        address = layout.physical[index]
+        if index < parameters and address != index:
+            return false
+        if not conflict.referenced[index]:
+            continue
+        if address < 0 or address >= layout.size:
+            return false
+        for neighbor in conflict.neighbors[index]:
+            if layout.physical[neighbor] == address:
+                return false
+    return true
+
+
+public def allocate(
+    program: Listing,
+    graph: Graph,
+    slots: int64,
+    parameters: int64,
+) -> Result[Layout, str]:
+    live = liveness(graph, program)
+    conflict = conflicts(program, graph, live, slots, parameters)
+    layout = color(conflict, parameters)
+    if not consistent(layout, conflict, parameters):
+        return Result.Err("layout")
+    return Result.Ok(layout)

@@ -1,0 +1,86 @@
+import allocation
+import assembler
+import audit
+import bytecode
+import checker
+import flow
+import fold
+import lower
+import parser
+import stackmap
+import symbols
+import translation
+from bound import Procedure
+from bytecode import Compiled
+from bytecode import Executable
+from bytecode import Object
+from bytecode import Routine
+from symbols import Directory
+from syntax import Function
+
+
+def emit(
+    procedure: Procedure,
+    directory: Directory,
+    index: int64,
+) -> Result[Routine, str]:
+    body = fold.optimize(procedure.body)
+    intermediate = lower.generate(body)
+    listing = try flow.simplify(intermediate)
+    graph = try flow.analyze(listing)
+    depth = try audit.validate(
+        graph,
+        listing,
+        procedure.slots,
+        procedure.parameters,
+        procedure.output,
+        directory,
+    )
+    layout = try allocation.allocate(
+        listing,
+        graph,
+        procedure.slots.len(),
+        procedure.parameters,
+    )
+    bytes = try assembler.assemble(listing, layout)
+    object = Object(
+        data=bytes,
+        parameters=procedure.parameters,
+        variables=layout.size,
+        capacity=depth,
+        output=procedure.output,
+    )
+    routine = try bytecode.link(object, directory, index)
+    try translation.validate(listing, layout, routine)
+    try stackmap.validate(routine, directory)
+    return Result.Ok(routine)
+
+
+public def compile_functions(functions: list[Function]) -> Result[Compiled, str]:
+    directory = try symbols.collect(functions)
+    mut routines: list[Routine] = []
+    mut declarations = 0
+    for function in functions:
+        procedure = try checker.check_function(function, directory)
+        declarations += procedure.slots.len() - procedure.parameters
+        routine = try emit(procedure, directory, routines.len())
+        routines.append(routine)
+    return Result.Ok(
+        Compiled(
+            directory=directory,
+            executable=Executable(routines=routines),
+            declarations=declarations,
+        )
+    )
+
+
+public def compile_source(text: str) -> Result[Compiled, str]:
+    functions = try parser.parse(text)
+    return compile_functions(functions)
+
+
+public def statistics(program: Compiled) -> str:
+    count = len(program.executable.routines)
+    parameters = program.directory.parameter_count()
+    locals = program.declarations
+    return f"ok functions={count} parameters={parameters} locals={locals}"

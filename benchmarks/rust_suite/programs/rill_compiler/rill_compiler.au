@@ -1,0 +1,100 @@
+import arithmetic
+import calls
+import compiler
+import effects
+import fs
+import machine
+import parser
+import pricing
+import printer
+import sys
+from bytecode import Compiled
+from symbols import Signature
+from syntax import Type
+
+
+def argument(kind: Type, text: str) -> Result[int64, str]:
+    if kind == Type.Boolean:
+        if text == "true":
+            return Result.Ok(1)
+        if text == "false":
+            return Result.Ok(0)
+        return Result.Err("type")
+    match parse_int64(text):
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err("type")
+
+
+def arguments(signature: Signature, values: list[str]) -> Result[list[int64], str]:
+    if len(values) != len(signature.parameters):
+        return Result.Err("arity")
+    mut args: list[int64] = []
+    for index in range(len(values)):
+        value = try argument(signature.parameters[index], values[index])
+        args.append(value)
+    return Result.Ok(args)
+
+
+def execute(
+    program: Compiled,
+    name: str,
+    values: list[str],
+) -> Result[str, str]:
+    index = try program.directory.index(name)
+    args = try arguments(program.directory.signatures[index], values)
+    value = try machine.run(program.executable, index, args)
+    kind = program.directory.signatures[index].output
+    rendered = arithmetic.render(kind, value)
+    return Result.Ok(f"return {rendered}")
+
+
+def compile_file(args: list[str], text: str) -> Result[str, str]:
+    requires len(args) >= 2
+    functions = try parser.parse(text)
+    program = try compiler.compile_functions(functions)
+    match args[0]:
+        case "check":
+            return Result.Ok(compiler.statistics(program))
+        case "format":
+            return Result.Ok(printer.format_source(functions))
+        case "lint":
+            return Result.Ok(effects.report(functions, program.directory))
+        case "calls":
+            return Result.Ok(calls.report(functions, program.directory))
+        case "run":
+            return execute(program, "main", [])
+        case "eval":
+            if len(args) < 3:
+                return Result.Err("unknown")
+            mut values: list[str] = []
+            for i in range(3, len(args)):
+                values.append(args[i].clone())
+            return execute(program, args[2], values)
+        case _:
+            return Result.Err("command")
+
+
+def command(args: list[str]) -> Result[str, str]:
+    if args.is_empty():
+        return Result.Err("command")
+    if len(args) == 1:
+        match parse_int64(args[0]):
+            case Result.Ok(count):
+                return pricing.benchmark(count)
+            case Result.Err(_):
+                return Result.Err("size")
+    match own fs.read_to_string(args[1]):
+        case Result.Ok(text):
+            return compile_file(args, text)
+        case Result.Err(_):
+            return Result.Err("file")
+
+
+def main():
+    match own command(sys.args()):
+        case Result.Ok(message):
+            print(message)
+        case Result.Err(reason):
+            print(f"error {reason}")

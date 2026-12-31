@@ -262,3 +262,102 @@ and four generated cases passed. The medium input has 4,096 events.
 | Program | Category | Aura | Ordinary Rust | Expert Rust | Runs | Check |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | `message_broker` | networking | 23304.3 | 802.6 | 657.0 | 3 | Pass |
+
+### Rill Compiler
+
+The 5,013 Aura lines implement a typed language compiler, VM and source
+tools. All 151 contract checks proved. The three implementations passed
+61 source cases and five generated cases. The ordinary compiler also
+binds types, folds constants, removes unreachable code, checks stack
+types and initialization, computes liveness, assigns slots by interference,
+packs and validates bytecode and executes with explicit frames. Rust
+computes liveness per instruction and Aura per basic block. Expert Rust
+uses a register machine. The input contains 5,000 pricing functions
+and 160,000 top-level calls. The elapsed time is one run after warm-up.
+
+Native Aura reports AU2999 for nested matches with early exits in
+constant folding. The expected result below is 3. Separating the
+constant calculation into a helper keeps evaluation errors deferred.
+
+```text
+class Expr:
+    n: int64
+
+
+def number(x: Expr) -> int64 | None:
+    return x.n
+
+
+def combine(x: own Expr, y: own Expr) -> Expr:
+    return Expr(n=x.n + y.n)
+
+
+def attempt(a: int64, b: int64) -> Result[int64, str]:
+    if b == 0:
+        return Result.Err("zero")
+    return Result.Ok(a // b)
+
+
+def simplify(x: int64, y: int64) -> Expr:
+    mut left = Expr(n=x)
+    right = Expr(n=y)
+    match number(left):
+        case int64 as a:
+            if a == 0:
+                return right
+            match number(right):
+                case int64 as b:
+                    match attempt(a, b):
+                        case Result.Ok(value):
+                            return Expr(n=value)
+                        case Result.Err(_):
+                            pass
+                case None:
+                    pass
+            if a == 1:
+                return right
+        case None:
+            pass
+    return combine(left, right)
+
+
+def main():
+    print(simplify(7, 2).n)
+```
+
+The native build also reports AU4001 at execution when copying a
+nested field during a worklist walk. Calling through a method on Item
+works. The expected result below is 1.
+
+```text
+class State:
+    values: list[bool]
+
+    def duplicate(self) -> State:
+        return State(values=[value for value in self.values])
+
+
+class Item:
+    queued: bool
+    state: State
+
+
+class Work:
+    entries: list[Item]
+    pending: list[int64]
+
+    def inspect(mut self):
+        while not self.pending.is_empty():
+            i = self.pending.pop()
+            copy = self.entries[i].state.duplicate()
+            print(copy.values.len())
+
+
+def main():
+    mut work = Work(entries=[Item(queued=true, state=State(values=[true]))],pending=[0])
+    work.inspect()
+```
+
+| Program | Category | Aura | Ordinary Rust | Expert Rust | Runs | Check |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `rill_compiler` | parsing | 332029.6 | 189.9 | 90.3 | 1 | Pass |

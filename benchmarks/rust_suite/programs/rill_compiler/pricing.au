@@ -1,0 +1,118 @@
+# Generate the source consumed by the compiler. All invocations go
+# through normal function entry points in the loaded bytecode.
+import arithmetic
+import compiler
+import machine
+from bytecode import Compiled
+from bytecode import Executable
+from syntax import Type
+
+
+def rate(index: int64) -> int64:
+    requires 0 <= index and index < 500000
+    ensures 5 <= result and result <= 75
+    return 5 + (index * 13 + 7) % 71
+
+
+def price(index: int64) -> int64:
+    requires 0 <= index and index < 500000
+    ensures 3 <= result and result <= 91
+    return 3 + (index * 37 + 11) % 89
+
+
+def quote(index: int64) -> str:
+    requires 0 <= index and index < 500000
+    amount = price(index)
+    fraction = rate(index)
+    return "\n".join(
+        [
+            f"fn quote{index}(units:int, loyal:bool)->int " + "{",
+            f"    let unit:int = {amount} + 2 * 3;",
+            "    var cost:int = units * unit;",
+            "    var j:int = 0;",
+            "    while j < 4 {",
+            "        j += 1;",
+            "        if j == 2 && !loyal { continue; }",
+            f"        cost += (units + j * {fraction}) % 17;",
+            "    }",
+            "    if loyal || units >= 80 {",
+            f"        cost -= discount(cost, {fraction});",
+            "    } else {",
+            "        cost += max(1, unit / 5);",
+            "    }",
+            "    assert cost >= 0;",
+            "    return clamp(cost, 0, 50000);",
+            "}",
+        ]
+    )
+
+
+def source(count: int64) -> str:
+    requires 1 <= count and count <= 500000
+    mut functions: list[str] = []
+    for index in range(count):
+        functions.append(quote(index))
+    functions.append("fn discount(price:int, rate:int)->int {")
+    functions.append("    return price * min(rate, 30) / 100;")
+    functions.append("}")
+    return "\n".join(functions)
+
+
+def units(index: int64, trial: int64) -> int64:
+    requires 0 <= index and index < 500000
+    requires 0 <= trial and trial < 32
+    ensures 1 <= result and result <= 120
+    return 1 + (index * 47 + trial * 19) % 120
+
+
+def customer(index: int64, trial: int64) -> bool:
+    requires 0 <= index and index < 500000
+    requires 0 <= trial and trial < 32
+    return (index + trial) % 3 == 0
+
+
+class Report:
+    total: int64
+    checksum: int64
+    calls: int64
+
+    def record(mut self, value: int64) -> Result[None, str]:
+        if value < 0 or value > 50000:
+            return Result.Err("price")
+        self.calls += 1
+        self.total += value
+        self.checksum = (self.checksum * 131 + value) % 1000000007
+        return Result.Ok(None)
+
+    def exercise(
+        mut self,
+        executable: Executable,
+        index: int64,
+    ) -> Result[None, str]:
+        requires 0 <= index and index < 500000
+        if executable.routines[index].output != Type.Integer:
+            return Result.Err("type")
+        for trial in range(32):
+            quantity = units(index, trial)
+            loyal = customer(index, trial)
+            arguments = [quantity, arithmetic.flag(loyal)]
+            value = try machine.run(executable, index, arguments)
+            try self.record(value)
+        return Result.Ok(None)
+
+    def render(self, program: Compiled) -> str:
+        functions = program.executable.routines.len()
+        parameters = program.directory.parameter_count()
+        locals = program.declarations
+        return f"rill_compiler functions={functions} parameters={parameters} locals={locals} calls={self.calls} total={self.total} checksum={self.checksum}"
+
+
+public def benchmark(count: int64) -> Result[str, str]:
+    if count < 1 or count > 500000:
+        return Result.Err("size")
+    text = source(count)
+    program = try compiler.compile_source(text)
+    mut report = Report(total=0, checksum=0, calls=0)
+    for index in range(count):
+        try report.exercise(program.executable, index)
+    return Result.Ok(report.render(program))

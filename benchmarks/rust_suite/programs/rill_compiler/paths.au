@@ -1,0 +1,112 @@
+# Structural control flow before constant folding. A transfer at the
+# end of a loop body does not prevent the loop condition from being false.
+from syntax import Binary
+from syntax import Block
+from syntax import Expression
+from syntax import Statement
+from syntax import Update
+
+
+public class Summary:
+    public dead: int64
+    public complexity: int64
+    public output: bool
+    public trap: bool
+    public loops: bool
+
+    def operator(mut self, op: Binary):
+        if op == Binary.Both or op == Binary.Either:
+            self.complexity += 1
+        if op == Binary.Divide or op == Binary.Remainder:
+            self.trap = true
+
+    def expression(mut self, expr: Expression):
+        match expr:
+            case Expression.Number(_):
+                pass
+            case Expression.Flag(_):
+                pass
+            case Expression.Reference(_):
+                pass
+            case Expression.Prefix(_, value):
+                self.expression(value)
+            case Expression.Infix(op, pair):
+                self.operator(op)
+                self.expression(pair.left)
+                self.expression(pair.right)
+            case Expression.Conditional(choice):
+                self.complexity += 1
+                self.expression(choice.condition)
+                self.expression(choice.yes)
+                self.expression(choice.no)
+            case Expression.Invoke(site):
+                if site.name == "pow":
+                    self.trap = true
+                for arg in site.args:
+                    self.expression(arg)
+
+    def update(mut self, change: Update):
+        match change:
+            case Update.Replace:
+                pass
+            case Update.Apply(op):
+                self.operator(op)
+
+    def transfer(mut self, item: Statement, dead: bool) -> bool:
+        if dead:
+            self.dead += 1
+        match item:
+            case Statement.Declare(local):
+                self.expression(local.initial)
+            case Statement.Assign(target):
+                self.update(target.change)
+                self.expression(target.operand)
+            case Statement.Print(value):
+                self.output = true
+                self.expression(value)
+            case Statement.Assert(value):
+                self.trap = true
+                self.expression(value)
+            case Statement.Return(value):
+                self.expression(value)
+                return true
+            case Statement.When(branch):
+                self.complexity += 1
+                self.expression(branch.condition)
+                yes = self.block(branch.yes, dead)
+                no = self.block(branch.no, dead)
+                return yes and no
+            case Statement.While(loop_body):
+                self.loops = true
+                self.complexity += 1
+                self.expression(loop_body.condition)
+                self.block(loop_body.body, dead)
+            case Statement.Group(body):
+                return self.block(body, dead)
+            case Statement.Break:
+                return true
+            case Statement.Continue:
+                return true
+        return false
+
+    def block(mut self, body: Block, dead: bool) -> bool:
+        mut stopped = false
+        for item in body.statements:
+            if self.transfer(item, dead or stopped):
+                stopped = true
+        return stopped
+
+    public def inspect(mut self, body: Block):
+        self.block(body, false)
+
+
+public def inspect(body: Block) -> Summary:
+    mut summary = Summary(
+        dead=0,
+        complexity=1,
+        output=false,
+        trap=false,
+        loops=false,
+    )
+    summary.inspect(body)
+    return summary

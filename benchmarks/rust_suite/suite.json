@@ -3186,6 +3186,39 @@
           "licence": "MIT"
         }
       }
+    },
+    "rill_compiler": {
+      "tier": "application",
+      "category": "parsing",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "101"
+        ],
+        "small": [
+          "200"
+        ],
+        "medium": [
+          "5000"
+        ],
+        "large": [
+          "16000"
+        ]
+      },
+      "expected": "rill_compiler functions=102 parameters=204 locals=303 calls=3232 total=8595339 checksum=22383777",
+      "rust": {
+        "ordinary": {
+          "bin": "rill_compiler_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "rill_compiler_expert",
+          "source": "Written here from SPEC.md, register bytecode",
+          "licence": "MIT"
+        }
+      }
     }
   }
 }

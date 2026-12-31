@@ -1,0 +1,254 @@
+# Recursive descent for declarations and statements. Binary expression
+# parsing uses a minimum precedence to decide where the right operand ends.
+import lexer
+import syntax
+import tokens
+from syntax import Assignment
+from syntax import Block
+from syntax import Branch
+from syntax import Call
+from syntax import Choice
+from syntax import Declaration
+from syntax import Expression
+from syntax import Function
+from syntax import Loop
+from syntax import Pair
+from syntax import Parameter
+from syntax import Statement
+from syntax import Type
+from syntax import Unary
+from tokens import Kind
+from tokens import Token
+
+
+class Parser:
+    input: list[Token]
+    index: int64
+
+    def current(self) -> Kind:
+        return self.input[self.index].kind
+
+    def advance(mut self):
+        if self.index + 1 < self.input.len():
+            self.index += 1
+
+    def take(mut self, kind: Kind) -> bool:
+        if self.current() != kind:
+            return false
+        self.advance()
+        return true
+
+    def expect(mut self, kind: Kind) -> Result[None, str]:
+        if not self.take(kind):
+            return Result.Err("syntax")
+        return Result.Ok(None)
+
+    def name(mut self) -> Result[str, str]:
+        if self.current() != Kind.Name:
+            return Result.Err("syntax")
+        name = self.input[self.index].spelling.clone()
+        self.advance()
+        return Result.Ok(name)
+
+    def read_type(mut self) -> Result[Type, str]:
+        if self.take(Kind.IntType):
+            return Result.Ok(Type.Integer)
+        if self.take(Kind.BoolType):
+            return Result.Ok(Type.Boolean)
+        return Result.Err("syntax")
+
+    def parameter(mut self) -> Result[Parameter, str]:
+        name = try self.name()
+        try self.expect(Kind.Colon)
+        kind = try self.read_type()
+        return Result.Ok(Parameter(name=name, kind=kind))
+
+    def parameters(mut self) -> Result[list[Parameter], str]:
+        try self.expect(Kind.Open)
+        mut args: list[Parameter] = []
+        if self.take(Kind.Close):
+            return Result.Ok(args)
+        while true:
+            arg = try self.parameter()
+            args.append(arg)
+            if not self.take(Kind.Comma):
+                break
+        try self.expect(Kind.Close)
+        return Result.Ok(args)
+
+    def function(mut self) -> Result[Function, str]:
+        try self.expect(Kind.Fn)
+        name = try self.name()
+        args = try self.parameters()
+        try self.expect(Kind.Arrow)
+        output = try self.read_type()
+        body = try self.block()
+        return Result.Ok(Function(name=name, parameters=args, output=output, body=body))
+
+    def program(mut self) -> Result[list[Function], str]:
+        mut functions: list[Function] = []
+        while self.current() != Kind.End:
+            item = try self.function()
+            functions.append(item)
+        if functions.is_empty():
+            return Result.Err("syntax")
+        return Result.Ok(functions)
+
+    def block(mut self) -> Result[Block, str]:
+        try self.expect(Kind.Begin)
+        mut body: list[Statement] = []
+        while not self.take(Kind.Finish):
+            statement = try self.statement()
+            body.append(statement)
+        return Result.Ok(Block(statements=body))
+
+    def statement(mut self) -> Result[Statement, str]:
+        match self.current():
+            case Kind.Let:
+                return self.declaration(false)
+            case Kind.Var:
+                return self.declaration(true)
+            case Kind.Name:
+                return self.assignment()
+            case Kind.Begin:
+                body = try self.block()
+                return Result.Ok(Statement.Group(body))
+            case Kind.If:
+                return self.branch()
+            case Kind.While:
+                return self.loop_statement()
+            case Kind.Break:
+                self.advance()
+                try self.expect(Kind.Semi)
+                return Result.Ok(Statement.Break)
+            case Kind.Continue:
+                self.advance()
+                try self.expect(Kind.Semi)
+                return Result.Ok(Statement.Continue)
+            case Kind.Assert:
+                self.advance()
+                condition = try self.expression()
+                try self.expect(Kind.Semi)
+                return Result.Ok(Statement.Assert(condition))
+            case Kind.Print:
+                self.advance()
+                value = try self.expression()
+                try self.expect(Kind.Semi)
+                return Result.Ok(Statement.Print(value))
+            case Kind.Return:
+                self.advance()
+                value = try self.expression()
+                try self.expect(Kind.Semi)
+                return Result.Ok(Statement.Return(value))
+            case _:
+                return Result.Err("syntax")
+
+    def declaration(mut self, writable: bool) -> Result[Statement, str]:
+        self.advance()
+        variable = try self.parameter()
+        try self.expect(Kind.Assign)
+        initial = try self.expression()
+        try self.expect(Kind.Semi)
+        declaration = Declaration(
+            variable=variable,
+            writable=writable,
+            initial=initial,
+        )
+        return Result.Ok(Statement.Declare(declaration))
+
+    def assignment(mut self) -> Result[Statement, str]:
+        name = try self.name()
+        change = try syntax.update(self.current())
+        self.advance()
+        value = try self.expression()
+        try self.expect(Kind.Semi)
+        store = Assignment(name=name, change=change, operand=value)
+        return Result.Ok(Statement.Assign(store))
+
+    def branch(mut self) -> Result[Statement, str]:
+        try self.expect(Kind.If)
+        condition = try self.expression()
+        yes = try self.block()
+        mut no = Block(statements=[])
+        if self.take(Kind.Else):
+            no = try self.block()
+        return Result.Ok(Statement.When(Branch(condition=condition, yes=yes, no=no)))
+
+    def loop_statement(mut self) -> Result[Statement, str]:
+        try self.expect(Kind.While)
+        condition = try self.expression()
+        body = try self.block()
+        return Result.Ok(Statement.While(Loop(condition=condition, body=body)))
+
+    def expression(mut self) -> Result[Expression, str]:
+        condition = try self.binary(1)
+        if not self.take(Kind.Question):
+            return Result.Ok(condition)
+        yes = try self.expression()
+        try self.expect(Kind.Colon)
+        no = try self.expression()
+        choice = Choice(condition=condition, yes=yes, no=no)
+        return Result.Ok(Expression.Conditional(choice))
+
+    def binary(mut self, minimum: int64) -> Result[Expression, str]:
+        requires 1 <= minimum and minimum <= 7
+        mut left = try self.prefix()
+        while true:
+            kind = self.current()
+            level = tokens.precedence(kind)
+            if level < minimum:
+                break
+            op = try syntax.binary(kind)
+            self.advance()
+            right = try self.binary(level + 1)
+            left = Expression.Infix(op, Pair(left=left, right=right))
+        return Result.Ok(left)
+
+    def prefix(mut self) -> Result[Expression, str]:
+        if self.take(Kind.Not):
+            value = try self.prefix()
+            return Result.Ok(Expression.Prefix(Unary.Invert, value))
+        if self.take(Kind.Sub):
+            value = try self.prefix()
+            return Result.Ok(Expression.Prefix(Unary.Negate, value))
+        if self.take(Kind.Add):
+            value = try self.prefix()
+            return Result.Ok(Expression.Prefix(Unary.Positive, value))
+        return self.primary()
+
+    def primary(mut self) -> Result[Expression, str]:
+        if self.take(Kind.Open):
+            inside = try self.expression()
+            try self.expect(Kind.Close)
+            return Result.Ok(inside)
+        if self.take(Kind.Yes):
+            return Result.Ok(Expression.Flag(true))
+        if self.take(Kind.No):
+            return Result.Ok(Expression.Flag(false))
+        if self.current() == Kind.Integer:
+            number = self.input[self.index].value
+            self.advance()
+            return Result.Ok(Expression.Number(number))
+        name = try self.name()
+        if not self.take(Kind.Open):
+            return Result.Ok(Expression.Reference(name))
+        args = try self.arguments()
+        return Result.Ok(Expression.Invoke(Call(name=name, args=args)))
+
+    def arguments(mut self) -> Result[list[Expression], str]:
+        mut args: list[Expression] = []
+        if self.take(Kind.Close):
+            return Result.Ok(args)
+        while true:
+            arg = try self.expression()
+            args.append(arg)
+            if not self.take(Kind.Comma):
+                break
+        try self.expect(Kind.Close)
+        return Result.Ok(args)
+
+
+public def parse(text: str) -> Result[list[Function], str]:
+    input = try lexer.tokenize(text)
+    mut parser = Parser(input=input, index=0)
+    return parser.program()

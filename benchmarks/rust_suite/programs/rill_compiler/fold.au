@@ -1,0 +1,279 @@
+# Simplify typed trees. Only immutable declarations supply values to the
+# table, so entering a loop never invalidates information from its parent.
+import arithmetic
+import bound
+import intrinsics
+from bound import Action
+from bound import Expr
+from bound import Fork
+from bound import Operands
+from bound import Region
+from bound import Repeat
+from bound import Selection
+from bound import Site
+from bound import Target
+from bound import Term
+from intrinsics import Builtin
+from syntax import Binary
+from syntax import Type
+from syntax import Unary
+
+
+def immediate(expr: Expr) -> int64 | None:
+    match expr.term:
+        case Term.Immediate(value):
+            return value
+        case _:
+            return None
+
+
+def equals(expr: Expr, wanted: int64) -> bool:
+    match expr.term:
+        case Term.Immediate(value):
+            return value == wanted
+        case _:
+            return false
+
+
+def simplify_prefix(kind: Type, op: Unary, inner: own Expr) -> Expr:
+    if op == Unary.Positive:
+        return inner
+    match immediate(inner):
+        case int64 as n:
+            return bound.constant(kind, arithmetic.apply_prefix(op, n))
+        case None:
+            pass
+    return bound.prefix(kind, op, inner)
+
+
+def simplify_right(kind: Type, op: Binary, left: own Expr, right: own Expr) -> Expr:
+    """These identities preserve evaluation of the left operand."""
+    if equals(right, 0):
+        if op == Binary.Plus or op == Binary.Minus or op == Binary.Either:
+            return left
+        if kind == Type.Boolean and left.kind == Type.Boolean:
+            if op == Binary.Different:
+                return left
+            if op == Binary.Same:
+                return simplify_prefix(Type.Boolean, Unary.Invert, left)
+    if equals(right, 1):
+        if op == Binary.Times or op == Binary.Divide or op == Binary.Both:
+            return left
+        if kind == Type.Boolean and left.kind == Type.Boolean:
+            if op == Binary.Same:
+                return left
+            if op == Binary.Different:
+                return simplify_prefix(Type.Boolean, Unary.Invert, left)
+    return bound.infix(kind, op, left, right)
+
+
+def constant_pair(op: Binary, left: Expr, right: Expr) -> int64 | None:
+    match immediate(left):
+        case None:
+            return None
+        case int64 as a:
+            match immediate(right):
+                case None:
+                    return None
+                case int64 as b:
+                    match arithmetic.evaluate(op, a, b):
+                        case Result.Ok(value):
+                            return value
+                        case Result.Err(_):
+                            # Keep traps until execution reaches their source.
+                            return None
+
+
+def fold_pair(
+    kind: Type,
+    op: Binary,
+    pair: Operands,
+    constants: dict[int64, int64],
+) -> Expr:
+    left = expression(pair.left, constants)
+    # Never visit a constant short-circuited right operand.
+    if op == Binary.Both and equals(left, 0):
+        return left
+    if op == Binary.Either and equals(left, 1):
+        return left
+    right = expression(pair.right, constants)
+    # 0.19 reports AU2999 for the nested matches with early returns
+    # and a final move of both operands. Separate the pure calculation.
+    if op == Binary.Both and equals(left, 1):
+        return right
+    if op == Binary.Either and equals(left, 0):
+        return right
+    if op == Binary.Plus and equals(left, 0):
+        return right
+    if op == Binary.Times and equals(left, 1):
+        return right
+    match constant_pair(op, left, right):
+        case int64 as value:
+            return bound.constant(kind, value)
+        case None:
+            pass
+    return simplify_right(kind, op, left, right)
+
+
+def fold_selection(
+    kind: Type,
+    choice: Selection,
+    constants: dict[int64, int64],
+) -> Expr:
+    test = expression(choice.test, constants)
+    if equals(test, 0):
+        return expression(choice.no, constants)
+    if equals(test, 1):
+        return expression(choice.yes, constants)
+    yes = expression(choice.yes, constants)
+    no = expression(choice.no, constants)
+    if kind == Type.Boolean:
+        if equals(yes, 1) and equals(no, 0):
+            return test
+        if equals(yes, 0) and equals(no, 1):
+            return simplify_prefix(kind, Unary.Invert, test)
+    return bound.choose(kind, test, yes, no)
+
+
+def call_constant(primitive: Builtin, args: list[Expr]) -> int64 | None:
+    mut values: list[int64] = []
+    for arg in args:
+        match immediate(arg):
+            case int64 as value:
+                values.append(value)
+            case None:
+                return None
+    match intrinsics.evaluate(primitive, values):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return None
+
+
+def fold_site(kind: Type, site: Site, constants: dict[int64, int64]) -> Expr:
+    mut args: list[Expr] = []
+    for arg in site.arguments:
+        args.append(expression(arg, constants))
+    match site.target:
+        case Target.Primitive(op):
+            match call_constant(op, args):
+                case int64 as value:
+                    return bound.constant(kind, value)
+                case None:
+                    return bound.invoke(kind, Target.Primitive(op), args)
+        case Target.Procedure(index):
+            return bound.invoke(kind, Target.Procedure(index), args)
+
+
+def expression(expr: Expr, constants: dict[int64, int64]) -> Expr:
+    kind = expr.kind
+    match expr.term:
+        case Term.Immediate(value):
+            return bound.constant(kind, value)
+        case Term.Load(slot):
+            match constants.get(slot):
+                case Lookup.Found(value):
+                    return bound.constant(kind, value)
+                case Lookup.Missing:
+                    return bound.load(kind, slot)
+        case Term.Prefix(op, operand):
+            inner = expression(operand, constants)
+            return simplify_prefix(kind, op, inner)
+        case Term.Infix(op, pair):
+            return fold_pair(kind, op, pair, constants)
+        case Term.Select(choice):
+            return fold_selection(kind, choice, constants)
+        case Term.Invoke(site):
+            return fold_site(kind, site, constants)
+
+
+class Rewriter:
+    constants: dict[int64, int64]
+
+    def initialize(
+        mut self,
+        slot: int64,
+        writable: bool,
+        source: Expr,
+        output: mut list[Action],
+    ):
+        value = expression(source, self.constants)
+        if not writable:
+            match immediate(value):
+                case int64 as n:
+                    self.constants[slot] = n
+                    return
+                case None:
+                    pass
+        output.append(Action.Initialize(slot, writable, value))
+
+    def branch(mut self, node: Fork, output: mut list[Action]) -> bool:
+        condition = expression(node.condition, self.constants)
+        if equals(condition, 1):
+            yes = self.region(node.yes)
+            output.append(Action.Scope(yes))
+            return node.yes.returns
+        if equals(condition, 0):
+            no = self.region(node.no)
+            output.append(Action.Scope(no))
+            return node.no.returns
+        yes = self.region(node.yes)
+        no = self.region(node.no)
+        output.append(Action.Branch(Fork(condition=condition, yes=yes, no=no)))
+        return node.yes.returns and node.no.returns
+
+    def repeat(mut self, node: Repeat, output: mut list[Action]):
+        condition = expression(node.condition, self.constants)
+        if not equals(condition, 0):
+            body = self.region(node.body)
+            output.append(Action.Repeat(Repeat(condition=condition, body=body)))
+
+    def rewrite(mut self, action: Action, output: mut list[Action]) -> bool:
+        """True when a statement prevents fallthrough to the next one."""
+        match action:
+            case Action.Initialize(slot, writable, initial):
+                self.initialize(slot, writable, initial, output)
+            case Action.Store(slot, value):
+                output.append(Action.Store(slot, expression(value, self.constants)))
+            case Action.Emit(value):
+                output.append(Action.Emit(expression(value, self.constants)))
+            case Action.Require(value):
+                test = expression(value, self.constants)
+                if not equals(test, 1):
+                    output.append(Action.Require(test))
+            case Action.Return(value):
+                output.append(Action.Return(expression(value, self.constants)))
+                return true
+            case Action.Branch(branch):
+                return self.branch(branch, output)
+            case Action.Repeat(loop_body):
+                self.repeat(loop_body, output)
+            case Action.Scope(body):
+                nested = self.region(body)
+                output.append(Action.Scope(nested))
+                return body.returns
+            case Action.Exit:
+                output.append(Action.Exit)
+                return true
+            case Action.Next:
+                output.append(Action.Next)
+                return true
+        return false
+
+    def region(mut self, body: Region) -> Region:
+        mut actions: list[Action] = []
+        for action in body.actions:
+            if self.rewrite(action, actions):
+                break
+        # Slot numbers are unique to a declaration, even in disjoint arms.
+        return Region(
+            actions=actions,
+            returns=body.returns,
+            first=body.first,
+            end=body.end,
+        )
+
+
+public def optimize(body: Region) -> Region:
+    mut rewriter = Rewriter(constants={})
+    return rewriter.region(body)

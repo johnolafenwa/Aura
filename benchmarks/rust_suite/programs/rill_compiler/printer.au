@@ -1,0 +1,190 @@
+# Canonical source printer. All compound expressions carry parentheses
+# so that re-parsing does not depend on the user's original grouping.
+from syntax import Assignment
+from syntax import Binary
+from syntax import Block
+from syntax import Branch
+from syntax import Call
+from syntax import Declaration
+from syntax import Expression
+from syntax import Function
+from syntax import Loop
+from syntax import Parameter
+from syntax import Statement
+from syntax import Type
+from syntax import Unary
+from syntax import Update
+
+
+def type_name(kind: Type) -> str:
+    ensures len(result) > 0
+    if kind == Type.Integer:
+        return "int"
+    return "bool"
+
+
+def prefix(op: Unary) -> str:
+    ensures len(result) == 1
+    return match op:
+        case Unary.Negate: "-"
+        case Unary.Positive: "+"
+        case Unary.Invert: "!"
+
+
+def infix(op: Binary) -> str:
+    ensures len(result) >= 1 and len(result) <= 2
+    return match op:
+        case Binary.Plus: "+"
+        case Binary.Minus: "-"
+        case Binary.Times: "*"
+        case Binary.Divide: "/"
+        case Binary.Remainder: "%"
+        case Binary.Same: "=="
+        case Binary.Different: "!="
+        case Binary.Less: "<"
+        case Binary.Greater: ">"
+        case Binary.AtMost: "<="
+        case Binary.AtLeast: ">="
+        case Binary.Both: "&&"
+        case Binary.Either: "||"
+
+
+def update(op: Update) -> str:
+    match op:
+        case Update.Replace:
+            return "="
+        case Update.Apply(operator):
+            return infix(operator) + "="
+
+
+def call(site: Call) -> str:
+    mut values: list[str] = []
+    for arg in site.args:
+        values.append(expression(arg))
+    arguments = ", ".join(values)
+    return f"{site.name}({arguments})"
+
+
+def expression(node: Expression) -> str:
+    match node:
+        case Expression.Number(n):
+            return f"{n}"
+        case Expression.Flag(value):
+            return "true" if value else "false"
+        case Expression.Reference(name):
+            return name.clone()
+        case Expression.Prefix(op, inner):
+            sign = prefix(op)
+            argument = expression(inner)
+            return f"({sign}{argument})"
+        case Expression.Infix(op, operands):
+            left = expression(operands.left)
+            right = expression(operands.right)
+            symbol = infix(op)
+            return f"({left} {symbol} {right})"
+        case Expression.Conditional(choice):
+            condition = expression(choice.condition)
+            yes = expression(choice.yes)
+            no = expression(choice.no)
+            return f"({condition} ? {yes} : {no})"
+        case Expression.Invoke(site):
+            return call(site)
+
+
+def parameter(item: Parameter) -> str:
+    name = type_name(item.kind)
+    return f"{item.name}: {name}"
+
+
+def declaration(item: Declaration) -> str:
+    keyword = "var" if item.writable else "let"
+    binding = parameter(item.variable)
+    value = expression(item.initial)
+    return f"{keyword} {binding} = {value};"
+
+
+def assignment(item: Assignment) -> str:
+    operator = update(item.change)
+    value = expression(item.operand)
+    return f"{item.name} {operator} {value};"
+
+
+def signature(function: Function) -> str:
+    mut params: list[str] = []
+    for item in function.parameters:
+        params.append(parameter(item))
+    arguments = ", ".join(params)
+    output = type_name(function.output)
+    return f"fn {function.name}({arguments}) -> {output}"
+
+
+class Writer:
+    indentation: str
+    lines: list[str]
+
+    def line(mut self, text: str):
+        self.lines.append(self.indentation + text)
+
+    def body(mut self, block: Block):
+        parent = self.indentation.clone()
+        self.indentation += "    "
+        for item in block.statements:
+            self.statement(item)
+        self.indentation = parent
+
+    def group(mut self, block: Block):
+        self.line("{")
+        self.body(block)
+        self.line("}")
+
+    def branch(mut self, branch: Branch):
+        test = expression(branch.condition)
+        self.line("if " + test + " {")
+        self.body(branch.yes)
+        if not branch.no.statements.is_empty():
+            self.line("} else {")
+            self.body(branch.no)
+        self.line("}")
+
+    def loop_statement(mut self, item: Loop):
+        test = expression(item.condition)
+        self.line("while " + test + " {")
+        self.body(item.body)
+        self.line("}")
+
+    def statement(mut self, item: Statement):
+        match item:
+            case Statement.Declare(binding):
+                self.line(declaration(binding))
+            case Statement.Assign(store):
+                self.line(assignment(store))
+            case Statement.Print(value):
+                self.line("print " + expression(value) + ";")
+            case Statement.Assert(value):
+                self.line("assert " + expression(value) + ";")
+            case Statement.Return(value):
+                self.line("return " + expression(value) + ";")
+            case Statement.When(branch):
+                self.branch(branch)
+            case Statement.While(loop_body):
+                self.loop_statement(loop_body)
+            case Statement.Break:
+                self.line("break;")
+            case Statement.Continue:
+                self.line("continue;")
+            case Statement.Group(block):
+                self.group(block)
+
+    def function(mut self, function: Function):
+        if not self.lines.is_empty():
+            self.lines.append("")
+        self.line(signature(function) + " {")
+        self.body(function.body)
+        self.line("}")
+
+
+public def format_source(functions: list[Function]) -> str:
+    mut writer = Writer(indentation="", lines=[])
+    for function in functions:
+        writer.function(function)
+    return "\n".join(writer.lines)

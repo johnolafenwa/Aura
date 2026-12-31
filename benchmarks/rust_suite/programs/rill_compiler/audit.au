@@ -1,0 +1,249 @@
+# Validate every reachable bytecode block before encoding instructions.
+# A join must agree on the complete operand stack. For locals it retains
+# only initializations that reach the join along every incoming edge.
+import arithmetic
+import code
+import intrinsics
+from code import Instruction
+from code import Listing
+from flow import Block
+from flow import Graph
+from intrinsics import Builtin
+from symbols import Directory
+from symbols import Signature
+from syntax import Binary
+from syntax import Type
+
+
+class State:
+    stack: list[Type]
+    defined: list[bool]
+
+    def take(mut self) -> Result[Type, str]:
+        if self.stack.is_empty():
+            return Result.Err("stack")
+        return Result.Ok(self.stack.pop())
+
+    def consume(mut self, expected: Type) -> Result[None, str]:
+        actual = try self.take()
+        if actual != expected:
+            return Result.Err("type")
+        return Result.Ok(None)
+
+    def push(mut self, kind: Type):
+        self.stack.append(kind)
+
+    def call(mut self, signature: Signature) -> Result[None, str]:
+        mut index = signature.parameters.len()
+        while index > 0:
+            invariant 0 <= index and index <= len(signature.parameters)
+            decreases index
+            index -= 1
+            try self.consume(signature.parameters[index])
+        self.push(signature.output)
+        return Result.Ok(None)
+
+    def primitive(mut self, op: Builtin) -> Result[None, str]:
+        kind = intrinsics.argument(op)
+        for _ in range(intrinsics.arity(op)):
+            try self.consume(kind)
+        self.push(intrinsics.output(op))
+        return Result.Ok(None)
+
+    def pop_pair(mut self, op: Binary) -> Result[Type, str]:
+        right = try self.take()
+        left = try self.take()
+        return arithmetic.binary_type(op, left, right)
+
+    def read(mut self, slots: list[Type], index: int64) -> Result[None, str]:
+        if index < 0 or index >= slots.len():
+            return Result.Err("slot")
+        if not self.defined[index]:
+            return Result.Err("uninitialized")
+        self.push(slots[index])
+        return Result.Ok(None)
+
+    def write(mut self, slots: list[Type], index: int64) -> Result[None, str]:
+        if index < 0 or index >= slots.len():
+            return Result.Err("slot")
+        try self.consume(slots[index])
+        self.defined[index] = true
+        return Result.Ok(None)
+
+    def instruction(
+        mut self,
+        instruction: Instruction,
+        slots: list[Type],
+        output: Type,
+        directory: Directory,
+    ) -> Result[None, str]:
+        match instruction:
+            case Instruction.Push(kind, value):
+                if kind == Type.Boolean and value != 0 and value != 1:
+                    return Result.Err("boolean")
+                self.push(kind)
+            case Instruction.Read(slot):
+                try self.read(slots, slot)
+            case Instruction.Write(slot):
+                try self.write(slots, slot)
+            case Instruction.Prefix(op):
+                kind = arithmetic.unary_type(op)
+                try self.consume(kind)
+                self.push(kind)
+            case Instruction.Infix(op):
+                kind = try self.pop_pair(op)
+                self.push(kind)
+            case Instruction.Jump(_):
+                pass
+            case Instruction.IfTrue(_):
+                try self.consume(Type.Boolean)
+            case Instruction.IfFalse(_):
+                try self.consume(Type.Boolean)
+            case Instruction.Compare(op, _):
+                if not code.is_comparison(op):
+                    return Result.Err("comparison")
+                result_type = try self.pop_pair(op)
+                if result_type != Type.Boolean:
+                    return Result.Err("type")
+            case Instruction.Call(index):
+                if index < 0 or index >= directory.signatures.len():
+                    return Result.Err("callee")
+                try self.call(directory.signatures[index])
+            case Instruction.BuiltinCall(op):
+                try self.primitive(op)
+            case Instruction.Output(kind):
+                try self.consume(kind)
+            case Instruction.Assert:
+                try self.consume(Type.Boolean)
+            case Instruction.Return:
+                try self.consume(output)
+                if not self.stack.is_empty():
+                    return Result.Err("stack")
+        return Result.Ok(None)
+
+    def merge(mut self, incoming: State) -> Result[bool, str]:
+        """Report whether another path removed knowledge of a local."""
+        if self.stack.len() != incoming.stack.len():
+            return Result.Err("stack")
+        for index in range(self.stack.len()):
+            if self.stack[index] != incoming.stack[index]:
+                return Result.Err("type")
+        if self.defined.len() != incoming.defined.len():
+            return Result.Err("slot")
+        mut changed = false
+        for index in range(self.defined.len()):
+            if self.defined[index] and not incoming.defined[index]:
+                self.defined[index] = false
+                changed = true
+        return Result.Ok(changed)
+
+    def duplicate(self) -> State:
+        return State(
+            stack=[kind for kind in self.stack],
+            defined=[value for value in self.defined],
+        )
+
+
+class Incoming:
+    present: bool
+    queued: bool
+    state: State
+
+    # Native Aura 0.19 raises AU4001 on entries[i].state.duplicate().
+    # Take the snapshot through the enclosing record instead.
+    def snapshot(self) -> State:
+        return self.state.duplicate()
+
+    def merge(mut self, incoming: State) -> Result[bool, str]:
+        return self.state.merge(incoming)
+
+
+class Work:
+    entries: list[Incoming]
+    pending: list[int64]
+    maximum: int64
+
+    def enqueue(mut self, index: int64):
+        if not self.entries[index].queued:
+            self.entries[index].queued = true
+            self.pending.append(index)
+
+    def propagate(mut self, index: int64, state: State) -> Result[None, str]:
+        if index < 0:
+            return Result.Ok(None)
+        if index >= len(self.entries):
+            return Result.Err("return")
+        if not self.entries[index].present:
+            self.entries[index].state = state.duplicate()
+            self.entries[index].present = true
+            self.enqueue(index)
+        else:
+            changed = try self.entries[index].merge(state)
+            if changed:
+                self.enqueue(index)
+        return Result.Ok(None)
+
+    def visit(
+        mut self,
+        block: Block,
+        program: Listing,
+        incoming: State,
+        slots: list[Type],
+        output: Type,
+        directory: Directory,
+    ) -> Result[None, str]:
+        mut state = incoming.duplicate()
+        for pc in range(block.first, block.end):
+            try state.instruction(program.code[pc], slots, output, directory)
+            self.maximum = max(self.maximum, state.stack.len())
+        try self.propagate(block.branch, state)
+        try self.propagate(block.next_block, state)
+        return Result.Ok(None)
+
+    def inspect(
+        mut self,
+        graph: Graph,
+        program: Listing,
+        slots: list[Type],
+        output: Type,
+        directory: Directory,
+    ) -> Result[int64, str]:
+        while not self.pending.is_empty():
+            block_id = self.pending.pop()
+            self.entries[block_id].queued = false
+            incoming = self.entries[block_id].snapshot()
+            try self.visit(
+                graph.blocks[block_id],
+                program,
+                incoming,
+                slots,
+                output,
+                directory,
+            )
+        return Result.Ok(self.maximum)
+
+
+def prepare(blocks: int64, slots: int64, parameters: int64) -> Work:
+    mut entries: list[Incoming] = []
+    for index in range(blocks):
+        mut defined: list[bool] = []
+        if index == 0:
+            for slot in range(slots):
+                defined.append(slot < parameters)
+        state = State(stack=[], defined=defined)
+        entries.append(Incoming(present=index == 0, queued=index == 0, state=state))
+    return Work(entries=entries, pending=[0], maximum=0)
+
+
+public def validate(
+    graph: Graph,
+    program: Listing,
+    slots: list[Type],
+    parameters: int64,
+    output: Type,
+    directory: Directory,
+) -> Result[int64, str]:
+    if len(graph.blocks) == 0 or parameters < 0 or parameters > len(slots):
+        return Result.Err("layout")
+    mut work = prepare(len(graph.blocks), len(slots), parameters)
+    return work.inspect(graph, program, slots, output, directory)

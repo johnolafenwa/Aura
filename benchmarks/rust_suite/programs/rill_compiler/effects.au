@@ -1,0 +1,133 @@
+# Reverse call edges propagate user-visible effects toward entry points.
+# Removing leaves first leaves exactly the vertices that can reach a cycle.
+import calls
+import paths
+import variables
+from paths import Summary
+from symbols import Directory
+from syntax import Function
+from variables import Counts
+
+
+class Reverse:
+    callers: list[list[int64]]
+
+    def connect(mut self, caller: int64, callee: int64):
+        self.callers[callee].append(caller)
+
+
+def transpose(edges: list[list[int64]]) -> Reverse:
+    mut reverse = Reverse(callers=[])
+    for _ in edges:
+        reverse.callers.append([])
+    for caller in range(edges.len()):
+        for callee in edges[caller]:
+            reverse.connect(caller, callee)
+    return reverse
+
+
+class Leaves:
+    remaining: list[int64]
+    ready: list[int64]
+
+    def append(mut self, count: int64):
+        if count == 0:
+            self.ready.append(self.remaining.len())
+        self.remaining.append(count)
+
+    def remove(mut self, index: int64):
+        self.remaining[index] -= 1
+        if self.remaining[index] == 0:
+            self.ready.append(index)
+
+    def prune(mut self, reverse: Reverse):
+        while not self.ready.is_empty():
+            leaf = self.ready.pop()
+            for parent in reverse.callers[leaf]:
+                self.remove(parent)
+
+
+def recursion(edges: list[list[int64]], reverse: Reverse) -> list[bool]:
+    mut leaves = Leaves(remaining=[], ready=[])
+    for neighbors in edges:
+        leaves.append(neighbors.len())
+    leaves.prune(reverse)
+    return [count != 0 for count in leaves.remaining]
+
+
+class Propagation:
+    seen: list[bool]
+    pending: list[int64]
+
+    def discover(mut self, index: int64):
+        if not self.seen[index]:
+            self.seen[index] = true
+            self.pending.append(index)
+
+    def propagate(mut self, reverse: Reverse):
+        while not self.pending.is_empty():
+            index = self.pending.pop()
+            for caller in reverse.callers[index]:
+                self.discover(caller)
+
+
+def closure(local: list[bool], reverse: Reverse) -> list[bool]:
+    mut work = Propagation(
+        seen=[false for _ in local],
+        pending=[],
+    )
+    for index in range(local.len()):
+        if local[index]:
+            work.discover(index)
+    work.propagate(reverse)
+    return work.seen
+
+
+class Effects:
+    output: list[bool]
+    trap: list[bool]
+    loops: list[bool]
+
+    def render(self, index: int64) -> str:
+        output = self.output[index]
+        trap = self.trap[index]
+        loops = self.loops[index]
+        return f"output={output} trap={trap} loops={loops}"
+
+
+def infer(edges: list[list[int64]], local: list[Summary]) -> Effects:
+    reverse = transpose(edges)
+    recursive = recursion(edges, reverse)
+    mut loops: list[bool] = []
+    for index in range(local.len()):
+        loops.append(local[index].loops or recursive[index])
+    output = [item.output for item in local]
+    trap = [item.trap for item in local]
+    return Effects(
+        output=closure(output, reverse),
+        trap=closure(trap, reverse),
+        loops=closure(loops, reverse),
+    )
+
+
+def diagnostics(name: str, counts: Counts, summary: Summary) -> str:
+    unused = counts.unused
+    readonly = counts.readonly
+    shadow = counts.shadow
+    dead = summary.dead
+    complexity = summary.complexity
+    return f"{name} unused={unused} readonly={readonly} shadow={shadow} dead={dead} complexity={complexity}"
+
+
+public def report(functions: list[Function], directory: Directory) -> str:
+    edges = calls.adjacency(functions, directory)
+    mut local: list[Summary] = []
+    for function in functions:
+        local.append(paths.inspect(function.body))
+    effects = infer(edges, local)
+    mut lines: list[str] = []
+    for index in range(functions.len()):
+        counts = variables.analyze(functions[index])
+        text = diagnostics(functions[index].name, counts, local[index])
+        lines.append(text + " " + effects.render(index))
+    return "\n".join(lines)

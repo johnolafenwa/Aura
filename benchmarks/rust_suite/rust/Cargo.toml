@@ -799,5 +799,13 @@ path = "../programs/message_broker/ordinary.rs"
 name = "message_broker_expert"
 path = "../programs/message_broker/expert.rs"
 
+[[bin]]
+name = "rill_compiler_ordinary"
+path = "../programs/rill_compiler/ordinary.rs"
+
+[[bin]]
+name = "rill_compiler_expert"
+path = "../programs/rill_compiler/expert.rs"
+
 # Not a member of the Aura workspace.
 [workspace]

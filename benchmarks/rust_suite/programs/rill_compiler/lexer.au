@@ -1,0 +1,218 @@
+import tokens
+from tokens import Token
+from tokens import Kind
+
+
+def whitespace(c: uint8) -> bool:
+    return c == 32 or (9 <= c and c <= 13)
+
+
+def digit(c: uint8) -> bool:
+    return 48 <= c and c <= 57
+
+
+def alpha(c: uint8) -> bool:
+    if 65 <= c and c <= 90:
+        return true
+    if 97 <= c and c <= 122:
+        return true
+    return c == 95
+
+
+def in_name(c: uint8) -> bool:
+    return digit(c) or alpha(c)
+
+
+def digit_value(c: uint8) -> int64:
+    ensures -1 <= result and result <= 15
+    if 48 <= c and c <= 57:
+        return (c as int64) - 48
+    if 65 <= c and c <= 70:
+        return (c as int64) - 55
+    if 97 <= c and c <= 102:
+        return (c as int64) - 87
+    return -1
+
+
+def skip_line(data: list[uint8], start: int64) -> int64:
+    requires start >= 0 and start <= len(data)
+    ensures start <= result and result <= len(data)
+    mut pos = start
+    while pos < len(data):
+        invariant start <= pos and pos <= len(data)
+        decreases len(data) - pos
+        if data[pos] == 10 or data[pos] == 13:
+            return pos
+        pos += 1
+    return pos
+
+
+def skip_comment(data: list[uint8], start: int64) -> int64:
+    """Return the first byte past the closing delimiter or -1."""
+    requires 0 <= start and start <= len(data)
+    ensures result == -1 or (start <= result and result <= len(data))
+    mut pos = start
+    while pos < len(data) - 1:
+        invariant start <= pos and pos <= len(data)
+        decreases len(data) - pos
+        if data[pos] == 42 and data[pos + 1] == 47:
+            return pos + 2
+        pos += 1
+    return -1
+
+
+def skip_space(data: list[uint8], start: int64) -> int64:
+    requires 0 <= start and start <= len(data)
+    ensures result == -1 or (start <= result and result <= len(data))
+    mut pos = start
+    while pos < len(data):
+        invariant start <= pos and pos <= len(data)
+        decreases len(data) - pos
+        if whitespace(data[pos]):
+            pos += 1
+        elif data[pos] != 47 or pos >= len(data) - 1:
+            return pos
+        elif data[pos + 1] == 47:
+            pos = skip_line(data, pos + 2)
+        elif data[pos + 1] == 42:
+            pos = skip_comment(data, pos + 2)
+            if pos < 0:
+                return -1
+        else:
+            return pos
+    return pos
+
+
+def read_word(data: list[uint8], start: int64) -> Result[Token, str]:
+    requires 0 <= start and start < len(data)
+    mut end = start + 1
+    while end < len(data) and in_name(data[end]):
+        invariant start < end and end <= len(data)
+        decreases len(data) - end
+        end += 1
+    match own str.from_bytes(data[start:end]):
+        case Result.Ok(text):
+            return Result.Ok(tokens.word(text, start, end))
+        case Result.Err(_):
+            return Result.Err("lex")
+
+
+def read_integer(data: list[uint8], start: int64) -> Result[Token, str]:
+    requires start >= 0 and start < len(data)
+    mut pos = start
+    mut radix = 10
+    if data[pos] == 48 and pos < len(data) - 1:
+        if data[pos + 1] == 120:
+            radix = 16
+            pos += 2
+        elif data[pos + 1] == 98:
+            radix = 2
+            pos += 2
+    mut value = 0
+    mut after_digit = false
+    while pos < len(data):
+        invariant start <= pos and pos <= len(data)
+        invariant 0 <= value and value <= 1000000000
+        invariant radix >= 2 and radix <= 16
+        decreases len(data) - pos
+        c = data[pos]
+        if c == 95:
+            if not after_digit:
+                return Result.Err("lex")
+            after_digit = false
+        elif in_name(c):
+            n = digit_value(c)
+            if n < 0 or n >= radix:
+                return Result.Err("lex")
+            value = value * radix + n
+            if value > 1000000000:
+                return Result.Err("lex")
+            after_digit = true
+        else:
+            break
+        pos += 1
+    if not after_digit:
+        return Result.Err("lex")
+    return Result.Ok(tokens.integer(value, start, pos))
+
+
+def compound(c: uint8, next: uint8) -> Kind:
+    if next == 61:
+        return match c:
+            case 43: Kind.AddAssign
+            case 45: Kind.SubAssign
+            case 42: Kind.MulAssign
+            case 47: Kind.DivAssign
+            case 37: Kind.RemAssign
+            case 61: Kind.Equal
+            case 33: Kind.NotEqual
+            case 60: Kind.LessEqual
+            case 62: Kind.GreaterEqual
+            case _: Kind.End
+    if c == 45 and next == 62:
+        return Kind.Arrow
+    if c == 38 and next == 38:
+        return Kind.And
+    if c == 124 and next == 124:
+        return Kind.Or
+    return Kind.End
+
+
+def single(c: uint8) -> Kind:
+    return match c:
+        case 40: Kind.Open
+        case 41: Kind.Close
+        case 123: Kind.Begin
+        case 125: Kind.Finish
+        case 44: Kind.Comma
+        case 58: Kind.Colon
+        case 59: Kind.Semi
+        case 63: Kind.Question
+        case 61: Kind.Assign
+        case 60: Kind.Less
+        case 62: Kind.Greater
+        case 43: Kind.Add
+        case 45: Kind.Sub
+        case 42: Kind.Mul
+        case 47: Kind.Div
+        case 37: Kind.Rem
+        case 33: Kind.Not
+        case _: Kind.End
+
+
+def scan(data: list[uint8], pos: int64) -> Result[Token, str]:
+    requires 0 <= pos and pos < len(data)
+    c = data[pos]
+    if alpha(c):
+        return read_word(data, pos)
+    if digit(c):
+        return read_integer(data, pos)
+    if pos < len(data) - 1:
+        pair = compound(c, data[pos + 1])
+        if pair != Kind.End:
+            return Result.Ok(tokens.punctuation(pair, pos, pos + 2))
+    kind = single(c)
+    if kind == Kind.End:
+        return Result.Err("lex")
+    return Result.Ok(tokens.punctuation(kind, pos, pos + 1))
+
+
+public def tokenize(text: str) -> Result[list[Token], str]:
+    data = text.to_bytes()
+    mut found: list[Token] = []
+    mut start = 0
+    while start < len(data):
+        invariant 0 <= start and start <= len(data)
+        decreases len(data) - start
+        pos = skip_space(data, start)
+        if pos == -1:
+            return Result.Err("lex")
+        if pos == len(data):
+            break
+        token = try scan(data, pos)
+        if token.end <= start or token.end > len(data):
+            return Result.Err("lex")
+        start = token.end
+        found.append(token)
+    found.append(tokens.punctuation(Kind.End, len(data), len(data)))
+    return Result.Ok(found)

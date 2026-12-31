@@ -1,0 +1,145 @@
+# Keep declaration records until the end, even when their scope closes.
+# The initializer of a shadowing declaration still reads the outer name.
+from syntax import Block
+from syntax import Expression
+from syntax import Function
+from syntax import Statement
+from syntax import Update
+
+
+class Binding:
+    name: str
+    mutable: bool
+    read: bool
+    assigned: bool
+    shadows: bool
+
+
+public class Counts:
+    public unused: int64
+    public readonly: int64
+    public shadow: int64
+
+
+class Names:
+    bindings: list[Binding]
+    visible: list[int64]
+
+    def find(self, name: str) -> int64:
+        ensures result >= -1
+        mut end = self.visible.len()
+        while end > 0:
+            invariant 0 <= end and end <= len(self.visible)
+            decreases end
+            end -= 1
+            index = self.visible[end]
+            if index >= 0 and self.bindings[index].name == name:
+                return index
+        return -1
+
+    def declare(mut self, name: str, writable: bool):
+        hidden = self.find(name) >= 0
+        id = self.bindings.len()
+        self.bindings.append(
+            Binding(
+                name=name.clone(),
+                mutable=writable,
+                read=false,
+                assigned=false,
+                shadows=hidden,
+            )
+        )
+        self.visible.append(id)
+
+    def reference(mut self, name: str):
+        index = self.find(name)
+        if index >= 0:
+            self.bindings[index].read = true
+
+    def assignment(mut self, name: str, update: Update):
+        index = self.find(name)
+        if index < 0:
+            return
+        self.bindings[index].assigned = true
+        match update:
+            case Update.Replace:
+                pass
+            case Update.Apply(_):
+                self.bindings[index].read = true
+
+    def expression(mut self, expr: Expression):
+        match expr:
+            case Expression.Number(_):
+                pass
+            case Expression.Flag(_):
+                pass
+            case Expression.Reference(name):
+                self.reference(name)
+            case Expression.Prefix(_, value):
+                self.expression(value)
+            case Expression.Infix(_, pair):
+                self.expression(pair.left)
+                self.expression(pair.right)
+            case Expression.Conditional(choice):
+                self.expression(choice.condition)
+                self.expression(choice.yes)
+                self.expression(choice.no)
+            case Expression.Invoke(site):
+                for argument in site.args:
+                    self.expression(argument)
+
+    def statement(mut self, item: Statement):
+        match item:
+            case Statement.Declare(local):
+                self.expression(local.initial)
+                self.declare(local.variable.name, local.writable)
+            case Statement.Assign(target):
+                self.assignment(target.name, target.change)
+                self.expression(target.operand)
+            case Statement.Print(value):
+                self.expression(value)
+            case Statement.Assert(value):
+                self.expression(value)
+            case Statement.Return(value):
+                self.expression(value)
+            case Statement.When(branch):
+                self.expression(branch.condition)
+                self.block(branch.yes)
+                self.block(branch.no)
+            case Statement.While(loop_body):
+                self.expression(loop_body.condition)
+                self.block(loop_body.body)
+            case Statement.Group(body):
+                self.block(body)
+            case Statement.Continue:
+                pass
+            case Statement.Break:
+                pass
+
+    def block(mut self, body: Block):
+        previous = self.visible.len()
+        for item in body.statements:
+            self.statement(item)
+        while self.visible.len() > previous:
+            self.visible.pop()
+
+    def counts(self) -> Counts:
+        mut unused = 0
+        mut readonly = 0
+        mut shadow = 0
+        for binding in self.bindings:
+            if not binding.read:
+                unused += 1
+            if binding.mutable and not binding.assigned:
+                readonly += 1
+            if binding.shadows:
+                shadow += 1
+        return Counts(unused=unused, readonly=readonly, shadow=shadow)
+
+
+public def analyze(function: Function) -> Counts:
+    mut table = Names(bindings=[], visible=[])
+    for parameter in function.parameters:
+        table.declare(parameter.name, false)
+    table.block(function.body)
+    return table.counts()

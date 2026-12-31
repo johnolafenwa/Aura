@@ -1,0 +1,119 @@
+# Numbers in the instruction stream. Values outside the short literal
+# range use signed 64-bit storage. Addresses use unsigned 32-bit words.
+import opcodes
+from opcodes import Op
+
+
+public class Decoded:
+    public op: Op
+    public value: int64
+    public next_pc: int64
+
+
+public def put_address(output: mut list[uint8], address: int64):
+    requires 0 <= address and address <= 4294967295
+    mut value = address
+    for _ in range(4):
+        output.append((value % 256) as uint8)
+        value = value // 256
+
+
+public def patch_address(
+    output: mut list[uint8],
+    start: int64,
+    address: int64,
+) -> Result[None, str]:
+    if start < 0 or start > len(output) - 4:
+        return Result.Err("address")
+    if address < 0 or address > 4294967295:
+        return Result.Err("address")
+    mut value = address
+    for offset in range(4):
+        output[start + offset] = (value % 256) as uint8
+        value = value // 256
+    return Result.Ok(None)
+
+
+def put_word(output: mut list[uint8], word: int64):
+    mut value = word as int128
+    if value < 0:
+        value += 18446744073709551616
+    for _ in range(8):
+        output.append((value % 256) as uint8)
+        value = value // 256
+
+
+public def literal(output: mut list[uint8], value: int64):
+    if value >= -16 and value < 112:
+        output.append((value + 144) as uint8)
+    else:
+        output.append(opcodes.tag(Op.Constant))
+        put_word(output, value)
+
+
+public def slot(
+    output: mut list[uint8],
+    write: bool,
+    index: int64,
+) -> Result[None, str]:
+    if index < 0 or index > 4294967295:
+        return Result.Err("slot")
+    if index < 32:
+        base = 96 if write else 64
+        output.append((base + index) as uint8)
+    else:
+        op = Op.Write if write else Op.Read
+        output.append(opcodes.tag(op))
+        put_address(output, index)
+    return Result.Ok(None)
+
+
+def read_address(data: list[uint8], start: int64) -> Result[int64, str]:
+    if start < 0 or start > len(data) - 4:
+        return Result.Err("truncated")
+    mut value = 0
+    for i in range(4):
+        byte = data[start + 3 - i]
+        value = value * 256 + (byte as int64)
+    return Result.Ok(value)
+
+
+def read_word(data: list[uint8], start: int64) -> Result[int64, str]:
+    if start < 0 or start > len(data) - 8:
+        return Result.Err("truncated")
+    mut value: int128 = 0
+    for i in range(8):
+        byte = data[start + 7 - i]
+        value = value * 256 + (byte as int128)
+    if value >= 9223372036854775808:
+        value -= 18446744073709551616
+    return Result.Ok(value as int64)
+
+
+def indexed(op: Op) -> bool:
+    if op == Op.Read or op == Op.Write or op == Op.Call:
+        return true
+    return opcodes.has_target(op)
+
+
+public def read(data: list[uint8], pc: int64) -> Result[Decoded, str]:
+    if pc < 0 or pc >= len(data):
+        return Result.Err("address")
+    byte = data[pc]
+    if byte >= 128:
+        value = (byte as int64) - 144
+        return Result.Ok(Decoded(op=Op.Constant, value=value, next_pc=pc + 1))
+    if byte >= 96:
+        slot = (byte as int64) - 96
+        return Result.Ok(Decoded(op=Op.Write, value=slot, next_pc=pc + 1))
+    if byte >= 64:
+        slot = (byte as int64) - 64
+        return Result.Ok(Decoded(op=Op.Read, value=slot, next_pc=pc + 1))
+    op = try opcodes.decode(byte)
+    if op == Op.Constant:
+        value = try read_word(data, pc + 1)
+        return Result.Ok(Decoded(op=op, value=value, next_pc=pc + 9))
+    if indexed(op):
+        address = try read_address(data, pc + 1)
+        return Result.Ok(Decoded(op=op, value=address, next_pc=pc + 5))
+    return Result.Ok(Decoded(op=op, value=0, next_pc=pc + 1))

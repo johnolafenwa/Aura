@@ -1,0 +1,93 @@
+# Assemble each function separately. Patch branches only after every
+# variable-width instruction has a byte offset.
+import encoding
+import opcodes
+from allocation import Layout
+from code import Instruction
+from code import Listing
+from opcodes import Op
+
+
+class Fixup:
+    operand: int64
+    label: int64
+
+
+class Builder:
+    data: list[uint8]
+    offsets: list[int64]
+    pending: list[Fixup]
+
+    def simple(mut self, op: Op):
+        self.data.append(opcodes.tag(op))
+
+    def jump(mut self, op: Op, label: int64):
+        self.simple(op)
+        start = self.data.len()
+        self.pending.append(Fixup(operand=start, label=label))
+        encoding.put_address(self.data, 0)
+
+    def call(mut self, index: int64) -> Result[None, str]:
+        if index < 0 or index > 4294967295:
+            return Result.Err("callee")
+        self.simple(Op.Call)
+        encoding.put_address(self.data, index)
+        return Result.Ok(None)
+
+    def instruction(
+        mut self,
+        instruction: Instruction,
+        layout: Layout,
+    ) -> Result[None, str]:
+        self.offsets.append(len(self.data))
+        match instruction:
+            case Instruction.Push(_, value):
+                encoding.literal(self.data, value)
+            case Instruction.Read(slot):
+                try encoding.slot(self.data, false, layout.physical[slot])
+            case Instruction.Write(slot):
+                try encoding.slot(self.data, true, layout.physical[slot])
+            case Instruction.Prefix(op):
+                self.simple(opcodes.prefix(op))
+            case Instruction.Infix(op):
+                self.simple(opcodes.infix(op))
+            case Instruction.Jump(target):
+                self.jump(Op.Jump, target)
+            case Instruction.IfTrue(target):
+                self.jump(Op.TrueJump, target)
+            case Instruction.IfFalse(target):
+                self.jump(Op.FalseJump, target)
+            case Instruction.Compare(op, target):
+                compare = try opcodes.comparison(op)
+                self.jump(compare, target)
+            case Instruction.Call(index):
+                try self.call(index)
+            case Instruction.BuiltinCall(op):
+                self.simple(opcodes.primitive(op))
+            case Instruction.Output(kind):
+                self.simple(opcodes.printing(kind))
+            case Instruction.Assert:
+                self.simple(Op.Assert)
+            case Instruction.Return:
+                self.simple(Op.Return)
+        return Result.Ok(None)
+
+    def finish(mut self, addresses: list[int64]) -> Result[None, str]:
+        for relocation in self.pending:
+            label = relocation.label
+            if label < 0 or label >= len(addresses):
+                return Result.Err("label")
+            instruction = addresses[label]
+            if instruction < 0 or instruction >= self.offsets.len():
+                return Result.Err("address")
+            target = self.offsets[instruction]
+            try encoding.patch_address(self.data, relocation.operand, target)
+        return Result.Ok(None)
+
+
+public def assemble(program: Listing, layout: Layout) -> Result[list[uint8], str]:
+    mut builder = Builder(data=[], offsets=[], pending=[])
+    for instruction in program.code:
+        try builder.instruction(instruction, layout)
+    try builder.finish(program.addresses)
+    return Result.Ok(builder.data)
