@@ -22271,6 +22271,24 @@ fn only_int64_slices_immediately_saved_in_lists_use_snapshot_storage() {
 }
 
 #[test]
+fn populated_private_stacks_test_emptiness_without_a_runtime_call() {
+    let source = include_str!("../tests/fixtures/run-pass/seeded_scalar_stack.au");
+    let calls_is_empty = |text: &str| {
+        let mir = lower_source_to_mir(text).expect("stack walk lowers");
+        let object = emit_unoptimized_object(&mir).expect("stack walk emits");
+        object_function_referenced_symbols(&object, "aura_fn_walk")
+            .iter()
+            .any(|symbol| symbol.ends_with("aura_direct_vec_is_empty"))
+    };
+    assert!(!calls_is_empty(source));
+    let observed = source.replace(
+        "stack.append(start + 7)",
+        "stack.append(start + 7)\n        print(stack)",
+    );
+    assert!(calls_is_empty(&observed));
+}
+
+#[test]
 fn local_scalar_stacks_exclude_aliases_and_non_stack_mutations() {
     let uses_stack = |source: &str| {
         let mir = lower_source_to_mir(source).unwrap();
@@ -22281,6 +22299,22 @@ fn local_scalar_stacks_exclude_aliases_and_non_stack_mutations() {
     };
     let source = include_str!("../tests/fixtures/run-pass/local_scalar_stack.au");
     assert!(uses_stack(source));
+    let length_test = |text: &str| text.replace("not stack.is_empty()", "stack.len() > 0");
+    assert!(uses_stack(&length_test(source)));
+    for seed in ["[n]", "[n, -1, 2]"] {
+        let seeded = source.replace("= []", &format!("= {seed}"));
+        assert!(uses_stack(&seeded), "{seed}");
+        // A length comparison on a populated stack already reads its header directly.
+        assert!(!uses_stack(&length_test(&seeded)), "{seed}");
+        assert!(!uses_stack(&seeded.replace(
+            "stack.append(42)",
+            "stack.append(42)\n    print(stack)"
+        )));
+        assert!(!uses_stack(&seeded.replace(
+            "stack.append(42)",
+            "stack.append(42)\n    stack = [n]"
+        )));
+    }
     for modified in [
         "stack.reverse()",
         "print(stack)",

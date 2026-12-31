@@ -8119,10 +8119,6 @@ impl<'a> FunctionCompiler<'a> {
                 };
                 return self.begin_join(target, elements);
             }
-            // A stack literal can execute again on a loop backedge.
-            if let Some(&stack) = self.scalar_stacks.get(target) {
-                self.clear_stack(stack);
-            }
             // A part of a `json.Value` literal that is built as a tape
             // emits nothing, and the literal's root builds the tape.
             let at = |nests: &HashMap<String, HashSet<usize>>| {
@@ -8732,6 +8728,16 @@ impl<'a> FunctionCompiler<'a> {
                         _ => None,
                     };
                     let coerced = self.coerce_value_at(compiled, &target_ty, assignment_span)?;
+                    if let Some(&stack) = self.scalar_stacks.get(target) {
+                        // A literal can execute again on a loop backedge.
+                        // A populated stack can pop before its first push.
+                        if matches!(value, Rvalue::VecLiteral { elements, .. } if !elements.is_empty())
+                        {
+                            self.reload_stack(stack, coerced.values[0]);
+                        } else {
+                            self.clear_stack(stack);
+                        }
+                    }
                     self.store_place(target, coerced)?;
                 }
             }

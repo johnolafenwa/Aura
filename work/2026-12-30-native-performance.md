@@ -18,8 +18,8 @@ The [34-program comparison](2026-12-30-native-performance.csv) at
 times release Rust. Aura won 24 and 23 programs respectively. It
 took 0.707 times the 0.19 cutoff at the median. Each ratio compares
 the median of 11 elapsed times for the same program and input.
-Lower is better. These measurements predate the two final changes
-to literal key writes and local joins.
+Lower is better. These measurements predate changes to literal key
+writes, local joins and [private stacks](2026-12-31-seeded-stacks.md).
 
 The run used Linux x86-64 on an Intel Xeon Platinum 8573C and Rust
 1.95.0. The [comparison details](#comparison-after-dictionary-joins)

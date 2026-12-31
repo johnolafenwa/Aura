@@ -13,7 +13,7 @@ use super::*;
 use crate::mir::{instruction_place_mentions, terminator_place_mentions};
 use crate::runtime_ops::ArgDefault;
 
-/// One empty initialization, followed only by reads and stack operations.
+/// One list literal, followed only by reads and stack operations.
 pub(super) fn candidates(function: &MirFunction) -> Vec<String> {
     use super::list_snapshots::root;
     let instructions = || function.blocks.iter().flat_map(|b| &b.instructions);
@@ -30,8 +30,7 @@ pub(super) fn candidates(function: &MirFunction) -> Vec<String> {
         else {
             continue;
         };
-        if !elements.is_empty()
-            || *element_type != Type::named("int64")
+        if *element_type != Type::named("int64")
             || name.contains('.')
             || function.params.iter().any(|p| &p.name == name)
         {
@@ -39,6 +38,7 @@ pub(super) fn candidates(function: &MirFunction) -> Vec<String> {
         }
         let mut push = false;
         let mut pop = false;
+        let mut tests_empty = false;
         let mut mentions = Vec::new();
         let safe = function.blocks.iter().all(|block| {
             if terminator_place_mentions(&block.terminator)
@@ -98,14 +98,17 @@ pub(super) fn candidates(function: &MirFunction) -> Vec<String> {
                     }
                     ListOp::IndexScalar(ScalarElement::Int64)
                     | ListOp::IndexScalarUnchecked(ScalarElement::Int64)
-                    | ListOp::Len
-                    | ListOp::IsEmpty => {}
+                    | ListOp::Len => {}
+                    ListOp::IsEmpty => tests_empty = true,
                     _ => return false,
                 }
                 true
             })
         });
-        if safe && pop && push {
+        // A populated stack needs an initial buffer read and three
+        // live words. Only pay for that to avoid an is_empty call.
+        // A plain length comparison already reads the list header.
+        if safe && pop && push && (elements.is_empty() || tests_empty) {
             names.push(name.clone());
         }
     }
@@ -149,7 +152,7 @@ impl FunctionCompiler<'_> {
 
     /// Cache a confined int64 buffer only when no other list shares it.
     /// Read the actual header after the call, never a loop's view of it.
-    fn reload_stack(&mut self, stack: Stack, list: Val) {
+    pub(super) fn reload_stack(&mut self, stack: Stack, list: Val) {
         let layout = aura_runtime::native_runtime::direct_list_layout();
         let flags = MemFlags::trusted_in;
         let access = self

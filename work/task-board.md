@@ -1,6 +1,6 @@
 # Task Board
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
 
 ## 0.20 Native Performance (in progress)
 
@@ -17,15 +17,20 @@ Last updated: 2026-12-30
   times checked Rust, 0.823 times release Rust and 0.707 times the
   cutoff. Aura won 24 and 23 programs against Rust. The largest
   ratios were 1.730 and 1.894. The generator stayed within 1.10
-  times the plain loop. The run predates the two changes to literal
-  key writes and local joins.
+  times the plain loop. The run predates literal key writes, local
+  dictionary joins and the private stack change.
 - Verification: all 44 operation probes matched checked Rust. All
   3,452 compiler tests passed before the dictionary join work.
   Sixteen focused compiler tests, 41 representation tests and
   12 benchmark tests passed. Both native modes agreed with MIR on
-  3,468 local joins and 320 dictionary results.
-- Remaining: measure private stacks initialized with values, finish
-  verification and publish the branch.
+  3,468 local joins and 320 dictionary results. All 2,079 runtime
+  tests and ten backtrace tests passed.
+- The [stack experiment](2026-12-31-seeded-stacks.md) found a saving
+  for private stacks that call `is_empty()`. The broader trial slowed
+  spreadsheet recalculation and was dropped. All 32 focused compiler
+  tests passed.
+- Remaining: verify the final binaries, run the comparison and
+  publish the branch.
 
 ## Remove proved checks by default (in review)
 
