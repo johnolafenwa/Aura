@@ -1041,11 +1041,30 @@ fn required_direct_field_slice(
     ty: &DirectType,
     field: &str,
 ) -> std::result::Result<(usize, usize, DirectType), String> {
-    ty.field_slice(field).ok_or(format!(
-        "direct backend does not know field `{}` on `{}`",
-        field,
+    ty.field_slice(field)
+        .ok_or_else(|| unknown_direct_field(ty, field))
+}
+
+/// The refusal of a place that names a field its type does not have. A tuple
+/// reads the same whether or not its layout is boxed.
+fn unknown_direct_field(ty: &DirectType, field: &str) -> String {
+    if let DirectType::PlainClass(class) = ty {
+        if class.is_tuple() {
+            return match field.parse::<usize>() {
+                Ok(index) => format!(
+                    "direct backend tuple of length {} has no element at index {index}",
+                    class.fields.len()
+                ),
+                Err(_) => {
+                    format!("direct backend tuple projection `{field}` is not a fixed position")
+                }
+            };
+        }
+    }
+    format!(
+        "direct backend does not know field `{field}` on `{}`",
         render_direct_type(ty)
-    ))
+    )
 }
 
 /// The address of the writable word `cells` keeps for `key`, declared on
@@ -15326,11 +15345,7 @@ impl<'a> FunctionCompiler<'a> {
                     .filter(|segment| !segment.is_empty())
                 {
                     ty = direct_field_type_with_enums(&ty, field, &self.classes, &self.enums)
-                        .ok_or(format!(
-                            "direct backend does not know field `{}` on `{}`",
-                            field,
-                            render_direct_type(&ty)
-                        ))?;
+                        .ok_or_else(|| unknown_direct_field(&ty, field))?;
                 }
                 return Ok(ty);
             }
@@ -15348,13 +15363,8 @@ impl<'a> FunctionCompiler<'a> {
             .ok_or("direct backend encountered an empty place".to_string())?;
         let mut ty = self.local_type(root)?;
         for field in segments {
-            ty = direct_field_type_with_enums(&ty, field, &self.classes, &self.enums).ok_or(
-                format!(
-                    "direct backend does not know field `{}` on `{}`",
-                    field,
-                    render_direct_type(&ty)
-                ),
-            )?;
+            ty = direct_field_type_with_enums(&ty, field, &self.classes, &self.enums)
+                .ok_or_else(|| unknown_direct_field(&ty, field))?;
         }
         Ok(ty)
     }
@@ -16751,11 +16761,9 @@ impl<'a> FunctionCompiler<'a> {
                     Ok(loaded)
                 }
             }
-            DirectType::Scalar(_) | DirectType::Callable(_) => Err(format!(
-                "direct backend does not know field `{}` on `{}`",
-                field,
-                render_direct_type(&object.ty)
-            )),
+            DirectType::Scalar(_) | DirectType::Callable(_) => {
+                Err(unknown_direct_field(&object.ty, field))
+            }
         }
     }
 

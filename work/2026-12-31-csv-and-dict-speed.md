@@ -113,8 +113,8 @@ Rust:
 |---|---|---|---|---|
 | request_window | 1,107 ms | 106 ms | 10.5x | 238x |
 | table_group | 531 ms | 110 ms | 4.8x | 57x |
-| csv_report | 431 ms | 96 ms | 4.5x | |
-| hash_join | 349 ms | 177 ms | 2.0x | |
+| csv_report | 431 ms | 96 ms | 4.5x | 3.9x (463 ms against 120 ms) |
+| hash_join | 349 ms | 177 ms | 2.0x | 1.9x (377 ms against 203 ms) |
 
 Part of the gain came from merging round 2 and the nested objects thread's
 `Deque`. "Before" is the suite run on 9ac04050c, which has neither.
