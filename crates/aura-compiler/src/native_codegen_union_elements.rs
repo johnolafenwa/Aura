@@ -306,3 +306,7 @@ impl FunctionCompiler<'_> {
         copy
     }
 }
+
+#[cfg(test)]
+#[path = "native_codegen_union_elements_tests.rs"]
+mod tests;

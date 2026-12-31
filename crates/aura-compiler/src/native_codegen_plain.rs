@@ -720,10 +720,20 @@ impl FunctionCompiler<'_> {
         }
         let slot = self.plain_slot(record);
         self.store_plain_record(record, &value.values, slot, false);
-        let cell = self.plain_cell(record);
-        let inst = self
-            .builder
-            .call(self.runtime[RuntimeFn::BoxPlain], &[slot, cell]);
+        let variant = self
+            .plain_records
+            .boxed_enum_record(class, self.builder.module())?;
+        let (cell, function) = match variant {
+            Some(record) => {
+                let cell = self.builder.import_data(record.cell());
+                (
+                    self.builder.symbol_value(types::I64, cell),
+                    RuntimeFn::BoxEnum,
+                )
+            }
+            None => (self.plain_cell(record), RuntimeFn::BoxPlain),
+        };
+        let inst = self.builder.call(self.runtime[function], &[slot, cell]);
         let boxed = ValueRef {
             values: inst.results,
             ty: DirectType::Opaque(boxed_ty),
@@ -742,7 +752,7 @@ impl FunctionCompiler<'_> {
         ty: &DirectType,
     ) -> std::result::Result<ValueRef, String> {
         let Some((class, leaves)) = self.record_class_leaves(ty)? else {
-            return Ok(self.unbox_plain_record_by_call(record, boxed, ty));
+            return self.unbox_plain_record_by_call(record, boxed, ty);
         };
         let slow_block = self.builder.create_block();
         let fast_block = self.builder.create_block();
@@ -763,7 +773,7 @@ impl FunctionCompiler<'_> {
 
         self.builder.switch_to_block(slow_block);
         self.builder.seal_block(slow_block);
-        let loaded = self.unbox_plain_record_by_call(record, boxed, ty);
+        let loaded = self.unbox_plain_record_by_call(record, boxed, ty)?;
         self.builder.jump(join_block, &loaded.values);
 
         self.builder.switch_to_block(join_block);
@@ -779,12 +789,27 @@ impl FunctionCompiler<'_> {
         record: &PlainRecord,
         boxed: Val,
         ty: &DirectType,
-    ) -> ValueRef {
+    ) -> std::result::Result<ValueRef, String> {
         let slot = self.plain_slot(record);
         let cell = self.plain_cell(record);
-        self.builder
-            .call(self.runtime[RuntimeFn::UnboxPlain], &[boxed, slot, cell]);
-        self.load_plain_record(record, slot, ty)
+        let variant = match ty {
+            DirectType::PlainClass(class) => self
+                .plain_records
+                .boxed_enum_record(class, self.builder.module())?,
+            _ => None,
+        };
+        if let Some(variant) = variant {
+            let variant = self.builder.import_data(variant.cell());
+            let variant = self.builder.symbol_value(types::I64, variant);
+            self.builder.call(
+                self.runtime[RuntimeFn::UnboxEnum],
+                &[boxed, slot, cell, variant],
+            );
+        } else {
+            self.builder
+                .call(self.runtime[RuntimeFn::UnboxPlain], &[boxed, slot, cell]);
+        }
+        Ok(self.load_plain_record(record, slot, ty))
     }
 
     /// The words of record field `field` of the boxed value `object`,

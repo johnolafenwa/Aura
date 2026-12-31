@@ -19655,7 +19655,7 @@ impl<'a> FunctionCompiler<'a> {
         Ok(self.owned_opaque_result(inst.results, target))
     }
 
-    /// A payload bound to a scalar local, read where it lies instead of
+    /// A payload bound to a local of a scalar or an enum in words, read where it lies instead of
     /// copied into a box and unboxed. `None` for any other assignment.
     fn compile_scalar_variant_payload(
         &mut self,
@@ -19725,14 +19725,16 @@ impl<'a> FunctionCompiler<'a> {
                 Some(RuntimeFn::LentVariantPayloadU64)
             }
             (DirectType::Scalar(ScalarKind::Bool), true) => Some(RuntimeFn::LentVariantPayloadBool),
+            (ty, true) if ty.is_word_enum() => return Ok(None),
             (_, true) => {
                 return Err(format!(
                     "direct backend cannot read a lent payload into `{target}`"
                 ))
             }
-            // A float payload a variant keeps in place is read where it
-            // lies too.
+            // A float payload, or an enum in words, that a variant keeps in
+            // place is read where it lies too.
             (DirectType::Scalar(_), false) => None,
+            (ty, false) if ty.is_word_enum() => None,
             _ => return Ok(None),
         };
         let scrutinee = if lent {
@@ -23673,6 +23675,13 @@ impl<'a> FunctionCompiler<'a> {
                     }
                 };
                 let index = self.load_word(args[0], ScalarKind::Int64, false)?;
+                if take_place.is_none() {
+                    if let Some(next) =
+                        self.compile_set_index_enum(set, index, &element_ty, &element_direct_ty)?
+                    {
+                        return Ok(next);
+                    }
+                }
                 let results = self.runtime_call_results(function, &[set, index]);
                 if let Some(place) = take_place {
                     self.store_place(place, object.clone())?;

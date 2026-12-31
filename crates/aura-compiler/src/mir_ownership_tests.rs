@@ -1303,3 +1303,85 @@ fn a_union_clone_borrows_its_receiver() {
         "{main:#?}"
     );
 }
+
+const DISPATCHED: &str = r#"
+class Book:
+    title: str
+
+class Coffee:
+    shots: int64
+
+trait Priced:
+    def price(self) -> int64
+    def take(own self) -> int64
+
+impl Priced for Book:
+    def price(self) -> int64:
+        return self.title.byte_len()
+    def take(own self) -> int64:
+        return 1
+
+impl Priced for Coffee:
+    def price(self) -> int64:
+        return self.shots
+    def take(own self) -> int64:
+        return 2
+
+def once(item: Book | Coffee) -> int64:
+    return item.price()
+
+def taken(item: own Book | Coffee) -> int64:
+    return item.take()
+
+def unused[T: Priced](item: T) -> int64:
+    return item.price()
+
+def used[T: Priced](item: T) -> int64:
+    return item.price()
+
+def main() -> None:
+    print(once(Coffee(shots=2)))
+    print(taken(Book(title="a")))
+    print(used(Book(title="b")))
+"#;
+
+#[test]
+fn a_method_a_union_picks_borrows_its_receiver() {
+    let module = crate::lower_source_to_mir(DISPATCHED).expect("the program should lower");
+    let retained = |name: &str| {
+        module
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .expect("the function should exist")
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .any(|instruction| matches!(instruction, Instruction::Retain { .. }))
+    };
+    assert!(!retained("once"), "{module:#?}");
+    // A method that takes its receiver still gets it.
+    let borrowing = super::borrowing_functions(&module);
+    let named = |part: &str| borrowing.iter().any(|name| name.contains(part));
+    assert!(named("for Book.price"), "{borrowing:?}");
+    assert!(!named("for Book.take"), "{borrowing:?}");
+}
+
+#[test]
+fn a_generic_body_nothing_calls_dispatches_nothing() {
+    let mut module = crate::lower_source_to_mir(DISPATCHED).expect("the program should lower");
+    let uncalled = super::uncalled_generics(&module);
+    assert!(uncalled.contains("unused"), "{uncalled:?}");
+    assert!(!uncalled.contains("main") && !uncalled.contains("once"));
+    // Any instruction that names the function keeps it.
+    let main = module
+        .functions
+        .iter_mut()
+        .find(|function| function.name == "main")
+        .expect("main should exist");
+    main.blocks[0].instructions.push(Instruction::ArmDrop {
+        place: "item".to_string(),
+        function: "unused".to_string(),
+    });
+    assert!(!super::uncalled_generics(&module).contains("unused"));
+}

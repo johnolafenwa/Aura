@@ -11581,6 +11581,8 @@ fn native_codegen_thunk_helpers_cover_roundtrip_paths() {
         let pair_ty = DirectType::PlainClass(PlainClassType {
             c_layout: None,
             class_name: "Pair".to_string(),
+            is_enum: false,
+            args: Vec::new(),
             fields: vec![
                 PlainClassField {
                     name: "left".to_string(),
@@ -11618,6 +11620,8 @@ fn native_codegen_release_helpers_cover_cleanup_error_paths() {
         let plain_pair = DirectType::PlainClass(PlainClassType {
             c_layout: None,
             class_name: "Pair".to_string(),
+            is_enum: false,
+            args: Vec::new(),
             fields: vec![
                 PlainClassField {
                     name: "text".to_string(),
@@ -11951,6 +11955,8 @@ fn infer_operand_types_track_plain_classes() {
         DirectType::PlainClass(super::PlainClassType {
             c_layout: None,
             class_name: "Point".to_string(),
+            is_enum: false,
+            args: Vec::new(),
             fields: vec![
                 super::PlainClassField {
                     name: "x".to_string(),
@@ -12220,6 +12226,8 @@ fn signature_helpers_flatten_plain_class_abi_types() {
     let point_ty = DirectType::PlainClass(PlainClassType {
         c_layout: None,
         class_name: "Point".to_string(),
+        is_enum: false,
+        args: Vec::new(),
         fields: vec![
             PlainClassField {
                 name: "x".to_string(),
@@ -12664,6 +12672,8 @@ fn native_codegen_helper_utilities_cover_signatures_wildcards_and_metadata() {
         direct_type_to_type(&DirectType::PlainClass(PlainClassType {
             c_layout: None,
             class_name: "Point".to_string(),
+            is_enum: false,
+            args: Vec::new(),
             fields: vec![PlainClassField {
                 name: "x".to_string(),
                 ty: DirectType::Scalar(ScalarKind::Int32),
@@ -12708,6 +12718,8 @@ fn native_codegen_helper_utilities_cover_signatures_wildcards_and_metadata() {
     let flat_class = DirectType::PlainClass(PlainClassType {
         c_layout: None,
         class_name: "Pair".to_string(),
+        is_enum: false,
+        args: Vec::new(),
         fields: vec![
             PlainClassField {
                 name: "left".to_string(),
@@ -14006,6 +14018,8 @@ fn native_codegen_retain_and_release_helpers_cover_every_callable_bearing_shape(
         let pair = DirectType::PlainClass(PlainClassType {
             c_layout: None,
             class_name: "Pair".to_string(),
+            is_enum: false,
+            args: Vec::new(),
             fields: vec![
                 PlainClassField {
                     name: "text".to_string(),

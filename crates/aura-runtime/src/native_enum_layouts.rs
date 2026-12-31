@@ -273,6 +273,74 @@ impl EnumLayout {
         )
     }
 
+    /// Where the tag of a value laid out inline ends, and where its payloads
+    /// start.
+    fn inline_offsets(&self) -> (u32, usize) {
+        match &self.table().get(self.layout.root()).kind {
+            LayoutKind::Tagged {
+                tag_width,
+                payload_offset,
+                ..
+            } => (u32::from(*tag_width), *payload_offset as usize),
+            _ => unreachable!("an enum layout is tagged"),
+        }
+    }
+
+    /// The bytes a value laid out inline takes.
+    pub(crate) fn inline_size(&self) -> usize {
+        self.table().get(self.layout.root()).size as usize
+    }
+
+    /// The variant of the value laid out inline at `src`, and the address of
+    /// its payloads.
+    ///
+    /// # Safety
+    ///
+    /// `src` is the address of such a value.
+    pub(crate) unsafe fn read_inline(&self, src: *const u8) -> (usize, *const u8) {
+        let (width, payloads) = self.inline_offsets();
+        // SAFETY: the caller's contract. A tag is little-endian, as every
+        // target is.
+        unsafe {
+            let mut tag = [0u8; 8];
+            std::ptr::copy_nonoverlapping(src, tag.as_mut_ptr(), width as usize);
+            (u64::from_le_bytes(tag) as usize, src.add(payloads))
+        }
+    }
+
+    /// Writes variant `index`, whose block is at `block`, inline at `dst`.
+    ///
+    /// # Safety
+    ///
+    /// `dst` has room for a value, `block` is the block of such a variant,
+    /// and no payload of the enum needs a drop.
+    pub(crate) unsafe fn write_inline(&self, index: usize, block: *const u8, dst: *mut u8) {
+        let (width, payloads) = self.inline_offsets();
+        // SAFETY: the caller's contract.
+        unsafe {
+            std::ptr::write_bytes(dst, 0, self.inline_size());
+            std::ptr::copy_nonoverlapping(
+                (index as u64).to_le_bytes().as_ptr(),
+                dst,
+                width as usize,
+            );
+            let bytes = self.payload_bytes(index);
+            if bytes != 0 {
+                std::ptr::copy_nonoverlapping(block, dst.add(payloads), bytes);
+            }
+        }
+    }
+
+    /// The bytes the payloads of variant `index` take, 0 when it has none.
+    pub(crate) fn payload_bytes(&self, index: usize) -> usize {
+        self.variants[index]
+            .payloads
+            .iter()
+            .map(|place| place.offset + self.table().get(place.layout).size as usize)
+            .max()
+            .unwrap_or(0)
+    }
+
     /// The offset in the block of each payload of variant `index` that is
     /// kept in a box of its own, in payload order.
     pub(crate) fn box_offsets(&self, index: usize) -> &[usize] {

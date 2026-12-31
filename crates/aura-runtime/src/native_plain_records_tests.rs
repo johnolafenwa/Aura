@@ -8,11 +8,12 @@ use aura_core::types::Type;
 use super::{
     aura_direct_box_plain, aura_direct_instance_read_plain, aura_direct_register_plain_layouts,
     aura_direct_unbox_plain, aura_direct_value_slot_read_plain, aura_direct_vec_empty,
-    aura_direct_vec_pop_plain, aura_direct_vec_push_plain, aura_direct_vec_read_plain,
-    aura_direct_vec_set_plain, boxed_value, list_view_of, register_plain_layout,
-    registered_plain_layout, value_mut, value_ref, with_direct_task_runtime_scope,
-    with_task_runtime_error_capture, DirectPlainLayoutEntry, OpaqueValue, PlainLayout,
-    PlainLayoutCell, UNREGISTERED_PLAIN_ACCESS,
+    aura_direct_vec_insert_plain, aura_direct_vec_insert_scalar, aura_direct_vec_pop_plain,
+    aura_direct_vec_push_plain, aura_direct_vec_read_plain, aura_direct_vec_remove_plain,
+    aura_direct_vec_remove_scalar, aura_direct_vec_set_plain, boxed_value, list_view_of,
+    register_plain_layout, registered_plain_layout, value_mut, value_ref,
+    with_direct_task_runtime_scope, with_task_runtime_error_capture, DirectPlainLayoutEntry,
+    OpaqueValue, PlainLayout, PlainLayoutCell, UNREGISTERED_PLAIN_ACCESS,
 };
 use crate::list_elements::{ListElements, ListForm};
 use crate::runtime_value::{
@@ -857,4 +858,144 @@ fn records_pop_off_a_list_with_one_call() {
         };
     });
     assert!(!failure.is_empty());
+}
+
+fn list_of(name: &str, elements: ListElements) -> *mut OpaqueValue {
+    boxed_value(Value::Vec(VecValue {
+        element_type: crate::runtime_value::SharedType::from(Type::named(name)),
+        elements,
+        str_view: Default::default(),
+    }))
+}
+
+fn elements_of(list: *mut OpaqueValue) -> Vec<Value> {
+    let Value::Vec(vector) = (unsafe { value_ref(list) }) else {
+        panic!("a list stays a list");
+    };
+    vector.elements.to_vec()
+}
+
+#[test]
+fn records_go_into_and_out_of_the_middle_of_a_list() {
+    let name = "PlainTestMiddle";
+    let (cell, layout) = registered(name, FIRST_TEST_ACCESS + 31);
+    let word = |id: i64| encoded(layout, &record(name, id, id as f64));
+    let insert = |list, index, id| unsafe {
+        aura_direct_vec_insert_plain(list, index, word(id).as_ptr().cast(), cell)
+    };
+    let remove = |list, index| {
+        let mut words = vec![0u64; layout.stride_words()];
+        unsafe { aura_direct_vec_remove_plain(list, index, words.as_mut_ptr().cast(), cell) };
+        decoded(layout, &words)
+    };
+    let records = |ids: &[i64]| {
+        ids.iter()
+            .map(|id| record(name, *id, *id as f64))
+            .collect::<Vec<_>>()
+    };
+
+    // A list that keeps the records in place, and one that keeps values.
+    let mut as_values = ListElements::from(records(&[1, 3]));
+    as_values.values_mut();
+    for list in [
+        list_of(name, ListElements::from(records(&[1, 3]))),
+        list_of(name, as_values),
+    ] {
+        insert(list, 1, 2);
+        insert(list, 0, 0);
+        insert(list, 4, 4);
+        insert(list, -1, 9);
+        assert_eq!(elements_of(list), records(&[0, 1, 2, 3, 9, 4]));
+        assert_eq!(remove(list, 4), record(name, 9, 9.0));
+        assert_eq!(remove(list, -1), record(name, 4, 4.0));
+        assert_eq!(remove(list, 0), record(name, 0, 0.0));
+        assert_eq!(elements_of(list), records(&[1, 2, 3]));
+    }
+    // An empty list takes its first record in place.
+    let empty = aura_direct_vec_empty();
+    insert(empty, 0, 5);
+    assert_eq!(list_form(empty), FIRST_TEST_ACCESS + 31);
+
+    let (list, cell) = (empty as usize, cell as usize);
+    let failure = runtime_failure(move || {
+        let mut words = [0u64; 4];
+        unsafe {
+            aura_direct_vec_remove_plain(
+                list as *mut OpaqueValue,
+                1,
+                words.as_mut_ptr().cast(),
+                cell as *const PlainLayoutCell,
+            )
+        };
+    });
+    assert!(
+        failure.contains("list pop index `1` is out of bounds for length `1`"),
+        "{failure}"
+    );
+}
+
+#[test]
+fn scalars_and_none_go_into_and_out_of_the_middle_of_a_list() {
+    use super::{DirectScalarKind, DIRECT_NONE_KIND};
+    let int = |value: i64| Value::Int(crate::integer::IntegerValue::from_i64(value));
+    let kind = DirectScalarKind::Int64 as i64;
+    let list = list_of("int64", ListElements::from(vec![int(1), int(3)]));
+    aura_direct_vec_insert_scalar(list, 1, 2, kind);
+    aura_direct_vec_insert_scalar(list, -3, -7, kind);
+    assert_eq!(elements_of(list), vec![int(-7), int(1), int(2), int(3)]);
+    assert_eq!(aura_direct_vec_remove_scalar(list, 0, kind), -7);
+    assert_eq!(aura_direct_vec_remove_scalar(list, -1, kind), 3);
+    assert_eq!(elements_of(list), vec![int(1), int(2)]);
+
+    let nothing = list_of("None", ListElements::from(vec![Value::Unit]));
+    aura_direct_vec_insert_scalar(nothing, 0, 0, DIRECT_NONE_KIND);
+    assert_eq!(elements_of(nothing), vec![Value::Unit, Value::Unit]);
+    assert_eq!(
+        aura_direct_vec_remove_scalar(nothing, 1, DIRECT_NONE_KIND),
+        0
+    );
+    assert_eq!(elements_of(nothing), vec![Value::Unit]);
+
+    let list = list as usize;
+    let failure = runtime_failure(move || {
+        aura_direct_vec_remove_scalar(list as *mut OpaqueValue, -3, kind);
+    });
+    assert!(
+        failure.contains("list pop index `-3` is out of bounds for length `2`"),
+        "{failure}"
+    );
+}
+
+#[test]
+fn a_variant_leaves_the_bytes_it_does_not_use_zero() {
+    let ty = Type::named("PlainTestShape");
+    let env = LayoutEnv {
+        classes: Default::default(),
+        enums: [(
+            "PlainTestShape".to_string(),
+            EnumDefinition {
+                type_params: Vec::new(),
+                variants: vec![
+                    ("Wide".to_string(), vec![Type::named("int64"); 2]),
+                    ("Dot".to_string(), Vec::new()),
+                ],
+            },
+        )]
+        .into(),
+    };
+    let descriptor = encode_descriptor(&ty, &env).expect("a layout");
+    let access = FIRST_TEST_ACCESS + 32;
+    let layout = register_plain_layout(&descriptor, Some(access)).expect("it registers");
+    let dot = Value::EnumVariant(EnumVariantValue {
+        enum_name: "PlainTestShape".into(),
+        variant_name: "Dot".into(),
+        payloads: Vec::new().into(),
+    });
+    let mut words = vec![u64::MAX; layout.stride_words()];
+    unsafe { layout.write_checked(&dot, words.as_mut_ptr().cast()) }.expect("it fits");
+    let fresh = encoded(layout, &dot);
+    assert_eq!(words, fresh, "equal values have equal words");
+    // The enum's name finds its layout, so a list keeps the values in place.
+    let list = ListElements::from(vec![dot]);
+    assert_eq!(list.form(), ListForm::Typed(access));
 }

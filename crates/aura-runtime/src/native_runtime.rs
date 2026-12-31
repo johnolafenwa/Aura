@@ -20834,6 +20834,33 @@ pub extern "C-unwind" fn aura_direct_set_index_option(
     })
 }
 
+/// [`aura_direct_set_index_option`] of a set of scalars of `kind`: 1 with the
+/// element's bits at `out`, or 0 with zero there past the last one.
+///
+/// # Safety
+///
+/// `out` has room for one word.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_set_index_scalar(
+    set: *mut OpaqueValue,
+    index: i64,
+    kind: i64,
+    out: *mut i64,
+) -> i64 {
+    task_runtime_boundary(|| {
+        let Ok(position) = usize::try_from(index) else {
+            runtime_error(format!("list index `{index}` cannot be negative"));
+        };
+        let kind = DirectScalarKind::of_code(kind);
+        let bits = with_set(set, |set| {
+            set.elements.get(position).map(|value| kind.bits(value))
+        });
+        // SAFETY: the caller's contract.
+        unsafe { out.write(bits.unwrap_or(0)) };
+        i64::from(bits.is_some())
+    })
+}
+
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_set_take_index_in_place(
     set: *mut OpaqueValue,
@@ -23008,6 +23035,67 @@ pub unsafe extern "C-unwind" fn aura_direct_enum_new_int64(
 ) -> *mut OpaqueValue {
     // SAFETY: the caller's contract.
     unsafe { new_typed_variant(cell, variant, Some(word)) }
+}
+
+/// Boxes the enum whose bytes, in the layout of `cell` with every payload in
+/// place, are at `src`. A variant that takes no payloads, or one small
+/// int64, is the box every value like it shares.
+///
+/// # Safety
+///
+/// As for [`aura_direct_enum_new_typed`], with such a value at `src`.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_box_enum(
+    src: *const u8,
+    cell: *const EnumLayoutCell,
+) -> *mut OpaqueValue {
+    // SAFETY: the caller's contract.
+    unsafe {
+        let Ok(layout) = registered_enum_layout(cell) else {
+            return new_typed_variant(cell, 0, None);
+        };
+        let (index, payloads) = layout.read_inline(src);
+        if layout.has_single_int64(index) {
+            let word = payloads.cast::<i64>().read_unaligned();
+            return new_typed_variant(cell, index as i64, Some(word));
+        }
+        let boxed = new_typed_variant(cell, index as i64, None);
+        let bytes = layout.payload_bytes(index);
+        if bytes != 0 {
+            // The box is new, so nothing else reads its block yet.
+            let block = (*boxed).list_elements.get() as *mut u8;
+            std::ptr::copy_nonoverlapping(payloads, block, bytes);
+        }
+        boxed
+    }
+}
+
+/// [`aura_direct_unbox_plain`] of an enum whose boxes keep the layout of
+/// `variants`. The payloads of such a box are copied as they are.
+///
+/// # Safety
+///
+/// As for [`aura_direct_unbox_plain`] and [`aura_direct_box_enum`], where both
+/// cells hold the same layout.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_unbox_enum(
+    value: *mut OpaqueValue,
+    dst: *mut u8,
+    cell: *const PlainLayoutCell,
+    variants: *const EnumLayoutCell,
+) {
+    // SAFETY: the caller's contract. A box with the layout's access code
+    // holds a typed variant that no other thread changes.
+    unsafe {
+        if let (Some(header), Ok(layout)) = (value.as_ref(), registered_enum_layout(variants)) {
+            if header.list_access.load(Ordering::Acquire) == layout.access() {
+                let block = header.list_elements.get() as *const u8;
+                layout.write_inline(header.list_len.get(), block, dst);
+                return;
+            }
+        }
+        aura_direct_unbox_plain(value, dst, cell);
+    }
 }
 
 /// # Safety

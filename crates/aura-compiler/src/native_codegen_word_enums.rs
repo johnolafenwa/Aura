@@ -599,10 +599,17 @@ pub(super) fn box_thunk_record(
     let slot = builder.create_sized_stack_slot(record.stride() as u32, 3);
     let address = builder.stack_addr(types::I64, slot, 0);
     plain::store_leaves(builder, record.leaves(), values, address);
-    let cell = builder.import_data(record.cell());
+    let (cell, function) = match codegen
+        .plain_records
+        .boxed_enum_record(class, builder.module())?
+    {
+        Some(variant) => (variant.cell(), RuntimeFn::BoxEnum),
+        None => (record.cell(), RuntimeFn::BoxPlain),
+    };
+    let cell = builder.import_data(cell);
     let cell = builder.symbol_value(types::I64, cell);
-    let box_plain = builder.import_function(codegen.runtime[RuntimeFn::BoxPlain]);
-    Ok(builder.call(box_plain, &[address, cell]).results[0])
+    let function = builder.import_function(codegen.runtime[function]);
+    Ok(builder.call(function, &[address, cell]).results[0])
 }
 
 /// The words of the enum or the instance a thunk's box `raw` holds.
@@ -619,8 +626,18 @@ pub(super) fn unbox_thunk_record(
     let address = builder.stack_addr(types::I64, slot, 0);
     let cell = builder.import_data(record.cell());
     let cell = builder.symbol_value(types::I64, cell);
-    let unbox_plain = builder.import_function(codegen.runtime[RuntimeFn::UnboxPlain]);
-    builder.call(unbox_plain, &[raw, address, cell]);
+    let variant = codegen
+        .plain_records
+        .boxed_enum_record(class, builder.module())?;
+    if let Some(variant) = variant {
+        let variant = builder.import_data(variant.cell());
+        let variant = builder.symbol_value(types::I64, variant);
+        let unbox = builder.import_function(codegen.runtime[RuntimeFn::UnboxEnum]);
+        builder.call(unbox, &[raw, address, cell, variant]);
+    } else {
+        let unbox = builder.import_function(codegen.runtime[RuntimeFn::UnboxPlain]);
+        builder.call(unbox, &[raw, address, cell]);
+    }
     Ok(record
         .leaves()
         .iter()

@@ -780,6 +780,16 @@ impl FunctionCompiler<'_> {
             values: words[1..].to_vec(),
             ty: element.clone(),
         };
+        self.lookup_in_words(ty, is_found, payload).map(Some)
+    }
+
+    /// The `Lookup` `ty`, kept in words, that holds `payload` when `is_found`.
+    fn lookup_in_words(
+        &mut self,
+        ty: DirectType,
+        is_found: Val,
+        payload: ValueRef,
+    ) -> std::result::Result<ValueRef, String> {
         let found = self.word_enum_from_values(&ty, LOOKUP.ok, vec![payload])?;
         let missing = self.word_enum_from_values(&ty, LOOKUP.err, Vec::new())?;
         let values = found
@@ -788,7 +798,44 @@ impl FunctionCompiler<'_> {
             .zip(missing.values)
             .map(|(found, missing)| self.builder.select(is_found, found, missing))
             .collect();
-        Ok(Some(ValueRef { values, ty }))
+        Ok(ValueRef { values, ty })
+    }
+
+    /// The next element a `for` loop over a set of scalars reads, as a
+    /// `Lookup` in words. `None` for a set of anything else.
+    pub(super) fn compile_set_index_enum(
+        &mut self,
+        set: Val,
+        index: Val,
+        element_ty: &Type,
+        element: &DirectType,
+    ) -> std::result::Result<Option<ValueRef>, String> {
+        let lookup = Type::Named(LOOKUP.name.to_string(), vec![element_ty.clone()]);
+        let (Some(ty), Some(kind)) = (
+            word_enums::direct_enum(&lookup, &self.classes),
+            ScalarElement::of(element_ty),
+        ) else {
+            return Ok(None);
+        };
+        let kind = ScalarKind::of_element(kind).direct_kind_word();
+        let kind = self.builder.iconst(types::I64, kind);
+        let slot = self.builder.create_sized_stack_slot(8, 3);
+        let slot = self.builder.stack_addr(types::I64, slot, 0);
+        let is_found = self
+            .builder
+            .call(
+                self.runtime[RuntimeFn::SetIndexScalar],
+                &[set, index, kind, slot],
+            )
+            .results[0];
+        let is_found = self.builder.icmp_imm(IntCC::NotEqual, is_found, 0);
+        let abi = element.abi_types()[0];
+        let value = self.builder.load(abi, MemFlags::trusted(), slot, 0);
+        let payload = ValueRef {
+            values: vec![value],
+            ty: element.clone(),
+        };
+        self.lookup_in_words(ty, is_found, payload).map(Some)
     }
 
     /// `list.get(index)` for a slot: the words of the `Lookup`, read where
