@@ -186,7 +186,7 @@ fn a_slot_holds_scalars_and_single_boxes_only() {
     assert!(slot_parts(&result(int64(), Type::TypeParam("T".to_string())), &classes).is_none());
     assert!(slot_parts(&int64(), &classes).is_none());
     assert!(slot_parts(&Type::Unit, &classes).is_none());
-    assert!(slot_parts(&Type::Named("Lookup".to_string(), vec![int64()]), &classes).is_none());
+    assert!(slot_parts(&Type::Named("Lookup".to_string(), vec![named("str")]), &classes).is_none());
     assert!(slot_parts(
         &Type::Named("Other".to_string(), vec![int64(), int64()]),
         &classes
@@ -307,4 +307,78 @@ fn a_result_of_a_plain_class_travels_as_the_class_words() {
         Some(DirectType::PlainClass(_))
     ));
     assert!(slot_parts(&result(named("Labelled"), named("str")), &classes).is_none());
+}
+
+const LOOKUPS: &str = r#"
+copy class Point:
+    x: int64
+    y: float64
+
+def found(values: list[Point], index: int64) -> Lookup[Point]:
+    if index == 9:
+        return Lookup.Missing
+    return values.get(index)
+
+def named(values: list[str], index: int64) -> Lookup[str]:
+    return values.get(index)
+
+def kept(values: list[Point]) -> list[Lookup[Point]]:
+    return [found(values, 1)]
+
+def x_of(values: list[Point], index: int64) -> int64:
+    match found(values, index):
+        case Lookup.Found(point):
+            return point.x
+        case Lookup.Missing:
+            return -1
+
+def number(values: list[int64]) -> int64:
+    match values.get(0):
+        case Lookup.Found(value) if value > 3:
+            return value
+        case _:
+            return 0
+
+def length(values: list[str]) -> int64:
+    match named(values, 0):
+        case Lookup.Found(value):
+            return value.len()
+        case Lookup.Missing:
+            return 0
+
+def main():
+    points = [Point(x=1, y=2.0)]
+    print(x_of(points, 0))
+    print(kept(points).len())
+    print(number([4]))
+    print(length(["a"]))
+"#;
+
+#[test]
+fn a_lookup_of_numbers_is_kept_as_words() {
+    let mir = lower_source_to_mir(LOOKUPS).expect("the source should lower");
+    let module = validated_for_emission(&mir).expect("the source should validate");
+    let plan = planned(&module);
+    assert!(plan.twins.contains("found"));
+    for function in ["found", "x_of", "number"] {
+        assert!(slots(&plan, function) > 0, "`{function}` keeps a slot");
+    }
+    // A `Lookup` of a box is a lookup slot's, and one in a list is a box.
+    assert!(!plan.twins.contains("named"));
+    for function in ["named", "length", "kept"] {
+        assert_eq!(slots(&plan, function), 0, "`{function}` keeps no slot");
+    }
+}
+
+#[test]
+fn a_lookup_travels_as_its_tag_and_its_payload() {
+    let none = HashMap::new();
+    let lookup = |payload| Type::Named("Lookup".to_string(), vec![payload]);
+    let (found, missing) = slot_parts(&lookup(Type::named("float64")), &none).expect("words");
+    assert_eq!(found, DirectType::Scalar(ScalarKind::Float64));
+    assert_eq!(missing, DirectType::Scalar(ScalarKind::Unit));
+    assert_eq!(twin_results(&found, &missing), [types::I64, types::F64]);
+    for boxed in [Type::named("str"), Type::Unit, Type::TypeParam("T".into())] {
+        assert!(slot_parts(&lookup(boxed), &none).is_none());
+    }
 }

@@ -180,6 +180,24 @@ impl PlainLayout {
         self.layout.table.get(self.layout.root).size as usize
     }
 
+    /// Whether the layout is a tuple of `int64`s, whose words are its
+    /// elements in order.
+    pub fn is_int64_tuple(&self) -> bool {
+        let table = &self.layout.table;
+        let LayoutKind::Struct {
+            class: None,
+            fields,
+        } = &table.get(self.layout.root).kind
+        else {
+            return false;
+        };
+        fields.len() == self.stride_words()
+            && fields.iter().enumerate().all(|(index, field)| {
+                field.offset == 8 * index as u64
+                    && table.get(field.layout).kind == LayoutKind::Scalar(ScalarLayout::Int64)
+            })
+    }
+
     /// Whether `value` has this layout's shape, all the way down.
     pub fn fits(&self, value: &Value) -> bool {
         (self.ops.check)(&self.layout.table, self.layout.root, value).is_ok()

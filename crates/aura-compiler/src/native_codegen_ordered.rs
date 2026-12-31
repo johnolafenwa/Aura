@@ -184,9 +184,15 @@ impl FunctionCompiler<'_> {
             return Ok(None);
         }
 
+        let local_words = self.ordered_word_views.get(place).copied();
+        // Every other queue of numbers keeps them in its own lists, which
+        // its methods read and write in place (see `deque_keeps_lists`).
+        if local_words.is_none() && function.starts_with("collections::Deque.") {
+            return Ok(None);
+        }
+
         // This entry edits a live receiver in place. Read the local before
         // the ordinary method ABI takes it and later writes it back.
-        let local_words = self.ordered_word_views.get(place).copied();
         let receiver = if local_words.is_some() {
             let vars = self.local_vars(place)?;
             self.builder.use_var(vars[0])

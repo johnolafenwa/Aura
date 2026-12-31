@@ -219,6 +219,14 @@ impl FunctionCompiler<'_> {
         mutable: bool,
     ) -> std::result::Result<Option<Val>, String> {
         let mutable = self.builder.iconst(types::I64, i64::from(mutable));
+        if matches!(self.followed_dict_key(map), Some(Type::Tuple(_))) {
+            if let Some([key, count, kinds]) = self.tuple_key_words(key)? {
+                let map = self.load_root(map)?.values[0];
+                let probe = self.runtime[RuntimeFn::MapProbeSlotWords];
+                let found = self.builder.call(probe, &[map, key, count, kinds, mutable]);
+                return Ok(Some(found.results[0]));
+            }
+        }
         let probes = [
             RuntimeFn::MapProbeSlotInt64,
             RuntimeFn::MapProbeSlotView,

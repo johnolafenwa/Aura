@@ -3415,15 +3415,21 @@ impl<'a> NativeCodegen<'a> {
         });
         let mut entry_loops = HashMap::new();
         let mut entry_loop_tuples = HashMap::new();
-        let mut walked =
-            entry_loops::entry_loops(function, |list| match variable_types.get(list) {
-                Some(DirectType::Opaque(Type::Named(name, args)))
-                    if name == "list" && args.len() == 1 =>
-                {
-                    Some(args[0].clone())
-                }
-                _ => None,
-            })
+        let list_element = |list: &str| match variable_types.get(list) {
+            Some(DirectType::Opaque(Type::Named(name, args)))
+                if name == "list" && args.len() == 1 =>
+            {
+                Some(args[0].clone())
+            }
+            _ => None,
+        };
+        // A copy class or a tuple of numbers is read as its words.
+        let is_plain = |ty: &Type| {
+            entry_loops::is_plain(ty)
+                || direct_type(ty, &self.classes)
+                    .is_some_and(|direct| scalar_tuples::is_entry_record(&direct))
+        };
+        let mut walked = entry_loops::entry_loops(function, list_element, is_plain)
             .into_iter()
             .collect::<Vec<_>>();
         walked.sort_by(|left, right| left.0.cmp(&right.0));
@@ -3853,6 +3859,7 @@ impl<'a> NativeCodegen<'a> {
             result_twin_request: None,
             result_twin_called: false,
             result_twin_words: None,
+            lookup_words_wanted: false,
             view_twin_refs,
             str_slots,
             str_element_lists: str_elements.lists,
@@ -5631,6 +5638,10 @@ struct FunctionCompiler<'a> {
     result_twin_called: bool,
     /// The words the last call of a twin returned.
     result_twin_words: Option<Vec<Val>>,
+    /// Set while the call that fills a `Lookup` result slot is compiled, so
+    /// that `list.get` leaves the words of its result in
+    /// `result_twin_words`.
+    lookup_words_wanted: bool,
     /// The view twin of each function that has one (see `str_slots`).
     view_twin_refs: HashMap<String, str_slots::ViewTwin>,
     /// The `str` parameters this body takes as words, when it is a view
@@ -7980,6 +7991,17 @@ impl<'a> FunctionCompiler<'a> {
                 values: vec![inst.results[0]],
                 ty: direct_type,
             });
+        }
+        if scalar_tuples::is_entry_record(&direct_type) {
+            let part = self.builder.iconst(types::I64, i64::from(!key));
+            let entry = self
+                .builder
+                .call(
+                    self.runtime[RuntimeFn::MapEntryPart],
+                    &[snapshot, slot, part],
+                )
+                .results[0];
+            return self.load_plain_value_slot(entry, &direct_type);
         }
         let boxed = if key {
             RuntimeFn::MapKeyAt
@@ -14040,6 +14062,28 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     /// A host builtin: its arguments pass boxed in an argument buffer.
+    /// Whether `name` is the question a `Deque` asks before its first push,
+    /// whether the runtime has a store for the value, and the value is
+    /// numbers. The queue's own lists keep numbers in place and native code
+    /// reads them there, so the answer is no.
+    fn deque_keeps_lists(&self, name: &str, args: &[MirArg]) -> std::result::Result<bool, String> {
+        let [MirArg {
+            value: Operand::Place(place) | Operand::MovePlace(place),
+            ..
+        }] = args
+        else {
+            return Ok(false);
+        };
+        Ok(name == "collections::__aura_supported"
+            && self
+                .current_function_name
+                .starts_with("collections::Deque.")
+            && matches!(
+                self.type_of_place(place)?,
+                DirectType::Scalar(_) | DirectType::PlainClass(_)
+            ))
+    }
+
     fn compile_host_builtin_call(
         &mut self,
         builtin: HostBuiltin,
@@ -14047,6 +14091,13 @@ impl<'a> FunctionCompiler<'a> {
         target: &DirectType,
     ) -> std::result::Result<ValueRef, String> {
         let name = builtin.name();
+        if self.deque_keeps_lists(name, args)? {
+            let unsupported = self.builder.iconst(types::I64, 0);
+            return Ok(ValueRef {
+                values: vec![unsupported],
+                ty: DirectType::Scalar(ScalarKind::Bool),
+            });
+        }
         if let Some(operation) = aura_runtime::runtime_value::host_builtins::INTEGER_MATH_CALLS
             .iter()
             .position(|&(qualified, _, arity)| qualified == name && arity == args.len())
@@ -15561,7 +15612,7 @@ impl<'a> FunctionCompiler<'a> {
             _ => None,
         };
         // A tuple held as words stays so, and each walk boxes it.
-        let tuple_key = self.hold_tuple_selector(selector);
+        let tuple_key = self.hold_tuple_selector(selector)?;
         let loaded = match (&deferred_key, tuple_key) {
             (_, Some(variable)) => ValueRef {
                 values: vec![self.builder.use_var(variable)],
@@ -22409,10 +22460,16 @@ impl<'a> FunctionCompiler<'a> {
             ListOp::Pop => {
                 let index = self.load_word(args[0], int64, true)?;
                 if let Some(kind) = ScalarElement::of(&element_ty)
-                    .filter(|_| self.integer_constant(index) == Some(-1) && !self.holds_field_box())
+                    .filter(|_| self.integer_constant(index) == Some(-1))
                 {
                     // `pop()` of a scalar comes back as raw bits, with no box.
-                    let bits = if let Some(stack) = stack {
+                    let bits = if self.holds_field_box() {
+                        let code = ScalarKind::of_element(kind).direct_kind_word();
+                        let code = self.builder.iconst(types::I64, code);
+                        self.builder
+                            .call(self.runtime[RuntimeFn::VecPopScalar], &[list, code])
+                            .results[0]
+                    } else if let Some(stack) = stack {
                         self.pop_stack(stack, list)
                     } else {
                         self.emit_scalar_list_pop(list, kind)
@@ -22432,10 +22489,14 @@ impl<'a> FunctionCompiler<'a> {
                     self.publish_stack(stack, list);
                     self.clear_stack(stack);
                 }
-                if self.integer_constant(index) == Some(-1) && !self.holds_field_box() {
+                if self.integer_constant(index) == Some(-1) {
                     if let Some(record) = self.plain_record(&element_direct_ty)? {
                         // `pop()` of a record comes back as its words.
-                        let value = self.emit_plain_list_pop(&record, list, &element_direct_ty);
+                        let value = if self.holds_field_box() {
+                            self.pop_plain_record_by_call(&record, list, &element_direct_ty)
+                        } else {
+                            self.emit_plain_list_pop(&record, list, &element_direct_ty)
+                        };
                         self.store_receiver_back(receiver_place, &object)?;
                         return Ok(value);
                     }
@@ -22446,6 +22507,13 @@ impl<'a> FunctionCompiler<'a> {
             }
             ListOp::Get | ListOp::IndexOption => {
                 let index = self.load_word(args[0], int64, false)?;
+                if op == ListOp::Get {
+                    if let Some(null) =
+                        self.compile_list_get_words(list, index, &element_ty, &element_direct_ty)?
+                    {
+                        return Ok(null);
+                    }
+                }
                 let results = self.runtime_call_results(function, &[list, index]);
                 Ok(self.owned_opaque_result(results, element_ty))
             }
@@ -22694,6 +22762,97 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
+    /// Whether `dict[key]` is read from the entry a probe finds: a value
+    /// that is a record of numbers, or an `int64` under a tuple key.
+    fn finds_entry_slot(
+        &self,
+        key: &Operand,
+        value: &DirectType,
+    ) -> std::result::Result<bool, String> {
+        Ok(match value {
+            DirectType::PlainClass(_) => scalar_tuples::is_entry_record(value),
+            DirectType::Scalar(ScalarKind::Int64) => self.is_tuple_key(key)?,
+            _ => false,
+        })
+    }
+
+    /// `dict[key]` read from the entry a probe finds. An entry generated
+    /// code must not follow, or a missing one, takes the runtime's read,
+    /// which also reports the missing key.
+    fn compile_dict_index_slot(
+        &mut self,
+        object: &ValueRef,
+        args: &[&MirArg],
+        key_ty: &DirectType,
+        value_ty: &Type,
+    ) -> std::result::Result<ValueRef, String> {
+        let map = object.values[0];
+        let value_direct_ty = ensure_direct_type(value_ty, &self.classes, "Map value")?;
+        let read = self.builder.iconst(types::I64, 0);
+        let line = self.load_word(args[1], ScalarKind::Int32, false)?;
+        let column = self.load_word(args[2], ScalarKind::Int32, false)?;
+        let words = self.tuple_key_words(&args[0].value)?;
+        let boxed_key = match words {
+            Some(_) => None,
+            None => Some(self.load_operand_as_opaque_direct(&args[0].value, key_ty)?),
+        };
+        let (probe, arguments) = match (words, &boxed_key) {
+            (Some([key, count, kinds]), _) => (
+                RuntimeFn::MapProbeSlotWords,
+                vec![map, key, count, kinds, read],
+            ),
+            (None, Some(key)) => (RuntimeFn::MapProbeSlot, vec![map, key.values[0], read]),
+            (None, None) => return Err("direct backend found no dict key".to_string()),
+        };
+        let slot = self.builder.call(self.runtime[probe], &arguments).results[0];
+        let fast_block = self.builder.create_block();
+        let slow_block = self.builder.create_block();
+        let join_block = self.builder.create_block();
+        for abi in value_direct_ty.abi_types() {
+            self.builder.append_block_param(join_block, abi);
+        }
+        let followed = self.builder.icmp_imm(IntCC::UnsignedGreaterThan, slot, 1);
+        self.builder
+            .brif(followed, fast_block, &[], slow_block, &[]);
+
+        self.builder.switch_to_block(fast_block);
+        self.builder.seal_block(fast_block);
+        let found = if matches!(value_direct_ty, DirectType::PlainClass(_)) {
+            self.load_plain_value_slot(slot, &value_direct_ty)?.values
+        } else {
+            self.builder
+                .call(self.runtime[RuntimeFn::ValueSlotInt64], &[slot])
+                .results
+                .clone()
+        };
+        self.builder.jump(join_block, &found);
+
+        self.builder.switch_to_block(slow_block);
+        self.builder.seal_block(slow_block);
+        let baseline = self.layout_scratch.clone();
+        let key = match boxed_key {
+            Some(key) => key,
+            None => self.load_operand_as_opaque_direct(&args[0].value, key_ty)?,
+        };
+        let call = RuntimeOp::Dict(DictOp::Index).runtime_call();
+        let results = self.runtime_call_results(
+            self.runtime[call.function],
+            &[map, key.values[0], line, column],
+        );
+        let indexed = self.owned_opaque_result(results, value_ty.clone());
+        let indexed = self.coerce_value(indexed, &value_direct_ty)?;
+        self.release_temporary_owned_since(&baseline);
+        self.layout_scratch = baseline;
+        self.builder.jump(join_block, &indexed.values);
+
+        self.builder.switch_to_block(join_block);
+        self.builder.seal_block(join_block);
+        Ok(ValueRef {
+            values: self.builder.block_params(join_block).to_vec(),
+            ty: value_direct_ty,
+        })
+    }
+
     /// A `dict` method, or the private element read and write that
     /// indexing lowers to.
     fn compile_dict_runtime_op(
@@ -22808,7 +22967,7 @@ impl<'a> FunctionCompiler<'a> {
                             ty: DirectType::Scalar(ScalarKind::Bool),
                         });
                     }
-                    if let Some([key, count, kinds]) = self.tuple_key_words(&key.value) {
+                    if let Some([key, count, kinds]) = self.tuple_key_words(&key.value)? {
                         let read = self.builder.iconst(types::I64, 0);
                         let slot = self
                             .builder
@@ -22978,6 +23137,9 @@ impl<'a> FunctionCompiler<'a> {
                 }
                 Ok(self.owned_opaque_result(results, optional_type(value_ty)))
             }
+            DictOp::Index if self.finds_entry_slot(&args[0].value, &value_direct_ty)? => {
+                self.compile_dict_index_slot(&object, &args, &key_direct_ty, &value_ty)
+            }
             DictOp::Index if dict_index_scalar(&value_direct_ty).is_some() => {
                 // A scalar comes back as itself, with no box made for it.
                 let int64 = DirectType::Scalar(ScalarKind::Int64);
@@ -23009,6 +23171,21 @@ impl<'a> FunctionCompiler<'a> {
                     self.runtime_call_results(function, &[map, key.values[0], line, column]);
                 let indexed = self.owned_opaque_result(results, value_ty);
                 self.coerce_value(indexed, &value_direct_ty)
+            }
+            DictOp::SetIndex if self.is_tuple_key(&args[0].value)? => {
+                // The words are looked up where they lie, and boxed only
+                // for a new entry.
+                let value = self.load_operand_as_opaque_direct(&args[1].value, &value_direct_ty)?;
+                let value = self.transfer_owned_opaque_value(&value);
+                let [key, count, kinds] = self
+                    .tuple_key_words(&args[0].value)?
+                    .ok_or("direct backend found no words for a dict key")?;
+                self.builder.call(
+                    self.runtime[RuntimeFn::MapSetIndexWords],
+                    &[map, key, count, kinds, value],
+                );
+                self.store_receiver_back(receiver_place, &object)?;
+                Ok(unit_value(&mut *self.builder))
             }
             DictOp::SetIndex if value_direct_ty == DirectType::Scalar(ScalarKind::Int64) => {
                 if key_ty == Type::named("str") {
@@ -23164,7 +23341,7 @@ impl<'a> FunctionCompiler<'a> {
                 })
             }
             SetOp::Contains | SetOp::ContainsInt64 => {
-                if let Some([needle, count, kinds]) = self.tuple_key_words(&args[0].value) {
+                if let Some([needle, count, kinds]) = self.tuple_key_words(&args[0].value)? {
                     let contains = self.runtime[RuntimeFn::SetContainsWords];
                     return Ok(ValueRef {
                         values: self.runtime_call_results(contains, &[set, needle, count, kinds]),

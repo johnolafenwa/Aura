@@ -2614,3 +2614,58 @@ fn a_tuple_of_scalars_is_found_by_its_elements() {
         assert_eq!(entries.position_scalar_tuple(&[int(1)]), None);
     }
 }
+
+#[test]
+fn a_tuple_of_integers_is_found_and_stored_by_its_words() {
+    let tuple = |words: &[i64]| {
+        Value::Tuple(TupleValue {
+            element_types: Vec::new(),
+            elements: words.iter().map(|word| int(*word)).collect(),
+        })
+    };
+    // Every width hashes as its number, and so does a union's member.
+    let narrow = Value::Int(IntegerValue::from_typed_signed(-3, IntegerKind::Int8).unwrap());
+    let mixed = Value::Tuple(TupleValue {
+        element_types: Vec::new(),
+        elements: vec![int(9), narrow],
+    });
+    assert_eq!(mixed, tuple(&[9, -3]));
+    assert_eq!(hash_value(&mixed), hash_value(&tuple(&[9, -3])));
+    // The length is part of the hash, and a tuple of one is not its number.
+    assert_ne!(hash_value(&tuple(&[0])), hash_value(&tuple(&[0, 0])));
+    assert_ne!(hash_value(&tuple(&[1, 2])), hash_value(&tuple(&[2, 1])));
+    // A number wider than `int64` and a tuple of nine take the general walk.
+    let wide = Value::Tuple(TupleValue {
+        element_types: Vec::new(),
+        elements: vec![Value::Int(IntegerValue::from_literal(1 << 100)), int(1)],
+    });
+    for general in [wide, tuple(&[1; 9])] {
+        assert_eq!(hash_value(&general), hash_value(&general.clone()));
+        let mut entries = DictEntries::default();
+        entries.insert(general.clone(), int(1));
+        assert_eq!(entries.position(&general), Some(0));
+        assert_eq!(entries.position_words(&[1, 1]), None);
+    }
+    // A small dict is scanned and a large one is indexed.
+    for count in [3, 400] {
+        let mut entries = DictEntries::default();
+        for row in 0..count {
+            let words = [row, -row, i64::MIN];
+            assert_eq!(entries.position_words(&words), None);
+            assert_eq!(entries.insert_words(&words, || tuple(&words), int(0)), None);
+            // A key the dict holds is not made again.
+            let replaced = entries.insert_words(&words, || unreachable!(), int(row));
+            assert_eq!(replaced, Some(int(0)));
+        }
+        for row in 0..count {
+            let words = [row, -row, i64::MIN];
+            assert_eq!(entries.position_words(&words), Some(row as usize));
+            assert_eq!(entries.position(&tuple(&words)), Some(row as usize));
+            assert_eq!(entries.value_of(&tuple(&words)), Some(&int(row)));
+            assert_eq!(entries.position_words(&[row, -row]), None);
+            assert_eq!(entries.position_words(&[row, -row, i64::MAX]), None);
+        }
+        entries.insert(int(1), int(1));
+        assert_eq!(entries.position_words(&[1]), None);
+    }
+}

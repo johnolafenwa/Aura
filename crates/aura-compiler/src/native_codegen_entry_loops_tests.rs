@@ -3,7 +3,7 @@ use aura_core::types::Type;
 use crate::lower_source_to_mir;
 use crate::mir::{Instruction, MirFunction, Operand, Rvalue};
 
-use super::{entry_loops, EntryLoop, EntryPart};
+use super::{entry_loops, is_plain, EntryLoop, EntryPart};
 
 const SOURCE: &str = r#"
 class Point:
@@ -101,7 +101,7 @@ fn element_type(function: &MirFunction, list: &str) -> Option<Type> {
 }
 
 fn loops_of(function: &MirFunction) -> Vec<EntryLoop> {
-    let mut loops = entry_loops(function, |list| element_type(function, list))
+    let mut loops = entry_loops(function, |list| element_type(function, list), is_plain)
         .into_values()
         .collect::<Vec<_>>();
     loops.sort_by_key(|entry_loop| entry_loop.part as u8);
@@ -139,13 +139,19 @@ fn only_plain_keys_and_values_are_copied_out() {
     assert_eq!(parts("classes"), []);
     assert_eq!(parts("class_values"), []);
     assert_eq!(parts("class_keys"), [EntryPart::Key]);
+    // A record the caller says is copied as its words is one.
+    let function = function("class_values");
+    let is_record = |ty: &Type| is_plain(ty) || *ty == Type::named("Point");
+    let walked = entry_loops(&function, |list| element_type(&function, list), is_record);
+    let walked = walked.into_values().map(|walk| walk.part);
+    assert_eq!(walked.collect::<Vec<_>>(), [EntryPart::Value]);
 }
 
 /// The `items` loop of `items` after `change`, which is given the list
 /// and the tuple read from it.
 fn items_after(change: impl FnOnce(&mut MirFunction, &str, &str)) -> Vec<EntryLoop> {
     let mut function = function("items");
-    let found = entry_loops(&function, |list| element_type(&function, list));
+    let found = entry_loops(&function, |list| element_type(&function, list), is_plain);
     let (list, entry_loop) = found.into_iter().next().expect("the items loop");
     change(&mut function, &list, &entry_loop.element);
     loops_of(&function)
@@ -241,8 +247,8 @@ fn any_other_use_of_the_list_or_the_tuple_keeps_the_list() {
 #[test]
 fn a_list_without_a_known_element_type_is_made() {
     let function = function("items");
-    assert!(entry_loops(&function, |_| None).is_empty());
-    assert!(entry_loops(&function, |_| Some(Type::named("Unknown"))).is_empty());
+    assert!(entry_loops(&function, |_| None, is_plain).is_empty());
+    assert!(entry_loops(&function, |_| Some(Type::named("Unknown")), is_plain).is_empty());
 }
 
 /// The `main` of `source` lowered with its proved checks removed, as
