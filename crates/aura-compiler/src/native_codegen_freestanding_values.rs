@@ -3362,6 +3362,7 @@ fn box_leaf(index: usize, kind: ScalarKind) -> super::plain::PlainLeaf {
     super::plain::PlainLeaf {
         offset: 8 + 8 * index as i32,
         kind,
+        bits: false,
     }
 }
 

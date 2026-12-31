@@ -80,7 +80,14 @@ impl<'a> FunctionCompiler<'a> {
                 );
             } else {
                 let kind = state_scalar(ty)?;
-                values.push(self.load_leaf(plain::PlainLeaf { offset, kind }, address));
+                values.push(self.load_leaf(
+                    plain::PlainLeaf {
+                        offset,
+                        kind,
+                        bits: false,
+                    },
+                    address,
+                ));
             }
         }
         Ok(ValueRef { ty, values })
@@ -122,7 +129,15 @@ impl<'a> FunctionCompiler<'a> {
                     .store(MemFlags::trusted(), word, address, offset);
             } else {
                 let kind = state_scalar(ty)?;
-                self.store_leaf(plain::PlainLeaf { offset, kind }, word, address);
+                self.store_leaf(
+                    plain::PlainLeaf {
+                        offset,
+                        kind,
+                        bits: false,
+                    },
+                    word,
+                    address,
+                );
             }
         }
         if !words.is_empty() {

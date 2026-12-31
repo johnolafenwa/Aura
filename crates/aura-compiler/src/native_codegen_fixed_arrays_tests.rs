@@ -18,6 +18,8 @@ fn fixed_array_boxing_descriptor_preserves_class_fields_and_scalar_signedness() 
         ("bool", FfiScalar::Bool),
     ];
     let class = DirectType::PlainClass(PlainClassType {
+        is_enum: false,
+        args: Vec::new(),
         c_layout: None,
         class_name: "Sample".into(),
         fields: scalars
@@ -71,6 +73,8 @@ fn fixed_array_boxing_descriptor_preserves_nested_packed_wire_layout() {
         ],
     };
     let element = DirectType::PlainClass(PlainClassType {
+        is_enum: false,
+        args: Vec::new(),
         c_layout: Some(std::sync::Arc::new(wire.clone())),
         class_name: wire.name.clone(),
         fields: Vec::new(),

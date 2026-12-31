@@ -475,6 +475,11 @@ fn borrowed_receiver<'i>(instruction: &'i Instruction, borrowed: &[&Operand]) ->
                         object: object @ Operand::Place(receiver),
                         receiver_place: Some(place),
                         ..
+                    }
+                    | CallTarget::TraitMember {
+                        object: object @ Operand::Place(receiver),
+                        receiver_place: Some(place),
+                        ..
                     },
                 ..
             },
@@ -493,7 +498,7 @@ fn borrowed_receiver<'i>(instruction: &'i Instruction, borrowed: &[&Operand]) ->
 /// The receiver place of a runtime call that only reads its receiver, which
 /// the MIR names as a writeback all the same: a `str` method, which never
 /// changes the string, or a read of a list, dict, or set.
-fn read_receiver(instruction: &Instruction) -> Option<&str> {
+pub(super) fn read_receiver(instruction: &Instruction) -> Option<&str> {
     let Instruction::Assign {
         value:
             Rvalue::Call {

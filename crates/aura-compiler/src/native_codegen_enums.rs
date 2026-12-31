@@ -49,7 +49,7 @@ pub(super) struct EnumRecord {
     variants: Rc<VariantPayloadPlaces>,
     /// Whether this is `json.Value`, whose variants may also lie in a
     /// parsed document's tape (see `aura_runtime::json_tape`).
-    json: bool,
+    pub(super) json: bool,
 }
 
 impl EnumRecord {
@@ -105,7 +105,7 @@ const OPTIONAL_PAYLOAD: &str = "direct backend found an optional box in a varian
 /// Whether the variants of `enum_name` may keep their payloads in a layout:
 /// an enum the program defines, or `Result`, not one only the runtime
 /// builds or reads.
-fn program_defines_enum(enum_name: &str) -> bool {
+pub(super) fn program_defines(enum_name: &str) -> bool {
     if matches!(
         enum_name,
         "Lookup"
@@ -204,7 +204,7 @@ impl PlainRecords {
         let Type::Named(enum_name, _) = ty else {
             return None;
         };
-        if !program_defines_enum(enum_name) {
+        if !program_defines(enum_name) {
             return None;
         }
         let mut builder = LayoutBuilder::new(&self.env);
@@ -298,7 +298,7 @@ impl FunctionCompiler<'_> {
     /// payloads in `record`'s layout and is variant `index`, and to
     /// `slow_block` otherwise: `untyped_block` when the box does not keep
     /// its payloads in the layout at all.
-    fn emit_variant_check(
+    pub(super) fn emit_variant_check(
         &mut self,
         variant: Val,
         record: &EnumRecord,

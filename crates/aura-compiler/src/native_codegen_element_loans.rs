@@ -969,9 +969,9 @@ fn passed_loans<'f>(
     passed.into_iter().map(|(loan, ..)| loan).collect()
 }
 
-/// Whether `instruction` calls a trait method on the loan `loan`, which
-/// lends the element's box to the implementation. Such a call names the loan as the receiver and as the receiver's
-/// place.
+/// Whether `instruction` calls a method on the loan `loan`, which lends the
+/// element's box to the method. Such a call names the loan as the receiver
+/// and as the receiver's place.
 fn dispatches_on_loan(instruction: &Instruction, loan: &str) -> bool {
     matches!(
         instruction,
@@ -981,6 +981,10 @@ fn dispatches_on_loan(instruction: &Instruction, loan: &str) -> bool {
                     object: Operand::Place(object),
                     dispatch:
                         Some(MethodDispatch::Static { .. } | MethodDispatch::Candidates { .. }),
+                    ..
+                } | CallTarget::Member {
+                    object: Operand::Place(object),
+                    dispatch: Some(MethodDispatch::Static { .. }),
                     ..
                 },
                 ..

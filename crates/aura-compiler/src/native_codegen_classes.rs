@@ -204,12 +204,17 @@ impl PlainRecords {
             return false;
         }
         match ty {
-            Type::Union(_) => false,
+            Type::Union(_) => {
+                let mut builder = LayoutBuilder::new(&self.env);
+                builder
+                    .layout(ty)
+                    .is_ok_and(|id| super::plain::union_in_words(builder.table(), id))
+            }
             Type::Named(name, _) => {
                 if self.env.classes.contains_key(name) {
                     !self.holds_block(ty)
                 } else {
-                    !self.env.enums.contains_key(name)
+                    !self.env.enums.contains_key(name) || self.word_enums.contains(&ty.to_string())
                 }
             }
             Type::Tuple(_) => !self.holds_block(ty),
@@ -558,7 +563,7 @@ impl ClassRecord {
             {
                 SlotKind::Optional { none: *none as i64 }
             }
-            (_, DirectType::Scalar(_) | DirectType::PlainClass(_)) => {
+            (_, DirectType::Scalar(_) | DirectType::PlainClass(_) | DirectType::Union(_)) => {
                 let mut leaves = Vec::new();
                 if !collect_leaves(&self.table, id, ty, offset, &mut leaves) {
                     return None;
@@ -1552,10 +1557,17 @@ impl FunctionCompiler<'_> {
         let Ok(DirectType::Union(union)) = self.type_of_place(&field) else {
             return Ok(None);
         };
-        let Some(DirectType::Opaque(member_ty)) =
-            union.members.get(index).map(|member| member.ty.clone())
-        else {
-            return Ok(None);
+        let member_ty = match union.members.get(index).map(|member| member.ty.clone()) {
+            Some(DirectType::Opaque(member_ty)) => member_ty,
+            // The words of a union that owns nothing hold the payload.
+            Some(_) if !union.owns_handles() => {
+                let mut value = self.load_place(&field)?;
+                for segment in &segments[at..] {
+                    value = self.extract_field(value, segment)?;
+                }
+                return Ok(Some(value));
+            }
+            _ => return Ok(None),
         };
         let member_ty = DirectType::Opaque(member_ty);
         let Ok(ty) = self.type_of_place(place) else {
@@ -2435,7 +2447,7 @@ impl FunctionCompiler<'_> {
         }
         let Some(record) = self
             .plain_records
-            .class_record(&Type::named(&class.class_name), self.builder.module())?
+            .class_record(&class.ty(), self.builder.module())?
         else {
             return Ok(None);
         };

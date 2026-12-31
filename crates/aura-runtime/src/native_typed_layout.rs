@@ -237,6 +237,8 @@ impl PlainLayout {
     pub unsafe fn write_checked(&self, value: &Value, dst: *mut u8) -> Result<(), String> {
         (self.ops.check)(&self.layout.table, self.layout.root, value)?;
         note_conversion(&self.layout.table, self.layout.root);
+        // The bytes a variant leaves unused read as zero.
+        unsafe { std::ptr::write_bytes(dst, 0, self.size()) };
         unsafe { (self.ops.write)(&self.layout.table, self.layout.root, value, dst) };
         Ok(())
     }
@@ -339,8 +341,8 @@ fn plain_registry() -> &'static RwLock<PlainRegistry> {
     REGISTRY.get_or_init(Default::default)
 }
 
-/// The key a class or tuple type registers its plain layout under: the
-/// class's base name, or the tuple's canonical type descriptor.
+/// The key a class, enum or tuple type registers its plain layout under: the
+/// base name of the class or enum, or the tuple's canonical type descriptor.
 fn plain_type_key(ty: &Type) -> Option<String> {
     match ty {
         Type::Named(name, args) if args.is_empty() => Some(name.clone()),
@@ -355,6 +357,9 @@ fn plain_value_key(value: &Value) -> Option<String> {
             Some(nominal_runtime_base_name(&instance.class_name).to_string())
         }
         Value::Tuple(tuple) => plain_type_key(&Type::Tuple(tuple.element_types.clone())),
+        Value::EnumVariant(variant) => {
+            Some(nominal_runtime_base_name(&variant.enum_name).to_string())
+        }
         _ => None,
     }
 }
@@ -448,7 +453,10 @@ pub fn register_plain_layout(
 /// The registered plain layout `value` fits, when its class or tuple type
 /// registered one.
 pub fn plain_layout_for_value(value: &Value) -> Option<&'static PlainLayout> {
-    if !matches!(value, Value::Instance(_) | Value::Tuple(_)) {
+    if !matches!(
+        value,
+        Value::Instance(_) | Value::Tuple(_) | Value::EnumVariant(_)
+    ) {
         return None;
     }
     PLAIN_LOOKUP.get()?(value)

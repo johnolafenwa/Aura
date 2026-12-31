@@ -133,6 +133,24 @@ pub fn callee_borrowed_operands<'a, 'm>(
             dispatch: Some(MethodDispatch::Static { function }),
             ..
         } => (borrowing(function), Some(object)),
+        // The active member of a union picks one of the methods, which
+        // borrows it from the union when they all do.
+        CallTarget::Member {
+            object,
+            dispatch: Some(MethodDispatch::Union(arms)),
+            ..
+        }
+        | CallTarget::TraitMember {
+            object,
+            dispatch: Some(MethodDispatch::Union(arms)),
+            ..
+        } => {
+            let shared = arms.iter().all(|arm| {
+                matches!(arm, MethodDispatch::Static { function }
+                    if borrowing(function).is_some_and(|callee| callee.shares_receiver))
+            });
+            return Vec::from_iter(shared.then_some(object));
+        }
         _ => return Vec::new(),
     };
     let Some(function) = function else {
@@ -245,6 +263,9 @@ fn written_back_operands(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BorrowingCallee {
     pub receiver: Option<MirReceiverKind>,
+    /// Whether the receiver is a shared one, also when its type needs no
+    /// drop and `receiver` says that it travels by value.
+    pub shares_receiver: bool,
     pub params: Vec<MirReceiverKind>,
 }
 
@@ -290,8 +311,8 @@ pub(super) fn borrowed_operands<'a>(
 /// neither rebound nor mutably borrowed while the call runs (AU3002,
 /// AU3003), so the callee can read the caller's value where it lies. Any
 /// other way into a function keeps the owning convention: a function value
-/// or task entry, a closure body, a cleanup or `From` callee, a method a
-/// union or a runtime type picks, a module constant's initializer, and the
+/// or task entry, a closure body, a cleanup or `From` callee, a
+/// module constant's initializer, and the
 /// entry points. So does a function that returns a view into an argument.
 ///
 /// Native emission drops the builtin wrappers a program never reaches, and
@@ -342,10 +363,14 @@ pub fn borrowing_functions(module: &MirModule) -> BTreeSet<String> {
                                         ..
                                     },
                                 ..
-                            // A method a runtime type picks keeps its
-                            // receiver with the caller, which lends the
-                            // boxed value (see `candidate_dispatched`).
-                            } if !matches!(dispatch, MethodDispatch::Candidates { .. }) => {
+                            // A method a runtime type or a union picks keeps
+                            // its receiver with the caller, which lends the
+                            // value (see `candidate_dispatched`).
+                            } if !matches!(
+                                dispatch,
+                                MethodDispatch::Candidates { .. } | MethodDispatch::Union(_)
+                            ) =>
+                            {
                                 dispatched_functions(dispatch, &mut reached_otherwise);
                             }
                             _ => {}
@@ -393,13 +418,20 @@ fn borrows_anything(function: &MirFunction) -> bool {
             .any(|param| param.passing == MirReceiverKind::Borrow)
 }
 
-/// The functions a call of `module` picks by the receiver's runtime type.
-/// Such a call lends the receiver's box and passes every argument as an
+/// The functions a call of `module` picks by the receiver's runtime type, or
+/// by the member a union holds. Such a call lends the receiver's box and passes every argument as an
 /// owning call does, so a function it may pick keeps its shared receiver
 /// with the caller and owns its parameters.
+///
+/// A generic body nothing calls, as every use of it names an instance, picks
+/// among every type of the program, and none of its calls run.
 fn candidate_dispatched(module: &MirModule) -> BTreeSet<&str> {
     let mut dispatched = BTreeSet::new();
+    let uncalled = uncalled_generics(module);
     for function in module.functions.iter().chain(module.top_level.iter()) {
+        if uncalled.contains(function.name.as_str()) {
+            continue;
+        }
         for block in &function.blocks {
             for instruction in &block.instructions {
                 let (Instruction::Assign { value, .. } | Instruction::WriteLoan { value, .. }) =
@@ -410,26 +442,147 @@ fn candidate_dispatched(module: &MirModule) -> BTreeSet<&str> {
                 if let Rvalue::Call {
                     callee:
                         CallTarget::Member {
-                            dispatch: Some(MethodDispatch::Candidates { candidates, .. }),
+                            dispatch:
+                                Some(
+                                    dispatch @ (MethodDispatch::Candidates { .. }
+                                    | MethodDispatch::Union(_)),
+                                ),
                             ..
                         }
                         | CallTarget::TraitMember {
-                            dispatch: Some(MethodDispatch::Candidates { candidates, .. }),
+                            dispatch:
+                                Some(
+                                    dispatch @ (MethodDispatch::Candidates { .. }
+                                    | MethodDispatch::Union(_)),
+                                ),
                             ..
                         },
                     ..
                 } = value
                 {
-                    dispatched.extend(
-                        candidates
-                            .iter()
-                            .map(|candidate| candidate.function.as_str()),
-                    );
+                    dispatched_functions(dispatch, &mut dispatched);
                 }
             }
         }
     }
     dispatched
+}
+
+/// The generic functions of `module` that no other function reaches: no
+/// call, function value, closure, conversion or cleanup of one names them,
+/// and no trait implementation lists them.
+fn uncalled_generics(module: &MirModule) -> BTreeSet<&str> {
+    use aura_core::layout::names_type_param;
+
+    let generic = |function: &MirFunction| {
+        function
+            .local_types
+            .iter()
+            .any(|local| names_type_param(&local.ty))
+            || function
+                .params
+                .iter()
+                .any(|param| names_type_param(&param.ty))
+    };
+    let mut uncalled = module
+        .functions
+        .iter()
+        .filter(|function| generic(function))
+        .map(|function| (function.name.as_str(), function))
+        .collect::<BTreeMap<_, _>>();
+    if uncalled.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut pending = module
+        .functions
+        .iter()
+        .filter(|function| !uncalled.contains_key(function.name.as_str()))
+        .chain(module.top_level.iter())
+        .collect::<Vec<_>>();
+    let mut named = module
+        .constants
+        .iter()
+        .map(|constant| constant.initializer.as_str())
+        .chain(
+            module
+                .trait_impls
+                .iter()
+                .flat_map(|implementation| &implementation.methods)
+                .map(|method| method.function_name.as_str()),
+        )
+        .collect::<BTreeSet<_>>();
+    loop {
+        for name in std::mem::take(&mut named) {
+            pending.extend(uncalled.remove(name));
+        }
+        let Some(function) = pending.pop() else {
+            return uncalled.into_keys().collect();
+        };
+        named_functions(function, &mut named);
+    }
+}
+
+/// The functions the instructions of `function` name.
+fn named_functions<'m>(function: &'m MirFunction, named: &mut BTreeSet<&'m str>) {
+    for block in &function.blocks {
+        let operands = block
+            .instructions
+            .iter()
+            .flat_map(operand_roles)
+            .chain(terminator_roles(&block.terminator));
+        for (operand, _) in operands {
+            if let Operand::Function { name, .. } = operand {
+                named.insert(name);
+            }
+        }
+        for instruction in &block.instructions {
+            match instruction {
+                Instruction::ArmDrop { function, .. }
+                | Instruction::PushCleanup {
+                    callee: Some(CleanupCallee::Method { function }),
+                    ..
+                } => {
+                    named.insert(function);
+                }
+                Instruction::Assign { value, .. } | Instruction::WriteLoan { value, .. } => {
+                    match value {
+                        Rvalue::Closure { function, .. }
+                        | Rvalue::Try {
+                            from: Some(function),
+                            ..
+                        } => {
+                            named.insert(function);
+                        }
+                        Rvalue::Call {
+                            callee: CallTarget::Name(name),
+                            ..
+                        } => {
+                            named.insert(name);
+                        }
+                        Rvalue::Call {
+                            callee:
+                                CallTarget::Member {
+                                    dispatch: Some(dispatch),
+                                    ..
+                                }
+                                | CallTarget::TraitMember {
+                                    dispatch: Some(dispatch),
+                                    ..
+                                },
+                            ..
+                        } => {
+                            if let MethodDispatch::Static { function } = dispatch {
+                                named.insert(function);
+                            }
+                            dispatched_functions(dispatch, named);
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// The functions `module` records as keeping their callers' shared
@@ -471,6 +624,7 @@ pub(super) fn recorded_borrowing(
                 receiver: function
                     .receiver
                     .map(|passing| kept(passing, receiver_type)),
+                shares_receiver: function.receiver == Some(MirReceiverKind::Borrow),
                 params: function
                     .params
                     .iter()

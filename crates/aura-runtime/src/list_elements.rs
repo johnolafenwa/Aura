@@ -317,9 +317,15 @@ impl TypedElements {
 
     fn remove(&mut self, index: usize) -> Value {
         let value = self.decode(index);
+        self.forget(index);
+        value
+    }
+
+    /// Takes element `index`, whose words the caller has read, out of the
+    /// list. The elements own nothing, so nothing is dropped.
+    pub fn forget(&mut self, index: usize) {
         let range = self.range(index);
         self.words.drain(range);
-        value
     }
 
     fn pop(&mut self) -> Option<Value> {
@@ -1588,6 +1594,16 @@ impl ListElements {
         }
     }
 
+    /// Removes element `index`, which is in range, in the box a list of
+    /// boxes keeps it in. `None`, with the list as it was, for any other
+    /// form.
+    pub fn remove_box(&mut self, index: usize) -> Option<ElementBox> {
+        match self {
+            Self::Boxes(boxes) => Some(boxes.growable().remove(index)),
+            _ => None,
+        }
+    }
+
     #[inline]
     pub fn push(&mut self, value: Value) {
         if let Self::Boxes(boxes) = self {
@@ -1727,6 +1743,34 @@ impl ListElements {
             words.len() / stride,
             words.capacity() / stride,
         ))
+    }
+
+    /// Inserts the plain record whose words are at `src` before element
+    /// `index`, which is at most the length, as [`Self::insert`] does with
+    /// the value they hold.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::push_plain`].
+    pub unsafe fn insert_plain(
+        &mut self,
+        index: usize,
+        layout: &'static PlainLayout,
+        src: *const u64,
+    ) {
+        match self {
+            Self::Typed(typed) if std::ptr::eq(typed.layout, layout) => {
+                let stride = typed.stride();
+                let at = index * stride;
+                // SAFETY: the caller's contract.
+                let words = unsafe { std::slice::from_raw_parts(src, stride) };
+                typed.words.splice(at..at, words.iter().copied());
+            }
+            // SAFETY: the caller's contract.
+            list if index == list.len() => unsafe { list.push_plain(layout, src) },
+            // SAFETY: the caller's contract.
+            list => list.insert(index, unsafe { layout.read(src.cast()) }),
+        }
     }
 
     /// Replaces element `index`, which is in range, with the plain record

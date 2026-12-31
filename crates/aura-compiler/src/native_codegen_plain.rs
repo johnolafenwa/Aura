@@ -31,6 +31,9 @@ use super::*;
 pub(super) struct PlainLeaf {
     pub(super) offset: i32,
     pub(super) kind: ScalarKind,
+    /// Whether the word is the bits of a float, as a union keeps one, and not
+    /// the float.
+    pub(super) bits: bool,
 }
 
 /// The typed layout of a plain class whose fields are all scalars or
@@ -87,6 +90,11 @@ pub(super) struct PlainRecords {
     pub(super) copy_classes: HashSet<String>,
     pub(super) hooked_classes: HashSet<String>,
     pub(super) owner_types: HashSet<String>,
+    /// The enums kept in words, which a class keeps inline.
+    pub(super) word_enums: HashSet<String>,
+    /// The words of each such enum asked about.
+    pub(super) enum_words:
+        std::cell::RefCell<HashMap<String, std::rc::Rc<super::word_enums::EnumWords>>>,
     /// The plain records made so far, which number their access codes.
     plain_count: u32,
     /// Each cell with its type's descriptor and access code, in the order
@@ -95,6 +103,11 @@ pub(super) struct PlainRecords {
 }
 
 impl PlainRecord {
+    /// The cell of the record's layout.
+    pub(super) fn cell(&self) -> DataHandle {
+        self.cell
+    }
+
     /// The bytes one element takes in a list.
     pub(super) fn stride(&self) -> i64 {
         self.stride
@@ -145,6 +158,8 @@ impl PlainRecords {
             classes: HashMap::new(),
             enums: HashMap::new(),
             owner_types: super::class_drop::owner_types(module),
+            word_enums: super::word_enums::names(module),
+            enum_words: Default::default(),
             hooked_classes: module
                 .classes
                 .iter()
@@ -222,51 +237,57 @@ impl PlainRecords {
         Ok(cell)
     }
 
-    /// The record of `class`, made on first use. A class with a union
-    /// field, or one whose layout the runtime cannot keep in place, has
-    /// none and keeps its boxed paths.
-    fn record(
+    /// The record of `class`, made on first use, for code that has no
+    /// function compiler.
+    pub(super) fn thunk_record(
         &mut self,
         class: &PlainClassType,
         object: &mut dyn ModuleBackend,
+    ) -> std::result::Result<PlainRecord, String> {
+        self.record(&DirectType::PlainClass(class.clone()), object)?
+            .ok_or_else(|| format!("direct backend has no layout for `{}`", class.class_name))
+    }
+
+    /// The record of a plain class or a union in words, made on first use. A
+    /// union whose members keep a word in different bytes, a class with such
+    /// a field, or one whose layout the runtime cannot keep in place, has
+    /// none and keeps its boxed paths.
+    fn record(
+        &mut self,
+        direct: &DirectType,
+        object: &mut dyn ModuleBackend,
     ) -> std::result::Result<Option<PlainRecord>, String> {
-        if let Some(record) = self.by_class.get(&class.class_name) {
+        let name = render_direct_type(direct);
+        if let Some(record) = self.by_class.get(&name) {
             return Ok(record.clone());
         }
-        let record = match self.layout_of(class) {
-            Some((leaves, size)) => Some(self.declare_record(class, leaves, size, object)?),
+        let ty = direct_type_to_type(direct);
+        let record = match self.layout_of(&ty, direct) {
+            Some((leaves, size)) => Some(self.declare_record(&ty, leaves, size, object)?),
             None => None,
         };
-        self.by_class
-            .insert(class.class_name.clone(), record.clone());
+        self.by_class.insert(name, record.clone());
         Ok(record)
     }
 
-    /// The leaves and size of `class`'s layout, when it is one generated
+    /// The leaves and size of `ty`'s layout, when it is one generated
     /// code reads in place. A layout over 4 GiB keeps the boxed paths.
-    fn layout_of(&self, class: &PlainClassType) -> Option<(Vec<PlainLeaf>, u32)> {
-        let ty = class.ty();
+    fn layout_of(&self, ty: &Type, direct: &DirectType) -> Option<(Vec<PlainLeaf>, u32)> {
         let mut builder = LayoutBuilder::new(&self.env);
-        let id = builder.layout(&ty).ok()?;
+        let id = builder.layout(ty).ok()?;
         let table = builder.into_table();
         let layout = table.get(id);
         if table.needs_drop(id) || layout.size == 0 || layout.align > 8 {
             return None;
         }
         let mut leaves = Vec::new();
-        collect_leaves(
-            &table,
-            id,
-            &DirectType::PlainClass(class.clone()),
-            0,
-            &mut leaves,
-        )
-        .then_some((leaves, u32::try_from(layout.size).ok()?))
+        collect_leaves(&table, id, direct, 0, &mut leaves)
+            .then_some((leaves, u32::try_from(layout.size).ok()?))
     }
 
     fn declare_record(
         &mut self,
-        class: &PlainClassType,
+        ty: &Type,
         leaves: Vec<PlainLeaf>,
         size: u32,
         object: &mut dyn ModuleBackend,
@@ -276,7 +297,7 @@ impl PlainRecords {
             return Err("direct backend made too many plain layouts".to_string());
         }
         self.plain_count += 1;
-        let cell = self.declare_cell(&class.ty(), access as u64, object)?;
+        let cell = self.declare_cell(ty, access as u64, object)?;
         let stride = u64::from(size).div_ceil(8) * 8;
         let partial_words = (0..stride)
             .step_by(8)
@@ -311,10 +332,49 @@ pub(super) fn collect_leaves(
         return false;
     };
     match (direct, &table.get(id).kind) {
+        (DirectType::PlainClass(class), LayoutKind::Tagged { .. }) if class.is_enum => {
+            let words = super::word_enums::EnumWords::of(table, id);
+            let Some(words) = words.and_then(|words| words.leaves(base)) else {
+                return false;
+            };
+            if words.len() != class.fields.len() {
+                return false;
+            }
+            leaves.extend(words);
+            true
+        }
+        (DirectType::Union(union), LayoutKind::Tagged { variants, .. })
+            if !union.owns_handles() && variants.len() == union.members.len() =>
+        {
+            let members = union.members.iter().zip(variants).map(|(member, variant)| {
+                let [field] = variant.fields.as_slice() else {
+                    return None;
+                };
+                let mut leaves = Vec::new();
+                collect_leaves(
+                    table,
+                    field.layout,
+                    &member.ty,
+                    base + field.offset,
+                    &mut leaves,
+                )
+                .then_some(leaves)
+            });
+            let Some(words) = members
+                .collect::<Option<Vec<_>>>()
+                .and_then(|members| union_leaves(table, id, base, &members))
+                .filter(|words| words.len() == union.payload_words + 1)
+            else {
+                return false;
+            };
+            leaves.extend(words);
+            true
+        }
         (DirectType::Scalar(ScalarKind::Unit), LayoutKind::Unit) => {
             leaves.push(PlainLeaf {
                 offset,
                 kind: ScalarKind::Unit,
+                bits: false,
             });
             true
         }
@@ -324,6 +384,7 @@ pub(super) fn collect_leaves(
             leaves.push(PlainLeaf {
                 offset,
                 kind: *kind,
+                bits: false,
             });
             true
         }
@@ -333,7 +394,10 @@ pub(super) fn collect_leaves(
                 class: named,
                 fields,
             },
-        ) if fields.len() == class.fields.len() && named.is_none() == class.is_tuple() => {
+        ) if !class.is_enum
+            && fields.len() == class.fields.len()
+            && named.is_none() == class.is_tuple() =>
+        {
             class.fields.iter().zip(fields).all(|(direct, field)| {
                 (class.is_tuple() || direct.name == field.name)
                     && collect_leaves(table, field.layout, &direct.ty, base + field.offset, leaves)
@@ -341,6 +405,85 @@ pub(super) fn collect_leaves(
         }
         _ => false,
     }
+}
+
+/// One leaf per word of a union laid out as `id` at `base`, whose members'
+/// scalars are `members`: its tag, then each payload word. `None` when two
+/// members keep one word in different bytes, or as scalars of different
+/// sizes, so that the tag alone says how to read it.
+fn union_leaves(
+    table: &LayoutTable,
+    id: LayoutId,
+    base: u64,
+    members: &[Vec<PlainLeaf>],
+) -> Option<Vec<PlainLeaf>> {
+    let LayoutKind::Tagged {
+        enum_name: None,
+        tag_width,
+        ..
+    } = &table.get(id).kind
+    else {
+        return None;
+    };
+    let mut words = vec![PlainLeaf {
+        offset: i32::try_from(base).ok()?,
+        kind: super::word_enums::unsigned_of(u64::from(*tag_width)),
+        bits: false,
+    }];
+    let count = members.iter().map(Vec::len).max().unwrap_or(0);
+    for index in 0..count {
+        let mut word = None;
+        for leaf in members.iter().filter_map(|leaves| leaves.get(index)) {
+            // Eight bytes are the word itself, whatever they stand for.
+            let leaf = match leaf.kind {
+                ScalarKind::Unit => continue,
+                kind if leaf_bytes(kind) == 8 => PlainLeaf {
+                    kind: ScalarKind::Int64,
+                    bits: false,
+                    ..*leaf
+                },
+                kind => PlainLeaf {
+                    bits: kind.is_float(),
+                    ..*leaf
+                },
+            };
+            match word {
+                Some(held) if held != leaf => return None,
+                _ => word = Some(leaf),
+            }
+        }
+        words.push(word.unwrap_or(PlainLeaf {
+            offset: words[0].offset,
+            kind: ScalarKind::Unit,
+            bits: false,
+        }));
+    }
+    Some(words)
+}
+
+/// Whether the union laid out as `id` is words that own nothing, each read
+/// the same way whichever member the union holds.
+pub(super) fn union_in_words(table: &LayoutTable, id: LayoutId) -> bool {
+    let LayoutKind::Tagged {
+        enum_name: None,
+        variants,
+        ..
+    } = &table.get(id).kind
+    else {
+        return false;
+    };
+    let members = variants.iter().map(|variant| {
+        let mut leaves = Vec::new();
+        variant
+            .fields
+            .iter()
+            .all(|field| super::word_enums::scalars(table, field.layout, field.offset, &mut leaves))
+            .then_some(leaves)
+    });
+    members
+        .collect::<Option<Vec<_>>>()
+        .and_then(|members| union_leaves(table, id, 0, &members))
+        .is_some()
 }
 
 /// The layout scalar a direct scalar kind is kept as.
@@ -362,21 +505,103 @@ fn scalar_layout(kind: ScalarKind) -> Option<ScalarLayout> {
 }
 
 /// The bytes a leaf of `kind` takes.
-fn leaf_bytes(kind: ScalarKind) -> u64 {
+pub(super) fn leaf_bytes(kind: ScalarKind) -> u64 {
     scalar_layout(kind).map_or(0, ScalarLayout::size)
 }
 
+/// The word of the scalar `leaf` names, read from its bytes at `address`
+/// plus its offset.
+pub(super) fn load_scalar(
+    builder: &mut dyn FunctionBackend,
+    leaf: PlainLeaf,
+    address: Val,
+    flags: MemFlags,
+) -> Val {
+    if leaf.bits {
+        let value = load_scalar(
+            builder,
+            PlainLeaf {
+                bits: false,
+                ..leaf
+            },
+            address,
+            flags,
+        );
+        return builder.bitcast(types::I64, value);
+    }
+    match leaf.kind {
+        // Integers narrower than a word widen by their signedness.
+        ScalarKind::Int8 => builder.sload8(flags, address, leaf.offset),
+        ScalarKind::Int16 => builder.sload16(flags, address, leaf.offset),
+        ScalarKind::Int32 => builder.sload32(flags, address, leaf.offset),
+        ScalarKind::Uint8 => builder.uload8(types::I64, flags, address, leaf.offset),
+        ScalarKind::Uint16 => builder.uload16(flags, address, leaf.offset),
+        ScalarKind::Uint32 => builder.uload32(flags, address, leaf.offset),
+        ScalarKind::Int64 | ScalarKind::Uint64 => {
+            builder.load(types::I64, flags, address, leaf.offset)
+        }
+        ScalarKind::Float64 => builder.load(types::F64, flags, address, leaf.offset),
+        ScalarKind::Float32 => {
+            let narrow = builder.load(types::F32, flags, address, leaf.offset);
+            builder.fpromote(types::F64, narrow)
+        }
+        ScalarKind::Bool => builder.uload8(types::I64, flags, address, leaf.offset),
+        ScalarKind::Unit => builder.iconst(types::I64, 0),
+    }
+}
+
+/// Stores `word` as the scalar bytes `leaf` names at `address` plus its
+/// offset.
+fn store_scalar(
+    builder: &mut dyn FunctionBackend,
+    leaf: PlainLeaf,
+    word: Val,
+    address: Val,
+    flags: MemFlags,
+) {
+    let word = if leaf.bits {
+        builder.bitcast(types::F64, word)
+    } else {
+        word
+    };
+    let stored = match leaf.kind {
+        ScalarKind::Int8 | ScalarKind::Uint8 => builder.ireduce(types::I8, word),
+        ScalarKind::Int16 | ScalarKind::Uint16 => builder.ireduce(types::I16, word),
+        ScalarKind::Int32 | ScalarKind::Uint32 => builder.ireduce(types::I32, word),
+        ScalarKind::Int64 | ScalarKind::Uint64 | ScalarKind::Float64 => word,
+        ScalarKind::Float32 => builder.fdemote(types::F32, word),
+        // A `bool` is one byte that holds 0 or 1.
+        ScalarKind::Bool => builder.icmp_imm(IntCC::NotEqual, word, 0),
+        ScalarKind::Unit => return,
+    };
+    builder.store(flags, stored, address, leaf.offset);
+}
+
+/// Stores a record's `words` as its layout bytes at `address`.
+pub(super) fn store_leaves(
+    builder: &mut dyn FunctionBackend,
+    leaves: &[PlainLeaf],
+    words: &[Val],
+    address: Val,
+) {
+    for (leaf, word) in leaves.iter().zip(words) {
+        store_scalar(builder, *leaf, *word, address, MemFlags::trusted());
+    }
+}
+
 impl FunctionCompiler<'_> {
-    /// The record of `ty`, when it is a plain class generated code keeps in
-    /// its typed layout.
+    /// The record of `ty`, when it is a plain class, or a union that owns
+    /// nothing, that generated code keeps in its typed layout.
     pub(super) fn plain_record(
         &mut self,
         ty: &DirectType,
     ) -> std::result::Result<Option<PlainRecord>, String> {
-        let DirectType::PlainClass(class) = ty else {
-            return Ok(None);
-        };
-        self.plain_records.record(class, self.builder.module())
+        match ty {
+            DirectType::PlainClass(_) => {}
+            DirectType::Union(union) if !union.owns_handles() => {}
+            _ => return Ok(None),
+        }
+        self.plain_records.record(ty, self.builder.module())
     }
 
     /// The address of `record`'s cell.
@@ -420,25 +645,7 @@ impl FunctionCompiler<'_> {
 
     /// [`Self::load_leaf`] with the memory class of `flags`.
     pub(super) fn load_leaf_in(&mut self, leaf: PlainLeaf, address: Val, flags: MemFlags) -> Val {
-        match leaf.kind {
-            // Integers narrower than a word widen by their signedness.
-            ScalarKind::Int8 => self.builder.sload8(flags, address, leaf.offset),
-            ScalarKind::Int16 => self.builder.sload16(flags, address, leaf.offset),
-            ScalarKind::Int32 => self.builder.sload32(flags, address, leaf.offset),
-            ScalarKind::Uint8 => self.builder.uload8(types::I64, flags, address, leaf.offset),
-            ScalarKind::Uint16 => self.builder.uload16(flags, address, leaf.offset),
-            ScalarKind::Uint32 => self.builder.uload32(flags, address, leaf.offset),
-            ScalarKind::Int64 | ScalarKind::Uint64 => {
-                self.builder.load(types::I64, flags, address, leaf.offset)
-            }
-            ScalarKind::Float64 => self.builder.load(types::F64, flags, address, leaf.offset),
-            ScalarKind::Float32 => {
-                let narrow = self.builder.load(types::F32, flags, address, leaf.offset);
-                self.builder.fpromote(types::F64, narrow)
-            }
-            ScalarKind::Bool => self.builder.uload8(types::I64, flags, address, leaf.offset),
-            ScalarKind::Unit => self.builder.iconst(types::I64, 0),
-        }
+        load_scalar(&mut *self.builder, leaf, address, flags)
     }
 
     /// Stores `word` as the scalar bytes `leaf` names at `address` plus its
@@ -455,17 +662,7 @@ impl FunctionCompiler<'_> {
         address: Val,
         flags: MemFlags,
     ) {
-        let stored = match leaf.kind {
-            ScalarKind::Int8 | ScalarKind::Uint8 => self.builder.ireduce(types::I8, word),
-            ScalarKind::Int16 | ScalarKind::Uint16 => self.builder.ireduce(types::I16, word),
-            ScalarKind::Int32 | ScalarKind::Uint32 => self.builder.ireduce(types::I32, word),
-            ScalarKind::Int64 | ScalarKind::Uint64 | ScalarKind::Float64 => word,
-            ScalarKind::Float32 => self.builder.fdemote(types::F32, word),
-            // A `bool` is one byte that holds 0 or 1.
-            ScalarKind::Bool => self.builder.icmp_imm(IntCC::NotEqual, word, 0),
-            ScalarKind::Unit => return,
-        };
-        self.builder.store(flags, stored, address, leaf.offset);
+        store_scalar(&mut *self.builder, leaf, word, address, flags);
     }
 
     /// Stores the words of a record value as its layout bytes at `address`.
@@ -813,12 +1010,52 @@ impl FunctionCompiler<'_> {
         let layout = aura_runtime::native_runtime::direct_list_layout();
         let slow_block = self.builder.create_block();
         let fast_block = self.builder.create_block();
-        let unshared_block = self.builder.create_block();
-        let join_block = self.builder.create_block();
         self.emit_plain_list_check(list, record, &layout, slow_block, fast_block);
-
         self.builder.switch_to_block(fast_block);
         self.builder.seal_block(fast_block);
+        self.emit_list_swap(list, first, second, record.stride, slow_block, function);
+    }
+
+    /// [`Self::emit_plain_list_swap`] for a list that may keep its elements
+    /// in boxes of its own: the two boxes change places.
+    pub(super) fn emit_box_list_swap(
+        &mut self,
+        list: Val,
+        first: Val,
+        second: Val,
+        function: FuncRef,
+    ) {
+        use aura_runtime::native_runtime::DirectListAccess;
+        let layout = aura_runtime::native_runtime::direct_list_layout();
+        let slow_block = self.builder.create_block();
+        let fast_block = self.builder.create_block();
+        self.emit_list_access_check(
+            list,
+            DirectListAccess::Boxes,
+            &layout,
+            slow_block,
+            fast_block,
+        );
+        self.builder.switch_to_block(fast_block);
+        self.builder.seal_block(fast_block);
+        self.emit_list_swap(list, first, second, 8, slow_block, function);
+    }
+
+    /// Swaps two elements of `stride` bytes of `list`, which keeps them in
+    /// its view, in the current block. A list with no room, or an index out
+    /// of range, goes to `slow_block`, which calls `function`.
+    fn emit_list_swap(
+        &mut self,
+        list: Val,
+        first: Val,
+        second: Val,
+        stride: i64,
+        slow_block: Blk,
+        function: FuncRef,
+    ) {
+        let layout = aura_runtime::native_runtime::direct_list_layout();
+        let unshared_block = self.builder.create_block();
+        let join_block = self.builder.create_block();
         let flags = MemFlags::trusted();
         // A view's room is 0 while another list shares the storage.
         let capacity = self.list_view_word(list, super::list_snapshots::ViewWord::Room);
@@ -831,14 +1068,14 @@ impl FunctionCompiler<'_> {
         let elements = self.list_view_word(list, super::list_snapshots::ViewWord::Elements);
         let left = self.emit_list_view_bounds_check(list, first, &layout, slow_block);
         let right = self.emit_list_view_bounds_check(list, second, &layout, slow_block);
-        let left = self.builder.imul_imm(left, record.stride);
+        let left = self.builder.imul_imm(left, stride);
         let left = self.builder.iadd(elements, left);
-        let right = self.builder.imul_imm(right, record.stride);
+        let right = self.builder.imul_imm(right, stride);
         let right = self.builder.iadd(elements, right);
         // An element is whole words, padding included, so the words are
         // exchanged as they are. Both are read before either is written,
         // so swapping an element with itself keeps it.
-        for offset in (0..record.stride as i32).step_by(8) {
+        for offset in (0..stride as i32).step_by(8) {
             let a = self.builder.load(types::I64, flags, left, offset);
             let b = self.builder.load(types::I64, flags, right, offset);
             self.builder.store(flags, b, left, offset);
@@ -853,6 +1090,92 @@ impl FunctionCompiler<'_> {
 
         self.builder.switch_to_block(join_block);
         self.builder.seal_block(join_block);
+    }
+
+    /// The kind word of the elements of a list of scalars or of `None`, for
+    /// the runtime's inserts and removals of them.
+    fn unboxed_element_kind(&self, element_ty: &Type, element: &DirectType) -> Option<i64> {
+        if *element == DirectType::Scalar(ScalarKind::Unit) {
+            return Some(aura_runtime::native_runtime::DIRECT_NONE_KIND);
+        }
+        crate::runtime_ops::ScalarElement::of(element_ty)
+            .map(|kind| ScalarKind::of_element(kind).direct_kind_word())
+    }
+
+    /// `list.insert(index, value)` of a record, a scalar or `None`, which
+    /// makes no box. Returns false, with nothing compiled, for a list of
+    /// anything else.
+    pub(super) fn emit_unboxed_list_insert(
+        &mut self,
+        list: Val,
+        index: Val,
+        value: &Operand,
+        element_ty: &Type,
+        element: &DirectType,
+    ) -> std::result::Result<bool, String> {
+        let record = self.plain_record(element)?;
+        let kind = self.unboxed_element_kind(element_ty, element);
+        if record.is_none() && kind.is_none() {
+            return Ok(false);
+        }
+        let value = self.load_operand_for_target(value, element)?;
+        let value = self.coerce_value(value, element)?;
+        if let Some(record) = record {
+            let slot = self.plain_slot(&record);
+            self.store_plain_record(&record, &value.values, slot, true);
+            let cell = self.plain_cell(&record);
+            self.builder.call(
+                self.runtime[RuntimeFn::VecInsertPlain],
+                &[list, index, slot, cell],
+            );
+            return Ok(true);
+        }
+        let mut bits = value.values[0];
+        if self.builder.value_type(bits) != types::I64 {
+            bits = self.builder.bitcast(types::I64, bits);
+        }
+        let kind = self.builder.iconst(types::I64, kind.unwrap_or_default());
+        self.builder.call(
+            self.runtime[RuntimeFn::VecInsertScalar],
+            &[list, index, bits, kind],
+        );
+        Ok(true)
+    }
+
+    /// `list.pop(index)` of a record, a scalar or `None`, which makes no
+    /// box. `None`, with nothing compiled, for a list of anything else.
+    pub(super) fn emit_unboxed_list_remove(
+        &mut self,
+        list: Val,
+        index: Val,
+        element_ty: &Type,
+        element: &DirectType,
+    ) -> std::result::Result<Option<ValueRef>, String> {
+        if let Some(record) = self.plain_record(element)? {
+            let slot = self.plain_slot(&record);
+            let cell = self.plain_cell(&record);
+            self.builder.call(
+                self.runtime[RuntimeFn::VecRemovePlain],
+                &[list, index, slot, cell],
+            );
+            return Ok(Some(self.load_plain_record(&record, slot, element)));
+        }
+        let Some(kind) = self.unboxed_element_kind(element_ty, element) else {
+            return Ok(None);
+        };
+        let kind = self.builder.iconst(types::I64, kind);
+        let call = self.builder.call(
+            self.runtime[RuntimeFn::VecRemoveScalar],
+            &[list, index, kind],
+        );
+        let mut value = call.results[0];
+        if element.abi_types() == [types::F64] {
+            value = self.builder.bitcast(types::F64, value);
+        }
+        Ok(Some(ValueRef {
+            values: vec![value],
+            ty: element.clone(),
+        }))
     }
 
     /// Removes the last record of `list`. A confined list that keeps the

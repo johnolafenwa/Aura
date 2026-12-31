@@ -26232,7 +26232,10 @@ impl<'a> Lowerer<'a> {
                 }
                 _ => self.lower_expr(expr),
             },
-            ExprKind::Call { callee, args } => self.lower_call(expr, callee, args, expected),
+            ExprKind::Call { callee, args } => {
+                let value = self.lower_call(expr, callee, args, expected);
+                self.type_variant_as_expected(value, expected)
+            }
             ExprKind::Slice {
                 object,
                 start,
@@ -26246,8 +26249,43 @@ impl<'a> Lowerer<'a> {
                 *colon_span,
                 expected,
             ),
+            ExprKind::Member { .. } => {
+                let value = self.lower_expr(expr);
+                self.type_variant_as_expected(value, expected)
+            }
             _ => self.lower_expr(expr),
         }
+    }
+
+    /// A variant that names no value of one of its enum's type parameters,
+    /// such as `Reply.Gone`, does not tell the enum's type arguments. Its
+    /// temporary takes them from the type its place expects.
+    fn type_variant_as_expected(&mut self, value: Operand, expected: Option<&Type>) -> Operand {
+        let (Operand::Place(place) | Operand::MovePlace(place), Some(expected)) =
+            (&value, expected)
+        else {
+            return value;
+        };
+        let Type::Named(expected_name, _) = expected else {
+            return value;
+        };
+        let built_here = matches!(
+            self.blocks[self.current_block].instructions.last(),
+            Some(Instruction::Assign {
+                target,
+                value: Rvalue::EnumVariant { .. },
+            }) if target == place
+        );
+        if !built_here || type_contains_unknown(expected) {
+            return value;
+        }
+        if let Some(Type::Named(name, args)) = self.local_types.get(place) {
+            let open = args.is_empty() || args.iter().any(type_contains_unknown);
+            if name == expected_name && open {
+                self.local_types.insert(place.clone(), expected.clone());
+            }
+        }
+        value
     }
 
     /// Whether a value of `ty` is a copied scalar whose rendering runs no user
@@ -32946,6 +32984,9 @@ impl<'a> Lowerer<'a> {
                             }
                         }
                         let receiver_type = receiver_type?;
+                        if field == "clone" && matches!(receiver_type, Type::Union(_)) {
+                            return Some(receiver_type);
+                        }
                         if let Some(enum_ty) = self.builtin_enum_variant_type(&receiver_type, field)
                         {
                             return Some(enum_ty);

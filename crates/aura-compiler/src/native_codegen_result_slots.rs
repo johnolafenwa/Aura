@@ -151,6 +151,10 @@ pub(super) fn slot_parts(
     let Type::Named(name, args) = ty else {
         return None;
     };
+    // An enum of numbers is words wherever it is.
+    if word_enums::direct_enum(ty, classes).is_some() {
+        return None;
+    }
     if let (true, [payload]) = (name == LOOKUP.name, args.as_slice()) {
         return lookup_parts(ty, payload, classes);
     }
@@ -752,6 +756,41 @@ impl FunctionCompiler<'_> {
         Ok((compiled, words))
     }
 
+    /// `list.get(index)` where a `Lookup` of the element is kept in words,
+    /// read where the list keeps the element. `None` for any other list.
+    pub(super) fn compile_list_get_enum(
+        &mut self,
+        list: Val,
+        index: Val,
+        element_ty: &Type,
+        element: &DirectType,
+    ) -> std::result::Result<Option<ValueRef>, String> {
+        let lookup = Type::Named(LOOKUP.name.to_string(), vec![element_ty.clone()]);
+        let Some(ty) = word_enums::direct_enum(&lookup, &self.classes) else {
+            return Ok(None);
+        };
+        self.lookup_words_wanted = true;
+        let read = self.compile_list_get_words(list, index, element_ty, element)?;
+        self.lookup_words_wanted = false;
+        let (Some(_), Some(words)) = (read, self.result_twin_words.take()) else {
+            return Ok(None);
+        };
+        let is_found = self.builder.icmp_imm(IntCC::Equal, words[0], 0);
+        let payload = ValueRef {
+            values: words[1..].to_vec(),
+            ty: element.clone(),
+        };
+        let found = self.word_enum_from_values(&ty, LOOKUP.ok, vec![payload])?;
+        let missing = self.word_enum_from_values(&ty, LOOKUP.err, Vec::new())?;
+        let values = found
+            .values
+            .into_iter()
+            .zip(missing.values)
+            .map(|(found, missing)| self.builder.select(is_found, found, missing))
+            .collect();
+        Ok(Some(ValueRef { values, ty }))
+    }
+
     /// `list.get(index)` for a slot: the words of the `Lookup`, read where
     /// the list keeps the element, which leave a null in place of its box.
     /// `None` when no slot asked for them, or the list keeps no such words.
@@ -767,7 +806,9 @@ impl FunctionCompiler<'_> {
         }
         let record = self.plain_record(element)?;
         let scalar = ScalarElement::of(element_ty);
-        if record.is_none() && scalar.is_none() {
+        // `None` has no words to read.
+        let empty = *element == DirectType::Scalar(ScalarKind::Unit);
+        if record.is_none() && scalar.is_none() && !empty {
             return Ok(None);
         }
         let len = self.emit_list_len(list, record.is_some());
@@ -805,7 +846,7 @@ impl FunctionCompiler<'_> {
                     bits
                 });
             }
-            (None, None) => return Err("direct backend found no list element words".to_string()),
+            (None, None) => words.push(self.builder.iconst(types::I64, 0)),
         }
         self.builder.jump(join_block, &words);
 
@@ -1104,6 +1145,9 @@ impl FunctionCompiler<'_> {
         payload: ValueRef,
     ) -> std::result::Result<ValueRef, String> {
         let return_type = self.return_type.clone();
+        if let Some(ty) = word_enums::direct_enum(&return_type, &self.classes) {
+            return self.word_enum_from_values(&ty, variant, vec![payload]);
+        }
         let payloads = if of.payloads(variant) == 0 {
             &[]
         } else {
@@ -1125,7 +1169,7 @@ impl FunctionCompiler<'_> {
     /// Returns `Result.Err(error)` from the function, with `error`
     /// converted when the function's error type differs: as words from a
     /// twin, and as a box from the function's own symbol.
-    fn compile_result_error_return(
+    pub(super) fn compile_result_error_return(
         &mut self,
         error: ValueRef,
         source_error_ty: &Type,
