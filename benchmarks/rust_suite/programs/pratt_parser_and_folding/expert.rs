@@ -168,7 +168,13 @@ fn apply(op: Op, left: f64, right: f64) -> f64 {
         Op::Add => left + right,
         Op::Sub => left - right,
         Op::Mul => left * right,
-        Op::Div => if right == 0.0 { 0.0 } else { left / right },
+        Op::Div => {
+            if right == 0.0 {
+                0.0
+            } else {
+                left / right
+            }
+        }
     }
 }
 
@@ -264,7 +270,10 @@ fn finish(nodes: &[Expr], at: u32, minimum: u8, out: &mut Vec<u8>) -> (i64, f64)
 }
 
 fn main() {
-    let count: i64 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let count: i64 = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let mut rng = Rng { state: 59 };
     let mut before = 0;
     let mut after = 0;
@@ -278,7 +287,12 @@ fn main() {
         nodes.clear();
         text.clear();
         generate(&mut rng, 5, &mut source);
-        let mut parser = Parser { source: &source, position: 0, token: Token::End, nodes: &mut nodes };
+        let mut parser = Parser {
+            source: &source,
+            position: 0,
+            token: Token::End,
+            nodes: &mut nodes,
+        };
         parser.advance();
         let root = parser.parse(1);
         // Every node is in the tree.

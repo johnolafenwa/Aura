@@ -28,7 +28,9 @@ struct Hit {
 }
 
 fn make_vector(rng: &mut Rng) -> Vec<f32> {
-    (0..WIDTH).map(|_| (rng.next() % 2001 - 1000) as f32 / 1000.0).collect()
+    (0..WIDTH)
+        .map(|_| (rng.next() % 2001 - 1000) as f32 / 1000.0)
+        .collect()
 }
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {
@@ -87,7 +89,13 @@ fn search(documents: &[Document], query: &[f32], language: &str, since: i64) -> 
     for document in documents {
         if document.year >= since && document.language == language {
             let score = dot(query, &document.vector) / (length * document.norm);
-            offer(&mut heap, Hit { score, id: document.id });
+            offer(
+                &mut heap,
+                Hit {
+                    score,
+                    id: document.id,
+                },
+            );
         }
     }
     heap.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.id.cmp(&b.id)));
@@ -95,7 +103,10 @@ fn search(documents: &[Document], query: &[f32], language: &str, since: i64) -> 
 }
 
 fn main() {
-    let count: i64 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let count: i64 = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let languages = ["en", "fr", "de", "yo", "ja"];
     let mut rng = Rng { state: 23 };
     let mut documents = Vec::new();
@@ -104,7 +115,13 @@ fn main() {
         let year = 2000 + rng.next() % 25;
         let vector = make_vector(&mut rng);
         let norm = norm(&vector);
-        documents.push(Document { id, language, year, vector, norm });
+        documents.push(Document {
+            id,
+            language,
+            year,
+            vector,
+            norm,
+        });
     }
     let mut check = 0;
     let mut total = 0.0;
@@ -118,5 +135,7 @@ fn main() {
             found += 1;
         }
     }
-    println!("filtered_cosine_top_k documents={count} found={found} check={check} score={total:.3}");
+    println!(
+        "filtered_cosine_top_k documents={count} found={found} check={check} score={total:.3}"
+    );
 }

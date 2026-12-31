@@ -13,9 +13,18 @@ impl Rng {
 }
 
 enum Pay {
-    Salary { annual: i64 },
-    Hourly { rate: i64, weeks: Vec<i64> },
-    Commission { base: i64, percent: i64, sales: Vec<i64> },
+    Salary {
+        annual: i64,
+    },
+    Hourly {
+        rate: i64,
+        weeks: Vec<i64>,
+    },
+    Commission {
+        base: i64,
+        percent: i64,
+        sales: Vec<i64>,
+    },
 }
 
 struct Employee {
@@ -45,26 +54,55 @@ struct Total {
 }
 
 fn make_employee(rng: &mut Rng, id: i64) -> Employee {
-    let first = ["Ada", "Bola", "Chen", "Dara", "Emeka", "Freya", "Goran", "Hana"];
-    let last = ["Okafor", "Smith", "Ito", "Garcia", "Novak", "Haddad", "Larsen"];
-    let departments = ["Sales", "Support", "Research", "Finance", "Operations", "Legal"];
-    let name = format!("{} {}", first[rng.next() as usize % 8], last[rng.next() as usize % 7]);
+    let first = [
+        "Ada", "Bola", "Chen", "Dara", "Emeka", "Freya", "Goran", "Hana",
+    ];
+    let last = [
+        "Okafor", "Smith", "Ito", "Garcia", "Novak", "Haddad", "Larsen",
+    ];
+    let departments = [
+        "Sales",
+        "Support",
+        "Research",
+        "Finance",
+        "Operations",
+        "Legal",
+    ];
+    let name = format!(
+        "{} {}",
+        first[rng.next() as usize % 8],
+        last[rng.next() as usize % 7]
+    );
     let department = departments[rng.next() as usize % 6].to_string();
     let pay = match rng.next() % 3 {
-        0 => Pay::Salary { annual: 2400000 + rng.next() % 9000000 },
+        0 => Pay::Salary {
+            annual: 2400000 + rng.next() % 9000000,
+        },
         1 => {
             let rate = 1200 + rng.next() % 4000;
-            Pay::Hourly { rate, weeks: (0..4).map(|_| 20 + rng.next() % 35).collect() }
+            Pay::Hourly {
+                rate,
+                weeks: (0..4).map(|_| 20 + rng.next() % 35).collect(),
+            }
         }
         _ => {
             let base = 100000 + rng.next() % 100000;
             let percent = 2 + rng.next() % 9;
             let count = rng.next() % 12;
             let sales = (0..count).map(|_| 1000 + rng.next() % 900000).collect();
-            Pay::Commission { base, percent, sales }
+            Pay::Commission {
+                base,
+                percent,
+                sales,
+            }
         }
     };
-    Employee { id, name, department, pay }
+    Employee {
+        id,
+        name,
+        department,
+        pay,
+    }
 }
 
 fn gross_pay(pay: &Pay) -> i64 {
@@ -80,9 +118,11 @@ fn gross_pay(pay: &Pay) -> i64 {
             }
             total
         }
-        Pay::Commission { base, percent, sales } => {
-            base + sales.iter().map(|sale| sale * percent / 100).sum::<i64>()
-        }
+        Pay::Commission {
+            base,
+            percent,
+            sales,
+        } => base + sales.iter().map(|sale| sale * percent / 100).sum::<i64>(),
     }
 }
 
@@ -106,7 +146,11 @@ fn tax_due(taxable: i64) -> i64 {
 fn make_payslip(employee: &Employee) -> Payslip {
     let gross = gross_pay(&employee.pay);
     let pension = gross * 5 / 100;
-    Payslip { gross, pension, tax: tax_due(gross - pension) }
+    Payslip {
+        gross,
+        pension,
+        tax: tax_due(gross - pension),
+    }
 }
 
 fn money(cents: i64) -> String {
@@ -114,7 +158,10 @@ fn money(cents: i64) -> String {
 }
 
 fn main() {
-    let count: i64 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let count: i64 = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let mut rng = Rng { state: 43 };
     let staff: Vec<Employee> = (0..count).map(|id| make_employee(&mut rng, id)).collect();
     let mut lines = Vec::new();

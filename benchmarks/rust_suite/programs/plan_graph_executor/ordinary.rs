@@ -39,7 +39,14 @@ struct Report {
 }
 
 fn make_plan(rng: &mut Rng, steps: usize) -> Vec<Step> {
-    let tools = ["search", "read_file", "run_tests", "edit", "fetch", "summarise"];
+    let tools = [
+        "search",
+        "read_file",
+        "run_tests",
+        "edit",
+        "fetch",
+        "summarise",
+    ];
     let mut plan: Vec<Step> = Vec::new();
     for i in 0..steps {
         let tool = tools[rng.next() as usize % tools.len()].to_string();
@@ -53,7 +60,12 @@ fn make_plan(rng: &mut Rng, steps: usize) -> Vec<Step> {
                 }
             }
         }
-        plan.push(Step { name: format!("{tool}_{i}"), tool, duration, needs });
+        plan.push(Step {
+            name: format!("{tool}_{i}"),
+            tool,
+            duration,
+            needs,
+        });
     }
     plan
 }
@@ -90,7 +102,11 @@ fn execute(plan: &[Step], rng: &mut Rng, report: &mut Report) {
 
     let mut longest = vec![0i64; count];
     for i in (0..count).rev() {
-        let rest = children[i].iter().map(|&child| longest[child]).max().unwrap_or(0);
+        let rest = children[i]
+            .iter()
+            .map(|&child| longest[child])
+            .max()
+            .unwrap_or(0);
         longest[i] = plan[i].duration + rest;
     }
 
@@ -107,7 +123,9 @@ fn execute(plan: &[Step], rng: &mut Rng, report: &mut Report) {
     let mut free = 4;
     while !ready.is_empty() || !running.is_empty() {
         while free > 0 {
-            let Some(Reverse((_, step))) = ready.pop() else { break };
+            let Some(Reverse((_, step))) = ready.pop() else {
+                break;
+            };
             running.push(Reverse((clock + plan[step].duration, step)));
             free -= 1;
         }
@@ -140,7 +158,10 @@ fn execute(plan: &[Step], rng: &mut Rng, report: &mut Report) {
 }
 
 fn main() {
-    let plans: i64 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let plans: i64 = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let mut rng = Rng { state: 17 };
     let mut report = Report::default();
     for _ in 0..plans {

@@ -54,7 +54,11 @@ impl Tensor {
     }
 
     fn bytes(&self) -> i64 {
-        self.shape().iter().map(|&size| size as i64).product::<i64>() * self.kind.width()
+        self.shape()
+            .iter()
+            .map(|&size| size as i64)
+            .product::<i64>()
+            * self.kind.width()
     }
 }
 
@@ -135,8 +139,9 @@ struct Device {
 
 const DEVICES: usize = 8;
 const DISK: usize = DEVICES;
-const PLACES: [&str; DEVICES + 1] =
-    ["gpu:0", "gpu:1", "gpu:2", "gpu:3", "gpu:4", "gpu:5", "gpu:6", "gpu:7", "disk"];
+const PLACES: [&str; DEVICES + 1] = [
+    "gpu:0", "gpu:1", "gpu:2", "gpu:3", "gpu:4", "gpu:5", "gpu:6", "gpu:7", "disk",
+];
 
 fn random_kind(rng: &mut Rng) -> NumberType {
     match rng.next() % 10 {
@@ -160,7 +165,11 @@ fn make_model(rng: &mut Rng, layers: u32) -> Model {
     let mut model = Model::default();
     model.names.reserve(layers as usize * 8 * 45);
     model.tensors.reserve(layers as usize * 8 + 3);
-    model.add(&["model.embed_tokens.weight"], NumberType::Float16, &[32000, 512]);
+    model.add(
+        &["model.embed_tokens.weight"],
+        NumberType::Float16,
+        &[32000, 512],
+    );
     let mut buffer = itoa::Buffer::new();
     for layer in 0..layers {
         let number = buffer.format(layer);
@@ -178,7 +187,10 @@ fn make_model(rng: &mut Rng, layers: u32) -> Model {
 }
 
 fn main() {
-    let layers: u32 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let layers: u32 = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let mut rng = Rng { state: 41 };
     let model = make_model(&mut rng, layers);
 
@@ -194,7 +206,11 @@ fn main() {
         if groups.get(current).is_none_or(|group| group.name != name) {
             current = *numbers.entry(name).or_insert(groups.len() as u32) as usize;
             if current == groups.len() {
-                groups.push(Group { name, bytes: 0, place: DISK });
+                groups.push(Group {
+                    name,
+                    bytes: 0,
+                    place: DISK,
+                });
             }
         }
         let bytes = tensor.bytes();
@@ -205,10 +221,14 @@ fn main() {
 
     let capacity = total / 9;
     let mut devices = [Device::default(); DEVICES];
-    let mut order: Vec<(i64, u32)> =
-        groups.iter().enumerate().map(|(i, group)| (-group.bytes, i as u32)).collect();
+    let mut order: Vec<(i64, u32)> = groups
+        .iter()
+        .enumerate()
+        .map(|(i, group)| (-group.bytes, i as u32))
+        .collect();
     order.sort_unstable_by(|a, b| {
-        a.0.cmp(&b.0).then_with(|| groups[a.1 as usize].name.compare(groups[b.1 as usize].name))
+        a.0.cmp(&b.0)
+            .then_with(|| groups[a.1 as usize].name.compare(groups[b.1 as usize].name))
     });
     let mut disk = 0;
     for (_, number) in order {
@@ -237,7 +257,12 @@ fn main() {
     }
     // A manifest line for each tensor, group by group.
     let mut lines: Vec<(u32, u32)> = Vec::with_capacity(group_of.len());
-    lines.extend(group_of.iter().enumerate().map(|(i, &group)| (group, i as u32)));
+    lines.extend(
+        group_of
+            .iter()
+            .enumerate()
+            .map(|(i, &group)| (group, i as u32)),
+    );
     if !lines.is_sorted() {
         lines.sort_unstable();
     }
@@ -246,7 +271,11 @@ fn main() {
     for (group, i) in lines {
         let i = i as usize;
         let tensor = &model.tensors[i];
-        let start = if i == 0 { 0 } else { model.tensors[i - 1].name_end as usize };
+        let start = if i == 0 {
+            0
+        } else {
+            model.tensors[i - 1].name_end as usize
+        };
         if !manifest.is_empty() {
             manifest.push('\n');
         }

@@ -59,7 +59,14 @@ fn divide(points: &mut [Point], test: impl Fn(&Point) -> bool) -> usize {
 }
 
 fn build(nodes: &mut Vec<Node>, at: usize, points: &mut [Point]) {
-    let Node { x, y, half, start, end, .. } = nodes[at];
+    let Node {
+        x,
+        y,
+        half,
+        start,
+        end,
+        ..
+    } = nodes[at];
     if points.len() <= LEAF || half <= 0.000001 {
         return;
     }
@@ -102,7 +109,14 @@ struct Tree {
 impl Tree {
     fn new(mut points: Vec<Point>) -> Tree {
         let end = points.len() as u32;
-        let mut nodes = vec![Node { x: 0.5, y: 0.5, half: 0.5, children: 0, start: 0, end }];
+        let mut nodes = vec![Node {
+            x: 0.5,
+            y: 0.5,
+            half: 0.5,
+            children: 0,
+            start: 0,
+            end,
+        }];
         build(&mut nodes, 0, &mut points);
         Tree { nodes, points }
     }
@@ -114,7 +128,11 @@ impl Tree {
     fn count_within(&self, at: usize, center: Point, limit: f64) -> i64 {
         let node = &self.nodes[at];
         if node.children == 0 {
-            return self.leaf(node).iter().map(|&point| (squared(point, center) <= limit) as i64).sum();
+            return self
+                .leaf(node)
+                .iter()
+                .map(|&point| (squared(point, center) <= limit) as i64)
+                .sum();
         }
         let first = node.children as usize;
         let mut count = 0;
@@ -156,12 +174,19 @@ fn squared(a: Point, b: Point) -> f64 {
 }
 
 fn main() {
-    let count: u32 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let count: u32 = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let mut rng = Rng { state: 53 };
     let points = (0..count)
         .map(|id| {
             let x = rng.unit();
-            Point { x, y: rng.unit(), id }
+            Point {
+                x,
+                y: rng.unit(),
+                id,
+            }
         })
         .collect();
     let tree = Tree::new(points);

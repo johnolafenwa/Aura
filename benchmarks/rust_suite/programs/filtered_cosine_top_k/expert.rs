@@ -75,7 +75,10 @@ fn offer(best: &mut Vec<Hit>, hit: Hit) {
         }
         best.pop();
     }
-    let at = best.iter().position(|other| better(&hit, other)).unwrap_or(best.len());
+    let at = best
+        .iter()
+        .position(|other| better(&hit, other))
+        .unwrap_or(best.len());
     best.insert(at, hit);
 }
 
@@ -98,7 +101,11 @@ fn search_body(blocks: &[Block], query: &[f32; WIDTH], since: i32, best: &mut Ve
                 scores[lane] += x * ys[lane];
             }
         }
-        let floor = if best.len() == KEEP { best[KEEP - 1].score } else { f32::NEG_INFINITY };
+        let floor = if best.len() == KEEP {
+            best[KEEP - 1].score
+        } else {
+            f32::NEG_INFINITY
+        };
         let mut wanted = false;
         for lane in 0..LANES {
             scores[lane] /= length * block.norms[lane];
@@ -107,7 +114,13 @@ fn search_body(blocks: &[Block], query: &[f32; WIDTH], since: i32, best: &mut Ve
         if wanted {
             for lane in 0..LANES {
                 if keep[lane] {
-                    offer(best, Hit { score: scores[lane], id: block.ids[lane] });
+                    offer(
+                        best,
+                        Hit {
+                            score: scores[lane],
+                            id: block.ids[lane],
+                        },
+                    );
                 }
             }
         }
@@ -117,7 +130,10 @@ fn search_body(blocks: &[Block], query: &[f32; WIDTH], since: i32, best: &mut Ve
 widest!(search, search_body, (blocks: &[Block], query: &[f32; WIDTH], since: i32, best: &mut Vec<Hit>));
 
 fn main() {
-    let count: u32 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let count: u32 = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     // The language is a number: en, fr, de, yo, ja.
     let mut rng = Rng { state: 23 };
     let mut languages: [Vec<Block>; 5] = Default::default();
@@ -154,5 +170,7 @@ fn main() {
             found += 1;
         }
     }
-    println!("filtered_cosine_top_k documents={count} found={found} check={check} score={total:.3}");
+    println!(
+        "filtered_cosine_top_k documents={count} found={found} check={check} score={total:.3}"
+    );
 }

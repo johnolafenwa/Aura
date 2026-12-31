@@ -93,7 +93,11 @@ fn make_model(rng: &mut Rng, layers: i64) -> Vec<Tensor> {
         for part in parts {
             let kind = random_kind(rng);
             let shape = vec![256 + 64 * (rng.next() % 5), 512];
-            tensors.push(tensor(format!("model.layers.{layer}.{part}.weight"), kind, shape));
+            tensors.push(tensor(
+                format!("model.layers.{layer}.{part}.weight"),
+                kind,
+                shape,
+            ));
         }
         tensors.push(tensor(
             format!("model.layers.{layer}.input_layernorm.weight"),
@@ -101,8 +105,16 @@ fn make_model(rng: &mut Rng, layers: i64) -> Vec<Tensor> {
             vec![512],
         ));
     }
-    tensors.push(tensor("model.norm.weight".to_string(), NumberType::Float32, vec![512]));
-    tensors.push(tensor("lm_head.weight".to_string(), NumberType::Float16, vec![32000, 512]));
+    tensors.push(tensor(
+        "model.norm.weight".to_string(),
+        NumberType::Float32,
+        vec![512],
+    ));
+    tensors.push(tensor(
+        "lm_head.weight".to_string(),
+        NumberType::Float16,
+        vec![32000, 512],
+    ));
     tensors
 }
 
@@ -128,20 +140,32 @@ fn make_groups(tensors: &[Tensor]) -> Vec<Group> {
             groups[number].tensors.push(i);
         } else {
             numbers.insert(name.clone(), groups.len());
-            groups.push(Group { name, bytes: tensor.bytes(), tensors: vec![i] });
+            groups.push(Group {
+                name,
+                bytes: tensor.bytes(),
+                tensors: vec![i],
+            });
         }
     }
     groups
 }
 
 fn main() {
-    let layers: i64 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let layers: i64 = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let mut rng = Rng { state: 41 };
     let tensors = make_model(&mut rng, layers);
     let groups = make_groups(&tensors);
     let total: i64 = tensors.iter().map(Tensor::bytes).sum();
     let mut devices: Vec<Device> = (0..8)
-        .map(|i| Device { name: format!("gpu:{i}"), capacity: total / 9, used: 0, groups: vec![] })
+        .map(|i| Device {
+            name: format!("gpu:{i}"),
+            capacity: total / 9,
+            used: 0,
+            groups: vec![],
+        })
         .collect();
 
     let mut order: Vec<&Group> = groups.iter().collect();
@@ -179,7 +203,11 @@ fn main() {
             let tensor = &tensors[i];
             let shape: Vec<String> = tensor.shape.iter().map(|size| size.to_string()).collect();
             let shape = shape.join("x");
-            lines.push(format!("{}\t{}\t{shape}\t{place}", tensor.name, tensor.kind.label()));
+            lines.push(format!(
+                "{}\t{}\t{shape}\t{place}",
+                tensor.name,
+                tensor.kind.label()
+            ));
         }
     }
     let manifest = lines.join("\n");

@@ -62,9 +62,19 @@ impl Column {
         keys.sort_unstable();
         let allowed = keys
             .windows(2)
-            .map(|pair| if pair[0] >> 32 == pair[1] >> 32 { f64::NEG_INFINITY } else { 0.0 })
+            .map(|pair| {
+                if pair[0] >> 32 == pair[1] >> 32 {
+                    f64::NEG_INFINITY
+                } else {
+                    0.0
+                }
+            })
             .collect();
-        Column { values, rows: keys.iter().map(|&key| key as u32).collect(), allowed }
+        Column {
+            values,
+            rows: keys.iter().map(|&key| key as u32).collect(),
+            allowed,
+        }
     }
 }
 
@@ -93,8 +103,11 @@ fn scan_body(feature: usize, column: &Column, residuals: &[f64], total: f64, bes
         let first = start as i32;
         let all = count as f64;
         let mut found = false;
-        for (i, ((gain, &sum), &allowed)) in
-            gains.iter_mut().zip(&sums).zip(&column.allowed[start..start + size]).enumerate()
+        for (i, ((gain, &sum), &allowed)) in gains
+            .iter_mut()
+            .zip(&sums)
+            .zip(&column.allowed[start..start + size])
+            .enumerate()
         {
             let left_count = (first + i as i32 + 1) as f64;
             let right = total - sum;
@@ -104,7 +117,12 @@ fn scan_body(feature: usize, column: &Column, residuals: &[f64], total: f64, bes
         if found {
             for i in 0..size {
                 if gains[i] > best.gain {
-                    *best = Best { gain: gains[i], feature, place: start + i, left: sums[i] };
+                    *best = Best {
+                        gain: gains[i],
+                        feature,
+                        place: start + i,
+                        left: sums[i],
+                    };
                 }
             }
         }
@@ -128,7 +146,10 @@ fn mean_square(residuals: &[f64]) -> f64 {
 }
 
 fn main() {
-    let rows: usize = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let rows: usize = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let mut rng = Rng { state: 37 };
     let mut values: Vec<Vec<f64>> = vec![Vec::with_capacity(rows); FEATURES];
     let mut residuals = Vec::with_capacity(rows);
@@ -148,7 +169,12 @@ fn main() {
     let mut used = 0u32;
     for _ in 0..ROUNDS {
         let total: f64 = residuals.iter().sum();
-        let mut best = Best { gain: -1.0, feature: 0, place: usize::MAX, left: 0.0 };
+        let mut best = Best {
+            gain: -1.0,
+            feature: 0,
+            place: usize::MAX,
+            left: 0.0,
+        };
         for (feature, column) in columns.iter().enumerate() {
             scan(feature, column, &residuals, total, &mut best);
         }
@@ -161,7 +187,13 @@ fn main() {
         let following = column.values[column.rows[best.place + 1] as usize];
         let left = best.left / (best.place + 1) as f64;
         let right = (total - best.left) / (rows - best.place - 1) as f64;
-        update(&mut residuals, &column.values, (value + following) / 2.0, RATE * left, RATE * right);
+        update(
+            &mut residuals,
+            &column.values,
+            (value + following) / 2.0,
+            RATE * left,
+            RATE * right,
+        );
     }
     println!(
         "gradient_boosted_stumps rows={rows} first={first:.6} last={:.6} used={}",

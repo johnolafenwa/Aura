@@ -31,7 +31,11 @@ struct Stump {
 
 impl Stump {
     fn predict(&self, value: f64) -> f64 {
-        if value <= self.threshold { self.left } else { self.right }
+        if value <= self.threshold {
+            self.left
+        } else {
+            self.right
+        }
     }
 }
 
@@ -59,7 +63,12 @@ fn make_data(rng: &mut Rng, rows: usize) -> Data {
 fn best_split(data: &Data, orders: &[Vec<usize>], residuals: &[f64]) -> Stump {
     let rows = residuals.len();
     let total: f64 = residuals.iter().sum();
-    let mut best = Stump { feature: 0, threshold: 0.0, left: 0.0, right: 0.0 };
+    let mut best = Stump {
+        feature: 0,
+        threshold: 0.0,
+        left: 0.0,
+        right: 0.0,
+    };
     let mut best_gain = -1.0;
     for f in 0..FEATURES {
         let column = &data.columns[f];
@@ -96,7 +105,10 @@ fn mean_square(residuals: &[f64]) -> f64 {
 }
 
 fn main() {
-    let rows: usize = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let rows: usize = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let mut rng = Rng { state: 37 };
     let data = make_data(&mut rng, rows);
     let mut orders = Vec::new();

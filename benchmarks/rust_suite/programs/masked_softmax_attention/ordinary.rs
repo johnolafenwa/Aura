@@ -22,7 +22,9 @@ struct Layer {
 }
 
 fn random_list(rng: &mut Rng, count: usize, scale: f32) -> Vec<f32> {
-    (0..count).map(|_| (rng.next() % 2001 - 1000) as f32 / 1000.0 * scale).collect()
+    (0..count)
+        .map(|_| (rng.next() % 2001 - 1000) as f32 / 1000.0 * scale)
+        .collect()
 }
 
 fn make_layer(rng: &mut Rng) -> Layer {
@@ -100,7 +102,10 @@ fn attend(x: &[f32], layer: &Layer, padding: &[bool]) -> Vec<f32> {
 }
 
 fn main() {
-    let rows: usize = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let rows: usize = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let mut rng = Rng { state: 31 };
     let mut x = random_list(&mut rng, rows * WIDTH, 1.0);
     let padding: Vec<bool> = (0..rows).map(|_| rng.next() % 10 == 0).collect();

@@ -33,7 +33,11 @@ enum Expr {
     Number(f64),
     Name(String),
     Negate(Box<Expr>),
-    Binary { op: Op, left: Box<Expr>, right: Box<Expr> },
+    Binary {
+        op: Op,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
 }
 
 fn generate(rng: &mut Rng, depth: i64) -> String {
@@ -116,7 +120,11 @@ impl Parser {
             }
             self.position += 1;
             let right = self.parse(power(op) + 1);
-            left = Expr::Binary { op, left: Box::new(left), right: Box::new(right) };
+            left = Expr::Binary {
+                op,
+                left: Box::new(left),
+                right: Box::new(right),
+            };
         }
         left
     }
@@ -141,7 +149,13 @@ fn apply(op: Op, left: f64, right: f64) -> f64 {
         Op::Add => left + right,
         Op::Sub => left - right,
         Op::Mul => left * right,
-        Op::Div => if right == 0.0 { 0.0 } else { left / right },
+        Op::Div => {
+            if right == 0.0 {
+                0.0
+            } else {
+                left / right
+            }
+        }
     }
 }
 
@@ -170,7 +184,11 @@ fn fold(expr: Expr) -> Expr {
                 Op::Mul | Op::Div if is_number(&b, 1.0) => return a,
                 _ => {}
             }
-            Expr::Binary { op, left: Box::new(a), right: Box::new(b) }
+            Expr::Binary {
+                op,
+                left: Box::new(a),
+                right: Box::new(b),
+            }
         }
         other => other,
     }
@@ -224,17 +242,24 @@ fn evaluate(expr: &Expr, variables: &HashMap<String, f64>) -> f64 {
 }
 
 fn main() {
-    let count: i64 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let count: i64 = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let mut rng = Rng { state: 59 };
-    let variables: HashMap<String, f64> =
-        [("x", 3.0), ("y", 0.5), ("rate", 7.25)].map(|(k, v)| (k.to_string(), v)).into();
+    let variables: HashMap<String, f64> = [("x", 3.0), ("y", 0.5), ("rate", 7.25)]
+        .map(|(k, v)| (k.to_string(), v))
+        .into();
     let mut before = 0;
     let mut after = 0;
     let mut length = 0;
     let mut check = 0.0;
     for _ in 0..count {
         let source = generate(&mut rng, 5);
-        let mut parser = Parser { tokens: tokenize(&source), position: 0 };
+        let mut parser = Parser {
+            tokens: tokenize(&source),
+            position: 0,
+        };
         let tree = parser.parse(1);
         before += count_nodes(&tree);
         let simple = fold(tree);

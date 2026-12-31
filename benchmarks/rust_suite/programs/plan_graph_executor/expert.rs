@@ -48,7 +48,14 @@ struct Plan {
 
 impl Plan {
     fn fill(&mut self, rng: &mut Rng, steps: usize) {
-        let tools = ["search", "read_file", "run_tests", "edit", "fetch", "summarise"];
+        let tools = [
+            "search",
+            "read_file",
+            "run_tests",
+            "edit",
+            "fetch",
+            "summarise",
+        ];
         self.names.clear();
         self.steps.clear();
         self.needs.clear();
@@ -81,11 +88,14 @@ struct Queue(std::collections::BinaryHeap<std::cmp::Reverse<u64>>);
 
 impl Queue {
     fn push(&mut self, order: u32, step: usize) {
-        self.0.push(std::cmp::Reverse((order as u64) << 32 | step as u64));
+        self.0
+            .push(std::cmp::Reverse((order as u64) << 32 | step as u64));
     }
 
     fn pop(&mut self) -> Option<(u32, usize)> {
-        self.0.pop().map(|entry| ((entry.0 >> 32) as u32, entry.0 as u32 as usize))
+        self.0
+            .pop()
+            .map(|entry| ((entry.0 >> 32) as u32, entry.0 as u32 as usize))
     }
 }
 
@@ -154,7 +164,11 @@ impl Executor {
         reset(&mut self.longest, count, 0);
         for i in (0..count).rev() {
             let children = &self.children[self.children(i)];
-            let rest = children.iter().map(|&child| self.longest[child as usize]).max().unwrap_or(0);
+            let rest = children
+                .iter()
+                .map(|&child| self.longest[child as usize])
+                .max()
+                .unwrap_or(0);
             self.longest[i] = plan.steps[i].duration + rest;
         }
 
@@ -169,18 +183,23 @@ impl Executor {
         let mut free = 4;
         loop {
             while free > 0 {
-                let Some((_, step)) = self.ready.pop() else { break };
+                let Some((_, step)) = self.ready.pop() else {
+                    break;
+                };
                 self.running.push(clock + plan.steps[step].duration, step);
                 free -= 1;
             }
-            let Some((finish, step)) = self.running.pop() else { break };
+            let Some((finish, step)) = self.running.pop() else {
+                break;
+            };
             clock = finish;
             if rng.next() % 8 == 0 {
                 self.attempts[step] += 1;
                 if self.attempts[step] <= 2 {
                     report.retries += 1;
                     let wait = 10 * self.attempts[step];
-                    self.running.push(clock + wait + plan.steps[step].duration, step);
+                    self.running
+                        .push(clock + wait + plan.steps[step].duration, step);
                     continue;
                 }
                 self.status[step] = Status::Failed;
@@ -204,14 +223,20 @@ impl Executor {
 }
 
 fn main() {
-    let plans: i64 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let plans: i64 = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let mut rng = Rng { state: 17 };
     let mut report = Report::default();
     let mut plan = Plan::default();
     let mut executor = Executor::default();
     for _ in 0..plans {
         plan.fill(&mut rng, 40);
-        assert_eq!(plan.steps.last().map(|step| step.name_end as usize), Some(plan.names.len()));
+        assert_eq!(
+            plan.steps.last().map(|step| step.name_end as usize),
+            Some(plan.names.len())
+        );
         executor.run(&plan, &mut rng, &mut report);
     }
     println!(

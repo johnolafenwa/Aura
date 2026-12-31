@@ -35,7 +35,13 @@ struct Node {
 
 impl Node {
     fn leaf(x: f64, y: f64, half: f64) -> Node {
-        Node { x, y, half, points: Vec::new(), children: Vec::new() }
+        Node {
+            x,
+            y,
+            half,
+            points: Vec::new(),
+            children: Vec::new(),
+        }
     }
 
     fn child_for(&self, point: Point) -> usize {
@@ -58,10 +64,14 @@ impl Node {
 
     fn split(&mut self) {
         let half = self.half / 2.0;
-        self.children.push(Node::leaf(self.x - half, self.y - half, half));
-        self.children.push(Node::leaf(self.x + half, self.y - half, half));
-        self.children.push(Node::leaf(self.x - half, self.y + half, half));
-        self.children.push(Node::leaf(self.x + half, self.y + half, half));
+        self.children
+            .push(Node::leaf(self.x - half, self.y - half, half));
+        self.children
+            .push(Node::leaf(self.x + half, self.y - half, half));
+        self.children
+            .push(Node::leaf(self.x - half, self.y + half, half));
+        self.children
+            .push(Node::leaf(self.x + half, self.y + half, half));
         for point in std::mem::take(&mut self.points) {
             let child = self.child_for(point);
             self.children[child].insert(point);
@@ -124,7 +134,10 @@ fn squared(a: Point, b: Point) -> f64 {
 }
 
 fn main() {
-    let count: i64 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let count: i64 = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let mut rng = Rng { state: 53 };
     let mut points = Vec::new();
     for id in 0..count {

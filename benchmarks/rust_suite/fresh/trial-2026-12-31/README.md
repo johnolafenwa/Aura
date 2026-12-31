@@ -43,5 +43,6 @@ The pool names jobs, not language features, to keep that from steering it.
 ## After the trial
 
 The programs now belong to the known programs, in `benchmarks/rust_suite/programs`,
-with an expert Rust version of each. They no longer say anything about code
+with an expert Rust version of each. Some have a larger `medium` size than here,
+so that expert Rust runs long enough to time. They no longer say anything about code
 that Aura was not tuned for.

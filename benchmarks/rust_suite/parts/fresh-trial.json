@@ -1,0 +1,344 @@
+{
+  "programs": {
+    "filtered_cosine_top_k": {
+      "tier": "coverage",
+      "category": "numeric",
+      "field": "ml",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "500"
+        ],
+        "small": [
+          "20000"
+        ],
+        "medium": [
+          "100000"
+        ],
+        "large": [
+          "300000"
+        ]
+      },
+      "expected": "filtered_cosine_top_k documents=500 found=500 check=169745433 score=93.010",
+      "rust": {
+        "ordinary": {
+          "bin": "filtered_cosine_top_k_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "filtered_cosine_top_k_expert",
+          "source": "Written here, eight documents at a time",
+          "licence": "MIT"
+        }
+      }
+    },
+    "gradient_boosted_stumps": {
+      "tier": "coverage",
+      "category": "numeric",
+      "field": "ml",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "500"
+        ],
+        "small": [
+          "20000"
+        ],
+        "medium": [
+          "100000"
+        ],
+        "large": [
+          "500000"
+        ]
+      },
+      "expected": "gradient_boosted_stumps rows=500 first=8.852188 last=0.100243 used=4",
+      "rust": {
+        "ordinary": {
+          "bin": "gradient_boosted_stumps_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "gradient_boosted_stumps_expert",
+          "source": "Written here, sorted columns and blocks of gains",
+          "licence": "MIT"
+        }
+      }
+    },
+    "http_request_head_parser": {
+      "tier": "coverage",
+      "category": "parsing",
+      "field": "general",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "3"
+        ],
+        "small": [
+          "60"
+        ],
+        "medium": [
+          "300"
+        ],
+        "large": [
+          "1500"
+        ]
+      },
+      "expected": "http_request_head_parser rounds=3 requests=1500 headers=10023 pairs=2211 body=62241 closes=501 check=81709688",
+      "rust": {
+        "ordinary": {
+          "bin": "http_request_head_parser_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "http_request_head_parser_expert",
+          "source": "memchr 2.8.4, borrowed text",
+          "licence": "MIT; Unlicense OR MIT"
+        }
+      }
+    },
+    "masked_softmax_attention": {
+      "tier": "coverage",
+      "category": "numeric",
+      "field": "ml",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "50"
+        ],
+        "small": [
+          "400"
+        ],
+        "medium": [
+          "1200"
+        ],
+        "large": [
+          "3000"
+        ]
+      },
+      "expected": "masked_softmax_attention rows=50 sum=-52.808 largest=1.972",
+      "rust": {
+        "ordinary": {
+          "bin": "masked_softmax_attention_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "masked_softmax_attention_expert",
+          "source": "Written here, sixteen sums at a time",
+          "licence": "MIT"
+        }
+      }
+    },
+    "payroll_run": {
+      "tier": "coverage",
+      "category": "text",
+      "field": "general",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1250"
+        ],
+        "small": [
+          "50000"
+        ],
+        "medium": [
+          "400000"
+        ],
+        "large": [
+          "900000"
+        ]
+      },
+      "expected": "payroll_run employees=1250 gross=5820084.45 net=4396273.51 best=Legal best_gross=1037895.01 text=81249",
+      "rust": {
+        "ordinary": {
+          "bin": "payroll_run_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "payroll_run_expert",
+          "source": "Written here, one output buffer",
+          "licence": "MIT"
+        }
+      }
+    },
+    "plan_graph_executor": {
+      "tier": "coverage",
+      "category": "collections",
+      "field": "ml",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "50"
+        ],
+        "small": [
+          "2000"
+        ],
+        "medium": [
+          "10000"
+        ],
+        "large": [
+          "50000"
+        ]
+      },
+      "expected": "plan_graph_executor plans=50 finished=1988 failed=1 skipped=11 retries=298 elapsed=31957",
+      "rust": {
+        "ordinary": {
+          "bin": "plan_graph_executor_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "plan_graph_executor_expert",
+          "source": "Written here, reused lists and packed queue entries",
+          "licence": "MIT"
+        }
+      }
+    },
+    "pratt_parser_and_folding": {
+      "tier": "coverage",
+      "category": "parsing",
+      "field": "general",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "100"
+        ],
+        "small": [
+          "4000"
+        ],
+        "medium": [
+          "20000"
+        ],
+        "large": [
+          "100000"
+        ]
+      },
+      "expected": "pratt_parser_and_folding expressions=100 before=3439 after=2815 text=8848 check=-251137.581",
+      "rust": {
+        "ordinary": {
+          "bin": "pratt_parser_and_folding_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "pratt_parser_and_folding_expert",
+          "source": "Written here, reused list of nodes; itoa 1.0.19",
+          "licence": "MIT; MIT OR Apache-2.0"
+        }
+      }
+    },
+    "quadtree_neighbours": {
+      "tier": "coverage",
+      "category": "memory",
+      "field": "general",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1250"
+        ],
+        "small": [
+          "50000"
+        ],
+        "medium": [
+          "300000"
+        ],
+        "large": [
+          "1000000"
+        ]
+      },
+      "expected": "quadtree_neighbours points=1250 nodes=425 within=3153 nearest=4.635",
+      "rust": {
+        "ordinary": {
+          "bin": "quadtree_neighbours_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "quadtree_neighbours_expert",
+          "source": "Written here, a flat tree built at once",
+          "licence": "MIT"
+        }
+      }
+    },
+    "shard_placement_planner": {
+      "tier": "coverage",
+      "category": "collections",
+      "field": "ml",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "200"
+        ],
+        "small": [
+          "8000"
+        ],
+        "medium": [
+          "50000"
+        ],
+        "large": [
+          "200000"
+        ]
+      },
+      "expected": "shard_placement_planner layers=200 tensors=1603 devices=540256256 groups=167 disk=75341824 moves=170 manifest=90320",
+      "rust": {
+        "ordinary": {
+          "bin": "shard_placement_planner_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "shard_placement_planner_expert",
+          "source": "hashbrown 0.17.2; itoa 1.0.19; one output buffer",
+          "licence": "MIT; MIT OR Apache-2.0"
+        }
+      }
+    },
+    "spelling_corrector": {
+      "tier": "coverage",
+      "category": "text",
+      "field": "general",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "100"
+        ],
+        "small": [
+          "4000"
+        ],
+        "medium": [
+          "30000"
+        ],
+        "large": [
+          "120000"
+        ]
+      },
+      "expected": "spelling_corrector queries=100 corrected=99 matching=84 length=651",
+      "rust": {
+        "ordinary": {
+          "bin": "spelling_corrector_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "spelling_corrector_expert",
+          "source": "Written here, words packed into integers",
+          "licence": "MIT"
+        }
+      }
+    }
+  }
+}

@@ -12,16 +12,37 @@ impl Rng {
     }
 }
 
-const FIRST: [&str; 8] = ["Ada", "Bola", "Chen", "Dara", "Emeka", "Freya", "Goran", "Hana"];
-const LAST: [&str; 7] = ["Okafor", "Smith", "Ito", "Garcia", "Novak", "Haddad", "Larsen"];
-const DEPARTMENTS: [&str; 6] = ["Sales", "Support", "Research", "Finance", "Operations", "Legal"];
+const FIRST: [&str; 8] = [
+    "Ada", "Bola", "Chen", "Dara", "Emeka", "Freya", "Goran", "Hana",
+];
+const LAST: [&str; 7] = [
+    "Okafor", "Smith", "Ito", "Garcia", "Novak", "Haddad", "Larsen",
+];
+const DEPARTMENTS: [&str; 6] = [
+    "Sales",
+    "Support",
+    "Research",
+    "Finance",
+    "Operations",
+    "Legal",
+];
 
 #[derive(Clone, Copy)]
 enum Pay {
-    Salary { annual: i32 },
+    Salary {
+        annual: i32,
+    },
     /// Four weeks of hours, from `start`.
-    Hourly { rate: i32, start: u32 },
-    Commission { base: i32, percent: u8, count: u8, start: u32 },
+    Hourly {
+        rate: i32,
+        start: u32,
+    },
+    Commission {
+        base: i32,
+        percent: u8,
+        count: u8,
+        start: u32,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -44,7 +65,9 @@ fn make_employee(rng: &mut Rng, amounts: &mut Vec<i32>) -> Employee {
     let department = (rng.next() % 6) as u8;
     let start = amounts.len() as u32;
     let pay = match rng.next() % 3 {
-        0 => Pay::Salary { annual: (2400000 + rng.next() % 9000000) as i32 },
+        0 => Pay::Salary {
+            annual: (2400000 + rng.next() % 9000000) as i32,
+        },
         1 => {
             let rate = (1200 + rng.next() % 4000) as i32;
             amounts.extend((0..4).map(|_| (20 + rng.next() % 35) as i32));
@@ -55,10 +78,19 @@ fn make_employee(rng: &mut Rng, amounts: &mut Vec<i32>) -> Employee {
             let percent = (2 + rng.next() % 9) as u8;
             let count = (rng.next() % 12) as u8;
             amounts.extend((0..count).map(|_| (1000 + rng.next() % 900000) as i32));
-            Pay::Commission { base, percent, count, start }
+            Pay::Commission {
+                base,
+                percent,
+                count,
+                start,
+            }
         }
     };
-    Employee { pay, name: (first * 7 + last) as u8, department }
+    Employee {
+        pay,
+        name: (first * 7 + last) as u8,
+        department,
+    }
 }
 
 fn gross_pay(pay: Pay, amounts: &[i32]) -> i64 {
@@ -75,17 +107,27 @@ fn gross_pay(pay: Pay, amounts: &[i32]) -> i64 {
                 })
                 .sum()
         }
-        Pay::Commission { base, percent, count, start } => {
+        Pay::Commission {
+            base,
+            percent,
+            count,
+            start,
+        } => {
             // A sale is below a million, so each product fits in 32 bits.
             let sales = &amounts[start as usize..start as usize + count as usize];
             let percent = percent as u32;
-            base as i64 + sales.iter().map(|&sale| (sale as u32 * percent / 100) as i64).sum::<i64>()
+            base as i64
+                + sales
+                    .iter()
+                    .map(|&sale| (sale as u32 * percent / 100) as i64)
+                    .sum::<i64>()
         }
     }
 }
 
 fn tax_due(taxable: i64) -> i64 {
-    let band = |lower: i64, limit: i64, percent: i64| (taxable.min(limit) - lower).max(0) * percent / 100;
+    let band =
+        |lower: i64, limit: i64, percent: i64| (taxable.min(limit) - lower).max(0) * percent / 100;
     band(100000, 400000, 20) + band(400000, 1000000, 40) + band(1000000, i64::MAX, 45)
 }
 
@@ -136,10 +178,15 @@ fn money(cents: i64) -> String {
 }
 
 fn main() {
-    let count: usize = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let count: usize = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let mut rng = Rng { state: 43 };
     let mut amounts = Vec::new();
-    let staff: Vec<Employee> = (0..count).map(|_| make_employee(&mut rng, &mut amounts)).collect();
+    let staff: Vec<Employee> = (0..count)
+        .map(|_| make_employee(&mut rng, &mut amounts))
+        .collect();
     // Every full name, padded to 14.
     let names: Vec<[u8; 14]> = FIRST
         .iter()

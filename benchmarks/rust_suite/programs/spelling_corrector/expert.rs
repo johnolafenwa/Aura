@@ -169,7 +169,10 @@ fn correct(word: Word, vocabulary: &Vocabulary) -> Word {
 }
 
 fn main() {
-    let queries: i64 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let queries: i64 = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let mut rng = Rng { state: 47 };
     let mut vocabulary = Vocabulary::new();
     let mut words = Vec::with_capacity(20000);

@@ -47,12 +47,18 @@ struct Layer {
 }
 
 fn random_list(rng: &mut Rng, count: usize, scale: f32) -> Vec<f32> {
-    (0..count).map(|_| (rng.next() % 2001 - 1000) as f32 / 1000.0 * scale).collect()
+    (0..count)
+        .map(|_| (rng.next() % 2001 - 1000) as f32 / 1000.0 * scale)
+        .collect()
 }
 
 fn make_weights(rng: &mut Rng) -> Weights {
     let list = random_list(rng, WIDTH * WIDTH, 0.2);
-    Weights((0..WIDTH).map(|i| std::array::from_fn(|column| list[column * WIDTH + i])).collect())
+    Weights(
+        (0..WIDTH)
+            .map(|i| std::array::from_fn(|column| list[column * WIDTH + i]))
+            .collect(),
+    )
 }
 
 fn make_layer(rng: &mut Rng) -> Layer {
@@ -126,7 +132,15 @@ struct Work {
 fn mix_body(work: &mut Work, padding: &[bool]) {
     let rows = padding.len();
     let scale = 1.0 / (HEAD_WIDTH as f32).sqrt();
-    let Work { q, k, v, mixed, keys, scores, .. } = work;
+    let Work {
+        q,
+        k,
+        v,
+        mixed,
+        keys,
+        scores,
+        ..
+    } = work;
     for head in 0..HEADS {
         let offset = head * HEAD_WIDTH;
         for row in 0..rows {
@@ -137,8 +151,9 @@ fn mix_body(work: &mut Work, padding: &[bool]) {
         }
         for row in 0..rows {
             let query = &q[row * WIDTH + offset..][..HEAD_WIDTH];
-            for (block, out) in
-                keys[..row / LANES + 1].iter().zip(scores.chunks_exact_mut(LANES))
+            for (block, out) in keys[..row / LANES + 1]
+                .iter()
+                .zip(scores.chunks_exact_mut(LANES))
             {
                 let mut totals = [0.0f32; LANES];
                 for (x, lanes) in query.iter().zip(block) {
@@ -180,7 +195,10 @@ fn mix_body(work: &mut Work, padding: &[bool]) {
 widest!(mix, mix_body, (work: &mut Work, padding: &[bool]));
 
 fn main() {
-    let rows: usize = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let rows: usize = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let mut rng = Rng { state: 31 };
     let mut x = random_list(&mut rng, rows * WIDTH, 1.0);
     let padding: Vec<bool> = (0..rows).map(|_| rng.next() % 10 == 0).collect();

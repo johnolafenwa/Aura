@@ -68,8 +68,22 @@ struct Lists<'a> {
 
 fn build(rng: &mut Rng, count: usize) -> Vec<u8> {
     let methods = ["GET", "GET", "POST", "PUT", "DELETE"];
-    let paths = ["/v1/chat%20rooms", "/", "/static/app.js", "/users/42/orders", "/caf%C3%A9/menu"];
-    let names = ["Accept", "User-Agent", "X-Request-Id", "Cookie", "Accept-Encoding", "Referer", "X-Trace"];
+    let paths = [
+        "/v1/chat%20rooms",
+        "/",
+        "/static/app.js",
+        "/users/42/orders",
+        "/caf%C3%A9/menu",
+    ];
+    let names = [
+        "Accept",
+        "User-Agent",
+        "X-Request-Id",
+        "Cookie",
+        "Accept-Encoding",
+        "Referer",
+        "X-Trace",
+    ];
     let mut out = Vec::new();
     for i in 0..count {
         let method = methods[rng.next() as usize % 5];
@@ -102,7 +116,9 @@ fn build(rng: &mut Rng, count: usize) -> Vec<u8> {
 
 fn find(data: &[u8], start: usize, wanted: u8) -> Result<usize, Failure> {
     let rest = data.get(start..).ok_or(CUT_SHORT)?;
-    memchr(wanted, rest).map(|offset| start + offset).ok_or(CUT_SHORT)
+    memchr(wanted, rest)
+        .map(|offset| start + offset)
+        .ok_or(CUT_SHORT)
 }
 
 fn text(data: &[u8]) -> Result<&str, Failure> {
@@ -166,7 +182,11 @@ fn parse_query<'a>(data: &'a [u8], lists: &mut Lists<'a>) -> Result<(), Failure>
     Ok(())
 }
 
-fn parse_request<'a>(data: &'a [u8], start: usize, lists: &mut Lists<'a>) -> Result<Request<'a>, Failure> {
+fn parse_request<'a>(
+    data: &'a [u8],
+    start: usize,
+    lists: &mut Lists<'a>,
+) -> Result<Request<'a>, Failure> {
     lists.query.clear();
     lists.headers.clear();
     lists.decoded.clear();
@@ -202,12 +222,19 @@ fn parse_request<'a>(data: &'a [u8], start: usize, lists: &mut Lists<'a>) -> Res
         while from < end && data[from] == b' ' {
             from += 1;
         }
-        let header = Header { name: text(&data[i..colon])?, value: text(&data[from..end])? };
-        if header.name.len() == 10 && !connection && header.name.eq_ignore_ascii_case("connection") {
+        let header = Header {
+            name: text(&data[i..colon])?,
+            value: text(&data[from..end])?,
+        };
+        if header.name.len() == 10 && !connection && header.name.eq_ignore_ascii_case("connection")
+        {
             connection = true;
             close = header.value.eq_ignore_ascii_case("close");
         }
-        if header.name.len() == 14 && length.is_none() && header.name.eq_ignore_ascii_case("content-length") {
+        if header.name.len() == 14
+            && length.is_none()
+            && header.name.eq_ignore_ascii_case("content-length")
+        {
             length = Some(header.value);
         }
         lists.headers.push(header);
@@ -217,7 +244,14 @@ fn parse_request<'a>(data: &'a [u8], start: usize, lists: &mut Lists<'a>) -> Res
         Some(length) => length.parse().map_err(|_| "bad content length")?,
         None => 0,
     };
-    Ok(Request { method, path, minor, body, next: next + body, close })
+    Ok(Request {
+        method,
+        path,
+        minor,
+        body,
+        next: next + body,
+        close,
+    })
 }
 
 #[derive(Default)]
@@ -230,7 +264,11 @@ struct Summary {
     check: usize,
 }
 
-fn parse_all<'a>(data: &'a [u8], lists: &mut Lists<'a>, summary: &mut Summary) -> Result<(), Failure> {
+fn parse_all<'a>(
+    data: &'a [u8],
+    lists: &mut Lists<'a>,
+    summary: &mut Summary,
+) -> Result<(), Failure> {
     let mut position = 0;
     while position < data.len() {
         let request = parse_request(data, position, lists)?;
@@ -260,7 +298,10 @@ fn parse_all<'a>(data: &'a [u8], lists: &mut Lists<'a>, summary: &mut Summary) -
 }
 
 fn main() {
-    let rounds: i64 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let rounds: i64 = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let mut rng = Rng { state: 61 };
     let data = build(&mut rng, 500);
     let mut summary = Summary::default();

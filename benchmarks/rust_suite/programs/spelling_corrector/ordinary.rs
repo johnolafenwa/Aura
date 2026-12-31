@@ -47,7 +47,13 @@ fn misspell(rng: &mut Rng, word: &str) -> String {
     let i = rng.next() as usize % (word.len() - 1);
     match rng.next() % 4 {
         0 => format!("{}{}", &word[..i], &word[i + 1..]),
-        1 => format!("{}{}{}{}", &word[..i], &word[i + 1..i + 2], &word[i..i + 1], &word[i + 2..]),
+        1 => format!(
+            "{}{}{}{}",
+            &word[..i],
+            &word[i + 1..i + 2],
+            &word[i..i + 1],
+            &word[i + 2..]
+        ),
         2 => format!("{}{letter}{}", &word[..i], &word[i + 1..]),
         _ => format!("{}{letter}{}", &word[..i], &word[i..]),
     }
@@ -59,17 +65,24 @@ fn correct(word: &str, vocabulary: &HashMap<String, i64>) -> String {
     }
     let letters: Vec<char> = ('a'..='z').collect();
     let length = word.len();
-    let mut best = Best { word: String::new(), count: 0 };
+    let mut best = Best {
+        word: String::new(),
+        count: 0,
+    };
     for i in 0..length {
         best.consider(word[..i].to_string() + &word[i + 1..], vocabulary);
     }
     for i in 0..length - 1 {
-        let swapped = word[..i].to_string() + &word[i + 1..i + 2] + &word[i..i + 1] + &word[i + 2..];
+        let swapped =
+            word[..i].to_string() + &word[i + 1..i + 2] + &word[i..i + 1] + &word[i + 2..];
         best.consider(swapped, vocabulary);
     }
     for i in 0..length {
         for letter in &letters {
-            best.consider(format!("{}{letter}{}", &word[..i], &word[i + 1..]), vocabulary);
+            best.consider(
+                format!("{}{letter}{}", &word[..i], &word[i + 1..]),
+                vocabulary,
+            );
         }
     }
     for i in 0..=length {
@@ -81,13 +94,19 @@ fn correct(word: &str, vocabulary: &HashMap<String, i64>) -> String {
 }
 
 fn main() {
-    let queries: i64 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let queries: i64 = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let mut rng = Rng { state: 47 };
     let mut vocabulary: HashMap<String, i64> = HashMap::new();
     let mut words = Vec::new();
     while vocabulary.len() < 20000 {
         let word = make_word(&mut rng);
-        if vocabulary.insert(word.clone(), 1 + rng.next() % 10000).is_none() {
+        if vocabulary
+            .insert(word.clone(), 1 + rng.next() % 10000)
+            .is_none()
+        {
             words.push(word);
         }
     }

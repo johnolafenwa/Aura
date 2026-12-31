@@ -35,7 +35,10 @@ struct Request {
 
 impl Request {
     fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|header| header.name == name).map(|header| header.value.as_str())
+        self.headers
+            .iter()
+            .find(|header| header.name == name)
+            .map(|header| header.value.as_str())
     }
 
     fn keep_alive(&self) -> bool {
@@ -48,8 +51,22 @@ impl Request {
 
 fn build(rng: &mut Rng, count: usize) -> Vec<u8> {
     let methods = ["GET", "GET", "POST", "PUT", "DELETE"];
-    let paths = ["/v1/chat%20rooms", "/", "/static/app.js", "/users/42/orders", "/caf%C3%A9/menu"];
-    let names = ["Accept", "User-Agent", "X-Request-Id", "Cookie", "Accept-Encoding", "Referer", "X-Trace"];
+    let paths = [
+        "/v1/chat%20rooms",
+        "/",
+        "/static/app.js",
+        "/users/42/orders",
+        "/caf%C3%A9/menu",
+    ];
+    let names = [
+        "Accept",
+        "User-Agent",
+        "X-Request-Id",
+        "Cookie",
+        "Accept-Encoding",
+        "Referer",
+        "X-Trace",
+    ];
     let mut out = Vec::new();
     for i in 0..count {
         let method = methods[rng.next() as usize % 5];
@@ -142,7 +159,10 @@ fn parse_query(data: &[u8], start: usize, end: usize) -> Result<Vec<(String, Str
             stop += 1;
         }
         let equals = equals.unwrap_or(stop);
-        pairs.push((decode(&data[i..equals])?, decode(&data[stop.min(equals + 1)..stop])?));
+        pairs.push((
+            decode(&data[i..equals])?,
+            decode(&data[stop.min(equals + 1)..stop])?,
+        ));
         i = stop + 1;
     }
     Ok(pairs)
@@ -160,12 +180,18 @@ fn parse_headers(data: &[u8], start: usize) -> Result<(Vec<Header>, usize), Stri
         if colon > end {
             return Err("header without a colon".to_string());
         }
-        let name = data[i..colon].iter().map(|c| c.to_ascii_lowercase()).collect();
+        let name = data[i..colon]
+            .iter()
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
         let mut from = colon + 1;
         while from < end && data[from] == b' ' {
             from += 1;
         }
-        headers.push(Header { name: to_text(name)?, value: to_text(data[from..end].to_vec())? });
+        headers.push(Header {
+            name: to_text(name)?,
+            value: to_text(data[from..end].to_vec())?,
+        });
         i = end + 2;
     }
 }
@@ -184,10 +210,19 @@ fn parse_request(data: &[u8], start: usize) -> Result<Request, String> {
     let line_end = find(data, target_end, b'\r')?;
     let minor = (data[line_end - 1] - b'0') as i64;
     let (headers, body_start) = parse_headers(data, line_end + 2)?;
-    let mut request =
-        Request { method, path, query, minor, headers, body: 0, next: body_start };
+    let mut request = Request {
+        method,
+        path,
+        query,
+        minor,
+        headers,
+        body: 0,
+        next: body_start,
+    };
     if let Some(length) = request.header("content-length") {
-        let body = length.parse().map_err(|_| "bad content length".to_string())?;
+        let body = length
+            .parse()
+            .map_err(|_| "bad content length".to_string())?;
         request.body = body;
         request.next = body_start + body;
     }
@@ -235,7 +270,10 @@ fn parse_all(data: &[u8], summary: &mut Summary) -> Result<(), String> {
 }
 
 fn main() {
-    let rounds: i64 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(0);
+    let rounds: i64 = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
     let mut rng = Rng { state: 61 };
     let data = build(&mut rng, 500);
     let mut summary = Summary::default();
