@@ -13,6 +13,12 @@ plain loops separately, with a target ratio of at most 1.10.
 
 ## Branch Result
 
+The [final results](2026-12-31-performance-results.md) cover the
+branch at `9205352f`, the broker scheduling checks and the separate
+interpreter trial.
+
+## Earlier Comparison
+
 The [34-program comparison](2026-12-30-native-performance.csv) at
 `33f5a704` measured a median of 0.815 times checked Rust and 0.823
 times release Rust. Aura won 24 and 23 programs respectively. It

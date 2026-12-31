@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-31
 
-## 0.20 Native Performance (in progress)
+## 0.20 Native Performance (complete)
 
 - Target: optimize ordinary Aura programs on `codex/0.20-optimization`
   from the 0.19 source cutoff `d99a2145`. Preserve checked arithmetic,
@@ -12,13 +12,12 @@ Last updated: 2026-12-31
   dictionaries. Borrow string views and append dictionary text directly
   to private joins. The [work note](2026-12-30-native-performance.md)
   records the changes, alternatives and checks.
-- Results: the [34-program run](2026-12-30-native-performance.csv)
-  at `33f5a704` matched all outputs. Median elapsed time was 0.815
-  times checked Rust, 0.823 times release Rust and 0.707 times the
-  cutoff. Aura won 24 and 23 programs against Rust. The largest
-  ratios were 1.730 and 1.894. The generator stayed within 1.10
-  times the plain loop. The run predates literal key writes, local
-  dictionary joins and the private stack change.
+- The [final comparison](2026-12-31-performance-results.md) at
+  `9205352f` matched all outputs. Across 34 programs, Aura took
+  0.850 times checked Rust and 0.838 times release Rust at the
+  median, with 27 and 24 wins. Median time was 0.697 times the
+  cutoff. The largest Rust ratios were 1.839 and 1.736. The
+  generator measured 0.987 times its plain loop in paired runs.
 - Verification: all 44 operation probes matched checked Rust. All
   3,452 compiler tests passed before the dictionary join work.
   Sixteen focused compiler tests, 41 representation tests and
@@ -29,8 +28,10 @@ Last updated: 2026-12-31
   for private stacks that call `is_empty()`. The broader trial slowed
   spreadsheet recalculation and was dropped. All 32 focused compiler
   tests passed.
-- Remaining: verify the final binaries, run the comparison and
-  publish the branch.
+- The interpreter trials and broker scheduling checks are complete.
+  The branch excludes the build-specific dictionary prototype.
+  The report records the scheduling effect and the remaining work
+  needed for a portable dictionary implementation.
 
 ## Remove proved checks by default (in review)
 

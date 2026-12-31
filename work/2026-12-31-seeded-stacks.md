@@ -83,3 +83,35 @@ compare the length with zero. That comparison can already read a scalar list's
 length directly. The broad change added live state without saving
 runtime calls in either program. Keep the existing code for
 populated stacks that use only the length comparison.
+
+## Final Change
+
+At `9205352f` the compiler keeps a populated private stack in
+registers only if it sees `is_empty()`. A test first showed the
+broader build choosing a stack even for a length comparison.
+The final build reproduced the fast traversal binary and the
+original spreadsheet and sorting binaries byte for byte. It also
+matched the original VM and graph binaries. All 50 size checks
+passed again. Both forms of the stack loop matched the interpreter
+at the 36 test inputs and kept all three error diagnostics.
+
+The traversal result applies to the specific stack loop. None
+of the 34 cross-language programs uses that loop. In those sources
+only the two streaming programs call `is_empty()`, once per batch.
+A depth-first traversal with a private stack of node indices is a
+candidate for the same code. Work on other containers would need a
+separate measurement.
+
+The filtered generator and plain loop each returned
+222,221,555,555,888,889 for one million inputs. The generator took
+1.827 ms and the loop took 1.805 ms in separate medians. The median
+paired ratio was 0.987 in 101 pairs, with an interval from 0.950 to
+1.027. Both allocated the same four boxes as the setup run. All
+44 operation probes matched checked Rust.
+
+The 2,079 runtime tests passed. The full compiler run passed 3,452
+tests before the dictionary joins and stack change. Focused runs
+covered those changes. All 41 representation tests and ten
+backtrace tests passed before the stack experiment. Formatting,
+library Clippy with warnings denied and the 12 benchmark harness
+tests passed on the final code.
