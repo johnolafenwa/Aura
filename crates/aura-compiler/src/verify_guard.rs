@@ -53,7 +53,7 @@ pub(crate) fn impl_method_parts(name: &str) -> Option<(&str, &str)> {
 
 /// Whether `function` names a type parameter, or a type lowering left
 /// unknown: its member calls may be decided when the program runs.
-fn is_generic(function: &MirFunction) -> bool {
+pub(crate) fn is_generic(function: &MirFunction) -> bool {
     let types = format!(
         "{:?}{:?}{:?}",
         function.params, function.local_types, function.return_type

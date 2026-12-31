@@ -110,8 +110,35 @@ def main():
     print(Square(side=2).area())  # 4
 ```
 
-The method assumes nothing when the program reaches it in a way that proves
-nothing about the receiver. Those ways are a call on a union value, a call
+A method that is not `public` may be a helper that repairs its object, so its
+proof never assumes the invariants of `self`. It does assume those of the
+objects in fields of `self` that it needs, which are the ones it calls a
+public method of or passes to a function:
+
+```aura
+class Counter:
+    count: int64
+    invariant self.count >= 0
+
+    public def read(self) -> int64:
+        return self.count
+
+
+class Holder:
+    counter: Counter
+
+    def peek(self) -> int64:
+        return self.counter.read()  # proved: `self.counter` keeps its invariant
+```
+
+In exchange, each call of `peek` proves it, and a `mut self` method proves it
+again on return. The method assumes nothing when it, or a function that calls
+it, writes a field of such an object directly. The same is true when it is
+called from module-level code or from a trait implementation method that does
+not assume its class invariant. Make the method `public` there.
+
+A trait implementation method assumes nothing when the program reaches it in
+a way that proves nothing about the receiver. Those ways are a call on a union value, a call
 in a generic function that the verifier could not copy for its type
 arguments, and `Display.display`, which printing calls. When the method
 belongs to an imported module, the function that reaches it this way gets an
@@ -1313,7 +1340,7 @@ relies on it.
 | Feature | What the verifier knows |
 | --- | --- |
 | A comprehension with more than one `for`, and `sum` of a literal list | Nothing about the result. A comprehension with one `for` is modeled: its length and each element. `sum`, and a loop that adds to a total, give bounds from what each item adds, and the exact total of a list of up to 16 items. |
-| `sorted` and `list.sort` with `key=`, or on `str` and `float` elements | The length and the elements, not their order. Plain `int` lists are known to be in order. |
+| `sorted` and `list.sort` with `key=`, `list.sort` with `compare=`, or on `str`, `float` and `Ord` elements | The length and the elements, not their order. Plain `int` lists are known to be in order. |
 | A change to a `dict` value through a borrow, such as `d[k].append(x)` | Nothing about the changed value. Reading, storing, and replacing a value that is a list or an object are modeled, and a value keeps its class invariant. |
 | Bit operations on `int128` and `uint128` | Bounds only. On other widths, `&`, `\|`, `^`, `~`, `<<`, and `>>` are exact. |
 | `str` methods `trim`, `replace`, `to_lower`, `to_upper`, `count`, and the digits of an integer in an f-string | Bounds on the length only. `split`, `find`, indexing, slicing, `strip_prefix`, `strip_suffix`, and `split_once` are exact. |

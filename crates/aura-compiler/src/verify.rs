@@ -43,6 +43,8 @@ mod lints;
 pub use lints::{Lint, LintKind, SpecLints};
 #[path = "verify_members.rs"]
 mod members;
+#[path = "verify_private.rs"]
+mod private;
 #[path = "verify_proof_steps.rs"]
 mod proof_steps;
 #[path = "verify_random.rs"]
@@ -818,6 +820,8 @@ pub(crate) struct VerifyContext<'a> {
     frames: std::cell::OnceCell<frame::Frames<'a>>,
     /// The trait implementation methods that assume their class invariant.
     guards: guard::Guards,
+    /// The private methods that assume the invariants of objects in fields.
+    field_invariants: private::FieldInvariants,
     /// The contract of each local function that states one, as a
     /// declaration, by its module and the position of its `def`.
     local_decls: BTreeMap<(String, usize, usize), Box<FunctionDecl>>,
@@ -1360,8 +1364,17 @@ impl<'a> VerifyContext<'a> {
             field_contracts,
             frames: std::cell::OnceCell::new(),
             guards: guard::Guards::default(),
+            field_invariants: private::FieldInvariants::default(),
         };
         cx.guards = cx.find_guards(program, module);
+        let top_level = module.top_level.as_ref();
+        let (field_invariants, charged) = cx.find_field_invariants(
+            &cx.functions_with_top_level(module),
+            &program.module_name,
+            top_level.map(|function| function.name.as_str()),
+        );
+        cx.field_invariants = field_invariants;
+        cx.guards.charged.extend(charged);
         cx
     }
 
@@ -1392,16 +1405,31 @@ impl<'a> VerifyContext<'a> {
         if candidates.is_empty() {
             return guard::Guards::default();
         }
-        let mut functions = self.functions.clone();
         let top_level = module.top_level.as_ref();
-        functions.extend(top_level.map(|function| (function.name.as_str(), function)));
         guard::guards(
-            &functions,
+            &self.functions_with_top_level(module),
             &candidates,
             &program.module_name,
             top_level.map(|function| function.name.as_str()),
             |function| self.owner_module(function),
         )
+    }
+
+    /// The functions by name, with the module-level code as one of them.
+    fn functions_with_top_level(
+        &self,
+        module: &'a MirModule,
+    ) -> BTreeMap<&'a str, &'a MirFunction> {
+        let mut functions = self.functions.clone();
+        let top_level = module.top_level.as_ref();
+        functions.extend(top_level.map(|function| (function.name.as_str(), function)));
+        functions
+    }
+
+    /// The classes whose objects in fields of its receiver the private
+    /// method `name` assumes to hold their invariants.
+    pub(crate) fn field_invariants(&self, name: &str) -> Option<&BTreeSet<String>> {
+        self.field_invariants.get(name)
     }
 
     pub(crate) fn impl_owner(&self, name: &str) -> Option<&'a str> {

@@ -1393,8 +1393,9 @@ def main():
         assert!(kept.is_proved(), "{kept:#?}");
         assert!(!wrong.is_proved(), "{wrong:#?}");
     }
+}
 
-// ----- Objects inside a value nothing is proved of -----------------------
+// ----- Private methods and objects in fields -----------------------------
 
 const COUNTER: &str = r#"
 class Counter:
@@ -1412,6 +1413,157 @@ class Counter:
     def raw(mut self, n: int64):
         self.count = n
 "#;
+
+#[test]
+fn a_private_method_knows_the_invariant_of_an_object_in_a_field() {
+    assert_proved(&format!(
+        r#"{COUNTER}
+class Box:
+    inner: Counter
+
+    def read_inner(self) -> int64:
+        ensures result >= 0
+        return self.inner.read()
+
+class Holder:
+    counter: Counter
+    box: Box
+
+    def step(mut self) -> int64:
+        requires self.counter.count < 10
+        ensures result >= 0
+        self.counter.bump()
+        return max(self.box.read_inner(), self.counter.read())
+
+    # It names no object of its own, and calls a method that needs one.
+    def outer(mut self) -> int64:
+        ensures result >= 0
+        return self.step() if self.counter.count < 10 else 0
+
+    public def go(mut self) -> int64:
+        return self.outer()
+
+def main() -> int32:
+    mut h = Holder(counter=Counter(count=1), box=Box(inner=Counter(count=2)))
+    print(h.go())
+    print(h.outer())
+    return 0
+"#
+    ));
+}
+
+#[test]
+fn a_call_of_a_private_method_proves_what_it_assumes() {
+    // `h` is broken where it is passed, through a method the program checks
+    // nothing around, so the call is refused and not `peek`.
+    let Some(report) = verify(&format!(
+        r#"{COUNTER}
+def spoil(n: mut int64):
+    n = -3
+
+class Holder:
+    counter: Counter
+
+    def peek(self) -> int64:
+        ensures result >= 0
+        return self.counter.read()
+
+    def wreck(mut self):
+        spoil(self.counter.count)
+
+    public def bad(mut self) -> int64:
+        self.wreck()
+        return self.peek()
+
+def main() -> int32:
+    return 0
+"#
+    )) else {
+        return;
+    };
+    assert_eq!(
+        open_messages(&report),
+        [
+            "class invariant holds for `self.counter` on return: `self.count >= 0`",
+            "class invariant holds for `self.counter` passed to `Holder.peek`: `self.count >= 0`",
+        ],
+        "{report:#?}"
+    );
+}
+
+#[test]
+fn a_private_method_near_a_broken_object_assumes_nothing() {
+    // A caller that writes inside the object, a captured receiver, a
+    // private method of the object itself, and module-level code.
+    let Some(report) = verify(&format!(
+        r#"{COUNTER}
+class Written:
+    counter: Counter
+
+    def peek(self) -> int64:
+        return self.counter.read()
+
+    public def bad(mut self) -> int64:
+        self.counter.count = -5
+        return self.peek()
+
+class Raw:
+    counter: Counter
+
+    def peek(self) -> int64:
+        return self.counter.read()
+
+    public def bad(mut self) -> int64:
+        self.counter.raw(-5)
+        return self.peek()
+
+class Loose:
+    counter: Counter
+
+    def peek(self) -> int64:
+        return self.counter.read()
+
+mut loose = Loose(counter=Counter(count=1))
+loose.counter.count = -5
+print(loose.peek())
+"#
+    )) else {
+        return;
+    };
+    let open = open_messages(&report);
+    let before = "class invariant holds before `Counter.read`, which assumes it: `self.count >= 0`";
+    assert_eq!(
+        open.iter().filter(|message| *message == before).count(),
+        3,
+        "{open:#?}"
+    );
+}
+
+#[test]
+fn a_private_method_may_still_repair_an_object_in_a_field() {
+    assert_proved(&format!(
+        r#"{COUNTER}
+class Holder:
+    counter: Counter
+
+    def repair(mut self):
+        ensures self.counter.count >= 0
+        if self.counter.count < 0:
+            self.counter.count = 0
+        _ = self.counter.read()
+
+    public def reset(mut self, n: int64):
+        self.counter.count = n
+        self.repair()
+
+def main() -> int32:
+    mut h = Holder(counter=Counter(count=1))
+    h.reset(-4)
+    print(h.counter.count)
+    return 0
+"#
+    ));
+}
 
 #[test]
 fn a_function_value_that_takes_objects_inside_a_value_is_not_proved() {
