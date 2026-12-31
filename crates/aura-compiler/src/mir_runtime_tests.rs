@@ -2753,7 +2753,7 @@ fn mir_nested_array_clone_allocation_failure_is_au4005_and_preserves_source() {
     })
     .expect("a copy of a list shares its elements");
     let mut copied = copied;
-    let RvalueOutcome::Value(Value::Vec(copy)) = &mut copied else {
+    let crate::mir_runtime::RvalueOutcome::Value(Value::Vec(copy)) = &mut copied else {
         panic!("expected a list");
     };
     let Value::Array(written) = &mut copy.elements.values_mut()[0] else {
