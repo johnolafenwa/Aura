@@ -28,6 +28,24 @@ Nanoseconds a step:
 | The same with a list | 534 | 10 |
 | A decorated function passed as a value | 493 | 13 |
 
+Over all 200 feature tests, one run each, the median is 3.1 times ordinary Rust
+and 35 tests are above 10 times, with every answer right. The best of the three
+round-two measurements of each test gave 3.3 times and 52 tests. Tests that looked slower
+in that run were built with the compiler from before this work and timed side by
+side. None was slower beyond the noise, and the two that looked closest run
+exactly the same instructions.
+
+## Checks
+
+- All 1,295 `run-pass` programs give the expected output as built programs whose
+  runtime overwrites freed memory. This found one mistake: an empty `__enter__` was
+  put in place of its call, which the validator refuses.
+- The interpreter, the verifier's 543 tests, and all 200 feature tests with proofs
+  on pass.
+- New programs cover decorators with state and effects, `map` and `filter`, returned
+  views, lent boxes under recursion, failures and tasks, and every way out of a loop over
+  a dictionary's list. Failing programs show the call chains they showed before.
+
 ## What Is Left
 
 - `Deque` in an object is still 13 times Rust. `pop_front` can fail, so it stays a

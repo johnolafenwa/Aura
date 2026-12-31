@@ -173,8 +173,9 @@ fn write(function: &mut MirFunction, block: usize, at: usize, map: Map, named: &
     };
     let label = |part: &str| {
         format!(
-            "{}_array_map_{part}_{block}_{at}",
-            function.blocks[block].label
+            "{}_array_map_{part}_{}",
+            function.blocks[block].label,
+            function.blocks.len()
         )
     };
     let [dispatch, body, done] = ["dispatch", "body", "done"].map(label);
