@@ -2880,6 +2880,19 @@ fn direct_host_arg_buffer_reports_metadata_and_storage_contract_violations() {
 }
 
 #[test]
+fn json_preorder_view_ends_at_the_subtree_boundary() {
+    use super::{list_view_of, JSON_TAPE_ACCESS};
+    use crate::json_tape::{JsonNode, JsonTape};
+    let root = JsonNode::root(JsonTape::parse(r#"{"x":[1,{"y":2}],"z":3}"#, 10, 100).unwrap());
+    let child = root.lookup_str("x").unwrap();
+    let (access, data, span, ..) = list_view_of(&child);
+    assert_eq!(access, JSON_TAPE_ACCESS);
+    assert_eq!(Some(data), root.lookup_address("x"));
+    assert_eq!(span, 5);
+    assert_eq!(list_view_of(&root.into_value()).2, 9);
+}
+
+#[test]
 fn direct_json_as_scalar_reads_the_payload_without_a_result_box() {
     fn json_value(variant_name: &str, payloads: Vec<Value>) -> *mut OpaqueValue {
         boxed_value(Value::EnumVariant(EnumVariantValue {
@@ -9952,83 +9965,91 @@ unsafe extern "C-unwind" fn direct_task_waits_while_holding_arguments(
 
 #[test]
 fn native_runtime_direct_root_forced_exit_discards_state_once_but_normal_return_does_not_clean() {
-    let normal_cleanup_count = Arc::new(AtomicUsize::new(0));
-    let normal_cleanup_probe = normal_cleanup_count.clone();
-    let normal = unsafe {
-        super::run_direct_root_task_with_forced_exit_cleanup(direct_root_returns_unit, move || {
-            normal_cleanup_probe.fetch_add(1, Ordering::SeqCst);
-        })
-    };
-    assert_eq!(
-        normal.expect("normal direct root should complete"),
-        Value::Unit
-    );
-    assert_eq!(
-        normal_cleanup_count.load(Ordering::SeqCst),
-        0,
-        "normal root return must unwind its scope and must not run forced cleanup"
-    );
+    for serial in [false, true] {
+        let normal_cleanup_count = Arc::new(AtomicUsize::new(0));
+        let normal_cleanup_probe = normal_cleanup_count.clone();
+        let normal = unsafe {
+            super::run_direct_root_task_with_forced_exit_cleanup(
+                serial,
+                direct_root_returns_unit,
+                move || {
+                    normal_cleanup_probe.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+        };
+        assert_eq!(
+            normal.expect("normal direct root should complete"),
+            Value::Unit
+        );
+        assert_eq!(
+            normal_cleanup_count.load(Ordering::SeqCst),
+            0,
+            "normal root return must unwind its scope and must not run forced cleanup"
+        );
 
-    let external = string_value("owned by a trapping direct root frame");
-    DIRECT_ROOT_TEST_OWNED_VALUE.store(external as usize, Ordering::Release);
-    let forced_cleanup_count = Arc::new(AtomicUsize::new(0));
-    let forced_cleanup_probe = forced_cleanup_count.clone();
-    let failed = unsafe {
-        super::run_direct_root_task_with_forced_exit_cleanup(
-            direct_root_traps_with_owned_value,
-            move || {
-                forced_cleanup_probe.fetch_add(1, Ordering::SeqCst);
-                super::discard_current_direct_task_runtime_state();
-            },
-        )
-    }
-    .expect_err("trapping direct root should fail through the scheduler boundary");
-    assert_eq!(failed.message, "division by zero");
-    assert_eq!(
-        forced_cleanup_count.load(Ordering::SeqCst),
-        1,
-        "a forced direct-root exit must run scheduler-owned cleanup exactly once"
-    );
-    assert_eq!(
+        let external = string_value("owned by a trapping direct root frame");
+        DIRECT_ROOT_TEST_OWNED_VALUE.store(external as usize, Ordering::Release);
+        let forced_cleanup_count = Arc::new(AtomicUsize::new(0));
+        let forced_cleanup_probe = forced_cleanup_count.clone();
+        let failed = unsafe {
+            super::run_direct_root_task_with_forced_exit_cleanup(
+                serial,
+                direct_root_traps_with_owned_value,
+                move || {
+                    forced_cleanup_probe.fetch_add(1, Ordering::SeqCst);
+                    super::discard_current_direct_task_runtime_state();
+                },
+            )
+        }
+        .expect_err("trapping direct root should fail through the scheduler boundary");
+        assert_eq!(failed.message, "division by zero");
+        assert_eq!(
+            forced_cleanup_count.load(Ordering::SeqCst),
+            1,
+            "a forced direct-root exit must run scheduler-owned cleanup exactly once"
+        );
+        assert_eq!(
         unsafe { &*external }.ref_count.load(Ordering::Acquire),
         1,
         "root forced cleanup must release the reference retained by the abandoned generated frame"
     );
-    DIRECT_ROOT_TEST_OWNED_VALUE.store(0, Ordering::Release);
-    unsafe {
-        release_value(external);
-    }
+        DIRECT_ROOT_TEST_OWNED_VALUE.store(0, Ordering::Release);
+        unsafe {
+            release_value(external);
+        }
 
-    let cancelled_external = string_value("owned by a cancelled direct root frame");
-    DIRECT_ROOT_TEST_OWNED_VALUE.store(cancelled_external as usize, Ordering::Release);
-    let cancellation_cleanup_count = Arc::new(AtomicUsize::new(0));
-    let cancellation_cleanup_probe = cancellation_cleanup_count.clone();
-    let cancelled = unsafe {
-        super::run_direct_root_task_with_forced_exit_cleanup(
-            direct_root_cancels_with_owned_value,
-            move || {
-                cancellation_cleanup_probe.fetch_add(1, Ordering::SeqCst);
-                super::discard_current_direct_task_runtime_state();
-            },
-        )
-    }
-    .expect_err("cancelled direct root should exit through the scheduler boundary");
-    assert_eq!(cancelled.message, "root Aura task was cancelled");
-    assert_eq!(
-        cancellation_cleanup_count.load(Ordering::SeqCst),
-        1,
-        "direct-root cancellation must run scheduler-owned cleanup exactly once"
-    );
-    assert_eq!(
-        unsafe { &*cancelled_external }
-            .ref_count
-            .load(Ordering::Acquire),
-        1,
-        "root cancellation cleanup must release the abandoned frame's retained reference"
-    );
-    DIRECT_ROOT_TEST_OWNED_VALUE.store(0, Ordering::Release);
-    unsafe {
-        release_value(cancelled_external);
+        let cancelled_external = string_value("owned by a cancelled direct root frame");
+        DIRECT_ROOT_TEST_OWNED_VALUE.store(cancelled_external as usize, Ordering::Release);
+        let cancellation_cleanup_count = Arc::new(AtomicUsize::new(0));
+        let cancellation_cleanup_probe = cancellation_cleanup_count.clone();
+        let cancelled = unsafe {
+            super::run_direct_root_task_with_forced_exit_cleanup(
+                serial,
+                direct_root_cancels_with_owned_value,
+                move || {
+                    cancellation_cleanup_probe.fetch_add(1, Ordering::SeqCst);
+                    super::discard_current_direct_task_runtime_state();
+                },
+            )
+        }
+        .expect_err("cancelled direct root should exit through the scheduler boundary");
+        assert_eq!(cancelled.message, "root Aura task was cancelled");
+        assert_eq!(
+            cancellation_cleanup_count.load(Ordering::SeqCst),
+            1,
+            "direct-root cancellation must run scheduler-owned cleanup exactly once"
+        );
+        assert_eq!(
+            unsafe { &*cancelled_external }
+                .ref_count
+                .load(Ordering::Acquire),
+            1,
+            "root cancellation cleanup must release the abandoned frame's retained reference"
+        );
+        DIRECT_ROOT_TEST_OWNED_VALUE.store(0, Ordering::Release);
+        unsafe {
+            release_value(cancelled_external);
+        }
     }
 }
 
@@ -14617,6 +14638,9 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
                 super::aura_direct_vec_push_in_place(flags, bool_value(false));
                 super::aura_direct_vec_sort_in_place(flags, 0);
             }
+            "vec-order-short-keys" => {
+                super::aura_direct_vec_key_order(int_vec(&[1, 2]), int_vec(&[1]), 0);
+            }
             "vec-sort-short-keys" => {
                 super::aura_direct_vec_sort_by_keys_in_place(int_vec(&[1, 2]), int_vec(&[1]), 0);
             }
@@ -15789,6 +15813,7 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
         ),
         ("vec-sort-without-order", "cannot order `bool` values"),
         ("vec-sort-short-keys", "1 keys for 2 elements"),
+        ("vec-order-short-keys", "1 keys for 2 elements"),
         (
             "vec-permute-repeated",
             "list sort positions are not a permutation of the list",
@@ -22838,6 +22863,32 @@ fn literal_replace_reads_its_arguments_where_the_program_keeps_them() {
 }
 
 #[test]
+fn formatted_parts_keep_integer_extremes_and_the_first_size_error() {
+    let word = "β\0🍀";
+    let parts = [
+        [i64::MIN as usize, usize::MAX],
+        [word.as_ptr() as usize, word.len()],
+        [0, usize::MAX],
+        [i64::MAX as usize, usize::MAX],
+    ];
+    // SAFETY: all words and their UTF-8 text live through the call.
+    let result = unsafe { super::aura_direct_format_parts(parts.as_ptr(), parts.len()) };
+    assert_eq!(
+        expect_string(result),
+        format!("{}{word}0{}", i64::MIN, i64::MAX)
+    );
+
+    let diagnostic = capture_direct_boundary_diagnostic(|| {
+        let text = "x".repeat(crate::runtime_value::MAX_STRING_BYTES);
+        let parts = [[text.as_ptr() as usize, text.len()], [0, usize::MAX]];
+        // SAFETY: the table and text stay live through the checked addition.
+        unsafe { super::aura_direct_format_parts(parts.as_ptr(), parts.len()) };
+    });
+    assert_eq!(diagnostic.code, "AU4005");
+    assert!(diagnostic.message.contains("allocation limit"));
+}
+
+#[test]
 fn direct_format_builder_reports_the_string_limit_and_format_errors() {
     let builder = super::aura_direct_format_begin("".as_ptr(), 0);
     let filler = "x".repeat(crate::runtime_value::MAX_STRING_BYTES);
@@ -23955,11 +24006,11 @@ unsafe extern "C-unwind" fn coverage_native_runtime_root_trap(
 #[test]
 fn coverage_native_runtime_root_wrapper_runs_normal_and_forced_cleanup_paths() {
     assert_eq!(
-        super::run_direct_root_task(direct_root_returns_unit)
+        super::run_direct_root_task(direct_root_returns_unit, false)
             .expect("the direct root wrapper must preserve a normal unit return"),
         Value::Unit
     );
-    let diagnostic = super::run_direct_root_task(coverage_native_runtime_root_trap)
+    let diagnostic = super::run_direct_root_task(coverage_native_runtime_root_trap, false)
         .expect_err("a trapped direct root must return its structured diagnostic");
     assert_eq!(diagnostic.code, "AU4004");
     assert_eq!(diagnostic.message, "division by zero");
@@ -24942,6 +24993,25 @@ fn direct_runtime_type_patterns_decode_and_match_callable_and_view_contracts() {
 
 #[test]
 fn direct_root_entry_runs_thunks_in_process_and_reports_return_kinds() {
+    // Returning from an executable frees its process-wide frozen values.
+    // Another test can still be using a unit variant in the parent.
+    const HELPER: &str = "direct-root-entry";
+    if std::env::var("AURA_DIRECT_RUNTIME_HELPER").as_deref() != Ok(HELPER) {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("native_runtime::tests::direct_root_entry_runs_thunks_in_process_and_reports_return_kinds")
+            .arg("--nocapture")
+            .env("AURA_DIRECT_RUNTIME_HELPER", HELPER)
+            .env_remove("AURA_WORKERS")
+            .output()
+            .expect("isolated root entry test should run");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     unsafe extern "C-unwind" fn root_returns_seven(
         _args: *const i64,
         _arg_count: usize,
@@ -24961,20 +25031,25 @@ fn direct_root_entry_runs_thunks_in_process_and_reports_return_kinds() {
         super::runtime_error("root trap")
     }
 
-    assert_eq!(
-        unsafe { super::aura_direct_run_root(root_returns_seven as *const () as usize as i64) },
-        7
-    );
-    assert_eq!(
-        unsafe { super::aura_direct_run_root(root_returns_unit as *const () as usize as i64) },
-        0
-    );
-    assert_eq!(
-        capture_direct_boundary_error_message(|| unsafe {
-            super::aura_direct_run_root(root_traps as *const () as usize as i64);
-        }),
-        "root trap"
-    );
+    for run in [
+        super::aura_direct_run_root,
+        super::aura_direct_run_serial_root,
+    ] {
+        assert_eq!(
+            unsafe { run(root_returns_seven as *const () as usize as i64) },
+            7
+        );
+        assert_eq!(
+            unsafe { run(root_returns_unit as *const () as usize as i64) },
+            0
+        );
+        assert_eq!(
+            capture_direct_boundary_error_message(move || unsafe {
+                run(root_traps as *const () as usize as i64);
+            }),
+            "root trap"
+        );
+    }
 }
 
 #[test]
@@ -28168,9 +28243,10 @@ fn a_literal_list_cell_makes_one_frozen_list_with_its_str_view() {
             assert_eq!(*vector.element_type, Type::named("str"));
             assert_eq!(vector.elements.len(), 3);
             assert_eq!(
-                vector.elements.value_at(2),
-                Some(&Value::String("yz".into()))
+                vector.elements.form(),
+                crate::list_elements::ListForm::Texts
             );
+            assert_eq!(vector.elements.text_at(2).unwrap().as_str(), "yz");
         }
         other => panic!("expected a list, found {other:?}"),
     }
@@ -29307,7 +29383,140 @@ fn a_freed_scalar_list_is_the_next_empty_list_of_its_type() {
 }
 
 #[test]
-fn a_list_of_texts_freed_last_is_not_kept_as_the_spare() {
+fn a_scalar_list_released_with_its_field_can_offer_its_storage_again() {
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let name = super::canonical_runtime_type_name(&Type::Named(
+                "list".to_string(),
+                vec![Type::named("int64")],
+            ));
+            let empty = || super::aura_direct_vec_empty_tagged(&cell, name.as_ptr(), name.len());
+            let first = empty();
+            super::aura_direct_vec_push_scalar(first, 42, super::DirectScalarKind::Int64 as i64);
+            let capacity = list_view_capacity(first);
+            assert!(capacity > 0);
+            let buffer = unsafe { &*first }.list_elements.get();
+            drop(unsafe { super::adopt_field_box(first) });
+            let second = empty();
+            assert_eq!(list_view_capacity(second), capacity);
+            assert_eq!(unsafe { &*second }.list_elements.get(), buffer);
+            assert_eq!(list_view_len(second), 0);
+            assert!(append_like_generated_code(
+                second,
+                73,
+                super::DirectListAccess::Int64
+            ));
+            assert_eq!(super::aura_direct_vec_len(second), 1);
+            unsafe { super::aura_direct_release_last_owned_value(second) };
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
+fn spare_text_storage_can_return_from_a_field_but_not_a_shared_or_linked_box() {
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let name = super::canonical_runtime_type_name(&Type::Named(
+                "list".to_string(),
+                vec![Type::named("str")],
+            ));
+            let empty = || super::aura_direct_vec_empty_tagged(&cell, name.as_ptr(), name.len());
+            let append = |list| super::aura_direct_vec_push_str_view(list, "word".as_ptr(), 4);
+            let entries =
+                || super::with_direct_task_runtime_state(|state| state.owned_values().entries());
+            let list = empty();
+            append(list);
+            let buffer = super::with_vector(list, |v| v.elements.as_ptr());
+            // The containing object has the last reference to this field.
+            let field = unsafe { super::adopt_field_box(list) };
+            assert!(entries().is_empty());
+            drop(field);
+            let reused = empty();
+            assert_eq!(super::with_vector(reused, |v| v.elements.as_ptr()), buffer);
+            assert_eq!(list_view_len(reused), 0);
+            assert_eq!(entries().len(), 1);
+            append(reused);
+            // A box still on the task's ledger must take its normal drop.
+            unsafe { super::release_untracked_value(reused) };
+            assert!(entries().is_empty());
+            assert!(super::SPARE_LIST.with(|s| s.2.get().is_null()));
+            let shared = empty();
+            append(shared);
+            unsafe {
+                super::share_direct_value(shared);
+                super::aura_direct_release_last_owned_value(shared);
+            }
+            assert!(super::SPARE_LIST.with(|s| s.2.get().is_null()));
+            let large = empty();
+            for _ in 0..257 {
+                append(large);
+            }
+            drop(unsafe { super::adopt_field_box(large) });
+            assert!(super::SPARE_LIST.with(|s| s.2.get().is_null()));
+            assert!(entries().is_empty());
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
+fn short_text_lists_reuse_the_buffer_only_after_the_last_reader() {
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let name = super::canonical_runtime_type_name(&Type::Named(
+                "list".to_string(),
+                vec![Type::named("str")],
+            ));
+            let empty = || super::aura_direct_vec_empty_tagged(&cell, name.as_ptr(), name.len());
+            let storage = |list| super::with_vector(list, |v| v.elements.as_ptr());
+            let append = |list, text: &str| {
+                super::aura_direct_vec_push_str_view(list, text.as_ptr(), text.len());
+            };
+            let entries =
+                || super::with_direct_task_runtime_state(|state| state.owned_values().entries());
+            let first = empty();
+            append(first, "enough bytes for this text to own a heap allocation");
+            append(first, "é");
+            let allocation = storage(first);
+            // Borrowed text pointers must not survive reuse.
+            unsafe { &*first }.make_str_view();
+            assert_eq!(list_view_access(first), super::DirectListAccess::Str as u32);
+            unsafe { super::aura_direct_release_last_owned_value(first) };
+            assert!(entries().is_empty());
+            let second = empty();
+            assert_eq!(storage(second), allocation);
+            assert_eq!(second, first);
+            assert_eq!(list_view_len(second), 0);
+            assert_eq!(list_view_capacity(second), 0);
+            assert_eq!(
+                list_view_access(second),
+                crate::list_elements::ListForm::Values.access()
+            );
+            super::with_vector(second, |v| assert!(v.str_view.is_empty()));
+            append(second, "new");
+            assert_eq!(storage(second), allocation);
+            let snapshot = super::with_vector(second, |v| v.elements.clone());
+            unsafe { super::aura_direct_release_last_owned_value(second) };
+            let third = empty();
+            append(third, "third");
+            assert_ne!(storage(third), allocation);
+            assert!(matches!(snapshot.at(0).as_ref(), Value::String(t) if t.as_str()=="new"));
+            unsafe { super::aura_direct_release_last_owned_value(third) };
+            assert!(entries().is_empty());
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
+fn a_list_of_texts_freed_last_does_not_replace_a_scalar_spare() {
     let result = run_lightweight_root_task(move || {
         super::with_direct_task_runtime_scope(|| {
             let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
@@ -30349,6 +30558,17 @@ fn direct_str_membership_agrees_with_boxed_membership() {
 
 #[test]
 fn direct_view_keyed_writes_agree_with_boxed_writes() {
+    // Generic and specialized writes can choose different storage.
+    // Compare the actual type tags, keys and values in insertion order.
+    let contents = |map| {
+        super::with_map(map, |m| {
+            (
+                m.key_type.clone(),
+                m.value_type.clone(),
+                m.entries.iter().cloned().collect::<Vec<_>>(),
+            )
+        })
+    };
     let (viewed, boxed) = (
         super::aura_direct_map_empty(),
         super::aura_direct_map_empty(),
@@ -30370,7 +30590,7 @@ fn direct_view_keyed_writes_agree_with_boxed_writes() {
             );
         }
         super::aura_direct_map_set_index_int64(boxed, string_value(key), value);
-        assert_eq!(value_debug(viewed), value_debug(boxed), "storing `{key}`");
+        assert_eq!(contents(viewed), contents(boxed), "storing `{key}`");
     }
     assert_eq!(super::aura_direct_map_len(viewed), 12);
 
@@ -30393,7 +30613,7 @@ fn direct_view_keyed_writes_agree_with_boxed_writes() {
         assert!(super::aura_direct_map_discard_view(viewed, key.as_ptr(), key.len()).is_null());
         assert!(super::aura_direct_map_discard(boxed, string_value(key)).is_null());
     }
-    assert_eq!(value_debug(viewed), value_debug(boxed));
+    assert_eq!(contents(viewed), contents(boxed));
 
     for key in ["ключ1", "ключ0", "missing"] {
         let by_view = super::aura_direct_map_probe_slot_view(viewed, key.as_ptr(), key.len(), 1);
@@ -31215,7 +31435,7 @@ fn direct_empty_tagged_lists_start_in_their_element_form() {
         ("uint32", ListForm::Uint32),
         ("uint64", ListForm::Uint64),
         ("float32", ListForm::Float32),
-        ("str", ListForm::Values),
+        ("str", ListForm::Texts),
     ] {
         let elements = super::empty_elements_for(&Type::named(element));
         assert!(elements.is_empty());
@@ -32821,6 +33041,90 @@ fn literal_affix_tests_agree_whether_the_text_is_confined_shared_or_frozen() {
 }
 
 #[test]
+fn temporary_string_chains_borrow_only_storage_that_fits() {
+    for len in 0..=96 {
+        let head = if len >= 3 { "猫" } else { "" };
+        let tail = "w".repeat(len - head.len());
+        let parts = [head, "", tail.as_str()];
+        let mut words = parts.map(|part| [part.as_ptr() as usize, part.len()]);
+        let mut scratch = [0x7b; 66];
+        // SAFETY: the pairs outlive the call, and the middle 64 bytes
+        // are exclusively available to the operation.
+        let owner = unsafe {
+            super::aura_direct_concat_str_parts_view(
+                words.as_mut_ptr().cast(),
+                parts.len(),
+                3,
+                7,
+                scratch.as_mut_ptr().add(1),
+                64,
+            )
+        };
+        let [ptr, size] = words[0];
+        assert_eq!(size, len);
+        assert_eq!(owner.is_null(), len <= 64);
+        if owner.is_null() {
+            assert_eq!(ptr, scratch[1..].as_ptr() as usize);
+        } else {
+            assert_placed_text_view(owner, &parts.concat());
+        }
+        // SAFETY: both possible owners live until after the check.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, size) };
+        assert_eq!(bytes, parts.concat().as_bytes());
+        if !owner.is_null() {
+            unsafe { release_value(owner) };
+        }
+        assert_eq!(scratch[0], 0x7b);
+        assert_eq!(scratch[65], 0x7b);
+    }
+    let error = capture_direct_boundary_error_message(|| {
+        let raw = "é".as_bytes();
+        let mut parts = [[raw.as_ptr() as usize, 1], [raw[1..].as_ptr() as usize, 1]];
+        let mut scratch = [0; 4];
+        // SAFETY: both halves are readable, but neither is valid UTF-8.
+        unsafe {
+            super::aura_direct_concat_str_parts_view(
+                parts.as_mut_ptr().cast(),
+                parts.len(),
+                3,
+                7,
+                scratch.as_mut_ptr(),
+                scratch.len(),
+            )
+        };
+    });
+    assert!(error.contains("invalid UTF-8"), "{error}");
+}
+
+#[test]
+fn a_chain_of_short_strings_keeps_its_bytes_in_the_result_box() {
+    use crate::text::INLINE_CAPACITY;
+    for size in 0..=INLINE_CAPACITY + 1 {
+        let prefix = if size >= 4 { "🦋" } else { "" };
+        let tail = "x".repeat(size - prefix.len());
+        let (left, right) = tail.split_at(tail.len() / 2);
+        let parts = [prefix, left, "", right];
+        let words = parts.map(|part| [part.as_ptr() as usize, part.len()]);
+        let boxed = super::aura_direct_concat_str_parts(words.as_ptr().cast(), parts.len(), 2, 6);
+        assert_placed_text_view(boxed, &parts.concat());
+        // SAFETY: our reference keeps the result and its bytes live.
+        let ptr = unsafe { (*boxed).list_elements.get() };
+        let start = boxed as usize;
+        let inline = (start..start + std::mem::size_of::<OpaqueValue>()).contains(&ptr);
+        unsafe { release_value(boxed) };
+        assert_eq!(inline, size <= INLINE_CAPACITY, "length {size}");
+    }
+    // Joining the bytes would give a valid character. Each input
+    // must still be valid UTF-8 on its own.
+    let error = capture_direct_boundary_error_message(|| {
+        let raw = "é".as_bytes();
+        let parts = [[raw.as_ptr() as usize, 1], [raw[1..].as_ptr() as usize, 1]];
+        super::aura_direct_concat_str_parts(parts.as_ptr().cast(), parts.len(), 2, 6);
+    });
+    assert!(error.contains("invalid UTF-8"), "{error}");
+}
+
+#[test]
 fn literal_affix_tests_and_str_element_copies_read_text_in_place() {
     let word = string_value("hello,");
     for (part, kind, expected) in [
@@ -33176,12 +33480,18 @@ fn a_split_of_words_gives_the_parts_a_split_of_the_box_gives() {
             separator.as_ptr(),
             separator.len(),
         );
-        let boxed = super::aura_direct_string_split_literal(
-            string_value(text),
-            separator.as_ptr(),
-            separator.len(),
-        );
+        let source = string_value(text);
+        let boxed =
+            super::aura_direct_string_split_literal(source, separator.as_ptr(), separator.len());
         let (parts, boxed) = unsafe { (take_value(parts), take_value(boxed)) };
+        unsafe { release_value(source) };
+        for value in [&parts, &boxed] {
+            let Value::Vec(vector) = value else { panic!() };
+            assert_eq!(
+                vector.elements.form(),
+                crate::list_elements::ListForm::Texts
+            );
+        }
         assert_eq!(parts, boxed);
         parts
     };
@@ -33313,12 +33623,9 @@ fn one_byte_replace_count_and_split_match_the_substring_search() {
         );
         let parts: Vec<String> = super::split_text(&Text::from(text), from)
             .into_iter()
-            .map(|part| match part {
-                Value::String(part) => {
-                    assert_eq!(part.is_ascii(), part.as_str().is_ascii(), "{text}");
-                    part.as_str().to_owned()
-                }
-                other => panic!("{other:?}"),
+            .map(|part| {
+                assert_eq!(part.is_ascii(), part.as_str().is_ascii(), "{text}");
+                part.into_string()
             })
             .collect();
         assert_eq!(parts, text.split(from).collect::<Vec<_>>(), "{text}");
@@ -33928,7 +34235,7 @@ fn direct_regex_helpers_search_with_a_pattern_number() {
     assert_eq!(super::aura_direct_regex_scalar(number, text, 1), 2);
     assert_eq!(super::aura_direct_regex_scalar(number, name, 2), 1);
     assert_eq!(super::aura_direct_regex_scalar(number, text, 2), -1);
-    for operation in 0..5 {
+    for operation in 0..super::DIRECT_REGEX_SEARCHES.len() as i64 {
         let found = super::aura_direct_regex_search(number, text, operation);
         let direct = unsafe { take_value(found) };
         let builtin = super::DIRECT_REGEX_SEARCHES[operation as usize];
@@ -34015,6 +34322,7 @@ fn every_regex_search_entry_reads_borrowed_handles() {
         ("regex::__aura_captures", &["a12b3"][..]),
         ("regex::__aura_group_index", &["digits"][..]),
         ("regex::__aura_split", &["a12b3"][..]),
+        ("regex::__aura_split_lengths", &["a12b3"][..]),
         ("regex::__aura_replace", &["a12b3", "#"][..]),
         ("regex::__aura_replace_all", &["a12b3", "#"][..]),
     ] {
@@ -36117,9 +36425,9 @@ fn appending_a_text_read_in_place_copies_it_into_the_list() {
     super::aura_direct_vec_push_str_view(vec, long.as_ptr(), long.len());
     super::aura_direct_vec_push_str_view(vec, "é".as_ptr(), "é".len());
     // The text may lie in the list it is appended to.
-    let (ptr, len) = super::with_vector(vec, |vector| match vector.elements.at(1).as_ref() {
-        Value::String(text) => (text.as_str().as_ptr(), text.as_str().len()),
-        other => panic!("expected a string, found {other:?}"),
+    let (ptr, len) = super::with_vector(vec, |vector| {
+        let text = vector.elements.text_at(1).unwrap();
+        (text.as_ptr(), text.len())
     });
     super::aura_direct_vec_push_str_view(vec, ptr, len);
     let texts = super::with_vector(vec, |vector| {
@@ -37211,11 +37519,10 @@ fn a_str_joins_a_confined_list_of_values_where_its_storage_lies() {
             }
             // A copy from words, which may lie in the list itself, and a
             // literal take the same path.
-            let (ptr, len) =
-                super::with_vector(list, |vector| match vector.elements.at(1).as_ref() {
-                    Value::String(text) => (text.as_str().as_ptr(), text.as_str().len()),
-                    other => panic!("expected a string, found {other:?}"),
-                });
+            let (ptr, len) = super::with_vector(list, |vector| {
+                let text = vector.elements.text_at(1).unwrap();
+                (text.as_ptr(), text.len())
+            });
             super::aura_direct_vec_push_str_view(list, ptr, len);
             expected.push("w1".to_string());
             super::aura_direct_vec_push_str_literal(list, "é".as_ptr(), "é".len());
@@ -37596,4 +37903,1785 @@ fn file_seek_tell_and_truncate_track_the_program_position() {
     expect_unit(super::aura_direct_file_close(reader));
     unsafe { release_value(reader) };
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn native_scalar_fill_checks_shape_length_and_unshared_storage() {
+    let mut lists = Vec::new();
+    for (element, kind, bits) in [
+        ("int64", 0, -7),
+        ("float64", 1, 1.25f64.to_bits() as i64),
+        ("bool", 2, 1),
+        ("int8", 3, -5),
+        ("int16", 4, -10),
+        ("int32", 5, -12),
+        ("uint8", 6, 255),
+        ("uint16", 7, 60_000),
+        ("uint32", 8, 7),
+        ("uint64", 9, -1),
+        ("float32", 10, 1.5f64.to_bits() as i64),
+    ] {
+        let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        let ty = Type::Named("list".to_owned(), vec![Type::named(element)]);
+        let tag = super::canonical_runtime_type_name(&ty);
+        let list = super::aura_direct_vec_empty_tagged(&cell, tag.as_ptr(), tag.len());
+        for count in [-4, 0, i64::MAX] {
+            assert_eq!(
+                super::aura_direct_vec_fill_scalar(list, bits, kind, count),
+                0
+            );
+        }
+        assert_eq!(
+            super::aura_direct_vec_fill_scalar(list, bits, (kind + 1) % 11, 8),
+            0
+        );
+        assert_eq!(list_view_len(list), 0);
+        assert_eq!(super::aura_direct_vec_fill_scalar(list, bits, kind, 65), 65);
+        assert_eq!(super::aura_direct_vec_fill_scalar(list, bits, kind, 35), 35);
+        assert_eq!(list_view_len(list), 100);
+        for index in [0, 3, 64, 65, 99] {
+            assert_eq!(
+                super::aura_direct_vec_index_scalar(list, index, kind),
+                bits,
+                "{element}"
+            );
+        }
+        super::aura_direct_vec_push_scalar(list, bits, kind);
+        assert_eq!(list_view_len(list), 101);
+        lists.push(list);
+    }
+    assert_eq!(
+        super::aura_direct_vec_fill_scalar(std::ptr::null_mut(), 0, 0, 10),
+        0
+    );
+    let locked = super::aura_direct_vec_empty();
+    unsafe { super::share_direct_value(locked) };
+    assert_eq!(super::aura_direct_vec_fill_scalar(locked, 0, 0, 512), 0);
+    lists.push(locked);
+    for list in lists {
+        unsafe { release_value(list) };
+    }
+}
+
+#[test]
+fn formatted_integer_views_write_only_the_decimal_digits() {
+    // Cover every position of a zero in the fast pairs, both sides of
+    // each width transition, the signed limits, and the wide fallback.
+    for value in (-10001..=10001).chain([i64::MIN, i64::MAX, 123456789012345]) {
+        let mut bytes = [0xff; 22];
+        // SAFETY: the twenty bytes following the first guard are writable.
+        let len = unsafe { super::write_decimal_view(bytes[1..].as_mut_ptr(), value) };
+        let expected = value.to_string();
+        assert_eq!(&bytes[1..1 + len], expected.as_bytes());
+        assert_eq!(bytes[0], 0xff);
+        assert!(bytes[1 + len..].iter().all(|&b| b == 0xff));
+    }
+}
+
+#[test]
+fn formatted_integer_views_fit_the_callers_buffer() {
+    for prefix in ["", "clé:", "0123456789ab", "x\0β"] {
+        for value in [0, -1, 9, 10, -100, i64::MIN, i64::MAX] {
+            let mut bytes = [0xff; 34];
+            // SAFETY: a live prefix of at most twelve bytes and 32 writable bytes.
+            let len = unsafe {
+                super::aura_direct_format_view_i64(
+                    bytes[1..].as_mut_ptr(),
+                    prefix.as_ptr(),
+                    prefix.len(),
+                    value,
+                )
+            };
+            let expected = format!("{prefix}{value}");
+            assert_eq!(&bytes[1..1 + len], expected.as_bytes());
+            assert_eq!(bytes[0], 0xff);
+            assert!(bytes[1 + len..].iter().all(|&b| b == 0xff));
+        }
+    }
+}
+
+#[test]
+fn repeated_float_steps_only_borrow_writable_disjoint_storage_for_updates() {
+    let tag = super::canonical_runtime_type_name(&Type::Named(
+        "list".to_string(),
+        vec![Type::named("float64")],
+    ));
+    let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    let list = super::aura_direct_vec_empty_tagged(&cell, tag.as_ptr(), tag.len());
+    let window = |boxed, required, write| {
+        // SAFETY: the caller passes null or a live box under the test's control.
+        unsafe { super::aura_direct_vec_float64_window(boxed, required, write) }
+    };
+    assert_eq!(window(std::ptr::null_mut(), 1, 1), 0);
+    assert_eq!(window(list, 1, 0), 0);
+    let bits = 1.5f64.to_bits() as i64;
+    assert_eq!(super::aura_direct_vec_fill_scalar(list, bits, 1, 4), 4);
+    assert_ne!(window(list, 4, 1), 0);
+    assert_eq!(window(list, 4, 0), window(list, 4, 1));
+    for n in [-1, 0, 5, i64::MAX] {
+        assert_eq!(window(list, n, 1), 0);
+    }
+    let held = unsafe { super::with_value(list, Clone::clone) };
+    assert_eq!(window(list, 4, 1), 0);
+    assert_ne!(window(list, 4, 0), 0);
+    drop(held);
+    let wrong = boxed_value(Value::Bool(true));
+    assert_eq!(window(wrong, 1, 0), 0);
+    unsafe { super::share_direct_value(list) };
+    assert_eq!(window(list, 1, 0), 0);
+    unsafe {
+        release_value(list);
+        release_value(wrong);
+    }
+}
+
+#[test]
+fn int64_grid_requires_checked_dimensions_values_and_separate_writable_storage() {
+    let tag =
+        super::canonical_runtime_type_name(&Type::Named("list".into(), vec![Type::named("int64")]));
+    let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    let numbers = |bits, n| {
+        let list = super::aura_direct_vec_empty_tagged(&cell, tag.as_ptr(), tag.len());
+        assert_eq!(super::aura_direct_vec_fill_scalar(list, bits, 0, n), n);
+        list
+    };
+    let check = |src, dst, n| {
+        // SAFETY: these are live boxes under the test's control or null.
+        unsafe { super::aura_direct_vec_int64_grid(src, dst, n) }
+    };
+    let src = numbers(65535, 9);
+    let dst = numbers(-1, 9);
+    let short = numbers(0, 8);
+    let wrong = boxed_value(Value::Bool(true));
+    assert_eq!(check(src, dst, 3), 1);
+    assert_eq!(check(src, src, 3), 0);
+    assert_eq!(check(dst, src, 3), 0);
+    for n in [i64::MIN, -3, 0, 1, 2, 4, i64::MAX] {
+        assert_eq!(check(src, dst, n), 0);
+    }
+    for bad in [std::ptr::null_mut(), wrong, short] {
+        assert_eq!(check(bad, dst, 3), 0);
+        assert_eq!(check(src, bad, 3), 0);
+    }
+    let high = numbers(0, 8);
+    super::aura_direct_vec_push_scalar(high, 65536, 0);
+    assert_eq!(check(high, dst, 3), 0);
+    let saved = unsafe { super::with_value(dst, Clone::clone) };
+    assert_eq!(check(src, dst, 3), 0);
+    drop(saved);
+    assert_eq!(super::aura_direct_vec_index_scalar(dst, 8, 0), -1);
+    unsafe { super::share_direct_value(src) };
+    assert_eq!(check(src, high, 3), 0);
+    for list in [src, dst, short, wrong, high] {
+        unsafe { release_value(list) };
+    }
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn native_read_headers_fit_in_the_first_32_bytes() {
+    let list = super::direct_list_layout();
+    let owner = super::direct_ownership_layout();
+    for (offset, width) in [
+        (list.elements_offset, 8),
+        (list.len_offset, 8),
+        (list.access_offset, 4),
+        (owner.shape_tag_offset, 8),
+    ] {
+        assert!(offset >= 0 && offset + width <= 32, "{offset} + {width}");
+    }
+    assert_eq!(std::mem::offset_of!(OpaqueValue, value), 32);
+}
+
+#[test]
+fn nested_scalar_reads_rebuild_row_views_and_decline_shared_or_small_lists() {
+    use super::{aura_direct_vec_row_views, DirectListAccess};
+    let list_of = |element: Type| Type::Named("list".to_string(), vec![element]);
+    let outer_cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    let inner_cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    let inner_type = super::canonical_runtime_type_name(&list_of(Type::named("int64")));
+    let outer_type = super::canonical_runtime_type_name(&list_of(list_of(Type::named("int64"))));
+    let outer =
+        super::aura_direct_vec_empty_tagged(&outer_cell, outer_type.as_ptr(), outer_type.len());
+    let project = |v| unsafe { aura_direct_vec_row_views(v, DirectListAccess::Int64 as i64) };
+    assert!(project(std::ptr::null_mut()).is_null());
+    assert!(project(outer).is_null());
+    let mut boxes = Vec::new();
+    for i in 0..256 {
+        let row =
+            super::aura_direct_vec_empty_tagged(&inner_cell, inner_type.as_ptr(), inner_type.len());
+        if i != 0 {
+            super::aura_direct_vec_push_in_place(row, super::aura_direct_box_i64(i));
+        }
+        super::aura_direct_vec_push_in_place(outer, row);
+        boxes.push(row);
+        if i == 3 {
+            assert!(project(outer).is_null());
+        }
+    }
+    let read = |i: usize| {
+        let views = project(outer);
+        assert!(!views.is_null());
+        let view = unsafe { &*views.add(i) };
+        assert_eq!(view.len, list_view_len(boxes[i]));
+        if view.len != 0 {
+            assert_eq!(unsafe { *(view.ptr as *const i64) }, i as i64);
+        }
+    };
+    read(0);
+    read(200);
+    assert!(unsafe { aura_direct_vec_row_views(outer, DirectListAccess::Bool as i64) }.is_null());
+    super::aura_direct_vec_push_in_place(boxes[200], super::aura_direct_box_i64(3));
+    read(200);
+    unsafe { super::share_direct_value(boxes[200]) };
+    assert!(project(outer).is_null());
+    unsafe { super::share_direct_value(outer) };
+    assert!(project(outer).is_null());
+    unsafe { release_value(outer) };
+}
+
+#[test]
+fn byte_text_view_requires_confined_valid_utf8_in_range() {
+    let bytes = byte_list("héllo");
+    let view = |start, end| unsafe { super::aura_direct_byte_text_view(bytes, start, end) };
+    assert_eq!(
+        unsafe { std::slice::from_raw_parts(view(1, 3), 2) },
+        "é".as_bytes()
+    );
+    assert!(!view(6, 6).is_null());
+    for (start, end) in [(1, 2), (2, 3), (-1, 6), (1, 7), (2, 1), (0, i64::MAX)] {
+        assert!(view(start, end).is_null());
+    }
+    unsafe {
+        super::share_direct_value(bytes);
+        assert!(view(0, 6).is_null());
+        release_value(bytes);
+        assert!(super::aura_direct_byte_text_view(std::ptr::null_mut(), 0, 0).is_null());
+    }
+}
+
+#[test]
+fn inline_slots_accept_frozen_text_keys_but_require_a_confined_map() {
+    let map = super::aura_direct_map_empty();
+    expect_lookup_missing(super::aura_direct_map_set_in_place(
+        map,
+        string_value("x"),
+        int_value(9),
+    ));
+    let frozen = string_value("x");
+    let shared = string_value("x");
+    unsafe {
+        super::freeze_direct_value(frozen);
+        super::share_direct_value(shared);
+        for write in [false, true] {
+            assert!(super::confined_inline_slot(map, shared, write).is_none());
+            let slot = super::confined_inline_slot(map, frozen, write).unwrap();
+            assert_eq!(super::aura_direct_value_slot_int64(slot), 9);
+        }
+        super::share_direct_value(map);
+        for write in [false, true] {
+            assert!(super::confined_inline_slot(map, frozen, write).is_none());
+        }
+        release_value(map);
+        release_value(shared);
+        super::free_frozen_direct_value(frozen);
+    }
+}
+
+#[test]
+fn forwarded_joins_store_the_separator_and_keep_normal_list_calls_working() {
+    let builder = super::aura_direct_join_buffer_begin("•".as_ptr(), 3);
+    let view = |target, part: &str| {
+        super::aura_direct_join_buffer_push(
+            target,
+            std::ptr::null_mut(),
+            part.as_ptr(),
+            part.len(),
+        );
+    };
+    let moved = |target, part: &str| {
+        super::aura_direct_join_buffer_push(target, string_value(part), std::ptr::null(), 0);
+    };
+    view(builder, "");
+    moved(builder, "α");
+    view(builder, "");
+    moved(builder, "tail");
+    assert_eq!(
+        expect_string(super::aura_direct_join_buffer_finish(builder)),
+        "•α••tail"
+    );
+    let empty = super::aura_direct_join_buffer_begin("---".as_ptr(), 3);
+    assert_eq!(
+        expect_string(super::aura_direct_join_buffer_finish(empty)),
+        ""
+    );
+
+    // A helper can be reached with a real list from a different call.
+    for shared in [false, true] {
+        let list = string_vec(&["head"]);
+        if shared {
+            unsafe { super::share_direct_value(list) };
+        }
+        moved(list, "β");
+        view(list, "♥");
+        assert_eq!(
+            direct_text_list(unsafe { super::consume_value(list) }),
+            ["head", "β", "♥"]
+        );
+    }
+}
+
+#[test]
+fn forwarded_joins_report_an_overflow_only_when_finished() {
+    let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reached = ready.clone();
+    let diagnostic = capture_direct_boundary_diagnostic(move || {
+        let large = "z".repeat(crate::runtime_value::MAX_STRING_BYTES / 2);
+        for discard in [true, false] {
+            let builder = super::aura_direct_join_buffer_begin(",".as_ptr(), 1);
+            for part in [large.as_str(), large.as_str(), "still evaluated"] {
+                super::aura_direct_join_buffer_push(
+                    builder,
+                    std::ptr::null_mut(),
+                    part.as_ptr(),
+                    part.len(),
+                );
+            }
+            if discard {
+                unsafe { release_value(builder) };
+            } else {
+                reached.store(true, std::sync::atomic::Ordering::Relaxed);
+                super::aura_direct_join_buffer_finish(builder);
+            }
+        }
+    });
+    assert!(ready.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(diagnostic.code, "AU4005");
+    assert!(diagnostic.message.contains("allocation limit"));
+}
+
+#[test]
+fn formatted_join_parts_keep_the_first_error_and_the_stack_boundary() {
+    for size in (super::FORMAT_STACK - 21)..=(super::FORMAT_STACK + 1) {
+        let text = "x".repeat(size);
+        let parts = [
+            [text.as_ptr() as usize, text.len()],
+            [i64::MIN as usize, usize::MAX],
+            [0, 0],
+        ];
+        let builder = super::aura_direct_format_begin("".as_ptr(), 0);
+        let sep = "•";
+        let mut state = 0;
+        for _ in 0..2 {
+            // SAFETY: each input outlives the call and the builder is private.
+            state = unsafe {
+                super::aura_direct_join_push_parts(
+                    builder,
+                    state,
+                    sep.as_ptr(),
+                    sep.len(),
+                    parts.as_ptr(),
+                    parts.len(),
+                )
+            };
+        }
+        let item = format!("{text}{}", i64::MIN);
+        let result = super::aura_direct_join_finish(builder, state);
+        assert_eq!(expect_string(result), format!("{item}{sep}{item}"));
+    }
+
+    // A previous deferred join error must not hide a later failure
+    // to evaluate an input, even on an early return before the join.
+    let diagnostic = capture_direct_boundary_diagnostic(|| {
+        let builder = super::aura_direct_format_begin("".as_ptr(), 0);
+        let text = "z".repeat(crate::runtime_value::MAX_STRING_BYTES);
+        let parts = [[text.as_ptr() as usize, text.len()], [0, usize::MAX]];
+        // SAFETY: the builder is private. All text remains live.
+        unsafe {
+            super::aura_direct_join_push_parts(
+                builder,
+                -1,
+                "".as_ptr(),
+                0,
+                parts.as_ptr(),
+                parts.len(),
+            )
+        };
+        unsafe { release_value(builder) };
+    });
+    assert_eq!(diagnostic.code, "AU4005");
+    assert!(diagnostic.message.contains("allocation limit"));
+}
+
+#[test]
+fn private_joins_remember_empty_parts_and_delay_a_limit_error_until_the_join() {
+    let builder = super::aura_direct_format_begin("".as_ptr(), 0);
+    let mut state = 0;
+    for part in ["", "α", "", "tail"] {
+        state = super::aura_direct_join_push(
+            builder,
+            state,
+            "•".as_ptr(),
+            3,
+            part.as_ptr(),
+            part.len(),
+        );
+    }
+    let joined = super::aura_direct_join_finish(builder, state);
+    assert_eq!(expect_string(joined), "•α••tail");
+
+    let diagnostic = capture_direct_boundary_diagnostic(|| {
+        let large = "z".repeat(crate::runtime_value::MAX_STRING_BYTES / 2);
+        let builder = super::aura_direct_format_begin("".as_ptr(), 0);
+        let append = |state, part: &str| {
+            super::aura_direct_join_push(builder, state, ",".as_ptr(), 1, part.as_ptr(), part.len())
+        };
+        let first = append(0, &large);
+        let over = append(first, &large);
+        assert!(over < 0);
+        assert_eq!(append(over, "still evaluated"), over);
+        super::aura_direct_join_finish(builder, over);
+    });
+    assert_eq!(diagnostic.code, "AU4005");
+    assert!(diagnostic.message.contains("allocation limit"));
+}
+
+#[test]
+fn splitting_a_pair_writes_two_owned_strings_or_two_nulls() {
+    for (text, sep) in [
+        ("雪→→☀", "→"),
+        ("=", "="),
+        ("x=", "="),
+        ("no", "="),
+        ("", "ab"),
+    ] {
+        let mut right = std::ptr::dangling_mut::<OpaqueValue>();
+        let left = unsafe {
+            super::aura_direct_split_pair(
+                text.as_ptr(),
+                text.len(),
+                sep.as_ptr(),
+                sep.len(),
+                &mut right,
+            )
+        };
+        if let Some((a, b)) = text.split_once(sep) {
+            assert!(!left.is_null() && !right.is_null());
+            assert_eq!(unsafe { value_ref(left) }, Value::string(a));
+            assert_eq!(unsafe { value_ref(right) }, Value::string(b));
+            unsafe { release_value(left) };
+            unsafe { release_value(right) };
+        } else {
+            assert!(left.is_null() && right.is_null());
+        }
+    }
+}
+
+#[test]
+fn word_dictionaries_keep_native_pairs_until_a_generic_read() {
+    for shared in [false, true] {
+        let map = super::aura_direct_map_empty();
+        if shared {
+            unsafe { super::share_direct_value(map) };
+        }
+        for key in -4_i64..50 {
+            super::aura_direct_map_set_index_int64_pair(map, key, !key);
+        }
+        let snapshot = super::with_map(map, |map| map.entries.clone());
+        assert_eq!(snapshot.get_word_pair(1), Some(Some(!1)));
+        super::aura_direct_map_discard_int64(map, 1);
+        let mut out = 77;
+        assert_eq!(
+            unsafe { super::aura_direct_map_get_int64_word(map, 1, &mut out) },
+            0
+        );
+        assert_eq!(out, 0);
+        super::aura_direct_map_set_index_int64_pair(map, 1, i64::MIN);
+        assert_eq!(
+            super::aura_direct_map_index_int64_pair(map, 1, 0, 0),
+            i64::MIN
+        );
+        assert_eq!(
+            unsafe { super::aura_direct_map_get_int64_word(map, 1, &mut out) },
+            1
+        );
+        assert_eq!(out, i64::MIN);
+        assert_eq!(snapshot.get_word_pair(1), Some(Some(!1)));
+        let boxed_key = int_value(1);
+        assert_eq!(
+            unsafe { super::aura_direct_map_get_word(map, boxed_key, &mut out) },
+            1
+        );
+        assert_eq!(out, i64::MIN);
+        super::aura_direct_map_set_index_int64_pair(map, 1, 3);
+        assert_eq!(super::aura_direct_map_index_int64_pair(map, 1, 0, 0), 3);
+        assert!(super::with_map(map, |map| map.entries.get_word_pair(1)).is_none());
+        super::aura_direct_map_clear_in_place(map);
+        assert!(super::with_map(map, |map| map.entries.is_empty()));
+        unsafe {
+            release_value(boxed_key);
+            release_value(map)
+        };
+    }
+}
+
+#[test]
+fn owned_text_edits_reuse_only_unique_boxes_and_refresh_their_views() {
+    let lower = |value| unsafe { super::aura_direct_string_to_lower_owned(value) };
+    let upper = |value| unsafe { super::aura_direct_string_to_upper_owned(value) };
+    for original in [
+        "",
+        "  PROSE  ",
+        "  abcdefghijklmnopqrstuvwxyz0123456789Ω ",
+        "  abcdefghijklmnopqrstuvwxyz0123456789 ",
+        " \u{2002}İΣß🚀\u{2002}",
+        "   ",
+    ] {
+        let value = string_value(original);
+        let expected = original;
+        for (view, changed) in [
+            (
+                super::aura_direct_string_to_upper_view(original.as_ptr(), original.len()),
+                expected.to_uppercase(),
+            ),
+            (
+                super::aura_direct_string_to_lower_view(original.as_ptr(), original.len()),
+                expected.to_lowercase(),
+            ),
+        ] {
+            assert_eq!(expect_string(view), changed);
+        }
+        assert_eq!(lower(value), value);
+        let expected = expected.to_lowercase();
+        assert_eq!(text_view_words(value), Some(expected.clone()));
+        assert_eq!(upper(value), value);
+        assert_eq!(text_view_words(value), Some(expected.to_uppercase()));
+        assert_eq!(expect_string(value), expected.to_uppercase());
+    }
+    for (edit, expected) in [
+        (lower as fn(*mut OpaqueValue) -> *mut OpaqueValue, " mixed "),
+        (upper, " MIXED "),
+    ] {
+        let shared = string_value(" MixEd ");
+        unsafe { retain_value(shared) };
+        let result = edit(shared);
+        assert_ne!(result, shared);
+        assert_eq!(expect_string(result), expected);
+        assert_eq!(expect_string(shared), " MixEd ");
+        let locked = string_value(" MixEd ");
+        unsafe { super::share_direct_value(locked) };
+        assert_eq!(expect_string(edit(locked)), expected);
+    }
+}
+
+#[test]
+fn text_view_search_and_strip_preserve_empty_and_multibyte_parts() {
+    for text in [
+        "",
+        "xétude",
+        "é",
+        "☀🦉☀",
+        "abc\0def",
+        "A long string outside inline storage.",
+    ] {
+        for part in ["", "é", "☀", "🦉", "x", "z", "abc", "def", ".", "\0", text] {
+            for (kind, expected) in [
+                (0, text.contains(part)),
+                (1, text.starts_with(part)),
+                (2, text.ends_with(part)),
+            ] {
+                // SAFETY: the UTF-8 slices remain live for these calls.
+                let found = unsafe {
+                    super::aura_direct_string_affix_view(
+                        text.as_ptr(),
+                        text.len(),
+                        part.as_ptr(),
+                        part.len(),
+                        kind,
+                    )
+                };
+                assert_eq!(found, i64::from(expected));
+                if kind != 0 {
+                    let rest = if kind == 1 {
+                        text.strip_prefix(part)
+                    } else {
+                        text.strip_suffix(part)
+                    };
+                    let kept = unsafe {
+                        super::aura_direct_string_strip_view(
+                            text.as_ptr(),
+                            text.len(),
+                            part.as_ptr(),
+                            part.len(),
+                            kind,
+                        )
+                    };
+                    if let Some(rest) = rest {
+                        assert_eq!(expect_string(kept), rest);
+                    } else {
+                        assert!(kept.is_null());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Read the two words for a row the same way generated code does.
+unsafe fn private_row(table: *mut OpaqueValue, index: i64) -> (*const u64, usize) {
+    let mut window = [0_usize; 3];
+    // SAFETY: the caller holds the table through this walk. The runtime
+    // checks the index before we use it to address the descriptor.
+    unsafe {
+        let at = super::aura_direct_rows_window(table, index, 1, 2, window.as_mut_ptr());
+        let [count, rows, data] = window;
+        assert_eq!(count, super::aura_direct_rows_len(table));
+        assert!(at < count);
+        let row = (rows as *const u64).add(2 * at);
+        (
+            (data as *const u64).add(*row as usize),
+            *row.add(1) as usize,
+        )
+    }
+}
+
+#[test]
+fn private_plain_rows_preserve_growing_rows_and_empty_views() {
+    use super::{
+        aura_direct_rows_add, aura_direct_rows_index, aura_direct_rows_len, aura_direct_rows_new,
+        aura_direct_rows_push,
+    };
+    let table = aura_direct_rows_new(2);
+    let mut rows = Vec::new();
+    // SAFETY: only this thread holds the new table. Each push supplies
+    // two complete words. Each view is copied before the next change.
+    unsafe {
+        for round in 0..64_u64 {
+            aura_direct_rows_add(table);
+            rows.push(Vec::new());
+            assert_eq!(aura_direct_rows_len(table), rows.len());
+            for k in 0..round {
+                let at = ((k * 37 + 7) % round) as usize;
+                let record = [round, k];
+                assert_eq!(aura_direct_rows_index(table, at as i64, 1, 2), at);
+                aura_direct_rows_push(table, at, record.as_ptr());
+                rows[at].extend_from_slice(&record);
+            }
+            for (at, words) in rows.iter().enumerate() {
+                let (ptr, n) = private_row(table, at as i64 - rows.len() as i64);
+                assert_eq!(n * 2, words.len());
+                assert_eq!(std::slice::from_raw_parts(ptr, n * 2), words);
+            }
+        }
+        release_value(table);
+    }
+}
+
+#[test]
+fn private_plain_rows_keep_wide_records_and_original_index_errors() {
+    use super::{
+        aura_direct_rows_add, aura_direct_rows_index, aura_direct_rows_new, aura_direct_rows_push,
+        aura_direct_rows_window,
+    };
+    // SAFETY: all records have the declared width. Each borrowed slice
+    // is consumed before the next change to the private table.
+    unsafe {
+        let table = aura_direct_rows_new(7);
+        for i in 0..24 {
+            aura_direct_rows_add(table);
+            for k in 0..33 {
+                let record = [i as u64, k, k + 1, 0, 0, k + 2, 0];
+                aura_direct_rows_push(table, i, record.as_ptr());
+            }
+        }
+        for i in 0..24 {
+            let (ptr, len) = private_row(table, i);
+            assert_eq!(len, 33);
+            for (k, record) in std::slice::from_raw_parts(ptr, len * 7)
+                .chunks_exact(7)
+                .enumerate()
+            {
+                let k = k as u64;
+                assert_eq!(record, [i as u64, k, k + 1, 0, 0, k + 2, 0]);
+            }
+        }
+        release_value(table);
+    }
+    for index in [-2, 1, i64::MIN, i64::MAX] {
+        for read in [false, true] {
+            let message = direct_trap_message(move || {
+                let table = aura_direct_rows_new(1);
+                // SAFETY: the task owns the table. Both paths must trap
+                // while checking the index. No pointer is dereferenced.
+                unsafe {
+                    aura_direct_rows_add(table);
+                    if read {
+                        aura_direct_rows_window(table, index, 2, 3, [0; 3].as_mut_ptr());
+                    } else {
+                        aura_direct_rows_index(table, index, 2, 3);
+                    }
+                }
+            });
+            assert_eq!(
+                message,
+                format!("list index `{index}` is out of bounds for length `1`")
+            );
+        }
+    }
+}
+
+#[test]
+fn formatted_file_writes_copy_before_waiting_and_report_closed_files() {
+    use super::aura_direct_file_write_view_try;
+    let path = coverage_unique_temp_path("written-words");
+    let file = FileValue::create(path.to_str().unwrap()).unwrap();
+    let handle = boxed_value(Value::File(file.clone()));
+    let mut expected = Vec::new();
+    for mut bytes in [
+        b"one\0two".to_vec(),
+        "π".repeat(40000).into_bytes(),
+        vec![],
+        b"ok".to_vec(),
+    ] {
+        expected.extend_from_slice(&bytes);
+        // SAFETY: the file and UTF-8 input live until the call returns.
+        let error = unsafe { aura_direct_file_write_view_try(handle, bytes.as_ptr(), bytes.len()) };
+        assert!(error.is_null());
+        bytes.fill(0);
+    }
+    for word in ["α\0".to_string(), "🍀".repeat(70000)] {
+        let parts = [
+            [word.as_ptr() as usize, word.len()],
+            [i64::MIN as usize, usize::MAX],
+        ];
+        // SAFETY: both the table and the file are live for this write.
+        let error =
+            unsafe { super::aura_direct_file_write_parts_try(handle, parts.as_ptr(), parts.len()) };
+        assert!(error.is_null());
+        expected.extend_from_slice(word.as_bytes());
+        expected.extend_from_slice(i64::MIN.to_string().as_bytes());
+    }
+    file.close();
+    assert_eq!(std::fs::read(&path).unwrap(), expected);
+    // SAFETY: the handle remains live even though its file is closed.
+    unsafe {
+        let error = aura_direct_file_write_view_try(handle, b"x".as_ptr(), 1);
+        assert!(!error.is_null());
+        assert!(value_ref(error).render().contains("Closed"));
+        release_value(error);
+        let parts = [[123, usize::MAX]];
+        let error = super::aura_direct_file_write_parts_try(handle, parts.as_ptr(), 1);
+        assert!(!error.is_null());
+        assert!(value_ref(error).render().contains("Closed"));
+        release_value(error);
+        release_value(handle);
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn private_fixed_lists_report_the_original_signed_index() {
+    for index in [i64::MIN, -3, 2, i64::MAX] {
+        let message = direct_trap_message(move || {
+            super::aura_direct_vec_bounds(index, 2, 3, 4);
+        });
+        assert_eq!(
+            message,
+            format!("list index `{index}` is out of bounds for length `2`")
+        );
+    }
+}
+
+#[test]
+fn word_lookups_hit_only_exact_confined_small_integer_slots() {
+    let map = super::aura_direct_map_empty();
+    for (key, word) in [("a", i64::MIN), ("a\0", i64::MAX), ("other", 0)] {
+        expect_lookup_missing(super::aura_direct_map_set_in_place(
+            map,
+            string_value(key),
+            int_value(word),
+        ));
+    }
+    let key = string_value("a\0");
+    let miss = string_value("a\0\0");
+    let mut out = 17;
+    // Each key remains live until after its last lookup. Free the one
+    // frozen value only after every reference has been released.
+    unsafe {
+        super::freeze_direct_value(key);
+        let cloned = super::aura_direct_string_clone(key);
+        assert_eq!(key, cloned);
+        assert_eq!(super::confined_inline_word(map, cloned), Some(i64::MAX));
+        assert_eq!(super::confined_inline_word(map, miss), None);
+        assert_eq!(super::aura_direct_map_get_word(map, cloned, &mut out), 1);
+        assert_eq!(out, i64::MAX);
+        assert_eq!(super::aura_direct_map_get_word(map, miss, &mut out), 0);
+        assert_eq!(out, 0);
+        super::aura_direct_release_value(cloned);
+        super::share_direct_value(map);
+        assert_eq!(super::confined_inline_word(map, key), None);
+        assert_eq!(super::aura_direct_map_get_word(map, key, &mut out), 1);
+        assert_eq!(out, i64::MAX);
+        release_value(map);
+        release_value(miss);
+        super::free_frozen_direct_value(key);
+    }
+}
+
+#[test]
+fn confined_text_membership_follows_the_live_list_and_respects_sharing() {
+    for (elements, present) in [
+        (vec![], false),
+        (vec![Value::string("a"), Value::string("a\0")], true),
+    ] {
+        let list = super::boxed_value(Value::Vec(VecValue {
+            element_type: crate::runtime_value::SharedType::from(Type::named("str")),
+            elements: crate::runtime_value::ListElements::from(elements),
+            str_view: Default::default(),
+        }));
+        let needle = string_value("a\0");
+        let absent = string_value("a\0\0");
+        unsafe {
+            assert_eq!(super::confined_text_membership(list, needle), Some(present));
+            assert_eq!(super::confined_text_membership(list, absent), Some(false));
+            super::share_direct_value(list);
+            assert_eq!(super::confined_text_membership(list, needle), None);
+            assert_eq!(
+                super::aura_direct_vec_contains(list, needle),
+                i64::from(present)
+            );
+            release_value(needle);
+            release_value(absent);
+            release_value(list);
+        }
+    }
+}
+
+#[test]
+fn direct_runtime_key_order_preserves_lists_and_stable_ties() {
+    let list = int_vec(&[10, 11, 12, 13]);
+    let keys = int_vec(&[2, 1, 2, 1]);
+    let order = super::aura_direct_vec_key_order(list, keys, 0);
+    assert_eq!(expect_vec_ints(order), vec![1, 3, 0, 2]);
+    let order = super::aura_direct_vec_key_order(list, keys, 1);
+    assert_eq!(expect_vec_ints(order), vec![0, 2, 1, 3]);
+    assert_eq!(expect_vec_ints(list), vec![10, 11, 12, 13]);
+    assert_eq!(expect_vec_ints(keys), vec![2, 1, 2, 1]);
+}
+
+#[test]
+fn split_ends_scan_one_prefix_and_write_only_available_positions() {
+    let long = "a,β,,z".repeat(4000);
+    for text in [
+        "",
+        ",",
+        "one",
+        ",α,β,,",
+        "a\0b,0,zz",
+        "é🦀,,x",
+        long.as_str(),
+    ] {
+        for sep in [b',', b'x', 0] {
+            let all: Vec<_> = text
+                .match_indices(sep as char)
+                .map(|(i, _)| i as i64)
+                .chain(std::iter::once(text.len() as i64))
+                .collect();
+            for limit in 0..=16 {
+                let mut ends = [-1_i64; 18];
+                let written = unsafe {
+                    super::aura_direct_string_split_ends(
+                        text.as_ptr(),
+                        text.len(),
+                        i64::from(sep),
+                        limit,
+                        ends.as_mut_ptr().add(1),
+                    )
+                };
+                assert_eq!(written, all.len().min(limit));
+                assert_eq!(ends[0], -1_i64);
+                assert_eq!(&ends[1..=written], &all[..written]);
+                assert!(ends[written + 1..].iter().all(|&word| word == -1_i64));
+                for (k, part) in text.split(sep as char).take(limit).enumerate() {
+                    let start = if k == 0 { 0 } else { ends[k] + 1 };
+                    assert_eq!(&text[start as usize..ends[k + 1] as usize], part);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn replacing_a_string_from_a_view_copies_before_touching_shared_or_aliased_storage() {
+    use super::DirectListAccess;
+    let long = "λ".repeat(256);
+    let list = string_vec(&["α", &long, ""]);
+    unsafe { &*list }.make_str_view();
+    assert_eq!(list_view_access(list), DirectListAccess::Str as u32);
+    let mut words = [-1_i64; 2];
+    let ptr =
+        unsafe { super::aura_direct_vec_str_element_words(list, 1, 7, 4, words.as_mut_ptr()) };
+    assert_eq!(words, [long.len() as i64, 0]);
+    // Overwrite the very string we read. Its original bytes can be freed.
+    super::aura_direct_vec_set_str_view(list, 1, ptr, words[0] as usize, 7, 4);
+    assert_eq!(list_view_access(list), DirectListAccess::Str as u32);
+    assert_eq!(str_view_texts(list), ["α", long.as_str(), ""]);
+    let ptr =
+        unsafe { super::aura_direct_vec_str_element_words(list, 0, 7, 4, words.as_mut_ptr()) };
+    assert_eq!(words, ["α".len() as i64, 0]);
+    super::aura_direct_vec_set_str_view(list, -1, ptr, words[0] as usize, 7, 4);
+    assert_eq!(list_view_access(list), DirectListAccess::Str as u32);
+    assert_eq!(str_view_texts(list), ["α", long.as_str(), "α"]);
+    let before = unsafe { super::value_ref(list) };
+    let copy = super::boxed_value(before.clone());
+    super::aura_direct_vec_set_str_view(list, 0, b"".as_ptr(), 0, 7, 4);
+    assert_eq!(unsafe { super::value_ref(copy) }, before);
+    assert_eq!(unsafe { super::value_ref(list) }, unsafe {
+        take_value(string_vec(&["", long.as_str(), "α"]))
+    });
+    unsafe {
+        release_value(copy);
+        release_value(list);
+    }
+}
+
+#[test]
+fn recursive_scalar_leaves_read_only_a_private_live_word() {
+    let map = super::aura_direct_map_empty();
+    let a = boxed_value(Value::String("a".into()));
+    let b = boxed_value(Value::String("b".into()));
+    // SAFETY: the map and names remain live. Only the result word
+    // below is writable by each probe.
+    unsafe {
+        let mut out = 123;
+        assert_eq!(super::aura_direct_map_try_inline_word(map, a, &mut out), 0);
+        assert_eq!(out, 123);
+        for n in [i64::MIN, 0, i64::MAX] {
+            super::aura_direct_map_set_index_int64_view(map, b"a".as_ptr(), 1, n);
+            assert_eq!(super::aura_direct_map_try_inline_word(map, a, &mut out), 1);
+            assert_eq!(out, n);
+            assert_eq!(super::aura_direct_map_try_inline_word(map, b, &mut out), 0);
+            assert_eq!(out, n);
+        }
+        super::share_direct_value(map);
+        assert_eq!(super::aura_direct_map_try_inline_word(map, a, &mut out), 0);
+        release_value(a);
+        release_value(b);
+        release_value(map);
+    }
+}
+
+#[test]
+fn text_counter_updates_seed_only_a_private_unobserved_bucket() {
+    for shared in [false, true] {
+        let map = super::aura_direct_map_empty();
+        let probe =
+            |key: &str| super::aura_direct_map_probe_text_counter(map, key.as_ptr(), key.len());
+        assert!(probe("not inserted").is_null());
+        for key in ["a", "b", "c", "d", "e", "f", "g", "h", "i"] {
+            super::aura_direct_map_set_index_int64_view(map, key.as_ptr(), key.len(), 6);
+        }
+        if shared {
+            unsafe { super::share_direct_value(map) };
+        }
+        let copy = super::with_map(map, |m| m.entries.clone());
+        let p = probe("a");
+        if shared {
+            assert_eq!(p.addr(), 1);
+            assert!(probe("λ").is_null());
+        } else {
+            assert!(p.addr() > 1);
+            unsafe {
+                assert_eq!(*p, 6);
+                *p += 3;
+            }
+            for key in [
+                "λ",
+                "",
+                "λ\0",
+                "a long word that cannot fit in a single bucket",
+            ] {
+                let inserted = probe(key);
+                assert!(inserted.addr() > 1);
+                unsafe {
+                    assert_eq!(*inserted, 0);
+                    *inserted += 3;
+                }
+                assert_eq!(
+                    super::with_map(map, |m| m.entries.get_text_word(key)),
+                    Some(Some(3))
+                );
+            }
+        }
+        assert_eq!(copy.len(), 9);
+        assert_eq!(copy.get_text_word("a"), Some(Some(6)));
+        assert_eq!(copy.get_text_word("λ"), Some(None));
+        super::with_map(map, |m| {
+            assert_eq!(m.entries.iter().count(), if shared { 9 } else { 13 });
+        });
+        assert!(probe("after iteration").is_null());
+        assert_eq!(probe("b").addr(), 1);
+        unsafe { release_value(map) };
+    }
+}
+
+#[test]
+fn a_text_word_probe_lends_only_a_private_scalar_and_detaches_a_snapshot() {
+    for shared in [false, true] {
+        let map = super::aura_direct_map_empty();
+        if shared {
+            unsafe { super::share_direct_value(map) };
+        }
+        let k = "λ🦀";
+        let slot =
+            |mutable| super::aura_direct_map_probe_text_word(map, k.as_ptr(), k.len(), mutable);
+        assert!(slot(1).is_null());
+        super::aura_direct_map_set_index_int64_view(map, k.as_ptr(), k.len(), 33);
+        let snapshot = super::with_map(map, |m| m.entries.clone());
+        assert_eq!(snapshot.get_text_word(k), Some(Some(33)));
+        let found = slot(1);
+        if shared {
+            assert_eq!(found.addr(), 1);
+        } else {
+            assert!(found.addr() > 1);
+            unsafe {
+                assert_eq!(*found, 33);
+                *found += 2;
+            }
+        }
+        let mut value = 0;
+        assert_eq!(
+            unsafe { super::aura_direct_map_get_str_word(map, k.as_ptr(), k.len(), &mut value) },
+            1
+        );
+        assert_eq!(value, if shared { 33 } else { 35 });
+        assert_eq!(snapshot.get_text_word(k), Some(Some(33)));
+        assert_eq!(
+            super::with_map(map, |m| m.entries.get_text_word(k)),
+            Some(Some(value))
+        );
+        super::aura_direct_map_discard_view(map, k.as_ptr(), k.len());
+        assert!(slot(1).is_null());
+        assert_eq!(snapshot.get_text_word(k), Some(Some(33)));
+        unsafe {
+            release_value(map);
+        }
+    }
+}
+
+#[test]
+fn boxed_word_reads_leave_a_compact_table_available_for_the_next_update() {
+    for shared in [false, true] {
+        for name in [
+            "",
+            "a\0",
+            "naïve🦀",
+            "a long string that needs more than inline storage",
+        ] {
+            let map = super::aura_direct_map_empty();
+            let key = string_value(name);
+            let other = string_value(&format!("{name}\0"));
+            super::aura_direct_map_set_index_int64_view(map, name.as_ptr(), name.len(), i64::MIN);
+            let copy = super::with_map(map, |m| m.entries.clone());
+            // SAFETY: all three handles stay live. The frozen key is freed
+            // only after the last read.
+            unsafe {
+                super::freeze_direct_value(key);
+                if shared {
+                    super::share_direct_value(map);
+                }
+                let mut result = 31;
+                assert_eq!(super::aura_direct_map_get_word(map, key, &mut result), 1);
+                assert_eq!(result, i64::MIN);
+                assert_eq!(super::aura_direct_map_get_word(map, other, &mut result), 0);
+                assert_eq!(result, 0);
+                assert_eq!(super::aura_direct_map_index_int64(map, key, 2, 3), i64::MIN);
+                super::aura_direct_map_set_index_int64_view(
+                    map,
+                    name.as_ptr(),
+                    name.len(),
+                    i64::MAX,
+                );
+                assert_eq!(
+                    super::with_map(map, |m| m.entries.get_text_word(name)),
+                    Some(Some(i64::MAX))
+                );
+                assert_eq!(copy.get_text_word(name), Some(Some(i64::MIN)));
+                release_value(map);
+                release_value(other);
+                super::free_frozen_direct_value(key);
+            }
+        }
+    }
+}
+
+#[test]
+fn boxed_word_reads_check_the_complete_short_name_before_using_a_slot() {
+    let map = super::aura_direct_map_empty();
+    // k9 and k31 can share the same one-byte hint. Nul suffixes
+    // also require comparing the lengths of the packed bytes.
+    let names = ["k9", "k31", "", "x", "x\0", "01234567", "λ", "ninebytes"];
+    for (i, name) in names.iter().enumerate() {
+        super::aura_direct_map_set_index_int64_view(map, name.as_ptr(), name.len(), i as i64);
+    }
+    let key = string_value("k9");
+    let alias = string_value("k31");
+    // SAFETY: the key boxes remain live through all reads.
+    unsafe {
+        assert_eq!(super::confined_inline_word(map, key), Some(0));
+        assert_ne!(super::confined_inline_word(map, alias), Some(0));
+        super::aura_direct_map_discard_view(map, b"k9".as_ptr(), 2);
+        assert_eq!(super::confined_inline_word(map, key), None);
+        assert_eq!(super::confined_inline_word(map, alias), Some(1));
+    }
+    super::aura_direct_map_set_index_int64_view(map, b"k9".as_ptr(), 2, 0);
+    for extra in [false, true] {
+        if extra {
+            super::aura_direct_map_set_index_int64_view(map, b"last".as_ptr(), 4, 9);
+        }
+        for (i, name) in names.iter().enumerate() {
+            let item = string_value(name);
+            assert_eq!(
+                super::aura_direct_map_index_int64(map, item, 1, 1),
+                i as i64
+            );
+            let slot = super::aura_direct_map_probe_text_word(map, name.as_ptr(), name.len(), 1);
+            assert!(slot.addr() > 1);
+            // SAFETY: the probe succeeded and the map is private and live.
+            unsafe {
+                assert_eq!(*slot, i as i64);
+                release_value(item);
+            }
+        }
+    }
+    unsafe {
+        release_value(key);
+        release_value(alias);
+        release_value(map);
+    }
+}
+
+#[test]
+fn literal_replace_chains_return_a_new_value_and_borrow_the_input() {
+    let table =
+        crate::text_methods::literal_replace_table(&[("&", "&amp;"), ("<", "&lt;")]).unwrap();
+    for original in [
+        "",
+        "nothing",
+        "<&",
+        "λ&🦀",
+        "this is a long input with << and &&",
+    ] {
+        let input = string_value(original);
+        let result = super::aura_direct_string_replace_table(input, table.as_ptr(), table.len());
+        assert_eq!(
+            expect_string(result),
+            original.replace('&', "&amp;").replace('<', "&lt;")
+        );
+        assert_eq!(expect_string(input), original);
+    }
+}
+
+#[test]
+fn borrowed_dict_indices_copy_values_and_keep_missing_key_diagnostics() {
+    let entries = [("é", "accent"), ("", "empty"), ("a\0b", "nul"), ("空", "")];
+    let map = string_map(&entries);
+    for (key, expected) in entries {
+        let result = super::aura_direct_map_index_view(map, key.as_ptr(), key.len(), 9, 17);
+        assert_eq!(expect_string(result), expected);
+        unsafe { release_value(result) };
+    }
+    unsafe { release_value(map) };
+    for key in ["a\0c", "字", "", "\n`quoted`"] {
+        for (line, col) in [(0, 0), (9, 17)] {
+            let missing = |view| {
+                capture_direct_boundary_diagnostic(move || {
+                    let map = string_map(&[("k", "v")]);
+                    if view {
+                        super::aura_direct_map_index_view(map, key.as_ptr(), key.len(), line, col);
+                    } else {
+                        super::aura_direct_map_index(map, string_value(key), line, col);
+                    }
+                })
+            };
+            let actual = missing(true);
+            assert_eq!(format!("{actual:?}"), format!("{:?}", missing(false)));
+        }
+    }
+}
+
+#[test]
+fn decoded_byte_appends_validate_once_and_copy_the_error_literal() {
+    let error = "λ: an invalid UTF-8 sequence in a long token";
+    let list = super::aura_direct_vec_empty();
+    let append = |bytes: &[u8]| unsafe {
+        super::aura_direct_vec_push_bytes_or(
+            list,
+            bytes.as_ptr(),
+            bytes.len(),
+            error.as_ptr(),
+            error.len(),
+        )
+    };
+    append(b"");
+    append("雪🌿".as_bytes());
+    append(&[0xc3]);
+    append(b"a\0b");
+    let long = "π".repeat(33);
+    append(long.as_bytes());
+    unsafe { super::share_direct_value(list) };
+    append(&[0xff, 0xc0, 0x80]);
+    append(b"done");
+    let expected = string_vec(&["", "雪🌿", error, "a\0b", &long, error, "done"]);
+    assert_eq!(unsafe { value_ref(list) }, unsafe { value_ref(expected) });
+    unsafe {
+        release_value(list);
+        release_value(expected);
+    }
+}
+
+#[test]
+fn packed_text_lists_lend_confined_bytes_and_copy_for_shared_reads() {
+    use crate::list_elements::ListElements;
+    let long = "猫🚩".repeat(13);
+    let list = super::boxed_value(Value::Vec(crate::runtime_value::VecValue {
+        element_type: crate::runtime_value::SharedType::named("str"),
+        elements: ListElements::texts(vec!["".into(), "ä".into(), long.as_str().into()]),
+        str_view: Default::default(),
+    }));
+    let read = |i| {
+        let mut words = [-1_i64; 2];
+        let data =
+            unsafe { super::aura_direct_vec_str_element_words(list, i, 7, 4, words.as_mut_ptr()) };
+        let bytes = unsafe { std::slice::from_raw_parts(data, words[0] as usize) };
+        (bytes.to_vec(), words[1] as *mut OpaqueValue)
+    };
+    assert_eq!(read(0), (vec![], std::ptr::null_mut()));
+    assert_eq!(read(-1), (long.as_bytes().to_vec(), std::ptr::null_mut()));
+    assert_eq!(super::aura_direct_vec_element_len(list, -1, 7, 4), 26);
+    assert_eq!(
+        expect_string(super::aura_direct_vec_str_element(list, 1, 7, 4)),
+        "ä"
+    );
+    unsafe { super::share_direct_value(list) };
+    let (bytes, owner) = read(-1);
+    assert!(!owner.is_null());
+    assert_eq!(bytes, long.as_bytes());
+    super::aura_direct_vec_set_str_view(list, -1, b"ok".as_ptr(), 2, 7, 4);
+    unsafe { release_value(list) };
+    assert_eq!(expect_string(owner), long);
+}
+
+#[test]
+fn packed_text_lists_join_all_parts_and_separators() {
+    use crate::list_elements::ListElements;
+    let long = "🐈".repeat(20);
+    let elements = ListElements::texts(vec![
+        "猫".into(),
+        "".into(),
+        "a\0b".into(),
+        long.as_str().into(),
+    ]);
+    let result = super::join_parts(&elements, &"–".into());
+    assert_eq!(&*result, format!("猫––a\0b–{long}"));
+    assert!(!result.is_ascii());
+    let empty = ListElements::texts(Vec::new());
+    assert_eq!(&*super::join_parts(&empty, &"ß".into()), "");
+}
+
+#[test]
+fn packed_text_lists_build_views_and_discard_stale_pointers_on_detach() {
+    use super::DirectListAccess;
+    let list = super::boxed_value(Value::Vec(crate::runtime_value::VecValue {
+        element_type: crate::runtime_value::SharedType::named("str"),
+        elements: crate::list_elements::ListElements::texts(vec!["cat".into(), "β".into()]),
+        str_view: Default::default(),
+    }));
+    for _ in 0..4 {
+        let mut words = [-1_i64; 2];
+        unsafe { super::aura_direct_vec_str_element_words(list, 0, 7, 4, words.as_mut_ptr()) };
+        assert_eq!(words, [3, 0]);
+    }
+    assert_eq!(list_view_access(list), DirectListAccess::Str as u32);
+    assert_eq!(str_view_texts(list), ["cat", "β"]);
+    super::aura_direct_vec_set_str_view(list, -1, b"ok".as_ptr(), 2, 7, 4);
+    assert_eq!(list_view_access(list), DirectListAccess::Str as u32);
+    assert_eq!(str_view_texts(list), ["cat", "ok"]);
+    let snap = unsafe { super::value_ref(list) }.clone();
+    super::aura_direct_vec_set_str_view(list, 0, b"new".as_ptr(), 3, 7, 4);
+    assert_eq!(list_view_access(list), DirectListAccess::Values as u32);
+    let Value::Vec(old) = snap else { panic!() };
+    assert_eq!(
+        old.elements.to_vec(),
+        vec![Value::string("cat"), Value::string("ok")]
+    );
+    drop(old);
+    unsafe { &*list }.make_str_view();
+    assert_eq!(list_view_access(list), DirectListAccess::Str as u32);
+    assert_eq!(str_view_texts(list), ["new", "ok"]);
+    unsafe { release_value(list) };
+}
+
+#[test]
+fn packed_text_lists_copy_a_slice_and_charge_for_whole_list_loans() {
+    use crate::list_elements::{ListElements, ListForm};
+    let vector = VecValue {
+        element_type: crate::runtime_value::SharedType::named("str"),
+        elements: ListElements::texts((0..16).map(|i| format!("β{i}").into()).collect()),
+        str_view: Default::default(),
+    };
+    let part = crate::runtime_value::slice_vec_owned(&vector, Some(-3), Some(-1)).unwrap();
+    assert_eq!(part.elements.form(), ListForm::Texts);
+    assert_eq!(
+        part.elements.to_vec(),
+        vec![Value::string("β13"), Value::string("β14")]
+    );
+    let mut list = Value::Vec(vector);
+    assert!(super::lend_vec_element(&mut list, -1).is_none());
+    let Value::Vec(ref vector) = list else {
+        panic!()
+    };
+    assert_eq!(vector.elements.form(), ListForm::Texts);
+    assert!(super::lend_vec_element(&mut list, -1).is_some());
+    let Value::Vec(vector) = list else { panic!() };
+    assert_eq!(vector.elements.form(), ListForm::Boxes);
+    assert_eq!(*vector.elements.at(15), Value::string("β15"));
+}
+
+#[test]
+fn concatenated_format_parts_finish_the_suffix_before_the_sum() {
+    let prefix = "a\0β";
+    for n in [0, 1, 28, 29, 190, 192, 193, 300] {
+        let text = "猫".repeat(n);
+        let parts = [
+            [text.as_ptr() as usize, text.len()],
+            [i64::MIN as usize, usize::MAX],
+        ];
+        // SAFETY: the prefix, parts and formatted text outlive the call.
+        let result = unsafe {
+            super::aura_direct_concat_format_parts(
+                prefix.as_ptr(),
+                prefix.len(),
+                parts.as_ptr(),
+                parts.len(),
+                9,
+                7,
+            )
+        };
+        assert_eq!(expect_string(result), format!("{prefix}{text}{}", i64::MIN));
+    }
+    for overflow_suffix in [false, true] {
+        let diagnostic = capture_direct_boundary_diagnostic(move || {
+            let text = "x".repeat(crate::runtime_value::MAX_STRING_BYTES);
+            let parts = [[text.as_ptr() as usize, text.len()], [0, usize::MAX]];
+            // SAFETY: the prefix and both pairs stay live through the call.
+            unsafe {
+                super::aura_direct_concat_format_parts(
+                    b"x".as_ptr(),
+                    1,
+                    parts.as_ptr(),
+                    1 + usize::from(overflow_suffix),
+                    9,
+                    7,
+                )
+            };
+        });
+        assert_eq!(diagnostic.code, "AU4005");
+        assert_eq!(diagnostic.span == Some(Span::new(9, 7)), !overflow_suffix);
+    }
+}
+
+#[test]
+fn typed_string_appends_keep_text_storage_across_copy_move_and_literal_paths() {
+    use crate::list_elements::ListForm;
+    let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    let name = super::canonical_runtime_type_name(&Type::Named(
+        "list".to_string(),
+        vec![Type::named("str")],
+    ));
+    let list = super::aura_direct_vec_empty_tagged_with_room(&cell, name.as_ptr(), name.len(), 7);
+    let check = |expected: &[&str]| {
+        super::with_vector(list, |v| {
+            assert_eq!(v.elements.form(), ListForm::Texts);
+            assert_eq!(
+                v.elements.to_vec(),
+                expected
+                    .iter()
+                    .copied()
+                    .map(Value::string)
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(v.elements.view().1, 0);
+        });
+        assert_eq!(list_view_len(list), expected.len());
+    };
+    check(&[]);
+    let first = "🌿\0";
+    super::aura_direct_vec_push_str_view(list, first.as_ptr(), first.len());
+    check(&[first]);
+    let long = "ç".repeat(60);
+    super::aura_direct_vec_push_in_place(list, string_value(&long));
+    check(&[first, &long]);
+    let snapshot = super::with_vector(list, |v| v.elements.clone());
+    super::aura_direct_vec_push_str_literal(list, b"one".as_ptr(), 3);
+    check(&[first, &long, "one"]);
+    let sizes = [1_u8, 0, 0, 0, 2, 0, 0, 0];
+    super::aura_direct_vec_push_str_literals(list, b"two".as_ptr(), sizes.as_ptr(), 2);
+    check(&[first, &long, "one", "t", "wo"]);
+    assert_eq!(list_view_access(list), super::DirectListAccess::Str as u32);
+    assert_eq!(
+        str_view_texts(list),
+        [first, long.as_str(), "one", "t", "wo"]
+    );
+    super::aura_direct_vec_push_str_view(list, first.as_ptr(), first.len());
+    check(&[first, &long, "one", "t", "wo", first]);
+    assert_eq!(
+        list_view_access(list),
+        super::DirectListAccess::Values as u32
+    );
+    let needle = string_value(first);
+    assert_eq!(
+        unsafe { super::confined_text_membership(list, needle) },
+        Some(true)
+    );
+    unsafe {
+        release_value(needle);
+        release_value(list);
+    }
+    assert_eq!(
+        snapshot.to_vec(),
+        vec![Value::string(first), Value::string(long)]
+    );
+}
+
+#[test]
+fn program_arguments_use_text_storage_including_the_empty_list() {
+    use crate::list_elements::ListForm;
+    for args in [vec![], vec!["ab".to_owned(), "🌷".to_owned()]] {
+        let Value::Vec(vector) = super::host_builtins::host_sys_args(vec![], Some(&args)).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(vector.elements.form(), ListForm::Texts);
+        assert_eq!(
+            vector.elements.to_vec(),
+            args.into_iter().map(Value::string).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn a_generic_spare_does_not_change_the_storage_of_a_fresh_string_list() {
+    use crate::list_elements::{ListElements, ListForm};
+    let result = run_lightweight_root_task(move || {
+        super::with_direct_task_runtime_scope(|| {
+            let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+            let name = super::canonical_runtime_type_name(&Type::Named(
+                "list".to_string(),
+                vec![Type::named("str")],
+            ));
+            let empty = || super::aura_direct_vec_empty_tagged(&cell, name.as_ptr(), name.len());
+            let first = empty();
+            super::with_vector_mut(first, |v| {
+                v.elements = ListElements::from(vec![Value::string("a")]);
+                assert_eq!(v.elements.form(), ListForm::Values);
+            });
+            unsafe { super::aura_direct_release_last_owned_value(first) };
+            let next = empty();
+            super::aura_direct_vec_push_str_literal(next, b"x".as_ptr(), 1);
+            let form = super::with_vector(next, |v| v.elements.form());
+            unsafe { super::aura_direct_release_last_owned_value(next) };
+            assert_eq!(form, ListForm::Texts);
+            Ok(Value::Unit)
+        })
+    });
+    assert_eq!(result.expect("root task should complete"), Value::Unit);
+}
+
+#[test]
+fn appending_replaced_text_preserves_separators_and_retries_without_mutating() {
+    let table =
+        crate::text_methods::literal_replace_table(&[("&", "&amp;"), ("<", "&lt;")]).unwrap();
+    let add = |builder, part: &str| {
+        super::aura_direct_try_join_replaced(
+            builder,
+            part.as_ptr(),
+            part.len(),
+            table.as_ptr(),
+            table.len(),
+        )
+    };
+    let builder = super::aura_direct_join_buffer_begin("•".as_ptr(), 3);
+    assert_eq!(add(builder, ""), 1);
+    assert_eq!(add(builder, "α<&"), 1);
+    assert_eq!(
+        add(
+            builder,
+            &"&".repeat(crate::runtime_value::MAX_STRING_BYTES / 5 + 1)
+        ),
+        0
+    );
+    assert_eq!(add(builder, "🐈"), 1);
+    assert_eq!(add(builder, ""), 1);
+    assert_eq!(
+        expect_string(super::aura_direct_join_buffer_finish(builder)),
+        "•α&lt;&amp;•🐈•"
+    );
+    for shared in [false, true] {
+        let list = string_vec(&["head"]);
+        if shared {
+            unsafe { super::share_direct_value(list) };
+        }
+        assert_eq!(add(list, "<"), 0);
+        assert_eq!(
+            direct_text_list(unsafe { super::consume_value(list) }),
+            ["head"]
+        );
+    }
+}
+
+#[test]
+fn replacing_one_confined_text_preserves_the_other_view_entries() {
+    use crate::list_elements::ListElements;
+    let long = "abcß".repeat(64);
+    for elements in [
+        ListElements::texts(vec!["a".into(), "b".into(), "c".into()]),
+        ListElements::from(vec![
+            Value::string("a"),
+            Value::string("b"),
+            Value::string("c"),
+        ]),
+    ] {
+        let list = super::boxed_value(Value::Vec(VecValue {
+            element_type: crate::runtime_value::SharedType::named("str"),
+            elements,
+            str_view: Default::default(),
+        }));
+        let set = |i, text: &str| {
+            // SAFETY: the list is live and no other access is in progress.
+            unsafe { super::replace_confined_text(list, i, text.into()) }
+        };
+        let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        super::aura_direct_tag_value_type_cell(list, &cell, b"list[str]".as_ptr(), 9);
+        let tagged = || {
+            !unsafe { &*list }
+                .shape_tag
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .is_null()
+        };
+        assert!(tagged());
+        assert!(set(0, "first").is_ok());
+        assert!(!tagged());
+        unsafe { &*list }.make_str_view();
+        assert!(set(-2, &long).is_ok());
+        assert_eq!(str_view_texts(list), ["first", &long, "c"]);
+        for i in [i64::MIN, -4, 3, i64::MAX] {
+            assert_eq!(set(i, "miss").unwrap_err().as_str(), "miss");
+        }
+        let snapshot = unsafe { super::value_ref(list) }.clone();
+        assert_eq!(set(1, "later").unwrap_err().as_str(), "later");
+        assert_eq!(str_view_texts(list), ["first", &long, "c"]);
+        drop(snapshot);
+        assert!(set(1, "🐈\0").is_ok());
+        assert_eq!(str_view_texts(list), ["first", "🐈\0", "c"]);
+        unsafe { super::share_direct_value(list) };
+        assert!(set(2, "last").is_err());
+        unsafe { release_value(list) };
+    }
+}
+
+#[test]
+fn native_scalar_fill_starts_with_zero_storage_and_preserves_later_writes() {
+    // SAFETY: zero is a valid i64.
+    assert!(unsafe { super::zeroed_scalars::<i64>(usize::MAX) }.is_none());
+    // SAFETY: zero is a valid byte.
+    let bytes = unsafe { super::zeroed_scalars::<u8>(8193) }.unwrap();
+    assert_eq!(bytes, vec![0; 8193]);
+    for (kind, element) in [
+        "int64", "float64", "bool", "int8", "int16", "int32", "uint8", "uint16", "uint32",
+        "uint64", "float32",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let cell = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        let ty = Type::Named("list".to_owned(), vec![Type::named(element)]);
+        let tag = super::canonical_runtime_type_name(&ty);
+        let list = super::aura_direct_vec_empty_tagged(&cell, tag.as_ptr(), tag.len());
+        let kind = kind as i64;
+        let bits = if element.starts_with("float") {
+            i64::MIN
+        } else {
+            1
+        };
+        assert_eq!(
+            super::aura_direct_vec_fill_scalar(list, 0, kind, 65_537),
+            65_537
+        );
+        assert_eq!(list_view_len(list), 65_537);
+        super::aura_direct_vec_push_scalar(list, bits, kind);
+        assert_eq!(
+            super::aura_direct_vec_fill_scalar(list, 0, kind, 65_537),
+            65_537
+        );
+        assert_eq!(list_view_len(list), 131_075);
+        for index in [0, 1, 4095, 8192, 65_536, 65_537, 65_538, 131_074] {
+            let expected = if index == 65_537 { bits } else { 0 };
+            assert_eq!(
+                super::aura_direct_vec_index_scalar(list, index, kind),
+                expected,
+                "{element}"
+            );
+        }
+        unsafe { release_value(list) };
+    }
+}
+
+#[test]
+fn a_confined_text_word_read_distinguishes_fallback_from_miss_and_any_integer() {
+    for prefix in ["", "k-", "λ-"] {
+        let map = super::aura_direct_map_empty();
+        let read = |bytes: &[u8]| unsafe { super::confined_text_word(map, bytes) };
+        assert_eq!(read(b"k-1"), None);
+        for i in 0..2048 {
+            let key = format!("{prefix}{}", (i * 197) % 2048);
+            let value = if i == 0 {
+                i64::MIN
+            } else if i == 1 {
+                i64::MAX
+            } else {
+                -i
+            };
+            super::aura_direct_map_set_index_int64_view(map, key.as_ptr(), key.len(), value);
+        }
+        let snapshot = super::with_map(map, |m| m.entries.clone());
+        for (k, expected) in [
+            ("0", Some(i64::MIN)),
+            ("197", Some(i64::MAX)),
+            ("394", Some(-2)),
+            ("00197", None),
+            ("197\0", None),
+            ("99999", None),
+            ("", None),
+        ] {
+            let key = format!("{prefix}{k}");
+            assert_eq!(read(key.as_bytes()), Some(expected));
+            let mut out = 777;
+            let found = unsafe {
+                super::aura_direct_map_get_str_word(map, key.as_ptr(), key.len(), &mut out)
+            };
+            assert_eq!(found, i64::from(expected.is_some()));
+            assert_eq!(out, expected.unwrap_or(0));
+        }
+        assert_eq!(read(&[255]), None);
+        let key = format!("{prefix}197");
+        super::aura_direct_map_set_index_int64_view(map, key.as_ptr(), key.len(), 71);
+        assert_eq!(snapshot.get_text_word(&key), Some(Some(i64::MAX)));
+        assert_eq!(read(key.as_bytes()), Some(Some(71)));
+        unsafe { super::share_direct_value(map) };
+        assert_eq!(read(key.as_bytes()), None);
+        let mut value = 0;
+        assert_eq!(
+            unsafe {
+                super::aura_direct_map_get_str_word(map, key.as_ptr(), key.len(), &mut value)
+            },
+            1
+        );
+        assert_eq!(value, 71);
+        unsafe { release_value(map) };
+    }
+}
+
+#[test]
+fn a_string_map_payload_copies_short_heap_text_into_its_result_box() {
+    use crate::text::Text;
+    super::GENERAL_LOOKUP_COPIES.set(0);
+    assert!(super::boxed_map_payload(None).is_null());
+    for name in [
+        "",
+        "a\0b",
+        "λ🐈",
+        "a string too long for inline storage in a result",
+    ] {
+        for text in [Text::from(name), Text::from(name.to_owned())] {
+            let value = Value::String(text);
+            let ptr = super::boxed_map_payload(Some(&value));
+            // SAFETY: the returned box is fresh and confined. Its view
+            // must point at its own text even after the entry is dropped.
+            drop(value);
+            unsafe {
+                let header = &*ptr;
+                let Value::String(text) = &*header.value.get() else {
+                    panic!()
+                };
+                assert_eq!(text.as_str(), name);
+                assert_eq!(text.is_ascii(), name.is_ascii());
+                if name.len() <= 8 {
+                    assert!(text.inline_short_bytes().is_some());
+                }
+                assert_eq!(
+                    header.list_elements.get(),
+                    text.as_bytes().as_ptr() as usize
+                );
+                assert_eq!(header.list_len.get(), name.len());
+                release_value(ptr);
+            }
+        }
+    }
+    assert_eq!(super::GENERAL_LOOKUP_COPIES.get(), 0);
+    let other = super::boxed_map_payload(Some(&Value::Bool(true)));
+    assert_eq!(unsafe { super::consume_value(other) }, Value::Bool(true));
+    assert_eq!(super::GENERAL_LOOKUP_COPIES.get(), 1);
+}
+
+#[test]
+fn private_joins_read_confined_dictionary_text_before_releasing_the_borrow() {
+    let table =
+        crate::text_methods::literal_replace_table(&[("&", "&amp;"), ("<", "&lt;")]).unwrap();
+    let add = |builder, map, fallback, key: &str, replacements: &[u8]| {
+        super::aura_direct_try_join_map_text(
+            builder,
+            map,
+            fallback,
+            key.as_ptr(),
+            key.len(),
+            replacements.as_ptr(),
+            replacements.len(),
+        )
+    };
+    let none = std::ptr::null_mut();
+    let row = string_map(&[("x", "λ<&"), ("", ""), ("x\0", "end")]);
+    let defaults = string_map(&[("x", "hidden"), ("α", "猫&")]);
+    let builder = super::aura_direct_join_buffer_begin(b"|".as_ptr(), 1);
+    assert_eq!(add(builder, row, defaults, "", &[]), 1);
+    assert_eq!(add(builder, row, defaults, "x", &table), 1);
+    assert_eq!(add(builder, row, none, "x\0", &[]), 1);
+    assert_eq!(add(builder, row, none, "α", &[]), 0);
+    assert_eq!(add(builder, row, defaults, "α", &table), 1);
+    assert_eq!(add(builder, row, defaults, "both absent", &[]), 0);
+    let list = string_vec(&["head"]);
+    assert_eq!(add(list, row, defaults, "x", &[]), 0);
+    assert_eq!(
+        direct_text_list(unsafe { super::consume_value(list) }),
+        ["head"]
+    );
+    let long = "&".repeat(crate::runtime_value::MAX_STRING_BYTES / 5 + 1);
+    let too_long = string_map(&[("x", &long)]);
+    assert_eq!(add(builder, too_long, defaults, "x", &table), 0);
+    unsafe {
+        release_value(too_long);
+        super::share_direct_value(defaults);
+    }
+    assert_eq!(add(builder, row, defaults, "α", &[]), 0);
+    assert_eq!(add(builder, row, defaults, "x", &[]), 1);
+    unsafe { super::share_direct_value(row) };
+    assert_eq!(add(builder, row, none, "x", &[]), 0);
+    unsafe {
+        release_value(row);
+        release_value(defaults);
+    }
+    assert_eq!(
+        expect_string(super::aura_direct_join_buffer_finish(builder)),
+        "|λ&lt;&amp;|end|猫&amp;|λ<&"
+    );
 }

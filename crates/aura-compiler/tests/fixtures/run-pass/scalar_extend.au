@@ -1,0 +1,12 @@
+def main():
+    mut data: list[int64] = [17]
+    mut value = -2
+    for count in [3, 0, -1, 2]:
+        for _ in range(count):
+            data.append(value)
+        value += 1
+    prior = data[:]
+    for _ in range(2):
+        data.append(19)
+    print(prior)
+    print(data)

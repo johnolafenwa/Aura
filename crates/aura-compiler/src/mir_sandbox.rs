@@ -15,6 +15,11 @@ use crate::sema::Type;
 /// Whether the module calls `sandbox.run`, so its program must be able to
 /// start as its own sandbox.
 pub(crate) fn is_used(module: &MirModule) -> bool {
+    calls_host(module, NAME)
+}
+
+/// Whether the module calls the operation `name` of the runtime.
+pub(crate) fn calls_host(module: &MirModule, name: &str) -> bool {
     module
         .functions
         .iter()
@@ -33,7 +38,7 @@ pub(crate) fn is_used(module: &MirModule) -> bool {
                         ..
                     },
                     ..
-                } if builtin.name() == NAME
+                } if builtin.name() == name
             )
         })
 }

@@ -1,0 +1,24 @@
+class Lines:
+    parts: list[str]
+    total: int64
+
+    def add(mut self, piece: own str):
+        if piece.byte_len() == 1:
+            return
+        self.total += piece.byte_len()
+        self.parts.append(piece)
+
+
+def gather(text: str) -> str:
+    mut lines = Lines(parts=[], total=0)
+    for word in text.split_whitespace():
+        lines.add(word.clone())
+    print(lines.total)
+    return "|".join(lines.parts)
+
+
+def main():
+    print(gather("a bé cat  dog\n café"))
+    mut other = Lines(parts=[], total=0)
+    other.add("kept")
+    print(other.parts[0])

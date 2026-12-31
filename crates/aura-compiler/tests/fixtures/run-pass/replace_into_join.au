@@ -1,0 +1,29 @@
+def escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def write_text(out: mut list[str], text: str):
+    out.append(escape(text))
+
+
+def write_trimmed(out: mut list[str], text: str):
+    out.append(escape(text.trim()))
+
+
+def render(text: str) -> str:
+    mut parts: list[str] = []
+    write_text(parts, text)
+    write_trimmed(parts, text)
+    return "|".join(parts)
+
+
+def main():
+    print(render("α <&>"))
+    print(render(""))
+    print(render("🐈"))
+    print(render("abcdefghijklmnopqrstuvwxyz0123456789"))
+    mut visible: list[str] = ["head"]
+    write_text(visible, "x&")
+    write_trimmed(visible, "  <β>  ")
+    print(visible.len())
+    print(".".join(visible))

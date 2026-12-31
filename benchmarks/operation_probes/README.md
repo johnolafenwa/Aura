@@ -30,6 +30,18 @@ python3 scripts/bench-operation-probes.py range_step enum_match --json probes.js
 
 `npm run ci` runs the check. Counting needs valgrind.
 
+## Generator Reductions
+
+`generator_sum` and `loop_sum` sum the same filtered squares. The former
+uses a generator in Aura and an iterator in Rust. The latter uses an
+explicit loop in both languages. Each count is the number of input
+integers before filtering.
+
+```sh
+python3 scripts/bench-operation-probes.py --check generator_sum loop_sum
+python3 scripts/bench-operation-probes.py generator_sum loop_sum --json sums.json
+```
+
 ## Recorded results
 
 Measured on 27 October 2026 at `abd8fef`, after the first phase of the

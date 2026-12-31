@@ -58,10 +58,10 @@ use crate::runtime_value::{
     queue_receive_closed, queue_receive_item, queue_receive_timed_out, read_file_limited,
     recv_for_registered_producers_iteration, recv_for_task_group_iteration, render_float,
     render_float32, result_err, result_ok, round_float_to_int64, round_numeric_value,
-    run_blocking_io, run_lightweight_root_task_with_forced_exit_cleanup, select_runtime_values,
-    send_error_cancelled, send_error_closed, send_error_full, send_error_timed_out,
-    set_current_task_native_slot, sleep_with_runtime_scheduler, slice_text, slice_text_step,
-    slice_vec_owned, slice_vec_owned_step, spawn_lightweight_task_with_cancellation,
+    run_blocking_io, run_native_root_task, select_runtime_values, send_error_cancelled,
+    send_error_closed, send_error_full, send_error_timed_out, set_current_task_native_slot,
+    sleep_with_runtime_scheduler, slice_text, slice_text_step, slice_vec_owned,
+    slice_vec_owned_step, spawn_lightweight_task_with_cancellation,
     spawn_lightweight_task_with_cancellation_and_forced_exit_cleanup_and_stack_and_result_repeatability_registered,
     task_group_cleanup_should_cancel, task_result_cancelled, task_result_error, task_result_ready,
     task_result_timed_out, try_array_buffer, try_clone_array_containing_value, wait_all_cancelled,
@@ -994,6 +994,7 @@ impl DirectTaskRuntimeStates {
 #[cfg(test)]
 thread_local! {
     static DIRECT_VALUE_CLONE_COUNT: Cell<usize> = const { Cell::new(0) };
+    static GENERAL_LOOKUP_COPIES: Cell<usize> = const { Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -1524,25 +1525,31 @@ fn int32_overflow_message(value: i64) -> String {
 /// Generated code reads the list view and the shared lock in place (see
 /// [`DirectListLayout`]), and the reference counts and ledger owner (see
 /// [`DirectOwnershipLayout`]), so the layout is `repr(C)`. The fields fill
-/// 144 bytes, 4 of them padding after the slot and 8 at the end.
+/// 144 bytes on 64-bit hosts. A reader finds the access code, shape,
+/// length and data address in the first 32 bytes, next to the value.
 #[repr(C)]
 pub struct OpaqueValue {
-    value: UnsafeCell<Value>,
     /// The address of the first element of a `list` value or a rank-1
     /// `Array`, or 0 for any other value. Every write to a confined value
     /// refreshes it, so it is current whenever no access is in progress.
     list_elements: std::cell::Cell<usize>,
     /// The length of a `list` value or a rank-1 `Array`, or 0.
     list_len: std::cell::Cell<usize>,
-    /// Null while the value is confined to its creating thread. Once the
-    /// value is shared, the lock every access takes.
-    shared_lock: std::sync::atomic::AtomicPtr<RwLock<()>>,
+    /// The tag cell's tag this value last took the shape of, or null. A
+    /// tag through that cell then changes nothing, so generated code skips
+    /// the call when the cell holds this tag (Rust-speed step 5a). Every
+    /// write to the value, and every change of its type name, clears it.
+    shape_tag: AtomicPtr<RuntimeTypeTag>,
     ref_count: AtomicU32,
     /// A [`DirectListAccess`] code, or a plain layout's access code for a
     /// list that keeps values of that layout in place: what generated code
     /// may read in place from the list view. It is
     /// [`DirectListAccess::None`] once the value is shared.
     list_access: AtomicU32,
+    value: UnsafeCell<Value>,
+    /// Null while the value is confined to its creating thread. Once the
+    /// value is shared, the lock every access takes.
+    shared_lock: std::sync::atomic::AtomicPtr<RwLock<()>>,
     /// The frame stack of the task whose ledger links this value, or null.
     /// Only the thread the value is confined to reads the four ledger
     /// fields, and a shared value is never linked.
@@ -1564,11 +1571,6 @@ pub struct OpaqueValue {
     /// The value's index in the list of the ledger that links it.
     slot: std::cell::Cell<u32>,
     runtime_type_name: UnsafeCell<Option<RuntimeName>>,
-    /// The tag cell's tag this value last took the shape of, or null. A
-    /// tag through that cell then changes nothing, so generated code skips
-    /// the call when the cell holds this tag (Rust-speed step 5a). Every
-    /// write to the value, and every change of its type name, clears it.
-    shape_tag: AtomicPtr<RuntimeTypeTag>,
     /// For an `Array` with a list view, the address of the word that counts
     /// the holders of its buffer, or 0 (see
     /// [`crate::array_layout::ArrayBuf::holders_address`]). Generated code
@@ -1790,45 +1792,6 @@ impl OpaqueValue {
         }
     }
 
-    /// Records where every element of a confined `list[str]` lies and
-    /// switches the view to [`DirectListAccess::Str`] now, as
-    /// [`Self::note_str_view_miss`] does once reads have missed the view
-    /// often enough: for a list of literals, which a program builds to read.
-    fn build_str_view(&self) {
-        if self.list_access.load(Ordering::Relaxed) != DirectListAccess::Values as u32 {
-            return;
-        }
-        let _access = self.access(false);
-        if self.shared_lock().is_some() {
-            return;
-        }
-        // SAFETY: the access holds.
-        let Value::Vec(vector) = (unsafe { &*self.value.get() }) else {
-            return;
-        };
-        let ListElements::Values(values) = &vector.elements else {
-            return;
-        };
-        // SAFETY: the value is confined to this thread, and nothing else
-        // holds its view.
-        let view = unsafe { vector.str_view.get_or_create() };
-        view.misses = 0;
-        view.entries.clear();
-        for element in values.iter() {
-            let Value::String(text) = element else {
-                view.entries.clear();
-                return;
-            };
-            view.entries.push(DirectStrViewEntry {
-                ptr: text.as_ptr() as usize,
-                len: text.len(),
-            });
-        }
-        self.list_elements.set(view.entries.as_ptr() as usize);
-        self.list_access
-            .store(DirectListAccess::Str as u32, Ordering::Relaxed);
-    }
-
     /// Counts one element read of a confined `list[str]` that missed the
     /// list view. Once the misses since the last build reach an eighth of
     /// the length, it records where every element lies and switches the
@@ -1849,12 +1812,15 @@ impl OpaqueValue {
         let Value::Vec(vector) = (unsafe { &*self.value.get() }) else {
             return;
         };
-        let ListElements::Values(values) = &vector.elements else {
+        if !matches!(
+            vector.elements,
+            ListElements::Values(_) | ListElements::Texts(_)
+        ) {
             return;
-        };
+        }
         // SAFETY: the value is confined to this thread, and the access
         // holds.
-        unsafe { self.note_str_view_miss_in(vector, values) };
+        unsafe { self.note_str_view_miss_in(vector) };
     }
 
     /// [`Self::note_str_view_miss`] for a caller that already holds an
@@ -1863,21 +1829,20 @@ impl OpaqueValue {
     /// # Safety
     ///
     /// The list is confined to this thread, the caller holds an access to
-    /// it, `vector` is its value, and `values` its elements.
+    /// it and `vector` is its value. Its elements are whole values or texts.
     #[inline]
-    unsafe fn note_str_view_miss_in(&self, vector: &VecValue, values: &[Value]) {
+    unsafe fn note_str_view_miss_in(&self, vector: &VecValue) {
         // SAFETY: the value is confined to this thread, and nothing else
         // holds its view.
         let misses = unsafe { vector.str_view.note_miss() };
         if misses < STR_VIEW_MIN_MISSES
-            || misses.saturating_mul(LIST_VIEW_MISSES_PER_ELEMENT) < values.len()
+            || misses.saturating_mul(LIST_VIEW_MISSES_PER_ELEMENT) < vector.elements.len()
         {
             return;
         }
         // SAFETY: as for `note_miss`.
         let view = unsafe { vector.str_view.get_or_create() };
-        view.misses = 0;
-        self.fill_str_view(values, view);
+        self.fill_str_view(&vector.elements, view);
     }
 
     /// Switches the view of a confined `list[str]` back to the `Str` view
@@ -1891,17 +1856,23 @@ impl OpaqueValue {
         let Value::Vec(vector) = (unsafe { &*self.value.get() }) else {
             return;
         };
-        let (Some(values), false) = (vector.elements.as_values(), vector.str_view.is_empty())
-        else {
+        if vector.str_view.is_empty()
+            || !matches!(
+                vector.elements,
+                ListElements::Values(_) | ListElements::Texts(_)
+            )
+        {
             return;
-        };
+        }
         // SAFETY: the value is confined to this thread, and nothing else
         // holds its view.
         let view = unsafe { vector.str_view.get_or_create() };
-        let whole = view.entries.len() == values.len();
-        if let (Some(Value::String(text)), Some(entry), true) =
-            (values.get(position), view.entries.get_mut(position), whole)
-        {
+        let whole = view.entries.len() == vector.elements.len();
+        if let (Some(text), Some(entry), true) = (
+            vector.elements.text_at(position),
+            view.entries.get_mut(position),
+            whole,
+        ) {
             *entry = DirectStrViewEntry {
                 ptr: text.as_ptr() as usize,
                 len: text.len(),
@@ -1927,22 +1898,26 @@ impl OpaqueValue {
         let Value::Vec(vector) = (unsafe { &*self.value.get() }) else {
             return;
         };
-        let ListElements::Values(values) = &vector.elements else {
+        if !matches!(
+            vector.elements,
+            ListElements::Values(_) | ListElements::Texts(_)
+        ) {
             return;
-        };
+        }
         // SAFETY: the value is confined to this thread, and nothing else
         // holds its view.
         let view = unsafe { vector.str_view.get_or_create() };
-        self.fill_str_view(values, view);
+        self.fill_str_view(&vector.elements, view);
     }
 
     /// Fills `view` with the words of `values` and makes it the list's
     /// view, unless some value is not a `str`.
-    fn fill_str_view(&self, values: &[Value], view: &mut crate::list_elements::StrView) {
+    fn fill_str_view(&self, values: &ListElements, view: &mut crate::list_elements::StrView) {
+        view.misses = 0;
         view.entries.clear();
         view.entries.reserve(values.len());
-        for element in values.iter() {
-            let Value::String(text) = element else {
+        for index in 0..values.len() {
+            let Some(text) = values.text_at(index) else {
                 view.entries.clear();
                 return;
             };
@@ -2091,7 +2066,7 @@ static FROZEN_VALUE_LOCK: RwLock<()> = RwLock::new(());
 const FROZEN_REFERENCES: u32 = 1 << 30;
 
 impl OpaqueValue {
-    /// Whether the value is frozen, which only module constants are.
+    /// Whether this value is immutable and lives until program teardown.
     #[inline]
     fn is_frozen(&self) -> bool {
         std::ptr::eq(self.shared_lock.load(Ordering::Acquire), &FROZEN_VALUE_LOCK)
@@ -2533,8 +2508,8 @@ fn boxed_value_with_type(value: Value, runtime_type_name: Option<RuntimeName>) -
     let boxed = new_box_block();
     // The header is written where it will live, so making a box moves the
     // value once and the header not at all. The view is worked out once,
-    // from the value where the box holds it: a `str`'s words and a
-    // variant's block may lie in the value itself, so a view taken before
+    // from the value where the box holds it. Text, instance fields and
+    // variant payloads can lie in the value itself, so a view taken before
     // the move would have to be taken again (see `follow_inline_block`).
     // SAFETY: the block is new, sized and aligned for a box, and nothing
     // else reads it yet.
@@ -2583,8 +2558,8 @@ fn untracked_boxed_value(value: Value, runtime_type_name: Option<RuntimeName>) -
 /// writes a box: the header is written once, from the allocator's inline
 /// path, and the view is worked out once from the value where the box
 /// holds it. `show_placed_view` there sets what `OpaqueValue::new` and
-/// `follow_inline_block` together set: the view of the value, a `str`'s
-/// words and a variant's block where they lie in the box, and no room.
+/// `follow_inline_block` together set. The view points to the final
+/// location of any inline text, fields or payloads and has no room.
 /// It links no ledger.
 #[inline(always)]
 fn placed_untracked_box(value: Value, runtime_type_name: Option<RuntimeName>) -> *mut OpaqueValue {
@@ -2607,8 +2582,7 @@ fn placed_untracked_box(value: Value, runtime_type_name: Option<RuntimeName>) ->
 
 fn allocate_box(value: OpaqueValue) -> *mut OpaqueValue {
     let value = Box::into_raw(Box::new(value));
-    // A variant that keeps its block in itself moved with the box's value,
-    // so the view points at the block where it now lies.
+    // Inline blocks moved with the value. Point the view at their new address.
     // SAFETY: the box is new and nothing else reads it yet.
     unsafe { follow_inline_block(&*value) };
     #[cfg(coverage)]
@@ -2617,8 +2591,8 @@ fn allocate_box(value: OpaqueValue) -> *mut OpaqueValue {
     value
 }
 
-/// Points `header`'s view at the block of the variant it holds when the
-/// variant keeps the block in itself (see `TypedPayloads::is_inline`).
+/// Points the view of text, inline fields or inline payloads at their
+/// final address inside the box.
 ///
 /// # Safety
 ///
@@ -2627,10 +2601,20 @@ fn allocate_box(value: OpaqueValue) -> *mut OpaqueValue {
 unsafe fn follow_inline_block(header: &OpaqueValue) {
     // SAFETY: the caller's contract.
     match unsafe { &*header.value.get() } {
+        Value::Instance(InstanceValue {
+            fields: InstanceFields::Typed(typed),
+            ..
+        }) if typed.is_inline() => header.list_elements.set(typed.data() as usize),
         Value::EnumVariant(EnumVariantValue {
             payloads: VariantPayloads::Typed(typed),
             ..
         }) if typed.is_inline() => header.list_elements.set(typed.data()),
+        Value::Vec(vector)
+            if matches!(&vector.elements, ListElements::Boxes(boxes)
+            if !matches!(boxes, crate::list_elements::BoxList::Heap(_))) =>
+        {
+            header.list_elements.set(vector.elements.as_ptr());
+        }
         // A short text lies inside the value, so its words are taken where
         // the box now holds it.
         // SAFETY: the caller's contract, and the text is the box's.
@@ -2768,35 +2752,36 @@ unsafe fn release_untracked_value(value: *mut OpaqueValue) {
     if release_ref_count(&opaque.ref_count).unwrap_or_else(|message| runtime_error(message)) {
         // SAFETY: the count reached zero, so this was the last reference.
         unsafe {
-            if !free_unowned_str_box(value) && !free_unowned_empty_list_box(value) {
+            if !free_unowned_str_box(value) && !free_unowned_list_box(value) {
                 free_direct_value(value);
             }
         }
     }
 }
 
-/// Frees the box of a list that never had storage, such as a field's
-/// `[]` that nothing appended to, without the general drop of a box: the
-/// element type, the type name, and the block are all there is to free.
-/// Returns whether it freed the box; any other box, and one that is shared
-/// or that a ledger links, is left to [`free_direct_value`].
+/// An unlinked field can return its scalar or text list to the same
+/// thread-local slots as local lists. For a list that never had storage,
+/// free the element type, name and block directly. Other boxes still go
+/// through `free_direct_value`.
 ///
 /// # Safety
 ///
 /// The caller dropped the last reference to `value`.
 #[inline(always)]
-unsafe fn free_unowned_empty_list_box(value: *mut OpaqueValue) -> bool {
+unsafe fn free_unowned_list_box(value: *mut OpaqueValue) -> bool {
     // SAFETY: the caller's contract.
     let header = unsafe { &*value };
     // SAFETY: no other reference is left to change the cell.
     let Value::Vec(vector) = (unsafe { &mut *header.value.get() }) else {
         return false;
     };
-    if !vector.elements.holds_nothing() || !vector.str_view.is_empty() {
-        return false;
-    }
     if !header.shared_lock.load(Ordering::Acquire).is_null() || !header.owner.get().is_null() {
         return false;
+    }
+    if !vector.elements.holds_nothing() || !vector.str_view.is_empty() {
+        // SAFETY: the field had the last reference. No ledger or
+        // shared lock reaches it and the vector borrow ends here.
+        return unsafe { keep_spare_list(value) };
     }
     crate::runtime_value::representation_stats::note_box_freed();
     #[cfg(coverage)]
@@ -4069,7 +4054,7 @@ fn list_view_of(value: &Value) -> (u32, usize, usize, u32, usize) {
             VariantPayloads::Typed(typed) => {
                 (typed.layout().access(), typed.data(), typed.variant(), 0, 0)
             }
-            VariantPayloads::Json(node) => (JSON_TAPE_ACCESS, node.address(), 0, 0, 0),
+            VariantPayloads::Json(node) => (JSON_TAPE_ACCESS, node.address(), node.span(), 0, 0),
             VariantPayloads::Values(_) => EMPTY_VALUE_VIEW,
         },
         // The words of a `str`. A short text lies inside the value, so a
@@ -4089,7 +4074,8 @@ fn list_view_of(value: &Value) -> (u32, usize, usize, u32, usize) {
 /// The access code of a box that holds a `json.Value` in a parsed
 /// document's tape. Its view's elements are the address of the value's
 /// node, whose tag byte lies at [`crate::json_tape::NODE_TAG_OFFSET`] and
-/// scalar at [`crate::json_tape::NODE_SCALAR_OFFSET`]. The code lies
+/// scalar at [`crate::json_tape::NODE_SCALAR_OFFSET`]. The length counts
+/// nodes in the subtree, including the root and all object keys. The code lies
 /// between the list forms and the first plain layout's code.
 pub const JSON_TAPE_ACCESS: u32 = 0xF0;
 
@@ -4889,6 +4875,10 @@ pub const DYNAMIC_HOST_ABI: &[DynamicHostAbi] = &[
     DynamicHostAbi {
         name: "http::__aura_close",
         params: &[borrowed("stream")],
+    },
+    DynamicHostAbi {
+        name: "regex::__aura_split_lengths",
+        params: &[borrowed("pattern"), borrowed("text")],
     },
     DynamicHostAbi {
         name: "regex::__aura_split",
@@ -7296,6 +7286,21 @@ pub extern "C-unwind" fn aura_direct_runtime_init(
 
 #[cfg_attr(not(coverage), no_mangle)]
 pub unsafe extern "C-unwind" fn aura_direct_run_root(thunk_ptr: i64) -> i32 {
+    unsafe { run_root(thunk_ptr, false) }
+}
+
+/// Runs a program with no reachable task start. The runtime thread can
+/// host the sole worker unless the user requested a worker count.
+///
+/// # Safety
+///
+/// A nonzero pointer must identify the generated main thunk.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_run_serial_root(thunk_ptr: i64) -> i32 {
+    unsafe { run_root(thunk_ptr, true) }
+}
+
+unsafe fn run_root(thunk_ptr: i64, serial: bool) -> i32 {
     task_runtime_boundary(|| {
         if thunk_ptr == 0 {
             runtime_error("invalid direct root thunk pointer");
@@ -7308,7 +7313,7 @@ pub unsafe extern "C-unwind" fn aura_direct_run_root(thunk_ptr: i64) -> i32 {
             }
         }
         let module_constant_cleanup = ModuleConstantCleanup;
-        let result = run_direct_root_task(thunk);
+        let result = run_direct_root_task(thunk, serial);
         // The report counts the boxes the program left, so the module
         // constants go first.
         drop(module_constant_cleanup);
@@ -7440,7 +7445,7 @@ fn run_sandboxed_function(child: &'static crate::sandbox::child::Child) -> ! {
         .spawn(move || {
             // SAFETY: the process ends with a trap, so what the abandoned
             // frames owned needs no release.
-            unsafe { run_lightweight_root_task_with_forced_exit_cleanup(run, || {}) }
+            unsafe { run_native_root_task(false, run, || {}) }
         })
         .map(std::thread::JoinHandle::join);
     match outcome {
@@ -7449,9 +7454,12 @@ fn run_sandboxed_function(child: &'static crate::sandbox::child::Child) -> ! {
     }
 }
 
-fn run_direct_root_task(thunk: NativeThunk) -> std::result::Result<Value, Diagnostic> {
+fn run_direct_root_task(
+    thunk: NativeThunk,
+    serial: bool,
+) -> std::result::Result<Value, Diagnostic> {
     unsafe {
-        run_direct_root_task_with_forced_exit_cleanup(thunk, || {
+        run_direct_root_task_with_forced_exit_cleanup(serial, thunk, || {
             discard_current_direct_task_runtime_state();
         })
     }
@@ -7468,6 +7476,7 @@ fn run_direct_root_task(thunk: NativeThunk) -> std::result::Result<Value, Diagno
 /// been reset when the callback runs, and it must not panic because scheduler
 /// teardown must continue retiring the remaining task records.
 unsafe fn run_direct_root_task_with_forced_exit_cleanup<C>(
+    serial: bool,
     thunk: NativeThunk,
     forced_exit_cleanup: C,
 ) -> std::result::Result<Value, Diagnostic>
@@ -7477,7 +7486,8 @@ where
     std::thread::Builder::new()
         .stack_size(DIRECT_RUNTIME_STACK_SIZE)
         .spawn(move || unsafe {
-            run_lightweight_root_task_with_forced_exit_cleanup(
+            run_native_root_task(
+                serial,
                 move || {
                     with_direct_task_runtime_scope(|| {
                         with_cancellation_scope(CancellationContext::default(), || {
@@ -8478,6 +8488,13 @@ fn frozen_program_value_slots() -> &'static Mutex<Vec<&'static std::sync::atomic
     SLOTS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+/// Each node is published after every child. The program releases nodes
+/// in reverse publication order, before releasing the leaf slots.
+fn frozen_node_slots() -> &'static Mutex<Vec<&'static AtomicUsize>> {
+    static SLOTS: OnceLock<Mutex<Vec<&'static AtomicUsize>>> = OnceLock::new();
+    SLOTS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
 /// The words of the program's data that keep a shared variant box for
 /// generated code (see [`aura_direct_enum_unit_cell`]). The box belongs to
 /// its layout's slot, so the program's end only empties them.
@@ -8517,6 +8534,21 @@ fn clear_direct_module_constants() {
     states.clear();
     drop(order);
     drop(states);
+    for slot in frozen_node_slots()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain(..)
+        .rev()
+    {
+        let node = slot.swap(0, Ordering::AcqRel) as *mut OpaqueValue;
+        // SAFETY: the program has ended and every frozen child is still
+        // live. Release the handles directly. The generic, iterative
+        // value drop would take a copy of each shared subtree.
+        unsafe {
+            (*node).ref_count.store(0, Ordering::Release);
+            free_typed_variant(node);
+        }
+    }
     // A constant may hold a literal's frozen box, so the literals' boxes
     // go after every constant.
     for slot in frozen_program_value_slots()
@@ -8696,6 +8728,11 @@ pub unsafe extern "C-unwind" fn aura_direct_retain_value(
 /// runtime. Each successful retain/release pair must be balanced according to the direct-runtime
 /// ownership contract.
 pub unsafe extern "C-unwind" fn aura_direct_release_value(value: *mut OpaqueValue) {
+    // A frozen box has no ledger entry or destructor to run.
+    if direct_value_is_frozen(value) {
+        crate::runtime_value::representation_stats::note_release();
+        return;
+    }
     // SAFETY: the caller's contract.
     task_runtime_boundary(|| unsafe { release_direct_value(value) })
 }
@@ -9417,6 +9454,223 @@ fn i64_decimal(value: i64, digits: &mut [u8; I64_DECIMAL_BYTES]) -> &str {
     unsafe { str::from_utf8_unchecked(&digits[start..]) }
 }
 
+const FORMAT_STACK: usize = 192;
+
+/// Each part is a pointer and a UTF-8 byte length. The length usize::MAX
+/// instead marks a signed int64 held in the first word. Aura strings are
+/// bounded, so no string has that length.
+///
+/// # Safety
+///
+/// Every text pointer in `parts` has that many readable UTF-8 bytes.
+/// The result borrows only the caller's scratch space.
+unsafe fn format_parts<'a>(
+    parts: &[[usize; 2]],
+    scratch: &'a mut [u8; FORMAT_STACK],
+) -> std::borrow::Cow<'a, str> {
+    let mut used = 0;
+    let mut long = None;
+    for &[word, len] in parts {
+        if len == usize::MAX && long.is_none() && used <= FORMAT_STACK - I64_DECIMAL_BYTES {
+            // SAFETY: the remaining scratch space can hold every signed
+            // decimal. Near the end, try the exact length before spilling.
+            used += unsafe { write_decimal_view(scratch[used..].as_mut_ptr(), word as i64) };
+            continue;
+        }
+        let mut digits = [0; I64_DECIMAL_BYTES];
+        let text = if len == usize::MAX {
+            i64_decimal(word as i64, &mut digits)
+        } else if len == 0 {
+            ""
+        } else {
+            literal_str(word as *const u8, len)
+        };
+        if long.is_none() && text.len() <= scratch.len() - used {
+            scratch[used..used + text.len()].copy_from_slice(text.as_bytes());
+            used += text.len();
+        } else {
+            let output = long.get_or_insert_with(|| {
+                // SAFETY: the prefix contains only complete UTF-8 parts.
+                unsafe { std::str::from_utf8_unchecked(&scratch[..used]) }.to_owned()
+            });
+            if let Err(error) = append_string_checked(output, text) {
+                runtime_diagnostic_error(error);
+            }
+        }
+    }
+    match long {
+        Some(output) => std::borrow::Cow::Owned(output),
+        // SAFETY: as for the prefix above.
+        None => {
+            std::borrow::Cow::Borrowed(unsafe { std::str::from_utf8_unchecked(&scratch[..used]) })
+        }
+    }
+}
+
+/// # Safety
+///
+/// `parts` points to `count` live pairs as described in [`format_parts`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_format_parts(
+    parts: *const [usize; 2],
+    count: usize,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        let mut scratch = [0; FORMAT_STACK];
+        // SAFETY: the caller supplied live words and referenced text.
+        let text = unsafe { format_parts(slice::from_raw_parts(parts, count), &mut scratch) };
+        boxed_value(Value::String(match text {
+            std::borrow::Cow::Borrowed(s) => s.into(),
+            std::borrow::Cow::Owned(s) => s.into(),
+        }))
+    })
+}
+
+/// Concatenate a string and a private formatted suffix. Finish the
+/// suffix first so its own size error precedes any error at the `+`.
+/// The result never borrows the prefix or the formatting scratch space.
+///
+/// # Safety
+///
+/// `left` addresses `left_len` live UTF-8 bytes. The table meets the
+/// requirements of [`aura_direct_format_parts`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_concat_format_parts(
+    left: *const u8,
+    left_len: usize,
+    parts: *const [usize; 2],
+    count: usize,
+    line: i64,
+    column: i64,
+) -> *mut OpaqueValue {
+    let mut scratch = [0; FORMAT_STACK];
+    // SAFETY: the caller supplied live words and referenced text.
+    let suffix = task_runtime_boundary(|| unsafe {
+        format_parts(slice::from_raw_parts(parts, count), &mut scratch)
+    });
+    aura_direct_concat_str_words(left, left_len, suffix.as_ptr(), suffix.len(), line, column)
+}
+
+/// Format a whole part before adding it to a private join. Even
+/// when the join has a pending size error, the formatting itself may
+/// fail first. Only the join's own error waits for the final join.
+///
+/// # Safety
+///
+/// The private builder and live UTF-8 separator meet the requirements
+/// of [`aura_direct_join_push`]. The table meets those of [`format_parts`]
+/// and none of its bytes belong to the builder.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_join_push_parts(
+    builder: *mut OpaqueValue,
+    status: i64,
+    separator: *const u8,
+    separator_len: usize,
+    parts: *const [usize; 2],
+    count: usize,
+) -> i64 {
+    let mut scratch = [0; FORMAT_STACK];
+    // SAFETY: the caller keeps the parts live throughout formatting.
+    let text = task_runtime_boundary(|| unsafe {
+        format_parts(slice::from_raw_parts(parts, count), &mut scratch)
+    });
+    aura_direct_join_push(
+        builder,
+        status,
+        separator,
+        separator_len,
+        text.as_ptr(),
+        text.len(),
+    )
+}
+
+/// # Safety
+///
+/// As for [`aura_direct_format_parts`]. The live file is separate from
+/// all text. Formatting and its checks finish before the write begins.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_file_write_parts_try(
+    file: *mut OpaqueValue,
+    parts: *const [usize; 2],
+    count: usize,
+) -> *mut OpaqueValue {
+    let mut scratch = [0; FORMAT_STACK];
+    // SAFETY: the input lives through formatting. The write reads only
+    // the independent result, which lives until the write completes.
+    let text = task_runtime_boundary(|| unsafe {
+        format_parts(slice::from_raw_parts(parts, count), &mut scratch)
+    });
+    unsafe { aura_direct_file_write_view_try(file, text.as_ptr(), text.len()) }
+}
+
+/// Write a nonnegative short decimal in place. Each pair has a known
+/// width so the hot path needs neither a scratch buffer nor a variable
+/// size copy. Wider and negative values use the full formatter.
+///
+/// # Safety
+///
+/// `out` has at least `I64_DECIMAL_BYTES` writable bytes.
+#[inline(always)]
+unsafe fn write_decimal_view(out: *mut u8, value: i64) -> usize {
+    if (value as u64) < 10_000 {
+        let n = value as usize;
+        // SAFETY: the prefix of one or two digits and the final pair
+        // occupy at most four bytes. Every table index is below 200.
+        unsafe {
+            if n < 10 {
+                out.write(b'0' + n as u8);
+                return 1;
+            }
+            let high = n / 100;
+            let width = if high == 0 {
+                0
+            } else if high < 10 {
+                out.write(b'0' + high as u8);
+                1
+            } else {
+                std::ptr::copy_nonoverlapping(DECIMAL_PAIRS.as_ptr().add(2 * high), out, 2);
+                2
+            };
+            std::ptr::copy_nonoverlapping(
+                DECIMAL_PAIRS.as_ptr().add(2 * (n % 100)),
+                out.add(width),
+                2,
+            );
+            return width + 2;
+        }
+    }
+    let mut scratch = [0; I64_DECIMAL_BYTES];
+    let digits = i64_decimal(value, &mut scratch);
+    // SAFETY: the entire decimal including its sign fits the output.
+    unsafe { std::ptr::copy_nonoverlapping(digits.as_ptr(), out, digits.len()) };
+    digits.len()
+}
+
+/// Write a short f-string into the caller's frame and return its byte
+/// length. The decimal part uses at most 20 bytes, including the sign.
+///
+/// # Safety
+///
+/// `out` has 32 writable bytes and does not overlap the `len` bytes of
+/// the UTF-8 literal at `ptr`. Its length is at most 12.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_format_view_i64(
+    out: *mut u8,
+    ptr: *const u8,
+    len: usize,
+    value: i64,
+) -> usize {
+    debug_assert!(len <= 12);
+    // SAFETY: the prefix is live and disjoint from the output.
+    // The remaining twenty bytes fit every signed decimal int64.
+    unsafe {
+        if len != 0 {
+            std::ptr::copy_nonoverlapping(ptr, out, len);
+        }
+        len + write_decimal_view(out.add(len), value)
+    }
+}
+
 /// Starts an f-string whose leading literal is followed by an `int64`. It
 /// does the work of `aura_direct_format_begin` and
 /// `aura_direct_format_push_i64` in one call, and sizes the buffer for the
@@ -9884,6 +10138,25 @@ pub extern "C-unwind" fn aura_direct_string_affix_literal(
     })
 }
 
+/// Search a borrowed UTF-8 string for a literal without boxing the receiver.
+///
+/// # Safety
+///
+/// Both pointers span the stated numbers of live UTF-8 bytes.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_string_affix_view(
+    ptr: *const u8,
+    len: usize,
+    part_ptr: *const u8,
+    part_len: usize,
+    kind: i64,
+) -> i64 {
+    // SAFETY: the caller lends two valid UTF-8 slices for this call.
+    let text = unsafe { str::from_utf8_unchecked(slice::from_raw_parts(ptr, len)) };
+    let part = unsafe { str::from_utf8_unchecked(slice::from_raw_parts(part_ptr, part_len)) };
+    i64::from(affix_holds(text, part, kind))
+}
+
 /// Whether `text` contains `part`, starts with it (`kind` 1), or ends with
 /// it (`kind` 2).
 #[inline(always)]
@@ -9952,20 +10225,44 @@ pub extern "C-unwind" fn aura_direct_string_strip_literal(
         // SAFETY: generated code passes a live box.
         unsafe {
             with_value(value, |value| match value {
-                Value::String(text) => {
-                    let kept = if kind == 1 {
-                        text.strip_prefix(part)
-                    } else {
-                        text.strip_suffix(part)
-                    };
-                    kept.map_or(std::ptr::null_mut(), boxed_str_copy)
-                }
+                Value::String(text) => strip_text(text, part, kind),
                 other => runtime_error(format!(
                     "expected `str`, found `{}`",
                     value_type_name(other)
                 )),
             })
         }
+    })
+}
+
+fn strip_text(text: &str, part: &str, kind: i64) -> *mut OpaqueValue {
+    let kept = if kind == 1 {
+        text.strip_prefix(part)
+    } else {
+        text.strip_suffix(part)
+    };
+    kept.map_or(std::ptr::null_mut(), boxed_str_copy)
+}
+
+/// Return an independent copy after removing a prefix or suffix, or
+/// null on a miss. A matching empty remainder still has a box.
+///
+/// # Safety
+///
+/// Both pointers span the stated numbers of live UTF-8 bytes.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_string_strip_view(
+    ptr: *const u8,
+    len: usize,
+    part_ptr: *const u8,
+    part_len: usize,
+    kind: i64,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller lends two valid UTF-8 slices for this call.
+        let text = unsafe { str::from_utf8_unchecked(slice::from_raw_parts(ptr, len)) };
+        let part = unsafe { str::from_utf8_unchecked(slice::from_raw_parts(part_ptr, part_len)) };
+        strip_text(text, part, kind)
     })
 }
 
@@ -10048,6 +10345,39 @@ pub extern "C-unwind" fn aura_direct_string_split(
     })
 }
 
+/// Split directly into two owned string handles. A miss returns two
+/// null handles. Empty halves still have a non-null box.
+///
+/// # Safety
+///
+/// `ptr` and `separator` span the stated numbers of live UTF-8 bytes.
+/// `right` is a separate, writable slot for one handle.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_split_pair(
+    ptr: *const u8,
+    len: usize,
+    separator: *const u8,
+    size: usize,
+    right: *mut *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: generated code keeps both strings alive during the call.
+        let text = unsafe { str::from_utf8_unchecked(slice::from_raw_parts(ptr, len)) };
+        let separator = literal_str(separator, size);
+        let (first, second) = match text_methods::split_pair(text, separator, false) {
+            Ok(Some((left, right))) => (
+                boxed_str_value(Value::string(left)),
+                boxed_str_value(Value::string(right)),
+            ),
+            Ok(None) => (std::ptr::null_mut(), std::ptr::null_mut()),
+            Err(error) => runtime_diagnostic_error(error),
+        };
+        // SAFETY: the caller supplies storage for the second result.
+        unsafe { right.write(second) };
+        first
+    })
+}
+
 /// `split` whose separator is a literal, read where the program keeps it.
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_string_split_literal(
@@ -10075,9 +10405,9 @@ pub extern "C-unwind" fn aura_direct_string_split_literal_words(
         // SAFETY: the bytes of a `str` are UTF-8.
         let text = unsafe { str::from_utf8_unchecked(bytes) };
         let separator = literal_str(separator_ptr, separator_len);
-        let part = |part: &str| Value::String(crate::text::Text::from(part));
+        let part = |part: &str| crate::text::Text::from(part);
         // The parts are made as `split_text` makes them from a `Text`.
-        let parts: Vec<Value> = match separator.as_bytes() {
+        let parts = match separator.as_bytes() {
             [byte] => {
                 let mut parts = Vec::with_capacity(memchr::memchr_iter(*byte, bytes).count() + 1);
                 let mut start = 0;
@@ -10092,6 +10422,36 @@ pub extern "C-unwind" fn aura_direct_string_split_literal_words(
         };
         boxed_str_list(parts)
     })
+}
+
+/// Write up to `limit` exclusive byte ends of fields split at one
+/// ASCII byte. A field starts just after the previous end. The count
+/// is exact when a requested field is missing, so the caller can check
+/// each index where it was originally read.
+///
+/// # Safety
+///
+/// `ptr` addresses `len` UTF-8 bytes, `separator` is an ASCII byte, and
+/// `out` points to separate writable storage for `limit` words.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_string_split_ends(
+    ptr: *const u8,
+    len: usize,
+    separator: i64,
+    limit: usize,
+    out: *mut i64,
+) -> usize {
+    // SAFETY: the caller holds the string through this read.
+    let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+    let mut ends = memchr::memchr_iter(separator as u8, bytes).chain(std::iter::once(len));
+    for i in 0..limit {
+        let Some(end) = ends.next() else {
+            return i;
+        };
+        // SAFETY: i is below the caller's capacity.
+        unsafe { out.add(i).write(end as i64) };
+    }
+    limit
 }
 
 /// The bytes of part `index` of the `len` UTF-8 bytes at `ptr` split by
@@ -10178,10 +10538,10 @@ fn split_part_count(bytes: &[u8], separator: &[u8]) -> usize {
 /// A new `list[str]` box of `parts`, every one a `str`. Its `Str` view is
 /// left for enough reads to pay for it: most split lists are read once or
 /// twice, and building the view costs two allocations and a pass.
-fn boxed_str_list(parts: Vec<Value>) -> *mut OpaqueValue {
+fn boxed_str_list(parts: Vec<crate::text::Text>) -> *mut OpaqueValue {
     boxed_value(Value::Vec(VecValue {
         element_type: SharedType::named("str"),
-        elements: parts.into(),
+        elements: ListElements::texts(parts),
         str_view: Default::default(),
     }))
 }
@@ -10203,19 +10563,19 @@ fn split_value(value: *mut OpaqueValue, separator: &str) -> *mut OpaqueValue {
 /// The parts of `text` between occurrences of `separator`, as `str::split`
 /// gives them. A one-byte separator, such as a CSV comma, is found with
 /// `memchr`, and parts of ASCII text skip the ASCII check.
-fn split_text(text: &crate::text::Text, separator: &str) -> Vec<Value> {
+fn split_text(text: &crate::text::Text, separator: &str) -> Vec<crate::text::Text> {
     let [byte] = separator.as_bytes() else {
-        return text.split(separator).map(Value::string).collect();
+        return text.split(separator).map(crate::text::Text::from).collect();
     };
     // The list is made at its final size: a line of a few fields would
     // otherwise grow it once or twice.
     let mut parts = Vec::with_capacity(memchr::memchr_iter(*byte, text.as_bytes()).count() + 1);
     let mut start = 0;
     for position in memchr::memchr_iter(*byte, text.as_bytes()) {
-        parts.push(Value::String(text.slice(start..position)));
+        parts.push(text.slice(start..position));
         start = position + 1;
     }
-    parts.push(Value::String(text.slice(start..text.len())));
+    parts.push(text.slice(start..text.len()));
     parts
 }
 
@@ -10359,6 +10719,34 @@ pub extern "C-unwind" fn aura_direct_string_replace_literal(
     })
 }
 
+/// Apply a table of nonshrinking literal replacements. The input is
+/// borrowed and the result owns one reference, like the first replace.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_string_replace_table(
+    value: *mut OpaqueValue,
+    table_ptr: *const u8,
+    table_len: usize,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: generated code passes a live box and the constant bytes
+        // it obtained from text_methods::literal_replace_table.
+        unsafe {
+            let table = slice::from_raw_parts(table_ptr, table_len);
+            with_value(value, |value| match value {
+                Value::String(text) => {
+                    let replaced = text_methods::replace_from_table(text, table)
+                        .unwrap_or_else(|error| runtime_diagnostic_error(error));
+                    boxed_value(Value::String(replaced))
+                }
+                other => runtime_error(format!(
+                    "expected `str`, found `{}`",
+                    value_type_name(other)
+                )),
+            })
+        }
+    })
+}
+
 /// [`aura_direct_string_replace_literal`] on a `str` box the caller owns
 /// one reference to and hands over, as each later step of
 /// `text.replace(..).replace(..)` does with the step before it. The only
@@ -10379,19 +10767,8 @@ pub unsafe extern "C-unwind" fn aura_direct_string_replace_literal_owned(
     to_len: usize,
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
-        // SAFETY: the caller owns a reference, so the box is live, and a
-        // count of one cannot grow while it holds the only reference.
-        let confined = unsafe { value.as_ref() }.and_then(|header| {
-            if header.ref_count.load(Ordering::Acquire) != 1 || header.shared_lock().is_some() {
-                return None;
-            }
-            // SAFETY: no other access to a confined box with one reference
-            // is in progress. A `str`'s view is refreshed below where it changes.
-            match unsafe { &mut *header.value.get() } {
-                Value::String(text) => Some((header, text)),
-                _ => None,
-            }
-        });
+        // SAFETY: the caller owns a reference and no other access is live.
+        let confined = unsafe { unique_text(value) };
         let Some((header, text)) = confined else {
             let replaced =
                 aura_direct_string_replace_literal(value, from_ptr, from_len, to_ptr, to_len);
@@ -10408,6 +10785,110 @@ pub unsafe extern "C-unwind" fn aura_direct_string_replace_literal_owned(
         }
         value
     })
+}
+
+/// The text of a confined box with one counted reference.
+///
+/// # Safety
+///
+/// The caller owns a reference to the live box. No other access can
+/// overlap the returned borrow. After an edit, refresh its text view.
+unsafe fn unique_text<'a>(
+    value: *mut OpaqueValue,
+) -> Option<(&'a OpaqueValue, &'a mut crate::text::Text)> {
+    // SAFETY: the caller's reference keeps the box live. A count of
+    // one cannot grow under our only reference to a confined box.
+    let header = unsafe { value.as_ref() }?;
+    if header.ref_count.load(Ordering::Acquire) != 1 || header.shared_lock().is_some() {
+        return None;
+    }
+    // SAFETY: the caller excludes other access during this borrow.
+    match unsafe { &mut *header.value.get() } {
+        Value::String(text) => Some((header, text)),
+        _ => None,
+    }
+}
+
+fn change_text_case(text: &mut crate::text::Text, upper: bool) {
+    if !text.make_ascii_case(upper) {
+        *text = crate::text_methods::change_case_checked(text, upper)
+            .unwrap_or_else(|error| runtime_diagnostic_error(error))
+            .into();
+    }
+}
+
+fn case_from_view(ptr: *const u8, len: usize, upper: bool) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller provides a live byte view as for literal_text.
+        let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+        if let Some(text) = crate::text::Text::short_ascii_case(bytes, upper) {
+            return boxed_str_value(Value::String(text));
+        }
+        let mut text = literal_text(ptr, len);
+        change_text_case(&mut text, upper);
+        boxed_str_value(Value::String(text))
+    })
+}
+
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_string_to_lower_view(
+    ptr: *const u8,
+    len: usize,
+) -> *mut OpaqueValue {
+    case_from_view(ptr, len, false)
+}
+
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_string_to_upper_view(
+    ptr: *const u8,
+    len: usize,
+) -> *mut OpaqueValue {
+    case_from_view(ptr, len, true)
+}
+
+/// # Safety
+///
+/// The caller owns a reference and no access to the box is in progress.
+unsafe fn case_owned(value: *mut OpaqueValue, upper: bool) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller's contract.
+        if let Some((header, text)) = unsafe { unique_text(value) } {
+            change_text_case(text, upper);
+            // SAFETY: the edited text still lies in its unique box.
+            unsafe { refresh_text_view(header, text) };
+            return value;
+        }
+        let new = if upper {
+            aura_direct_string_to_upper(value)
+        } else {
+            aura_direct_string_to_lower(value)
+        };
+        // SAFETY: the caller gave us a reference to release.
+        unsafe { aura_direct_release_value(value) };
+        new
+    })
+}
+
+/// # Safety
+///
+/// The caller transfers one reference to a live string box.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_string_to_lower_owned(
+    value: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    // SAFETY: the caller's contract.
+    unsafe { case_owned(value, false) }
+}
+
+/// # Safety
+///
+/// The caller transfers one reference to a live string box.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_string_to_upper_owned(
+    value: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    // SAFETY: the caller's contract.
+    unsafe { case_owned(value, true) }
 }
 
 #[cfg_attr(not(coverage), no_mangle)]
@@ -10642,6 +11123,14 @@ pub extern "C-unwind" fn aura_direct_string_text_method(
     })
 }
 
+#[path = "native_string_joins.rs"]
+mod string_joins;
+pub use string_joins::{
+    aura_direct_join_buffer_begin, aura_direct_join_buffer_finish, aura_direct_join_buffer_push,
+    aura_direct_join_finish, aura_direct_join_push, aura_direct_try_join_map_text,
+    aura_direct_try_join_replaced,
+};
+
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_string_join(
     separator: *mut OpaqueValue,
@@ -10672,9 +11161,10 @@ fn join_parts(elements: &ListElements, separator: &crate::text::Text) -> crate::
         return join_values(values, separator);
     }
     let count = elements.len();
-    let part = |index: usize| match elements.value_at(index) {
-        Some(Value::String(part)) => part,
-        _ => runtime_error("`join` requires `list[str]`"),
+    let part = |index: usize| {
+        elements
+            .text_at(index)
+            .unwrap_or_else(|| runtime_error("`join` requires `list[str]`"))
     };
     let mut len = separator.len().checked_mul(count.saturating_sub(1));
     let mut ascii = count < 2 || separator.is_ascii();
@@ -10695,8 +11185,8 @@ fn join_parts(elements: &ListElements, separator: &crate::text::Text) -> crate::
     crate::text::Text::from_string_with(joined, ascii)
 }
 
-/// [`join_parts`] of a list that keeps its elements as `Value`s, as nearly
-/// every `list[str]` does: the parts are read straight from the slice.
+/// [`join_parts`] for a list that stores whole values. Read the parts
+/// straight from the slice.
 fn join_values(values: &[Value], separator: &crate::text::Text) -> crate::text::Text {
     let mut len = separator.len().checked_mul(values.len().saturating_sub(1));
     let mut ascii = values.len() < 2 || separator.is_ascii();
@@ -11351,15 +11841,17 @@ const SPARE_LIST_MAX_ROOM: usize = 4096;
 /// and drops the last one (`following = []` ... `current = following`), or
 /// two lists each pass that it drops together, then takes the same boxes
 /// and storage again instead of allocating boxes, and its first appends go
-/// in place.
+/// in place. The third slot keeps a short text list separately so
+/// it cannot evict either of the scalar buffers.
 struct SpareList(
+    std::cell::Cell<*mut OpaqueValue>,
     std::cell::Cell<*mut OpaqueValue>,
     std::cell::Cell<*mut OpaqueValue>,
 );
 
 impl Drop for SpareList {
     fn drop(&mut self) {
-        for slot in [&self.0, &self.1] {
+        for slot in [&self.0, &self.1, &self.2] {
             let spare = slot.replace(std::ptr::null_mut());
             if !spare.is_null() {
                 // SAFETY: the slot owns the box, which `keep_spare_list`
@@ -11373,6 +11865,7 @@ impl Drop for SpareList {
 thread_local! {
     static SPARE_LIST: SpareList = const {
         SpareList(
+            std::cell::Cell::new(std::ptr::null_mut()),
             std::cell::Cell::new(std::ptr::null_mut()),
             std::cell::Cell::new(std::ptr::null_mut()),
         )
@@ -11391,9 +11884,57 @@ fn spare_list_slot<'a>() -> Option<&'a SpareList> {
     Some(unsafe { &*slot })
 }
 
+/// A separate slot holds one short list of strings. Its view may name
+/// borrowed bytes inside the old elements. Discard that view before
+/// releasing the texts, and keep only the empty buffer.
+///
+/// # Safety
+///
+/// As for `keep_spare_list`: the box is unlinked and at its last release.
+#[inline(never)]
+unsafe fn keep_spare_text_list(value: *mut OpaqueValue) -> bool {
+    // SAFETY: the caller has the last reference to a live box.
+    let header = unsafe { &*value };
+    if !header.shared_lock.load(Ordering::Relaxed).is_null() {
+        return false;
+    }
+    SPARE_LIST.try_with(|spare| {
+        // SAFETY: no other owner reaches the confined box.
+        let Value::Vec(vector) = (unsafe { &mut *header.value.get() }) else {
+            return false;
+        };
+        // A generic list of strings also has Values access. Reusing it
+        // here would make every later append store a whole Value.
+        let ListElements::Texts(texts) = &mut vector.elements else {
+            return false;
+        };
+        if !matches!(&*vector.element_type, Type::Named(name, args) if name == "str" && args.is_empty()) {
+            return false;
+        }
+        let Some(texts) = texts.unshared_mut() else {
+            return false;
+        };
+        if !(1..=256).contains(&texts.capacity()) {
+            return false;
+        }
+        vector.str_view = Default::default();
+        texts.clear();
+        show_text_list_view(header, 0, 0);
+        let older = spare.2.replace(value);
+        if !older.is_null() {
+            // SAFETY: only this slot held the older empty list.
+            drop(unsafe { Box::from_raw(older) });
+        }
+        crate::runtime_value::representation_stats::note_box_freed();
+        #[cfg(coverage)]
+        DIRECT_VALUE_LIVE_COUNT.fetch_sub(1, Ordering::AcqRel);
+        true
+    }).unwrap_or(false)
+}
+
 /// Keeps `value`, a list box whose last reference was just dropped, as the
 /// thread's spare list instead of freeing it, when it is a confined list
-/// whose unshared storage holds unboxed scalars, freeing the spare it
+/// whose unshared storage holds unboxed scalars or texts, freeing the spare it
 /// replaces. `false`, with the box untouched, for any other value; the
 /// caller frees it.
 ///
@@ -11408,6 +11949,10 @@ unsafe fn keep_spare_list(value: *mut OpaqueValue) -> bool {
     // SAFETY: the caller's contract.
     let header = unsafe { &*value };
     let access = header.list_access.load(Ordering::Relaxed);
+    if access == DirectListAccess::Values as u32 || access == DirectListAccess::Str as u32 {
+        // SAFETY: the same last release. The helper checks confinement.
+        return unsafe { keep_spare_text_list(value) };
+    }
     if !(crate::list_elements::ListForm::Int64.access()
         ..=crate::list_elements::ListForm::Float32.access())
         .contains(&access)
@@ -11424,12 +11969,7 @@ unsafe fn keep_spare_list(value: *mut OpaqueValue) -> bool {
             // Room means the storage is unshared. Any form the list holds
             // is one an empty list of its type may hold too: popping every
             // element leaves it so.
-            // A list of texts shows its own access code over the form of
-            // values it holds, and is not kept: it has no scalars to empty.
-            debug_assert!(
-                access == DirectListAccess::Str as u32
-                    || vector.elements.view().0.access() == access
-            );
+            debug_assert_eq!(vector.elements.view().0.access(), access);
             // Elements generated code appended in place past the stored
             // length are scalars too, so dropping the length forgets them.
             let Some((elements, room)) =
@@ -11508,20 +12048,34 @@ fn spare_list_fits(
 #[inline(always)]
 fn take_spare_list(tag: &RuntimeTypeTag) -> Option<*mut OpaqueValue> {
     let element_type = tag.list_element.as_ref()?;
-    // Only lists of unboxed scalars are kept (see `keep_spare_list`), so a
-    // list type whose empty list holds no scalars takes no spare.
-    if !(crate::list_elements::ListForm::Int64.access()
-        ..=crate::list_elements::ListForm::Float32.access())
-        .contains(&tag.empty_list_form.access())
-    {
-        return None;
+    let access = tag.empty_list_form.access();
+    let (slot, boxed) = if access == DirectListAccess::Values as u32 {
+        let slot = &spare_list_slot()?.2;
+        let boxed = slot.get();
+        if !spare_list_fits(boxed, tag, element_type) {
+            return None;
+        }
+        (slot, boxed)
+    } else {
+        if !(crate::list_elements::ListForm::Int64.access()
+            ..=crate::list_elements::ListForm::Float32.access())
+            .contains(&access)
+        {
+            return None;
+        }
+        let spare = spare_list_slot()?;
+        [&spare.0, &spare.1]
+            .into_iter()
+            .map(|slot| (slot, slot.get()))
+            .find(|(_, boxed)| spare_list_fits(*boxed, tag, element_type))?
+    };
+    #[cfg(all(debug_assertions, not(test)))]
+    // SAFETY: only this slot holds the box. A field may have returned
+    // its box from another thread with the element ownership marker.
+    unsafe {
+        (*boxed).owner_thread = direct_value_thread_identity();
     }
-    let spare = spare_list_slot()?;
-    let (slot, boxed) = [&spare.0, &spare.1]
-        .into_iter()
-        .map(|slot| (slot, slot.get()))
-        .find(|(_, boxed)| spare_list_fits(*boxed, tag, element_type))?;
-    // SAFETY: the slot owns the box, and nothing else reaches it.
+    // SAFETY: the slot still owns the box.
     let header = unsafe { &*boxed };
     slot.set(std::ptr::null_mut());
     header.ref_count.store(1, Ordering::Relaxed);
@@ -11631,6 +12185,16 @@ unsafe fn empty_tagged_list<const ROOM: bool>(
     boxed
 }
 
+#[path = "native_row_blocks.rs"]
+mod row_blocks;
+
+#[path = "native_plain_rows.rs"]
+mod plain_rows;
+pub use plain_rows::{
+    aura_direct_rows_add, aura_direct_rows_group, aura_direct_rows_index, aura_direct_rows_len,
+    aura_direct_rows_new, aura_direct_rows_push, aura_direct_rows_window,
+};
+
 /// A new box of an empty list of the list type `tag` names, with storage
 /// for `room` elements when `ROOM`, written as [`empty_tagged_list`]
 /// describes, which no ledger links yet.
@@ -11654,7 +12218,11 @@ fn new_empty_list_box<const ROOM: bool>(tag: &RuntimeTypeTag, room: usize) -> *m
     } else {
         (tag.empty_list_form.access(), address, 0, 0, 0)
     };
-    let boxed = new_box_block();
+    let boxed = if tag.empty_list_form == crate::list_elements::ListForm::Values {
+        row_blocks::allocate(&element_type)
+    } else {
+        new_box_block()
+    };
     // SAFETY: the block is new, sized and aligned for a box, and nothing
     // else reads it yet. A list keeps its elements outside the value, so
     // the view taken before the move holds where the box lies.
@@ -11706,9 +12274,42 @@ pub extern "C-unwind" fn aura_direct_vec_slice(
     line: i64,
     column: i64,
 ) -> *mut OpaqueValue {
+    direct_vec_slice(vec, start, has_start, end, has_end, line, column, false)
+}
+
+/// A slice that escapes straight into a list of snapshots.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_snapshot(
+    vec: *mut OpaqueValue,
+    start: i64,
+    has_start: i64,
+    end: i64,
+    has_end: i64,
+    line: i64,
+    column: i64,
+) -> *mut OpaqueValue {
+    direct_vec_slice(vec, start, has_start, end, has_end, line, column, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn direct_vec_slice(
+    vec: *mut OpaqueValue,
+    start: i64,
+    has_start: i64,
+    end: i64,
+    has_end: i64,
+    line: i64,
+    column: i64,
+    snapshot: bool,
+) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
         let result = with_vector(vec, |vector| {
-            slice_vec_owned(
+            let slice = if snapshot {
+                crate::runtime_value::snapshot_vec_owned
+            } else {
+                slice_vec_owned
+            };
+            slice(
                 vector,
                 (has_start != 0).then_some(i128::from(start)),
                 (has_end != 0).then_some(i128::from(end)),
@@ -11806,6 +12407,47 @@ pub extern "C-unwind" fn aura_direct_vec_slice_step(
     })
 }
 
+/// Borrow the successful text of `str.from_bytes(bytes[start:end])`.
+/// A miss runs the original call, including endpoint normalization, the
+/// bounds diagnostic at the slice and the caller's handling of invalid UTF-8.
+///
+/// # Safety
+///
+/// `bytes` is null or a live list. No write or sharing of the list may
+/// intervene before the generated code copies the returned bytes.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_byte_text_view(
+    bytes: *mut OpaqueValue,
+    start: i64,
+    end: i64,
+) -> *const u8 {
+    let miss = std::ptr::null();
+    // SAFETY: the caller supplies a live box or null.
+    let Some(list) = (unsafe { bytes.as_ref() }) else {
+        return miss;
+    };
+    if !list.shared_lock.load(Ordering::Acquire).is_null()
+        || list.list_access.load(Ordering::Relaxed) != DirectListAccess::Uint8 as u32
+        || start < 0
+        || end < start
+        || end as u64 > list.list_len.get() as u64
+    {
+        return miss;
+    }
+    let base = list.list_elements.get() as *const u8;
+    if base.is_null() {
+        return miss;
+    }
+    // SAFETY: the confined byte view covers every initialized byte,
+    // including direct appends. Both endpoints lie in that view.
+    let text = unsafe { slice::from_raw_parts(base.add(start as usize), (end - start) as usize) };
+    if text.is_ascii() || str::from_utf8(text).is_ok() {
+        text.as_ptr()
+    } else {
+        miss
+    }
+}
+
 /// `str.from_bytes(bytes[start:end])` without the slice: the bounds and
 /// the trap are the slice's, and the text is read where the list keeps its
 /// bytes. With `slot` set the result is the text's own box, or null when
@@ -11876,7 +12518,16 @@ pub extern "C-unwind" fn aura_direct_vec_push_in_place(
         // it in place (see `aura_direct_element_path_probe`).
         // SAFETY: generated code passes a live box it owns.
         if unsafe { holds_element_box_value(value) } {
-            if let Some(element) = unsafe { adopt_only_box(value) } {
+            // A frozen variant, like a frozen field, detaches on mutation.
+            // SAFETY: the caller transfers a live reference. Frozen
+            // variants contain no boxes and need no reference count.
+            let element = unsafe {
+                adopt_only_box(value).or_else(|| {
+                    (direct_value_is_frozen(value) && holds_typed_variant(value))
+                        .then(|| ElementBox::from_raw(value))
+                })
+            };
+            if let Some(element) = element {
                 // SAFETY: generated code passes null or a live list.
                 let Some(element) = (unsafe { grow_box_list(vec, element) }) else {
                     return;
@@ -12047,7 +12698,8 @@ unsafe fn grow_box_list(vec: *mut OpaqueValue, element: ElementBox) -> Option<El
     if is_unknown_runtime_type(&vector.element_type) {
         return Some(element);
     }
-    let ListElements::Boxes(boxes) = &mut vector.elements else {
+    let ListElements::Boxes(crate::list_elements::BoxList::Heap(boxes)) = &mut vector.elements
+    else {
         return Some(element);
     };
     let Some(boxes) = boxes.unshared_mut() else {
@@ -12063,20 +12715,38 @@ unsafe fn grow_box_list(vec: *mut OpaqueValue, element: ElementBox) -> Option<El
     None
 }
 
-/// The storage of the list `vec` for an append of a `str` in place, with
-/// the list's box: a list confined to this thread that keeps `Value`s in
-/// storage no other list shares and knows its element type. `None` for
-/// any other list, which takes the append through [`with_vector_mut`].
-/// The caller shows the storage with [`show_values_view`] once it has
-/// appended.
+/// Storage that can accept a string without detaching or changing form.
+enum TextStorage<'a> {
+    Texts(&'a mut Vec<crate::text::Text>),
+    Values(&'a mut Vec<Value>),
+}
+
+impl TextStorage<'_> {
+    #[inline(always)]
+    fn push(self, header: &OpaqueValue, text: crate::text::Text) {
+        match self {
+            Self::Texts(values) => {
+                values.push(text);
+                show_text_list_view(header, 0, values.len());
+            }
+            Self::Values(values) => {
+                values.push(Value::String(text));
+                show_text_list_view(header, values.as_ptr() as usize, values.len());
+            }
+        }
+    }
+}
+
+/// A confined list with unshared storage and a known element type.
+/// All other writes go through [`with_vector_mut`].
 ///
 /// # Safety
 ///
 /// `vec` is null or a live box, and no other access to it is in progress.
 #[inline(always)]
-unsafe fn str_push_storage<'a>(
+unsafe fn confined_text_storage<'a>(
     vec: *mut OpaqueValue,
-) -> Option<(&'a OpaqueValue, &'a mut Vec<Value>)> {
+) -> Option<(&'a OpaqueValue, TextStorage<'a>)> {
     // SAFETY: the caller's contract.
     let header = unsafe { vec.as_ref() }?;
     if !header.shared_lock.load(Ordering::Acquire).is_null() {
@@ -12099,82 +12769,29 @@ unsafe fn str_push_storage<'a>(
     if is_unknown_runtime_type(&vector.element_type) {
         return None;
     }
-    let ListElements::Values(values) = &mut vector.elements else {
-        return None;
+    let storage = match &mut vector.elements {
+        ListElements::Texts(values) => TextStorage::Texts(values.unshared_mut()?),
+        ListElements::Values(values) => TextStorage::Values(values.unshared_mut()?),
+        _ => return None,
     };
-    Some((header, values.unshared_mut()?))
+    Some((header, storage))
 }
 
-/// Appends `text` to `values` as a `str` value, written where the
-/// element lies.
+/// Publish the new length and end any previous `Str` view. Packed
+/// strings expose no whole-value pointer or scalar append capacity.
 #[inline(always)]
-fn push_text_value(values: &mut Vec<Value>, text: crate::text::Text) {
-    let len = values.len();
-    if len == values.capacity() {
-        values.reserve(1);
-    }
-    // SAFETY: the storage has room past `len`, which nothing reads until
-    // the length covers it.
-    unsafe {
-        values.as_mut_ptr().add(len).write(Value::String(text));
-        values.set_len(len + 1);
-    }
-}
-
-/// Shows `values`, the storage [`str_push_storage`] gave for the list in
-/// `header`, as [`OpaqueValue::refresh_list_view`] shows a list of
-/// `Value`s after a write: where its elements lie and how many there are,
-/// with no room, no shape and the `Values` access, which also ends a
-/// `Str` view the append left behind.
-#[inline(always)]
-fn show_values_view(header: &OpaqueValue, values: &[Value]) {
+fn show_text_list_view(header: &OpaqueValue, address: usize, len: usize) {
     header
         .shape_tag
         .store(std::ptr::null_mut(), Ordering::Relaxed);
-    header.list_elements.set(values.as_ptr() as usize);
-    header.list_len.set(values.len());
+    header.list_elements.set(address);
+    header.list_len.set(len);
     header.array_holders.set(0);
     header.list_capacity.store(0, Ordering::Relaxed);
     header.list_access.store(
         crate::list_elements::ListForm::Values.access(),
         Ordering::Relaxed,
     );
-}
-
-/// Frees the block of a `str` box whose text was moved out bit for bit,
-/// when the running task's ledger links the box and holds its only
-/// reference, and returns whether it did. On `false` the box is unchanged:
-/// the caller writes a value into it and releases it.
-///
-/// # Safety
-///
-/// `value` is a live box confined to this thread with one reference,
-/// which the caller owns, no type name and no lock, and its value's bits
-/// were moved out.
-#[inline(always)]
-unsafe fn free_moved_out_str_box(value: *mut OpaqueValue) -> bool {
-    let unlinked = current_direct_frame_stack().is_some_and(|stack| {
-        // SAFETY: the stack belongs to the running task, and the box is
-        // live.
-        unsafe {
-            (*stack.as_ptr())
-                .owned_values
-                .remove_last(stack.as_ptr(), value)
-        }
-    });
-    if !unlinked {
-        return false;
-    }
-    // SAFETY: the caller's contract.
-    unsafe { &*value }.ref_count.store(0, Ordering::Relaxed);
-    crate::runtime_value::representation_stats::note_box_freed();
-    #[cfg(coverage)]
-    DIRECT_VALUE_LIVE_COUNT.fetch_sub(1, Ordering::AcqRel);
-    // SAFETY: the last reference is gone, no ledger links the box, and it
-    // owns nothing: its text moved out, and it has no type name and no
-    // lock. Only the block is left.
-    unsafe { free_box_block(value) };
-    true
 }
 
 /// Appends the text of `value` to the list `vec` when `value` is a `str`
@@ -12203,52 +12820,24 @@ unsafe fn push_only_str_box(vec: *mut OpaqueValue, value: *mut OpaqueValue) -> b
     if !matches!(cell, Value::String(_)) || named.is_some() {
         return false;
     }
-    // A list of `Value`s this thread alone holds takes the text's bits
-    // where its next element lies, and its view is set as a write sets
-    // it. The room is made first, so nothing can fail once the bits
-    // moved.
-    // SAFETY: generated code passes null or a live list, which is not the
-    // `str` box, and no access to it is in progress.
-    if let Some((list, values)) = unsafe { str_push_storage(vec) } {
-        let len = values.len();
-        if len == values.capacity() {
-            values.reserve(1);
-        }
-        // SAFETY: the storage has room past `len`, the box's value is
-        // read once and never used again as a value, and the two do not
-        // overlap.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                std::ptr::from_ref(cell),
-                values.as_mut_ptr().add(len),
-                1,
-            );
-            values.set_len(len + 1);
-        }
-        show_values_view(list, values);
-        // SAFETY: the checks above, and the text moved out.
-        unsafe {
-            if !free_moved_out_str_box(value) {
-                std::ptr::from_mut(cell).write(Value::Unit);
-                aura_direct_release_value(value);
+    // SAFETY: generated code passes null or a live list, distinct
+    // from the string box, with no other access in progress.
+    if let Some((list, storage)) = unsafe { confined_text_storage(vec) } {
+        let Value::String(text) = std::mem::replace(cell, Value::Unit) else {
+            unreachable!("checked above")
+        };
+        storage.push(list, text);
+    } else {
+        with_vector_mut(vec, |vector| {
+            if is_unknown_runtime_type(&vector.element_type) {
+                let inferred = inferred_collection_type(cell);
+                if !is_unknown_runtime_type(&inferred) {
+                    vector.element_type = SharedType::from(inferred);
+                }
             }
-        }
-        return true;
+            push_str_element(&mut vector.elements, std::mem::replace(cell, Value::Unit));
+        });
     }
-    // The text moves out of the box where the list takes it, so its words
-    // are copied once instead of through each call on the way.
-    with_vector_mut(vec, |vector| {
-        if is_unknown_runtime_type(&vector.element_type) {
-            let inferred = inferred_collection_type(cell);
-            if !is_unknown_runtime_type(&inferred) {
-                vector.element_type = SharedType::from(inferred);
-            }
-        }
-        match &mut vector.elements {
-            ListElements::Values(values) => values.push(std::mem::replace(cell, Value::Unit)),
-            elements => elements.push(std::mem::replace(cell, Value::Unit)),
-        }
-    });
     // SAFETY: the caller's reference, which this function took.
     unsafe {
         if !free_emptied_box(value) {
@@ -12269,9 +12858,8 @@ pub extern "C-unwind" fn aura_direct_vec_push_str_literal(
     task_runtime_boundary(|| {
         let text = literal_text(ptr, len);
         // SAFETY: generated code passes null or a live list.
-        if let Some((list, values)) = unsafe { str_push_storage(vec) } {
-            push_text_value(values, text);
-            show_values_view(list, values);
+        if let Some((list, values)) = unsafe { confined_text_storage(vec) } {
+            values.push(list, text);
             return;
         }
         let value = Value::String(text);
@@ -12298,15 +12886,15 @@ pub extern "C-unwind" fn aura_direct_vec_push_str_literals(
             let len = unsafe { slice::from_raw_parts(lens.add(index * 4), 4) };
             let len = u32::from_le_bytes([len[0], len[1], len[2], len[3]]) as usize;
             let text = literal_str(unsafe { texts.add(at) }, len);
-            values.push(Value::String(text.into()));
+            values.push(crate::text::Text::from(text));
             at += len;
         }
         with_vector_mut(vec, |vector| {
-            vector.elements.append(ListElements::from(values))
+            vector.elements.append(ListElements::texts(values))
         });
         // SAFETY: generated code passes a live list box.
         if let Some(header) = unsafe { vec.as_ref() } {
-            header.build_str_view();
+            header.make_str_view();
         }
     })
 }
@@ -12369,14 +12957,90 @@ pub extern "C-unwind" fn aura_direct_concat_str_parts(
     column: i64,
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
-        // SAFETY: the caller passes `count` pairs of words.
+        // SAFETY: the caller passes `count` pairs of words. No scratch
+        // storage is available, so even an empty result gets a box.
         let words = unsafe { slice::from_raw_parts(parts, count * 2) };
-        let texts = words
-            .chunks_exact(2)
-            .map(|pair| literal_str(pair[0] as *const u8, pair[1]));
-        let len = texts
-            .clone()
-            .fold(0_usize, |len, text| len.saturating_add(text.len()));
+        unsafe { join_str_parts(words, line, column, None).0 }
+    })
+}
+
+/// A chain consumed by a view argument. Replace the first pair with
+/// the result's bytes and length. A non-null return transfers the
+/// owner of those bytes to the callee.
+///
+/// # Safety
+///
+/// `parts` holds at least one writable pair and `count` readable pairs
+/// of live byte pointers and lengths. The caller lends `capacity` bytes
+/// of disjoint writable storage at `scratch` until the call returns.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_concat_str_parts_view(
+    parts: *mut usize,
+    count: usize,
+    line: i64,
+    column: i64,
+    scratch: *mut u8,
+    capacity: usize,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: all input reads finish before the first pair is reused.
+        // The returned box, when present, keeps its published view live.
+        unsafe {
+            let words = slice::from_raw_parts(parts, count * 2);
+            let (owner, len) = join_str_parts(words, line, column, Some((scratch, capacity)));
+            let ptr = if owner.is_null() {
+                scratch as usize
+            } else {
+                (*owner).list_elements.get()
+            };
+            parts.write(ptr);
+            parts.add(1).write(len);
+            owner
+        }
+    })
+}
+
+/// # Safety
+///
+/// Each pair in `words` describes live bytes, disjoint from any
+/// writable storage lent in `scratch`.
+#[inline(always)]
+unsafe fn join_str_parts(
+    words: &[usize],
+    line: i64,
+    column: i64,
+    scratch: Option<(*mut u8, usize)>,
+) -> (*mut OpaqueValue, usize) {
+    let texts = words
+        .chunks_exact(2)
+        .map(|pair| literal_str(pair[0] as *const u8, pair[1]));
+    let len = texts
+        .clone()
+        .fold(0_usize, |len, text| len.saturating_add(text.len()));
+    let copy = |dest: *mut u8| {
+        let mut at = 0;
+        for pair in words.chunks_exact(2) {
+            // SAFETY: the fold validated each part as UTF-8. Both
+            // destinations below have room for all the bytes.
+            unsafe {
+                let src = slice::from_raw_parts(pair[0] as *const u8, pair[1]);
+                copy_join_bytes(src, dest.add(at));
+            }
+            at += pair[1];
+        }
+    };
+    if let Some((dest, capacity)) = scratch {
+        if len <= capacity.min(crate::runtime_value::MAX_STRING_BYTES) {
+            copy(dest);
+            return (std::ptr::null_mut(), len);
+        }
+    }
+    let text = if len <= crate::text::INLINE_CAPACITY {
+        let mut bytes = [0; crate::text::INLINE_CAPACITY];
+        copy(bytes.as_mut_ptr());
+        // SAFETY: concatenation preserves UTF-8 and the suffix is zero.
+        unsafe { crate::text::Text::from_inline_bytes(bytes, len) }
+    } else {
         let mut joined = String::with_capacity(len.min(crate::runtime_value::MAX_STRING_BYTES));
         for text in texts {
             if joined.len() + text.len() > crate::runtime_value::MAX_STRING_BYTES {
@@ -12386,8 +13050,9 @@ pub extern "C-unwind" fn aura_direct_concat_str_parts(
             }
             joined.push_str(text);
         }
-        boxed_value(Value::String(joined.into()))
-    })
+        joined.into()
+    };
+    (boxed_value(Value::String(text)), len)
 }
 
 /// Appends a copy of the `str` whose bytes are at `ptr` to a list, as
@@ -12402,21 +13067,50 @@ pub extern "C-unwind" fn aura_direct_vec_push_str_view(
         crate::runtime_value::representation_stats::note_clone();
         // The copy is made before the list changes, since the bytes may
         // be an element of the same list.
-        let text = literal_text(ptr, len);
-        // SAFETY: generated code passes null or a live list.
-        if let Some((list, values)) = unsafe { str_push_storage(vec) } {
-            push_text_value(values, text);
-            show_values_view(list, values);
-            return;
-        }
-        let value = Value::String(text);
-        with_vector_mut(vec, |vector| {
-            if is_unknown_runtime_type(&vector.element_type) {
-                vector.element_type = SharedType::from(inferred_collection_type(&value));
-            }
-            push_str_element(&mut vector.elements, value);
-        });
+        push_copied_text(vec, literal_text(ptr, len));
     })
+}
+
+/// Decode a borrowed slice for a single append. On invalid UTF-8 the
+/// decoder would return the literal at `fallback`. Checking and copying
+/// the bytes in one pass avoids building an intermediate string.
+///
+/// # Safety
+///
+/// The destination is a live string list. Both byte ranges are valid
+/// for reads until the append and the fallback is valid UTF-8.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_vec_push_bytes_or(
+    vec: *mut OpaqueValue,
+    ptr: *const u8,
+    len: usize,
+    fallback: *const u8,
+    fallback_len: usize,
+) {
+    task_runtime_boundary(|| {
+        crate::runtime_value::representation_stats::note_clone();
+        // SAFETY: the caller keeps the range readable through this copy.
+        let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+        let text = crate::text::Text::from_utf8(bytes)
+            .unwrap_or_else(|| literal_text(fallback, fallback_len));
+        push_copied_text(vec, text);
+    })
+}
+
+#[inline(always)]
+fn push_copied_text(vec: *mut OpaqueValue, text: crate::text::Text) {
+    // SAFETY: generated code passes null or a live list.
+    if let Some((list, values)) = unsafe { confined_text_storage(vec) } {
+        values.push(list, text);
+        return;
+    }
+    let value = Value::String(text);
+    with_vector_mut(vec, |vector| {
+        if is_unknown_runtime_type(&vector.element_type) {
+            vector.element_type = SharedType::from(inferred_collection_type(&value));
+        }
+        push_str_element(&mut vector.elements, value);
+    });
 }
 
 /// Appends the `str` `value` to `elements`. A list of `Value`s takes it
@@ -12437,7 +13131,7 @@ fn scalar_list_value(bits: i64, kind: i64) -> Value {
 }
 
 /// An empty list in the form that keeps elements of `element_type`
-/// unboxed, so its first append changes no form. Any other element type
+/// compact, so its first append changes no form. Any other element type
 /// starts with `Values`.
 fn empty_elements_for(element_type: &Type) -> ListElements {
     let Type::Named(name, args) = element_type else {
@@ -12447,6 +13141,7 @@ fn empty_elements_for(element_type: &Type) -> ListElements {
         return ListElements::new();
     }
     match name.as_str() {
+        "str" => ListElements::Texts(SharedVec::new()),
         "int64" => ListElements::Int64(SharedVec::new()),
         "float64" => ListElements::Float64(SharedVec::new()),
         "bool" => ListElements::Bool(SharedVec::new()),
@@ -12517,6 +13212,208 @@ pub extern "C-unwind" fn aura_direct_vec_push_scalar(vec: *mut OpaqueValue, bits
     })
 }
 
+/// Returns the address of at least `required` consecutive double words,
+/// or zero to take the ordinary loop. A write requires the same exclusive
+/// storage as an in-place scalar store. Exclude a shared box before
+/// touching any thread-local view words.
+///
+/// # Safety
+///
+/// `list` is null or a live box. Generated code uses the address only
+/// until its next possible edit of the view or sharing of the storage.
+/// It checks disjointness with all other windows before any write.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_vec_float64_window(
+    list: *mut OpaqueValue,
+    required: i64,
+    write: i64,
+) -> usize {
+    // SAFETY: the caller passes null or a live box.
+    let Some(header) = (unsafe { list.as_ref() }) else {
+        return 0;
+    };
+    if required <= 0
+        || !header.shared_lock.load(Ordering::Acquire).is_null()
+        || header.list_access.load(Ordering::Relaxed) != DirectListAccess::Float64 as u32
+        || (header.list_len.get() as u64) < required as u64
+        || (write != 0 && header.list_capacity.load(Ordering::Relaxed) == 0)
+    {
+        return 0;
+    }
+    header.list_elements.get()
+}
+
+/// Gather the addresses and lengths of the scalar rows of a confined
+/// nested list. This view lives only for the read-only loop that asks
+/// for it. Every entry to a loop rebuilds the table, including after
+/// writes through an element loan that leave the outer list unchanged.
+///
+/// The auxiliary buffer uses the same two words as the string view,
+/// here counting elements. A list of boxes cannot have a string view.
+/// No row storage moves, and the outer list still lends real boxes.
+///
+/// # Safety
+///
+/// `outer` is null or a live box. No other access to it is in progress.
+/// Until the last use of the returned table generated code only reads
+/// the list and its rows. It never shares them or asks for another view.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_vec_row_views(
+    outer: *mut OpaqueValue,
+    access: i64,
+) -> *const DirectStrViewEntry {
+    let miss = std::ptr::null();
+    // SAFETY: the caller supplies a live box or null.
+    let Some(header) = (unsafe { outer.as_ref() }) else {
+        return miss;
+    };
+    if !header.shared_lock.load(Ordering::Acquire).is_null()
+        || header.list_access.load(Ordering::Relaxed) != DirectListAccess::Boxes as u32
+        || !(64..=262_144).contains(&header.list_len.get())
+        || !(DirectListAccess::Int64 as i64..=DirectListAccess::Float32 as i64).contains(&access)
+        || access == DirectListAccess::Str as i64
+    {
+        return miss;
+    }
+    // SAFETY: the header belongs to this thread and nothing else reads
+    // its auxiliary view. As for a generated read, the view length can
+    // include initialized elements still to be adopted by the vector.
+    let Value::Vec(vector) = (unsafe { &*header.value.get() }) else {
+        return miss;
+    };
+    let rows = unsafe {
+        slice::from_raw_parts(
+            header.list_elements.get() as *const ElementBox,
+            header.list_len.get(),
+        )
+    };
+    let table = unsafe { &mut vector.str_view.get_or_create().entries };
+    table.clear();
+    if table.try_reserve(rows.len()).is_err() {
+        return miss;
+    }
+    for row in rows {
+        // SAFETY: the outer list holds a live reference to each box.
+        let row = unsafe { &*row.as_ptr() };
+        if !row.shared_lock.load(Ordering::Acquire).is_null() {
+            return miss;
+        }
+        let form = row.list_access.load(Ordering::Relaxed);
+        let len = row.list_len.get();
+        if form != access as u32 && !(len == 0 && form == DirectListAccess::Values as u32) {
+            return miss;
+        }
+        table.push(DirectStrViewEntry {
+            ptr: row.list_elements.get(),
+            len,
+        });
+    }
+    table.as_ptr()
+}
+
+/// Limits used by both the native grid range analysis and its entry guard.
+pub const GRID_MIN_WIDTH: i64 = 3;
+pub const GRID_MAX_WIDTH: i64 = 1 << 24;
+pub const GRID_MAX_VALUE: i64 = u16::MAX as i64;
+
+/// Check two square regions of int64 lists for an uninterrupted native
+/// loop. The source is read-only and contains small nonnegative values.
+/// The destination must have a separate, writable region. A miss leaves
+/// the original program to perform its checks in source order.
+///
+/// # Safety
+///
+/// Both arguments are null or live boxes with no access in progress.
+/// Generated code makes no calls or changes of representation between
+/// the guard and the last use of the two regions.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_vec_int64_grid(
+    src: *mut OpaqueValue,
+    dst: *mut OpaqueValue,
+    width: i64,
+) -> i64 {
+    if !(GRID_MIN_WIDTH..=GRID_MAX_WIDTH).contains(&width) {
+        return 0;
+    }
+    let Ok(len) = usize::try_from(width * width) else {
+        return 0;
+    };
+    let Ok(layout) = std::alloc::Layout::array::<i64>(len) else {
+        return 0;
+    };
+    // SAFETY: the caller supplies live boxes or null.
+    let (Some(input), Some(output)) = (unsafe { src.as_ref() }, unsafe { dst.as_ref() }) else {
+        return 0;
+    };
+    let valid = |header: &OpaqueValue| {
+        header.shared_lock.load(Ordering::Acquire).is_null()
+            && header.list_access.load(Ordering::Relaxed) == DirectListAccess::Int64 as u32
+            && header.list_len.get() >= len
+    };
+    if !valid(input)
+        || !valid(output)
+        || output.list_capacity.load(Ordering::Relaxed) == 0
+        || input
+            .list_elements
+            .get()
+            .abs_diff(output.list_elements.get())
+            < layout.size()
+    {
+        return 0;
+    }
+    // SAFETY: a confined int64 view exposes its initialized prefix, even
+    // when generated code appended the last few elements in place.
+    let values = unsafe { slice::from_raw_parts(input.list_elements.get() as *const i64, len) };
+    // An OR reduction checks all the high bits, including the sign bit.
+    // The accepted range ends at an all-ones mask.
+    let bits = values.iter().fold(0u64, |mask, &v| mask | v as u64);
+    i64::from(bits <= GRID_MAX_VALUE as u64)
+}
+
+/// Appends copies of a scalar in one reservation. The return value
+/// is the number of loop iterations completed. Zero leaves the generated
+/// loop to take its usual path, including on a failed reservation.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_fill_scalar(
+    vec: *mut OpaqueValue,
+    bits: i64,
+    kind: i64,
+    count: i64,
+) -> i64 {
+    // Bound speculative allocation even if the loop limit is enormous.
+    if !(1..=16_777_216).contains(&count) {
+        return 0;
+    }
+    // SAFETY: generated code passes null or a live box with no access
+    // in progress. Shared boxes are refused before accessing their data.
+    if unsafe { grow_scalar_list_by::<true>(vec, bits, kind, count as usize) } {
+        count
+    } else {
+        0
+    }
+}
+
+/// Request the initialized pages from the allocator. A failed allocation
+/// leaves the caller free to take the normal append path.
+///
+/// # Safety
+///
+/// The all-zero byte pattern must be a valid value of `T`.
+unsafe fn zeroed_scalars<T: Copy>(count: usize) -> Option<Vec<T>> {
+    let layout = std::alloc::Layout::array::<T>(count).ok()?;
+    if layout.size() == 0 {
+        return None;
+    }
+    // SAFETY: the checked array layout is nonempty.
+    let data = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<T>();
+    if data.is_null() {
+        return None;
+    }
+    // SAFETY: the global allocator returned an array of exactly count
+    // elements. Its zero bytes initialize each element by the contract.
+    Some(unsafe { Vec::from_raw_parts(data, count, count) })
+}
+
 /// The whole of a scalar append for the list generated code's inline
 /// append found full: a confined list that keeps scalars of `kind` unboxed
 /// in storage no other list shares. It takes in what generated code
@@ -12531,6 +13428,18 @@ pub extern "C-unwind" fn aura_direct_vec_push_scalar(vec: *mut OpaqueValue, bits
 /// calling thread with no access to it in progress.
 #[inline]
 unsafe fn grow_scalar_list(vec: *mut OpaqueValue, bits: i64, kind: i64) -> bool {
+    unsafe { grow_scalar_list_by::<false>(vec, bits, kind, 1) }
+}
+
+/// Same safety requirements as `grow_scalar_list`. Fills use geometric
+/// growth for repeated calls, as single appends do.
+#[inline]
+unsafe fn grow_scalar_list_by<const FILL: bool>(
+    vec: *mut OpaqueValue,
+    bits: i64,
+    kind: i64,
+    count: usize,
+) -> bool {
     use DirectScalarKind as K;
     // SAFETY: the caller's contract.
     let Some(header) = (unsafe { vec.as_ref() }) else {
@@ -12565,13 +13474,28 @@ unsafe fn grow_scalar_list(vec: *mut OpaqueValue, bits: i64, kind: i64) -> bool 
                 }
             }
             let value = $value;
-            if values.capacity() == 0 {
-                // A list's first storage is one small block, made with no
-                // growth: room for four elements, or the sixteen bytes the
-                // smallest block has.
-                *values = Vec::with_capacity((16 / std::mem::size_of_val(&value)).max(4));
+            if FILL && bits == 0 && count >= 4096 && values.is_empty() && count > values.capacity()
+            {
+                // SAFETY: each arm below stores integers, IEEE floats
+                // or BoolByte. Zero bits represent 0, positive zero or false.
+                let Some(zeros) = (unsafe { zeroed_scalars(count) }) else {
+                    return false;
+                };
+                *values = zeros;
+            } else if FILL {
+                if values.try_reserve(count).is_err() {
+                    return false;
+                }
+                values.resize(values.len() + count, value);
+            } else {
+                if values.capacity() == 0 {
+                    // A list's first storage is one small block, made with no
+                    // growth: room for four elements, or the sixteen bytes the
+                    // smallest block has.
+                    *values = Vec::with_capacity((16 / std::mem::size_of_val(&value)).max(4));
+                }
+                values.push(value);
             }
-            values.push(value);
             header.list_elements.set(values.as_ptr() as usize);
             header.list_len.set(values.len());
             header.list_capacity.store(
@@ -12823,11 +13747,56 @@ pub extern "C-unwind" fn aura_direct_vec_span(
     })
 }
 
+/// Search the initialized values of a confined list without taking
+/// either box. The ordinary path handles other storage, locks and types.
+///
+/// # Safety
+///
+/// Both boxes are live and the caller excludes a conflicting access.
+#[inline(always)]
+unsafe fn confined_text_membership(
+    list: *mut OpaqueValue,
+    needle: *mut OpaqueValue,
+) -> Option<bool> {
+    // SAFETY: the caller's contract.
+    let header = unsafe { list.as_ref() }?;
+    if header.shared_lock().is_some()
+        || header.list_access.load(Ordering::Relaxed) != DirectListAccess::Values as u32
+    {
+        return None;
+    }
+    // SAFETY: a read of a confined or frozen string never takes its box.
+    let Value::String(text) = (unsafe { unlocked_str_box(needle) })? else {
+        return None;
+    };
+    if header.list_len.get() == 0 {
+        return Some(false);
+    }
+    // SAFETY: the values belong to a confined list and the caller holds
+    // the list for reading. No write occurs during the search.
+    let Value::Vec(vector) = (unsafe { &*header.value.get() }) else {
+        return None;
+    };
+    match &vector.elements {
+        ListElements::Texts(texts) => Some(texts.contains(text)),
+        ListElements::Values(values) => Some(
+            values
+                .iter()
+                .any(|v| matches!(v, Value::String(other) if other == text)),
+        ),
+        _ => None,
+    }
+}
+
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_vec_contains(
     vec: *mut OpaqueValue,
     value: *mut OpaqueValue,
 ) -> i64 {
+    // SAFETY: generated code lends both boxes to this operation.
+    if let Some(found) = unsafe { confined_text_membership(vec, value) } {
+        return i64::from(found);
+    }
     task_runtime_boundary(|| {
         // A `str` needle that needs no lock is compared where its box
         // holds it. The list is another box, and a search writes neither.
@@ -12985,6 +13954,31 @@ pub extern "C-unwind" fn aura_direct_vec_sort_by_keys_in_place(
         })
         .unwrap_or_else(|diagnostic| runtime_diagnostic_error(diagnostic));
         1
+    })
+}
+
+/// The original position of each record in stable key order. The
+/// compiler keeps this list private and reads the records in place.
+/// Neither the keys nor the records are changed.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_key_order(
+    vec: *mut OpaqueValue,
+    keys: *mut OpaqueValue,
+    reverse: i64,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        let len = with_vector(vec, |list| list.elements.len());
+        let order = with_vector(keys, |keys| {
+            crate::list_sort::key_order(len, &keys.elements, reverse != 0)
+        })
+        .unwrap_or_else(|diagnostic| runtime_diagnostic_error(diagnostic));
+        // A live list of records cannot have more than isize::MAX slots.
+        let indices: Vec<i64> = order.into_iter().map(|i| i as i64).collect();
+        boxed_value(Value::Vec(VecValue {
+            element_type: SharedType::named("int64"),
+            elements: ListElements::Int64(indices.into()),
+            str_view: Default::default(),
+        }))
     })
 }
 
@@ -13537,7 +14531,7 @@ fn lend_vec_element(value: &mut Value, index: i64) -> Option<*mut OpaqueValue> {
     let len = vector.elements.len();
     let position = normalize_vec_index(index, len).filter(|position| *position < len)?;
     let converts = match &vector.elements {
-        ListElements::Values(_) => true,
+        ListElements::Values(_) | ListElements::Texts(_) => true,
         ListElements::Boxes(_) => vector.elements.is_shared(),
         _ => false,
     };
@@ -13582,15 +14576,15 @@ pub extern "C-unwind" fn aura_direct_vec_index_scalar(
     })
 }
 
-/// Runs `read` on one element of `list` where it lies, so nothing is cloned
-/// or boxed. A negative index counts from the end. An index out of range
-/// traps with the list-index diagnostic at `line:column`.
-fn with_vec_element<T>(
+/// Reads a checked position without materializing the element. A
+/// negative index counts from the end. A bad index keeps its source span.
+#[inline]
+fn with_vec_position<T>(
     list: *mut OpaqueValue,
     index: i64,
     line: i64,
     column: i64,
-    read: impl FnOnce(&Value) -> T,
+    read: impl FnOnce(&ListElements, usize) -> T,
 ) -> T {
     with_vector(list, |vector| {
         let len = vector.elements.len();
@@ -13598,11 +14592,28 @@ fn with_vec_element<T>(
         else {
             direct_vec_index_error(index, len, line, column)
         };
-        match vector.elements.value_at(position) {
-            Some(value) => read(value),
-            None => read(&vector.elements.at(position)),
-        }
+        read(&vector.elements, position)
     })
+}
+
+/// Borrow an element stored as a whole value, or unpack one for this read.
+fn with_vec_element<T>(
+    list: *mut OpaqueValue,
+    index: i64,
+    line: i64,
+    column: i64,
+    read: impl FnOnce(&Value) -> T,
+) -> T {
+    with_vec_position(
+        list,
+        index,
+        line,
+        column,
+        |elements, position| match elements.value_at(position) {
+            Some(value) => read(value),
+            None => read(&elements.at(position)),
+        },
+    )
 }
 
 /// A new `list[uint8]` of `bytes`, with the name and shape a tag of
@@ -13851,6 +14862,15 @@ fn string_words_locked(value: *mut OpaqueValue, len: *mut i64) -> *const u8 {
 /// without the walk that looks for what else a value holds.
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_string_clone(value: *mut OpaqueValue) -> *mut OpaqueValue {
+    // A frozen string carries no mutable storage or counted reference.
+    // Appending to it already makes a private copy.
+    // SAFETY: the caller supplies a live box. A frozen view never changes.
+    if direct_value_is_frozen(value)
+        && unsafe { &*value }.list_access.load(Ordering::Acquire) == TEXT_VIEW_ACCESS
+    {
+        crate::runtime_value::representation_stats::note_clone();
+        return value;
+    }
     task_runtime_boundary(|| {
         crate::runtime_value::representation_stats::note_clone();
         let runtime_type_name = unsafe { explicit_runtime_type_tag(value) };
@@ -13894,15 +14914,15 @@ pub extern "C-unwind" fn aura_direct_vec_str_element(
                 direct_vec_index_error(index, len, line, column)
             };
             match (&vector.elements, confined) {
-                (ListElements::Values(values), Some(header)) => {
-                    let element = values[position].clone();
+                (elements @ (ListElements::Values(_) | ListElements::Texts(_)), Some(header)) => {
+                    let element = elements.at(position).into_owned();
                     // The miss is counted under this access: the list is
                     // confined, so nothing changes it in between.
                     if header.list_access.load(Ordering::Relaxed) == DirectListAccess::Values as u32
                     {
                         // SAFETY: `list` is the live, confined list read
                         // here, under this access.
-                        unsafe { header.note_str_view_miss_in(vector, values) };
+                        unsafe { header.note_str_view_miss_in(vector) };
                     }
                     element
                 }
@@ -13946,10 +14966,8 @@ pub unsafe extern "C-unwind" fn aura_direct_vec_str_element_words(
                 direct_vec_index_error(index, len, line, column)
             };
             match &vector.elements {
-                ListElements::Values(values) if confined => {
-                    let Value::String(text) = &values[position] else {
-                        return None;
-                    };
+                elements @ (ListElements::Values(_) | ListElements::Texts(_)) if confined => {
+                    let text = elements.text_at(position)?;
                     let words = (text.as_ptr(), text.len());
                     // The miss is counted under this access: the list is
                     // confined, so nothing changes it in between.
@@ -13958,7 +14976,7 @@ pub unsafe extern "C-unwind" fn aura_direct_vec_str_element_words(
                     if header.list_access.load(Ordering::Relaxed) == DirectListAccess::Values as u32
                     {
                         // SAFETY: as above, under this access.
-                        unsafe { header.note_str_view_miss_in(vector, values) };
+                        unsafe { header.note_str_view_miss_in(vector) };
                     }
                     Some(words)
                 }
@@ -14492,15 +15510,20 @@ pub extern "C-unwind" fn aura_direct_vec_element_len(
     column: i64,
 ) -> i64 {
     task_runtime_boundary(|| {
-        let len = with_vec_element(list, index, line, column, |element| match element {
-            Value::String(text) => text.char_len(),
-            Value::Vec(vector) => vector.elements.len(),
-            Value::Map(map) => map.entries.len(),
-            Value::Set(set) => set.elements.len(),
-            other => runtime_error(format!(
-                "`len()` is not defined for `{}`",
-                value_type_name(other)
-            )),
+        let len = with_vec_position(list, index, line, column, |elements, position| {
+            if let ListElements::Texts(texts) = elements {
+                return texts[position].char_len();
+            }
+            match &*elements.at(position) {
+                Value::String(text) => text.char_len(),
+                Value::Vec(vector) => vector.elements.len(),
+                Value::Map(map) => map.entries.len(),
+                Value::Set(set) => set.elements.len(),
+                other => runtime_error(format!(
+                    "`len()` is not defined for `{}`",
+                    value_type_name(other)
+                )),
+            }
         });
         match i64::try_from(len) {
             Ok(len) => len,
@@ -14609,6 +15632,71 @@ pub extern "C-unwind" fn aura_direct_vec_set_index_discarded(
     task_runtime_boundary(|| {
         let value = unsafe { consume_owned_value(value) };
         set_vec_element(vec, index, value, line, column);
+    })
+}
+
+/// Replace an existing string without changing the storage, length or
+/// element type. A cached string view only needs the updated entry.
+///
+/// # Safety
+///
+/// `vec` is null or a live box with no concurrent access to its
+/// confined contents. The text has already been copied out.
+#[inline]
+unsafe fn replace_confined_text(
+    vec: *mut OpaqueValue,
+    index: i64,
+    text: crate::text::Text,
+) -> Result<(), crate::text::Text> {
+    // SAFETY: the caller's contract. This rejects shared boxes and
+    // snapshots before borrowing the storage for a write.
+    let Some((header, storage)) = (unsafe { confined_text_storage(vec) }) else {
+        return Err(text);
+    };
+    let len = match &storage {
+        TextStorage::Texts(values) => values.len(),
+        TextStorage::Values(values) => values.len(),
+    };
+    let Some(position) = normalize_vec_index(index, len).filter(|&i| i < len) else {
+        return Err(text);
+    };
+    let slot = match storage {
+        TextStorage::Texts(values) => &mut values[position],
+        TextStorage::Values(values) => match &mut values[position] {
+            Value::String(slot) => slot,
+            _ => return Err(text),
+        },
+    };
+    *slot = text;
+    header
+        .shape_tag
+        .store(std::ptr::null_mut(), Ordering::Relaxed);
+    if header.list_access.load(Ordering::Relaxed) == DirectListAccess::Str as u32 {
+        header.keep_str_view(position);
+    }
+    Ok(())
+}
+
+/// Replaces a string element with a copy of borrowed UTF-8 bytes.
+/// The bytes can come from the same list, even the element being replaced.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_set_str_view(
+    vec: *mut OpaqueValue,
+    index: i64,
+    ptr: *const u8,
+    len: usize,
+    line: i64,
+    column: i64,
+) {
+    task_runtime_boundary(|| {
+        crate::runtime_value::representation_stats::note_clone();
+        // Finish reading the bytes before the list can release them.
+        let text = literal_text(ptr, len);
+        // SAFETY: generated code supplies a live box with the access
+        // needed for a store. No borrow of its old element remains.
+        if let Err(text) = unsafe { replace_confined_text(vec, index, text) } {
+            set_vec_element(vec, index, Value::String(text), line, column);
+        }
     })
 }
 
@@ -15806,6 +16894,10 @@ fn direct_map_lookup_as(
 /// A copy of the value a map lookup found, or `None` when the key is
 /// missing.
 fn map_lookup_copy(found: Option<&Value>) -> Option<Value> {
+    #[cfg(test)]
+    if found.is_some() {
+        GENERAL_LOOKUP_COPIES.with(|count| count.set(count.get() + 1));
+    }
     let value = found.map(try_clone_array_containing_value).transpose();
     direct_array_result(value, 0, 0)
 }
@@ -15823,6 +16915,11 @@ fn boxed_map_lookup(found: Option<&Value>) -> *mut OpaqueValue {
 /// key is missing. Generated code keeps a `Lookup` it only matches and
 /// unpacks in this form.
 fn boxed_map_payload(found: Option<&Value>) -> *mut OpaqueValue {
+    // Text carries no nested arrays or variant shape. Copy its bytes
+    // directly into the result and set the view at its final address.
+    if let Some(Value::String(text)) = found {
+        return boxed_str_copy(text.as_str());
+    }
     map_lookup_copy(found).map_or(std::ptr::null_mut(), |value| {
         let boxed = boxed_value(value);
         // SAFETY: the box is new.
@@ -16755,6 +17852,19 @@ fn lookup_word_of(value: &Value) -> i64 {
     unbox_int64_of(value)
 }
 
+/// A lookup by a boxed string can use the same compact entry as a
+/// lookup by its bytes. Turning it into a Value would force every
+/// subsequent assignment to use the generic element path.
+#[inline]
+fn dict_word(map: &MapValue, key: &Value) -> Option<i64> {
+    if let Value::String(text) = key {
+        if let Some(found) = map.entries.get_text_word(text.as_str()) {
+            return found;
+        }
+    }
+    map.entries.value_of(key).map(lookup_word_of)
+}
+
 /// `aura_direct_map_get_payload` for a dict of `int64` values, as the two
 /// words of [`map_lookup_word`].
 ///
@@ -16767,16 +17877,40 @@ pub unsafe extern "C-unwind" fn aura_direct_map_get_word(
     key: *mut OpaqueValue,
     out: *mut i64,
 ) -> i64 {
+    // SAFETY: generated code holds both boxes live for this read.
+    if let Some(word) = unsafe { confined_inline_word(map, key) } {
+        // SAFETY: the caller supplied storage for one word.
+        unsafe { out.write(word) };
+        return 1;
+    }
     task_runtime_boundary(|| {
         with_map(map, |map| match tape_lookup_key(map, key) {
             // SAFETY: the caller's contract.
             Some(found) => unsafe { map_lookup_word(found.as_ref(), out) },
             // SAFETY: the caller's contract, and `key` is a live box.
             None => unsafe {
-                with_value(key, |key| map_lookup_word(map.entries.value_of(key), out))
+                let word = with_value(key, |key| dict_word(map, key));
+                out.write(word.unwrap_or(0));
+                i64::from(word.is_some())
             },
         })
     })
+}
+
+/// A read of numbered counters needs no lock, allocation or
+/// diagnostic on a confined map. The outer option asks for the
+/// general lookup, including when a view needs a UTF-8 diagnostic.
+///
+/// # Safety
+///
+/// The caller holds `map` live for the duration of the read.
+#[inline(always)]
+unsafe fn confined_text_word(map: *mut OpaqueValue, key: &[u8]) -> Option<Option<i64>> {
+    // SAFETY: the caller holds the box during this read.
+    let Value::Map(map) = (unsafe { confined_unlisted_value(map) })? else {
+        return None;
+    };
+    map.entries.numbered_text_word(key)
 }
 
 /// `aura_direct_map_get_str_payload` for a dict of `int64` values, as the
@@ -16784,7 +17918,8 @@ pub unsafe extern "C-unwind" fn aura_direct_map_get_word(
 ///
 /// # Safety
 ///
-/// `out` points to writable storage for one aligned `i64`.
+/// The caller holds `map` live and `key_ptr` valid for a slice of
+/// `key_len` bytes. The separate output `out` holds one aligned `i64`.
 #[cfg_attr(not(coverage), no_mangle)]
 pub unsafe extern "C-unwind" fn aura_direct_map_get_str_word(
     map: *mut OpaqueValue,
@@ -16792,13 +17927,27 @@ pub unsafe extern "C-unwind" fn aura_direct_map_get_str_word(
     key_len: usize,
     out: *mut i64,
 ) -> i64 {
+    // SAFETY: the caller holds the dictionary and the borrowed view
+    // until the operation returns. The output is separate storage.
+    let key = unsafe { slice::from_raw_parts(key_ptr, key_len) };
+    if let Some(found) = unsafe { confined_text_word(map, key) } {
+        unsafe { out.write(found.unwrap_or(0)) };
+        return i64::from(found.is_some());
+    }
     task_runtime_boundary(|| {
-        let key = literal_str(key_ptr, key_len);
+        let key = utf8_text(key);
         with_map(map, |map| match tape_lookup_str(map, key) {
             // SAFETY: the caller's contract.
             Some(found) => unsafe { map_lookup_word(found.as_ref(), out) },
             // SAFETY: the caller's contract.
-            None => unsafe { map_lookup_word(map.entries.value_of_str(key), out) },
+            None => unsafe {
+                if let Some(found) = map.entries.get_text_word(key) {
+                    out.write(found.unwrap_or(0));
+                    i64::from(found.is_some())
+                } else {
+                    map_lookup_word(map.entries.value_of_str(key), out)
+                }
+            },
         })
     })
 }
@@ -16839,7 +17988,12 @@ unsafe fn map_get_int64_word_in_boundary(map: *mut OpaqueValue, key: i64, out: *
     task_runtime_boundary(|| {
         // SAFETY: the caller's contract.
         with_map(map, |map| unsafe {
-            map_lookup_word(map.entries.value_of_i64(key), out)
+            if let Some(found) = map.entries.get_word_pair(key) {
+                out.write(found.unwrap_or(0));
+                i64::from(found.is_some())
+            } else {
+                map_lookup_word(map.entries.value_of_i64(key), out)
+            }
         })
     })
 }
@@ -16866,6 +18020,9 @@ unsafe fn confined_indexed_map_word_of_i64(map: *mut OpaqueValue, key: i64) -> O
     let Value::Map(map) = (unsafe { &*header.value.get() }) else {
         return None;
     };
+    if let Some(found) = map.entries.get_word_pair(key) {
+        return Some(found.map_or((0, 0), |word| (1, word)));
+    }
     match map.entries.indexed_value_of_i64(key)? {
         None => Some((0, 0)),
         Some(Value::Int(integer)) => integer
@@ -17193,7 +18350,11 @@ pub extern "C-unwind" fn aura_direct_map_remove_payload_view(
     task_runtime_boundary(|| {
         let key = literal_str(key_ptr, key_len);
         boxed_removed_payload(with_map_entries_mut(map, |entries| {
-            entries.remove_str(key).map(|(_, value)| value)
+            if let Some(removed) = entries.take_text_word(key) {
+                removed.map(|v| Value::Int(IntegerValue::from_i64(v)))
+            } else {
+                entries.remove_str(key).map(|(_, value)| value)
+            }
         }))
     })
 }
@@ -17208,7 +18369,11 @@ pub extern "C-unwind" fn aura_direct_map_discard_view(
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
         let key = literal_str(key_ptr, key_len);
-        with_map_entries_mut(map, |entries| drop(entries.remove_str(key)));
+        with_map_entries_mut(map, |entries| {
+            if entries.take_text_word(key).is_none() {
+                entries.remove_str(key);
+            }
+        });
         std::ptr::null_mut()
     })
 }
@@ -17238,8 +18403,7 @@ pub extern "C-unwind" fn aura_direct_map_discard_int64(
     key: i64,
 ) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
-        let removed = with_map_entries_mut(map, |entries| entries.remove_i64(key));
-        drop(removed);
+        with_map_entries_mut(map, |entries| entries.discard_word(key));
         std::ptr::null_mut()
     })
 }
@@ -17366,18 +18530,30 @@ pub extern "C-unwind" fn aura_direct_map_index(
                     .ok_or_else(|| key.render())
             })
         });
-        let value = match value {
-            Ok(value) => value,
-            Err(rendered_key) => {
-                let message = format!("dict key `{rendered_key}` was not present");
-                match runtime_span(line, column) {
-                    Some(span) => {
-                        runtime_diagnostic_error(Diagnostic::coded_at("AU4003", span, message))
-                    }
-                    None => runtime_diagnostic_error(Diagnostic::coded("AU4003", message)),
-                }
-            }
-        };
+        let value = value.unwrap_or_else(|key| missing_dict_key(&key, line, column));
+        boxed_value(direct_array_result(value, line, column))
+    })
+}
+
+/// A string index held as bytes. Copy the value while the dictionary
+/// is borrowed and report a miss after releasing that borrow, as the
+/// boxed-key entry point does.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_map_index_view(
+    map: *mut OpaqueValue,
+    key_ptr: *const u8,
+    key_len: usize,
+    line: i64,
+    column: i64,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        let key = literal_str(key_ptr, key_len);
+        let value = with_map(map, |map| {
+            map.entries
+                .value_of_str(key)
+                .map(try_clone_array_containing_value)
+        })
+        .unwrap_or_else(|| missing_dict_key(key, line, column));
         boxed_value(direct_array_result(value, line, column))
     })
 }
@@ -17469,6 +18645,117 @@ unsafe fn confined_map_value<'a>(
     Some(&entries.entries.at_slot(slot).1)
 }
 
+/// Borrow a confined map header and a confined or immutable key.
+///
+/// # Safety
+///
+/// Both arguments are null or live boxes. The caller keeps them live
+/// and excludes conflicting accesses for the duration of the borrow.
+#[inline(always)]
+unsafe fn confined_map_operands<'a>(
+    map: *mut OpaqueValue,
+    key: *mut OpaqueValue,
+) -> Option<(&'a OpaqueValue, &'a Value)> {
+    // SAFETY: both boxes are live. As for access_unlisted, a list
+    // would fail the type check before any elements are read.
+    let (map, key) = unsafe { (map.as_ref()?, key.as_ref()?) };
+    if map.shared_lock().is_some()
+        || key
+            .shared_lock()
+            .is_some_and(|lock| !std::ptr::eq(lock, &FROZEN_VALUE_LOCK))
+    {
+        return None;
+    }
+    // SAFETY: a frozen key is immutable and a confined one has no
+    // competing access.
+    Some((map, unsafe { &*key.value.get() }))
+}
+
+/// An existing slot under a short inline string. Like a generated list
+/// read this cannot re-enter Aura or unwind. The map must be confined.
+/// Its key may also be frozen. Writes require unique map storage.
+/// Anything that needs a lock,
+/// a copy or a diagnostic goes through the normal runtime boundary.
+///
+/// # Safety
+///
+/// Both arguments are null or live boxes and no conflicting access is in
+/// progress. A returned pointer has the same lifetime as a map entry loan.
+#[inline(always)]
+unsafe fn confined_inline_slot(
+    map: *mut OpaqueValue,
+    key: *mut OpaqueValue,
+    mutable: bool,
+) -> Option<*mut Value> {
+    // SAFETY: the caller's contract.
+    let (map, key_value) = unsafe { confined_map_operands(map, key) }?;
+    if mutable {
+        if std::ptr::eq(map.value.get(), key_value) {
+            return None;
+        }
+        // SAFETY: the caller excludes overlapping accesses to the map.
+        let Value::Map(map) = (unsafe { &mut *map.value.get() }) else {
+            return None;
+        };
+        Some(std::ptr::from_mut(map.entries.inline_value_mut(key_value)?))
+    } else {
+        // SAFETY: the box is confined and both accesses are reads.
+        let Value::Map(map) = (unsafe { &*map.value.get() }) else {
+            return None;
+        };
+        Some(std::ptr::from_ref(map.entries.inline_value(key_value)?).cast_mut())
+    }
+}
+
+/// Read a short string key's exact integer hit without entering the
+/// runtime. A miss, an out-of-range value and other representations
+/// still need the caller's ordinary lookup or subscript semantics.
+///
+/// # Safety
+///
+/// The caller keeps both boxes live for this read.
+#[inline(always)]
+unsafe fn confined_inline_word(map: *mut OpaqueValue, key: *mut OpaqueValue) -> Option<i64> {
+    // SAFETY: the caller keeps both boxes live. The map is confined
+    // and all accesses here are reads.
+    let (header, key) = unsafe { confined_map_operands(map, key) }?;
+    let Value::Map(map) = (unsafe { &*header.value.get() }) else {
+        return None;
+    };
+    if let Value::String(text) = key {
+        if let Some(word) = map.entries.inline_text_word(text) {
+            return Some(word);
+        }
+    }
+    let Value::Int(integer) = map.entries.inline_value(key)? else {
+        return None;
+    };
+    i64::try_from(integer.as_i128()?).ok()
+}
+
+/// Read a short key without entering Aura, taking a lock or raising a
+/// diagnostic. A miss or an unsupported representation leaves `out`
+/// alone. The caller runs the original function in that case.
+///
+/// # Safety
+///
+/// The caller holds the map and key live. The output is a separate,
+/// writable int64. A null payload asks for the ordinary path.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_map_try_inline_word(
+    map: *mut OpaqueValue,
+    key: *mut OpaqueValue,
+    out: *mut i64,
+) -> i64 {
+    // SAFETY: both inputs remain live and the result has separate storage.
+    if let Some(word) = unsafe { confined_inline_word(map, key) } {
+        unsafe { out.write(word) };
+        1
+    } else {
+        0
+    }
+}
+
 /// `map[key]` for a dict of `int64` values.
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_map_index_int64(
@@ -17477,7 +18764,27 @@ pub extern "C-unwind" fn aura_direct_map_index_int64(
     line: i64,
     column: i64,
 ) -> i64 {
-    map_index_scalar(map, key, line, column, lookup_word_of)
+    // SAFETY: generated code holds both boxes live for this read.
+    if let Some(word) = unsafe { confined_inline_word(map, key) } {
+        return word;
+    }
+    map_index_int64_general(map, key, line, column)
+}
+
+#[inline(never)]
+fn map_index_int64_general(
+    map: *mut OpaqueValue,
+    key: *mut OpaqueValue,
+    line: i64,
+    column: i64,
+) -> i64 {
+    task_runtime_boundary(|| {
+        let found = with_map(map, |map| {
+            // SAFETY: generated code holds the key live for this lookup.
+            unsafe { with_value(key, |key| dict_word(map, key).ok_or_else(|| key.render())) }
+        });
+        found.unwrap_or_else(|key| missing_dict_key(&key, line, column))
+    })
 }
 
 /// `map[key]` for a dict of integer values narrower than 64 bits.
@@ -17534,7 +18841,11 @@ pub extern "C-unwind" fn aura_direct_map_index_int64_pair(
     column: i64,
 ) -> i64 {
     task_runtime_boundary(|| {
-        let found = with_map(map, |map| map.entries.value_of_i64(key).map(unbox_int64_of));
+        let found = with_map(map, |map| {
+            map.entries
+                .get_word_pair(key)
+                .unwrap_or_else(|| map.entries.value_of_i64(key).map(unbox_int64_of))
+        });
         found.unwrap_or_else(|| {
             let rendered_key = Value::Int(IntegerValue::from_i64(key)).render();
             missing_dict_key(&rendered_key, line, column)
@@ -17588,9 +18899,11 @@ pub extern "C-unwind" fn aura_direct_map_set_index_int64(
 ) {
     task_runtime_boundary(|| {
         let key = unsafe { consume_owned_value(key) };
-        with_map_mut(map, |map| {
-            map.entries
-                .insert(key, Value::Int(IntegerValue::from_i64(value)));
+        with_map_entries_mut(map, |entries| match key {
+            Value::String(text) => entries.set_text_word(text, value),
+            other => {
+                entries.insert(other, Value::Int(IntegerValue::from_i64(value)));
+            }
         });
     })
 }
@@ -17626,7 +18939,7 @@ pub extern "C-unwind" fn aura_direct_map_set_index_int64_view(
     task_runtime_boundary(|| {
         let key = literal_str(key_ptr, key_len);
         with_map_entries_mut(map, |entries| {
-            entries.insert_str(key, Value::Int(IntegerValue::from_i64(value)));
+            entries.set_text_word(key, value);
         });
     })
 }
@@ -17641,7 +18954,7 @@ pub extern "C-unwind" fn aura_direct_map_set_index_int64_pair(
 ) {
     task_runtime_boundary(|| {
         with_map_entries_mut(map, |entries| {
-            entries.insert_i64(key, Value::Int(IntegerValue::from_i64(value)));
+            entries.set_word_pair(key, value);
         })
     })
 }
@@ -17853,6 +19166,13 @@ fn direct_element_path_failure(error: DirectElementPathError, line: i64, column:
         DirectElementPathError::MissingKey(key) => direct_map_missing_key_error(&key, line, column),
         DirectElementPathError::Path(message) => runtime_error(message),
     }
+}
+
+/// A list whose storage lives in the caller's frame has no object
+/// to pass to the slow index operation. Report the same original index.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_bounds(index: i64, len: usize, line: i64, column: i64) {
+    task_runtime_boundary(|| direct_vec_index_error(index, len, line, column))
 }
 
 fn direct_vec_index_error(index: i64, len: usize, line: i64, column: i64) -> ! {
@@ -18525,6 +19845,19 @@ pub extern "C-unwind" fn aura_direct_map_probe_slot(
     key: *mut OpaqueValue,
     mutable: i64,
 ) -> *mut Value {
+    // SAFETY: the generated entry loan excludes conflicting accesses.
+    if let Some(slot) = unsafe { confined_inline_slot(map, key, mutable != 0) } {
+        return slot;
+    }
+    map_probe_slot_general(map, key, mutable)
+}
+
+#[inline(never)]
+fn map_probe_slot_general(
+    map: *mut OpaqueValue,
+    key: *mut OpaqueValue,
+    mutable: i64,
+) -> *mut Value {
     task_runtime_boundary(|| unsafe {
         // A confined key, nearly every one, needs no access.
         if let Some(key) = confined_unlisted_value(key) {
@@ -18560,6 +19893,58 @@ pub extern "C-unwind" fn aura_direct_map_probe_slot_view(
     task_runtime_boundary(|| {
         let key = literal_str(key_ptr, key_len);
         map_probe_slot(map, mutable != 0, |entries| entries.position_str(key))
+    })
+}
+
+/// The slot of an int64 in a string dictionary. A miss returns null.
+/// Address 1 means a hit that requires the ordinary runtime walk.
+/// Only a confined table lends a word for the duration of the entry loan.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_map_probe_text_word(
+    map: *mut OpaqueValue,
+    key_ptr: *const u8,
+    key_len: usize,
+    mutable: i64,
+) -> *mut i64 {
+    probe_text_word::<false>(map, key_ptr, key_len, mutable)
+}
+
+/// The compiler proved that a missing key stores the exact increment.
+/// A private table may lend the caller a fresh zero for that addition.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_map_probe_text_counter(
+    map: *mut OpaqueValue,
+    key_ptr: *const u8,
+    key_len: usize,
+) -> *mut i64 {
+    probe_text_word::<true>(map, key_ptr, key_len, 1)
+}
+
+#[inline(always)]
+fn probe_text_word<const SEED: bool>(
+    map: *mut OpaqueValue,
+    key_ptr: *const u8,
+    key_len: usize,
+    mutable: i64,
+) -> *mut i64 {
+    task_runtime_boundary(|| {
+        let key = literal_str(key_ptr, key_len);
+        // SAFETY: generated code keeps the map live through the probe.
+        let confined = unsafe { map.as_ref() }.is_some_and(|h| h.shared_lock().is_none());
+        let walk = |present: bool| std::ptr::without_provenance_mut(usize::from(present));
+        if confined && mutable != 0 {
+            return with_map_entries_mut(map, |entries| match entries.text_word_mut::<SEED>(key) {
+                Some(slot) => slot.map_or(std::ptr::null_mut(), std::ptr::from_mut),
+                None => walk(entries.position_str(key).is_some()),
+            });
+        }
+        with_map(map, |map| match map.entries.text_word(key) {
+            Some(slot) if confined => {
+                slot.map_or(std::ptr::null_mut(), |v| std::ptr::from_ref(v).cast_mut())
+            }
+            Some(slot) => walk(slot.is_some()),
+            None => walk(map.entries.position_str(key).is_some()),
+        })
     })
 }
 
@@ -20835,13 +22220,13 @@ unsafe fn empty_list_field_box(
 ///
 /// The box is written here, so the view is set without working it out
 /// from a value of any kind: `show_placed_view` of an instance kept in its
-/// class's layout sets the view's elements to the block's address, which
-/// lies on the heap and moves with no value, no length, no holders, and
-/// the layout's access code, which is never `None`.
+/// class's layout sets the view's elements to the block's address at
+/// its final location, no length, no holders, and the layout's access
+/// code, which is never `None`.
 #[inline(always)]
 pub(crate) fn boxed_typed_instance(layout: &'static ClassLayout) -> *mut OpaqueValue {
     let fields = TypedFields::new(layout);
-    let view = (layout.access(), fields.data() as usize, 0, 0, 0);
+    let view = (layout.access(), 0, 0, 0, 0);
     debug_assert_ne!(view.0, DirectListAccess::None as u32);
     let tag = layout.type_tag();
     let boxed = new_box_block();
@@ -20856,7 +22241,16 @@ pub(crate) fn boxed_typed_instance(layout: &'static ClassLayout) -> *mut OpaqueV
             Some(tag.name.clone()),
             view,
         ));
-        (*boxed)
+        let header = &*boxed;
+        let Value::Instance(InstanceValue {
+            fields: InstanceFields::Typed(fields),
+            ..
+        }) = &*header.value.get()
+        else {
+            unreachable!("the box holds the typed instance just written")
+        };
+        header.list_elements.set(fields.data() as usize);
+        header
             .shape_tag
             .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
     }
@@ -20879,6 +22273,35 @@ pub unsafe extern "C-unwind" fn aura_direct_enum_new_typed(
     cell: *const EnumLayoutCell,
     variant: i64,
 ) -> *mut OpaqueValue {
+    // SAFETY: the caller's contract.
+    unsafe { new_typed_variant(cell, variant, None) }
+}
+
+/// Build a complete variant with one int64. Generated code must treat
+/// this as an initialized value, since the box may be shared.
+///
+/// # Safety
+///
+/// As for [`aura_direct_enum_new_typed`], with one int64 payload.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_enum_new_int64(
+    cell: *const EnumLayoutCell,
+    variant: i64,
+    word: i64,
+) -> *mut OpaqueValue {
+    // SAFETY: the caller's contract.
+    unsafe { new_typed_variant(cell, variant, Some(word)) }
+}
+
+/// # Safety
+///
+/// As for [`aura_direct_enum_new_typed`].
+#[inline(always)]
+unsafe fn new_typed_variant(
+    cell: *const EnumLayoutCell,
+    variant: i64,
+    integer: Option<i64>,
+) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
         // SAFETY: the caller's contract.
         let layout =
@@ -20890,16 +22313,28 @@ pub unsafe extern "C-unwind" fn aura_direct_enum_new_typed(
             runtime_error("direct runtime received an invalid enum variant index");
         };
         let index = variant as usize;
-        let build = || boxed_typed_variant(layout, index, variant_name);
-        let shared = layout.unit_box(
+        if integer.is_some() && !layout.has_single_int64(index) {
+            runtime_error("direct runtime received an invalid integer variant layout");
+        }
+        let build = || {
+            let boxed = boxed_typed_variant(layout, index, variant_name);
+            if let Some(word) = integer {
+                // SAFETY: the layout above gives the new, unpublished
+                // block one aligned int64 at offset zero.
+                unsafe { ((*boxed).list_elements.get() as *mut i64).write(word) };
+            }
+            boxed
+        };
+        let shared = layout.shared_box(
             index,
+            integer,
             || {
                 let boxed = build();
                 // SAFETY: the box is new and confined to this thread, and
                 // the layout publishes it with a release store.
                 unsafe { freeze_direct_value(boxed) };
-                // Freezing drops a typed view, but a variant with no
-                // payloads has no box generated code could reach through it.
+                // Freezing drops a typed view. Neither kind of shared
+                // variant has a box generated code could reach through it.
                 // SAFETY: as above.
                 unsafe { &*boxed }
                     .list_access
@@ -21010,6 +22445,19 @@ pub unsafe extern "C-unwind" fn aura_direct_enum_new_typed_boxes(
         if offsets.is_empty() || offsets.len() != count {
             runtime_error("direct runtime received the wrong number of payload boxes");
         }
+        if count == 1 && layout.has_single_text(index) {
+            // SAFETY: the caller transfers one live field. No inline
+            // stores follow a variant whose sole field is a string.
+            let field = unsafe { *boxes };
+            if let Some(shared) =
+                unsafe { repeated_text_variant(layout, index, variant_name, field) }
+            {
+                // SAFETY: the frozen variant uses its own program-lifetime
+                // string, so the transferred reference ends here.
+                unsafe { release_direct_value(field) };
+                return shared;
+            }
+        }
         let boxed = boxed_typed_variant(layout, index, variant_name);
         // SAFETY: `boxed_typed_variant` returns a live box, which is new
         // and confined, so its view shows its block.
@@ -21032,6 +22480,146 @@ pub unsafe extern "C-unwind" fn aura_direct_enum_new_typed_boxes(
         }
         boxed
     })
+}
+
+/// A repeated short string can share both its box and the enclosing
+/// variant. Mutable or explicitly tagged inputs stay on the copying path.
+///
+/// # Safety
+///
+/// `field` is null or a live box. The layout has a single string handle
+/// at offset zero, with no further fields to initialize.
+unsafe fn repeated_text_variant(
+    layout: &'static EnumLayout,
+    index: usize,
+    variant_name: &RuntimeName,
+    field: *mut OpaqueValue,
+) -> Option<*mut OpaqueValue> {
+    // SAFETY: the field is live. A text view is confined or frozen.
+    let header = unsafe { field.as_ref() }?;
+    if header.list_access.load(Ordering::Acquire) != TEXT_VIEW_ACCESS
+        || header.list_len.get() > 8
+        || unsafe { &*header.runtime_type_name.get() }.is_some()
+    {
+        return None;
+    }
+    // SAFETY: no write to this view can occur during construction.
+    let Value::String(text) = (unsafe { &*header.value.get() }) else {
+        return None;
+    };
+    let text = text.as_str();
+    let slot = layout.repeated_text(index, text)?;
+    // A field supplied by the caller may belong to a module constant.
+    // Give the cache its own copy, destroyed after all variant nodes.
+    let held = frozen_program_value(&slot.string, || boxed_str_copy(text));
+    // SAFETY: the slot publishes a frozen, immutable string.
+    if !matches!(unsafe { &*(*held).value.get() }, Value::String(s) if s.as_str() == text) {
+        return None;
+    }
+    let stored = slot.variant.load(Ordering::Acquire);
+    if stored != 0 {
+        return Some(stored as *mut OpaqueValue);
+    }
+    let built = boxed_typed_variant(layout, index, variant_name);
+    // SAFETY: this is the only slot in the private block and is null.
+    // The field is a frozen leaf, and survives every node that uses it.
+    unsafe {
+        let block = (*built).list_elements.get() as *mut Option<ElementBox>;
+        block.write(Some(ElementBox::from_raw(held)));
+        Some(publish_frozen_node(&slot.variant, layout.access(), built))
+    }
+}
+
+/// A recursive variant made entirely of other variants of the same
+/// enum. Share a node only when every child is itself a frozen, fully
+/// initialized variant. A hit consumes no references, as frozen values
+/// take none. Other inputs use ordinary ownership and construction.
+///
+/// # Safety
+///
+/// As for [`aura_direct_enum_new_typed_boxes`]. The compiler writes no
+/// further payloads after constructing a node made only of children.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_enum_new_children(
+    cell: *const EnumLayoutCell,
+    variant: i64,
+    boxes: *const *mut OpaqueValue,
+    count: usize,
+) -> *mut OpaqueValue {
+    // SAFETY: all misses pass the original arguments and references on.
+    let make = || unsafe { aura_direct_enum_new_typed_boxes(cell, variant, boxes, count) };
+    if !(1..=3).contains(&count) {
+        return make();
+    }
+    // SAFETY: the cell and the input array are live by the caller's contract.
+    let Ok(layout) = (unsafe { registered_enum_layout(cell) }) else {
+        return make();
+    };
+    let children = unsafe { slice::from_raw_parts(boxes, count) };
+    let mut hash = 0u64;
+    for &child in children {
+        // SAFETY: each input is a live box. Module constants lose their
+        // typed view on freezing. Only cached leaves and completed nodes
+        // have both the frozen count and this enum's access code.
+        let Some(h) = (unsafe { child.as_ref() }) else {
+            return make();
+        };
+        if !h.is_frozen() || h.list_access.load(Ordering::Acquire) != layout.access() {
+            return make();
+        }
+        hash = hash.rotate_left(17) ^ child as u64;
+    }
+    let Some(slots) = layout.child_slots(variant as usize, count) else {
+        return make();
+    };
+    let start = (hash.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 57) as usize;
+    // Even if the first few distinct nodes hash to the same slot,
+    // a shallow tree should share every level.
+    for step in 0..16 {
+        let slot = &slots[(start + step) % slots.len()];
+        let stored = slot.load(Ordering::Acquire) as *mut OpaqueValue;
+        if !stored.is_null() {
+            // SAFETY: a published node lives until program teardown.
+            // Its block holds exactly these initialized pointer slots.
+            let fields = unsafe { (*stored).list_elements.get() as *const *mut OpaqueValue };
+            if unsafe { slice::from_raw_parts(fields, count) } == children {
+                return stored;
+            }
+            continue;
+        }
+
+        let built = make();
+        // SAFETY: every child is a frozen, fully initialized node.
+        return unsafe { publish_frozen_node(slot, layout.access(), built) };
+    }
+    make()
+}
+
+/// # Safety
+///
+/// `built` is a fresh, complete, private variant of this layout. Every
+/// field is a previously published frozen box.
+unsafe fn publish_frozen_node(
+    slot: &'static AtomicUsize,
+    access: u32,
+    built: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    let mut registry = frozen_node_slots()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if slot.load(Ordering::Acquire) != 0 {
+        // Another thread won. Keep the ordinary box we already made.
+        return built;
+    }
+    // SAFETY: the caller's contract. Readers acquire the slot after
+    // registration and cannot modify the fields through the parent.
+    unsafe {
+        freeze_direct_value(built);
+        (*built).list_access.store(access, Ordering::Release);
+    }
+    registry.push(slot);
+    slot.store(built as usize, Ordering::Release);
+    built
 }
 
 /// As [`aura_direct_release_last_owned_value`], for a box generated code
@@ -21282,6 +22870,24 @@ unsafe fn adopt_only_box(boxed: *mut OpaqueValue) -> Option<ElementBox> {
     // holder's first read of the box has nothing to take in.
     if header.list_capacity.load(Ordering::Relaxed) != 0 {
         header.adopt_appended_elements();
+    }
+    // Pack short rows of variants once, after construction. Excluding
+    // rows of other lists keeps deep copies independent of nesting depth.
+    if header.list_access.load(Ordering::Relaxed) == DirectListAccess::Boxes as u32
+        && (1..=4).contains(&header.list_len.get())
+    {
+        // SAFETY: the reference being transferred is unique and confined.
+        if let Value::Vec(row) = unsafe { &mut *header.value.get() } {
+            let variants = matches!(&row.elements, ListElements::Boxes(boxes)
+                if boxes.iter().all(|b| matches!(b.value(), Value::EnumVariant(_))));
+            if variants && row.elements.pack_box_row() {
+                row_blocks::observe(&row.element_type);
+                header.list_elements.set(row.elements.as_ptr());
+                header
+                    .list_capacity
+                    .store(row.elements.len() as u32, Ordering::Relaxed);
+            }
+        }
     }
     unregister_direct_owned_value(boxed);
     #[cfg(all(debug_assertions, not(test)))]
@@ -22317,6 +23923,7 @@ host_builtin_entries! {
     borrowed "regex::__aura_captures" => aura_host_regex_captures(|args| direct_regex("regex::__aura_captures", args));
     borrowed "regex::__aura_group_index" => aura_host_regex_group_index(|args| direct_regex("regex::__aura_group_index", args));
     borrowed "regex::__aura_split" => aura_host_regex_split(|args| direct_regex("regex::__aura_split", args));
+    borrowed "regex::__aura_split_lengths" => aura_host_regex_split_lengths(|args| direct_regex("regex::__aura_split_lengths", args));
     borrowed "regex::__aura_replace" => aura_host_regex_replace(|args| direct_regex("regex::__aura_replace", args));
     borrowed "regex::__aura_replace_all" => aura_host_regex_replace_all(|args| direct_regex("regex::__aura_replace_all", args));
     borrowed "json::parse" => aura_host_json_parse(direct_json_parse);
@@ -25101,6 +26708,46 @@ pub extern "C-unwind" fn aura_direct_file_write_all_try(
     task_runtime_boundary(|| match direct_file_write_all(file, text) {
         Ok(()) => std::ptr::null_mut(),
         Err(error) => boxed_value(result_err(io_error(error))),
+    })
+}
+
+/// A `try file.write_all` of text in the caller's frame. The fast
+/// path copies into the file buffer. Drop the access guard before a
+/// possible wait. The blocking path copies the bytes into its own job.
+///
+/// # Safety
+///
+/// `file` is a live file box. `ptr` addresses `len` bytes of UTF-8,
+/// readable and unchanged until this call returns.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_file_write_view_try(
+    file: *mut OpaqueValue,
+    ptr: *const u8,
+    len: usize,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller supplies separate live file and text storage.
+        let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+        let buffered = unsafe {
+            with_value(file, |value| match value {
+                Value::File(handle) => handle.write_buffered(bytes),
+                _ => None,
+            })
+        };
+        let result = buffered.unwrap_or_else(|| {
+            // SAFETY: the access above has ended and the box is live.
+            match unsafe { value_ref(file) } {
+                Value::File(handle) => handle.write_bytes(bytes),
+                other => runtime_error(format!(
+                    "expected `fs.File`, found `{}`",
+                    value_type_name(other)
+                )),
+            }
+        });
+        match result {
+            Ok(()) => std::ptr::null_mut(),
+            Err(error) => boxed_value(result_err(io_error(error))),
+        }
     })
 }
 
@@ -28013,13 +29660,48 @@ pub extern "C-unwind" fn aura_direct_regex_replace(
     })
 }
 
+/// The scalar length of a replacement whose output is never read.
+/// A negative result asks the caller to run the original method, so the
+/// diagnostic uses the same source location and frames. With a builtin
+/// budget only that method may charge the operation.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_regex_replacement_length(
+    number: i64,
+    text: *mut OpaqueValue,
+    replacement: *mut OpaqueValue,
+    all: i64,
+) -> i64 {
+    if crate::builtin_limit::active() {
+        return -1;
+    }
+    task_runtime_boundary(|| {
+        let name = if all == 0 {
+            "regex::__aura_replace"
+        } else {
+            "regex::__aura_replace_all"
+        };
+        direct_text(name, text, |text| {
+            direct_text(name, replacement, |replacement| {
+                crate::runtime_value::regex_host::regex_replacement_length(
+                    number,
+                    text,
+                    replacement,
+                    all != 0,
+                )
+                .unwrap_or(-1)
+            })
+        })
+    })
+}
+
 /// The builtin each `aura_direct_regex_search` operation runs.
-const DIRECT_REGEX_SEARCHES: [&str; 5] = [
+const DIRECT_REGEX_SEARCHES: [&str; 6] = [
     "regex::__aura_find",
     "regex::__aura_matches",
     "regex::__aura_find_all",
     "regex::__aura_captures",
     "regex::__aura_split",
+    "regex::__aura_split_lengths",
 ];
 
 fn direct_regex_search_name(operation: i64) -> &'static str {

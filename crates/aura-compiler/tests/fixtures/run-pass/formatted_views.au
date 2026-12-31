@@ -1,0 +1,21 @@
+def find(items: dict[str, int64], key: str) -> Result[int64, str]:
+    match items.get(key):
+        case Lookup.Found(n):
+            return Result.Ok(n)
+        case Lookup.Missing:
+            return Result.Err(key.clone())
+
+def lookup(items: dict[str, int64], key: str) -> Result[int64, str]:
+    return find(items, key)
+
+def main():
+    items = {"clé:0": 12, "clé:42": 7}
+    for number in [0, -1, 42, -9223372036854775808, 9223372036854775807]:
+        key = f"clé:{number}"
+        digits = f"{number}"
+        print(digits.byte_len())
+        match lookup(items, key):
+            case Result.Ok(value):
+                print(value)
+            case Result.Err(missing):
+                print(missing)

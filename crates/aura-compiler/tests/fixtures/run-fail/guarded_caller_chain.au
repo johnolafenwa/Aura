@@ -1,0 +1,20 @@
+class Clock:
+    ticks: int64
+
+    def read(self) -> int64:
+        requires 0 <= self.ticks and self.ticks < 100
+        return self.ticks + 1
+
+    def shifted(self) -> int64:
+        ensures 0 <= result and result <= 110
+        return self.read() + 10
+
+
+def display(clock: Clock) -> int64:
+    ensures 0 <= result and result <= 220
+    return clock.shifted() * 2
+
+
+def main():
+    print(display(Clock(ticks=8)))
+    print(display(Clock(ticks=100)))

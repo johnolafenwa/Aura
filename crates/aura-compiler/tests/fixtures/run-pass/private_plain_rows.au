@@ -1,0 +1,25 @@
+copy class Part:
+    key: int64
+    count: int64
+
+
+def report():
+    mut rows: list[list[Part]] = []
+    for _ in range(5):
+        rows.append(list[Part]())
+    for i in range(33):
+        rows[i % 4].append(Part(key=i, count=1))
+    rows[-1].append(Part(key=99, count=2))
+    rows.append(list[Part]())
+    for j in range(6):
+        mut total = 0
+        for item in rows[j]:
+            total += item.key * item.count
+        print(total)
+    for item in rows[-2]:
+        print(item.key)
+    print(rows.len())
+
+
+def main():
+    report()

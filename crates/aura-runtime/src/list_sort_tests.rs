@@ -360,3 +360,156 @@ fn large_lists_sort_like_the_standard_stable_sort() {
         .collect::<Vec<_>>();
     assert_eq!(rendered(&values), expected);
 }
+
+#[test]
+fn packed_orders_check_the_whole_key_and_keep_ties_in_both_directions() {
+    let mut ints = (0..4000)
+        .map(|i| (i * 71 % 137) - 68_i64)
+        .collect::<Vec<_>>();
+    let words = [
+        b"ab".as_slice(),
+        b"abc",
+        b"a\0b",
+        b"",
+        "é".as_bytes(),
+        b"abcd",
+    ];
+    let mut texts = (0..4096)
+        .map(|i| words[(i * 7) % words.len()])
+        .collect::<Vec<_>>();
+    for reverse in [false, true] {
+        let mut expected = (0..ints.len()).collect::<Vec<_>>();
+        expected.sort_by(|&a, &b| directed(ints[a].cmp(&ints[b]), reverse));
+        assert_eq!(packed_integer_order(&ints, reverse), Some(expected.clone()));
+        assert_eq!(integer_key_positions(&ints, reverse), expected);
+        let mut expected = (0..texts.len()).collect::<Vec<_>>();
+        expected.sort_by(|&a, &b| directed(texts[a].cmp(texts[b]), reverse));
+        assert_eq!(packed_text_order(&texts, reverse), Some(expected.clone()));
+        assert_eq!(str_positions(&texts, reverse), expected);
+    }
+    // A full span without constant low bits leaves no room for positions.
+    ints[0] = i64::MIN;
+    ints[1] = i64::MAX;
+    assert_eq!(packed_integer_order(&ints, false), None);
+    texts[0] = b"a\0";
+    texts[1] = b"a";
+    assert_eq!(packed_text_order(&texts, false), None);
+    texts[0] = b"abcdefgh1";
+    texts[1] = b"abcdefgh2";
+    assert_eq!(packed_text_order(&texts, true), None);
+    for reverse in [false, true] {
+        let mut expected = (0..ints.len()).collect::<Vec<_>>();
+        expected.sort_by(|&a, &b| directed(ints[a].cmp(&ints[b]), reverse));
+        assert_eq!(integer_key_positions(&ints, reverse), expected);
+        let mut expected = (0..texts.len()).collect::<Vec<_>>();
+        expected.sort_by(|&a, &b| directed(texts[a].cmp(texts[b]), reverse));
+        assert_eq!(str_positions(&texts, reverse), expected);
+    }
+}
+
+#[test]
+fn packed_orders_use_only_bits_that_can_be_recovered_exactly() {
+    for count in [256usize, 257, 1023, 1024, 1025, 4096] {
+        let position_bits = (count - 1).ilog2() + 1;
+        let largest = u64::MAX >> position_bits;
+        let mut values = vec![0_u64; count];
+        values[2] = 1;
+        values[0] = largest;
+        let mut expected = (0..count).collect::<Vec<_>>();
+        expected.sort_by_key(|&i| values[i]);
+        assert_eq!(packed_integer_order(&values, false), Some(expected));
+        values[0] += 1;
+        assert!(packed_integer_order(&values, false).is_none());
+        values[0] -= 1;
+        for i in &mut values {
+            *i <<= 8;
+        }
+        let mut expected = (0..count).collect::<Vec<_>>();
+        expected.sort_by_key(|&i| std::cmp::Reverse(values[i]));
+        assert_eq!(packed_integer_order(&values, true), Some(expected));
+        values.fill(u64::MAX);
+        assert_eq!(
+            packed_integer_order(&values, true),
+            Some((0..count).collect())
+        );
+    }
+}
+
+#[test]
+fn compact_text_sorts_use_exact_words_and_keep_the_original_positions_of_ties() {
+    use crate::text::Text;
+    let labels = ["abc", "ab", "a\0b", "", "é", "Ω", "🐈", "abcd"];
+    for extra in ["ab", "ab\0", "ab longer than a word", "12345678"] {
+        let mut words = (0..4096)
+            .map(|i| Text::from(labels[i * 7 % labels.len()]))
+            .collect::<Vec<_>>();
+        words[987] = Text::from(extra);
+        for reverse in [false, true] {
+            let mut order = (0..words.len()).collect::<Vec<_>>();
+            order.sort_by(|&i, &j| directed(words[i].as_str().cmp(words[j].as_str()), reverse));
+            let packed = packed_text_positions(&words, reverse, |s| s.as_bytes());
+            assert_eq!(packed.as_ref(), (extra == "ab").then_some(&order));
+            let original = ListElements::Texts(words.clone().into());
+            assert_eq!(sorted_positions(&original, reverse).unwrap(), order);
+            let mut sorted = original.clone();
+            sort_elements(&mut sorted, reverse).unwrap();
+            let (ListElements::Texts(sorted), ListElements::Texts(before)) = (&sorted, &original)
+            else {
+                panic!()
+            };
+            for (i, &pos) in order.iter().enumerate() {
+                assert_eq!(sorted[i].as_str(), words[pos].as_str());
+                assert_eq!(before[i].as_str(), words[i].as_str());
+            }
+        }
+    }
+}
+
+#[test]
+fn large_int64_lists_use_two_passes_only_for_a_bounded_spread() {
+    let mut state = 9527_u64;
+    for (low, width) in [
+        (i64::MIN, 1),
+        (i64::MIN, 1024),
+        (-1023, 2048),
+        (-2300, 2049),
+        (i64::MAX - 300_000, 300_001),
+        (-900_000, 1 << 22),
+    ] {
+        let mut input = (0..32_769)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                low + (state % width) as i64
+            })
+            .collect::<Vec<_>>();
+        input[1] = low;
+        input[3] = low + (width - 1) as i64;
+        for reverse in [false, true] {
+            let mut expected = input.clone();
+            expected.sort_by(|a, b| directed(a.cmp(b), reverse));
+            let mut fast = input.clone();
+            assert!(try_radix_sort(&mut fast, reverse));
+            assert_eq!(fast, expected);
+            let mut list = ListElements::Int64(input.clone().into());
+            let before = list.clone();
+            sort_elements(&mut list, reverse).unwrap();
+            let (ListElements::Int64(sorted), ListElements::Int64(original)) = (list, before)
+            else {
+                panic!()
+            };
+            assert_eq!(&sorted[..], expected);
+            assert_eq!(&original[..], input);
+        }
+    }
+    for mut values in [
+        vec![5, -3, 1],
+        [i64::MAX, i64::MIN, 0].repeat(10_000),
+        [0, 1 << 22, 1].repeat(10_000),
+    ] {
+        let original = values.clone();
+        assert!(!try_radix_sort(&mut values, false));
+        assert_eq!(values, original);
+    }
+}

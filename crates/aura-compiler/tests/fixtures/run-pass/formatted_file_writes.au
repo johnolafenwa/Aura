@@ -1,0 +1,28 @@
+import fs
+import io
+
+
+def write_numbers(path: str, first: int64, second: int64) -> Result[None, io.Error]:
+    mut log = try fs.create(path.clone())
+    try log.write_all(f"α{first} : {second}!\n")
+    try log.write_all(f"{second}{first}\n")
+    log.close()
+    try log.write_all(f"closed {first}")
+    print("unreachable")
+    return Result.Ok(None)
+
+
+def main() -> int32:
+    path = "/tmp/aura-formatted-file-writes.txt"
+    match write_numbers(path.clone(), -9223372036854775808, 9223372036854775807):
+        case Result.Ok(_):
+            print("wrote")
+        case Result.Err(error):
+            print(f"failed {error}")
+    match fs.read_to_string(path.clone()):
+        case Result.Ok(text):
+            print(text.split("\n"))
+        case Result.Err(error):
+            print(error)
+    _ = fs.remove_file(path)
+    return 0

@@ -157,11 +157,14 @@ pub(crate) fn host_module_backend() -> Result<Box<dyn ModuleBackend>, String> {
     Ok(Box::new(llvm::LlvmModule::for_host()?))
 }
 
-/// An access the `mem` module makes at a raw address (ADR-0095).
+/// A raw memory access, including the operations of `mem` (ADR-0095).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MemoryAccess {
     /// Compute an address plus a displacement in units of the element size.
     PointerOffset,
+    /// The first lane equal to a byte, or 16. The address covers
+    /// sixteen initialized bytes at any alignment on a little-endian target.
+    FindByte16,
     WideCopy {
         volatile_read: bool,
         volatile_write: bool,
@@ -1027,6 +1030,8 @@ pub(crate) trait FunctionBackend {
     fn iadd_imm(&mut self, value: Val, imm: i64) -> Val;
     fn isub(&mut self, left: Val, right: Val) -> Val;
     fn imul(&mut self, left: Val, right: Val) -> Val;
+    /// The high word of the full signed product of two 64-bit integers.
+    fn smul_high(&mut self, left: Val, right: Val) -> Val;
     fn imul_imm(&mut self, value: Val, imm: i64) -> Val;
     fn ineg(&mut self, value: Val) -> Val;
     fn sdiv(&mut self, left: Val, right: Val) -> Val;

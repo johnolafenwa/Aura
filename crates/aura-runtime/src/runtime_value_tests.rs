@@ -22933,3 +22933,74 @@ fn blocking_foreign_call_finishes_writeback_despite_cancellation() {
     })
     .unwrap();
 }
+
+#[test]
+fn appended_snapshots_keep_int64_values_and_widen_on_demand() {
+    use crate::list_elements::{ListElements, ListForm};
+    let mut values = vec![0i64; 514];
+    values[0] = i64::MIN;
+    values[1] = -32768;
+    values[257] = 32767;
+    values[513] = i64::MAX;
+    let mut source = VecValue {
+        element_type: Type::named("int64").into(),
+        elements: ListElements::Int64(values.clone().into()),
+        str_view: Default::default(),
+    };
+    let snapshot = |source: &VecValue| super::snapshot_vec_owned(source, Some(1), Some(-1));
+    let mut row = snapshot(&source).unwrap();
+    assert!(matches!(row.elements, ListElements::PackedInt64(_)));
+    assert_eq!(row.elements.view(), (ListForm::Values, 0, 512, 0));
+    assert!(row.elements.scalars(ListForm::Int64).is_none());
+    assert_eq!(
+        row.elements,
+        slice_vec_owned(&source, Some(1), Some(-1))
+            .unwrap()
+            .elements
+    );
+    assert_eq!(
+        row.elements.at(0).as_ref(),
+        &Value::Int(IntegerValue::from_i64(-32768))
+    );
+    let copy = row.elements.clone();
+    let ptr = row
+        .elements
+        .scalars_mut(ListForm::Int64)
+        .unwrap()
+        .cast::<i64>();
+    // SAFETY: the requested scalar form has 512 writable i64s.
+    unsafe { *ptr = i64::MIN };
+    assert_eq!(
+        row.elements.at(0).as_ref(),
+        &Value::Int(IntegerValue::from_i64(i64::MIN))
+    );
+    assert_ne!(row.elements, copy);
+    let mut growing = copy.clone();
+    growing.push(Value::Int(IntegerValue::from_i64(32768)));
+    assert_eq!(growing.len(), 513);
+    assert_eq!(
+        growing.at(512).as_ref(),
+        &Value::Int(IntegerValue::from_i64(32768))
+    );
+    assert_eq!(growing.at(0), copy.at(0));
+    assert!(super::with_array_allocation_budget(0, || snapshot(&source)).is_err());
+    assert!(crate::builtin_limit::with_allowance(4095, || snapshot(&source)).is_err());
+    assert!(super::snapshot_vec_owned(&source, Some(8), Some(4)).is_err());
+    assert!(matches!(
+        super::snapshot_vec_owned(&source, Some(1), Some(7))
+            .unwrap()
+            .elements,
+        ListElements::Int64(_)
+    ));
+    for wide in [-32769, 32768, i64::MIN, i64::MAX] {
+        source
+            .elements
+            .replace(512, Value::Int(IntegerValue::from_i64(wide)));
+        let other = snapshot(&source).unwrap();
+        assert!(matches!(other.elements, ListElements::Int64(_)));
+        assert_eq!(
+            other.elements.at(511).as_ref(),
+            &Value::Int(IntegerValue::from_i64(wide))
+        );
+    }
+}

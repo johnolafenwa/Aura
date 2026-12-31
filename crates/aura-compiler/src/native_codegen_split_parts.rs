@@ -5,7 +5,8 @@
 //! list is only ever read at known positions, in the block that makes it,
 //! native code makes no list: each read finds its part in the text and
 //! holds it as words (see `str_slots`), the way a loaned element of a
-//! `list[str]` is held.
+//! `list[str]` is held. Repeated reads at small indices can share a
+//! single scan of the prefix, keeping only the field ends.
 //!
 //! The words point into the text that was split, so the text must stay as
 //! it is from the split to the end of the last read: the **window**. A
@@ -68,6 +69,9 @@ pub(super) struct SplitPart {
     pub(super) loans: Vec<PartLoan>,
     /// The position of the release of the receiver inside the window.
     pub(super) receiver_release: Option<usize>,
+    /// A nested split whose element loan ends before its last read
+    /// must also establish the lifetime of the original text.
+    receiver_loan_end: Option<usize>,
     /// The position of the last loan's end: the end of the window.
     pub(super) window_end: usize,
     /// The releases of the lists, by block and position.
@@ -420,6 +424,7 @@ pub(super) fn split_parts(function: &MirFunction) -> Vec<SplitPart> {
                                 copied: true,
                             }],
                             receiver_release: None,
+                            receiver_loan_end: None,
                             window_end: end,
                             list_releases: Vec::new(),
                         },
@@ -482,6 +487,7 @@ pub(super) fn split_parts(function: &MirFunction) -> Vec<SplitPart> {
                     trim: None,
                     loans: Vec::new(),
                     receiver_release: None,
+                    receiver_loan_end: None,
                     window_end: split,
                     list_releases: Vec::new(),
                 },
@@ -560,6 +566,9 @@ pub(super) fn split_parts(function: &MirFunction) -> Vec<SplitPart> {
                 Instruction::Release { place } if *place == part.receiver => {
                     whole &= part.receiver_release.replace(index).is_none();
                 }
+                Instruction::EndLoan { loan } if *loan == part.receiver && part.trim.is_none() => {
+                    whole &= part.receiver_loan_end.replace(index).is_none();
+                }
                 _ => whole = false,
             }
         }
@@ -600,6 +609,16 @@ pub(super) fn split_parts(function: &MirFunction) -> Vec<SplitPart> {
     found.into_iter().map(|(_, part)| part).collect()
 }
 
+/// An exclusive end for each available field in a bounded prefix.
+/// For a one-byte separator every start after the first is the previous
+/// end plus one. Only reads of a present field may load these slots.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Ends {
+    byte: u8,
+    limit: i64,
+    slot: crate::native_backend::Slot,
+}
+
 /// What native code does at one instruction of a split whose list is never
 /// made.
 #[derive(Clone, Debug)]
@@ -608,7 +627,9 @@ pub(super) enum Step {
     Split {
         receiver: String,
         ptr: Var,
+        // Byte length for individual reads or the count returned by the scan.
         len: Var,
+        ends: Option<Ends>,
     },
     /// A trim: find the text without its whitespace in the receiver.
     Trim {
@@ -626,7 +647,9 @@ pub(super) enum Step {
         index: i64,
         span: Span,
         ptr: Var,
+        // Byte length for individual reads or the count returned by the scan.
         len: Var,
+        ends: Option<Ends>,
     },
     /// A loan's end: release the box a read made of the part, and at the
     /// window's end the receiver, when its release was put off.
@@ -665,11 +688,12 @@ impl FunctionCompiler<'_> {
     /// keeps them (see [`split_parts`]), leaving out each whose receiver
     /// this body cannot hold still for the window: it must be an element
     /// slot of a list the window does not name and no `Lend` fills, a
-    /// borrowed parameter, or a local that owns its box. A list or a loan
+    /// borrowed parameter, a decoded view still in scope, or a local
+    /// that owns its box. A list or a loan
     /// that another way of compiling the function claims keeps its list
     /// too.
     pub(super) fn plan_split_parts(&mut self, function: &MirFunction) {
-        let mut planned = Vec::new();
+        let mut planned: Vec<(bool, SplitPart, Option<usize>)> = Vec::new();
         for part in split_parts(function) {
             let Some(block) = function
                 .blocks
@@ -679,7 +703,27 @@ impl FunctionCompiler<'_> {
                 continue;
             };
             let receiver = part.receiver.as_str();
-            let held = if let Some(list) = self.str_element_lists.get(receiver) {
+            // A second split may read a part past its loan's end only
+            // through a split already planned on the original string.
+            // The parent must keep the same storage through both reads.
+            let parent = part.receiver_loan_end.and_then(|end| {
+                planned.iter().position(|(reads, outer, parent)| {
+                    *reads
+                        && parent.is_none()
+                        && outer.trim.is_none()
+                        && outer.block == part.block
+                        && outer.loans.iter().any(|loan| {
+                            !loan.copied
+                                && loan.loan == receiver
+                                && loan.begin < part.split
+                                && loan.end == end
+                        })
+                        && self.stable_split_source(outer, part.window_end, &block.instructions)
+                })
+            });
+            let held = if part.receiver_loan_end.is_some() {
+                parent.is_some() && part.receiver_release.is_none()
+            } else if let Some(list) = self.str_element_lists.get(receiver) {
                 let lent = function
                     .blocks
                     .iter()
@@ -697,8 +741,12 @@ impl FunctionCompiler<'_> {
                         })
             } else if function.params.iter().any(|param| param.name == receiver) {
                 true
+            } else if self.decoded_locals.contains_key(receiver) {
+                // The decoder's source is stable only up to the original
+                // release. Never move that release past a read of the trim.
+                part.trim.is_some() && part.receiver_release.is_none()
             } else {
-                !self.str_slots.contains_key(receiver) && self.owns_counted_str(receiver)
+                !self.str_slots.contains_key(receiver) && self.owns_counted_handle(receiver)
             };
             // A local an element read of the list assigns may be an element
             // slot of the list; it reads the text instead.
@@ -712,25 +760,27 @@ impl FunctionCompiler<'_> {
             let reads = held
                 && !part.lists.iter().any(|list| claimed(list))
                 && !part.loans.iter().any(|loan| claimed(&loan.loan));
-            planned.push((reads, part));
+            planned.push((reads, part, parent));
         }
-        // A part of a text that is itself a part would have to outlive the
-        // read it is split from, so such a split makes its list.
+        // Any other split of a part, including a local made by a
+        // copying read, still needs the original owning list.
         let parts = planned
             .iter()
-            .filter(|(reads, _)| *reads)
-            .flat_map(|(_, part)| part.loans.iter().map(|loan| loan.loan.clone()))
+            .filter(|(reads, _, _)| *reads)
+            .flat_map(|(_, part, _)| part.loans.iter().map(|loan| loan.loan.clone()))
             .collect::<HashSet<_>>();
-        for (reads, part) in &mut planned {
-            *reads &= !parts.contains(&part.receiver);
+        for (reads, part, parent) in &mut planned {
+            *reads &= parent.is_some() || !parts.contains(&part.receiver);
         }
         // A list that one split makes is made by every split that fills
         // it, since its releases must then free it.
         let mut made = HashSet::new();
         loop {
             let before = made.len();
-            for (reads, part) in &mut planned {
-                *reads &= !part.lists.iter().any(|list| made.contains(list));
+            for i in 0..planned.len() {
+                let held = planned[i].2.is_none_or(|parent| planned[parent].0);
+                let (reads, part, _) = &mut planned[i];
+                *reads &= held && !part.lists.iter().any(|list| made.contains(list));
                 if !*reads {
                     made.extend(part.lists.iter().cloned());
                 }
@@ -739,10 +789,44 @@ impl FunctionCompiler<'_> {
                 break;
             }
         }
+        // Postpone the single release of the backing text to the last
+        // actual read. The intermediate view still ends at its own EndLoan.
+        let mut last: Vec<_> = planned.iter().map(|(_, p, _)| p.window_end).collect();
+        for (reads, part, parent) in &planned {
+            if let (true, Some(i)) = (*reads, *parent) {
+                last[i] = last[i].max(part.window_end);
+            }
+        }
+        let mut releases = HashMap::new();
+        for ((reads, part, _), at) in planned.iter().zip(last) {
+            if let (true, Some(index)) = (*reads, part.receiver_release) {
+                releases.insert((part.block.clone(), at), (part.receiver.clone(), index));
+            }
+        }
         let planned = planned
             .into_iter()
-            .filter_map(|(reads, part)| reads.then_some(part));
+            .filter_map(|(reads, part, _)| reads.then_some(part));
+        // Bound the extra stack reservation to one KiB per function.
+        let mut slots_left = 128;
         for part in planned {
+            let ends = match part.separator.as_bytes() {
+                [byte] if part.loans.len() >= 2 && part.trim.is_none() => part
+                    .loans
+                    .iter()
+                    .map(|loan| loan.index)
+                    .max()
+                    .filter(|&last| last < 16 && last < slots_left)
+                    .map(|last| {
+                        let limit = last + 1;
+                        slots_left -= limit;
+                        Ends {
+                            byte: *byte,
+                            limit,
+                            slot: self.builder.create_sized_stack_slot((limit * 8) as u32, 3),
+                        }
+                    }),
+                _ => None,
+            };
             let declare = |this: &mut Self| {
                 let variable = Var(this.next_variable_index as u32);
                 this.next_variable_index += 1;
@@ -760,6 +844,7 @@ impl FunctionCompiler<'_> {
                         receiver: part.receiver.clone(),
                         ptr,
                         len,
+                        ends,
                     },
                 );
             }
@@ -783,13 +868,11 @@ impl FunctionCompiler<'_> {
                         span: loan.span,
                         ptr,
                         len,
+                        ends,
                     },
                 };
                 self.split_part_steps.insert(at(loan.begin), begin);
-                let release = part
-                    .receiver_release
-                    .filter(|_| loan.end == part.window_end)
-                    .map(|index| (part.receiver.clone(), index));
+                let release = releases.remove(&at(loan.end));
                 self.split_part_steps.insert(
                     at(loan.end),
                     Step::End {
@@ -805,6 +888,30 @@ impl FunctionCompiler<'_> {
                 self.str_slots.insert(loan.loan.clone(), slot);
             }
         }
+    }
+
+    /// An outer split already checked the instructions up to its
+    /// window end. Check the extra stretch against both the source
+    /// and its backing list, if it is a borrowed element.
+    fn stable_split_source(
+        &self,
+        outer: &SplitPart,
+        end: usize,
+        instructions: &[Instruction],
+    ) -> bool {
+        if end <= outer.window_end {
+            return true;
+        }
+        let list = self
+            .str_element_lists
+            .get(&outer.receiver)
+            .map(String::as_str);
+        instructions[outer.window_end + 1..=end].iter().all(|inst| {
+            stays_in_window(inst)
+                && named_places(inst)
+                    .into_iter()
+                    .all(|place| root(place) != outer.receiver && Some(root(place)) != list)
+        })
     }
 
     /// Whether another way of compiling the function claims the local
@@ -876,6 +983,56 @@ impl FunctionCompiler<'_> {
         }
     }
 
+    fn read_split_end(
+        &mut self,
+        ends: Ends,
+        text: Val,
+        count: Val,
+        index: i64,
+        span: Span,
+    ) -> (Val, Val) {
+        debug_assert!((0..ends.limit).contains(&index));
+        // The first field always exists, including for empty input.
+        // The helper reports a short count without trapping. Diagnose
+        // the missing position only here, after all preceding effects.
+        if index != 0 {
+            let bad = self
+                .builder
+                .icmp_imm(IntCC::UnsignedLessThanOrEqual, count, index);
+            let fail = self.builder.create_block();
+            let present = self.builder.create_block();
+            self.builder.set_cold_block(fail);
+            self.builder.brif(bad, fail, &[], present, &[]);
+            self.builder.switch_to_block(fail);
+            self.builder.seal_block(fail);
+            let position = self.builder.iconst(types::I64, index);
+            let (line, column) = self.span_values(Some(span));
+            self.builder.call(
+                self.runtime[RuntimeFn::VecBounds],
+                &[position, count, line, column],
+            );
+            self.builder.trap(TrapCode::User(2));
+            self.builder.switch_to_block(present);
+            self.builder.seal_block(present);
+        }
+        let base = self.builder.stack_addr(types::I64, ends.slot, 0);
+        let offset = (index * 8) as i32;
+        let end = self
+            .builder
+            .load(types::I64, MemFlags::trusted(), base, offset);
+        if index == 0 {
+            return (text, end);
+        }
+        let prev = self
+            .builder
+            .load(types::I64, MemFlags::trusted(), base, offset - 8);
+        let start = self.builder.iadd_imm(prev, 1);
+        (
+            self.builder.iadd(text, start),
+            self.builder.isub(end, start),
+        )
+    }
+
     /// Compiles the instruction at `index` of the block `label` when it is
     /// a step of a split whose list is never made.
     pub(super) fn compile_split_part_step(
@@ -896,10 +1053,28 @@ impl FunctionCompiler<'_> {
         self.split_part_done.insert((label.to_string(), index));
         match step {
             Step::Nothing => {}
-            Step::Split { receiver, ptr, len } => {
-                let words = self.split_receiver_words(&receiver)?;
-                self.builder.def_var(ptr, words.0);
-                self.builder.def_var(len, words.1);
+            Step::Split {
+                receiver,
+                ptr,
+                len,
+                ends,
+            } => {
+                let (text, bytes) = self.split_receiver_words(&receiver)?;
+                self.builder.def_var(ptr, text);
+                let bound = if let Some(ends) = ends {
+                    let byte = self.builder.iconst(types::I64, i64::from(ends.byte));
+                    let limit = self.builder.iconst(types::I64, ends.limit);
+                    let out = self.builder.stack_addr(types::I64, ends.slot, 0);
+                    self.builder
+                        .call(
+                            self.runtime[RuntimeFn::StringSplitEnds],
+                            &[text, bytes, byte, limit, out],
+                        )
+                        .results[0]
+                } else {
+                    bytes
+                };
+                self.builder.def_var(len, bound);
             }
             Step::Trim {
                 receiver,
@@ -927,7 +1102,15 @@ impl FunctionCompiler<'_> {
                 span,
                 ptr,
                 len,
+                ends,
             } => {
+                if let Some(ends) = ends {
+                    let count = self.builder.use_var(len);
+                    let text = self.builder.use_var(ptr);
+                    let (start, size) = self.read_split_end(ends, text, count, index, span);
+                    self.define_str_slot(&loan, start, size)?;
+                    return Ok(true);
+                }
                 let (separator_ptr, separator_len) = self.string_constant(separator.as_bytes())?;
                 let (line, column) = self.span_values(Some(span));
                 let index = self.builder.iconst(types::I64, index);

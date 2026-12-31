@@ -266,14 +266,19 @@ impl ThreadBlocks {
 
     /// Grows `block`, a block of class `old` in use, to class `new` where
     /// it lies, when it is the block last cut from the thread's chunk and
-    /// the chunk has the bytes left. A list that grows while nothing else
-    /// is made, such as one filled in a loop, then keeps its elements in
-    /// place.
+    /// the chunk has room and neither pool has a spare of the new size.
+    /// The shared head is only a hint. A racing allocation may take it
+    /// before this thread allocates its replacement.
     #[inline]
-    fn extend(&self, block: *mut u8, old: usize, new: usize) -> bool {
+    fn extend(&self, block: *mut u8, old: usize, new: usize, shared: &SharedList) -> bool {
         let more = class_size(new) - class_size(old);
         let cut = self.cut.get();
+        // Repeatedly making a small buffer, growing it and freeing it
+        // must not strand a larger block on every iteration. Moving into
+        // an available block also puts the smaller size back in circulation.
         if block.wrapping_add(class_size(old)) != cut
+            || !self.lists[new].head.get().is_null()
+            || !shared.head.load(Ordering::Relaxed).is_null()
             || (self.end.get() as usize) - (cut as usize) < more
         {
             return false;
@@ -617,7 +622,7 @@ unsafe impl GlobalAlloc for AuraAllocator {
             (Some(old), Some(new))
                 if old < new
                     && THREAD_BLOCKS
-                        .try_with(|blocks| blocks.extend(block, old, new))
+                        .try_with(|blocks| blocks.extend(block, old, new, &SHARED[new]))
                         .unwrap_or(false) =>
             {
                 block

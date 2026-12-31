@@ -1,0 +1,32 @@
+enum Term:
+    Const(value: int64)
+    Name(key: str)
+    Slot(index: int64)
+    Pair(left: Term, right: Term)
+
+
+def calc(term: Term, vars: dict[str, int64], cells: list[int64]) -> int64:
+    match term:
+        case Term.Const(value):
+            return value
+        case Term.Name(key):
+            return vars[key]
+        case Term.Slot(index):
+            return cells[index]
+        case Term.Pair(left, right):
+            return calc(left, vars, cells) + calc(right, vars, cells)
+
+
+def main():
+    vars = {"n": 18}
+    cells = [4, 5]
+    leaf = Term.Pair(left=Term.Slot(index=1), right=Term.Name(key="n"))
+    tree = Term.Pair(left=leaf, right=Term.Const(value=3))
+    print(calc(tree, vars, cells))
+    mut counters: dict[str, int64] = {}
+    counters["small"] = -9223372036854775807 - 1
+    counters["other"] = 0
+    edge = Term.Pair(left=Term.Name(key="small"), right=Term.Name(key="other"))
+    print(calc(edge, counters, cells))
+    counters["small"] = 9223372036854775807
+    print(calc(edge, counters, cells))

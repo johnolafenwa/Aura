@@ -1,6 +1,6 @@
 //! Class instances in their typed layouts (typed-layout step 2e).
 //!
-//! An instance generated code builds keeps its fields in one heap block in
+//! An instance generated code builds keeps its fields in one block in
 //! the class's layout ([`aura_core::layout`]) rather than in a map from
 //! names to values: scalars and plain records at their offsets, nested
 //! classes inline, and each `str`, collection, enum, union, or resource in
@@ -9,6 +9,9 @@
 //! class's access code and the block's address in its list view, so
 //! generated code checks one code, then reads and writes fields at their
 //! offsets and lends a field's box to a call without moving it out.
+//!
+//! A small block lies inside the instance. Each move must use the block's
+//! new address. Larger or more strictly aligned blocks are allocated.
 //!
 //! The rest of the runtime reaches a typed instance through
 //! [`crate::runtime_value::InstanceFields`], as it reaches one whose fields
@@ -69,6 +72,8 @@ pub struct ClassLayout {
     /// Whether dropping a block only releases the boxes at `boxes`: every
     /// field is a scalar, a box, or a class or tuple of such fields.
     drops_boxes_only: bool,
+    /// Whether the block fits inside the value, including its alignment.
+    inline: bool,
     /// Whether a list may keep instances in place, one block's bytes after
     /// another: every field is a scalar, a `str` in a box, or a class or
     /// tuple of such fields, and the block needs no more than 8-byte
@@ -339,6 +344,8 @@ impl ClassLayout {
         let mut boxes = Vec::new();
         collect_boxes(table, layout.root(), 0, &mut boxes);
         let drops_boxes_only = only_boxes(table, layout.root());
+        let inline = layout.size() <= std::mem::size_of::<InlineFields>()
+            && layout.align() <= std::mem::align_of::<InlineFields>();
         let in_list = fits_list(table, layout.root()) && layout.align() <= 8 && layout.size() > 0;
         let type_tag =
             super::shared_runtime_type_tag(super::canonical_runtime_type_name(&root.ty).as_bytes());
@@ -351,6 +358,7 @@ impl ClassLayout {
             by_name,
             boxes,
             drops_boxes_only,
+            inline,
             in_list,
             type_tag,
             ops: &typed_layout::FIELD_OPS,
@@ -472,10 +480,23 @@ fn missing_class_layout(null_cell: bool) -> String {
     }
 }
 
+/// Five words fit without growing a runtime value. Some layouts have
+/// padding, so moving the storage must preserve uninitialized bytes.
+type InlineFields = [std::mem::MaybeUninit<u64>; 5];
+
+/// The registered layout selects the active field for its lifetime.
+/// Keep heap pointers as pointers, including when the instance moves.
+/// `data` uses the union address as the start of the inline array.
+#[repr(C)]
+union FieldStorage {
+    inline: InlineFields,
+    heap: NonNull<u8>,
+}
+
 /// The fields of one instance, in its class's layout.
 pub struct TypedFields {
     layout: &'static ClassLayout,
-    data: NonNull<u8>,
+    storage: std::cell::UnsafeCell<FieldStorage>,
 }
 
 // SAFETY: the block is reached only through its instance, under the
@@ -519,8 +540,19 @@ impl TypedFields {
     /// An instance whose every field is moved out: scalars are zero and
     /// every box is null.
     pub fn new(layout: &'static ClassLayout) -> Self {
-        let data = super::allocate_layout_block(layout.block_layout(), true);
-        Self { layout, data }
+        let storage = if layout.inline {
+            FieldStorage {
+                inline: [std::mem::MaybeUninit::new(0); 5],
+            }
+        } else {
+            FieldStorage {
+                heap: super::allocate_layout_block(layout.block_layout(), true),
+            }
+        };
+        Self {
+            layout,
+            storage: std::cell::UnsafeCell::new(storage),
+        }
     }
 
     /// The instance whose fields `fields` holds, when every field is there
@@ -567,9 +599,9 @@ impl TypedFields {
         // SAFETY: the caller's contract, and the new block's bytes are dead.
         unsafe {
             if copy {
-                layout.clone_element(src, typed.data.as_ptr());
+                layout.clone_element(src, typed.data());
             } else {
-                std::ptr::copy_nonoverlapping(src, typed.data.as_ptr(), layout.layout.size());
+                std::ptr::copy_nonoverlapping(src, typed.data(), layout.layout.size());
             }
         }
         typed
@@ -584,26 +616,51 @@ impl TypedFields {
     pub unsafe fn into_element(self, dst: *mut u8) {
         let this = std::mem::ManuallyDrop::new(self);
         // SAFETY: the caller's contract; the block holds nothing once its
-        // bytes moved, and it came from the pool with this layout.
+        // bytes moved.
         unsafe {
-            std::ptr::copy_nonoverlapping(this.data.as_ptr(), dst, this.layout.layout.size());
-            super::free_layout_block(this.data, this.layout.block_layout());
+            std::ptr::copy_nonoverlapping(this.data(), dst, this.layout.layout.size());
+            this.release_storage();
         }
     }
 
-    /// The block's address, which generated code reads fields at.
+    /// The address is valid until the instance moves or is dropped.
+    #[inline]
     pub fn data(&self) -> *mut u8 {
-        self.data.as_ptr()
+        if self.layout.inline {
+            self.storage.get().cast()
+        } else {
+            // SAFETY: the layout selected the heap field in `new`.
+            unsafe { (*self.storage.get()).heap.as_ptr() }
+        }
+    }
+
+    /// Whether a move of this instance must refresh the block address.
+    pub(super) fn is_inline(&self) -> bool {
+        self.layout.inline
+    }
+
+    /// # Safety
+    ///
+    /// Every field has been dropped or moved out. No further access to
+    /// the block is allowed.
+    unsafe fn release_storage(&self) {
+        if !self.layout.inline {
+            // SAFETY: the active field is the allocation made in `new`
+            // and the caller has finished with every byte.
+            unsafe {
+                super::free_layout_block((*self.storage.get()).heap, self.layout.block_layout())
+            }
+        }
     }
 
     fn address(&self, place: Place) -> *const u8 {
         // SAFETY: every place lies inside the block.
-        unsafe { self.data.as_ptr().cast_const().add(place.offset) }
+        unsafe { self.data().cast_const().add(place.offset) }
     }
 
     fn address_mut(&mut self, place: Place) -> *mut u8 {
         // SAFETY: every place lies inside the block.
-        unsafe { self.data.as_ptr().add(place.offset) }
+        unsafe { self.data().add(place.offset) }
     }
 
     fn is_box(&self, place: Place) -> bool {
@@ -859,8 +916,8 @@ impl TypedFields {
             }
         }
         // SAFETY: every field is moved out, so the block holds nothing to
-        // drop, and it came from the pool with this layout.
-        unsafe { super::free_layout_block(this.data, layout.block_layout()) };
+        // drop.
+        unsafe { this.release_storage() };
         fields
     }
 
@@ -869,9 +926,7 @@ impl TypedFields {
     pub fn refresh_views(&self) {
         for offset in &self.layout.boxes {
             // SAFETY: each offset is a box slot of the block.
-            if let Some(boxed) =
-                unsafe { field_box_ref(self.data.as_ptr().cast_const().add(*offset)) }
-            {
+            if let Some(boxed) = unsafe { field_box_ref(self.data().cast_const().add(*offset)) } {
                 boxed.refresh_view();
             }
         }
@@ -883,10 +938,7 @@ impl Clone for TypedFields {
         let copy = Self::new(self.layout);
         // SAFETY: the block holds a value of the layout, the copy's bytes
         // are dead, and the two blocks are distinct.
-        unsafe {
-            self.layout
-                .clone_element(self.data.as_ptr(), copy.data.as_ptr())
-        };
+        unsafe { self.layout.clone_element(self.data(), copy.data()) };
         copy
     }
 }
@@ -900,16 +952,12 @@ impl Drop for TypedFields {
                 // The same releases the layout's drop makes, without
                 // walking its table.
                 for offset in &self.layout.boxes {
-                    drop(field_box_mut(self.data.as_ptr().add(*offset)).take());
+                    drop(field_box_mut(self.data().add(*offset)).take());
                 }
             } else {
-                (self.layout.ops.drop)(
-                    self.layout.table(),
-                    self.layout.layout.root(),
-                    self.data.as_ptr(),
-                );
+                (self.layout.ops.drop)(self.layout.table(), self.layout.layout.root(), self.data());
             }
-            super::free_layout_block(self.data, self.layout.block_layout());
+            self.release_storage();
         }
     }
 }

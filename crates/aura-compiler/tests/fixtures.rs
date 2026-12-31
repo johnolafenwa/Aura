@@ -145,9 +145,15 @@ fn run_pass_fixtures_match_expected_stdout() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// The fixtures that `mir/regex_offsets.rs` and `mir/regex_lengths.rs`
+/// rewrite, which they do only in a normal build.
+const NORMAL_BUILD_REWRITES: [&str; 2] = ["regex_match_offsets.au", "regex_split_lengths.au"];
+
 /// A debug build's markers change nothing else: with its `SourceLocation`s
 /// and `SourceName`s taken out, every run-pass fixture lowers to the MIR a
-/// normal build lowers, and its debug object emits.
+/// normal build lowers, and its debug object emits. The programs in
+/// `NORMAL_BUILD_REWRITES` differ: a debug build keeps their regex matches
+/// and pieces for the debugger, and a normal build reads only the numbers.
 #[test]
 fn run_pass_fixtures_lower_the_same_mir_with_source_locations() {
     let fixtures = fixture_files("run-pass");
@@ -170,6 +176,18 @@ fn run_pass_fixtures_lower_the_same_mir_with_source_locations() {
             );
             let markers = remove_source_markers(&mut debug);
             assert!(markers > 0, "{} has no statements", fixture.display());
+            if NORMAL_BUILD_REWRITES
+                .iter()
+                .any(|name| fixture.ends_with(name))
+            {
+                assert_ne!(
+                    serde_json::to_string(&debug).unwrap(),
+                    serde_json::to_string(&normal).unwrap(),
+                    "a normal build no longer rewrites {}",
+                    fixture.display()
+                );
+                continue;
+            }
             assert_eq!(
                 serde_json::to_string(&debug).unwrap(),
                 serde_json::to_string(&normal).unwrap(),

@@ -1,0 +1,19 @@
+def convert(text: str) -> str:
+    return text.replace("x", "yy").replace("y", "λ").replace("x", "unused")
+
+
+def escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def main():
+    original = "xyx 🦀 <a&b>"
+    print(convert(original))
+    print(escape(original))
+    print(original)
+    print(convert(""))
+    print(escape("⚡"))
+    print(convert("xxxxxx"))
+    print(original.replace("x", "xxx").replace("x", "z"))
+    print(original.replace("x", "abc").replace("ab", "0").replace("c", ""))
+    print(original.replace("🦀", "sea").replace("e", ""))

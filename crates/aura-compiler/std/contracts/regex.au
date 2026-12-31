@@ -11,6 +11,11 @@ def __aura_split(pattern: int64, text: str) -> list[str]:
     ensures len(result) >= 1
 
 
+@trusted("each split piece contributes a length, including the final piece")
+def __aura_split_lengths(pattern: int64, text: str) -> list[int64]:
+    ensures len(result) >= 1
+
+
 @trusted("each match contributes its start and end offsets")
 def __aura_matches(pattern: int64, text: str) -> list[int64]:
     ensures len(result) % 2 == 0
