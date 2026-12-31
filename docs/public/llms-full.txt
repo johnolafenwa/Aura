@@ -33581,7 +33581,7 @@ nothing about its result.
 
 ### Library Functions Written in Aura
 
-122 library functions in 16 modules.
+123 library functions in 16 modules.
 
 ::: details collections: 23
 
@@ -33613,11 +33613,12 @@ nothing about its result.
 
 :::
 
-::: details csv: 5
+::: details csv: 6
 
 | Function | Why it is trusted |
 | --- | --- |
 | `decode_field` | `str.from_bytes` reports an invalid UTF-8 index inside `field`, so each position is in range, and line and column count bytes of one input, far below 2^63 |
+| `scan_record` | `at` only grows and each read of `data` is behind a test against `size`; the byte after a field was tested when the field ended |
 | `Reader.read_byte` | `fs.File.read_chunk` returns `None` at the end of the file and a non-empty chunk otherwise, so the offset is inside the chunk at the read |
 | `Reader.record` | line, column and the record's byte count grow by one per byte read from one input, so they stay far below 2^63 |
 | `format_record` | size counts the output bytes and stops at the 64 MiB limit, so the sums and concatenations stay far below the integer and string limits |

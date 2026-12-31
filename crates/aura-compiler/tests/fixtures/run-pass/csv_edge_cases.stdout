@@ -1,0 +1,85 @@
+0 ok []
+1 ok [[]]
+2 ok [[]]
+1 CSV line 1, column 2: expected a line feed after a carriage return
+1 ok [[a]]
+2 ok [[a]]
+3 ok [[a]]
+4 CSV line 1, column 3: expected a line feed after a carriage return
+2 CSV line 1, column 3: expected a line feed after a carriage return
+1 ok [[, ]]
+2 ok [[, ]]
+3 ok [[, , ]]
+3 ok [[a, ]]
+6 ok [[a, ], [b]]
+7 ok [[a, b], [c, d]]
+10 ok [[a, b], [c, d]]
+2 ok [[]]
+3 ok [[]]
+4 ok [[a]]
+8 ok [[a,b, c]]
+10 ok [[a
+b, c], [d]]
+7 ok [[a"b]]
+5 ok [["]]
+8 ok [["a"]]
+2 CSV line 1, column 3: unterminated quoted field
+3 CSV line 2, column 1: unterminated quoted field
+4 CSV line 1, column 5: unterminated quoted field
+5 CSV line 1, column 4: expected a delimiter or record ending after a closing quote
+7 CSV line 1, column 4: expected a delimiter or record ending after a closing quote
+4 CSV line 1, column 2: quote in an unquoted field
+5 CSV line 1, column 4: quote in an unquoted field
+9 CSV line 2, column 6: expected a delimiter or record ending after a closing quote
+15 CSV line 3, column 7: expected a delimiter or record ending after a closing quote
+17 CSV line 4, column 3: expected a line feed after a carriage return
+4 ok [[], [], [a]]
+23 ok [[é, ü], [日本,"語"]]
+12 ok [[a;b], ['c;d';e]]
+10 ok [['it''s';x]]
+8 CSV line 1, column 7: expected a line feed after a carriage return
+9 CSV line 2, column 5: expected a line feed after a carriage return
+7 ok [[a, , b]]
+14 CSV line 5, column 2: quote in an unquoted field
+0 ok []
+1 ok [[]]
+2 ok [[]]
+1 CSV line 1, column 2: expected a line feed after a carriage return
+1 ok [[a]]
+2 ok [[a]]
+3 ok [[a]]
+4 CSV line 1, column 3: expected a line feed after a carriage return
+2 CSV line 1, column 3: expected a line feed after a carriage return
+1 ok [[,]]
+2 ok [[,]]
+3 ok [[,,]]
+3 ok [[a,]]
+6 ok [[a,], [b]]
+7 ok [[a,b], [c,d]]
+10 ok [[a,b], [c,d]]
+2 ok [[""]]
+3 ok [[""]]
+4 ok [["a"]]
+8 ok [["a,b",c]]
+10 ok [["a], [b",c], [d]]
+7 ok [["a""b"]]
+5 ok [[""""]]
+8 ok [["""a"""]]
+2 ok [["a]]
+3 ok [["a]]
+4 ok [["a""]]
+5 ok [["a"b]]
+7 ok [["a" ,b]]
+4 ok [[a"b]]
+5 ok [[a,b"]]
+9 ok [[x], [y,"a"z]]
+15 ok [[x], ["two], [lines"q]]
+17 CSV line 4, column 3: expected a line feed after a carriage return
+4 ok [[], [], [a]]
+23 ok [[é,ü], ["日本,""語"""]]
+12 ok [[a, b], [c;d, e]]
+10 ok [[it's, x]]
+8 CSV line 1, column 7: expected a line feed after a carriage return
+9 CSV line 2, column 5: expected a line feed after a carriage return
+7 ok [[a,"",b]]
+14 ok [[a,"b], [], [], [c",d], [x"]]

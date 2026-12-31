@@ -43,6 +43,15 @@ Last updated: 2026-12-31
   The report records the scheduling effect and the remaining work
   needed for a portable dictionary implementation.
 
+## CSV parsing and dict updates (in review)
+
+- Target: remove the general causes that made `csv_report` and `hash_join`
+  about eleven times as slow as ordinary Rust.
+- Done: tuples in dicts updated in place, one probe per lookup, one-pass
+  `csv.parse`, and the `match mut d.lookup(row[1])` build failure. ADR-0390.
+  [Work note](2026-12-31-csv-and-dict-speed.md)
+- Remaining: CI. Then class values in dicts, tuple keys and `dict.get`.
+
 ## Release 0.19.0-preview (in progress)
 
 - Target: publish everything merged since 0.18.0, up to `d99a2145`.

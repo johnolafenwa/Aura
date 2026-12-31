@@ -186,6 +186,10 @@ pub(super) struct LentElements {
     /// The lent locals that copy their element, or take a reference to
     /// their payload, before the instruction at each block label and index.
     pub(super) promotions: HashMap<(String, usize), Vec<String>>,
+    /// The locals of `lists` that shared loans read parts of. None of them
+    /// is in `promotions`, so each holds the list's box, and nothing else,
+    /// for as long as it is read.
+    pub(super) viewed: HashSet<String>,
     /// Each lent list a `Lend` fills, with the place it lends.
     lent_places: HashMap<String, String>,
     /// Each loan, with the place it borrows.
@@ -630,6 +634,16 @@ pub(super) fn lent_element_reads<'f>(
                 if place != temp && read_lends.get(lent.as_str()) == Some(&true)
         )
     };
+    let views = shared_views(function, &lists);
+    let views_part = |instruction: &Instruction, temp: &str| {
+        matches!(
+            instruction,
+            Instruction::BeginLoan { loan, source, .. }
+                | Instruction::BeginElementLoan { loan, source, .. }
+                if root(source) == temp
+                    && views.get(temp).is_some_and(|views| views.contains(loan.as_str()))
+        )
+    };
     let mut rejected = HashSet::<&str>::new();
     for block in &function.blocks {
         for instruction in &block.instructions {
@@ -652,7 +666,8 @@ pub(super) fn lent_element_reads<'f>(
                         && !(if copies(temp) {
                             reads_kept_copy(instruction, temp, &borrowed)
                         } else {
-                            reads_lent(instruction, temp, &borrowed)
+                            views_part(instruction, temp)
+                                || reads_lent(instruction, temp, &borrowed)
                         }))
                 {
                     rejected.insert(temp);
@@ -758,9 +773,18 @@ pub(super) fn lent_element_reads<'f>(
     };
     let mut temps = lists.iter().collect::<Vec<_>>();
     temps.sort();
+    let no_views = HashSet::new();
     for (&temp, &list) in temps {
         let lent_place = lent_places.get(list).copied();
-        lent.promotions_of_element(function, temp, list, lent_place);
+        // A view of a part of the element reads the element while it lives.
+        let viewed = views.get(temp);
+        let readers = viewed.unwrap_or(&no_views);
+        if !lent.promote_element(function, temp, readers, list, lent_place) {
+            continue;
+        }
+        if viewed.is_some() {
+            lent.viewed.insert(temp.to_string());
+        }
         lent.lists.insert(temp.to_string(), list.to_string());
     }
     for temps in lent.promotions.values_mut() {
@@ -771,34 +795,143 @@ pub(super) fn lent_element_reads<'f>(
 
 impl LentElements {
     /// Adds the promotions of `temp`, which lends an element of `list`: the
-    /// places where it is still to be read and an instruction ends its loan
-    /// (see [`ends_element_loan`]).
-    fn promotions_of_element(
+    /// places where it is still to be read, by itself or by one of
+    /// `readers`, the views of its parts, and an instruction ends its loan
+    /// (see [`ends_element_loan`]). A view holds the address of a part,
+    /// which a copy made later would leave behind, so an element with views
+    /// that needs a promotion must not lend: the result is then false, and
+    /// nothing is added.
+    fn promote_element(
         &mut self,
         function: &MirFunction,
         temp: &str,
+        readers: &HashSet<&str>,
         list: &str,
         lent_place: Option<&str>,
-    ) {
+    ) -> bool {
         let blocks = function
             .blocks
             .iter()
             .map(|block| (block.label.as_str(), block))
             .collect::<HashMap<_, _>>();
-        let live_in = live_blocks(function, &blocks, temp);
+        let live_in = live_blocks_with(function, &blocks, temp, readers);
+        let mut promotions = Vec::new();
         for block in &function.blocks {
-            let mut live = live_at_end(block, &live_in, temp);
+            let mut live = live_at_end_with(block, &live_in, temp, readers);
             for (index, instruction) in block.instructions.iter().enumerate().rev() {
-                live = live_before(instruction, temp, live);
+                live = live_before_with(instruction, temp, readers, live);
                 if live && ends_element_loan(instruction, list, lent_place, &self.loans) {
-                    self.promotions
-                        .entry((block.label.clone(), index))
-                        .or_default()
-                        .push(temp.to_string());
+                    promotions.push((block.label.clone(), index));
                 }
             }
         }
+        if !readers.is_empty() && !promotions.is_empty() {
+            return false;
+        }
+        for at in promotions {
+            self.promotions
+                .entry(at)
+                .or_default()
+                .push(temp.to_string());
+        }
+        true
     }
+}
+
+/// The shared loans of parts of each of `temps`, with the loans of those
+/// loans. A temporary with a loan that can write, that is begun more than
+/// once, or that a caller, a closure, or a task takes is left out.
+fn shared_views<'f>(
+    function: &'f MirFunction,
+    temps: &HashMap<&'f str, &'f str>,
+) -> HashMap<&'f str, HashSet<&'f str>> {
+    let instructions = || function.blocks.iter().flat_map(|block| &block.instructions);
+    // Each loan with what it borrows, or `None` when it must not lend.
+    let mut parents = HashMap::<&str, Option<&str>>::new();
+    let mut order = Vec::new();
+    for instruction in instructions() {
+        let (loan, source, shared) = match instruction {
+            Instruction::BeginLoan {
+                loan,
+                source,
+                mutable,
+                ..
+            }
+            | Instruction::BeginElementLoan {
+                loan,
+                source,
+                mutable,
+                ..
+            }
+            | Instruction::Reborrow {
+                loan,
+                parent: source,
+                mutable,
+                ..
+            }
+            | Instruction::ReborrowElement {
+                loan,
+                parent: source,
+                mutable,
+                ..
+            } => (loan, source, !mutable),
+            Instruction::BeginReturnedLoan { loan, origin, .. } => (loan, origin, false),
+            _ => continue,
+        };
+        let parent = root(source);
+        order.push((loan.as_str(), parent));
+        if parents.insert(loan, shared.then_some(parent)).is_some() {
+            parents.insert(loan, None);
+        }
+    }
+    for instruction in instructions() {
+        match instruction {
+            Instruction::ReturnLoan { loan, .. } => {
+                parents.insert(root(loan), None);
+            }
+            Instruction::Assign {
+                value: Rvalue::Closure { .. } | Rvalue::StartTask { .. },
+                ..
+            } => {
+                for place in mentioned_roots(instruction) {
+                    if let Some(parent) = parents.get_mut(place) {
+                        *parent = None;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut views = HashMap::<&str, HashSet<&str>>::new();
+    let mut refused = HashSet::new();
+    for &(loan, begun_on) in &order {
+        // The local at the end of the chain of loans.
+        let mut local = begun_on;
+        let mut shared = parents[loan].is_some();
+        for _ in 0..parents.len() {
+            match parents.get(local) {
+                Some(Some(parent)) => local = parent,
+                Some(None) => {
+                    shared = false;
+                    local = order
+                        .iter()
+                        .find(|(name, _)| *name == local)
+                        .map_or(local, |(_, parent)| parent);
+                }
+                None => break,
+            }
+        }
+        if !temps.contains_key(local) {
+            continue;
+        }
+        if shared {
+            views.entry(local).or_default().insert(loan);
+        } else {
+            refused.insert(local);
+        }
+    }
+    views.retain(|temp, _| !refused.contains(temp));
+    views
 }
 
 /// How many times each root of `function` is assigned.
@@ -1099,7 +1232,17 @@ pub(super) fn lent_payload_reads<'f>(
         .map(|(temp, list)| (temp.clone(), list.clone()))
         .collect::<Vec<_>>();
     for (temp, list) in copied {
-        lent.promotions_of_element(function, &temp, &list, None);
+        let viewed = lent.viewed.contains(&temp);
+        let views = if viewed {
+            shared_views(function, &HashMap::from([(temp.as_str(), list.as_str())]))
+        } else {
+            HashMap::new()
+        };
+        let readers = views.get(temp.as_str()).unwrap_or(&no_readers);
+        if !lent.promote_element(function, &temp, readers, &list, None) {
+            lent.viewed.remove(&temp);
+            lent.lists.remove(&temp);
+        }
     }
     lent.payloads.extend(
         sources
@@ -1447,14 +1590,9 @@ fn apart(a: &str, b: &str) -> bool {
 }
 
 /// Whether `temp` is still to be read before `instruction`, given whether
-/// it is after it. Its assignment and release end what it held.
-fn live_before(instruction: &Instruction, temp: &str, live_after: bool) -> bool {
-    live_before_with(instruction, temp, &HashSet::new(), live_after)
-}
-
-/// [`live_before`] for a `temp` that the loans `readers` read as their key
-/// for as long as they live, so an instruction that names one of them
-/// reads `temp` too.
+/// it is after it. Its assignment and release end what it held. The loans
+/// `readers` read `temp`, as their key or as what they borrow, for as long
+/// as they live, so an instruction that names one of them reads it too.
 fn live_before_with(
     instruction: &Instruction,
     temp: &str,
@@ -1473,13 +1611,8 @@ fn live_before_with(
     }
 }
 
-/// Whether `temp` is still to be read at the end of `block`: by its
-/// terminator, or before one of its successors.
-fn live_at_end(block: &BasicBlock, live_in: &HashSet<&str>, temp: &str) -> bool {
-    live_at_end_with(block, live_in, temp, &HashSet::new())
-}
-
-/// [`live_at_end`] with the loans that read `temp` as their key.
+/// Whether `temp` is still to be read at the end of `block`, itself or
+/// through `readers`: by its terminator, or before one of its successors.
 fn live_at_end_with(
     block: &BasicBlock,
     live_in: &HashSet<&str>,
@@ -1494,17 +1627,8 @@ fn live_at_end_with(
             .any(|place| root(place) == temp || readers.contains(root(place)))
 }
 
-/// The blocks before which `temp` is still to be read, by a backward pass
-/// to a fixed point.
-fn live_blocks<'f>(
-    function: &'f MirFunction,
-    blocks: &HashMap<&'f str, &'f BasicBlock>,
-    temp: &str,
-) -> HashSet<&'f str> {
-    live_blocks_with(function, blocks, temp, &HashSet::new())
-}
-
-/// [`live_blocks`] with the loans that read `temp` as their key.
+/// The blocks before which `temp` is still to be read, itself or through
+/// `readers`, by a backward pass to a fixed point.
 fn live_blocks_with<'f>(
     function: &'f MirFunction,
     blocks: &HashMap<&'f str, &'f BasicBlock>,

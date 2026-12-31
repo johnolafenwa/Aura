@@ -12987,6 +12987,49 @@ pub unsafe extern "C-unwind" fn aura_direct_vec_push_bytes_or(
     })
 }
 
+/// Appends the text of `data[start:end]` to the list of texts `vec` and
+/// returns 1, or returns 0, with the list as it was, for bytes that are not
+/// UTF-8. The slice is as [`aura_direct_str_from_byte_slice`] takes it.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_push_byte_slice(
+    vec: *mut OpaqueValue,
+    data: *mut OpaqueValue,
+    start: i64,
+    has_start: i64,
+    end: i64,
+    has_end: i64,
+    line: i64,
+    column: i64,
+) -> i64 {
+    let pushed = task_runtime_boundary(|| {
+        let text = with_vector(data, |vector| {
+            let ListElements::Uint8(bytes) = &vector.elements else {
+                return None;
+            };
+            let start = (has_start != 0).then_some(i128::from(start));
+            let end = (has_end != 0).then_some(i128::from(end));
+            let bounds = crate::runtime_value::normalize_slice_bounds(start, end, bytes.len());
+            let (start, end) = bounds.ok()?;
+            Some(crate::text::Text::from_utf8(&bytes[start..end]))
+        })?;
+        Some(text.map(|text| push_copied_text(vec, text)).is_some())
+    });
+    match pushed {
+        Some(pushed) => i64::from(pushed),
+        // Bytes in another form, or a slice that traps, take both steps.
+        None => {
+            let text = aura_direct_str_from_byte_slice(
+                data, start, has_start, end, has_end, line, column, 1,
+            );
+            if text.is_null() {
+                return 0;
+            }
+            aura_direct_vec_push_in_place(vec, text);
+            1
+        }
+    }
+}
+
 #[inline(always)]
 fn push_copied_text(vec: *mut OpaqueValue, text: crate::text::Text) {
     // SAFETY: generated code passes null or a live list.
@@ -18315,7 +18358,10 @@ pub extern "C-unwind" fn aura_direct_map_contains_key(
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_map_contains_int64(map: *mut OpaqueValue, key: i64) -> i64 {
     task_runtime_boundary(|| {
-        i64::from(with_map(map, |map| map.entries.position_i64(key).is_some()))
+        i64::from(with_map(map, |map| match map.entries.get_word_pair(key) {
+            Some(found) => found.is_some(),
+            None => map.entries.position_i64(key).is_some(),
+        }))
     })
 }
 
@@ -18330,7 +18376,10 @@ pub extern "C-unwind" fn aura_direct_map_contains_view(
 ) -> i64 {
     task_runtime_boundary(|| {
         let key = literal_str(key_ptr, key_len);
-        i64::from(with_map(map, |map| map.entries.position_str(key).is_some()))
+        i64::from(with_map(map, |map| match map.entries.get_text_word(key) {
+            Some(found) => found.is_some(),
+            None => map.entries.position_str(key).is_some(),
+        }))
     })
 }
 
@@ -20011,6 +20060,104 @@ pub unsafe extern "C-unwind" fn aura_direct_value_slot_set_int64(slot: *mut Valu
     }
     // SAFETY: the caller's contract.
     task_runtime_boundary(|| unsafe { *slot = Value::Int(IntegerValue::from_i64(value)) })
+}
+
+/// Element `index` of the tuple of scalars at a slot
+/// [`aura_direct_map_value_slot`] found, as generated code takes a scalar
+/// of `kind`.
+///
+/// # Safety
+///
+/// As for [`aura_direct_value_slot_int64`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_value_slot_tuple_word(
+    slot: *const Value,
+    index: usize,
+    kind: i64,
+) -> i64 {
+    // SAFETY: the caller's contract.
+    let value = unsafe { &*slot };
+    // A leaf, as an `int64` read of the slot itself is.
+    if kind == DirectScalarKind::Int64 as i64 {
+        if let Some(word) = tuple_int64(value, index) {
+            return word;
+        }
+    }
+    task_runtime_boundary(|| tuple_word(value, index, kind))
+}
+
+/// Stores the scalar of `kind` generated code passes as `bits` in element
+/// `index` of the tuple at a slot a mutable [`aura_direct_map_value_slot`]
+/// found.
+///
+/// # Safety
+///
+/// As for [`aura_direct_value_slot_int64`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_value_slot_set_tuple_word(
+    slot: *mut Value,
+    index: usize,
+    kind: i64,
+    bits: i64,
+) {
+    // SAFETY: the caller's contract.
+    let value = unsafe { &mut *slot };
+    if kind == DirectScalarKind::Int64 as i64 {
+        if let Value::Tuple(tuple) = &mut *value {
+            // An integer owns nothing, so writing over one drops nothing.
+            if let Some(Value::Int(integer)) = tuple.elements.get_mut(index) {
+                *integer = IntegerValue::from_i64(bits);
+                return;
+            }
+        }
+    }
+    task_runtime_boundary(|| {
+        let stored = DirectScalarKind::of_code(kind).value(bits);
+        match value {
+            Value::Tuple(tuple) if index < tuple.elements.len() => tuple.elements[index] = stored,
+            other => runtime_error(format!(
+                "expected a tuple with an element at index {index}, found `{}`",
+                value_type_name(other)
+            )),
+        }
+    })
+}
+
+/// Element `index` of the boxed tuple of scalars `tuple`, as generated code
+/// takes a scalar of `kind`, with no box of its own.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_tuple_word(
+    tuple: *mut OpaqueValue,
+    index: usize,
+    kind: i64,
+) -> i64 {
+    task_runtime_boundary(|| unsafe { with_value(tuple, |value| tuple_word(value, index, kind)) })
+}
+
+/// The `int64` at `index` of the tuple `value`, when it holds one there.
+#[inline(always)]
+fn tuple_int64(value: &Value, index: usize) -> Option<i64> {
+    let Value::Tuple(tuple) = value else {
+        return None;
+    };
+    let Value::Int(integer) = tuple.elements.get(index)? else {
+        return None;
+    };
+    match integer.representation() {
+        IntegerRepresentation::Signed(wide) => i64::try_from(wide).ok(),
+        IntegerRepresentation::Unsigned(wide) => i64::try_from(wide).ok(),
+    }
+}
+
+fn tuple_word(value: &Value, index: usize, kind: i64) -> i64 {
+    let kind = DirectScalarKind::of_code(kind);
+    match value {
+        Value::Tuple(tuple) if index < tuple.elements.len() => kind.bits(&tuple.elements[index]),
+        other => runtime_error(format!(
+            "expected a tuple with an element at index {index}, found `{}`",
+            value_type_name(other)
+        )),
+    }
 }
 
 #[cfg_attr(not(coverage), no_mangle)]

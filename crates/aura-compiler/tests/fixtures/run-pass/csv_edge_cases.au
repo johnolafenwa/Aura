@@ -1,0 +1,26 @@
+# Every shape of record the parser reads in one pass or a byte at a time, with
+# the line and column of each error.
+import csv
+
+
+def show(text: str, dialect: csv.Dialect):
+    match csv.parse(text, dialect):
+        case Result.Ok(records):
+            print(f"{text.byte_len()} ok {records}")
+        case Result.Err(error):
+            print(f"{text.byte_len()} {error}")
+
+
+def main():
+    texts = [
+        "", "\n", "\r\n", "\r", "a", "a\n", "a\r\n", "a\rb\n", "a\r", ",", ",\n", ",,\n", "a,\n", "a,\r\nb\n",
+        "a,b\nc,d", "a,b\r\nc,d\r\n", "\"\"", "\"\"\n", "\"a\"\n", "\"a,b\",c\n", "\"a\nb\",c\nd\n", "\"a\"\"b\"\n",
+        "\"\"\"\"\n", "\"\"\"a\"\"\"\n", "\"a", "\"a\n", "\"a\"\"", "\"a\"b\n", "\"a\" ,b\n", "a\"b\n", "a,b\"\n", "x\ny,\"a\"z\n",
+        "x\n\"two\nlines\"q\n", "x\r\n\"a\r\nb\",\"c\"\r\nz\r", "\n\na\n", "é,ü\n\"日本,\"\"語\"\"\"\n", "a;b\n'c;d';e\n", "'it''s';x\n",
+        "x,\"a\"\ry\n", "\"a\"\r\n\"b\"\r", "a,\"\",b\n", "a,\"b\n\n\nc\",d\nx\"",
+    ]
+    for text in texts:
+        show(text, csv.Dialect())
+    other = csv.Dialect(delimiter=59, quote=39)
+    for text in texts:
+        show(text, other)

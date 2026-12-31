@@ -26074,7 +26074,10 @@ impl<'a> Lowerer<'a> {
         } else {
             self.infer_expr_type(expr).or_else(|| expected.cloned())
         };
-        if self.is_non_owning_place_expr(expr) {
+        // The checker lets a non-Copy element be named only where its
+        // collection is borrowed, so the name reads the element and moves
+        // nothing.
+        if self.is_non_owning_place_expr(expr) || self.is_collection_element_expr(expr) {
             return self.lower_expr_at_sequence_point(expr, expected);
         }
         if let Some(read) = self.narrowed_read(expr) {
@@ -32860,6 +32863,18 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Whether `expr` is `object[index]` on a list or a dict.
+    fn is_collection_element_expr(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Group(inner) => self.is_collection_element_expr(inner),
+            ExprKind::Index { object, .. } => matches!(
+                self.infer_expr_type(object),
+                Some(Type::Named(name, _)) if matches!(name.as_str(), "list" | "dict")
+            ),
+            _ => false,
+        }
+    }
+
     fn render_addressable_place_expr_option(&self, expr: &Expr) -> Option<String> {
         match &expr.kind {
             ExprKind::Name(name)
@@ -32876,6 +32891,9 @@ impl<'a> Lowerer<'a> {
                 self.render_addressable_place_expr_option(object)
                     .map(|object| format!("{object}{narrowed}.{field}"))
             }
+            // An element of a list or dict is no field of it: it is read
+            // through the collection (ADR-0038).
+            ExprKind::Index { .. } if self.is_collection_element_expr(expr) => None,
             ExprKind::Index { object, index } => {
                 let ExprKind::Int(index) = index.kind else {
                     return None;

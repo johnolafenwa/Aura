@@ -1717,3 +1717,72 @@ fn a_field_lent_only_to_be_read_comes_back_as_it_went() {
     assert_eq!(read_only.len(), 3, "{read_only:?}");
     assert!(read_only.is_subset(&temps));
 }
+
+const VIEWED: &str = r#"
+def grouped(rows: list[list[str]]) -> int64:
+    mut total = 0
+    for row in rows:
+        view name = row[0]
+        total += name.byte_len()
+    return total
+
+def main():
+    print(grouped([["a"]]))
+"#;
+
+#[test]
+fn a_row_only_shared_views_read_is_lent_and_never_copied() {
+    let module = lower_source_to_mir(VIEWED).expect("the source should lower");
+    let mut function = module
+        .functions
+        .into_iter()
+        .find(|function| function.name == "grouped")
+        .expect("the function should exist");
+    let found = lent(&function);
+    let [row] = found.viewed.iter().collect::<Vec<_>>()[..] else {
+        panic!("the loop should lend its row: {found:?}");
+    };
+    assert!(found.lists.contains_key(row));
+    assert!(found.promotions.is_empty());
+    let row = row.clone();
+
+    // A list that changes while the view lives would leave the view behind,
+    // so the row is copied as it is read.
+    let (block, at) = function
+        .blocks
+        .iter()
+        .enumerate()
+        .find_map(|(block, body)| {
+            let at = body.instructions.iter().position(|instruction| {
+                matches!(instruction, Instruction::BeginElementLoan { source, .. } if *source == row)
+            })?;
+            Some((block, at))
+        })
+        .expect("the view should begin");
+    let clear = Instruction::Assign {
+        target: "%t_clear".to_string(),
+        value: Rvalue::Call {
+            callee: CallTarget::Runtime {
+                op: RuntimeOp::List(ListOp::Clear),
+                receiver: Some(Operand::Place("rows".to_string())),
+                receiver_place: Some("rows".to_string()),
+            },
+            args: Vec::new(),
+            type_args: Default::default(),
+        },
+    };
+    let mut changed = function.clone();
+    changed.blocks[block].instructions.insert(at + 1, clear);
+    let found = lent(&changed);
+    assert!(!found.lists.contains_key(&row), "{found:?}");
+    assert!(found.viewed.is_empty());
+
+    // A view that can write is no reader.
+    let Instruction::BeginElementLoan { mutable, .. } =
+        &mut function.blocks[block].instructions[at]
+    else {
+        unreachable!("found above");
+    };
+    *mutable = true;
+    assert!(!lent(&function).lists.contains_key(&row));
+}
