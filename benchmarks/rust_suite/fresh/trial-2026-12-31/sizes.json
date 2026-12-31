@@ -1,0 +1,12 @@
+{
+  "filtered_cosine_top_k": 100000,
+  "gradient_boosted_stumps": 100000,
+  "http_request_head_parser": 300,
+  "masked_softmax_attention": 1000,
+  "payroll_run": 150000,
+  "plan_graph_executor": 10000,
+  "pratt_parser_and_folding": 20000,
+  "quadtree_neighbours": 300000,
+  "shard_placement_planner": 20000,
+  "spelling_corrector": 7000
+}

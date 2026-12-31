@@ -1,0 +1,95 @@
+# Corrects misspelt words by trying every single edit against a vocabulary.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Best:
+    word: str
+    count: int64
+
+    def consider(mut self, candidate: own str, vocabulary: dict[str, int64]):
+        match vocabulary.lookup(candidate):
+            case Lookup.Found(count):
+                if count > self.count:
+                    self.count = count
+                    self.word = candidate
+            case Lookup.Missing:
+                pass
+
+
+def make_word(rng: mut Rng) -> str:
+    consonants = "bcdfghjklmnprstvwz"
+    vowels = "aeiou"
+    mut word = ""
+    for i in range(4 + rng.next() % 6):
+        if i % 2 == 0:
+            word += consonants[rng.next() % 18]
+        else:
+            word += vowels[rng.next() % 5]
+    return word
+
+
+def misspell(rng: mut Rng, word: str) -> str:
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    letter = letters[rng.next() % 26]
+    i = rng.next() % (word.len() - 1)
+    kind = rng.next() % 4
+    if kind == 0:
+        return word[:i] + word[i + 1:]
+    if kind == 1:
+        return word[:i] + word[i + 1] + word[i] + word[i + 2:]
+    if kind == 2:
+        return word[:i] + letter + word[i + 1:]
+    return word[:i] + letter + word[i:]
+
+
+def correct(word: str, vocabulary: dict[str, int64]) -> str:
+    if word in vocabulary:
+        return word.clone()
+    letters = "abcdefghijklmnopqrstuvwxyz".chars()
+    length = word.len()
+    mut best = Best(word="", count=0)
+    for i in range(length):
+        best.consider(word[:i] + word[i + 1:], vocabulary)
+    for i in range(length - 1):
+        best.consider(word[:i] + word[i + 1] + word[i] + word[i + 2:], vocabulary)
+    for i in range(length):
+        for letter in letters:
+            best.consider(word[:i] + letter + word[i + 1:], vocabulary)
+    for i in range(length + 1):
+        for letter in letters:
+            best.consider(word[:i] + letter + word[i:], vocabulary)
+    return best.word.clone()
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    queries = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut rng = Rng(state=47)
+    mut vocabulary: dict[str, int64] = {}
+    while vocabulary.len() < 20000:
+        word = make_word(rng)
+        vocabulary[word] = 1 + rng.next() % 10000
+    words = vocabulary.keys()
+    mut corrected = 0
+    mut matching = 0
+    mut length = 0
+    for _ in range(queries):
+        view original = words[rng.next() % words.len()]
+        typed = misspell(rng, original)
+        answer = correct(typed, vocabulary)
+        length += answer.len()
+        if answer != "" and answer != typed:
+            corrected += 1
+        if answer == original:
+            matching += 1
+    print(
+        f"spelling_corrector queries={queries} corrected={corrected} matching={matching} length={length}"
+    )

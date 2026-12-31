@@ -1,0 +1,123 @@
+# Counts nearby points and finds the nearest one with a quadtree.
+import math
+import sys
+
+LEAF = 8
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+copy class Point:
+    id: int64
+    x: float64
+    y: float64
+
+
+class Node:
+    x: float64
+    y: float64
+    half: float64
+    points: list[Point]
+    children: indirect list[Node]
+
+    def leaf(x: float64, y: float64, half: float64) -> Node:
+        return Node(x=x, y=y, half=half, points=[], children=[])
+
+    def child_for(self, point: Point) -> int64:
+        column = 1 if point.x >= self.x else 0
+        row = 1 if point.y >= self.y else 0
+        return row * 2 + column
+
+    def insert(mut self, point: Point):
+        if self.children.len() > 0:
+            self.children[self.child_for(point)].insert(point)
+            return
+        self.points.append(point)
+        if self.points.len() > LEAF and self.half > 0.000001:
+            self.split()
+
+    def split(mut self):
+        half = self.half / 2.0
+        self.children.append(Node.leaf(self.x - half, self.y - half, half))
+        self.children.append(Node.leaf(self.x + half, self.y - half, half))
+        self.children.append(Node.leaf(self.x - half, self.y + half, half))
+        self.children.append(Node.leaf(self.x + half, self.y + half, half))
+        points = self.points.copy()
+        self.points.clear()
+        for point in points:
+            self.children[self.child_for(point)].insert(point)
+
+    def distance_squared(self, point: Point) -> float64:
+        dx = max(abs(point.x - self.x) - self.half, 0.0)
+        dy = max(abs(point.y - self.y) - self.half, 0.0)
+        return dx * dx + dy * dy
+
+    def count_within(self, center: Point, limit: float64) -> int64:
+        if self.distance_squared(center) > limit:
+            return 0
+        mut count = 0
+        for point in self.points:
+            if squared(point, center) <= limit:
+                count += 1
+        for child in self.children:
+            count += child.count_within(center, limit)
+        return count
+
+    def nearest(self, center: Point, best: float64) -> float64:
+        if self.distance_squared(center) >= best:
+            return best
+        mut closest = best
+        for point in self.points:
+            if point.id != center.id:
+                closest = min(closest, squared(point, center))
+        if self.children.len() > 0:
+            first = self.child_for(center)
+            closest = self.children[first].nearest(center, closest)
+            for i in range(4):
+                if i != first:
+                    closest = self.children[i].nearest(center, closest)
+        return closest
+
+    def nodes(self) -> int64:
+        mut count = 1
+        for child in self.children:
+            count += child.nodes()
+        return count
+
+
+def squared(a: Point, b: Point) -> float64:
+    dx = a.x - b.x
+    dy = a.y - b.y
+    return dx * dx + dy * dy
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut rng = Rng(state=53)
+    mut points: list[Point] = []
+    for i in range(count):
+        x = rng.unit()
+        y = rng.unit()
+        points.append(Point(id=i, x=x, y=y))
+    mut tree = Node.leaf(0.5, 0.5, 0.5)
+    for point in points:
+        tree.insert(point)
+    limit = 10.0 / (math.pi * count.to_float())
+    mut within = 0
+    mut total = 0.0
+    for i in range(0, count, 4):
+        within += tree.count_within(points[i], limit)
+        total += math.sqrt(tree.nearest(points[i], 8.0))
+    print(
+        f"quadtree_neighbours points={count} nodes={tree.nodes()} within={within} nearest={total:.3f}"
+    )

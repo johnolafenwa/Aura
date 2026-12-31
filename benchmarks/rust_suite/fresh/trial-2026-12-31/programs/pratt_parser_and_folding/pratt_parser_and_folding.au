@@ -1,0 +1,294 @@
+# Parses infix expressions into trees, simplifies them, and evaluates them.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+enum Op:
+    Add
+    Sub
+    Mul
+    Div
+
+
+enum Token:
+    Number(float64)
+    Name(str)
+    Operator(Op)
+    Open
+    Close
+    End
+
+
+enum Expr:
+    Number(float64)
+    Name(str)
+    Negate(indirect Expr)
+    Binary(op: Op, left: indirect Expr, right: indirect Expr)
+
+
+def generate(rng: mut Rng, depth: int64) -> str:
+    r = rng.next() % 10
+    if depth == 0 or r == 0:
+        if rng.next() % 2 == 0:
+            names = ["x", "y", "rate"]
+            return names[rng.next() % 3].clone()
+        return (rng.next() % 12).to_string()
+    if r == 1:
+        return "-(" + generate(rng, depth - 1) + ")"
+    symbols = [" + ", " - ", " * ", " / "]
+    left = generate(rng, depth - 1)
+    symbol = symbols[rng.next() % 4].clone()
+    right = generate(rng, depth - 1)
+    if rng.next() % 3 == 0:
+        return f"({left}{symbol}{right})"
+    return f"{left}{symbol}{right}"
+
+
+def is_digit(c: uint8) -> bool:
+    return c >= 48 and c <= 57
+
+
+def is_letter(c: uint8) -> bool:
+    return c >= 97 and c <= 122
+
+
+def tokenize(text: str) -> list[Token]:
+    source = text.to_bytes()
+    mut tokens: list[Token] = []
+    mut i = 0
+    while i < source.len():
+        c = source[i]
+        if c == 32:
+            i += 1
+        elif is_digit(c):
+            mut value = 0.0
+            while i < source.len() and is_digit(source[i]):
+                value = value * 10.0 + (source[i] - 48) as float64
+                i += 1
+            tokens.append(Token.Number(value))
+        elif is_letter(c):
+            start = i
+            while i < source.len() and is_letter(source[i]):
+                i += 1
+            tokens.append(Token.Name(text[start:i]))
+        else:
+            if c == 43:
+                tokens.append(Token.Operator(Op.Add))
+            elif c == 45:
+                tokens.append(Token.Operator(Op.Sub))
+            elif c == 42:
+                tokens.append(Token.Operator(Op.Mul))
+            elif c == 47:
+                tokens.append(Token.Operator(Op.Div))
+            elif c == 40:
+                tokens.append(Token.Open)
+            else:
+                tokens.append(Token.Close)
+            i += 1
+    tokens.append(Token.End)
+    return tokens
+
+
+def power(op: Op) -> int64:
+    match op:
+        case Op.Add | Op.Sub:
+            return 1
+        case Op.Mul | Op.Div:
+            return 2
+
+
+class Parser:
+    tokens: list[Token]
+    position: int64 = 0
+
+    # Changing self inside a match on self.tokens passes the checker, but 0.19.0
+    # refuses to build it ("mutates locked place"), so tokens are read by helpers.
+    def operator(self) -> Op | None:
+        match self.tokens[self.position]:
+            case Token.Operator(op):
+                return op
+            case _:
+                return None
+
+    def leaf(self) -> Expr | None:
+        match self.tokens[self.position]:
+            case Token.Number(value):
+                return Expr.Number(value)
+            case Token.Name(name):
+                return Expr.Name(name.clone())
+            case _:
+                return None
+
+    def parse(mut self, minimum: int64) -> Expr:
+        mut left = self.prefix()
+        while true:
+            op = self.operator()
+            if op is None:
+                return left
+            if power(op) < minimum:
+                return left
+            self.position += 1
+            right = self.parse(power(op) + 1)
+            left = Expr.Binary(op=op, left=left, right=right)
+
+    def prefix(mut self) -> Expr:
+        leaf = self.leaf()
+        bracket = self.tokens[self.position] == Token.Open
+        self.position += 1
+        if leaf is not None:
+            return leaf
+        if bracket:
+            inner = self.parse(1)
+            self.position += 1
+            return inner
+        return Expr.Negate(self.parse(3))
+
+
+def apply(op: Op, left: float64, right: float64) -> float64:
+    match op:
+        case Op.Add:
+            return left + right
+        case Op.Sub:
+            return left - right
+        case Op.Mul:
+            return left * right
+        case Op.Div:
+            return 0.0 if right == 0.0 else left / right
+
+
+def is_number(expr: Expr, wanted: float64) -> bool:
+    match expr:
+        case Expr.Number(value):
+            return value == wanted
+        case _:
+            return false
+
+
+def fold(expr: own Expr) -> Expr:
+    match own expr:
+        case Expr.Negate(inner):
+            match own fold(inner):
+                case Expr.Number(value):
+                    return Expr.Number(-value)
+                case Expr.Negate(original):
+                    return original
+                case other:
+                    return Expr.Negate(other)
+        case Expr.Binary(op, left, right):
+            a = fold(left)
+            b = fold(right)
+            match a:
+                case Expr.Number(x):
+                    match b:
+                        case Expr.Number(y):
+                            return Expr.Number(apply(op, x, y))
+                        case _:
+                            pass
+                case _:
+                    pass
+            match op:
+                case Op.Add:
+                    if is_number(a, 0.0):
+                        return b
+                    if is_number(b, 0.0):
+                        return a
+                case Op.Sub:
+                    if is_number(b, 0.0):
+                        return a
+                case Op.Mul:
+                    if is_number(a, 0.0) or is_number(b, 0.0):
+                        return Expr.Number(0.0)
+                    if is_number(a, 1.0):
+                        return b
+                    if is_number(b, 1.0):
+                        return a
+                case Op.Div:
+                    if is_number(b, 1.0):
+                        return a
+            return Expr.Binary(op=op, left=a, right=b)
+        case other:
+            return other
+
+
+def count_nodes(expr: Expr) -> int64:
+    match expr:
+        case Expr.Negate(inner):
+            return 1 + count_nodes(inner)
+        case Expr.Binary(_, left, right):
+            return 1 + count_nodes(left) + count_nodes(right)
+        case _:
+            return 1
+
+
+def write(expr: Expr, minimum: int64, out: mut str):
+    match expr:
+        case Expr.Number(value):
+            out += f"{value:.2f}"
+        case Expr.Name(name):
+            out += name
+        case Expr.Negate(inner):
+            out += "-"
+            write(inner, 3, out)
+        case Expr.Binary(op, left, right):
+            level = power(op)
+            if level < minimum:
+                out += "("
+            write(left, level, out)
+            match op:
+                case Op.Add:
+                    out += " + "
+                case Op.Sub:
+                    out += " - "
+                case Op.Mul:
+                    out += " * "
+                case Op.Div:
+                    out += " / "
+            write(right, level + 1, out)
+            if level < minimum:
+                out += ")"
+
+
+def evaluate(expr: Expr, variables: dict[str, float64]) -> float64:
+    match expr:
+        case Expr.Number(value):
+            return value
+        case Expr.Name(name):
+            return variables[name]
+        case Expr.Negate(inner):
+            return -evaluate(inner, variables)
+        case Expr.Binary(op, left, right):
+            return apply(op, evaluate(left, variables), evaluate(right, variables))
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut rng = Rng(state=59)
+    variables = {"x": 3.0, "y": 0.5, "rate": 7.25}
+    mut before = 0
+    mut after = 0
+    mut length = 0
+    mut check = 0.0
+    for _ in range(count):
+        source = generate(rng, 5)
+        mut parser = Parser(tokens=tokenize(source))
+        tree = parser.parse(1)
+        before += count_nodes(tree)
+        simple = fold(tree)
+        after += count_nodes(simple)
+        mut text = ""
+        write(simple, 0, text)
+        length += text.byte_len()
+        value = evaluate(simple, variables)
+        if abs(value) < 1000000.0:
+            check += value
+    print(
+        f"pratt_parser_and_folding expressions={count} before={before} after={after} text={length} check={check:.3f}"
+    )
