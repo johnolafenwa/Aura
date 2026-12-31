@@ -61,3 +61,14 @@ fn a_mutable_view_is_not_held() {
         "    view mut c = d.flat\n    for i in range(n):\n        c[i] = 1.0\n    return 0.0";
     assert_eq!(reads(source).0, 0);
 }
+
+#[test]
+fn a_view_on_the_way_to_a_returned_one_is_not_held() {
+    // The caller gets the path to the returned place, step by step.
+    let source = "class Box:\n    values: list[int64]\n\nclass Shelf:\n    boxes: list[Box]\n\ndef deep(shelves: list[Shelf]) -> view int64 from shelves:\n    return view shelves[1].boxes[0].values[1]\n\ndef main():\n    print(1)\n";
+    let held = emitted(source, "deep")
+        .iter()
+        .filter(|instruction| matches!(instruction, Instruction::ReadLoan { target, .. } if is_view_local(target)))
+        .count();
+    assert_eq!(held, 0);
+}
