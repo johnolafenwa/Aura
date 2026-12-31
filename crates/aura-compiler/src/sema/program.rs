@@ -631,7 +631,6 @@ fn check_with_context_unprefaced(module: Module, context: ModuleContext) -> Resu
     } else {
         context.module_name.clone()
     };
-    let mut written = None;
     for extended in [true, false] {
         // A generator whose form does not check is left as it is, and the
         // others are tried again.
@@ -644,7 +643,7 @@ fn check_with_context_unprefaced(module: Module, context: ModuleContext) -> Resu
                     break;
                 }
                 let answer = || check_pipeline(module.clone(), context.clone(), None);
-                written = Some(facts.answer(&module_name, answer)?);
+                facts.answer(&module_name, answer);
                 fast = super::iterator_fast::expand(&module, &context, extended, &facts);
             }
             let Some((fast_module, fast_context)) = fast else {
@@ -663,10 +662,7 @@ fn check_with_context_unprefaced(module: Module, context: ModuleContext) -> Resu
             }
         }
     }
-    match written {
-        Some(program) => Ok(program),
-        None => check_pipeline(module, context, None),
-    }
+    check_pipeline(module, context, None)
 }
 
 /// How often the module is checked as written for the types the fast forms

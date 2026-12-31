@@ -279,6 +279,9 @@ fn check_rewritten(
         }
         let pop = Pop;
         let result = check(module.clone(), context.clone());
+        if super::iterator_fast::is_answering(&module_name) {
+            return result;
+        }
         let (discovered, lockstep, into_iter, fast, uses, ends, held) = LOOP_STATE.with(|state| {
             state
                 .borrow_mut()
@@ -317,14 +320,15 @@ fn check_rewritten(
                 .is_none()
                 .then(|| (module.clone(), context.clone()));
             let mut moved = super::iterator_ends::move_held(&mut module, &held);
-            // The plans of this pass are about the chains as they were.
+            // The other plans of this pass are about the chains as they were.
             if moved == 0 {
                 moved = super::iterator_ends::rewrite(&mut module, &ends);
-            }
-            if moved > 0 && before.is_some() {
-                without_ends = before;
+                if moved > 0 {
+                    rewrite_module(&mut module, &discovered, &lockstep, &fast);
+                }
             }
             if moved > 0 {
+                without_ends = before.or(without_ends);
                 continue;
             }
         }

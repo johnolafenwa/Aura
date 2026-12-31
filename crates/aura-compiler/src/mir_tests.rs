@@ -6325,8 +6325,8 @@ fn generators_with_one_reader_fold_into_its_loop() {
         ("changing", true),
         // A later statement changes it.
         ("changing_later", false),
-        // The item is a class with no `clone`.
-        ("first_big", false),
+        // The item is a class with no `clone`, held in a variable first.
+        ("first_big", true),
     ] {
         assert_eq!(adapter_calls(&module, name) == 0, folds, "{name}");
     }

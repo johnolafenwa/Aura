@@ -413,8 +413,10 @@ impl Facts {
         }
     }
 
-    /// Runs a check of `module` that answers what the pass asked.
-    pub(super) fn answer<T>(&self, module: &str, check: impl FnOnce() -> T) -> T {
+    /// Runs a check of `module` that answers what the pass asked. The check
+    /// stops after its first pass over the bodies, so its result says
+    /// nothing about the module.
+    pub(super) fn answer<T>(&self, module: &str, check: impl FnOnce() -> T) {
         struct Restore(Option<(String, Facts)>);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -427,13 +429,22 @@ impl Facts {
                 .replace((module.to_string(), self.clone()))
         });
         let _restore = Restore(previous);
-        let result = check();
+        check();
         let mut known = self.known.borrow_mut();
         for key in self.asked.borrow().iter() {
             known.entry(*key).or_insert(None);
         }
-        result
     }
+}
+
+/// Whether the running check of `module` only answers questions.
+pub(super) fn is_answering(module: &str) -> bool {
+    ASKED.with(|asked| {
+        asked
+            .borrow()
+            .as_ref()
+            .is_some_and(|(name, _)| name == module)
+    })
 }
 
 /// Records the type of `expr` when the running check was asked for it. Two
@@ -1166,8 +1177,8 @@ fn range_bounds(iterable: &Expr) -> Option<(Expr, Expr, u128)> {
 /// What a `for` loop in a frame steps through.
 enum LoopSource<'e> {
     Range {
-        start: Expr,
-        end: Expr,
+        /// The first number and the end.
+        bounds: Box<(Expr, Expr)>,
         step: u128,
     },
     /// A call of a generator that has a frame.
@@ -1200,7 +1211,10 @@ fn loop_source<'e>(
             && int64(&start)
             && int64(&end)
             && (step == 1 || scope.mark(scope.extended)))
-        .then_some(LoopSource::Range { start, end, step });
+        .then(|| LoopSource::Range {
+            bounds: Box::new((start, end)),
+            step,
+        });
     }
     if !scope.extended {
         return None;
@@ -2319,8 +2333,8 @@ impl Machine<'_> {
                 self.lower_sub_loop(for_stmt, generator);
                 return;
             }
-            LoopSource::Range { start, end, step } => {
-                (self.framed(&start), self.framed(&end), step, None)
+            LoopSource::Range { bounds, step } => {
+                (self.framed(&bounds.0), self.framed(&bounds.1), step, None)
             }
             LoopSource::List {
                 list,
