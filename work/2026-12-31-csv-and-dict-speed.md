@@ -54,6 +54,10 @@ included:
 | tuple | class | 1,762M | 62.6M |
 | `int64` | `int64` | 24.6M | 24.6M |
 
+`dict.get` copied a list of a program's own enums in full. Collection copies
+now share their storage, so reading an entry with 1,000 items takes about
+1,500 instructions instead of about a million.
+
 ## Checks
 
 The first four lines are for the first part, before class values and tuple
@@ -68,9 +72,17 @@ keys.
 - The CSV parser matched 0.19.0's on 84 edge cases, errors and positions
   included. `aura verify --std csv` proves 33 of 33 checks.
 
+The second part, on the combined speed branch:
+
+- 2,110 runtime tests, and all but one of the compiler library tests, passed.
+  That one needs a user other than root.
+- All run-pass fixtures were built and run natively. The same three differ
+  from their expected output as before this work.
+- Valgrind found no fault in 1,223 run-pass fixtures. The runtime used the
+  system allocator for this check, because Aura's own can hide reads of freed
+  memory.
+
 ## Remaining
 
 - `csv_report` keeps each field as a boxed `str`. Closing the rest of the gap
   needs cheaper text storage in lists.
-- `dict.get` copies a list of a program's own enums in full. The change that
-  lets every collection copy share its storage removes that cost.
