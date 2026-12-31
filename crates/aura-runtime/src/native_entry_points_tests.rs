@@ -192,7 +192,7 @@ fn a_registered_display_renders_its_class_wherever_it_is_printed() {
 fn tuples_compare_by_their_first_different_element() {
     let pair = |left: i64, right: &str| {
         Value::Tuple(TupleValue {
-            element_types: vec![Type::named("int64"), Type::named("str")],
+            element_types: vec![Type::named("int64"), Type::named("str")].into(),
             elements: vec![int(left), text(right)],
         })
     };
@@ -210,11 +210,11 @@ fn tuples_compare_by_their_first_different_element() {
         assert_eq!(holds(&left, &right, BinaryOp::GreaterEq), order.is_ge());
     }
     let nothing = Value::Tuple(TupleValue {
-        element_types: vec![Type::Unit],
+        element_types: vec![Type::Unit].into(),
         elements: vec![Value::Unit],
     });
     let flag = Value::Tuple(TupleValue {
-        element_types: vec![Type::named("bool")],
+        element_types: vec![Type::named("bool")].into(),
         elements: vec![Value::Bool(true)],
     });
     let error = compare_value_refs(&nothing, &flag, BinaryOp::Less).expect_err("no order");
@@ -396,7 +396,7 @@ fn a_collection_takes_the_type_of_its_first_value() {
     assert_eq!(of(list(Type::named("str"), vec![text("a")])), "list[str]");
     assert_eq!(
         of(Value::Tuple(TupleValue {
-            element_types: vec![Type::named("int64"), Type::named("str")],
+            element_types: vec![Type::named("int64"), Type::named("str")].into(),
             elements: vec![int(1), text("a")],
         })),
         "(int64, str)"
@@ -454,6 +454,7 @@ fn loans_that_miss_move_the_lists_on_their_path_into_boxes() {
                 selectors.len(),
                 1,
                 1,
+                0,
             )
         };
         let boxes = |inner: Option<usize>| {
@@ -493,7 +494,7 @@ fn loans_that_miss_move_the_lists_on_their_path_into_boxes() {
     });
     let message = trap(|| {
         let empty = boxed_value(list(Type::named("str"), Vec::new()));
-        aura_direct_element_path_promote(empty, "[i]".as_ptr(), 3, [0].as_ptr(), 1, 1, 1);
+        aura_direct_element_path_promote(empty, "[i]".as_ptr(), 3, [0].as_ptr(), 1, 1, 1, 0);
     });
     assert!(message.contains("out of bounds"), "{message}");
 }
@@ -565,7 +566,7 @@ fn values_that_are_no_scalars_hash_by_what_they_hold() {
     };
     let pair = |left: Value, right: Value| {
         Value::Tuple(TupleValue {
-            element_types: vec![Type::Unit; 2],
+            element_types: vec![Type::Unit; 2].into(),
             elements: vec![left, right],
         })
     };

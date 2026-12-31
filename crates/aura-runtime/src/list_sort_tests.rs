@@ -577,7 +577,7 @@ fn tuples_sort_by_each_element_in_turn() {
     use aura_core::types::Type;
     let pair = |left: Value, right: Value| {
         Value::Tuple(crate::runtime_value::TupleValue {
-            element_types: vec![Type::named("str"), Type::named("Duration")],
+            element_types: vec![Type::named("str"), Type::named("Duration")].into(),
             elements: vec![left, right],
         })
     };
