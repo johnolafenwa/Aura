@@ -1,0 +1,41 @@
+# A key read from or written to a dictionary takes the dictionary's key type,
+# so the numbers in a tuple key do.
+enum K:
+    A
+    B
+
+
+class P:
+    table: dict[(uint64, int64), list[int64]]
+
+
+def look(p: P, a: uint64) -> int64:
+    return p.table[(a, 2)][1] + p.table[(1, 2)][0] + len(p.table[(1, 2)])
+
+
+def main():
+    mut f: dict[float64, int64] = {}
+    f[1] = 5
+    print(f[1])
+    mut u: dict[int64 | str, int64] = {}
+    u[1] = 5
+    u["a"] = 6
+    print(u[1] + u["a"])
+    mut o: dict[(int64 | None, str), int64] = {}
+    o[(1, "a")] = 5
+    o[(None, "a")] = 7
+    print(o[(1, "a")] + o[(None, "a")])
+    mut n: dict[(K, uint8), str] = {}
+    n[(K.B, 3)] = "kb"
+    print(n[(K.B, 3)])
+    mut d: dict[((uint8, int32), str), int64] = {}
+    d[((1, 2), "a")] = 5
+    d[((1, 2), "a")] += 1
+    print(d[((1, 2), "a")])
+    mut p = P(table={(1, 2): [5, 6]})
+    print(look(p, 1))
+    p.table[(1, 2)].append(4)
+    p.table[(1, 2)][0] = 9
+    print(p.table[(1, 2)])
+    view v = p.table[(1, 2)]
+    print(v[0])

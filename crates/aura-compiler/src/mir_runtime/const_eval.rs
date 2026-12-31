@@ -610,7 +610,8 @@ impl Budget {
                         | ListOp::SliceStep
                         | ListOp::Sort
                         | ListOp::SortByKeys
-                        | ListOp::Permute,
+                        | ListOp::Permute
+                        | ListOp::FieldOrder,
                     )
                     | RuntimeOp::Dict(DictOp::Keys | DictOp::Values | DictOp::Items) => {
                         receiver.map_or(0, payload)

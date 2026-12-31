@@ -1,0 +1,7 @@
+error[AU2014]: narrowing of `holder.part` no longer applies after a mutating method call; test the current value again
+ --> crates/aura-compiler/tests/fixtures/check-fail/union_narrow_stale_after_and.au:16:27
+   |
+16 |         print(holder.part.n)
+   |                           ^
+  = related crates/aura-compiler/tests/fixtures/check-fail/union_narrow_stale_after_and.au:15:20: narrowed by this test
+  = related crates/aura-compiler/tests/fixtures/check-fail/union_narrow_stale_after_and.au:15:43: invalidated here

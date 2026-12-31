@@ -2,8 +2,8 @@
 
 use super::{source_diagnostics, DiagnosticFormat, Input};
 use aura_compiler::{
-    check_path, check_path_with_source, current_build_config, enter_freestanding_target,
-    with_build_config, FreestandingTarget,
+    check_path_for_errors, current_build_config, enter_freestanding_target, with_build_config,
+    FreestandingTarget,
 };
 use std::path::Path;
 
@@ -24,12 +24,8 @@ pub(super) fn check(
             {
                 return reports;
             }
-            let result = if input.from_stdin {
-                check_path_with_source(path, &input.source)
-            } else {
-                check_path(path)
-            };
-            if let Err(error) = result {
+            let source = input.from_stdin.then_some(input.source.as_str());
+            if let Err(error) = check_path_for_errors(path, source) {
                 reports.push(error);
             }
             reports

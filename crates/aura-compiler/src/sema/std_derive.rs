@@ -155,6 +155,12 @@ impl DerivedTraits {
     }
 }
 
+/// Whether `line`, of a method of an `Ord` implementation, is one this
+/// pass wrote.
+pub(crate) fn wrote_line(line: usize) -> bool {
+    line >= LINE_OFFSET
+}
+
 /// Writes the methods of every bodyless `impl` of `Eq`, `Hash`, `Ord`, or
 /// `Display` in `module`, and marks each implementation as written.
 /// Bodyless implementations of other traits are left for the passes that

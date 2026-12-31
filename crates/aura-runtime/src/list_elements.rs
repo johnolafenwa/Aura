@@ -1017,6 +1017,21 @@ impl ListElements {
         }
     }
 
+    /// The layout and block of the instance at `index`, when it keeps its
+    /// fields in one. The bytes stay valid while the list is borrowed.
+    pub fn instance_block(&self, index: usize) -> Option<(&'static ClassLayout, *const u8)> {
+        if let Self::Instances(kept) = self {
+            let stride = kept.stride();
+            let block = kept.words.get(index * stride..(index + 1) * stride)?;
+            return Some((kept.layout, block.as_ptr().cast()));
+        }
+        let Value::Instance(instance) = self.value_at(index)? else {
+            return None;
+        };
+        let typed = instance.fields.typed()?;
+        Some((typed.layout(), typed.data().cast_const()))
+    }
+
     /// Moves a list that keeps instances in place to the `Value` form,
     /// which every edit other than an append of a new instance starts
     /// from. Any other list keeps its form.

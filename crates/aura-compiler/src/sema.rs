@@ -81,11 +81,12 @@ pub(crate) use init::visit_expr;
 pub(crate) mod delegation;
 mod json_derive;
 pub(crate) use json_derive::GENERATED_LINE_OFFSET;
+pub(crate) use std_derive::wrote_line as derived_std_line;
 mod module_state;
 #[cfg(test)]
 mod module_state_tests;
 pub use module_state::StateImage;
-pub(crate) use program::check_with_profile;
+pub(crate) use program::{check_with_profile, CheckedFor};
 mod program;
 mod std_derive;
 mod tensor_derive;
@@ -1797,6 +1798,17 @@ impl LocalBinding {
 struct NarrowedFact {
     members: Vec<Type>,
     tested_at: crate::diag::Span,
+}
+
+impl NarrowedFact {
+    /// Whether a place that `later` describes is still described by this
+    /// fact: it holds none of the members this fact ruled out.
+    fn still_holds_in(&self, later: &Self) -> bool {
+        later
+            .members
+            .iter()
+            .all(|member| self.members.contains(member))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3672,6 +3684,29 @@ impl<'a> FunctionChecker<'a> {
         }
     }
 
+    /// Whether every position of `path` is a tuple's. A list element is
+    /// spelled the same way, and names another value once the list changes.
+    fn is_stable_place(
+        &self,
+        path: &PlacePath,
+        span: crate::diag::Span,
+        locals: &HashMap<String, LocalBinding>,
+    ) -> Result<bool> {
+        for (depth, projection) in path.projections.0.iter().enumerate() {
+            if matches!(projection, PlaceProjection::Tuple(_)) {
+                let prefix = path.prefix(depth);
+                let collection = match Self::proven_member_at(&prefix, locals) {
+                    Some(member) => Some(member),
+                    None => self.place_path_type(&prefix, locals, span)?,
+                };
+                if !matches!(collection, Some(Type::Tuple(_))) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     fn narrowed_member_type(&self, members: &[Type]) -> Type {
         if let [single] = members {
             return single.clone();
@@ -3837,6 +3872,9 @@ impl<'a> FunctionChecker<'a> {
                 let Some(path) = self.narrowable_place(value) else {
                     return Ok((Vec::new(), Vec::new()));
                 };
+                if !self.is_stable_place(&path, value.span, locals)? {
+                    return Ok((Vec::new(), Vec::new()));
+                }
                 let Some(members) = self.current_narrowing_members(value, &path, locals)? else {
                     return Ok((Vec::new(), Vec::new()));
                 };
@@ -3951,6 +3989,15 @@ impl<'a> FunctionChecker<'a> {
             {
                 continue;
             }
+            // A later operand of the same condition may have changed the place
+            // after this test read it.
+            if binding
+                .stale_narrowing
+                .get(&path.projections)
+                .is_some_and(|stale| stale.tested_at == *tested_at)
+            {
+                continue;
+            }
             binding.stale_narrowing.remove(&path.projections);
             binding.narrowed.insert(
                 path.projections.clone(),
@@ -4059,10 +4106,12 @@ impl<'a> FunctionChecker<'a> {
     ) -> Vec<PlacePath> {
         let mut killed = Vec::new();
         for (name, binding) in entry {
-            for projection in binding.narrowed.keys() {
+            for (projection, fact) in &binding.narrowed {
+                // The body may end with another fact about the same place.
                 let survives = after
                     .get(name)
-                    .is_some_and(|binding| binding.narrowed.contains_key(projection));
+                    .and_then(|binding| binding.narrowed.get(projection))
+                    .is_some_and(|left| fact.still_holds_in(left));
                 if !survives {
                     killed.push(PlacePath {
                         root: name.clone(),
@@ -4072,6 +4121,55 @@ impl<'a> FunctionChecker<'a> {
             }
         }
         killed
+    }
+
+    /// The facts that hold after an operand that may not have run: those from
+    /// before it that it left alone. `after` is the binding as the operand
+    /// left it, and what the operand invalidated stays recorded there.
+    fn keep_facts_after_branch(before: &LocalBinding, after: &mut LocalBinding) {
+        let mut stale = before.stale_narrowing.clone();
+        for (projection, entry) in &after.stale_narrowing {
+            stale.insert(projection.clone(), entry.clone());
+        }
+        let ended = std::mem::take(&mut after.narrowed);
+        after.narrowed = before
+            .narrowed
+            .iter()
+            .filter(|(projection, fact)| {
+                ended
+                    .get(projection)
+                    .is_some_and(|left| fact.still_holds_in(left))
+            })
+            .map(|(projection, fact)| (projection.clone(), fact.clone()))
+            .collect();
+        after.stale_narrowing = stale;
+    }
+
+    /// The place of `target` and its enclosing places that live facts narrow
+    /// to one member. An assignment reaches its target through them once its
+    /// value is complete, so the value may not end those facts.
+    fn proven_unions_around(
+        target: &PlacePath,
+        locals: &HashMap<String, LocalBinding>,
+    ) -> Vec<PlacePath> {
+        (0..=target.projections.0.len())
+            .map(|depth| target.prefix(depth))
+            .filter(|prefix| Self::proven_member_at(prefix, locals).is_some())
+            .collect()
+    }
+
+    fn reject_target_facts_ended_by_value(
+        &self,
+        proven: &[PlacePath],
+        span: crate::diag::Span,
+        locals: &HashMap<String, LocalBinding>,
+    ) -> Result<()> {
+        for path in proven {
+            if Self::proven_member_at(path, locals).is_none() {
+                self.reject_stale_narrowing(path, span, locals)?;
+            }
+        }
+        Ok(())
     }
 
     fn forget_narrowing(paths: &[PlacePath], locals: &mut HashMap<String, LocalBinding>) {
@@ -4949,14 +5047,52 @@ impl<'a> FunctionChecker<'a> {
         // Evaluation of this iterable happens before entering its own repeated
         // body. In a nested clause it is still part of the surrounding
         // clause's body, so the outer loop-carried-move check sees it.
-        let (mut body_locals, clause_info) = self.bind_comprehension_clause(clause, locals)?;
+        let (mut bound_locals, clause_info) = self.bind_comprehension_clause(clause, locals)?;
         let loop_baseline = locals.clone();
         clause_infos.push(clause_info);
+        let outer_clauses = clause_infos.len();
 
+        // The body is checked again without the facts it ends, as the body
+        // of a `for` statement is.
+        let (result_types, body_locals) = loop {
+            let mut body_locals = bound_locals.clone();
+            let result_types = self.type_comprehension_body(
+                output,
+                clauses,
+                clause_index,
+                &mut body_locals,
+                expected_output,
+                clause_infos,
+            )?;
+            let killed = Self::narrowing_killed_by_body(&bound_locals, &body_locals);
+            if killed.is_empty() {
+                break (result_types, body_locals);
+            }
+            Self::forget_narrowing(&killed, &mut bound_locals);
+            clause_infos.truncate(outer_clauses);
+        };
+
+        self.reject_loop_carried_moves(&loop_baseline, &body_locals, "comprehension", clause.span)?;
+        self.merge_control_flow_moves(locals, &[&loop_baseline, &body_locals]);
+        Ok(result_types)
+    }
+
+    /// The filters and the output of one comprehension clause, with every
+    /// clause nested in it.
+    fn type_comprehension_body(
+        &self,
+        output: &ComprehensionOutput,
+        clauses: &[ComprehensionClause],
+        clause_index: usize,
+        body_locals: &mut HashMap<String, LocalBinding>,
+        expected_output: &[Type],
+        clause_infos: &mut Vec<ComprehensionClauseInfo>,
+    ) -> Result<Vec<Type>> {
+        let clause = &clauses[clause_index];
         for filter in &clause.filters {
-            self.reject_mutable_returned_view_value(filter, &mut body_locals, false)?;
+            self.reject_mutable_returned_view_value(filter, body_locals, false)?;
             let filter_ty =
-                self.type_of_expr_hint(filter, &mut body_locals, Some(&Type::named("bool")))?;
+                self.type_of_expr_hint(filter, body_locals, Some(&Type::named("bool")))?;
             if filter_ty != Type::named("bool") {
                 return Err(Diagnostic::coded_at(
                     "AU2002",
@@ -4964,12 +5100,12 @@ impl<'a> FunctionChecker<'a> {
                     format!("comprehension filter must have type `bool`, found `{filter_ty}`"),
                 ));
             }
-            self.consume_direct_read_expr(filter, &mut body_locals)?;
+            self.consume_direct_read_expr(filter, body_locals)?;
         }
         // `trigger=` terms (ADR-0243) are pure terms over the bound names
         // that only the verifier reads.
         if !clause.triggers.is_empty() {
-            self.check_triggers(clause, &mut body_locals)?;
+            self.check_triggers(clause, body_locals)?;
         }
 
         let result_types = if clause_index + 1 < clauses.len() {
@@ -4977,7 +5113,7 @@ impl<'a> FunctionChecker<'a> {
                 output,
                 clauses,
                 clause_index + 1,
-                &mut body_locals,
+                body_locals,
                 expected_output,
                 clause_infos,
             )?
@@ -4986,16 +5122,12 @@ impl<'a> FunctionChecker<'a> {
                                     expected: Option<&Type>,
                                     label: &str|
              -> Result<Type> {
-                self.reject_mutable_returned_view_value(value, &mut body_locals, false)?;
+                self.reject_mutable_returned_view_value(value, body_locals, false)?;
                 // A comprehension always stores each produced value into a
                 // fresh owned collection. This transfer happens even when the
                 // collection itself is immediately observed through shared
                 // access.
-                let actual = match self.type_expr_consuming_result(
-                    value,
-                    &mut body_locals,
-                    expected,
-                ) {
+                let actual = match self.type_expr_consuming_result(value, body_locals, expected) {
                     Ok(actual) => actual,
                     Err(mut diagnostic)
                         if diagnostic.code == "AU3002"
@@ -5059,9 +5191,6 @@ impl<'a> FunctionChecker<'a> {
                 }
             }
         };
-
-        self.reject_loop_carried_moves(&loop_baseline, &body_locals, "comprehension", clause.span)?;
-        self.merge_control_flow_moves(locals, &[&loop_baseline, &body_locals]);
         Ok(result_types)
     }
 
@@ -6261,6 +6390,18 @@ impl<'a> FunctionChecker<'a> {
                             self.borrowed_iterable_place(&for_stmt.iterable, locals)?
                         {
                             self.ensure_place_not_frozen(&place, for_stmt.iterable.span, locals)?;
+                            // The loop holds the list as a mutable view does.
+                            let written = self.borrow_call_place(&for_stmt.iterable);
+                            let through_view = written.as_ref().and_then(|written| {
+                                let binding = locals.get(&written.root)?;
+                                binding.view.as_ref().map(|_| written.root.as_str())
+                            });
+                            self.ensure_place_not_locked_by_view(
+                                &place,
+                                through_view,
+                                for_stmt.iterable.span,
+                                locals,
+                            )?;
                         }
                     }
                     if matches!(
@@ -6393,6 +6534,7 @@ impl<'a> FunctionChecker<'a> {
                     // in it is loop-carried like a move in the body.
                     let entry_locals = locals.clone();
                     let (when_false, body_locals, loop_exits) = loop {
+                        let header_locals = locals.clone();
                         self.check_loop_clauses(
                             &while_stmt.contracts,
                             &[ContractKind::Invariant],
@@ -6427,10 +6569,15 @@ impl<'a> FunctionChecker<'a> {
                             loop_depth + 1,
                             allow_return,
                         )?;
-                        let killed = Self::narrowing_killed_by_body(locals, &body_locals);
+                        let mut killed =
+                            Self::narrowing_killed_by_body(&header_locals, &body_locals);
+                        killed.extend(Self::narrowing_killed_by_body(&header_locals, locals));
                         if killed.is_empty() {
                             break (when_false, body_locals, loop_exits);
                         }
+                        // The condition is checked again, without the facts it
+                        // or the body ends.
+                        *locals = header_locals;
                         Self::forget_narrowing(&killed, locals);
                     };
                     if self.const_bool_value(&while_stmt.condition) != Some(false) {
@@ -6711,6 +6858,10 @@ impl<'a> FunctionChecker<'a> {
                 ));
             }
 
+            let proven_target = self
+                .borrow_call_place(object)
+                .map(|place| Self::proven_unions_around(&place, locals))
+                .unwrap_or_default();
             let locals_before_index = locals.clone();
             self.reject_mutable_returned_view_value(index, locals, false)?;
             // `values[1:3] = ...` assigns an Array of the target's type, or
@@ -6813,6 +6964,7 @@ impl<'a> FunctionChecker<'a> {
                 _ => &target_ty,
             };
             let value_ty = self.type_of_expr_hint(&assign.value, locals, Some(value_hint))?;
+            self.reject_target_facts_ended_by_value(&proven_target, assign.span, locals)?;
             self.reject_mutable_returned_view_value(&assign.value, locals, false)?;
             if assign.op.is_none() {
                 self.reject_owned_view_value(
@@ -6983,8 +7135,13 @@ impl<'a> FunctionChecker<'a> {
             }
 
             let target_ty = self.resolve_member_target_type(object, field, assign.span, locals)?;
+            let proven_target = self
+                .borrow_call_place(object)
+                .map(|place| Self::proven_unions_around(&place, locals))
+                .unwrap_or_default();
             let locals_before_value = locals.clone();
             let value_ty = self.type_of_expr_hint(&assign.value, locals, Some(&target_ty))?;
+            self.reject_target_facts_ended_by_value(&proven_target, assign.span, locals)?;
             self.reject_mutable_returned_view_value(&assign.value, locals, false)?;
             if assign.op.is_none() {
                 self.reject_owned_view_value(&assign.value, locals, "a class field")?;
@@ -7111,6 +7268,13 @@ impl<'a> FunctionChecker<'a> {
                 .or(existing_ty.as_ref())
                 .or(annotation_ty.as_ref()),
         )?;
+        if narrowed_operand_ty.is_some() {
+            self.reject_target_facts_ended_by_value(
+                &[PlacePath::root(binding_name.clone())],
+                assign.span,
+                locals,
+            )?;
+        }
         // A Shared closure becomes a `def` value where the local is a
         // rebindable `def` slot: a new `mut` local annotated with a `def`
         // type, or an existing local of a `def` type (ADR-0200).
@@ -9344,7 +9508,11 @@ impl<'a> FunctionChecker<'a> {
             );
         }
         match &expr.kind {
-            ExprKind::IsNone { value, .. } => {
+            ExprKind::IsNone {
+                value,
+                operator_span,
+                ..
+            } => {
                 // Any expression may be tested; a place whose type cannot hold
                 // `None` is a constant test with once-only evaluation. The
                 // tested operand is read as its declared union.
@@ -9353,6 +9521,15 @@ impl<'a> FunctionChecker<'a> {
                 self.suppress_narrowing.set(false);
                 tested?;
                 self.reject_mutable_returned_view_value(value, locals, false)?;
+                // The test runs again in a loop, and reads the value anew.
+                if let Some(binding) = self
+                    .narrowable_place(value)
+                    .and_then(|path| locals.get_mut(&path.root))
+                {
+                    binding
+                        .stale_narrowing
+                        .retain(|_, stale| stale.tested_at != *operator_span);
+                }
                 Ok(Type::named("bool"))
             }
             ExprKind::Lambda {
@@ -10389,8 +10566,7 @@ impl<'a> FunctionChecker<'a> {
                     let right_ty = self.type_of_expr(right, &mut right_locals)?;
                     for (name, binding) in right_locals.iter_mut() {
                         if let Some(before) = locals_after_left.get(name) {
-                            binding.narrowed = before.narrowed.clone();
-                            binding.stale_narrowing = before.stale_narrowing.clone();
+                            Self::keep_facts_after_branch(before, binding);
                         }
                     }
                     let borrow_locals = locals_before.clone();

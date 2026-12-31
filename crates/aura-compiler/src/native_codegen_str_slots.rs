@@ -2347,6 +2347,36 @@ impl FunctionCompiler<'_> {
         Ok(self.builder.block_params(join_block)[0])
     }
 
+    /// `left op right` for an ordering `op` of two `str` boxes, from the
+    /// bytes each keeps.
+    pub(super) fn compile_str_box_order(
+        &mut self,
+        op: BinaryOp,
+        left: Val,
+        right: Val,
+    ) -> ValueRef {
+        let left = self.str_box_words(left);
+        let right = self.str_box_words(right);
+        let order = self
+            .builder
+            .call(
+                self.runtime[RuntimeFn::StrCompareView],
+                &[left.0, left.1, right.0, right.1],
+            )
+            .results[0];
+        let condition = match op {
+            BinaryOp::Less => IntCC::SignedLessThan,
+            BinaryOp::LessEq => IntCC::SignedLessThanOrEqual,
+            BinaryOp::Greater => IntCC::SignedGreaterThan,
+            _ => IntCC::SignedGreaterThanOrEqual,
+        };
+        let holds = self.builder.icmp_imm(condition, order, 0);
+        ValueRef {
+            values: vec![self.builder.uextend(types::I64, holds)],
+            ty: DirectType::Scalar(ScalarKind::Bool),
+        }
+    }
+
     /// The `ptr` and `len` of the text in the `str` box `value`, which
     /// stay valid while the box lives unchanged.
     ///

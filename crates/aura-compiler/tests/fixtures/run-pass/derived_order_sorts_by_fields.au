@@ -1,0 +1,151 @@
+# A class with a compiler-written order sorts by its fields, first to last,
+# through `sort`, `sorted`, and a sort by a key of the class. Equal elements
+# keep their places in both directions.
+
+
+class Owner:
+    name: str
+    rank: int32
+
+
+impl Ord for Owner
+
+
+class Row:
+    owner: Owner
+    score: float64
+    flag: bool
+    size: uint64
+    note: str
+
+
+impl Ord for Row
+
+
+class Reversed:
+    value: int64
+
+
+impl Ord[Reversed] for Reversed:
+    def lt(self, rhs: Reversed) -> bool:
+        return self.value > rhs.value
+
+    def le(self, rhs: Reversed) -> bool:
+        return self.value >= rhs.value
+
+    def gt(self, rhs: Reversed) -> bool:
+        return self.value < rhs.value
+
+    def ge(self, rhs: Reversed) -> bool:
+        return self.value <= rhs.value
+
+
+# A field with an order of its own decides by that order.
+class Mixed:
+    group: int64
+    inner: Reversed
+
+
+impl Ord for Mixed
+
+
+enum Level:
+    Low
+    High(int64)
+
+
+impl Ord for Level
+
+
+# So do an enum, a wide integer, and a list.
+class Job:
+    level: Level
+    wide: int128
+    steps: list[int64]
+    name: str
+
+
+impl Ord for Job
+
+
+class Pair[T]:
+    left: T
+    right: T
+
+
+impl[T] Ord for Pair[T]
+
+
+class Team:
+    owners: list[Owner]
+
+
+def show(rows: list[Row]) -> str:
+    return " ".join([row.note.clone() for row in rows])
+
+
+def main():
+    ranks: list[int32] = [0, 1]
+    zero = 0.0
+    scores = [0.5, -0.0, 0.0, -2.25, zero / zero, 3.0]
+    names = ["bo", "bo\0", "a rather long name", "a rather long nap", "é"]
+    sizes: list[uint64] = [18446744073709551615, 0, 9223372036854775808]
+    mut rows: list[Row] = []
+    for i in range(60):
+        rows.append(
+            Row(
+                owner=Owner(name=names[i * 7 % 5].clone(), rank=ranks[i // 7 % 2]),
+                score=scores[i * 5 % 6],
+                flag=i % 4 == 0,
+                size=sizes[i % 3],
+                note=f"n{i}",
+            )
+        )
+    rows.sort()
+    print(show(rows))
+    rows.sort(reverse=true)
+    print(show(rows))
+    rows.sort(key=lambda row: Owner(name="same", rank=row.owner.rank))
+    print(show(rows))
+    print(f"{rows[0] < rows[1]} {rows[0].owner.name < rows[1].owner.name}")
+
+    mut mixed = [Mixed(group=i % 2, inner=Reversed(value=i)) for i in range(6)]
+    mixed.sort()
+    print(" ".join([f"{m.group}/{m.inner.value}" for m in mixed]))
+
+    mut tasks: list[Job] = []
+    for i in range(8):
+        tasks.append(
+            Job(
+                level=Level.Low if i % 3 == 0 else Level.High(i % 2),
+                wide=170141183460469231731687303715884105727 if i % 2 == 0 else -1,
+                steps=[i % 2, 9 - i],
+                name=f"t{i}",
+            )
+        )
+    tasks.sort()
+    print(" ".join([task.name.clone() for task in tasks]))
+
+    mut pairs = [Pair(left=i % 2, right=-i) for i in range(5)]
+    pairs.sort(reverse=true)
+    print(" ".join([f"{p.left}/{p.right}" for p in pairs]))
+
+    mut team = Team(
+        owners=[
+            Owner(name="z", rank=1),
+            Owner(name="z", rank=0),
+            Owner(name="b", rank=1),
+        ]
+    )
+    team.owners.sort()
+    print(" ".join([f"{o.name}{o.rank}" for o in team.owners]))
+    mut none: list[Owner] = []
+    none.sort()
+    none.append(Owner(name="one", rank=0))
+    none.sort(reverse=true)
+    print(f"{none.len()} {none[0].name}")
+
+    words = ["b", "a", "b\0", "", "ab"]
+    print(
+        f"{words[0] < words[1]} {words[0] <= words[2]} {words[3] < words[1]} {words[4] > words[1]} {words[0] >= words[0]}"
+    )
