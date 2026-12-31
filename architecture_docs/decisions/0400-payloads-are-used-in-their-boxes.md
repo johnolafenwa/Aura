@@ -30,6 +30,8 @@ lookup in a tree of 1,600 nodes copied about 1,600 nodes.
   borrows that box for a call, a match or a method that only reads. A payload
   changed in place leaves its box, and the next read gives it a new one.
 - A union that another thread may reach lends nothing. Its reader copies.
+- A copy of a variant without payloads is the frozen box its layout already
+  keeps for `Kind.A`. Two such variants of one layout compare by index.
 
 ## Alternatives
 

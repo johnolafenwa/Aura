@@ -15292,9 +15292,9 @@ def main():
 "#,
     );
     assert!(calls(&named, "aura_direct_vec_empty_tagged"), "{named:?}");
-    // A class literal built some other way makes the list where the
-    // literal reads it, as the literal would have.
-    for other in [
+    // A generic class has a layout too, so its literal makes the list in
+    // the same call.
+    let generic = referenced(
         r#"
 class Holder[T]:
     label: str
@@ -15306,6 +15306,15 @@ def holder(label: own str) -> Holder[int64]:
 def main():
     print(holder("h").label)
 "#,
+    );
+    assert!(
+        calls(&generic, "aura_direct_instance_new_typed_boxes")
+            && !calls(&generic, "aura_direct_vec_empty_tagged"),
+        "{generic:?}"
+    );
+    // A class literal built some other way makes the list where the
+    // literal reads it, as the literal would have.
+    let other = referenced(
         r#"
 class Spot:
     name: str
@@ -15318,10 +15327,8 @@ def spot(name: own str) -> Spot:
 def main():
     print(spot("s").name)
 "#,
-    ] {
-        let other = referenced(other);
-        assert!(calls(&other, "aura_direct_vec_empty_tagged"), "{other:?}");
-    }
+    );
+    assert!(calls(&other, "aura_direct_vec_empty_tagged"), "{other:?}");
 }
 
 #[test]

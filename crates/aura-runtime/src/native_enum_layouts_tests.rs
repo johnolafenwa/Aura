@@ -3132,8 +3132,10 @@ fn small_integer_variants_share_only_immutable_equal_values() {
 
 #[test]
 fn a_copy_of_a_variant_without_payloads_is_the_shared_box() {
-    use crate::native_runtime::{aura_direct_compare_values, aura_direct_instance_copy_field};
-    let layout = tree_layout(FIRST_TEST_ACCESS + 96);
+    use crate::native_runtime::{
+        aura_direct_compare_values, aura_direct_enum_new_int64, aura_direct_instance_copy_field,
+    };
+    let layout = tree_layout(FIRST_TEST_ACCESS + 95);
     let cell: &'static EnumLayoutCell = Box::leak(Box::default());
     unsafe { celled_enum_layout(cell, tree_descriptor().as_bytes(), layout.access()) }
         .expect("registered");
