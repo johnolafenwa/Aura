@@ -44,10 +44,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::inline_lends::Program;
 use super::list_snapshots::{mentioned_roots, reaches_list, root, strongly_connected};
 use super::peeled_loops::{own_temporaries, rename_instruction, rename_operand, retarget};
-use super::range_loops::{affine, changes, MAX_CHAIN};
+use super::range_loops::{affine, assigned, changes, MAX_CHAIN};
 use super::{types, FunctionCompiler, IntCC, MemFlags, Val};
 use crate::ast::BinaryOp;
-use crate::mir::ownership::instruction_accesses;
+use crate::mir::ownership::{instruction_accesses, Access};
 use crate::mir::{
     instruction_place_mentions, mir_place_paths_overlap, terminator_place_mentions, ArithmeticTrap,
     BasicBlock, CallTarget, Instruction, MirArg, MirFunction, MirLocalType, MirModule, Operand,
@@ -88,13 +88,14 @@ pub(super) fn hold_rows(module: &mut MirModule) {
     }
 }
 
-pub(super) fn hold_rows_in(function: &mut MirFunction, lists: &HashMap<String, Type>) {
+pub(super) fn hold_rows_in(function: &mut MirFunction, nested: &Nested) {
+    let lists = &nested.lists;
     if lists.is_empty() {
         return;
     }
     let mut rows = 0;
     for blocks in innermost_loops(function) {
-        if let Some(plan) = plan(function, lists, blocks) {
+        if let Some(plan) = plan(function, nested, blocks) {
             copy_loop(function, lists, plan, &mut rows);
         }
     }
@@ -128,10 +129,17 @@ pub(super) fn row_find(value: &Rvalue) -> Option<(&str, &Operand, bool)> {
     }
 }
 
-/// The locals, parameters, and fields of either that hold a list of lists of
-/// scalars and that only this function's own instructions reach, each with
-/// the type of a row.
-pub(super) fn nested_lists(function: &MirFunction, program: &Program<'_>) -> HashMap<String, Type> {
+/// What a function names that this pass follows.
+pub(super) struct Nested {
+    /// The locals, parameters, and fields of either that hold a list of
+    /// lists of scalars and that only this function's own instructions
+    /// reach, each with the type of a row.
+    lists: HashMap<String, Type>,
+    /// The scalar fields the function assigns, such as `self.total`.
+    scalars: HashSet<String>,
+}
+
+pub(super) fn nested_lists(function: &MirFunction, program: &Program<'_>) -> Nested {
     let mut lists = function
         .params
         .iter()
@@ -174,7 +182,23 @@ pub(super) fn nested_lists(function: &MirFunction, program: &Program<'_>) -> Has
             });
         }
     }
-    lists
+    let scalars = if lists.is_empty() {
+        HashSet::new()
+    } else {
+        function
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .filter_map(assigned)
+            .map(|(target, _)| target)
+            .filter(|target| {
+                field_type(function, program, target)
+                    .is_some_and(|ty| ScalarElement::of(&ty).is_some())
+            })
+            .map(str::to_string)
+            .collect()
+    };
+    Nested { lists, scalars }
 }
 
 /// The type of the field `place` names, such as `self.rows`, when each step
@@ -358,9 +382,10 @@ struct RowLoop {
 /// a row at an index it does not change.
 fn plan(
     function: &MirFunction,
-    lists: &HashMap<String, Type>,
+    nested: &Nested,
     (header, blocks): (String, HashSet<String>),
 ) -> Option<RowLoop> {
+    let lists = &nested.lists;
     let inside = || {
         function
             .blocks
@@ -543,8 +568,13 @@ fn plan(
                 if named && (written.contains(list) || !reads) {
                     return None;
                 }
-                // A write to an object may give it another box.
-                if list.contains('.') && changes(instruction, root(list)) {
+                // A write to an object may give it another box, except one of
+                // a scalar: that field lies in the object, which a ready
+                // list shows to be in place.
+                if list.contains('.')
+                    && changes(instruction, root(list))
+                    && !stores_scalar(instruction, &nested.scalars)
+                {
                     return None;
                 }
             }
@@ -956,6 +986,18 @@ fn stores_element(instruction: &Instruction) -> bool {
             ..
         }
     )
+}
+
+/// Whether `instruction` changes nothing but one of the fields `scalars`.
+fn stores_scalar(instruction: &Instruction, scalars: &HashSet<String>) -> bool {
+    assigned(instruction).is_some_and(|(target, _)| {
+        scalars.contains(target)
+            && instruction_accesses(instruction)
+                .into_iter()
+                .all(|(place, access)| {
+                    place == target || matches!(access, Access::Read | Access::Consume)
+                })
+    })
 }
 
 /// Whether `function` names `local` only in the instructions `range` of
