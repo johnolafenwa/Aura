@@ -6,7 +6,7 @@ second round. The question is how much the second round helps programs nobody
 tuned for. On the public suite's 70 programs the median went from 10.6 times
 ordinary Rust's time to 3.1 and then to 2.4.
 
-It repeats the method of the first trial (`fresh/trial-2026-12-31`), so that
+The results are in [RESULTS.md](RESULTS.md). It repeats the method of the first trial (`fresh/trial-2026-12-31`), so that
 the two can be compared. It is not evidence for the claim in `bar.json`.
 
 ## Rule, committed before the draw
