@@ -1,0 +1,29 @@
+dim batch = 4, seq = 32, keys = seq, vocab = 48, model = 48, model_out = model, heads = 4, head = model / heads, wide = 2 * model;
+const tiny = 0.00001;
+
+fn norm(x: [batch, seq, model], gain: [model]) -> [batch, seq, model] {
+    let centered = x - mean(x, model);
+    return centered / sqrt(mean(square(centered), model) + tiny) * (1.0 + gain);
+}
+
+fn split(x: [batch, seq, model]) -> [batch, heads, seq, head] {
+    return permute(reshape(x, [batch, seq, heads, head]), batch, heads, seq, head);
+}
+
+fn attention(x: [batch, seq, model], wq: [model, model_out], wk: [model, model_out], wv: [model, model_out], wo: [model, model_out]) -> [batch, seq, model] {
+    let q = split(rename(x @ wq, [batch, seq, model]));
+    let k = rename(split(rename(x @ wk, [batch, seq, model])), [batch, heads, keys, head]);
+    let v = rename(split(rename(x @ wv, [batch, seq, model])), [batch, heads, keys, head]);
+    let later = greater(expand(index(keys), [seq, keys]), index(seq));
+    let scores = q @ permute(k, batch, heads, head, keys) / sqrt(head) - later * 1000.0;
+    let mixed = permute(softmax(scores, keys) @ v, batch, seq, heads, head);
+    return rename(reshape(mixed, [batch, seq, model]) @ wo, [batch, seq, model]);
+}
+
+fn loss(tokens: [batch, seq], targets: [batch, seq], embed: [vocab, model], place: [seq, model], wq: [model, model_out], wk: [model, model_out], wv: [model, model_out], wo: [model, model_out], g1: [model], g2: [model], up: [model, wide], down: [wide, model], out: [model, vocab]) -> [] {
+    var h = gather(embed, tokens) + place;
+    h = h + attention(norm(h, g1), wq, wk, wv, wo);
+    h = h + silu(norm(h, g2) @ up) @ down;
+    let scores = log_softmax(h @ out, vocab);
+    return -mean(sum(scores * one_hot(targets, vocab), vocab));
+}

@@ -18,6 +18,16 @@ from planning import report
 from statistics import describe_tensors
 
 
+def without_blanks(source: str) -> str:
+    """A line without the spaces, tabs and carriage returns at its ends."""
+    mut line = source.clone()
+    while line.ends_with(" ") or line.ends_with("\t") or line.ends_with("\r"):
+        line = line[:-1]
+    while line.starts_with(" ") or line.starts_with("\t") or line.starts_with("\r"):
+        line = line[1:]
+    return line
+
+
 public class Session:
     """One run of the program in a directory."""
     directory: str
@@ -31,7 +41,7 @@ public class Session:
         mut number = 0
         for source in text.split("\n"):
             number += 1
-            line = source.trim()
+            line = without_blanks(source)
             if len(line) == 0 or line.starts_with("#"):
                 continue
             output.append(f"> {line}\n")

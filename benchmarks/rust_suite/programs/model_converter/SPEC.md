@@ -246,7 +246,7 @@ Each has the keys `split.no` (from 0), `split.count` and `split.tensors.count` (
 files). A key is read as a number if it is a single integer that is not negative,
 of any integer type.
 
-If the first file has no `split.count` or it is 1, the model is that file alone.
+If the first file has no `split.count` that can be read so, or it is 1, the model is that file alone.
 Otherwise `split.count` must be at least 1, `split.no` 0, and the file's name must
 end with `-00001-of-<count>.gguf`, or `corrupt: <file>: bad split`. The other files
 are opened in order. In each, `split.no` and `split.count` must be right, or
@@ -338,7 +338,8 @@ A pattern matches a whole name:
   written twice;
 - all other characters match themselves.
 
-A name in braces is a letter or `_`, then letters, digits and `_`. Each part takes
+A lone brace and a backslash at the end break the grammar. A name in braces is a
+letter or `_`, then letters, digits and `_`. Each part takes
 as few characters as it can, from the left, so that the rest still matches.
 
 A template is text with `{name}`, `{name+n}` and `{name-n}`, where `n` has 1 to 9
@@ -453,7 +454,7 @@ architecture and a point in front. Integers are `u32` and a larger one is `confi
 | `rope.scaling.type` (`str`) | `rope_scaling` | only if there |
 | `rope.scaling.factor` | `rope_scaling` | real, only if there |
 
-`rope_scaling` must have a text `rope_type`, or else `type`, and a real `factor`, or the
+`rope_scaling` must have a text `rope_type`, or `type` if it has no `rope_type`, not even `null`, and a real `factor`, or the
 error is `config: rope_scaling`. A type other than `linear` is `unsupported: rope scaling
 <text>`.
 
@@ -479,7 +480,7 @@ A tokenizer is a `tokenizer.json` of a byte-pair tokenizer. The errors are
    `unsupported: <file>: tokenizer <type>`.
 3. `bad vocab`: `model.vocab` is not an object of integers from 0 to 10000000, each
    used once.
-4. `bad added tokens`: `added_tokens`, if there, is not a list of members with an
+4. `bad added tokens`: `added_tokens`, if there, even as `null`, is not a list of members with an
    integer `id` from 0 to 10000000 and a text `content`. An added token replaces the
    vocabulary's token with its number.
 5. `bad merges`: `model.merges` is not a list whose items are texts or lists of two
@@ -754,7 +755,8 @@ model in order, `<checksum> <bytes> <name>\n`, and `seal` prints `sealed files=<
 CRC-32 of zlib and gzip as eight small hex digits, over the whole file.
 
 `check` opens the model, checks all scales, computes all checksums, and, if `<file>.sums` exists, compares
-them. A line of that file without two spaces or with a wrong number is `corrupt: <file>.sums: bad line`.
+them. A line of that file without two spaces, or whose `<bytes>` is not an integer, is `corrupt: <file>.sums: bad
+line`. The checksums are compared as text.
 Empty lines are skipped. The first file whose line differs or is missing is `checksum: <file>`. If there are
 more lines than files, it is `checksum:` with the name in the first line too many. Otherwise it prints
 
@@ -770,7 +772,8 @@ with one line of the first kind for each file.
 `make "file" layers L width W seed S` makes a small Llama in the layout of Hugging Face. `L` is 1 to 1000,
 `W` a multiple of 32 from 32 to 16384, `S` up to 2147483647, and `type` is `f32` (as without the option),
 `f16` or `bf16`. The name must end with `.safetensors`, or `unsupported: <file>: unknown format`. The folder
-of the file is made if it is not there. The tensors, in this order, for each layer `i`:
+of the file is made if it is not there. If that fails, the error is `io` with its name and a `/`. The
+tensors, in this order, for each layer `i`:
 
 | Name | Shape |
 | --- | --- |

@@ -173,5 +173,4 @@ def partner(input: Model, at: int64, reference: Model) -> Result[int64, Fault]:
     if found is None or reference.tensors[found].shape != tensor.shape:
         reason = f"no tensor {tensor.name} of this shape"
         return Result.Err(fault(Code.Plan, f"{reference.name}: {reason}"))
-    try reference.check_scales(found)
     return Result.Ok(found)

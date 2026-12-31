@@ -88,7 +88,7 @@ def read_blocks(data: Span[uint8], size: int64, run: Run, out: mut list[int64]):
 
 public def scaled_code(code: int64, scale: int64) -> int64:
     """A code times a float16 as the bits of a float32, which is exact. A zero
-    has the sign of the scale."""
+    has the sign of the scale. A scale that is not finite gives infinities and NaN."""
     requires -128 <= code and code <= 127 and 0 <= scale and scale <= 65535
     exponent = (scale >> 10) % 32
     fraction = scale % 1024
@@ -97,6 +97,10 @@ public def scaled_code(code: int64, scale: int64) -> int64:
         sign = 0x80000000 - sign
     if exponent == 0:
         return sign + scaled(abs(code) * fraction, -24)
+    if exponent == 31:
+        if fraction > 0 or code == 0:
+            return 0x7FC00000
+        return sign + 0x7F800000
     return sign + scaled(abs(code) * (fraction + 1024), exponent - 25)
 
 

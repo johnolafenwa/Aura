@@ -506,7 +506,7 @@ Whole numbers are written with digits only. `ranks` is from 256 to 100,000, `see
 number at least 0 and at most 1,000,000,000. The other arguments of `sample` are JSON
 numbers with the ranges of section 8. Its scores are an array of at least one
 number, and `seen` has places in that array. Tokens are in the vocabulary. A prompt
-of `top` is not longer than the context.
+of `top` is not longer than the context. `STOPS` and `TOKENS` are arrays without spaces.
 
 | Command | Prints |
 | --- | --- |

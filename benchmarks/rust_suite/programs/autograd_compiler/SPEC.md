@@ -236,7 +236,6 @@ its number or its name. Types print as `[a, b]`.
 | `` `@` needs two dimensions on each side, not [a] and [b] `` | when a side has fewer |
 | `` `@` needs the last of [a, b] to be the second to last of [c, d] `` | |
 | `` `@` needs the same leading dimensions in [a, b, c] and [d, c, e] `` | |
-| `` dimension `a` would be repeated `` | the result of `@`, `one_hot`, `gather` or `conv`, the first that repeats |
 | `` `permute` must name every dimension of [a, b] `` | when some is missing |
 | `[a, b] has 6 elements and [c] has 4` | `reshape` |
 | `` `rename` needs 2 dimensions, not 1 `` | the number of dimensions of the value first; `1 dimension` |
@@ -247,6 +246,7 @@ its number or its name. Types print as `[a, b]`.
 | `` `conv` needs the same second dimension in [a, b, c, d] and [e, f, g, h] `` | |
 | `the stride must be at least 1` | at the argument |
 | `` `conv` gives 5 by 5, not 4 by 4 `` | the sizes of rows and columns |
+| `` dimension `a` would be repeated `` | the result of `@`, `one_hot`, `gather` or `conv`, the first that repeats |
 
 In a call the number of arguments is tested first. Then each argument is
 checked from left to right, with its kind and any error of its own (a

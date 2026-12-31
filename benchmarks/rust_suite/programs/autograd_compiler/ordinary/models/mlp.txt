@@ -1,0 +1,14 @@
+dim batch = 64, input = 32, hidden = 96, inner = hidden, classes = 4, layers = 2;
+
+fn layer(h: [batch, hidden], w: [hidden, inner], b: [hidden]) -> [batch, hidden] {
+    return h + relu(rename(h @ w, [batch, hidden]) + b);
+}
+
+fn loss(x: [batch, input], labels: [batch], first: [input, hidden], w: [layers, hidden, inner], b: [layers, hidden], last: [hidden, classes]) -> [] {
+    var h = tanh(x @ first);
+    for i in 0..layers {
+        h = layer(h, w[layers = i] / 4.0, b[layers = i]);
+    }
+    let scores = log_softmax(h @ last, classes);
+    return -mean(sum(scores * one_hot(labels, classes), classes));
+}

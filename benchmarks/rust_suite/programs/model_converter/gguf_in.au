@@ -124,13 +124,13 @@ class Cursor:
                 return Result.Err(corrupt(file.name, f"bad shape of {name}"))
             shape.insert(0, size as int64)
         code = try self.code(file)
-        offset = try self.number(file, 8)
         kind = from_gguf(code)
         if kind is None:
             return Result.Err(unsupported(file.name, f"type {code} of {name}"))
         count = element_count(shape)
         if count is None or not has_whole_blocks(kind, shape):
             return Result.Err(corrupt(file.name, f"bad shape of {name}"))
+        offset = try self.number(file, 8)
         if offset > (file.size as uint64):
             return Result.Err(corrupt(file.name, "ends too early"))
         return Result.Ok(

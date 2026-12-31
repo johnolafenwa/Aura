@@ -113,8 +113,6 @@ class Mapping:
     ) -> Result[None, Fault]:
         """A number that the config must have."""
         number = try needed(config, source)
-        if number > 4294967295:
-            return Result.Err(wrong(source))
         return self.add_whole(key, number)
 
     def copy_optional(
