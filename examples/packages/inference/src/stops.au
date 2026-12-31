@@ -12,7 +12,7 @@ public class Stops:
 
     public def push(mut self, text: str) -> str:
         """Takes the next piece of the answer and returns what can be sent."""
-        ensures len(self.words) == len(old(self.words))
+        ensures not old(self.hit) or (self.hit and len(result) == 0)
         if self.hit:
             return ""
         if len(self.words) == 0:
@@ -42,7 +42,7 @@ public class Stops:
         mut best = 0
         for word in self.words:
             invariant 0 <= best and best <= size
-            for k in range(best + 1, min(size + 1, len(word))):
+            for k in range(best.saturating_add(1), min(size.saturating_add(1), len(word))):
                 invariant 0 <= best and best <= size
                 if self.held.ends_with(word[0:k]):
                     best = k
@@ -50,6 +50,7 @@ public class Stops:
 
     public def finish(mut self) -> str:
         """Gives what was held back when the answer ends."""
+        ensures len(self.held) == 0
         out = self.held.clone()
         self.held = ""
         return out

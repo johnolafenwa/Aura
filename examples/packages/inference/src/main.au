@@ -125,7 +125,7 @@ def serve_with[W: Words](o: Options, model: own str, words: own W) -> Result[Non
     bound = Queue[str]()
     front = serve.Front(model=model, date=today(), words=sync.Mutex(words), work=work, counts=counts, next=sync.AtomicInt(0))
     with TaskGroup() as group:
-        listener = group.start(attend, f"{o.host}:{o.port}", front, bound)
+        _ = group.start(attend, f"{o.host}:{o.port}", front, bound)
         match own bound.get():
             case QueueReceive.Item(address):
                 print(f"listening on http://{address}")

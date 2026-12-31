@@ -1034,6 +1034,16 @@ pub(super) fn map_key_value_types(ty: &Type) -> Option<(&Type, &Type)> {
     }
 }
 
+/// The host types that may move to another task: owned snapshots, and
+/// resources whose whole state sits behind one shared lock. The checker and
+/// the MIR validator both ask here, so they cannot disagree.
+pub(crate) fn is_transfer_resource(name: &str) -> bool {
+    matches!(
+        name,
+        "process.Completed" | "net.UdpDatagram" | "http.Stream" | "net.HttpExchange" | "tensor.Node"
+    )
+}
+
 pub(crate) fn is_builtin_io_resource_type(name: &str, args: &[Type]) -> bool {
     args.is_empty()
         && matches!(
@@ -1466,16 +1476,8 @@ impl<'a> FunctionChecker<'a> {
             },
             Type::Named(name, args)
                 if args.is_empty()
-                    && matches!(
-                        name.as_str(),
-                        "process.Completed"
-                            | "http.Stream"
-                            | "net.HttpExchange"
-                            | "tensor.Node"
-                            | "net.UdpDatagram"
-                            | "sync.Cell"
-                            | "sync.Atom"
-                    ) =>
+                    && (is_transfer_resource(name)
+                        || matches!(name.as_str(), "sync.Cell" | "sync.Atom")) =>
             {
                 TransferSummary::default()
             }

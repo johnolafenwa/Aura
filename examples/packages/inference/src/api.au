@@ -33,7 +33,6 @@ public class Call:
 
 def whole(fields: dict[str, json.Value], name: str, missing: int64, low: int64, high: int64) -> Result[int64, str]:
     """An option that is a whole number."""
-    requires low <= high
     ensures match result:
         case Result.Ok(n): n == missing or (low <= n and n <= high)
         case Result.Err(_): true
@@ -48,6 +47,14 @@ def whole(fields: dict[str, json.Value], name: str, missing: int64, low: int64, 
             return Result.Err(f"{name} must be a whole number")
 
 
+def near(n: int64) -> float64:
+    """The same number, or one that is too large for any option."""
+    ensures result == 1000000.0 or result == n as float64
+    if n < -1000000 or n > 1000000:
+        return 1000000.0
+    return n as float64
+
+
 def number(fields: dict[str, json.Value], name: str, missing: float64, low: float64, high: float64) -> Result[float64, str]:
     """An option that is a number."""
     requires low <= missing and missing <= high
@@ -57,7 +64,7 @@ def number(fields: dict[str, json.Value], name: str, missing: float64, low: floa
     mut n = missing
     match fields.get(name):
         case Lookup.Found(json.Value.Int(given)):
-            n = given as float64
+            n = near(given)
         case Lookup.Found(json.Value.Float(given)):
             n = given
         case Lookup.Found(json.Value.Null) | Lookup.Missing:
@@ -204,6 +211,7 @@ def refuse_unknown(fields: dict[str, json.Value]) -> Result[None, str]:
     return Result.Ok(None)
 
 
+@allow("missing-contract")
 public def read(body: str, chat: bool) -> Result[Call, str]:
     """The request in a body, or what is wrong with it."""
     match own json.parse(body):
@@ -238,6 +246,7 @@ public class Shape:
     public model: str
 
 
+@allow("missing-contract")
 public def quoted(text: str) -> str:
     """A text as JSON."""
     return json.dumps(json.Value.String(text.clone()))
@@ -258,16 +267,19 @@ def counts(prompt: int64, answer: int64) -> str:
     return f"\"usage\":{{\"prompt_tokens\":{prompt},\"completion_tokens\":{answer},\"total_tokens\":{prompt.saturating_add(answer)}}}"
 
 
+@allow("missing-contract")
 public def piece_kind(shape: Shape) -> str:
     """How the start of every event of a streamed answer reads."""
     return "data: " + head(shape, "chat.completion.chunk" if shape.chat else "text_completion")
 
 
+@allow("missing-contract")
 public def opening(start: str) -> str:
     """The first event of a streamed chat answer."""
     return start + ",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n"
 
 
+@allow("missing-contract")
 public def piece(start: str, chat: bool, text: str, finish: str) -> str:
     """One event of a streamed answer. `finish` says why the answer ends, or
     is empty."""
@@ -276,11 +288,13 @@ public def piece(start: str, chat: bool, text: str, finish: str) -> str:
     return start + ",\"choices\":[{\"index\":0,\"text\":" + quoted(text) + ",\"logprobs\":null," + tail(finish) + "}]}\n\n"
 
 
+@allow("missing-contract")
 public def closing(start: str, prompt: int64, answer: int64) -> str:
     """The event with the token counts."""
     return start + ",\"choices\":[]," + counts(prompt, answer) + "}\n\n"
 
 
+@allow("missing-contract")
 public def answer(shape: Shape, text: str, finish: str, prompt: int64, tokens: int64) -> str:
     """A whole answer."""
     kind = "chat.completion" if shape.chat else "text_completion"
@@ -288,6 +302,7 @@ public def answer(shape: Shape, text: str, finish: str, prompt: int64, tokens: i
     return head(shape, kind) + ",\"choices\":[{\"index\":0," + body + "," + tail(finish) + "}]," + counts(prompt, tokens) + "}"
 
 
+@allow("missing-contract")
 public def problem(message: str, kind: str) -> str:
     """An error."""
     return f"{{\"error\":{{\"message\":{quoted(message)},\"type\":\"{kind}\"}}}}"

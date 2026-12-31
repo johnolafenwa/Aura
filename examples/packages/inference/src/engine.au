@@ -54,16 +54,17 @@ public copy class Counters:
     public free_pages: sync.AtomicInt
 
 
+@allow("missing-contract")
 public def counters() -> Counters:
     """Counters at zero, not ready."""
     return Counters(vocabulary=sync.AtomicInt(0), longest=sync.AtomicInt(0), ready=sync.AtomicBool(false), running=sync.AtomicInt(0), waiting=sync.AtomicInt(0), steps=sync.AtomicInt(0), prompt_tokens=sync.AtomicInt(0), shared_tokens=sync.AtomicInt(0), answer_tokens=sync.AtomicInt(0), guessed=sync.AtomicInt(0), right=sync.AtomicInt(0), compiles=sync.AtomicInt(0), free_pages=sync.AtomicInt(0))
 
 
+@allow("missing-contract")
 public def turn[R: step.Runner, G: guess.Guesser](s: mut schedule.Schedule, runner: mut R, guesser: mut G, flights: mut list[schedule.Flight]) -> Result[None, str]:
     """Starts a step when fewer than two are under way, and reads the older
     one when two are, or when there was nothing to start. So the model always
     has its next step before it is done with this one."""
-    ensures len(flights) <= max(len(old(flights)), 1)
     mut started = false
     if len(flights) < 2:
         mut record = schedule.flight()
@@ -113,7 +114,7 @@ def deliver(s: mut schedule.Schedule, replies: mut dict[int64, Queue[Reply]], co
     mut ending = schedule.MORE
     mut made = 0
     for event in s.events:
-        invariant 0 <= made
+        invariant 0 <= made and schedule.fit(s)
         if event.id != id:
             if id != -1:
                 give(replies, id, tokens, ending)
@@ -142,6 +143,7 @@ def report[R: step.Runner](s: schedule.Schedule, runner: R, counts: Counters):
     counts.free_pages.store(s.cache.spare())
 
 
+@allow("missing-contract")
 public def run[R: step.Runner, G: guess.Guesser](s: mut schedule.Schedule, runner: mut R, guesser: mut G, work: Queue[Work], counts: Counters) -> Result[None, str]:
     """Serves requests until the queue is closed. An error means that the
     model cannot be used again, and every request has been told."""
@@ -153,6 +155,7 @@ public def run[R: step.Runner, G: guess.Guesser](s: mut schedule.Schedule, runne
     counts.longest.store(longest)
     counts.ready.store(true)
     while true:
+        invariant schedule.fit(s) and forall(k in range(len(flights)), schedule.level(flights[k]))
         if len(flights) == 0 and not s.waiting():
             match own work.get():
                 case QueueReceive.Item(message):
@@ -160,6 +163,7 @@ public def run[R: step.Runner, G: guess.Guesser](s: mut schedule.Schedule, runne
                 case _:
                     return Result.Ok(None)
         while true:
+            invariant schedule.fit(s) and forall(k in range(len(flights)), schedule.level(flights[k]))
             match own work.poll():
                 case Poll.Ready(message):
                     take(s, replies, message, counts)

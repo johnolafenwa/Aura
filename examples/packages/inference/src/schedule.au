@@ -114,22 +114,22 @@ public class Settings:
     public guess_most: int64 where 0 <= self and self <= 64
 
 
-spec def lined(s: Schedule) -> bool:
+public spec def lined(s: Schedule) -> bool:
     """Every list has one entry for each row, and the numbers are in range."""
     return 0 < s.rows and s.rows <= 0x10000 and 0 < s.highest and s.highest <= 65536 and s.highest % 16 == 0 and len(s.cache.pool.used) == s.rows and len(s.state) == s.rows and len(s.turn) == s.rows and len(s.text) == s.rows and len(s.id) == s.rows and len(s.endless) == s.rows and len(s.sampling) == s.rows and len(s.seen) == s.rows and len(s.ahead) == s.rows and len(s.calm) == s.rows and len(s.sent) == s.rows and len(s.ready) == s.rows and len(s.total) == s.rows and 0 < s.vocabulary and 0 < s.most_tokens and s.most_tokens <= 0x100000 and 0 < s.most_wanted and s.most_wanted <= 0x100000 and 0 <= s.number and s.number <= 0x4000000000000000 and 0 <= s.turns and s.turns <= 0x4000000000000000 and 0 <= s.carried and s.carried <= 0x1000000
 
 
-spec def fit(s: Schedule) -> bool:
+public spec def fit(s: Schedule) -> bool:
     """Everything the class promises, for the loops that change it."""
     return lined(s) and cache.healthy(s.cache) and step.within(s.sent, 0, 65537) and step.within(s.ready, 0, 65537) and step.within(s.total, 0, 65537) and 0 <= s.settings.guess_most and s.settings.guess_most <= 64
 
 
-spec def ours(b: batch.Batch, s: Schedule) -> bool:
+public spec def ours(b: batch.Batch, s: Schedule) -> bool:
     """The step was started for this schedule."""
     return batch.whole(b) and len(b.first) == s.rows and b.highest == s.highest and b.vocabulary == s.vocabulary
 
 
-spec def level(f: Flight) -> bool:
+public spec def level(f: Flight) -> bool:
     """Every list has one number for each entry."""
     return len(f.turns) == len(f.rows) and len(f.places) == len(f.rows) and len(f.ends) == len(f.rows) and len(f.starts) == len(f.rows) and len(f.counts) == len(f.rows)
 
@@ -449,7 +449,7 @@ public class Schedule:
         step is empty when no request can go on before an unfinished step is
         read."""
         ensures len(result.tokens) <= self.most_tokens and len(result.wanted) <= self.most_wanted
-        ensures len(result.first) == self.rows and result.highest == self.highest
+        ensures ours(result, self)
         ensures self.rows == old(self.rows) and self.most_tokens == old(self.most_tokens)
         rows = self.rows
         size = self.most_tokens

@@ -1,0 +1,48 @@
+import http
+import io
+import net
+
+
+def answer(exchange: own net.HttpExchange, seen: Queue[str]) -> Result[None, io.Error]:
+    """Answers one request on its own task."""
+    with request = exchange:
+        path = request.path()
+        if path == "/slow":
+            # Wait until the other request was answered.
+            _ = seen.get(timeout=5s)
+        try request.respond_text(200, "answer to " + path, {"content-type": "text/plain"})
+        if path == "/quick":
+            _ = seen.put(path)
+    return Result.Ok(None)
+
+
+def serve(addresses: Queue[str], count: int64) -> Result[None, io.Error]:
+    """Takes `count` requests. A slow one does not hold up the next."""
+    with listener = try net.http_listen("127.0.0.1:0"):
+        _ = addresses.put(try listener.local_addr())
+        seen = Queue[str]()
+        with TaskGroup() as group:
+            for _ in range(count):
+                exchange = try listener.accept(timeout=5s)
+                group.start_soon(answer, exchange, seen)
+    return Result.Ok(None)
+
+
+def fetch(url: str) -> str:
+    match own http.get(url):
+        case Result.Ok(response):
+            return response.text().unwrap_or("no text")
+        case Result.Err(error):
+            return f"failed: {error}"
+
+
+def main():
+    addresses = Queue[str]()
+    with TaskGroup() as group:
+        server = group.start(serve, addresses, 2)
+        address = addresses.get_or("", timeout=5s)
+        slow = group.start(fetch, "http://" + address + "/slow")
+        quick = group.start(fetch, "http://" + address + "/quick")
+        print(quick.result_or("no answer", timeout=5s))
+        print(slow.result_or("no answer", timeout=5s))
+        _ = server.result(timeout=5s)

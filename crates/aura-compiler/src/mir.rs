@@ -6730,7 +6730,7 @@ fn validated_transfer_failure(
             .iter()
             .find_map(|member| validated_transfer_failure(member, context, visiting)),
         Type::Named(name, args) => {
-            if args.is_empty() && matches!(name.as_str(), "process.Completed" | "net.UdpDatagram") {
+            if args.is_empty() && crate::sema::is_transfer_resource(name) {
                 return None;
             }
             if crate::sema::is_builtin_io_resource_type(name, args)

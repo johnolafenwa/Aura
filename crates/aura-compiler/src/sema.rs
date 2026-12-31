@@ -174,7 +174,7 @@ mod properties;
 pub(crate) use properties::integer_type_bounds;
 #[cfg(test)]
 use properties::is_builtin_copy_named_type;
-pub(crate) use properties::is_builtin_io_resource_type;
+pub(crate) use properties::{is_builtin_io_resource_type, is_transfer_resource};
 use properties::{
     array_element_type, is_array_dtype, is_builtin_type, is_float_type, is_integer_type,
     is_numeric_type, is_string_type, map_key_value_types, preserves_qualified_builtin_type_name,
