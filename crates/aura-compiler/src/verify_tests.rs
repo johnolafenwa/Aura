@@ -20,6 +20,31 @@ fn verify_with(source: &str, options: &Options) -> Option<Report> {
     Some(verify_module(&program, &module, options).expect("the verifier runs"))
 }
 
+/// The proved sites that are not the code of a check: accesses, and
+/// arithmetic that may trap. `source` is the program `report` is about.
+pub(super) fn step_sites(source: &str, report: &Report) -> Vec<(String, usize, usize)> {
+    let program = crate::check_source(source).expect("the program checks");
+    let module = crate::mir::lower_for_verification(&program);
+    module_step_sites(&module, report)
+}
+
+fn module_step_sites(
+    module: &crate::mir::MirModule,
+    report: &Report,
+) -> Vec<(String, usize, usize)> {
+    let is_step = |(name, block, position): &&(String, usize, usize)| {
+        let function = module.functions.iter().find(|f| &f.name == name);
+        let instruction = function.and_then(|f| f.blocks[*block].instructions.get(*position));
+        instruction.is_some_and(|found| !matches!(found, crate::mir::Instruction::ProofStep(_)))
+    };
+    report
+        .proved_sites
+        .iter()
+        .filter(is_step)
+        .cloned()
+        .collect()
+}
+
 /// Each obligation that was not proved, as `line kind status`.
 fn open_checks(report: &Report) -> Vec<String> {
     report
@@ -1588,15 +1613,15 @@ fn a_proved_access_keeps_the_form_of_a_checked_one() {
     // A fact before the access, or an unchecked op, would hide the shapes of
     // code the ownership pass and native code make faster.
     let source = r#"
-def pick(r: int64) -> int64:
-    requires 0 <= r
+def pick(name: str) -> int64:
+    r = len(name)
     words = ["let", "value", "return"]
     view word = words[r % 3]
     sizes = [3, 5, 6]
     return word.len() + sizes[r % 3]
 
 def main():
-    print(pick(4))
+    print(pick("aura"))
 "#;
     let program = crate::check_source(source).expect("checks");
     let (module, removed) = crate::mir::lower_with_proved_checks(&program, false, |module| {
@@ -1902,8 +1927,8 @@ def main():
     let proved = erased.replace("big(1)", "big(101)");
     let report = verify_with(&proved, &options).expect("a solver ran above");
     assert!(report.is_proved());
-    // The read, and the lemma's own `assert`.
-    assert_eq!(report.proved_sites.len(), 2, "{:?}", report.proved_sites);
+    let steps = step_sites(&proved, &report);
+    assert_eq!(steps.len(), 1, "{steps:?}");
 }
 
 #[test]
@@ -5978,8 +6003,7 @@ def main():
         "contracted extern calls must still prove: {report:#?}"
     );
     assert!(
-        !report
-            .proved_sites
+        !module_step_sites(&verified, &report)
             .iter()
             .any(|(f, _, _)| f == "use_raw_local" || f == "use_raw_imported"),
         "uncontracted extern callers must not record proved sites: {:?}",

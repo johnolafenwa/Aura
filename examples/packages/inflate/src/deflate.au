@@ -1,0 +1,829 @@
+"""A DEFLATE (RFC 1951) decompressor that is proved safe on every input.
+
+The caller hands over any bytes at all. `aura verify --strict` proves that
+decoding them never reads or writes outside a list, never overflows, always
+ends, and never returns more than the caller's limit. It does not prove that
+the output is the right one; the tests compare it with zlib for that.
+
+Three ideas keep the proof small and the code fast:
+
+- The only reading position is `bit`, a bit offset into the input. The next 57
+  bits come from one eight-byte read, which is in range because the loop
+  condition says so.
+- Every number taken from a table is masked where it is used, so it has a
+  range the verifier can read off the code. No proof depends on what a table
+  holds.
+- Output is written into a list that is grown first, with room for the longest
+  match and for a copy that writes eight bytes at a time.
+"""
+
+# The longest input and the highest limit: their sizes in bits fit `int64`.
+public const MAX_SIZE: int64 = 1 << 58
+
+# A code of up to 10 bits is found with one read of a table this long.
+const PRIMARY: int64 = 1024
+
+# Room one pass of the fast loop may need: a literal, a match of up to
+# 3 + 511 + 127 bytes as far as the masks can tell, and the rest of an
+# eight-byte copy.
+public const SLACK: int64 = 656
+
+# The output grows by this many bytes at a time, a copy the cache holds.
+const GROWTH: int64 = 65536
+
+# A table entry packs what a symbol means. Bits 0-3 hold the length of its
+# code, bits 4-7 the number of extra bits, bits 8-10 its kind, and bits 16-31
+# its value: the byte of a literal, the base length less 3, or the base
+# distance less 1. An entry of 0 stands for no symbol.
+const LITERAL: int64 = 256
+const MATCH: int64 = 512
+const END: int64 = 1024
+
+const LENGTH_BASES: list[int64] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+    35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
+]
+const LENGTH_EXTRAS: list[int64] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+    3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+]
+const DISTANCE_BASES: list[int64] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769,
+    1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+]
+# The order in which a dynamic block sends the lengths of its length codes.
+const LENGTH_ORDER: list[int64] = [
+    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+]
+
+
+public enum Error:
+    """Why some bytes could not be decompressed."""
+    Truncated
+    BadHeader(what: str)
+    BadBlockType
+    BadStoredLength
+    BadCodeLengths
+    BadSymbol
+    BadDistance
+    BadChecksum
+    BadLength
+    Unsupported(what: str)
+    TooLarge(limit: int64)
+
+
+class Codes:
+    """A Huffman code: a primary table for its short codes, and the canonical
+    description of the whole code for the longer ones."""
+    primary: list[uint32]
+    counts: list[int64]
+    starts: list[int64]
+    entries: list[uint32]
+    invariant len(self.primary) == PRIMARY
+    invariant len(self.counts) == 16 and len(self.starts) == 16
+
+
+public copy class Place:
+    """Where a decoder stands: the next input bit and the next output byte."""
+    public bit: int64
+    public at: int64
+
+
+copy class Step:
+    """The place after one symbol, and whether that symbol ended the block."""
+    bit: int64
+    at: int64
+    done: bool
+
+
+# ---------------------------------------------------------------- input bits
+
+
+def joined(
+    a: uint8, b: uint8, c: uint8, d: uint8, e: uint8, f: uint8, g: uint8, h: uint8,
+) -> uint64:
+    """The number whose bytes are these, the first one lowest.
+
+    It takes the bytes, not the list they are in, so that a loop which reads a
+    list only by index stays such a loop: the compiler then turns the eight
+    reads into one.
+    """
+    return (
+        (a as uint64)
+        | ((b as uint64) * 0x100)
+        | ((c as uint64) * 0x10000)
+        | ((d as uint64) * 0x1000000)
+        | ((e as uint64) * 0x100000000)
+        | ((f as uint64) * 0x10000000000)
+        | ((g as uint64) * 0x1000000000000)
+        | ((h as uint64) * 0x100000000000000)
+    )
+
+
+def byte_of(word: uint64, place: int64) -> uint8:
+    """Byte `place` of a number, the lowest one first."""
+    return ((word >> (((place & 7) * 8) as uint64)) & 255) as uint8
+
+
+def without(word: uint64, count: int64) -> uint64:
+    """`word` without its lowest `count` bits, at most 63 of them."""
+    return word >> ((count & 63) as uint64)
+
+
+def load64(data: list[uint8], at: int64) -> uint64:
+    """The eight bytes from `at`, the first one lowest."""
+    requires 0 <= at and at + 8 <= len(data)
+    return joined(
+        data[at], data[at + 1], data[at + 2], data[at + 3],
+        data[at + 4], data[at + 5], data[at + 6], data[at + 7],
+    )
+
+
+def peek(data: list[uint8], bit: int64) -> uint64:
+    """At least 57 bits from bit `bit`, with zeros past the end of `data`."""
+    requires 0 <= bit
+    at = bit // 8
+    shift = (bit % 8) as uint64
+    if at < len(data) and len(data) - at >= 8:
+        return load64(data, at) >> shift
+    mut word: uint64 = 0
+    for i in range(8):
+        word = word >> 8
+        if at < len(data) and i < len(data) - at:
+            word = word | ((data[at + i] as uint64) << 56)
+    return word >> shift
+
+
+def low_bits(word: uint64, count: int64) -> int64:
+    """The lowest `count` bits of `word`."""
+    requires 0 <= count and count <= 15
+    ensures 0 <= result and result < 1 << count
+    return (word & (((1 as uint64) << (count as uint64)) - 1)) as int64
+
+
+# --------------------------------------------------------------- table entries
+#
+# These read the parts of an entry, whatever it holds: each result has the
+# range its mask gives it, and a proof about the decoder needs no more.
+
+
+def code_bits(entry: uint32) -> int64:
+    """The length of the entry's code, 0 when there is no such code."""
+    ensures 0 <= result and result <= 15
+    return (entry & 15) as int64
+
+
+def extra_bits(entry: uint32) -> int64:
+    """How many bits that follow the code belong to a length."""
+    ensures 0 <= result and result <= 7
+    return ((entry >> 4) & 7) as int64
+
+
+def far_extra_bits(entry: uint32) -> int64:
+    """How many bits that follow the code belong to a distance."""
+    ensures 0 <= result and result <= 15
+    return ((entry >> 4) & 15) as int64
+
+
+def is_kind(entry: uint32, kind: int64) -> bool:
+    """Whether the entry is of one of the kinds in `kind`."""
+    return entry as int64 & kind != 0
+
+
+def literal(entry: uint32) -> uint8:
+    """The byte a literal stands for."""
+    return ((entry >> 16) & 255) as uint8
+
+
+def match_length(entry: uint32, rest: uint64) -> int64:
+    """The length of a match, whose extra bits are the first of `rest`."""
+    ensures 3 <= result and result <= 641
+    unused = 7 - ((entry >> 4) & 7) as uint64
+    mask = (127 as uint64) >> unused
+    return 3 + ((entry >> 16) & 511) as int64 + (rest & mask) as int64
+
+
+def match_distance(entry: uint32, rest: uint64) -> int64:
+    """The distance of a match, whose extra bits are the first of `rest`."""
+    ensures 1 <= result and result <= 98304
+    unused = 15 - ((entry >> 4) & 15) as uint64
+    mask = (32767 as uint64) >> unused
+    return 1 + (entry >> 16) as int64 + (rest & mask) as int64
+
+
+# -------------------------------------------------------------- Huffman codes
+
+
+def pack(kind: int64, extra: int64, value: int64) -> uint32:
+    """A table entry without its code length."""
+    requires 0 <= kind and kind <= 1024
+    requires 0 <= extra and extra <= 15
+    requires 0 <= value and value <= 65535
+    return (value * 65536 + kind + extra * 16) as uint32
+
+
+def literal_symbols() -> list[uint32]:
+    """What each of the 288 literal and length symbols means."""
+    ensures len(result) == 288
+    mut symbols: list[uint32] = []
+    for byte in range(256):
+        symbols.append(pack(LITERAL, 0, byte))
+    symbols.append(pack(END, 0, 0))
+    for i in range(29):
+        invariant len(symbols) == 257 + i
+        symbols.append(pack(MATCH, LENGTH_EXTRAS[i], LENGTH_BASES[i] - 3))
+    symbols.append(0)
+    symbols.append(0)
+    return symbols
+
+
+def distance_symbols() -> list[uint32]:
+    """What each of the 32 distance symbols means."""
+    ensures len(result) == 32
+    mut symbols: list[uint32] = []
+    for i in range(30):
+        symbols.append(pack(MATCH, max(0, i // 2 - 1), DISTANCE_BASES[i] - 1))
+    symbols.append(0)
+    symbols.append(0)
+    return symbols
+
+
+def count_lengths(lengths: list[int64], start: int64, count: int64) -> list[int64]:
+    """How many of the `count` lengths from `start` have each number of bits.
+
+    A length of zero stands for a symbol that is not used, so none is counted.
+    """
+    requires 0 <= start and 0 <= count and count <= 512 and start + count <= len(lengths)
+    ensures len(result) == 16
+    mut counts: list[int64] = [0] * 16
+    for i in range(count):
+        invariant len(counts) == 16
+        bits = lengths[start + i] & 15
+        known = counts[bits]
+        if known < count:
+            counts[bits] = known + 1
+    counts[0] = 0
+    return counts
+
+
+def first_places(counts: list[int64], strict: bool) -> Result[list[int64], Error]:
+    """Where the codes of each length start in the list of all codes.
+
+    As zlib does, this refuses a set of lengths no code can have, and one that
+    leaves codes unused, except a lone code of one bit or no code at all when
+    `strict` is false.
+    """
+    requires len(counts) == 16
+    ensures match result:
+        case Result.Ok(starts): len(starts) == 16
+        case Result.Err(_): true
+    mut left = 1
+    mut longest = 0
+    mut total = 0
+    mut starts: list[int64] = [0]
+    for length in range(1, 16):
+        invariant len(starts) == length and 0 <= total and total <= 512 * length
+        invariant 0 <= left and left <= 1 << length
+        count = counts[length]
+        if count < 0 or count > left * 2 or count > 512:
+            return Result.Err(Error.BadCodeLengths)
+        left = left * 2 - count
+        if count > 0:
+            longest = length
+        starts.append(total)
+        total += count
+    if left > 0 and (strict or longest > 1):
+        return Result.Err(Error.BadCodeLengths)
+    return Result.Ok(starts)
+
+
+def in_code_order(
+    lengths: list[int64], start: int64, count: int64, symbols: list[uint32], starts: list[int64], total: int64,
+) -> list[uint32]:
+    """The table entries of the `total` symbols that have a code, by code."""
+    requires 0 <= start and 0 <= count and count <= 512
+    requires start + count <= len(lengths) and count <= len(symbols)
+    requires len(starts) == 16 and 0 <= total
+    ensures len(result) == total
+    mut entries = [0 as uint32] * total
+    mut slots = starts.copy()
+    for i in range(count):
+        invariant len(entries) == total and len(slots) == 16
+        length = lengths[start + i] & 15
+        slot = slots[length]
+        if length > 0 and 0 <= slot and slot < total:
+            symbol = symbols[i]
+            if symbol > 0:
+                entries[slot] = symbol | (length as uint32)
+            slots[length] = slot + 1
+    return entries
+
+
+def next_code(code: int64, length: int64) -> int64:
+    """The code after `code`, both with their bits in the order they arrive."""
+    requires 0 <= code and 1 <= length and length <= 10
+    ensures 0 <= result
+    mut top = 1 << (length - 1)
+    while top > 0 and code & top != 0:
+        invariant 0 <= top
+        decreases top
+        top = top // 2
+    if top == 0:
+        return 0
+    return (code & (top - 1)) + top
+
+
+def short_codes(counts: list[int64], starts: list[int64], entries: list[uint32]) -> list[uint32]:
+    """The table that finds a code of up to 10 bits with one read."""
+    requires len(counts) == 16 and len(starts) == 16
+    ensures len(result) == PRIMARY
+    mut primary = [0 as uint32] * PRIMARY
+    mut code = 0
+    for length in range(1, 11):
+        invariant len(primary) == PRIMARY and 0 <= code
+        first = max(0, starts[length])
+        step = 1 << length
+        for i in range(min(counts[length], 512)):
+            invariant len(primary) == PRIMARY and 0 <= code
+            if first < len(entries) - i:
+                entry = entries[first + i]
+                mut slot = code
+                while slot < PRIMARY:
+                    invariant len(primary) == PRIMARY and 0 <= slot
+                    decreases PRIMARY - slot
+                    primary[slot] = entry
+                    slot += step
+            code = next_code(code, length)
+    return primary
+
+
+def build(lengths: list[int64], start: int64, count: int64, symbols: list[uint32], strict: bool) -> Result[Codes, Error]:
+    """The canonical code whose symbol `i` below `count` has `lengths[start + i]` bits."""
+    requires 0 <= start and 0 <= count and count <= 512
+    requires start + count <= len(lengths) and count <= len(symbols)
+    counts = count_lengths(lengths, start, count)
+    starts = try first_places(counts, strict)
+    total = min(max(0, starts[15]), 8192) + min(max(0, counts[15]), 512)
+    entries = in_code_order(lengths, start, count, symbols, starts, total)
+    primary = short_codes(counts, starts, entries)
+    return Result.Ok(Codes(primary=primary, counts=counts, starts=starts, entries=entries))
+
+
+def find(codes: Codes, word: uint64) -> uint32:
+    """The entry of the code at the start of `word`, or 0 if there is none."""
+    quick = codes.primary[(word & 1023) as int64]
+    if quick != 0:
+        return quick
+    mut code = 0
+    mut first = 0
+    for length in range(1, 16):
+        invariant 0 <= first and first <= code and code <= (1 << length) - 2
+        code += ((word >> ((length - 1) as uint64)) & 1) as int64
+        count = max(0, codes.counts[length])
+        start = codes.starts[length]
+        if code - first < count:
+            after = code - first
+            if start < 0 or start >= len(codes.entries) - after:
+                return 0
+            return codes.entries[start + after]
+        first = (first + count) * 2
+        code = code * 2
+    return 0
+
+
+# --------------------------------------------------------------------- output
+
+
+def grow(out: mut list[uint8], room: int64, limit: int64):
+    """Makes `out` at least `room` long."""
+    requires 0 <= room and room <= limit + SLACK
+    requires 0 <= limit and limit <= MAX_SIZE
+    requires len(out) <= limit + SLACK
+    ensures room <= len(out) and len(out) <= limit + SLACK
+    if len(out) == 0:
+        out.extend([0 as uint8] * SLACK)
+    while len(out) < room:
+        invariant 0 < len(out) and len(out) <= limit + SLACK
+        decreases room - len(out)
+        # What the new places hold does not matter, so copy what is there.
+        have = len(out)
+        more = out[0:min(min(have, GROWTH), limit + SLACK - have)]
+        out.extend(more)
+
+
+def copy_match(out: mut list[uint8], room: int64, at: int64, distance: int64, length: int64):
+    """Repeats the `length` bytes that start `distance` before `at`.
+
+    It writes eight bytes at a time and may write up to seven past the end of
+    the match, where the next output goes.
+    """
+    requires len(out) == room
+    requires 1 <= distance and distance <= at
+    requires 1 <= length and at + length + 8 <= room
+    ensures len(out) == room
+    end = at + length
+    mut to = at
+    mut back = distance
+    if distance < 8:
+        # The bytes repeat every `distance`, so also every multiple of it.
+        for i in range(8):
+            invariant len(out) == room
+            byte = out[at + i - distance]
+            out[at + i] = byte
+        to = at + 8
+        while back < 8:
+            invariant distance <= back and back <= 7 + distance
+            decreases 8 - back
+            back += distance
+    while to < end:
+        invariant len(out) == room and at <= to and to <= end + 7
+        invariant back <= to and 8 <= back
+        decreases end - to
+        word = load64(out, to - back)
+        out[to] = byte_of(word, 0)
+        out[to + 1] = byte_of(word, 1)
+        out[to + 2] = byte_of(word, 2)
+        out[to + 3] = byte_of(word, 3)
+        out[to + 4] = byte_of(word, 4)
+        out[to + 5] = byte_of(word, 5)
+        out[to + 6] = byte_of(word, 6)
+        out[to + 7] = byte_of(word, 7)
+        to += 8
+
+
+# --------------------------------------------------------------------- blocks
+
+
+def fast(
+    data: list[uint8],
+    start: Place,
+    out: mut list[uint8],
+    room: int64,
+    base: int64,
+    literals: list[uint32],
+    distances: list[uint32],
+) -> Place:
+    """Decodes symbols while eight input bytes and SLACK output bytes are left.
+
+    It stops before a symbol it cannot settle with one read of each table: a
+    long code, the end of the block, or an error. `one_symbol` takes it from
+    there.
+    """
+    requires len(data) <= MAX_SIZE and len(out) == room and room <= MAX_SIZE * 2
+    requires 0 <= start.bit and start.bit <= 8 * len(data)
+    requires 0 <= base and base <= start.at and start.at <= room
+    requires len(literals) == PRIMARY and len(distances) == PRIMARY
+    ensures len(out) == room
+    ensures start.bit <= result.bit and result.bit <= 8 * len(data)
+    ensures start.at <= result.at and result.at <= room
+    mut bit = start.bit
+    mut at = start.at
+    last_byte = len(data) - 8
+    last_at = room - SLACK
+    while bit // 8 <= last_byte and at <= last_at:
+        invariant len(out) == room
+        invariant start.bit <= bit and bit <= 8 * len(data)
+        invariant start.at <= at and at <= room
+        decreases (8 * len(data) - bit) + (room - at)
+        byte = bit // 8
+        mut word = without(
+            joined(
+                data[byte], data[byte + 1], data[byte + 2], data[byte + 3],
+                data[byte + 4], data[byte + 5], data[byte + 6], data[byte + 7],
+            ),
+            bit % 8,
+        )
+        mut entry = literals[(word & 1023) as int64]
+        if is_kind(entry, LITERAL):
+            out[at] = literal(entry)
+            at += 1
+            bit += code_bits(entry)
+            word = without(word, code_bits(entry))
+            entry = literals[(word & 1023) as int64]
+            if is_kind(entry, LITERAL):
+                out[at] = literal(entry)
+                at += 1
+                bit += code_bits(entry)
+                continue
+        if not is_kind(entry, MATCH):
+            break
+        # A code of 10 bits, 5 extra bits, a code of 10 bits and 13 extra bits
+        # follow a literal of at most 10 bits: 48 of the 57 bits read.
+        mut used = code_bits(entry)
+        length = match_length(entry, without(word, used))
+        used += extra_bits(entry)
+        far = distances[((without(word, used)) & 1023) as int64]
+        if not is_kind(far, MATCH):
+            break
+        used += code_bits(far)
+        distance = match_distance(far, without(word, used))
+        used += far_extra_bits(far)
+        if distance > at - base or used > 8 * len(data) - bit:
+            break
+        end = at + length
+        assert end + 14 <= room
+        mut to = at
+        mut back = distance
+        if distance < 8:
+            for i in range(8):
+                invariant len(out) == room
+                copied = out[at + i - distance]
+                out[at + i] = copied
+            while back < 8:
+                invariant distance <= back and back <= 7 + distance
+                decreases 8 - back
+                back += distance
+            to = at + 8
+        while to < end:
+            invariant len(out) == room and at <= to and to <= end + 7
+            invariant back <= to and 8 <= back
+            decreases end - to
+            source = to - back
+            word = joined(
+                out[source], out[source + 1], out[source + 2], out[source + 3],
+                out[source + 4], out[source + 5], out[source + 6], out[source + 7],
+            )
+            out[to] = byte_of(word, 0)
+            out[to + 1] = byte_of(word, 1)
+            out[to + 2] = byte_of(word, 2)
+            out[to + 3] = byte_of(word, 3)
+            out[to + 4] = byte_of(word, 4)
+            out[to + 5] = byte_of(word, 5)
+            out[to + 6] = byte_of(word, 6)
+            out[to + 7] = byte_of(word, 7)
+            to += 8
+        at += length
+        bit += used
+    return Place(bit=bit, at=at)
+
+
+def one_symbol(
+    data: list[uint8],
+    start: Place,
+    out: mut list[uint8],
+    room: int64,
+    base: int64,
+    literals: Codes,
+    distances: Codes,
+) -> Result[Step, Error]:
+    """Decodes one symbol of any kind, at any place in the input."""
+    requires len(data) <= MAX_SIZE and len(out) == room and room <= MAX_SIZE * 2
+    requires 0 <= start.bit and start.bit <= 8 * len(data)
+    requires 0 <= base and base <= start.at and start.at + SLACK <= room
+    ensures len(out) == room
+    ensures match result:
+        case Result.Ok(step): start.bit < step.bit and step.bit <= 8 * len(data)
+        case Result.Err(_): true
+    ensures match result:
+        case Result.Ok(step): start.at <= step.at and step.at <= room
+        case Result.Err(_): true
+    end = 8 * len(data)
+    word = peek(data, start.bit)
+    entry = find(literals, word)
+    mut used = code_bits(entry)
+    if used == 0:
+        return Result.Err(Error.BadSymbol)
+    if is_kind(entry, LITERAL + END):
+        if start.bit + used > end:
+            return Result.Err(Error.Truncated)
+        if is_kind(entry, END):
+            return Result.Ok(Step(bit=start.bit + used, at=start.at, done=true))
+        out[start.at] = literal(entry)
+        return Result.Ok(Step(bit=start.bit + used, at=start.at + 1, done=false))
+    length = match_length(entry, without(word, used))
+    used += extra_bits(entry)
+    far = find(distances, without(word, used))
+    if far == 0:
+        return Result.Err(Error.BadSymbol)
+    used += code_bits(far)
+    distance = match_distance(far, without(word, used))
+    used += far_extra_bits(far)
+    if start.bit + used > end:
+        return Result.Err(Error.Truncated)
+    if distance > start.at - base:
+        return Result.Err(Error.BadDistance)
+    copy_match(out, room, start.at, distance, length)
+    return Result.Ok(Step(bit=start.bit + used, at=start.at + length, done=false))
+
+
+def read_lengths(data: list[uint8], start: int64, lengths: mut list[int64]) -> Result[Place, Error]:
+    """Reads the code lengths at the head of a dynamic block into `lengths`.
+
+    The result's `bit` is where the block's symbols start, and its `at` is the
+    number of literal lengths, which the distance lengths follow.
+    """
+    requires len(data) <= MAX_SIZE and len(lengths) == 320
+    requires 0 <= start and start <= 8 * len(data)
+    ensures len(lengths) == 320
+    ensures match result:
+        case Result.Ok(place): start < place.bit and 257 <= place.at and place.at <= 286
+        case Result.Err(_): true
+    head = peek(data, start)
+    literals = 257 + low_bits(head, 5)
+    distances = 1 + low_bits(head >> 5, 5)
+    sent = 4 + low_bits(head >> 10, 4)
+    if literals > 286 or distances > 30:
+        return Result.Err(Error.BadCodeLengths)
+    mut bit = start + 14
+    mut short = [0] * 19
+    for i in range(sent):
+        invariant len(short) == 19 and bit == start + 14 + 3 * i
+        short[LENGTH_ORDER[i]] = low_bits(peek(data, bit), 3)
+        bit += 3
+    codes = try build(short, 0, 19, [pack(LITERAL, 0, i) for i in range(19)], true)
+    total = literals + distances
+    mut i = 0
+    while i < total:
+        invariant len(lengths) == 320 and 0 <= i and i <= total
+        invariant start < bit and bit <= start + 100 + 32 * i
+        decreases total - i
+        word = peek(data, bit)
+        entry = find(codes, word)
+        used = code_bits(entry)
+        if entry == 0:
+            return Result.Err(Error.BadCodeLengths)
+        symbol = ((entry >> 16) & 31) as int64
+        rest = without(word, used)
+        bit += used
+        if symbol < 16:
+            lengths[i] = symbol
+            i += 1
+            continue
+        mut value = 0
+        mut times = 0
+        if symbol == 16:
+            if i == 0:
+                return Result.Err(Error.BadCodeLengths)
+            value = lengths[i - 1]
+            times = 3 + low_bits(rest, 2)
+            bit += 2
+        elif symbol == 17:
+            times = 3 + low_bits(rest, 3)
+            bit += 3
+        else:
+            times = 11 + low_bits(rest, 7)
+            bit += 7
+        if times > total - i:
+            return Result.Err(Error.BadCodeLengths)
+        for k in range(times):
+            invariant len(lengths) == 320
+            lengths[i + k] = value
+        i += times
+    if lengths[256] == 0:
+        return Result.Err(Error.BadCodeLengths)
+    return Result.Ok(Place(bit=bit, at=literals))
+
+
+def stored(data: list[uint8], start: Place, out: mut list[uint8], limit: int64) -> Result[Place, Error]:
+    """Copies a stored block, whose head starts at the next whole byte."""
+    requires len(data) <= MAX_SIZE and 0 <= limit and limit <= MAX_SIZE
+    requires 0 <= start.bit and start.bit <= 8 * len(data)
+    requires 0 <= start.at and start.at <= limit and start.at <= len(out)
+    requires len(out) <= limit + SLACK
+    ensures len(out) <= limit + SLACK
+    ensures match result:
+        case Result.Ok(place): start.bit < place.bit and place.bit <= 8 * len(data)
+        case Result.Err(_): true
+    ensures match result:
+        case Result.Ok(place): start.at <= place.at and place.at <= limit and place.at <= len(out)
+        case Result.Err(_): true
+    from = (start.bit + 7) // 8 + 4
+    if from > len(data):
+        return Result.Err(Error.Truncated)
+    size = (data[from - 4] as int64) + (data[from - 3] as int64) * 256
+    check = (data[from - 2] as int64) + (data[from - 1] as int64) * 256
+    if size + check != 65535:
+        return Result.Err(Error.BadStoredLength)
+    if size > len(data) - from:
+        return Result.Err(Error.Truncated)
+    if size > limit - start.at:
+        return Result.Err(Error.TooLarge(limit))
+    grow(out, start.at + size, limit)
+    room = len(out)
+    for i in range(size):
+        invariant len(out) == room
+        out[start.at + i] = data[from + i]
+    return Result.Ok(Place(bit=(from + size) * 8, at=start.at + size))
+
+
+def symbols(
+    data: list[uint8],
+    start: Place,
+    out: mut list[uint8],
+    base: int64,
+    limit: int64,
+    literals: Codes,
+    distances: Codes,
+) -> Result[Place, Error]:
+    """Decodes the symbols of one block, up to and with its end."""
+    requires len(data) <= MAX_SIZE and 0 <= limit and limit <= MAX_SIZE
+    requires 0 <= start.bit and start.bit <= 8 * len(data)
+    requires 0 <= base and base <= start.at and start.at <= limit and start.at <= len(out)
+    requires len(out) <= limit + SLACK
+    ensures len(out) <= limit + SLACK
+    ensures match result:
+        case Result.Ok(place): start.bit < place.bit and place.bit <= 8 * len(data)
+        case Result.Err(_): true
+    ensures match result:
+        case Result.Ok(place): start.at <= place.at and place.at <= limit and place.at <= len(out)
+        case Result.Err(_): true
+    mut bit = start.bit
+    mut at = start.at
+    while true:
+        invariant start.bit <= bit and bit <= 8 * len(data)
+        invariant start.at <= at and at <= limit and at <= len(out)
+        invariant len(out) <= limit + SLACK
+        decreases 8 * len(data) - bit
+        grow(out, at + SLACK, limit)
+        room = len(out)
+        place = fast(data, Place(bit=bit, at=at), out, room, base, literals.primary, distances.primary)
+        if place.at > limit:
+            return Result.Err(Error.TooLarge(limit))
+        grow(out, place.at + SLACK, limit)
+        grown = len(out)
+        step = try one_symbol(data, place, out, grown, base, literals, distances)
+        if step.at > limit:
+            return Result.Err(Error.TooLarge(limit))
+        if step.done:
+            return Result.Ok(Place(bit=step.bit, at=step.at))
+        bit = step.bit
+        at = step.at
+
+
+public def inflate_into(
+    data: list[uint8],
+    start: int64,
+    out: mut list[uint8],
+    base: int64,
+    limit: int64,
+) -> Result[Place, Error]:
+    """Decompresses the DEFLATE stream at byte `start` of `data`.
+
+    Its bytes go into `out` from `base` on, and `out` grows as needed. The
+    result's `bit` is where the stream ended, and its `at` is the end of the
+    bytes written. `out` may be longer than that. Together with what stands
+    before `base`, the output stays within `limit` bytes.
+    """
+    requires len(data) <= MAX_SIZE and 0 <= limit and limit <= MAX_SIZE
+    requires 0 <= start and start <= len(data)
+    requires 0 <= base and base <= limit and base <= len(out)
+    requires len(out) <= limit + SLACK
+    ensures len(out) <= limit + SLACK
+    ensures match result:
+        case Result.Ok(place): 8 * start < place.bit and place.bit <= 8 * len(data)
+        case Result.Err(_): true
+    ensures match result:
+        case Result.Ok(place): base <= place.at and place.at <= limit and place.at <= len(out)
+        case Result.Err(_): true
+    literal_table = literal_symbols()
+    distance_table = distance_symbols()
+    mut bit = 8 * start
+    mut at = base
+    while true:
+        invariant 8 * start <= bit and bit <= 8 * len(data)
+        invariant base <= at and at <= limit and at <= len(out)
+        invariant len(out) <= limit + SLACK
+        decreases 8 * len(data) - bit
+        if 8 * len(data) - bit < 3:
+            return Result.Err(Error.Truncated)
+        head = low_bits(peek(data, bit), 3)
+        kind = head // 2
+        mut place = Place(bit=bit + 3, at=at)
+        if kind == 0:
+            place = try stored(data, place, out, limit)
+        elif kind == 3:
+            return Result.Err(Error.BadBlockType)
+        else:
+            mut lengths = [0] * 320
+            mut split = 288
+            mut from = bit + 3
+            if kind == 2:
+                sizes = try read_lengths(data, bit + 3, lengths)
+                split = sizes.at
+                from = sizes.bit
+                if from > 8 * len(data):
+                    return Result.Err(Error.Truncated)
+            else:
+                for i in range(320):
+                    invariant len(lengths) == 320
+                    lengths[i] = 8 if i < 144 else 9 if i < 256 else 7 if i < 280 else 8 if i < 288 else 5
+            literals = try build(lengths, 0, split, literal_table, true)
+            distances = try build(lengths, split, 32, distance_table, false)
+            place = try symbols(data, Place(bit=from, at=at), out, base, limit, literals, distances)
+        bit = place.bit
+        at = place.at
+        if head % 2 == 1:
+            return Result.Ok(Place(bit=bit, at=at))
+
+
+public def inflate(data: list[uint8], limit: int64) -> Result[list[uint8], Error]:
+    """Decompresses `data`, one whole DEFLATE stream, into at most `limit` bytes."""
+    requires 0 <= limit and limit <= MAX_SIZE
+    ensures match result:
+        case Result.Ok(bytes): len(bytes) <= limit
+        case Result.Err(_): true
+    if len(data) > MAX_SIZE:
+        return Result.Err(Error.TooLarge(limit))
+    mut out: list[uint8] = []
+    end = try inflate_into(data, 0, out, 0, limit)
+    return Result.Ok(out[0:end.at])

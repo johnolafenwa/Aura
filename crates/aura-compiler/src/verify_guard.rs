@@ -62,7 +62,7 @@ fn is_generic(function: &MirFunction) -> bool {
 }
 
 /// How often each of `wanted` appears as a string anywhere in `value`.
-fn count_names(
+pub(super) fn count_names(
     value: &serde_json::Value,
     wanted: &BTreeSet<&str>,
     found: &mut BTreeMap<String, usize>,

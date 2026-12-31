@@ -4,12 +4,13 @@ A contract states a rule of a function, loop, or class in the code itself.
 A `requires` clause says what a caller must provide, an `ensures` clause
 what the function promises back, and an `invariant` what stays true while
 a loop runs or while an object exists. Aura checks every clause each time
-it applies, in `aura run` and in built programs alike, and stops the program
-with `AU4009` when one is false.
+it applies and stops the program with `AU4009` when one is false.
 
 `aura verify` proves clauses before the program runs, together with the
 arithmetic and list indexes around them; see
-[Verification](/manual/verification). The checks still run in every build.
+[Verification](/manual/verification). `aura run` and `aura test`
+still make every check. `aura build` leaves out the
+[ones it proves](/manual/verification#trust).
 
 ## Function Contracts
 

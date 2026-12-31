@@ -1,0 +1,10 @@
+[package]
+name = "inflate_check"
+version = "0.1.0"
+edition = "2026"
+
+[dependencies]
+inflate = { path = "../inflate" }
+
+[verify]
+level = "strict"

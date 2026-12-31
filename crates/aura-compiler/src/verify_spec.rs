@@ -9,7 +9,7 @@
 //! program otherwise. A clause outside the modeled subset is an
 //! unsupported obligation at the call, and is not assumed after it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use aura_core::integer_bits::BitMethod;
 
@@ -24,8 +24,11 @@ use crate::ast::{
     BinaryOp, BindingTarget, CompareOp, ComprehensionOutput, ContractClause, ContractKind, Expr,
     ExprKind, FunctionDecl, LiteralPatternKind, MatchExprArm, Pattern, Stmt, UnaryOp,
 };
+use crate::const_eval::FrozenValue;
 use crate::diag::Span;
-use crate::sema::Type;
+use crate::integer::IntegerRepresentation;
+use crate::mir::MirModule;
+use crate::sema::{Program, Type};
 
 /// How deep symbolic `spec def` calls may unfold inside one clause.
 pub(super) const MAX_SPEC_DEPTH: usize = 8;
@@ -824,6 +827,7 @@ impl Exec<'_> {
                 .ok_or("this string literal is not modeled yet".to_string()),
             ExprKind::Name(name) => env
                 .get(name)
+                .or_else(|| self.cx.constant(&self.spec_module, name))
                 .cloned()
                 .ok_or(format!("`{name}` is not modeled in contracts yet")),
             ExprKind::Group(inner) => self.spec(inner, env, wd, depth),
@@ -2074,7 +2078,7 @@ fn public_name(name: &str) -> String {
     crate::mir::public_function_name(name)
 }
 
-fn is_invariant_check(callee: &str) -> bool {
+pub(super) fn is_invariant_check(callee: &str) -> bool {
     base_name(callee).ends_with(&format!(".{}", crate::ast::CLASS_INVARIANT_METHOD))
 }
 
@@ -2251,6 +2255,81 @@ pub(super) fn int_ranges(value: &Val, facts: &mut Vec<String>) {
             .for_each(|(_, value)| int_ranges(value, facts)),
         _ => {}
     }
+}
+
+/// The integer a constant holds, unless it is another kind of value or one
+/// past `i128`.
+pub(super) fn frozen_int(value: &FrozenValue) -> Option<i128> {
+    let FrozenValue::Int(value) = value else {
+        return None;
+    };
+    match value.representation() {
+        IntegerRepresentation::Signed(value) => Some(value),
+        IntegerRepresentation::Unsigned(value) => i128::try_from(value).ok(),
+    }
+}
+
+/// The scalar module constants a contract can read by name: each integer or
+/// `bool` whose value is known before the program runs, under every module
+/// that sees it. A name that is also a parameter or a local somewhere in the
+/// program is left out, so a value the verifier does not model is never read
+/// as the constant its name hides.
+pub(super) fn scalar_constants<'d>(
+    program: &Program,
+    module: &MirModule,
+    decls: impl Iterator<Item = &'d FunctionDecl>,
+) -> BTreeMap<(String, String), Val> {
+    let hidden: BTreeSet<&str> = decls
+        .flat_map(|decl| &decl.params)
+        .map(|param| param.name.as_str())
+        .chain(["self", "result"])
+        .chain(
+            module
+                .functions
+                .iter()
+                .flat_map(|function| &function.params)
+                .map(|param| param.name.as_str()),
+        )
+        .chain(module.functions.iter().flat_map(|function| {
+            // A rebound local carries a suffix no source name can hold.
+            let other = |c: char| c != '_' && !c.is_alphanumeric();
+            function
+                .local_types
+                .iter()
+                .filter_map(move |local| local.name.split(other).next())
+        }))
+        .collect();
+    let mut found = BTreeMap::new();
+    let mut add = |module: &str, constants: &BTreeMap<String, crate::sema::ConstantInfo>| {
+        for (name, constant) in constants {
+            if constant.decl.mutable || hidden.contains(name.as_str()) {
+                continue;
+            }
+            let key = format!("{}::{}", constant.module_name, constant.decl.name);
+            let value = match (program.frozen_constants.get(&key), IntTy::of(&constant.ty)) {
+                (Some(value @ FrozenValue::Int(_)), Some(ty)) if ty.modeled() => {
+                    let Some(value) = frozen_int(value) else {
+                        continue;
+                    };
+                    Val::Int(lit(value), ty)
+                }
+                (Some(FrozenValue::Bool(value)), _) => Val::Bool(value.to_string()),
+                _ => continue,
+            };
+            found.insert((module.to_string(), name.clone()), value);
+        }
+    };
+    add(&program.module_name, &program.constants);
+    let mut seen = BTreeSet::new();
+    let mut pending: Vec<_> = program.module_registry.values().collect();
+    while let Some(namespace) = pending.pop() {
+        if seen.insert(namespace.path.as_str()) {
+            add(&namespace.path, &namespace.all_constants);
+            add(&namespace.path, &namespace.imported_constants);
+            pending.extend(namespace.modules.values());
+        }
+    }
+    found
 }
 
 fn parse_smt_int(term: &str) -> Option<i128> {

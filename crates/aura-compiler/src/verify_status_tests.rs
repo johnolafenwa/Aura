@@ -1,6 +1,7 @@
 //! Per-function proof statuses, `@verified`, `@trusted`, and `todo` stubs
 //! (ADR-0221).
 
+use super::tests::step_sites;
 use super::*;
 
 fn solver_available() -> bool {
@@ -310,31 +311,19 @@ def main():
     let Some(report) = verify_with(source, &options) else {
         return;
     };
-    assert!(
-        report
-            .proved_sites
-            .iter()
-            .any(|(function, _, _)| function == "also_first"),
-        "{:?}",
-        report.proved_sites
-    );
-    assert!(
-        report
-            .proved_sites
-            .iter()
-            .all(|(function, _, _)| function != "first"),
-        "{:?}",
-        report.proved_sites
-    );
+    let steps = step_sites(source, &report);
+    let in_function = |name: &str| steps.iter().any(|(function, _, _)| function == name);
+    assert!(in_function("also_first"), "{steps:?}");
+    assert!(!in_function("first"), "{steps:?}");
 }
 
-/// The proved sites of each function in `names`, counted.
-fn sites_of(report: &Report, names: &[&str]) -> Vec<usize> {
+/// The proved steps of each function in `names`, counted.
+fn sites_of(source: &str, report: &Report, names: &[&str]) -> Vec<usize> {
+    let steps = step_sites(source, report);
     names
         .iter()
         .map(|name| {
-            report
-                .proved_sites
+            steps
                 .iter()
                 .filter(|(function, _, _)| function == name)
                 .count()
@@ -369,9 +358,9 @@ def main():
         return;
     };
     let names = ["next", "square"];
-    assert_eq!(sites_of(&all, &names), [1, 1]);
+    assert_eq!(sites_of(source, &all, &names), [1, 1]);
     // The product needs the solver, which is not asked.
-    assert_eq!(sites_of(&engine_only, &names), [1, 0]);
+    assert_eq!(sites_of(source, &engine_only, &names), [1, 0]);
 }
 
 #[test]
@@ -403,7 +392,7 @@ def main():
     let Some(report) = verify_with(source, &options) else {
         return;
     };
-    assert_eq!(sites_of(&report, &["at", "safe"]), [0, 1]);
+    assert_eq!(sites_of(source, &report, &["at", "safe"]), [0, 1]);
     // A build reads the sites and nothing else.
     assert!(report.obligations.is_empty(), "{:?}", report.obligations);
 }
