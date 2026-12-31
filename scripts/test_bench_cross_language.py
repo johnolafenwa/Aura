@@ -35,6 +35,14 @@ class CrossLanguageBenchmarkTests(unittest.TestCase):
             self.assertEqual(len(program['check']), len(program['bench']), name)
             self.assertEqual(program['check'].count(bench.WORKDIR), program['bench'].count(bench.WORKDIR))
 
+    def test_the_payments_ledger_is_the_proved_example(self):
+        def ledger(path):
+            source = path.read_text()
+            return source[source.index('class Payment:'):source.index('        return true\n')]
+
+        self.assertEqual(ledger(bench.BENCH_DIR / 'payments_ledger/payments_ledger.au'),
+                         ledger(bench.ROOT / 'examples/proofs/payments_ledger.au'))
+
     def test_measure_keeps_going_past_a_failed_program_only_when_given_a_failure_list(self):
         def measure_program(_programs, name, *_rest):
             if name == 'broken':

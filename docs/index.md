@@ -84,35 +84,72 @@ compiler enforces both contracts, and every operation is statically checked.
 
 ## Proved, Not Only Tested
 
-A function can also state what it needs from its caller and what it promises
-in return. `aura run` checks those contracts while the program runs.
-`aura verify` proves them for every input, together with the traps the body
-could hit.
+A payments ledger has two rules: money is never created or lost, and no
+account goes below its limit. In Aura you write those rules first, as part of
+the code, and `aura verify` proves them for every payment anyone could make.
 
-```aura
-def average(scores: list[int64]) -> int64:
-    requires 0 < len(scores) and len(scores) <= 1000
-    requires forall(s in scores, 0 <= s and s <= 100)
-    ensures 0 <= result and result <= 100
-    mut total = 0
-    for i in range(len(scores)):
-        invariant 0 <= total and total <= i * 100
-        total += scores[i]
-    return total // len(scores)
+```aura fragment
+class Ledger:
+    balances: list[int64]
+    limits: list[int64]
+    invariant len(self.limits) == len(self.balances)
+    invariant in_range(self.balances) and in_range(self.limits)
+    invariant forall(i in range(len(self.limits)), self.balances[i] >= self.limits[i])
 
-def main():
-    print(average([70, 85, 100]))
+    spec def money(self) -> int64:
+        return total(self.balances, len(self.balances))
+
+    spec def can_pay(self, p: Payment) -> bool:
+        requires p.payer < len(self.balances)
+        return self.balances[p.payer] - p.cents >= self.limits[p.payer]
+
+    spec def has_room(self, p: Payment) -> bool:
+        requires p.payee < len(self.balances)
+        return self.balances[p.payee] + p.cents <= 1_000_000_000_000
+
+    public def pay(mut self, p: Payment) -> bool:
+        """Makes the payment if both accounts allow it, and returns whether it did."""
+        requires p.payer < len(self.balances) and p.payee < len(self.balances)
+        ensures self.money() == old(self.money())
+        ensures result == (old(self.can_pay(p)) and old(self.has_room(p)))
+        ensures not result or moved(old(self.balances), self.balances, p)
+        ensures result or self.balances == old(self.balances)
+        ensures self.limits == old(self.limits)
+        if not (self.can_pay(p) and self.has_room(p)):
+            return false
+        ghost start = self.balances[:]
+        ghost n = len(start)
+        self.balances[p.payer] -= p.cents
+        self.balances[p.payee] += p.cents
+        assert self.money() == total(start, n) by conserved(start, self.balances, p, n)
+        return true
 ```
+
+The `invariant` lines say what is true of every ledger: each balance is at or
+above its limit. The `ensures` lines say what `pay` promises: the total stays
+the same, exactly `cents` moves from payer to payee, and a refused payment
+changes nothing. The complete program is
+[about a hundred lines](https://github.com/johnolafenwa/Aura/blob/main/examples/proofs/payments_ledger.au),
+with the definitions of `total` and `moved` and the lemma `conserved`, which
+proves by induction that a payment keeps the total.
 
 ```console
-$ aura verify scores.au
-verified scores.au: 10 of 10 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+$ aura verify --strict payments_ledger.au
+verified payments_ledger.au: 78 of 78 checks proved in 3 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+functions: 3 proved, 0 runtime-checked, 0 trusted, 0 failed
 ```
 
-The ten checks cover the `ensures` clause, the loop invariant, the call in
-`main`, and three traps: the sum cannot overflow, `scores[i]` is in range,
-and the divisor is never zero. When a check cannot be proved, the report
-gives the input that breaks it. [Contracts and proofs](/book/ch11-04-contracts-and-proofs)
+Leave out the line that credits the payee, and the program no longer builds:
+
+```text
+error[AU5101]: cannot prove `ensures` clause `not result or moved(old(self.balances), self.balances, p)`
+ --> payments_ledger.au:84:17
+   |
+84 |         ensures not result or moved(old(self.balances), self.balances, p)
+   |                 ^
+```
+
+[Contracts and proofs](/book/ch11-04-contracts-and-proofs)
 in the book teaches this step by step, and
 [Verification](/manual/verification) lists what the verifier models.
 [What Proofs Trust](/manual/trust) lists what a proof relies on and where it
