@@ -21,10 +21,11 @@ use crate::package::ForeignLinkPlan;
 use crate::runtime_ops::RuntimeOp;
 use crate::sema::lookup_type;
 use crate::sema::{
-    binary_operator_trait, resolve_param_passing, substitute_trait_bound, substitute_type,
-    substitutions_from_decl_type_args, type_is_copy_in_program, unary_operator_trait,
-    ClosureCallKind, ClosureCaptureMode, ClosureInfo, ClosureOwner, ComprehensionClauseInfo,
-    ComprehensionInfo, FunctionParamContract, ModuleNamespace, Program, TraitBound, Type,
+    binary_operator_trait, reachable_namespaces, resolve_param_passing, substitute_trait_bound,
+    substitute_type, substitutions_from_decl_type_args, type_is_copy_in_program,
+    unary_operator_trait, ClosureCallKind, ClosureCaptureMode, ClosureInfo, ClosureOwner,
+    ComprehensionClauseInfo, ComprehensionInfo, FunctionParamContract, ModuleNamespace, Program,
+    SharedNamespace, TraitBound, Type,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -11884,20 +11885,10 @@ fn resolve_runtime_ops_and_unions(program: &Program, module: &mut MirModule) {
 }
 
 fn lower_enum_layouts(program: &Program) -> Vec<MirEnum> {
-    fn visit<'a>(namespace: &'a ModuleNamespace, entries: &mut Vec<&'a crate::sema::EnumInfo>) {
+    let mut entries = program.enums.values().collect::<Vec<_>>();
+    for namespace in reachable_namespaces(program.imported_modules.values()) {
         entries.extend(namespace.all_enums.values());
         entries.extend(namespace.enums.values());
-        for child in namespace
-            .modules
-            .values()
-            .chain(namespace.imported_modules.values())
-        {
-            visit(child, entries);
-        }
-    }
-    let mut entries = program.enums.values().collect::<Vec<_>>();
-    for namespace in program.imported_modules.values() {
-        visit(namespace, &mut entries);
     }
     let mut seen = BTreeSet::new();
     let mut layouts = entries
@@ -12124,62 +12115,32 @@ fn modules_the_program_uses(program: &Program) -> BTreeSet<String> {
     used
 }
 
-fn namespace_imports_control_retry(namespace: &ModuleNamespace) -> bool {
-    namespace.path == "control"
-        || namespace
-            .all_functions
-            .values()
-            .any(|function| function.module_name == "control" && function.decl.name == "retry")
-        || namespace
-            .modules
-            .values()
-            .any(namespace_imports_control_retry)
-        || namespace
-            .imported_modules
-            .values()
-            .any(namespace_imports_control_retry)
-}
-
 fn program_imports_control_retry(program: &Program) -> bool {
-    program
-        .functions
+    let calls_retry = |function: &crate::sema::FunctionInfo| {
+        function.module_name == "control" && function.decl.name == "retry"
+    };
+    let registered = program
+        .module_registry
         .values()
-        .any(|function| function.module_name == "control" && function.decl.name == "retry")
-        || program
-            .imported_modules
-            .values()
-            .any(namespace_imports_control_retry)
-        || program
-            .module_registry
-            .values()
-            .filter(|namespace| namespace.path != "control")
-            .any(namespace_imports_control_retry)
-}
-
-fn namespace_imports_mem(namespace: &ModuleNamespace) -> bool {
-    namespace.path == "mem"
-        || namespace
-            .all_functions
-            .values()
-            .any(|function| function.module_name == "mem")
-        || namespace.modules.values().any(namespace_imports_mem)
-        || namespace
-            .imported_modules
-            .values()
-            .any(namespace_imports_mem)
+        .filter(|namespace| namespace.path != "control");
+    program.functions.values().any(calls_retry)
+        || reachable_namespaces(program.imported_modules.values().chain(registered)).any(
+            |namespace| {
+                namespace.path == "control" || namespace.all_functions.values().any(calls_retry)
+            },
+        )
 }
 
 fn program_imports_mem(program: &Program) -> bool {
-    program
-        .functions
+    let from_mem = |function: &crate::sema::FunctionInfo| function.module_name == "mem";
+    let registered = program
+        .module_registry
         .values()
-        .any(|function| function.module_name == "mem")
-        || program.imported_modules.values().any(namespace_imports_mem)
-        || program
-            .module_registry
-            .values()
-            .filter(|namespace| namespace.path != "mem")
-            .any(namespace_imports_mem)
+        .filter(|namespace| namespace.path != "mem");
+    program.functions.values().any(from_mem)
+        || reachable_namespaces(program.imported_modules.values().chain(registered)).any(
+            |namespace| namespace.path == "mem" || namespace.all_functions.values().any(from_mem),
+        )
 }
 
 fn push_imported_module_classes(
@@ -13027,12 +12988,21 @@ fn push_extern_contract_wrappers(
     functions: &mut Vec<MirFunction>,
     seen_function_names: &mut BTreeSet<String>,
 ) {
-    fn visit_namespace(
-        program: &Program,
-        namespace: &ModuleNamespace,
-        functions: &mut Vec<MirFunction>,
-        seen_function_names: &mut BTreeSet<String>,
-    ) {
+    for extern_fn in program.extern_functions.values() {
+        if extern_fn.contract_decl.is_none() {
+            continue;
+        }
+        let wrapper_name = extern_contract_wrapper_name(&program.module_name, extern_fn);
+        if seen_function_names.insert(wrapper_name.clone()) {
+            functions.extend(lower_extern_contract_wrapper(
+                program,
+                &wrapper_name,
+                extern_fn,
+                &BTreeMap::new(),
+            ));
+        }
+    }
+    for namespace in reachable_namespaces(program.module_registry.values()) {
         for extern_fn in namespace
             .extern_functions
             .values()
@@ -13051,31 +13021,6 @@ fn push_extern_contract_wrappers(
                 ));
             }
         }
-        for child in namespace
-            .modules
-            .values()
-            .chain(namespace.imported_modules.values())
-        {
-            visit_namespace(program, child, functions, seen_function_names);
-        }
-    }
-
-    for extern_fn in program.extern_functions.values() {
-        if extern_fn.contract_decl.is_none() {
-            continue;
-        }
-        let wrapper_name = extern_contract_wrapper_name(&program.module_name, extern_fn);
-        if seen_function_names.insert(wrapper_name.clone()) {
-            functions.extend(lower_extern_contract_wrapper(
-                program,
-                &wrapper_name,
-                extern_fn,
-                &BTreeMap::new(),
-            ));
-        }
-    }
-    for namespace in program.module_registry.values() {
-        visit_namespace(program, namespace, functions, seen_function_names);
     }
 }
 
@@ -13104,11 +13049,16 @@ fn push_extern_callback_contract_wrappers(
     functions: &mut Vec<MirFunction>,
     top_level: Option<&MirFunction>,
 ) {
-    fn visit<'a>(
-        program: &Program,
-        namespace: &'a ModuleNamespace,
-        externs: &mut BTreeMap<String, &'a crate::sema::ExternFunctionInfo>,
-    ) {
+    let mut externs = BTreeMap::new();
+    for extern_fn in program.extern_functions.values() {
+        externs
+            .entry(extern_contract_wrapper_name(
+                &program.module_name,
+                extern_fn,
+            ))
+            .or_insert(extern_fn);
+    }
+    for namespace in reachable_namespaces(program.module_registry.values()) {
         for extern_fn in namespace
             .extern_functions
             .values()
@@ -13121,25 +13071,6 @@ fn push_extern_callback_contract_wrappers(
                 ))
                 .or_insert(extern_fn);
         }
-        for child in namespace
-            .modules
-            .values()
-            .chain(namespace.imported_modules.values())
-        {
-            visit(program, child, externs);
-        }
-    }
-    let mut externs = BTreeMap::new();
-    for extern_fn in program.extern_functions.values() {
-        externs
-            .entry(extern_contract_wrapper_name(
-                &program.module_name,
-                extern_fn,
-            ))
-            .or_insert(extern_fn);
-    }
-    for namespace in program.module_registry.values() {
-        visit(program, namespace, &mut externs);
     }
 
     let mut wanted = BTreeMap::new();
@@ -13660,22 +13591,10 @@ impl<'a> Lowerer<'a> {
     }
 
     fn find_namespace_in_modules<'b>(
-        modules: &'b BTreeMap<String, ModuleNamespace>,
+        modules: &'b BTreeMap<String, SharedNamespace>,
         path: &str,
     ) -> Option<&'b ModuleNamespace> {
-        for namespace in modules.values() {
-            if namespace.path == path {
-                return Some(namespace);
-            }
-            if let Some(found) = Self::find_namespace_in_modules(&namespace.modules, path) {
-                return Some(found);
-            }
-            if let Some(found) = Self::find_namespace_in_modules(&namespace.imported_modules, path)
-            {
-                return Some(found);
-            }
-        }
-        None
+        reachable_namespaces(modules.values()).find(|namespace| namespace.path == path)
     }
 
     fn new(
@@ -14240,7 +14159,10 @@ impl<'a> Lowerer<'a> {
         if self.module_name == self.program.module_name {
             None
         } else {
-            self.program.module_registry.get(self.module_name)
+            self.program
+                .module_registry
+                .get(self.module_name)
+                .map(|namespace| &**namespace)
         }
     }
 
@@ -15160,7 +15082,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn find_class_in_modules<'b>(
-        modules: &'b BTreeMap<String, ModuleNamespace>,
+        modules: &'b BTreeMap<String, SharedNamespace>,
         name: &str,
         found: &mut Option<&'b crate::sema::ClassInfo>,
         ambiguous: &mut bool,
@@ -15182,7 +15104,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn find_enum_in_modules<'b>(
-        modules: &'b BTreeMap<String, ModuleNamespace>,
+        modules: &'b BTreeMap<String, SharedNamespace>,
         name: &str,
         found: &mut Option<&'b crate::sema::EnumInfo>,
         ambiguous: &mut bool,

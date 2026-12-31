@@ -448,3 +448,18 @@ fn bmp_and_gif_frames_work_through_host_functions() {
         .contains("requires a frame limit from 1 to"));
     }
 }
+
+#[test]
+fn a_resize_within_an_allowance_counts_its_work_before_it_starts() {
+    let resize = |allowance| {
+        crate::builtin_limit::with_allowance(allowance, || {
+            call("image::__aura_resize", bytes(&PIXELS), &[3, 2, 3, 6, 4, 0])
+        })
+    };
+    let free = call("image::__aura_resize", bytes(&PIXELS), &[3, 2, 3, 6, 4, 0]);
+    assert_eq!(
+        byte_list(&resize(1 << 20).expect("the work fits")),
+        byte_list(&free.expect("resizes"))
+    );
+    assert!(resize(100).is_err());
+}

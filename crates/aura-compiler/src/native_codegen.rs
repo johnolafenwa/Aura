@@ -2622,15 +2622,7 @@ impl<'a> NativeCodegen<'a> {
             builder.seal_block(ready);
             blocks.insert(function.entry.clone(), ready);
         }
-        let mut function_refs = HashMap::new();
-        // Sorted, so each function declares its callees in the same order in
-        // every build.
-        let mut functions = self.functions.iter().collect::<Vec<_>>();
-        functions.sort_by(|left, right| left.0.cmp(right.0));
-        for (name, func_id) in functions {
-            let func_ref = builder.import_function(*func_id);
-            function_refs.insert(name.clone(), func_ref);
-        }
+        let mut function_refs = CalleeRefs::new(&self.functions);
         // The calls a deferred record waits past: the frame stack's own,
         // retains and releases, which change counts in the task's ledger
         // and free values but never fail or yield (a frameless leaf makes
@@ -2656,19 +2648,11 @@ impl<'a> NativeCodegen<'a> {
                             ..
                         },
                     ..
-                } if self.frame_free_callees.contains(name) => function_refs.get(name).copied(),
+                } if self.frame_free_callees.contains(name) => function_refs.get(name, builder),
                 _ => None,
             })
             .collect::<Vec<_>>();
-        // A chain body's caller lends it the link its trap paths read.
-        let mut chain_refs = HashMap::new();
-        let mut chain_twins = self.chain_twins.iter().collect::<Vec<_>>();
-        chain_twins.sort_by(|left, right| left.0.cmp(right.0));
-        for (name, func_id) in chain_twins {
-            let func_ref = builder.import_function(*func_id);
-            free_callees.push(func_ref);
-            chain_refs.insert(name.clone(), func_ref);
-        }
+        let chain_refs = CalleeRefs::new(&self.chain_twins);
         free_callees.sort_by_key(|callee| callee.0);
         free_callees.dedup();
         frame_free.extend(free_callees);
@@ -2740,18 +2724,8 @@ impl<'a> NativeCodegen<'a> {
             }
         }
 
-        let mut recovery_refs = HashMap::new();
-        let mut functions = self.recovery_functions.iter().collect::<Vec<_>>();
-        functions.sort_by_key(|(name, _)| *name);
-        for (name, id) in functions {
-            recovery_refs.insert(name.clone(), builder.import_function(*id));
-        }
-        let mut result_twin_refs = HashMap::new();
-        let mut twins = self.result_twins.iter().collect::<Vec<_>>();
-        twins.sort_by(|left, right| left.0.cmp(right.0));
-        for (name, func_id) in twins {
-            result_twin_refs.insert(name.clone(), builder.import_function(*func_id));
-        }
+        let recovery_refs = CalleeRefs::new(&self.recovery_functions);
+        let result_twin_refs = CalleeRefs::new(&self.result_twins);
         let mut view_twin_refs = HashMap::new();
         let mut twins = self.view_twins.iter().collect::<Vec<_>>();
         twins.sort_by(|left, right| left.0.cmp(right.0));
@@ -2771,19 +2745,8 @@ impl<'a> NativeCodegen<'a> {
                 .is_some_and(|twin| twin.result == Some(func_id)))
         .then(|| result_slots::TwinShape::of(&function.return_type, &self.classes))
         .flatten();
-        let mut sinkless_refs = HashMap::new();
-        let mut sinkless_functions = self.sinkless_functions.iter().collect::<Vec<_>>();
-        sinkless_functions.sort_by(|left, right| left.0.cmp(right.0));
-        for (name, func_id) in sinkless_functions {
-            sinkless_refs.insert(name.clone(), builder.import_function(*func_id));
-        }
-        let mut function_thunk_refs = HashMap::new();
-        let mut function_thunks = self.function_thunks.iter().collect::<Vec<_>>();
-        function_thunks.sort_by(|left, right| left.0.cmp(right.0));
-        for (name, func_id) in function_thunks {
-            let func_ref = builder.import_function(*func_id);
-            function_thunk_refs.insert(name.clone(), func_ref);
-        }
+        let sinkless_refs = CalleeRefs::new(&self.sinkless_functions);
+        let function_thunk_refs = CalleeRefs::new(&self.function_thunks);
         let mut callback_refs = HashMap::new();
         for (key, (entry_id, _)) in &self.callback_thunks {
             callback_refs.insert(key.clone(), builder.import_function(*entry_id));
@@ -5685,6 +5648,37 @@ mod class_drop;
 #[path = "native_codegen_payload_shares.rs"]
 mod payload_shares;
 
+/// The functions of one kind a function can call, by name. A function
+/// declares a callee at its first use. Declaring the whole program in every
+/// function would make the time to build grow with the square of its size.
+struct CalleeRefs<'a> {
+    handles: &'a HashMap<String, FuncHandle>,
+    refs: HashMap<FuncHandle, FuncRef>,
+}
+
+impl<'a> CalleeRefs<'a> {
+    fn new(handles: &'a HashMap<String, FuncHandle>) -> Self {
+        Self {
+            handles,
+            refs: HashMap::new(),
+        }
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.handles.contains_key(name)
+    }
+
+    fn get(&mut self, name: &str, builder: &mut dyn FunctionBackend) -> Option<FuncRef> {
+        let handle = *self.handles.get(name)?;
+        Some(
+            *self
+                .refs
+                .entry(handle)
+                .or_insert_with(|| builder.import_function(handle)),
+        )
+    }
+}
+
 struct FunctionCompiler<'a> {
     debugged: bool,
     /// See [`NativeCodegen::dev`].
@@ -5706,10 +5700,10 @@ struct FunctionCompiler<'a> {
     variables: HashMap<String, Vec<Var>>,
     variable_types: HashMap<String, DirectType>,
     next_variable_index: usize,
-    function_refs: HashMap<String, FuncRef>,
+    function_refs: CalleeRefs<'a>,
     /// The bodies without write-through sinks, which a call with
     /// no write-through sink to hand over calls.
-    sinkless_refs: HashMap<String, FuncRef>,
+    sinkless_refs: CalleeRefs<'a>,
     /// The `mut` call slots of each function that it never changes.
     quiet_sinks: &'a HashMap<String, HashSet<usize>>,
     /// See `untagged_args`.
@@ -5718,7 +5712,7 @@ struct FunctionCompiler<'a> {
     /// already holds, which publishes nothing (see `quiet_sinks`).
     unpublished_store: bool,
     /// The twin of each function that has one (see `result_slots`).
-    result_twin_refs: HashMap<String, FuncRef>,
+    result_twin_refs: CalleeRefs<'a>,
     /// The payload types of the `Result` this body returns as words, when
     /// it is a twin.
     result_twin_body: Option<result_slots::TwinShape>,
@@ -5783,9 +5777,9 @@ struct FunctionCompiler<'a> {
     /// The parts of each of them this body kept for the f-string that
     /// takes it, until that one pushes them.
     spliced_formats: HashMap<String, Vec<str_slots::ViewArgument>>,
-    recovery_refs: HashMap<String, FuncRef>,
+    recovery_refs: CalleeRefs<'a>,
     checked_scalar_body: Option<FuncHandle>,
-    function_thunk_refs: HashMap<String, FuncRef>,
+    function_thunk_refs: CalleeRefs<'a>,
     /// The entry code of each callback the module passes to C.
     callback_refs: HashMap<foreign::CallbackKey, FuncRef>,
     cleanup_thunk_refs: HashMap<String, FuncRef>,
@@ -5805,7 +5799,7 @@ struct FunctionCompiler<'a> {
     deferred_descriptor: Option<Val>,
     /// The chain body of each function whose calls lend a caller chain
     /// link, and the link a chain body was lent (see `caller_chains`).
-    chain_refs: HashMap<String, FuncRef>,
+    chain_refs: CalleeRefs<'a>,
     chain_link: Option<Val>,
     /// The source frame of a closure implemented by its forwarded method.
     forwarding_frame: Option<Val>,
@@ -10054,11 +10048,14 @@ impl<'a> FunctionCompiler<'a> {
                         return self.read_frozen_constant(constant, value, target);
                     }
                 }
-                let thunk = *self.function_thunk_refs.get(initializer).ok_or_else(|| {
-                    format!(
+                let thunk = self
+                    .function_thunk_refs
+                    .get(initializer, &mut *self.builder)
+                    .ok_or_else(|| {
+                        format!(
                         "direct backend cannot find module constant initializer `{initializer}`"
                     )
-                })?;
+                    })?;
                 let thunk_ptr = self.builder.func_addr(types::I64, thunk);
                 // Lowering records every constant it reads.
                 let ty = match self
@@ -13633,9 +13630,9 @@ impl<'a> FunctionCompiler<'a> {
         args: &[MirArg],
         type_args: &BTreeMap<String, Type>,
     ) -> std::result::Result<ValueRef, String> {
-        let func_ref = *self
+        let func_ref = self
             .function_refs
-            .get(name)
+            .get(name, &mut *self.builder)
             .ok_or(format!("direct backend does not know function `{}`", name))?;
         if self.compile_refill(name, args)? {
             return Ok(unit_value(&mut *self.builder));
@@ -20626,7 +20623,7 @@ impl<'a> FunctionCompiler<'a> {
         } else {
             payload.values
         };
-        let Some(function) = self.function_refs.get(&function_name).copied() else {
+        let Some(function) = self.function_refs.get(&function_name, &mut *self.builder) else {
             return Err(format!(
                 "direct backend does not know From function `{function_name}`"
             ));
@@ -20812,14 +20809,17 @@ impl<'a> FunctionCompiler<'a> {
     /// when the call hands no sink over and the function has one, and
     /// `framed` otherwise.
     fn sinkless_callee(
-        &self,
+        &mut self,
         name: &str,
         framed: FuncRef,
         sinks: &(Option<Val>, Vec<Val>),
     ) -> FuncRef {
-        match (sinks.0, self.sinkless_refs.get(name)) {
-            (None, Some(leaf)) => *leaf,
-            _ => framed,
+        match sinks.0 {
+            None => self
+                .sinkless_refs
+                .get(name, &mut *self.builder)
+                .unwrap_or(framed),
+            Some(_) => framed,
         }
     }
 
@@ -21533,12 +21533,15 @@ impl<'a> FunctionCompiler<'a> {
                 "direct backend does not yet support temporary mutable receiver method `{function}`"
             ));
         }
-        let func_ref = *self.function_refs.get(&method_function_name).ok_or({
-            format!(
-                "direct backend does not know function `{}`",
-                method_function_name
-            )
-        })?;
+        let func_ref = self
+            .function_refs
+            .get(&method_function_name, &mut *self.builder)
+            .ok_or({
+                format!(
+                    "direct backend does not know function `{}`",
+                    method_function_name
+                )
+            })?;
         let expected = self
             .function_param_types
             .get(&method_function_name)
@@ -24807,8 +24810,7 @@ impl<'a> FunctionCompiler<'a> {
         };
         let checked_body = self
             .recovery_refs
-            .get(name)
-            .copied()
+            .get(name, &mut *self.builder)
             .filter(|_| success_slot.is_some());
         if !cfg!(unix) && checked_body.is_none() {
             return Ok(None);
@@ -24816,7 +24818,7 @@ impl<'a> FunctionCompiler<'a> {
         let DirectType::Opaque(result_type) = target else {
             return Ok(None);
         };
-        let Some(func_ref) = self.function_refs.get(name.as_str()).copied() else {
+        let Some(func_ref) = self.function_refs.get(name.as_str(), &mut *self.builder) else {
             return Ok(None);
         };
         let expected = self

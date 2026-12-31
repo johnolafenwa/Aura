@@ -38,7 +38,10 @@ mod property_reads;
 mod property_reads_tests;
 mod property_setters;
 mod resolve;
-use resolve::{find_namespace_in_modules, reject_reserved_type_name, validate_type_params};
+use resolve::{
+    find_namespace_in_modules, find_registered_namespace, reject_reserved_type_name,
+    validate_type_params,
+};
 mod trait_objects;
 pub(crate) use trait_objects::dyn_call_obstacle;
 mod traits;
@@ -87,6 +90,9 @@ mod module_state_tests;
 pub use module_state::StateImage;
 pub(crate) use program::check_with_profile;
 mod program;
+mod shared_namespace;
+pub use shared_namespace::SharedNamespace;
+pub(crate) use shared_namespace::{reachable_from, reachable_namespaces};
 mod std_derive;
 mod tensor_derive;
 #[cfg(test)]
@@ -1918,8 +1924,8 @@ struct FunctionChecker<'a> {
     opaque_handles: &'a BTreeMap<String, OpaqueHandleInfo>,
     traits: &'a BTreeMap<String, TraitInfo>,
     trait_impls: &'a [TraitImplInfo],
-    imported_modules: &'a BTreeMap<String, ModuleNamespace>,
-    module_registry: &'a BTreeMap<String, ModuleNamespace>,
+    imported_modules: &'a BTreeMap<String, SharedNamespace>,
+    module_registry: &'a BTreeMap<String, SharedNamespace>,
     current_return_type: Option<Type>,
     type_params: BTreeMap<String, ()>,
     type_param_bounds: BTreeMap<String, Vec<TraitBound>>,
@@ -3191,8 +3197,8 @@ impl<'a> FunctionChecker<'a> {
         constants: &'a BTreeMap<String, ConstantInfo>,
         traits: &'a BTreeMap<String, TraitInfo>,
         trait_impls: &'a [TraitImplInfo],
-        imported_modules: &'a BTreeMap<String, ModuleNamespace>,
-        module_registry: &'a BTreeMap<String, ModuleNamespace>,
+        imported_modules: &'a BTreeMap<String, SharedNamespace>,
+        module_registry: &'a BTreeMap<String, SharedNamespace>,
     ) -> Self {
         static EMPTY_EXTERN_FUNCTIONS: std::sync::OnceLock<BTreeMap<String, ExternFunctionInfo>> =
             std::sync::OnceLock::new();
@@ -14507,6 +14513,7 @@ impl<'a> FunctionChecker<'a> {
                         ExprKind::Name(binding) if binding.contains('#') => self
                             .imported_modules
                             .get(binding)
+                            .map(|namespace| &**namespace)
                             .or_else(|| self.module_namespace(module_path)),
                         _ => self.module_namespace(module_path),
                     }

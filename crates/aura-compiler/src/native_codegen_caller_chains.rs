@@ -176,12 +176,14 @@ impl FunctionCompiler<'_> {
         framed: FuncRef,
         args: &mut Vec<Val>,
     ) -> FuncRef {
-        let Some(chained) = self.chain_refs.get(name).copied() else {
+        let Some(chained) = self.chain_refs.get(name, &mut *self.builder) else {
             return framed;
         };
-        if self.function_refs.get(name) != Some(&framed) {
+        if self.function_refs.get(name, &mut *self.builder) != Some(framed) {
             return framed;
         }
+        // The caller lends the chain body the link its trap paths read.
+        self.builder.call_without_frame(chained);
         let deferred = self.deferred_frame.zip(self.deferred_descriptor);
         let (descriptor, next) = match (self.frameless_descriptor, deferred) {
             (Some(descriptor), _) => {

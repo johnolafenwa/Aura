@@ -77,7 +77,8 @@ fn analysis_resolves_canonical_enums_from_the_module_registry() {
             all_enums: remote.enums,
             all_traits: Default::default(),
             imported_modules: Default::default(),
-        },
+        }
+        .into(),
     );
     program
         .enums
@@ -3875,7 +3876,8 @@ fn analysis_completion_and_inference_helpers_cover_builtin_collection_and_enum_s
             all_enums: Default::default(),
             all_traits: Default::default(),
             imported_modules: Default::default(),
-        },
+        }
+        .into(),
     );
     program.imported_modules.insert(
         "pkg".to_string(),
@@ -3895,7 +3897,7 @@ fn analysis_completion_and_inference_helpers_cover_builtin_collection_and_enum_s
             comprehensions: Default::default(),
             modules: std::collections::BTreeMap::from([(
                 "tools".to_string(),
-                tools_namespace.clone(),
+                tools_namespace.clone().into(),
             )]),
             functions: Default::default(),
             extern_functions: Default::default(),
@@ -3911,7 +3913,8 @@ fn analysis_completion_and_inference_helpers_cover_builtin_collection_and_enum_s
             all_enums: Default::default(),
             all_traits: Default::default(),
             imported_modules: Default::default(),
-        },
+        }
+        .into(),
     );
     let builder = AnalysisBuilder::new(&source, &program, Vec::new());
     assert!(builder.complete(100, 0, Some('.')).unwrap().is_empty());
@@ -4879,7 +4882,8 @@ fn analysis_import_and_match_resolution_helpers_cover_fallbacks() {
                     all_enums: Default::default(),
                     all_traits: Default::default(),
                     imported_modules: Default::default(),
-                },
+                }
+                .into(),
             )]),
             functions: Default::default(),
             extern_functions: Default::default(),
@@ -4895,7 +4899,8 @@ fn analysis_import_and_match_resolution_helpers_cover_fallbacks() {
             all_enums: Default::default(),
             all_traits: Default::default(),
             imported_modules: Default::default(),
-        },
+        }
+        .into(),
     );
 
     let builder = AnalysisBuilder::new(&source, &program, Vec::new());
@@ -5125,7 +5130,7 @@ fn analysis_completion_helpers_cover_top_level_module_and_enum_surfaces() {
             comprehensions: Default::default(),
             modules: std::collections::BTreeMap::from([(
                 "tools".to_string(),
-                tools_namespace.clone(),
+                tools_namespace.clone().into(),
             )]),
             functions: Default::default(),
             extern_functions: Default::default(),
@@ -5141,7 +5146,8 @@ fn analysis_completion_helpers_cover_top_level_module_and_enum_surfaces() {
             all_enums: Default::default(),
             all_traits: Default::default(),
             imported_modules: Default::default(),
-        },
+        }
+        .into(),
     );
 
     let builder = AnalysisBuilder::new(&source, &program, Vec::new());

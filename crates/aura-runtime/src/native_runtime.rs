@@ -32465,6 +32465,9 @@ pub extern "C-unwind" fn aura_direct_fail_integer_overflow(
 }
 
 #[cfg(test)]
+#[path = "native_entry_points_tests.rs"]
+mod entry_points_tests;
+#[cfg(test)]
 #[path = "native_plain_records_tests.rs"]
 mod plain_records_tests;
 #[cfg(test)]

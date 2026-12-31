@@ -1,9 +1,9 @@
 //! Structural Copy, clone, equality, task observation, and Transfer queries.
 
 use super::{
-    find_namespace_in_modules, integer_type_bounds_impl, substitute_type,
+    find_namespace_in_modules, integer_type_bounds_impl, reachable_namespaces, substitute_type,
     substitutions_from_decl_type_args, BTreeMap, BTreeSet, ClassInfo, ClosureCaptureMode, EnumInfo,
-    FunctionChecker, IntegerBounds, ModuleNamespace, Type,
+    FunctionChecker, IntegerBounds, SharedNamespace, Type,
 };
 
 #[derive(Clone, Debug)]
@@ -53,8 +53,8 @@ pub(super) fn type_is_copy_in_context_with_modules(
     ty: &Type,
     classes: &BTreeMap<String, ClassInfo>,
     enums: &BTreeMap<String, EnumInfo>,
-    imported_modules: &BTreeMap<String, ModuleNamespace>,
-    module_registry: &BTreeMap<String, ModuleNamespace>,
+    imported_modules: &BTreeMap<String, SharedNamespace>,
+    module_registry: &BTreeMap<String, SharedNamespace>,
 ) -> bool {
     type_is_copy_in_context_inner(
         ty,
@@ -87,8 +87,8 @@ pub(super) fn rng_clone_safety_in_context_with_modules(
     ty: &Type,
     classes: &BTreeMap<String, ClassInfo>,
     enums: &BTreeMap<String, EnumInfo>,
-    imported_modules: &BTreeMap<String, ModuleNamespace>,
-    module_registry: &BTreeMap<String, ModuleNamespace>,
+    imported_modules: &BTreeMap<String, SharedNamespace>,
+    module_registry: &BTreeMap<String, SharedNamespace>,
 ) -> RngCloneSafety {
     rng_clone_safety_in_context_inner(
         ty,
@@ -104,8 +104,8 @@ pub(super) fn rng_clone_safety_in_context_inner(
     ty: &Type,
     classes: &BTreeMap<String, ClassInfo>,
     enums: &BTreeMap<String, EnumInfo>,
-    imported_modules: &BTreeMap<String, ModuleNamespace>,
-    module_registry: &BTreeMap<String, ModuleNamespace>,
+    imported_modules: &BTreeMap<String, SharedNamespace>,
+    module_registry: &BTreeMap<String, SharedNamespace>,
     visiting: &mut BTreeSet<String>,
 ) -> RngCloneSafety {
     // The type behind a trait object is not known, so no copy of it is
@@ -279,8 +279,8 @@ pub(super) fn rng_clone_obligation_params_in_context_with_modules(
     ty: &Type,
     classes: &BTreeMap<String, ClassInfo>,
     enums: &BTreeMap<String, EnumInfo>,
-    imported_modules: &BTreeMap<String, ModuleNamespace>,
-    module_registry: &BTreeMap<String, ModuleNamespace>,
+    imported_modules: &BTreeMap<String, SharedNamespace>,
+    module_registry: &BTreeMap<String, SharedNamespace>,
 ) -> BTreeSet<String> {
     let mut params = BTreeSet::new();
     collect_rng_clone_obligation_params_in_context_inner(
@@ -299,8 +299,8 @@ pub(super) fn collect_rng_clone_obligation_params_from_args(
     args: &[Type],
     classes: &BTreeMap<String, ClassInfo>,
     enums: &BTreeMap<String, EnumInfo>,
-    imported_modules: &BTreeMap<String, ModuleNamespace>,
-    module_registry: &BTreeMap<String, ModuleNamespace>,
+    imported_modules: &BTreeMap<String, SharedNamespace>,
+    module_registry: &BTreeMap<String, SharedNamespace>,
     visiting: &mut BTreeSet<String>,
     params: &mut BTreeSet<String>,
 ) {
@@ -321,8 +321,8 @@ pub(super) fn collect_rng_clone_obligation_params_in_context_inner(
     ty: &Type,
     classes: &BTreeMap<String, ClassInfo>,
     enums: &BTreeMap<String, EnumInfo>,
-    imported_modules: &BTreeMap<String, ModuleNamespace>,
-    module_registry: &BTreeMap<String, ModuleNamespace>,
+    imported_modules: &BTreeMap<String, SharedNamespace>,
+    module_registry: &BTreeMap<String, SharedNamespace>,
     visiting: &mut BTreeSet<String>,
     params: &mut BTreeSet<String>,
 ) {
@@ -482,12 +482,13 @@ pub(super) fn collect_rng_clone_obligation_params_in_context_inner(
 
 pub(super) fn copy_class_info_from_modules<'a>(
     name: &str,
-    imported_modules: &'a BTreeMap<String, ModuleNamespace>,
-    module_registry: &'a BTreeMap<String, ModuleNamespace>,
+    imported_modules: &'a BTreeMap<String, SharedNamespace>,
+    module_registry: &'a BTreeMap<String, SharedNamespace>,
 ) -> Option<&'a ClassInfo> {
     if let Some((module_path, item_name)) = name.rsplit_once('.') {
         let namespace = module_registry
             .get(module_path)
+            .map(|namespace| &**namespace)
             .or_else(|| find_namespace_in_modules(imported_modules, module_path))?;
         return namespace
             .classes
@@ -502,12 +503,12 @@ pub(super) fn copy_class_info_from_modules<'a>(
 }
 
 pub(super) fn find_copy_class_in_modules<'a>(
-    modules: &'a BTreeMap<String, ModuleNamespace>,
+    modules: &'a BTreeMap<String, SharedNamespace>,
     name: &str,
     found: &mut Option<&'a ClassInfo>,
     ambiguous: &mut bool,
 ) {
-    for namespace in modules.values() {
+    for namespace in reachable_namespaces(modules.values()) {
         if let Some(candidate) = namespace
             .classes
             .get(name)
@@ -524,19 +525,18 @@ pub(super) fn find_copy_class_in_modules<'a>(
                 Some(_) => {}
             }
         }
-        find_copy_class_in_modules(&namespace.modules, name, found, ambiguous);
-        find_copy_class_in_modules(&namespace.imported_modules, name, found, ambiguous);
     }
 }
 
 pub(super) fn copy_enum_info_from_modules<'a>(
     name: &str,
-    imported_modules: &'a BTreeMap<String, ModuleNamespace>,
-    module_registry: &'a BTreeMap<String, ModuleNamespace>,
+    imported_modules: &'a BTreeMap<String, SharedNamespace>,
+    module_registry: &'a BTreeMap<String, SharedNamespace>,
 ) -> Option<&'a EnumInfo> {
     if let Some((module_path, item_name)) = name.rsplit_once('.') {
         let namespace = module_registry
             .get(module_path)
+            .map(|namespace| &**namespace)
             .or_else(|| find_namespace_in_modules(imported_modules, module_path))?;
         return namespace
             .enums
@@ -551,12 +551,12 @@ pub(super) fn copy_enum_info_from_modules<'a>(
 }
 
 pub(super) fn find_copy_enum_in_modules<'a>(
-    modules: &'a BTreeMap<String, ModuleNamespace>,
+    modules: &'a BTreeMap<String, SharedNamespace>,
     name: &str,
     found: &mut Option<&'a EnumInfo>,
     ambiguous: &mut bool,
 ) {
-    for namespace in modules.values() {
+    for namespace in reachable_namespaces(modules.values()) {
         if let Some(candidate) = namespace
             .enums
             .get(name)
@@ -573,8 +573,6 @@ pub(super) fn find_copy_enum_in_modules<'a>(
                 Some(_) => {}
             }
         }
-        find_copy_enum_in_modules(&namespace.modules, name, found, ambiguous);
-        find_copy_enum_in_modules(&namespace.imported_modules, name, found, ambiguous);
     }
 }
 
@@ -600,8 +598,8 @@ pub(super) fn type_is_copy_in_context_inner(
     ty: &Type,
     classes: &BTreeMap<String, ClassInfo>,
     enums: &BTreeMap<String, EnumInfo>,
-    imported_modules: Option<&BTreeMap<String, ModuleNamespace>>,
-    module_registry: Option<&BTreeMap<String, ModuleNamespace>>,
+    imported_modules: Option<&BTreeMap<String, SharedNamespace>>,
+    module_registry: Option<&BTreeMap<String, SharedNamespace>>,
     visiting: &mut BTreeSet<String>,
 ) -> bool {
     if let Some((element, _)) = ty.as_fixed_array() {
