@@ -50,6 +50,7 @@ fn lent(function: &MirFunction) -> LentElements {
         |place| place.starts_with("%t"),
         |_| false,
         |_| Vec::new(),
+        |_| false,
     )
 }
 
@@ -120,7 +121,7 @@ fn a_released_list_first_gives_its_live_element_a_copy() {
     );
     // Locals that may not hold a lent box are left alone.
     assert!(
-        lent_element_reads(&first, |_| false, |_| false, |_| Vec::new())
+        lent_element_reads(&first, |_| false, |_| false, |_| Vec::new(), |_| false)
             .lists
             .is_empty()
     );
@@ -640,7 +641,7 @@ fn lent_payloads(name: &str) -> (MirFunction, LentElements) {
         .find(|function| function.name == name)
         .expect("the function should exist")
         .clone();
-    let mut found = lent_element_reads(&function, |_| true, |_| false, |_| Vec::new());
+    let mut found = lent_element_reads(&function, |_| true, |_| false, |_| Vec::new(), |_| false);
     lent_payload_reads(
         &function,
         &mut found,
@@ -733,6 +734,7 @@ fn a_payload_takes_a_reference_before_its_scrutinee_is_handed_on() {
         |place| place.starts_with("%t"),
         |_| false,
         |_| Vec::new(),
+        |_| false,
     );
     lent_payload_reads(
         &changed,
@@ -867,7 +869,7 @@ fn key_lent_after(change: impl FnOnce(&mut MirFunction, usize, usize, &str, &str
         })
         .expect("the lookup should begin an entry loan");
     change(&mut function, block, position, &loan, &key);
-    let mut found = lent_element_reads(&function, |_| true, |_| false, |_| Vec::new());
+    let mut found = lent_element_reads(&function, |_| true, |_| false, |_| Vec::new(), |_| false);
     lent_payload_reads(
         &function,
         &mut found,
@@ -1036,7 +1038,8 @@ def main():
             .iter()
             .find(|function| function.name == name)
             .expect("the function should exist");
-        let mut found = lent_element_reads(function, |_| true, |_| false, |_| Vec::new());
+        let mut found =
+            lent_element_reads(function, |_| true, |_| false, |_| Vec::new(), |_| false);
         lent_payload_reads(
             function,
             &mut found,
@@ -1128,6 +1131,7 @@ fn adopted_views(function: &MirFunction) -> (LentElements, Vec<String>) {
         |place| place.starts_with("%t"),
         |_| false,
         |_| Vec::new(),
+        |_| false,
     );
     let views = object_view_candidates(
         function,
@@ -1422,6 +1426,7 @@ fn a_copy_element_only_read_is_lent() {
             |place| place.starts_with("%t"),
             |_| true,
             borrowed,
+            |_| false,
         );
         assert_eq!(found.lists.len(), reads, "{name}: {found:?}");
         assert!(found.promotions.is_empty(), "{found:?}");
@@ -1432,6 +1437,7 @@ fn a_copy_element_only_read_is_lent() {
         |place| place.starts_with("%t"),
         |_| true,
         |_| Vec::new(),
+        |_| false,
     );
     assert!(found.lists.is_empty(), "{found:?}");
 }

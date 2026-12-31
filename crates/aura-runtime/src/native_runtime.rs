@@ -19331,6 +19331,64 @@ fn direct_element_walk_mut<R>(
     }
 }
 
+/// Moves the value an element path reaches out of `value`, or puts
+/// `stored` there, and returns the value the place held.
+///
+/// The fields after the last `[i]` or `[k]` are reached in one step where
+/// the instance around them keeps them in its block. Between a move out and
+/// the store that ends it, such a field is dead bytes, which an edit of the
+/// instance that holds it would read.
+fn direct_element_exchange(
+    value: &mut Value,
+    steps: &[DirectElementPathStep<'_>],
+    selectors: &mut DirectElementSelectors<'_>,
+    stored: Option<Value>,
+) -> std::result::Result<Value, DirectElementPathError> {
+    let after_selections = steps
+        .iter()
+        .rposition(|step| !matches!(step, DirectElementPathStep::Projection(_)))
+        .map_or(0, |last| last + 1);
+    let (selections, fields) = steps.split_at(after_selections);
+    let fields = fields
+        .iter()
+        .map(|step| match step {
+            DirectElementPathStep::Projection(field) => *field,
+            _ => unreachable!("only fields follow the last selection"),
+        })
+        .collect::<Vec<_>>();
+    direct_element_walk_mut(value, selections, selectors, |current, selectors| {
+        selectors.finish()?;
+        exchange_field(current, &fields, stored, selectors.path)
+            .map_err(DirectElementPathError::Path)
+    })?
+}
+
+/// [`direct_element_exchange`] of the value the field path `fields` reaches
+/// inside `value`.
+fn exchange_field(
+    value: &mut Value,
+    fields: &[&str],
+    mut stored: Option<Value>,
+    path: &str,
+) -> std::result::Result<Value, String> {
+    let Some((field, rest)) = fields.split_first() else {
+        return Ok(std::mem::replace(value, stored.unwrap_or(Value::Unit)));
+    };
+    if let Value::Instance(InstanceValue {
+        fields: InstanceFields::Typed(typed),
+        ..
+    }) = value
+    {
+        match typed.exchange_path(fields, stored) {
+            Ok(held) => return held,
+            Err(unused) => stored = unused,
+        }
+        return typed.with_field_mut(field, |value| exchange_field(value, rest, stored, path))?;
+    }
+    let nested = direct_value_at_path_mut(value, &[field], path)?;
+    exchange_field(nested, rest, stored, path)
+}
+
 fn direct_element_selector_words<'s>(
     selectors_ptr: *const i64,
     selector_count: usize,
@@ -19611,10 +19669,7 @@ pub extern "C-unwind" fn aura_direct_element_path_take(
         };
         let result = unsafe {
             value_mut(collection, |value| {
-                direct_element_walk_mut(value, &steps, &mut selectors, |current, selectors| {
-                    selectors.finish()?;
-                    Ok(std::mem::replace(current, Value::Unit))
-                })?
+                direct_element_exchange(value, &steps, &mut selectors, None)
             })
         };
         match result {
@@ -19651,11 +19706,7 @@ pub extern "C-unwind" fn aura_direct_element_path_store(
         let stored = unsafe { consume_owned_value(value) };
         let result = unsafe {
             value_mut(collection, |value| {
-                direct_element_walk_mut(value, &steps, &mut selectors, |current, selectors| {
-                    selectors.finish()?;
-                    *current = stored;
-                    Ok(())
-                })?
+                direct_element_exchange(value, &steps, &mut selectors, Some(stored))
             })
         };
         if let Err(error) = result {

@@ -491,6 +491,9 @@ fn borrowed_views(
                 crate::mir::ownership::callee_borrowed_operands(instruction, |name| kept.get(name))
             },
             &useful_views,
+            // Which locals lend is not known yet. An element slot more than
+            // the caller will have only makes a twin it may not enter.
+            |_| false,
         );
         for instruction in caller.blocks.iter().flat_map(|block| &block.instructions) {
             let Some((callee, args)) = (match instruction {
@@ -1814,12 +1817,15 @@ pub(super) fn integer_formats(
 /// instruction reads through their bytes. `borrowed` gives the operands an
 /// instruction's callee borrows where they lie. The list must stay as it
 /// is while such a local is still to be read: a local the list may change
-/// under (see `elements::lent_element_reads`) keeps its box.
+/// under (see `elements::lent_element_reads`) keeps its box. `lent_part`
+/// says which locals hold a lent element or payload, whose parts a lend
+/// copies.
 pub(super) fn element_slots<'f>(
     function: &'f MirFunction,
     lendable: impl Fn(&str) -> bool,
     borrowed: impl Fn(&'f Instruction) -> Vec<&'f Operand>,
     views: &HashMap<String, Vec<ViewParam>>,
+    lent_part: impl Fn(&str) -> bool,
 ) -> ElementSlots {
     let strs = function
         .local_types
@@ -1836,6 +1842,7 @@ pub(super) fn element_slots<'f>(
         // A `str` is not a Copy type.
         |_| false,
         borrowed,
+        lent_part,
     );
     let mut lists = lent.lists;
     let mut named = lent
