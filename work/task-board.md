@@ -98,6 +98,8 @@ Last updated: 2026-12-31
 - Done: `enumerate` and `zip` without boxes, derived codecs that read a
   document in one pass, and span bounds worked out in place. ADR-0406 to
   ADR-0408. [Work note](2026-12-31-enumerate-json-and-slice-speed.md)
+- Done, second round: `image_resize`, `mark_sweep` and `json_write`.
+  [Work note](2026-12-31-element-fields-and-json-encoding.md)
 - Remaining: CI. Then lists of tuples and searches in a span.
 
 ## Float maths, 128-bit integers and proving float loops (in review)

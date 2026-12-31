@@ -43,8 +43,7 @@ in this file.
   program never reaches. A program that imports `tensor` builds in about half
   the time.
 - `json.encode` of a class or enum with a derived codec writes the document in
-  one pass. Encoding records and writing them as text takes less than half the
-  time.
+  one pass. Encoding records and writing them as text takes about half the time.
 - An inner loop over a list in a class element, such as `for w in
   window.weights`, no longer copies the list at every step.
 - A branch that tests a field through a view of a list element, such as `if
