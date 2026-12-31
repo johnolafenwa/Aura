@@ -3918,6 +3918,7 @@ impl<'a> NativeCodegen<'a> {
             split_part_done: HashSet::new(),
             split_part_locals: HashSet::new(),
             push_entry_loans: element_loans::push_entry_loans(function),
+            field_entry_loans: element_loans::field_entry_loans(function),
             fused_entry_probes,
             pending_try_read: None,
             pending_try_event: None,
@@ -5910,6 +5911,9 @@ struct FunctionCompiler<'a> {
     /// The entry loans that only append scalars to their entry's list (see
     /// `element_loans::push_entry_loans`).
     push_entry_loans: HashSet<String>,
+    /// The element loans the function names only through their fields, with
+    /// the places it names (see `element_loans::field_entry_loans`).
+    field_entry_loans: HashMap<String, HashSet<String>>,
     /// The `contains_key` tests whose entry loan shares their probe, and
     /// the probes those tests made, by loan.
     fused_entry_probes: HashMap<String, element_loans::FusedEntryProbe>,

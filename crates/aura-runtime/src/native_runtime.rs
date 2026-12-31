@@ -20002,6 +20002,32 @@ pub unsafe extern "C-unwind" fn aura_direct_value_slot_set_int64(slot: *mut Valu
     task_runtime_boundary(|| unsafe { *slot = Value::Int(IntegerValue::from_i64(value)) })
 }
 
+/// The block of the instance at a slot [`aura_direct_map_value_slot`]
+/// found, when the instance owns its fields in the layout `access` names,
+/// or null. The block stays where it is while the loan lives, since nothing
+/// else names the map.
+///
+/// # Safety
+///
+/// As for [`aura_direct_value_slot_int64`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_value_slot_class_block(
+    slot: *const Value,
+    access: i64,
+) -> *mut u8 {
+    // A leaf, as an `int64` read of the slot is.
+    // SAFETY: the caller's contract.
+    let Value::Instance(instance) = (unsafe { &*slot }) else {
+        return std::ptr::null_mut();
+    };
+    match instance.fields.typed() {
+        Some(fields) if !fields.is_lent() && i64::from(fields.layout().access()) == access => {
+            fields.data()
+        }
+        _ => std::ptr::null_mut(),
+    }
+}
+
 /// Element `index` of the tuple of scalars at a slot
 /// [`aura_direct_map_value_slot`] found, as generated code takes a scalar
 /// of `kind`.

@@ -417,6 +417,7 @@ runtime_functions! {
     MapProbeSlotInt64 => ("aura_direct_map_probe_slot_int64", [I64, I64, I64], Some(I64)),
     ValueSlotInt64 => ("aura_direct_value_slot_int64", [I64], Some(I64)),
     ValueSlotSetInt64 => ("aura_direct_value_slot_set_int64", [I64, I64], None),
+    ValueSlotClassBlock => ("aura_direct_value_slot_class_block", [I64, I64], Some(I64)),
     ValueSlotTupleWord => ("aura_direct_value_slot_tuple_word", [I64, I64, I64], Some(I64)),
     ValueSlotSetTupleWord => ("aura_direct_value_slot_set_tuple_word", [I64, I64, I64, I64], None),
     TupleWord => ("aura_direct_tuple_word", [I64, I64, I64], Some(I64)),
