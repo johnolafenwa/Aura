@@ -27,7 +27,11 @@ copy class Terms:
 # The chance that a standard normal value is below x (Abramowitz and Stegun 26.2.17).
 def normal_below(x: float64) -> float64:
     k = 1.0 / (1.0 + 0.2316419 * abs(x))
-    series = k * (0.319381530 + k * (-0.356563782 + k * (1.781477937 + k * (-1.821255978 + k * 1.330274429))))
+    series = k * (
+        0.319381530 + k * (
+            -0.356563782 + k * (1.781477937 + k * (-1.821255978 + k * 1.330274429))
+        )
+    )
     tail = series * math.exp(-x * x / 2.0) / math.sqrt(math.tau)
     return 1.0 - tail if x >= 0.0 else tail
 
@@ -91,4 +95,6 @@ def main():
         formula += formula_price(terms)
     terms = Terms(spot=100.0, strike=100.0, rate=0.03, volatility=0.25, years=1.0)
     average = average_price(terms, paths, 50, rng)
-    print(f"option_prices options={options} paths={paths} formula={formula:.4f} average={average:.6f}")
+    print(
+        f"option_prices options={options} paths={paths} formula={formula:.4f} average={average:.6f}"
+    )

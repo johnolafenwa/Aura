@@ -2,8 +2,9 @@
 //! hashbrown. Only the five first places are sorted.
 use hashbrown::HashMap;
 
-const STARTS: [&str; 16] =
-    ["b", "br", "c", "d", "f", "gl", "h", "k", "l", "m", "n", "p", "s", "st", "t", "w"];
+const STARTS: [&str; 16] = [
+    "b", "br", "c", "d", "f", "gl", "h", "k", "l", "m", "n", "p", "s", "st", "t", "w",
+];
 const MIDDLES: [&str; 8] = ["a", "e", "i", "o", "u", "ai", "ee", "ou"];
 
 struct Rng {

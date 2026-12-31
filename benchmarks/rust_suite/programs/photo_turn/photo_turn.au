@@ -83,4 +83,6 @@ def main():
     mut checksum = 0
     for pixel in photo.pixels:
         checksum = (checksum * 31 + (pixel as int64)) % 1000000007
-    print(f"photo_turn width={photo.width} height={photo.height} rounds={rounds} checksum={checksum}")
+    print(
+        f"photo_turn width={photo.width} height={photo.height} rounds={rounds} checksum={checksum}"
+    )

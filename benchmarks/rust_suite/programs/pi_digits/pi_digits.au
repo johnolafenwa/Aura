@@ -8,8 +8,12 @@ def split(low: int64, high: int64) -> (BigInt, BigInt, BigInt):
     if high - low == 1:
         if low == 0:
             return (BigInt.from_int(1), BigInt.from_int(1), BigInt.from_int(13591409))
-        p = BigInt.from_int((6 * low - 5) * (2 * low - 1)) * BigInt.from_int(6 * low - 1)
-        q = BigInt.from_int(low * low) * BigInt.from_int(low) * BigInt.from_int(10939058860032000)
+        p = BigInt.from_int((6 * low - 5) * (2 * low - 1)) * BigInt.from_int(
+            6 * low - 1
+        )
+        q = BigInt.from_int(low * low) * BigInt.from_int(low) * BigInt.from_int(
+            10939058860032000
+        )
         t = p * BigInt.from_int(13591409 + 545140134 * low)
         return (p, q, -t if low % 2 == 1 else t)
     middle = (low + high) // 2
@@ -43,4 +47,6 @@ def main():
     mut counts: list[int64] = [0] * 10
     for digit in text.to_bytes():
         counts[(digit - 48) as int64] += 1
-    print(f"pi_digits digits={digits} last={text[-10:]} counts={','.join([str(count) for count in counts])}")
+    print(
+        f"pi_digits digits={digits} last={text[-10:]} counts={','.join([str(count) for count in counts])}"
+    )

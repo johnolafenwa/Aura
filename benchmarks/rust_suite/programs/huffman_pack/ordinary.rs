@@ -53,8 +53,24 @@ fn find_codes(nodes: &[Tree], at: usize, code: Code, codes: &mut [Code]) {
         Tree::Leaf(byte) => codes[byte as usize] = code,
         Tree::Branch(left, right) => {
             let length = code.length + 1;
-            find_codes(nodes, left, Code { bits: code.bits << 1, length }, codes);
-            find_codes(nodes, right, Code { bits: code.bits << 1 | 1, length }, codes);
+            find_codes(
+                nodes,
+                left,
+                Code {
+                    bits: code.bits << 1,
+                    length,
+                },
+                codes,
+            );
+            find_codes(
+                nodes,
+                right,
+                Code {
+                    bits: code.bits << 1 | 1,
+                    length,
+                },
+                codes,
+            );
         }
     }
 }
@@ -86,7 +102,11 @@ fn unpack(packed: &[u8], nodes: &[Tree], size: usize) -> Vec<u8> {
     for byte in packed {
         for shift in 0..8 {
             if let Tree::Branch(left, right) = nodes[at] {
-                at = if byte >> (7 - shift) & 1 == 1 { right } else { left };
+                at = if byte >> (7 - shift) & 1 == 1 {
+                    right
+                } else {
+                    left
+                };
             }
             if let Tree::Leaf(value) = nodes[at] {
                 out.push(value);

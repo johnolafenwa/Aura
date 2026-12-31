@@ -1,6 +1,7 @@
 //! Suggests a spelling for each mistyped word: the dictionary word the fewest edits away.
-const LETTERS: [char; 16] =
-    ['a', 'e', 'i', 'o', 'u', 'é', 'ö', 'ş', 'n', 'r', 's', 't', 'l', 'd', 'm', 'k'];
+const LETTERS: [char; 16] = [
+    'a', 'e', 'i', 'o', 'u', 'é', 'ö', 'ş', 'n', 'r', 's', 't', 'l', 'd', 'm', 'k',
+];
 
 struct Rng {
     state: i64,
@@ -15,7 +16,9 @@ impl Rng {
 
 fn make_word(rng: &mut Rng) -> Vec<char> {
     let length = 5 + rng.next() % 6;
-    (0..length).map(|_| LETTERS[(rng.next() % 16) as usize]).collect()
+    (0..length)
+        .map(|_| LETTERS[(rng.next() % 16) as usize])
+        .collect()
 }
 
 /// Drops, adds or changes a letter, twice.
@@ -55,7 +58,10 @@ fn main() {
     let queries: usize = std::env::args().nth(2).unwrap().parse().unwrap();
     let mut rng = Rng { state: 137 };
     let spelled: Vec<Vec<char>> = (0..words).map(|_| make_word(&mut rng)).collect();
-    let dictionary: Vec<String> = spelled.iter().map(|letters| letters.iter().collect()).collect();
+    let dictionary: Vec<String> = spelled
+        .iter()
+        .map(|letters| letters.iter().collect())
+        .collect();
     let mut total = 0;
     let mut restored = 0;
     let mut last = String::new();

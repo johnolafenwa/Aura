@@ -127,5 +127,8 @@ fn main() {
         }
     }
     let last = String::from_utf8_lossy(&text[text.len() - 14..]);
-    println!("stock_report rows={count} bytes={bytes} checksum={checksum} last={}", last.trim());
+    println!(
+        "stock_report rows={count} bytes={bytes} checksum={checksum} last={}",
+        last.trim()
+    );
 }

@@ -49,7 +49,13 @@ def make_document(paragraphs: int64, rng: mut Rng) -> Document:
         mut links: list[str] = []
         for _ in range(rng.next() % 3):
             links.append(f"https://example.com/{rng.next() % 1000}")
-        out.append(Paragraph(text=f"Paragraph {id} says something short.", style=rng.next() % 4, links=links))
+        out.append(
+            Paragraph(
+                text=f"Paragraph {id} says something short.",
+                style=rng.next() % 4,
+                links=links,
+            )
+        )
     return Document(title="Notes", paragraphs=out)
 
 
@@ -87,7 +93,10 @@ def main():
             elif action == 7:
                 editor.document.paragraphs[at].style = edit % 4
             elif action == 8:
-                editor.document.paragraphs.insert(at, Paragraph(text=f"New {edit}.", style=0, links=[]))
+                editor.document.paragraphs.insert(
+                    at,
+                    Paragraph(text=f"New {edit}.", style=0, links=[]),
+                )
             else:
                 _ = editor.document.paragraphs.pop(at)
         bytes += editor.document.title.len()
@@ -96,4 +105,6 @@ def main():
             bytes += paragraph.text.byte_len()
             styles += paragraph.style
             links += paragraph.links.len()
-    print(f"undo_history documents={documents} paragraphs={paragraphs} edits={edits} undone={undone} left={left} bytes={bytes} styles={styles} links={links}")
+    print(
+        f"undo_history documents={documents} paragraphs={paragraphs} edits={edits} undone={undone} left={left} bytes={bytes} styles={styles} links={links}"
+    )

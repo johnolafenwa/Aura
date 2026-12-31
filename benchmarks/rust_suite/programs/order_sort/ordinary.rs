@@ -52,7 +52,9 @@ fn main() {
     sums.push(checksum(&orders));
     // Large orders first, then whoever ordered first.
     orders.sort_by(|a, b| {
-        (b.cents / 1000).cmp(&(a.cents / 1000)).then(a.id.cmp(&b.id))
+        (b.cents / 1000)
+            .cmp(&(a.cents / 1000))
+            .then(a.id.cmp(&b.id))
     });
     sums.push(checksum(&orders));
     println!(

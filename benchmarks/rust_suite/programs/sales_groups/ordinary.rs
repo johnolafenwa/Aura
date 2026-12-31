@@ -1,8 +1,9 @@
 //! Groups sales by region and then by product, and finds the middle price of each group.
 use std::collections::HashMap;
 
-const REGIONS: [&str; 8] =
-    ["north", "south", "east", "west", "centre", "coast", "islands", "abroad"];
+const REGIONS: [&str; 8] = [
+    "north", "south", "east", "west", "centre", "coast", "islands", "abroad",
+];
 
 struct Rng {
     state: i64,
@@ -79,5 +80,7 @@ fn main() {
             }
         }
     }
-    println!("sales_groups count={count} groups={number} middles={middles} best={best_name}:{best}");
+    println!(
+        "sales_groups count={count} groups={number} middles={middles} best={best_name}:{best}"
+    );
 }

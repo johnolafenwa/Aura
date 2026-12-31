@@ -57,7 +57,9 @@ fn main() {
     let mut checksum = 0;
     for _ in 0..count {
         let word = words[rng.next() as usize % count];
-        let place = (0..3).fold(0, |place, at| place * 26 + (letter(word, at) - b'a') as usize);
+        let place = (0..3).fold(0, |place, at| {
+            place * 26 + (letter(word, at) - b'a') as usize
+        });
         let (words, found) = known[place].get_or_insert_with(|| {
             let prefix = word >> 104 << 104;
             let mut start = sorted.partition_point(|&word| word < prefix);

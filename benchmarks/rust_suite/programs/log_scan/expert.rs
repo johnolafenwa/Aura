@@ -4,8 +4,14 @@ use hashbrown::HashMap;
 use std::fmt::Write;
 
 const METHODS: [&str; 4] = ["GET", "POST", "PUT", "DELETE"];
-const PATHS: [&str; 6] =
-    ["/", "/login", "/api/users", "/api/orders", "/static/app.js", "/search?q=shoes"];
+const PATHS: [&str; 6] = [
+    "/",
+    "/login",
+    "/api/users",
+    "/api/orders",
+    "/static/app.js",
+    "/search?q=shoes",
+];
 const STATUSES: [i64; 6] = [200, 200, 200, 304, 404, 500];
 
 struct Rng {
@@ -78,7 +84,12 @@ fn parse(line: &[u8]) -> Option<Request<'_>> {
     let path = start.next()?;
     start.next()?;
     let framed = clock.starts_with(b"[") && clock.ends_with(b"]");
-    (dash == b"-" && framed).then_some(Request { path, status, size, time })
+    (dash == b"-" && framed).then_some(Request {
+        path,
+        status,
+        size,
+        time,
+    })
 }
 
 fn main() {
@@ -101,7 +112,10 @@ fn main() {
             *failed.entry(request.path).or_insert(0) += 1;
         }
     }
-    let (path, count) = failed.iter().min_by_key(|(path, count)| (-**count, **path)).unwrap();
+    let (path, count) = failed
+        .iter()
+        .min_by_key(|(path, count)| (-**count, **path))
+        .unwrap();
     println!(
         "log_scan lines={lines} matched={matched} bytes={bytes} slow={slow} worst={}:{count}",
         String::from_utf8_lossy(path)

@@ -50,7 +50,11 @@ struct Lines {
 
 impl Lines {
     fn new() -> Self {
-        Self { rng: Rng { state: 199 }, time: 0, line: Vec::with_capacity(64) }
+        Self {
+            rng: Rng { state: 199 },
+            time: 0,
+            line: Vec::with_capacity(64),
+        }
     }
 
     fn next(&mut self) -> &[u8] {
@@ -58,13 +62,16 @@ impl Lines {
         self.time += self.rng.next() % 3;
         let kind = KINDS[(self.rng.next() % 4) as usize];
         self.line.clear();
-        self.line.extend_from_slice(digits.format(self.time).as_bytes());
+        self.line
+            .extend_from_slice(digits.format(self.time).as_bytes());
         self.line.push(b' ');
-        self.line.extend_from_slice(digits.format(self.rng.next() % 50).as_bytes());
+        self.line
+            .extend_from_slice(digits.format(self.rng.next() % 50).as_bytes());
         self.line.push(b' ');
         self.line.extend_from_slice(kind.as_bytes());
         self.line.push(b' ');
-        self.line.extend_from_slice(digits.format(self.rng.next() % 500).as_bytes());
+        self.line
+            .extend_from_slice(digits.format(self.rng.next() % 500).as_bytes());
         &self.line
     }
 }
@@ -117,7 +124,12 @@ fn main() {
         } else {
             users.push(user);
         }
-        *session = Session { start: time, end: time, spent, events: 1 };
+        *session = Session {
+            start: time,
+            end: time,
+            spent,
+            events: 1,
+        };
     }
     for user in users {
         totals.add(user, &open[user]);

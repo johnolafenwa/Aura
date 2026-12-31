@@ -34,7 +34,12 @@ def transform(values: mut list[Complex], sign: float64):
         j |= bit
         if i < j:
             values.swap(i, j)
-    turns = [Complex.from_polar(1.0, sign * math.tau * k.to_float() / n.to_float()) for k in range(n // 2)]
+    turns = [
+        Complex.from_polar(
+            1.0,
+            sign * math.tau * k.to_float() / n.to_float(),
+        ) for k in range(n // 2)
+    ]
     mut width = 2
     while width <= n:
         half = width // 2
@@ -81,4 +86,6 @@ def main():
         transform(values, 1.0)
         for value in values:
             energy += value.re * value.re / size.to_float()
-    print(f"fft_spectrum size={size} peak={peak} kept={kept} power={power / size.to_float():.6f} energy={energy / size.to_float():.4f}")
+    print(
+        f"fft_spectrum size={size} peak={peak} kept={kept} power={power / size.to_float():.6f} energy={energy / size.to_float():.4f}"
+    )

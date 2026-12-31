@@ -1,9 +1,30 @@
 //! Lays out paragraphs in lines of equal width by spreading the spaces between words.
 const WIDTH: usize = 64;
 const WORDS: [&str; 24] = [
-    "a", "the", "of", "and", "river", "mountain", "quiet", "village", "walked", "under",
-    "bright", "morning", "nobody", "remembered", "lantern", "between", "stories", "old",
-    "extraordinary", "is", "we", "crossing", "bridge", "slowly",
+    "a",
+    "the",
+    "of",
+    "and",
+    "river",
+    "mountain",
+    "quiet",
+    "village",
+    "walked",
+    "under",
+    "bright",
+    "morning",
+    "nobody",
+    "remembered",
+    "lantern",
+    "between",
+    "stories",
+    "old",
+    "extraordinary",
+    "is",
+    "we",
+    "crossing",
+    "bridge",
+    "slowly",
 ];
 
 struct Rng {
@@ -18,7 +39,9 @@ impl Rng {
 }
 
 fn make_paragraph(words: usize, rng: &mut Rng) -> String {
-    let parts: Vec<&str> = (0..words).map(|_| WORDS[(rng.next() % 24) as usize]).collect();
+    let parts: Vec<&str> = (0..words)
+        .map(|_| WORDS[(rng.next() % 24) as usize])
+        .collect();
     parts.join(" ") + "."
 }
 
@@ -64,7 +87,11 @@ fn main() {
         let words = 40 + rng.next() as usize % 160;
         let text = make_paragraph(words, &mut rng);
         for (index, line) in wrap(&text).into_iter().enumerate() {
-            let quoted = if number % 5 == 0 { "> ".to_string() + &line } else { line };
+            let quoted = if number % 5 == 0 {
+                "> ".to_string() + &line
+            } else {
+                line
+            };
             let middle = quoted.as_bytes()[quoted.len() / 2] as usize;
             checksum = (checksum * 31 + middle * (index + 1) + quoted.len()) % 1000000007;
             lines += 1;

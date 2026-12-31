@@ -40,7 +40,12 @@ def parsed(source: own Generator[str]) -> Generator[Event]:
     for line in source:
         match line.split(" "):
             case [time, user, kind, amount]:
-                yield Event(time=to_int(time), user=to_int(user), kind=kind.clone(), amount=to_int(amount))
+                yield Event(
+                    time=to_int(time),
+                    user=to_int(user),
+                    kind=kind.clone(),
+                    amount=to_int(amount),
+                )
             case _:
                 pass
 
@@ -52,7 +57,13 @@ def sessions(source: own Generator[Event]) -> Generator[Session]:
         if event.kind == "ping":
             continue
         spent = event.amount if event.kind == "buy" else 0
-        fresh = Session(user=event.user, start=event.time, end=event.time, spent=spent, events=1)
+        fresh = Session(
+            user=event.user,
+            start=event.time,
+            end=event.time,
+            spent=spent,
+            events=1,
+        )
         match open.get(event.user):
             case Lookup.Found(session):
                 if event.time - session.end > 60:
@@ -88,10 +99,17 @@ def main():
     mut longest = 0
     mut checksum = 0
     stream = sessions(parsed(lines(count)))
-    for score in stream.filter(lambda s: s.events > 1).map(lambda s: (s.spent, s.end - s.start, s.user)):
+    for score in stream.filter(lambda s: s.events > 1).map(
+        lambda s: (s.spent, s.end - s.start, s.user)
+    ):
         kept += 1
         spent += score[0]
         longest = max(longest, score[1])
         checksum = (checksum * 31 + score[0] + score[1] * 7 + score[2]) % 1000000007
-    squares = lines(count).take(count // 2).map(lambda line: line.len()).fold(0, lambda sum, length: sum + length * length)
-    print(f"event_stream count={count} sessions={kept} spent={spent} longest={longest} checksum={checksum} squares={squares}")
+    squares = lines(count).take(count // 2).map(lambda line: line.len()).fold(
+        0,
+        lambda sum, length: sum + length * length,
+    )
+    print(
+        f"event_stream count={count} sessions={kept} spent={spent} longest={longest} checksum={checksum} squares={squares}"
+    )

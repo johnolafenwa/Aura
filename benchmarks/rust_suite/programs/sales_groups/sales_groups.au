@@ -21,11 +21,13 @@ class Sale:
 def make_sales(count: int64, products: int64, rng: mut Rng) -> list[Sale]:
     mut sales: list[Sale] = []
     for _ in range(count):
-        sales.append(Sale(
-            region=REGIONS[rng.next() % 8].clone(),
-            product=f"product {rng.next() % products}",
-            price=100 + rng.next() % 100000,
-        ))
+        sales.append(
+            Sale(
+                region=REGIONS[rng.next() % 8].clone(),
+                product=f"product {rng.next() % products}",
+                price=100 + rng.next() % 100000,
+            )
+        )
     return sales
 
 
@@ -79,4 +81,6 @@ def main():
             if total > best:
                 best = total
                 best_name = f"{region}/{product}"
-    print(f"sales_groups count={count} groups={number} middles={middles} best={best_name}:{best}")
+    print(
+        f"sales_groups count={count} groups={number} middles={middles} best={best_name}:{best}"
+    )

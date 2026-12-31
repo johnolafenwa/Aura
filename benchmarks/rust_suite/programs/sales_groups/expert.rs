@@ -2,8 +2,9 @@
 //! each group first, so that all prices fit in one list.
 use hashbrown::HashMap;
 
-const REGIONS: [&str; 8] =
-    ["north", "south", "east", "west", "centre", "coast", "islands", "abroad"];
+const REGIONS: [&str; 8] = [
+    "north", "south", "east", "west", "centre", "coast", "islands", "abroad",
+];
 
 struct Rng {
     state: i64,
@@ -32,7 +33,11 @@ fn main() {
             let mut product = String::with_capacity(16);
             product.push_str("product ");
             product.push_str(itoa::Buffer::new().format(rng.next() % products));
-            Sale { region, product, price: (100 + rng.next() % 100000) as u32 }
+            Sale {
+                region,
+                product,
+                price: (100 + rng.next() % 100000) as u32,
+            }
         })
         .collect();
 

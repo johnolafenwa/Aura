@@ -2,8 +2,9 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
-const STARTS: [&str; 16] =
-    ["b", "br", "c", "d", "f", "gl", "h", "k", "l", "m", "n", "p", "s", "st", "t", "w"];
+const STARTS: [&str; 16] = [
+    "b", "br", "c", "d", "f", "gl", "h", "k", "l", "m", "n", "p", "s", "st", "t", "w",
+];
 const MIDDLES: [&str; 8] = ["a", "e", "i", "o", "u", "ai", "ee", "ou"];
 
 struct Rng {
@@ -76,8 +77,11 @@ fn main() {
     // By count, and by word where counts are equal.
     ranking.sort();
     ranking.sort_by_key(|(_, count)| Reverse(*count));
-    let top: Vec<String> =
-        ranking.iter().take(5).map(|(word, count)| format!("{word}:{count}")).collect();
+    let top: Vec<String> = ranking
+        .iter()
+        .take(5)
+        .map(|(word, count)| format!("{word}:{count}"))
+        .collect();
     let once = ranking.iter().filter(|(_, count)| *count == 1).count();
     println!(
         "word_counts words={words} bytes={} different={} once={once} top={}",

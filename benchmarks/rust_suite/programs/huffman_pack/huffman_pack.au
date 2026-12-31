@@ -54,8 +54,18 @@ def find_codes(nodes: list[Tree], at: int64, code: Code, codes: mut list[Code]):
     if node.byte >= 0:
         codes[node.byte] = code
         return
-    find_codes(nodes, node.left, Code(bits=code.bits << 1, length=code.length + 1), codes)
-    find_codes(nodes, node.right, Code(bits=code.bits << 1 | 1, length=code.length + 1), codes)
+    find_codes(
+        nodes,
+        node.left,
+        Code(bits=code.bits << 1, length=code.length + 1),
+        codes,
+    )
+    find_codes(
+        nodes,
+        node.right,
+        Code(bits=code.bits << 1 | 1, length=code.length + 1),
+        codes,
+    )
 
 
 def pack(data: list[uint8], codes: list[Code]) -> list[uint8]:
@@ -114,4 +124,6 @@ def main():
     for byte in packed:
         checksum = (checksum * 31 + (byte as int64)) % 1000000007
     longest = max([code.length for code in codes])
-    print(f"huffman_pack size={size} packed={packed.len()} longest={longest} checksum={checksum} same={unpack(packed, nodes, size) == data}")
+    print(
+        f"huffman_pack size={size} packed={packed.len()} longest={longest} checksum={checksum} same={unpack(packed, nodes, size) == data}"
+    )

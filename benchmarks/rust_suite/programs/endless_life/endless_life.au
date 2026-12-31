@@ -59,4 +59,6 @@ def main():
         left = min(left, x)
         right = max(right, x)
         sum += (x * 31 + y) * (x * 31 + y) % 1000003
-    print(f"endless_life size={size} steps={steps} living={living.len()} most={most} from={left} to={right} sum={sum}")
+    print(
+        f"endless_life size={size} steps={steps} living={living.len()} most={most} from={left} to={right} sum={sum}"
+    )

@@ -33,7 +33,12 @@ impl Memory {
         if self.free.is_empty() && self.objects.len() >= limit {
             self.collect();
         }
-        let object = Object { fields: Vec::new(), value, marked: false, alive: true };
+        let object = Object {
+            fields: Vec::new(),
+            value,
+            marked: false,
+            alive: true,
+        };
         match self.free.pop() {
             Some(slot) => {
                 self.objects[slot] = object;

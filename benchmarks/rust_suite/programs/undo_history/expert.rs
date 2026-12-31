@@ -49,7 +49,11 @@ fn main() {
                 links.push(format!("https://example.com/{}", rng.next() % 1000));
             }
             let text = format!("Paragraph {id} says something short.");
-            paragraphs.push(Paragraph { text, style: rng.next() % 4, links });
+            paragraphs.push(Paragraph {
+                text,
+                style: rng.next() % 4,
+                links,
+            });
         }
         history.clear();
         for edit in 0..edits {
@@ -82,10 +86,20 @@ fn main() {
                 }
                 8 => {
                     let text = format!("New {edit}.");
-                    paragraphs.insert(at, Paragraph { text, style: 0, links: Vec::new() });
+                    paragraphs.insert(
+                        at,
+                        Paragraph {
+                            text,
+                            style: 0,
+                            links: Vec::new(),
+                        },
+                    );
                     Undo::Remove { at }
                 }
-                _ => Undo::Insert { at, paragraph: paragraphs.remove(at) },
+                _ => Undo::Insert {
+                    at,
+                    paragraph: paragraphs.remove(at),
+                },
             });
         }
         bytes += "Notes".len();

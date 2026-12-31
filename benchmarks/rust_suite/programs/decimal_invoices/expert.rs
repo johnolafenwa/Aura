@@ -42,5 +42,8 @@ fn main() {
         .iter()
         .map(|&(net, tax)| format!("{}/{}/{}", text(net), text(tax), text(net + tax)))
         .collect();
-    println!("decimal_invoices invoices={invoices} totals={}", parts.join(","));
+    println!(
+        "decimal_invoices invoices={invoices} totals={}",
+        parts.join(",")
+    );
 }

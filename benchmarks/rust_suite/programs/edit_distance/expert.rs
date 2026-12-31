@@ -2,8 +2,9 @@
 //! whole words with bit operations and stops at the best distance so far.
 use rapidfuzz::distance::levenshtein::{Args, BatchComparator};
 
-const LETTERS: [char; 16] =
-    ['a', 'e', 'i', 'o', 'u', 'é', 'ö', 'ş', 'n', 'r', 's', 't', 'l', 'd', 'm', 'k'];
+const LETTERS: [char; 16] = [
+    'a', 'e', 'i', 'o', 'u', 'é', 'ö', 'ş', 'n', 'r', 's', 't', 'l', 'd', 'm', 'k',
+];
 
 struct Rng {
     state: i64,
@@ -39,7 +40,11 @@ fn main() {
     let mut dictionary: Vec<Vec<char>> = Vec::with_capacity(words);
     for _ in 0..words {
         let length = 5 + rng.next() % 6;
-        dictionary.push((0..length).map(|_| LETTERS[(rng.next() % 16) as usize]).collect());
+        dictionary.push(
+            (0..length)
+                .map(|_| LETTERS[(rng.next() % 16) as usize])
+                .collect(),
+        );
     }
     let mut total = 0;
     let mut restored = 0;
@@ -63,7 +68,11 @@ fn main() {
         }
         total += fewest;
         restored += (best == right) as usize;
-        last = typed.iter().chain(&['>']).chain(&dictionary[best]).collect();
+        last = typed
+            .iter()
+            .chain(&['>'])
+            .chain(&dictionary[best])
+            .collect();
     }
     println!("edit_distance words={words} queries={queries} restored={restored} total={total} last={last}");
 }

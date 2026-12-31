@@ -32,7 +32,9 @@ fn update(node: &mut Node) {
 
 /// Splits a tree into the players below `score` and the rest.
 fn split(tree: Tree, score: i64) -> (Tree, Tree) {
-    let Some(mut node) = tree else { return (None, None) };
+    let Some(mut node) = tree else {
+        return (None, None);
+    };
     if node.score < score {
         let (low, high) = split(node.right.take(), score);
         node.right = low;
@@ -86,7 +88,14 @@ fn main() {
         let score = rng.next() % 1000000 * 1000000 + step;
         let (low, high) = split(tree, score);
         let priority = rng.next();
-        let node = Node { score, player: step, priority, size: 1, left: None, right: None };
+        let node = Node {
+            score,
+            player: step,
+            priority,
+            size: 1,
+            left: None,
+            right: None,
+        };
         tree = join(join(low, Some(Box::new(node))), high);
         scores.push(score);
         if step % 3 == 2 {

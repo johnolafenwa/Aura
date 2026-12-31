@@ -22,8 +22,12 @@ fn main() {
     let there = planner.plan_fft_forward(size);
     let back = planner.plan_fft_inverse(size);
     let zero = Complex64::new(0.0, 0.0);
-    let mut scratch =
-        vec![zero; there.get_inplace_scratch_len().max(back.get_inplace_scratch_len())];
+    let mut scratch = vec![
+        zero;
+        there
+            .get_inplace_scratch_len()
+            .max(back.get_inplace_scratch_len())
+    ];
     let tones: Vec<f64> = (0..size)
         .map(|i| {
             let t = i as f64 / size as f64;

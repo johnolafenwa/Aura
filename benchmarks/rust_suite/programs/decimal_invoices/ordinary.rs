@@ -39,8 +39,10 @@ fn add_invoice(totals: &mut Totals, lines: i64, rate: &BigDecimal, rng: &mut Rng
 fn main() {
     let invoices: usize = std::env::args().nth(1).unwrap().parse().unwrap();
     let mut rng = Rng { state: 107 };
-    let rates: Vec<BigDecimal> =
-        ["0.19", "0.07", "0.0825"].iter().map(|text| text.parse().unwrap()).collect();
+    let rates: Vec<BigDecimal> = ["0.19", "0.07", "0.0825"]
+        .iter()
+        .map(|text| text.parse().unwrap())
+        .collect();
     let mut totals: Vec<Totals> = rates
         .iter()
         .map(|_| Totals {
@@ -58,5 +60,8 @@ fn main() {
         .iter()
         .map(|total| format!("{:.2}/{:.2}/{:.2}", total.net, total.tax, total.gross))
         .collect();
-    println!("decimal_invoices invoices={invoices} totals={}", parts.join(","));
+    println!(
+        "decimal_invoices invoices={invoices} totals={}",
+        parts.join(",")
+    );
 }

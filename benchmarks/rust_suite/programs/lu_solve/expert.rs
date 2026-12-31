@@ -87,7 +87,12 @@ fn factor(a: &mut [f64], n: usize) -> Vec<usize> {
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     let mut lanes = [0.0; 8];
     let (a_chunks, b_chunks) = (a.chunks_exact(8), b.chunks_exact(8));
-    let rest: f64 = a_chunks.remainder().iter().zip(b_chunks.remainder()).map(|(x, y)| x * y).sum();
+    let rest: f64 = a_chunks
+        .remainder()
+        .iter()
+        .zip(b_chunks.remainder())
+        .map(|(x, y)| x * y)
+        .sum();
     for (x, y) in a_chunks.zip(b_chunks) {
         for lane in 0..8 {
             lanes[lane] += x[lane] * y[lane];
@@ -111,7 +116,9 @@ fn solve(a: &[f64], order: &[usize], b: &[f64], x: &mut Vec<f64>) {
 fn main() {
     let n: usize = std::env::args().nth(1).unwrap().parse().unwrap();
     let mut rng = Rng { state: 101 };
-    let mut a: Vec<f64> = (0..n * n).map(|_| rng.next() as f64 / 2147483647.0 - 0.5).collect();
+    let mut a: Vec<f64> = (0..n * n)
+        .map(|_| rng.next() as f64 / 2147483647.0 - 0.5)
+        .collect();
     for i in 0..n {
         a[i * n + i] += 4.0;
     }

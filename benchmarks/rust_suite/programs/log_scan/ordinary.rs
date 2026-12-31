@@ -4,8 +4,14 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 
 const METHODS: [&str; 4] = ["GET", "POST", "PUT", "DELETE"];
-const PATHS: [&str; 6] =
-    ["/", "/login", "/api/users", "/api/orders", "/static/app.js", "/search?q=shoes"];
+const PATHS: [&str; 6] = [
+    "/",
+    "/login",
+    "/api/users",
+    "/api/orders",
+    "/static/app.js",
+    "/search?q=shoes",
+];
 const STATUSES: [i64; 6] = [200, 200, 200, 304, 404, 500];
 
 struct Rng {
@@ -58,7 +64,9 @@ fn main() {
     let mut slow = 0;
     let mut bytes = 0;
     for line in log.lines() {
-        let Some(found) = pattern.captures(line) else { continue };
+        let Some(found) = pattern.captures(line) else {
+            continue;
+        };
         matched += 1;
         bytes += found[6].parse::<i64>().unwrap();
         if found[7].parse::<i64>().unwrap() > 2500 {

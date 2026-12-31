@@ -68,6 +68,8 @@ fn main() {
         add_mark(&mut next, width, height, side);
         std::mem::swap(&mut photo, &mut next);
     }
-    let checksum = photo.iter().fold(0, |sum, &pixel| (sum * 31 + pixel as u64) % 1000000007);
+    let checksum = photo
+        .iter()
+        .fold(0, |sum, &pixel| (sum * 31 + pixel as u64) % 1000000007);
     println!("photo_turn width={width} height={height} rounds={rounds} checksum={checksum}");
 }

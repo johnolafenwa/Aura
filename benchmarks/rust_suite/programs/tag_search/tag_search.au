@@ -1,7 +1,18 @@
 # Finds pictures by their tags with sets: all of these, any of those, none of the others.
 import sys
 
-TAGS = ["sea", "city", "snow", "people", "night", "forest", "animal", "food", "sport", "sky"]
+TAGS = [
+    "sea",
+    "city",
+    "snow",
+    "people",
+    "night",
+    "forest",
+    "animal",
+    "food",
+    "sport",
+    "sky",
+]
 
 
 class Rng:
@@ -59,4 +70,6 @@ def main():
         changed = rng.next() % pictures * 7 % 1000003
         index[third].add(changed)
         index[second].discard(changed)
-    print(f"tag_search pictures={pictures} searches={searches} found={found} ids={ids} subsets={subsets}")
+    print(
+        f"tag_search pictures={pictures} searches={searches} found={found} ids={ids} subsets={subsets}"
+    )

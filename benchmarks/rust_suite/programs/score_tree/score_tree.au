@@ -99,7 +99,14 @@ def main():
         # The player's number makes each score different.
         score = rng.next() % 1000000 * 1000000 + step
         low, high = split(tree, score)
-        node = Node(score=score, player=step, priority=rng.next(), size=1, left=None, right=None)
+        node = Node(
+            score=score,
+            player=step,
+            priority=rng.next(),
+            size=1,
+            left=None,
+            right=None,
+        )
         tree = join(join(low, node), high)
         scores.append(score)
         if step % 3 == 2:
@@ -109,4 +116,6 @@ def main():
             tree = join(before, after)
         place = rng.next() % size_of(tree)
         checksum = (checksum * 31 + player_at(tree, place)) % 1000000007
-    print(f"score_tree count={count} left={size_of(tree)} best={player_at(tree, size_of(tree) - 1)} checksum={checksum}")
+    print(
+        f"score_tree count={count} left={size_of(tree)} best={player_at(tree, size_of(tree) - 1)} checksum={checksum}"
+    )

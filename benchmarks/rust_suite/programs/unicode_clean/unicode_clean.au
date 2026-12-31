@@ -58,7 +58,9 @@ def tidy(text: str, tally: mut Tally) -> str:
                 tally.cyrillic += 1
             elif code >= 0x370 and code < 0x400:
                 tally.greek += 1
-            elif (code >= 0x61 and code <= 0x7a) or (code >= 0x41 and code <= 0x5a) or (code >= 0xc0 and code < 0x250):
+            elif (code >= 0x61 and code <= 0x7a) or (code >= 0x41 and code <= 0x5a) or (
+                code >= 0xc0 and code < 0x250
+            ):
                 tally.latin += 1
             out += ch
     return out

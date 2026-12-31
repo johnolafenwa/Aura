@@ -53,4 +53,6 @@ def main():
         weights = weights - turned.matmul(error) * (0.5 / rows.to_float())
     guess = 1.0 / ((x.matmul(weights) * -1.0).exp() + 1.0)
     right = (guess - y).abs().less(0.5).count()
-    print(f"churn_regression rows={rows} rounds={rounds} loss={loss:.9f} right={right} norm={weights.dot(weights):.9f}")
+    print(
+        f"churn_regression rows={rows} rounds={rounds} loss={loss:.9f} right={right} norm={weights.dot(weights):.9f}"
+    )

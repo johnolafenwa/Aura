@@ -114,7 +114,13 @@ fn main() {
         if other != NONE && rng.next() % 64 == 0 {
             fields[1] = other;
         }
-        let slot = memory.allocate(Object { fields, value: step as u32 }, limit);
+        let slot = memory.allocate(
+            Object {
+                fields,
+                value: step as u32,
+            },
+            limit,
+        );
         memory.roots[root] = slot;
         if step % 1000 == 999 {
             for _ in 0..ROOTS / 4 {

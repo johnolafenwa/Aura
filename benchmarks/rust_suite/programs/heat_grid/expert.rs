@@ -23,7 +23,12 @@ fn spread(plate: &[f64], next: &mut [f64], size: usize) {
     for row in 1..size - 1 {
         let line = |row: usize| &plate[row * size..(row + 1) * size];
         let target = &mut next[row * size + 1..(row + 1) * size - 1];
-        spread_row(&line(row - 1)[1..size - 1], line(row), &line(row + 1)[1..size - 1], target);
+        spread_row(
+            &line(row - 1)[1..size - 1],
+            line(row),
+            &line(row + 1)[1..size - 1],
+            target,
+        );
     }
 }
 
@@ -36,7 +41,10 @@ fn main() {
         spread(&plate, &mut next, size);
         spread(&next, &mut plate, size);
     }
-    let change = plate.iter().zip(&next).fold(0.0f64, |most, (a, b)| most.max((a - b).abs()));
+    let change = plate
+        .iter()
+        .zip(&next)
+        .fold(0.0f64, |most, (a, b)| most.max((a - b).abs()));
     println!(
         "heat_grid size={size} steps={steps} change={change:.9} middle={:.9} mean={:.9}",
         plate[size / 4 * size + size / 2],

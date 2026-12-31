@@ -22,7 +22,11 @@ fn make_text(size: usize, rng: &mut Rng) -> String {
             length += part.len();
             parts.push(part);
         } else {
-            parts.push((0..8).map(|_| (b'a' + (rng.next() % 4) as u8) as char).collect());
+            parts.push(
+                (0..8)
+                    .map(|_| (b'a' + (rng.next() % 4) as u8) as char)
+                    .collect(),
+            );
             length += 8;
         }
     }
@@ -36,7 +40,8 @@ fn suffix_order(text: &[u8]) -> Vec<usize> {
     let mut rank: Vec<i64> = text.iter().map(|&byte| byte as i64).collect();
     let mut length = 1;
     loop {
-        order.sort_by_cached_key(|&i| (rank[i], if i + length < n { rank[i + length] } else { -1 }));
+        order
+            .sort_by_cached_key(|&i| (rank[i], if i + length < n { rank[i + length] } else { -1 }));
         let mut next = vec![0; n];
         for at in 1..n {
             let before = order[at - 1];
@@ -70,7 +75,10 @@ fn shared_lengths(text: &[u8], order: &[usize]) -> Vec<usize> {
             continue;
         }
         let other = order[place[start] - 1];
-        while start + length < n && other + length < n && text[start + length] == text[other + length] {
+        while start + length < n
+            && other + length < n
+            && text[start + length] == text[other + length]
+        {
             length += 1;
         }
         shared[place[start]] = length;

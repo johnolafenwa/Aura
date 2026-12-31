@@ -39,8 +39,9 @@ fn transform(values: &mut [Complex64], sign: f64) {
             values.swap(i, j);
         }
     }
-    let turns: Vec<Complex64> =
-        (0..n / 2).map(|k| Complex64::from_polar(1.0, sign * TAU * k as f64 / n as f64)).collect();
+    let turns: Vec<Complex64> = (0..n / 2)
+        .map(|k| Complex64::from_polar(1.0, sign * TAU * k as f64 / n as f64))
+        .collect();
     let mut width = 2;
     while width <= n {
         let half = width / 2;

@@ -100,8 +100,13 @@ def main():
     longest = longest_chain(plan, order)
     mut rebuilt = 0
     for _ in range(5):
-        rebuilt += rebuilt_after(plan, f"package-{count // 2 + rng.next() % (count // 2)}")
+        rebuilt += rebuilt_after(
+            plan,
+            f"package-{count // 2 + rng.next() % (count // 2)}",
+        )
     mut checksum = 0
     for name in order:
         checksum = (checksum * 31 + to_int(name[8:])) % 1000000007
-    print(f"build_order count={count} built={order.len()} longest={longest} rebuilt={rebuilt} last={order[-1]} checksum={checksum}")
+    print(
+        f"build_order count={count} built={order.len()} longest={longest} rebuilt={rebuilt} last={order[-1]} checksum={checksum}"
+    )

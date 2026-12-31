@@ -29,7 +29,12 @@ impl Montgomery {
         }
         let one = n.wrapping_neg() % n;
         let square = (one as u128 * one as u128 % n as u128) as u64;
-        Self { n, inverse, one, square }
+        Self {
+            n,
+            inverse,
+            one,
+            square,
+        }
     }
 
     fn multiply(&self, a: u64, b: u64) -> u64 {
@@ -37,7 +42,11 @@ impl Montgomery {
         let factor = (product as u64).wrapping_mul(self.inverse);
         let high = ((factor as u128 * self.n as u128) >> 64) as u64;
         let (value, borrow) = ((product >> 64) as u64).overflowing_sub(high);
-        if borrow { value.wrapping_add(self.n) } else { value }
+        if borrow {
+            value.wrapping_add(self.n)
+        } else {
+            value
+        }
     }
 
     fn power(&self, base: u64, exponent: u64) -> u64 {

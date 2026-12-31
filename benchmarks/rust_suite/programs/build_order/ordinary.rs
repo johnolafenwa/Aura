@@ -22,7 +22,11 @@ struct Plan {
 }
 
 fn make_plan(count: i64, rng: &mut Rng) -> Plan {
-    let mut plan = Plan { needs: HashMap::new(), users: HashMap::new(), names: Vec::new() };
+    let mut plan = Plan {
+        needs: HashMap::new(),
+        users: HashMap::new(),
+        names: Vec::new(),
+    };
     for id in 0..count {
         let name = format!("package-{id}");
         plan.users.insert(name.clone(), Vec::new());
@@ -110,7 +114,10 @@ fn main() {
     let longest = longest_chain(&plan, &order);
     let mut rebuilt = 0;
     for _ in 0..5 {
-        rebuilt += rebuilt_after(&plan, &format!("package-{}", count / 2 + rng.next() % (count / 2)));
+        rebuilt += rebuilt_after(
+            &plan,
+            &format!("package-{}", count / 2 + rng.next() % (count / 2)),
+        );
     }
     let mut checksum = 0;
     for name in &order {

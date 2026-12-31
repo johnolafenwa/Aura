@@ -5,14 +5,19 @@ import sys
 
 
 # One Runge-Kutta step of the fourth order.
-def step(state: list[float64], dt: float64, slope: def(list[float64]) -> list[float64]) -> list[float64]:
+def step(
+    state: list[float64],
+    dt: float64,
+    slope: def(list[float64]) -> list[float64],
+) -> list[float64]:
     k1 = slope(state)
     k2 = slope(moved(state, k1, dt / 2.0))
     k3 = slope(moved(state, k2, dt / 2.0))
     k4 = slope(moved(state, k3, dt))
     return [
-        state[i] + dt / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i])
-        for i in range(state.len())
+        state[i] + dt / 6.0 * (
+            k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]
+        ) for i in range(state.len())
     ]
 
 
@@ -20,7 +25,12 @@ def moved(state: list[float64], slope: list[float64], dt: float64) -> list[float
     return [state[i] + dt * slope[i] for i in range(state.len())]
 
 
-def solve(start: list[float64], steps: int64, dt: float64, slope: def(list[float64]) -> list[float64]) -> list[float64]:
+def solve(
+    start: list[float64],
+    steps: int64,
+    dt: float64,
+    slope: def(list[float64]) -> list[float64],
+) -> list[float64]:
     mut state = start.copy()
     for _ in range(steps):
         state = step(state, dt, slope)
@@ -49,16 +59,26 @@ def main():
     sigma = 10.0
     rho = 28.0
     beta = 8.0 / 3.0
-    weather = solve([1.0, 1.0, 1.0], min(steps, 10000), 0.001, lambda s: [
-        sigma * (s[1] - s[0]),
-        s[0] * (rho - s[2]) - s[1],
-        s[0] * s[1] - beta * s[2],
-    ])
+    weather = solve(
+        [1.0, 1.0, 1.0],
+        min(steps, 10000),
+        0.001,
+        lambda s: [
+            sigma * (s[1] - s[0]),
+            s[0] * (rho - s[2]) - s[1],
+            s[0] * s[1] - beta * s[2],
+        ],
+    )
     eaten = 0.4
-    animals = solve([10.0, 5.0], steps, 0.001, lambda s: [
-        1.1 * s[0] - eaten * s[0] * s[1],
-        0.1 * s[0] * s[1] - 0.4 * s[1],
-    ])
+    animals = solve(
+        [10.0, 5.0],
+        steps,
+        0.001,
+        lambda s: [
+            1.1 * s[0] - eaten * s[0] * s[1],
+            0.1 * s[0] * s[1] - 0.4 * s[1],
+        ],
+    )
     print(
         f"orbit_solver steps={steps} planet={planet[0]:.6f},{planet[1]:.6f} weather={weather[0]:.4f},{weather[2]:.4f} animals={animals[0]:.6f},{animals[1]:.6f}"
     )

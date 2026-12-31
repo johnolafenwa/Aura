@@ -90,4 +90,6 @@ def main():
         else:
             for start, booking in own room.bookings.range(time, time + 600):
                 busy += booking.end - start
-    print(f"room_bookings requests={requests} booked={booked} cancelled={cancelled} left={room.bookings.len()} gaps={gaps} busy={busy} letters={letters}")
+    print(
+        f"room_bookings requests={requests} booked={booked} cancelled={cancelled} left={room.bookings.len()} gaps={gaps} busy={busy} letters={letters}"
+    )

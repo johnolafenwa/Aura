@@ -72,4 +72,6 @@ def main():
             primes += 1
             largest = max(largest, n)
             digits += n % 10
-    print(f"miller_rabin count={count} primes={primes} largest={largest} digits={digits}")
+    print(
+        f"miller_rabin count={count} primes={primes} largest={largest} digits={digits}"
+    )

@@ -48,9 +48,10 @@ fn formula_prices(rng: &mut Rng, count: usize) -> f64 {
     }
     let [spot, strike, rate, volatility, years] = terms.map(f64x8::from);
     let spread = volatility * years.sqrt();
-    let d1 = ((spot / strike).ln() + (rate + volatility * volatility * splat(0.5)) * years) / spread;
-    let price = spot * normal_below(d1)
-        - strike * (-rate * years).exp() * normal_below(d1 - spread);
+    let d1 =
+        ((spot / strike).ln() + (rate + volatility * volatility * splat(0.5)) * years) / spread;
+    let price =
+        spot * normal_below(d1) - strike * (-rate * years).exp() * normal_below(d1 - spread);
     price.to_array()[..count].iter().sum()
 }
 
@@ -90,5 +91,7 @@ fn main() {
         total += paid.to_array()[..count].iter().sum::<f64>();
     }
     let average = (-rate).exp() * total / paths as f64;
-    println!("option_prices options={options} paths={paths} formula={formula:.4} average={average:.6}");
+    println!(
+        "option_prices options={options} paths={paths} formula={formula:.4} average={average:.6}"
+    );
 }

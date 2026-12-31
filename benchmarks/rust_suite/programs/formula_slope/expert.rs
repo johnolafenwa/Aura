@@ -31,7 +31,11 @@ struct Simple {
 }
 
 fn number(value: i64) -> Simple {
-    Simple { number: Some(value), value: value as f64, size: 1 }
+    Simple {
+        number: Some(value),
+        value: value as f64,
+        size: 1,
+    }
 }
 
 fn sum(a: Simple, b: Simple) -> Simple {
@@ -39,7 +43,11 @@ fn sum(a: Simple, b: Simple) -> Simple {
         (Some(a), Some(b)) => number(a + b),
         (Some(0), _) => b,
         (_, Some(0)) => a,
-        _ => Simple { number: None, value: a.value + b.value, size: 1 + a.size + b.size },
+        _ => Simple {
+            number: None,
+            value: a.value + b.value,
+            size: 1 + a.size + b.size,
+        },
     }
 }
 
@@ -49,7 +57,11 @@ fn product(a: Simple, b: Simple) -> Simple {
         (Some(a), Some(b)) => number(a * b),
         (Some(1), _) => b,
         (_, Some(1)) => a,
-        _ => Simple { number: None, value: a.value * b.value, size: 1 + a.size + b.size },
+        _ => Simple {
+            number: None,
+            value: a.value * b.value,
+            size: 1 + a.size + b.size,
+        },
     }
 }
 
@@ -67,7 +79,11 @@ struct Result {
 fn make_formula(depth: usize, rng: &mut Rng, nodes: &mut Vec<Kind>) -> u32 {
     let kind = rng.next() % 6;
     let node = if depth == 0 || kind == 0 {
-        if rng.next() % 3 == 0 { Kind::Number(rng.next() % 5) } else { Kind::Variable }
+        if rng.next() % 3 == 0 {
+            Kind::Number(rng.next() % 5)
+        } else {
+            Kind::Variable
+        }
     } else {
         let first = make_formula(depth - 1, rng, nodes);
         match kind {
@@ -83,13 +99,20 @@ fn make_formula(depth: usize, rng: &mut Rng, nodes: &mut Vec<Kind>) -> u32 {
 fn work_out(node: Kind, x: f64, done: &[Result]) -> Result {
     let of = |at: u32| done[at as usize];
     match node {
-        Kind::Number(value) => {
-            Result { size: 1, slope_size: 1, simple: number(value), slope: number(0) }
-        }
+        Kind::Number(value) => Result {
+            size: 1,
+            slope_size: 1,
+            simple: number(value),
+            slope: number(0),
+        },
         Kind::Variable => Result {
             size: 1,
             slope_size: 1,
-            simple: Simple { number: None, value: x, size: 1 },
+            simple: Simple {
+                number: None,
+                value: x,
+                size: 1,
+            },
             slope: number(1),
         },
         Kind::Sum(a, b) => Result {
@@ -110,7 +133,11 @@ fn work_out(node: Kind, x: f64, done: &[Result]) -> Result {
         Kind::Sine(a) => {
             let a = of(a);
             let (sine, cosine) = a.simple.value.sin_cos();
-            let wrap = |value| Simple { number: None, value, size: 1 + a.simple.size };
+            let wrap = |value| Simple {
+                number: None,
+                value,
+                size: 1 + a.simple.size,
+            };
             Result {
                 size: 1 + a.size,
                 slope_size: 2 + a.size + a.slope_size,

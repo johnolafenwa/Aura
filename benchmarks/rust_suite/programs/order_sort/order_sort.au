@@ -23,12 +23,14 @@ impl Ord for Order
 def make_orders(count: int64, rng: mut Rng) -> list[Order]:
     mut orders: list[Order] = []
     for id in range(count):
-        orders.append(Order(
-            priority=rng.next() % 5,
-            customer=f"customer-{rng.next() % (count // 10 + 1)}",
-            cents=rng.next() % 1000000,
-            id=id,
-        ))
+        orders.append(
+            Order(
+                priority=rng.next() % 5,
+                customer=f"customer-{rng.next() % (count // 10 + 1)}",
+                cents=rng.next() % 1000000,
+                id=id,
+            )
+        )
     return orders
 
 
@@ -68,4 +70,6 @@ def main():
     sums.append(checksum(orders))
     orders.sort(compare=by_size)
     sums.append(checksum(orders))
-    print(f"order_sort count={count} sums={sums} first={orders[0].customer} cents={orders[0].cents}")
+    print(
+        f"order_sort count={count} sums={sums} first={orders[0].customer} cents={orders[0].cents}"
+    )

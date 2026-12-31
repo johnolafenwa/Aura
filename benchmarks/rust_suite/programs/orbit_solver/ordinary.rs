@@ -38,11 +38,18 @@ fn main() {
     let rho = 28.0;
     let beta = 8.0 / 3.0;
     let weather = solve(&[1.0, 1.0, 1.0], steps.min(10000), 0.001, &|s| {
-        vec![sigma * (s[1] - s[0]), s[0] * (rho - s[2]) - s[1], s[0] * s[1] - beta * s[2]]
+        vec![
+            sigma * (s[1] - s[0]),
+            s[0] * (rho - s[2]) - s[1],
+            s[0] * s[1] - beta * s[2],
+        ]
     });
     let eaten = 0.4;
     let animals = solve(&[10.0, 5.0], steps, 0.001, &|s| {
-        vec![1.1 * s[0] - eaten * s[0] * s[1], 0.1 * s[0] * s[1] - 0.4 * s[1]]
+        vec![
+            1.1 * s[0] - eaten * s[0] * s[1],
+            0.1 * s[0] * s[1] - 0.4 * s[1],
+        ]
     });
     println!(
         "orbit_solver steps={steps} planet={:.6},{:.6} weather={:.4},{:.4} animals={:.6},{:.6}",

@@ -32,9 +32,15 @@ struct Terms {
 /// The chance that a standard normal value is below x (Abramowitz and Stegun 26.2.17).
 fn normal_below(x: f64) -> f64 {
     let k = 1.0 / (1.0 + 0.2316419 * x.abs());
-    let series = k * (0.319381530 + k * (-0.356563782 + k * (1.781477937 + k * (-1.821255978 + k * 1.330274429))));
+    let series = k
+        * (0.319381530
+            + k * (-0.356563782 + k * (1.781477937 + k * (-1.821255978 + k * 1.330274429))));
     let tail = series * (-x * x / 2.0).exp() / TAU.sqrt();
-    if x >= 0.0 { 1.0 - tail } else { tail }
+    if x >= 0.0 {
+        1.0 - tail
+    } else {
+        tail
+    }
 }
 
 fn formula_price(terms: Terms) -> f64 {
@@ -88,7 +94,15 @@ fn main() {
         };
         formula += formula_price(terms);
     }
-    let terms = Terms { spot: 100.0, strike: 100.0, rate: 0.03, volatility: 0.25, years: 1.0 };
+    let terms = Terms {
+        spot: 100.0,
+        strike: 100.0,
+        rate: 0.03,
+        volatility: 0.25,
+        years: 1.0,
+    };
     let average = average_price(terms, paths, 50, &mut rng);
-    println!("option_prices options={options} paths={paths} formula={formula:.4} average={average:.6}");
+    println!(
+        "option_prices options={options} paths={paths} formula={formula:.4} average={average:.6}"
+    );
 }

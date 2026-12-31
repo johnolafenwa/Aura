@@ -21,7 +21,11 @@ struct Ring<const N: usize> {
 }
 
 impl<const N: usize> Ring<N> {
-    const NEW: Self = Self { items: [(0, 0); N], start: 0, end: 0 };
+    const NEW: Self = Self {
+        items: [(0, 0); N],
+        start: 0,
+        end: 0,
+    };
 
     fn get(&self, at: usize) -> (i64, i64) {
         self.items[at % N]

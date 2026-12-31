@@ -15,7 +15,9 @@ class Rng:
 def random_matrix(n: int64, rng: mut Rng) -> list[list[float64]]:
     mut rows: list[list[float64]] = []
     for _ in range(n):
-        rows.append([rng.next().to_float() / 2147483647.0 - 0.5 for _column in range(n)])
+        rows.append(
+            [rng.next().to_float() / 2147483647.0 - 0.5 for _column in range(n)]
+        )
     for i in range(n):
         rows[i][i] += 4.0
     return rows
@@ -44,7 +46,11 @@ def factor(a: mut list[list[float64]]) -> list[int64]:
     return order
 
 
-def solve(a: list[list[float64]], order: list[int64], b: list[float64]) -> list[float64]:
+def solve(
+    a: list[list[float64]],
+    order: list[int64],
+    b: list[float64],
+) -> list[float64]:
     n = a.len()
     mut x = [b[row] for row in order]
     for i in range(n):

@@ -58,7 +58,9 @@ fn main() {
     let requests: i64 = std::env::args().nth(1).unwrap().parse().unwrap();
     let minutes = requests * 8;
     let mut rng = Rng { state: 181 };
-    let mut room = Room { bookings: BTreeMap::new() };
+    let mut room = Room {
+        bookings: BTreeMap::new(),
+    };
     let mut booked = 0;
     let mut cancelled = 0;
     let mut gaps = 0;
@@ -68,11 +70,19 @@ fn main() {
         let time = rng.next() % minutes;
         let action = rng.next() % 10;
         if action < 6 {
-            if room.book(time, time + 10 + rng.next() % 50, format!("guest {request}")) {
+            if room.book(
+                time,
+                time + 10 + rng.next() % 50,
+                format!("guest {request}"),
+            ) {
                 booked += 1;
             }
         } else if action == 6 {
-            let found = room.bookings.range(..=time).next_back().map(|(start, _)| *start);
+            let found = room
+                .bookings
+                .range(..=time)
+                .next_back()
+                .map(|(start, _)| *start);
             if let Some(booking) = found.and_then(|start| room.bookings.remove(&start)) {
                 letters += booking.guest.chars().count();
                 cancelled += 1;

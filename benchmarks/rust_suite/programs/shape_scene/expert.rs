@@ -35,7 +35,13 @@ fn polygon(x: f64, y: f64, sides: i64) -> Shape {
     };
     let mut last = corner(sides - 1);
     let (left, top) = corner(0);
-    let mut shape = Shape { left, top, right: left, bottom: top, area: 0.0 };
+    let mut shape = Shape {
+        left,
+        top,
+        right: left,
+        bottom: top,
+        area: 0.0,
+    };
     for side in 0..sides {
         let point = corner(side);
         shape.left = shape.left.min(point.0);
@@ -60,10 +66,22 @@ fn main() {
         let y = rng.unit() * 1000.0;
         shapes.push(if kind == 0 {
             let r = rng.unit() * 20.0;
-            Shape { left: x - r, top: y - r, right: x + r, bottom: y + r, area: PI * r * r }
+            Shape {
+                left: x - r,
+                top: y - r,
+                right: x + r,
+                bottom: y + r,
+                area: PI * r * r,
+            }
         } else if kind == 1 {
             let (width, height) = (rng.unit() * 40.0, rng.unit() * 40.0);
-            Shape { left: x, top: y, right: x + width, bottom: y + height, area: width * height }
+            Shape {
+                left: x,
+                top: y,
+                right: x + width,
+                bottom: y + height,
+                area: width * height,
+            }
         } else {
             polygon(x, y, 3 + rng.next() % 5)
         });

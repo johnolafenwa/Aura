@@ -45,13 +45,22 @@ fn is_member(order: &Order) -> bool {
 }
 
 fn make_rules(count: usize, rng: &mut Rng) -> Vec<Rule> {
-    let mut rules = vec![Rule { applies: Box::new(is_member), price: percent_off(5) }];
+    let mut rules = vec![Rule {
+        applies: Box::new(is_member),
+        price: percent_off(5),
+    }];
     for i in 0..count {
         let step = rng.next() % 9 + 1;
         if i % 2 == 0 {
-            rules.push(Rule { applies: at_least(step * 10000), price: percent_off(step) });
+            rules.push(Rule {
+                applies: at_least(step * 10000),
+                price: percent_off(step),
+            });
         } else {
-            rules.push(Rule { applies: many_items(step * 2), price: cents_off(step * 25) });
+            rules.push(Rule {
+                applies: many_items(step * 2),
+                price: cents_off(step * 25),
+            });
         }
     }
     rules

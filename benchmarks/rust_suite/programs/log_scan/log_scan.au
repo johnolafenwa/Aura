@@ -3,7 +3,14 @@ import regex
 import sys
 
 METHODS = ["GET", "POST", "PUT", "DELETE"]
-PATHS = ["/", "/login", "/api/users", "/api/orders", "/static/app.js", "/search?q=shoes"]
+PATHS = [
+    "/",
+    "/login",
+    "/api/users",
+    "/api/orders",
+    "/static/app.js",
+    "/search?q=shoes",
+]
 
 
 class Rng:
@@ -21,7 +28,9 @@ def make_log(lines: int64, rng: mut Rng) -> str:
         method = METHODS[rng.next() % 4].clone()
         path = PATHS[rng.next() % 6].clone()
         status = [200, 200, 200, 304, 404, 500][rng.next() % 6]
-        out.append(f"{address} - [{i // 3600 % 24:02}:{i // 60 % 60:02}:{i % 60:02}] \"{method} {path} HTTP/1.1\" {status} {rng.next() % 90000} {rng.next() % 3000}ms")
+        out.append(
+            f"{address} - [{i // 3600 % 24:02}:{i // 60 % 60:02}:{i % 60:02}] \"{method} {path} HTTP/1.1\" {status} {rng.next() % 90000} {rng.next() % 3000}ms"
+        )
         if rng.next() % 20 == 0:
             out.append("-- worker restarted --")
     return "\n".join(out)
@@ -44,7 +53,9 @@ def main():
     mut failed: dict[str, int64] = {}
     mut slow = 0
     mut bytes = 0
-    match regex.compile(r"^(\S+) - \[([\d:]+)\] \"(\w+) (\S+) [^\"]+\" (\d{3}) (\d+) (\d+)ms$"):
+    match regex.compile(
+        r"^(\S+) - \[([\d:]+)\] \"(\w+) (\S+) [^\"]+\" (\d{3}) (\d+) (\d+)ms$"
+    ):
         case Result.Ok(pattern):
             for line in log.lines():
                 found = pattern.captures(line)
@@ -68,6 +79,12 @@ def main():
                             failed[path] = 1
         case Result.Err(error):
             print(f"{error}")
-    mut ranking = sorted(sorted(failed.items()), key=lambda entry: entry[1], reverse=true)
+    mut ranking = sorted(
+        sorted(failed.items()),
+        key=lambda entry: entry[1],
+        reverse=true,
+    )
     worst, most = ranking.pop(0)
-    print(f"log_scan lines={lines} matched={matched} bytes={bytes} slow={slow} worst={worst}:{most}")
+    print(
+        f"log_scan lines={lines} matched={matched} bytes={bytes} slow={slow} worst={worst}:{most}"
+    )

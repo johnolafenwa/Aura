@@ -64,7 +64,12 @@ struct Sessions<I> {
 }
 
 fn sessions<I: Iterator<Item = Event>>(source: I) -> Sessions<I> {
-    Sessions { source, open: HashMap::new(), users: Vec::new(), left: 0 }
+    Sessions {
+        source,
+        open: HashMap::new(),
+        users: Vec::new(),
+        left: 0,
+    }
 }
 
 impl<I: Iterator<Item = Event>> Iterator for Sessions<I> {
@@ -77,7 +82,13 @@ impl<I: Iterator<Item = Event>> Iterator for Sessions<I> {
             }
             let spent = if event.kind == "buy" { event.amount } else { 0 };
             let (user, time) = (event.user, event.time);
-            let fresh = Session { user, start: time, end: time, spent, events: 1 };
+            let fresh = Session {
+                user,
+                start: time,
+                end: time,
+                spent,
+                events: 1,
+            };
             match self.open.get_mut(&user) {
                 Some(session) if time - session.end > 60 => {
                     return Some(std::mem::replace(session, fresh));
@@ -106,7 +117,9 @@ fn main() {
     let mut longest = 0;
     let mut checksum = 0;
     let stream = sessions(parsed(lines(count)));
-    let scores = stream.filter(|s| s.events > 1).map(|s| (s.spent, s.end - s.start, s.user));
+    let scores = stream
+        .filter(|s| s.events > 1)
+        .map(|s| (s.spent, s.end - s.start, s.user));
     for score in scores {
         kept += 1;
         spent += score.0;

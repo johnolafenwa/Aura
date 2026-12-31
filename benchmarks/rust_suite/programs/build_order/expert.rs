@@ -31,7 +31,10 @@ fn main() {
     let mut rng = Rng { state: 223 };
     let mut numbers: HashMap<String, u32> = HashMap::with_capacity(count as usize);
     let mut names: Vec<String> = Vec::with_capacity(count as usize);
-    let mut needs = Links { starts: vec![0], items: Vec::new() };
+    let mut needs = Links {
+        starts: vec![0],
+        items: Vec::new(),
+    };
     let mut other = String::new();
     for id in 0..count {
         let first = needs.items.len();
@@ -51,7 +54,10 @@ fn main() {
         names.push(name);
     }
     let count = count as usize;
-    let mut users = Links { starts: vec![0; count + 1], items: vec![0; needs.items.len()] };
+    let mut users = Links {
+        starts: vec![0; count + 1],
+        items: vec![0; needs.items.len()],
+    };
     for &item in &needs.items {
         users.starts[item as usize + 1] += 1;
     }
@@ -66,7 +72,11 @@ fn main() {
         }
     }
 
-    let mut waiting: Vec<u32> = needs.starts.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let mut waiting: Vec<u32> = needs
+        .starts
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .collect();
     let mut depth = vec![1u32; count];
     // Packages are built in the order in which they enter this list.
     let mut order: Vec<u32> = Vec::with_capacity(count);
@@ -101,7 +111,9 @@ fn main() {
             }
         }
     }
-    let checksum = order.iter().fold(0, |sum, &item| (sum * 31 + item as u64) % 1000000007);
+    let checksum = order
+        .iter()
+        .fold(0, |sum, &item| (sum * 31 + item as u64) % 1000000007);
     println!(
         "build_order count={count} built={} longest={longest} rebuilt={rebuilt} last={} checksum={checksum}",
         order.len(),

@@ -69,7 +69,8 @@ def slope(formula: Formula) -> Formula:
             return Formula.Product(Formula.Cosine(copy_of(inner)), slope(inner))
         case Formula.Cosine(inner):
             return Formula.Product(
-                Formula.Product(Formula.Number(-1), Formula.Sine(copy_of(inner))), slope(inner)
+                Formula.Product(Formula.Number(-1), Formula.Sine(copy_of(inner))),
+                slope(inner),
             )
 
 
@@ -168,4 +169,6 @@ def main():
         x = 0.5 + (rng.next() % 100).to_float() / 200.0
         # Large slopes would drown the small ones.
         total += math.atan(value_at(simple, x))
-    print(f"formula_slope count={count} before={before} after={after} total={total:.6f}")
+    print(
+        f"formula_slope count={count} before={before} after={after} total={total:.6f}"
+    )

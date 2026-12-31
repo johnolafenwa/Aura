@@ -112,4 +112,6 @@ def main():
             checksum = (checksum * 31 + (letter as int64)) % 1000000007
     for at in range(0, count, 2):
         remove(trie, words[at], 0)
-    print(f"word_trie count={count} matches={matches} letters={letters} checksum={checksum} left={trie.words}")
+    print(
+        f"word_trie count={count} matches={matches} letters={letters} checksum={checksum} left={trie.words}"
+    )

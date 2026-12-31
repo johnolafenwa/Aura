@@ -99,7 +99,10 @@ fn main() {
         let action = rng.next() % 10;
         if action < 6 {
             let end = time + 10 + (rng.next() % 50) as usize;
-            if starts.at_most(end - 1).is_none_or(|start| bookings[start].0 as usize <= time) {
+            if starts
+                .at_most(end - 1)
+                .is_none_or(|start| bookings[start].0 as usize <= time)
+            {
                 starts.add(time);
                 bookings[time] = (end as u32, request as u32);
                 booked += 1;

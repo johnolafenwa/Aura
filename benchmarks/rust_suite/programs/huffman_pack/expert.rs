@@ -99,7 +99,11 @@ fn unpack(packed: &[u8], codes: &[Code; 256], nodes: &[(usize, usize)], size: us
             let mut node = 255 + nodes.len();
             while node >= 256 {
                 let bit = padded[at / 8] >> (7 - at % 8) & 1;
-                node = if bit == 1 { nodes[node - 256].1 } else { nodes[node - 256].0 };
+                node = if bit == 1 {
+                    nodes[node - 256].1
+                } else {
+                    nodes[node - 256].0
+                };
                 at += 1;
             }
             out.push(node as u8);
@@ -126,8 +130,20 @@ fn main() {
             continue;
         }
         let length = code.length + 1;
-        open.push((nodes[node - 256].0, Code { bits: code.bits << 1, length }));
-        open.push((nodes[node - 256].1, Code { bits: code.bits << 1 | 1, length }));
+        open.push((
+            nodes[node - 256].0,
+            Code {
+                bits: code.bits << 1,
+                length,
+            },
+        ));
+        open.push((
+            nodes[node - 256].1,
+            Code {
+                bits: code.bits << 1 | 1,
+                length,
+            },
+        ));
     }
     let packed = pack(&data, &codes);
     let mut checksum = 0;

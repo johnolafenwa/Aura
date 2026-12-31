@@ -50,14 +50,32 @@ fn total(batch: &Batch, rules: &[Rule]) -> i64 {
 fn main() {
     let count: usize = std::env::args().nth(1).unwrap().parse().unwrap();
     let mut rng = Rng { state: 227 };
-    let any = Rule { least_cents: 0, least_items: 0, members_only: 0, percent: 100.0, off: 0 };
-    let mut rules = vec![Rule { members_only: 1, percent: 95.0, ..any }];
+    let any = Rule {
+        least_cents: 0,
+        least_items: 0,
+        members_only: 0,
+        percent: 100.0,
+        off: 0,
+    };
+    let mut rules = vec![Rule {
+        members_only: 1,
+        percent: 95.0,
+        ..any
+    }];
     for i in 0..12 {
         let step = (rng.next() % 9 + 1) as i32;
         rules.push(if i % 2 == 0 {
-            Rule { least_cents: step * 10000, percent: 100.0 - step as f64, ..any }
+            Rule {
+                least_cents: step * 10000,
+                percent: 100.0 - step as f64,
+                ..any
+            }
         } else {
-            Rule { least_items: step * 2, off: step * 25, ..any }
+            Rule {
+                least_items: step * 2,
+                off: step * 25,
+                ..any
+            }
         });
     }
     let mut counts = [0u8; 1000];

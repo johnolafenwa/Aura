@@ -58,9 +58,16 @@ fn make_document(paragraphs: usize, rng: &mut Rng) -> Document {
             links.push(format!("https://example.com/{}", rng.next() % 1000));
         }
         let text = format!("Paragraph {id} says something short.");
-        out.push(Paragraph { text, style: rng.next() % 4, links });
+        out.push(Paragraph {
+            text,
+            style: rng.next() % 4,
+            links,
+        });
     }
-    Document { title: "Notes".to_string(), paragraphs: out }
+    Document {
+        title: "Notes".to_string(),
+        paragraphs: out,
+    }
 }
 
 fn main() {
@@ -75,7 +82,10 @@ fn main() {
     let mut links = 0;
     for _ in 0..documents {
         let document = make_document(paragraphs, &mut rng);
-        let mut editor = Editor { document, history: Vec::new() };
+        let mut editor = Editor {
+            document,
+            history: Vec::new(),
+        };
         for edit in 0..edits {
             let action = rng.next() % 10;
             if action < 3 {
@@ -92,7 +102,14 @@ fn main() {
                 7 => paragraphs[at].style = edit % 4,
                 8 => {
                     let text = format!("New {edit}.");
-                    paragraphs.insert(at, Paragraph { text, style: 0, links: Vec::new() });
+                    paragraphs.insert(
+                        at,
+                        Paragraph {
+                            text,
+                            style: 0,
+                            links: Vec::new(),
+                        },
+                    );
                 }
                 _ => {
                     paragraphs.remove(at);

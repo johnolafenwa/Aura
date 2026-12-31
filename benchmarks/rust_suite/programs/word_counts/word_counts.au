@@ -1,7 +1,24 @@
 # Counts the words of a long text, ignoring case and punctuation, and ranks them.
 import sys
 
-STARTS = ["b", "br", "c", "d", "f", "gl", "h", "k", "l", "m", "n", "p", "s", "st", "t", "w"]
+STARTS = [
+    "b",
+    "br",
+    "c",
+    "d",
+    "f",
+    "gl",
+    "h",
+    "k",
+    "l",
+    "m",
+    "n",
+    "p",
+    "s",
+    "st",
+    "t",
+    "w",
+]
 MIDDLES = ["a", "e", "i", "o", "u", "ai", "ee", "ou"]
 
 
@@ -86,4 +103,6 @@ def main():
     for word, count in ranking[:5]:
         top.append(f"{word}:{count}")
     once = ranking.filter(lambda entry: entry[1] == 1).len()
-    print(f"word_counts words={words} bytes={text.byte_len()} different={ranking.len()} once={once} top={','.join(top)}")
+    print(
+        f"word_counts words={words} bytes={text.byte_len()} different={ranking.len()} once={once} top={','.join(top)}"
+    )

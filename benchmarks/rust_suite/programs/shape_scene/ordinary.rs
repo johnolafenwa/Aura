@@ -113,9 +113,19 @@ impl Shape for Polygon {
 
     fn bounds(&self) -> Bounds {
         let (x, y) = self.points[0];
-        let mut bounds = Bounds { left: x, top: y, right: x, bottom: y };
+        let mut bounds = Bounds {
+            left: x,
+            top: y,
+            right: x,
+            bottom: y,
+        };
         for &(x, y) in &self.points {
-            bounds = bounds.join(Bounds { left: x, top: y, right: x, bottom: y });
+            bounds = bounds.join(Bounds {
+                left: x,
+                top: y,
+                right: x,
+                bottom: y,
+            });
         }
         bounds
     }
@@ -134,10 +144,19 @@ fn make_scene(count: usize, rng: &mut Rng) -> Vec<Box<dyn Shape>> {
         let x = rng.unit() * 1000.0;
         let y = rng.unit() * 1000.0;
         if kind == 0 {
-            scene.push(Box::new(Circle { x, y, radius: rng.unit() * 20.0 }));
+            scene.push(Box::new(Circle {
+                x,
+                y,
+                radius: rng.unit() * 20.0,
+            }));
         } else if kind == 1 {
             let width = rng.unit() * 40.0;
-            scene.push(Box::new(Rectangle { x, y, width, height: rng.unit() * 40.0 }));
+            scene.push(Box::new(Rectangle {
+                x,
+                y,
+                width,
+                height: rng.unit() * 40.0,
+            }));
         } else {
             let sides = 3 + rng.next() % 5;
             let mut points = Vec::new();
@@ -167,7 +186,11 @@ fn main() {
             shape.shift(dx, dy);
             let bounds = shape.bounds();
             whole = whole.join(bounds);
-            if bounds.right > 0.0 && bounds.left < 800.0 && bounds.bottom > 0.0 && bounds.top < 600.0 {
+            if bounds.right > 0.0
+                && bounds.left < 800.0
+                && bounds.bottom > 0.0
+                && bounds.top < 600.0
+            {
                 visible += 1;
                 area += shape.area();
             }

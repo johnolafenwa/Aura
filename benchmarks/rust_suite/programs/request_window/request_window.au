@@ -71,7 +71,12 @@ def to_int(text: str) -> int64:
 def main():
     count = to_int(sys.args()[0])
     mut rng = Rng(state=179)
-    mut window = Window(span=2000, requests=Deque[Request](), slowest=Deque[Request](), total=0)
+    mut window = Window(
+        span=2000,
+        requests=Deque[Request](),
+        slowest=Deque[Request](),
+        total=0,
+    )
     mut users: list[Deque[int64]] = []
     for _ in range(100):
         users.append(Deque[int64]())
@@ -82,7 +87,11 @@ def main():
     mut middles = 0
     for _ in range(count):
         time += rng.next() % 5
-        request = Request(time=time, user=rng.next() % 100 * (rng.next() % 100) // 100, took=rng.next() % 900)
+        request = Request(
+            time=time,
+            user=rng.next() % 100 * (rng.next() % 100) // 100,
+            took=rng.next() % 900,
+        )
         if not allowed(users[request.user], time):
             refused += 1
             continue
@@ -90,4 +99,6 @@ def main():
         slowest += window.slowest.at(0).took
         averages += window.total // window.requests.len()
         middles += window.middle()
-    print(f"request_window count={count} refused={refused} slowest={slowest} averages={averages} middles={middles}")
+    print(
+        f"request_window count={count} refused={refused} slowest={slowest} averages={averages} middles={middles}"
+    )

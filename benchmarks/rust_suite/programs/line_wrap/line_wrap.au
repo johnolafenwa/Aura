@@ -3,9 +3,30 @@ import sys
 
 WIDTH = 64
 WORDS = [
-    "a", "the", "of", "and", "river", "mountain", "quiet", "village", "walked", "under",
-    "bright", "morning", "nobody", "remembered", "lantern", "between", "stories", "old",
-    "extraordinary", "is", "we", "crossing", "bridge", "slowly",
+    "a",
+    "the",
+    "of",
+    "and",
+    "river",
+    "mountain",
+    "quiet",
+    "village",
+    "walked",
+    "under",
+    "bright",
+    "morning",
+    "nobody",
+    "remembered",
+    "lantern",
+    "between",
+    "stories",
+    "old",
+    "extraordinary",
+    "is",
+    "we",
+    "crossing",
+    "bridge",
+    "slowly",
 ]
 
 
@@ -72,7 +93,13 @@ def main():
         text = make_paragraph(words, rng)
         for index, line in enumerate(wrap(text)):
             quoted = "> " + line if number % 5 == 0 else line.clone()
-            checksum = (checksum * 31 + ord(quoted[quoted.len() // 2]) * (index + 1) + quoted.len()) % 1000000007
+            checksum = (
+                checksum * 31 + ord(quoted[quoted.len() // 2]) * (
+                    index + 1
+                ) + quoted.len()
+            ) % 1000000007
             lines += 1
             last = quoted
-    print(f"line_wrap paragraphs={paragraphs} lines={lines} checksum={checksum} last={last}")
+    print(
+        f"line_wrap paragraphs={paragraphs} lines={lines} checksum={checksum} last={last}"
+    )

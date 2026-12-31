@@ -78,5 +78,8 @@ fn main() {
         }
         last = text[text.len() - 14..].to_string();
     }
-    println!("stock_report rows={count} bytes={bytes} checksum={checksum} last={}", last.trim());
+    println!(
+        "stock_report rows={count} bytes={bytes} checksum={checksum} last={}",
+        last.trim()
+    );
 }

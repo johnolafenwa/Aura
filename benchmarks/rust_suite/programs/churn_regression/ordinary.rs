@@ -52,7 +52,10 @@ fn main() {
         weights = weights - turned.dot(&error) * (0.5 / rows as f64);
     }
     let guess = 1.0 / ((x.dot(&weights) * -1.0).exp() + 1.0);
-    let right = (&guess - &y).iter().filter(|error| error.abs() < 0.5).count();
+    let right = (&guess - &y)
+        .iter()
+        .filter(|error| error.abs() < 0.5)
+        .count();
     println!(
         "churn_regression rows={rows} rounds={rounds} loss={loss:.9} right={right} norm={:.9}",
         weights.dot(&weights)

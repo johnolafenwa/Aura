@@ -25,7 +25,12 @@ struct Blocks {
 impl Blocks {
     fn new() -> Self {
         let blocks = vec![Vec::with_capacity(MOST)];
-        Self { lowest: vec![-1], blocks, counts: vec![0, 0], size: 0 }
+        Self {
+            lowest: vec![-1],
+            blocks,
+            counts: vec![0, 0],
+            size: 0,
+        }
     }
 
     fn change(&mut self, block: usize, by: isize) {

@@ -2,9 +2,30 @@
 //! positions instead of copied words.
 const WIDTH: usize = 64;
 const WORDS: [&str; 24] = [
-    "a", "the", "of", "and", "river", "mountain", "quiet", "village", "walked", "under",
-    "bright", "morning", "nobody", "remembered", "lantern", "between", "stories", "old",
-    "extraordinary", "is", "we", "crossing", "bridge", "slowly",
+    "a",
+    "the",
+    "of",
+    "and",
+    "river",
+    "mountain",
+    "quiet",
+    "village",
+    "walked",
+    "under",
+    "bright",
+    "morning",
+    "nobody",
+    "remembered",
+    "lantern",
+    "between",
+    "stories",
+    "old",
+    "extraordinary",
+    "is",
+    "we",
+    "crossing",
+    "bridge",
+    "slowly",
 ];
 
 struct Rng {
@@ -54,7 +75,10 @@ impl Totals {
 fn main() {
     let paragraphs: usize = std::env::args().nth(1).unwrap().parse().unwrap();
     let mut rng = Rng { state: 163 };
-    let mut totals = Totals { lines: 0, checksum: 0 };
+    let mut totals = Totals {
+        lines: 0,
+        checksum: 0,
+    };
     let mut text: Vec<u8> = Vec::new();
     let mut line: Vec<u8> = Vec::new();
     for number in 0..paragraphs {

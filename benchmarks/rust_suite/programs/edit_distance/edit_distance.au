@@ -1,7 +1,24 @@
 # Suggests a spelling for each mistyped word: the dictionary word the fewest edits away.
 import sys
 
-LETTERS = ["a", "e", "i", "o", "u", "é", "ö", "ş", "n", "r", "s", "t", "l", "d", "m", "k"]
+LETTERS = [
+    "a",
+    "e",
+    "i",
+    "o",
+    "u",
+    "é",
+    "ö",
+    "ş",
+    "n",
+    "r",
+    "s",
+    "t",
+    "l",
+    "d",
+    "m",
+    "k",
+]
 
 
 class Rng:
@@ -83,4 +100,6 @@ def main():
         if best == right:
             restored += 1
         last = f"{typed}>{dictionary[best]}"
-    print(f"edit_distance words={words} queries={queries} restored={restored} total={total} last={last}")
+    print(
+        f"edit_distance words={words} queries={queries} restored={restored} total={total} last={last}"
+    )

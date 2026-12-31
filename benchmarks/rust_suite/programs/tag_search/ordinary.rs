@@ -1,8 +1,9 @@
 //! Finds pictures by their tags with sets: all of these, any of those, none of the others.
 use std::collections::{HashMap, HashSet};
 
-const TAGS: [&str; 10] =
-    ["sea", "city", "snow", "people", "night", "forest", "animal", "food", "sport", "sky"];
+const TAGS: [&str; 10] = [
+    "sea", "city", "snow", "people", "night", "forest", "animal", "food", "sport", "sky",
+];
 
 struct Rng {
     state: i64,
@@ -28,7 +29,10 @@ fn make_index(pictures: i64, rng: &mut Rng) -> HashMap<String, HashSet<i64>> {
     }
     for picture in 0..pictures {
         for _ in 0..1 + rng.next() % 4 {
-            index.get_mut(rng.tag()).unwrap().insert(picture * 7 % 1000003);
+            index
+                .get_mut(rng.tag())
+                .unwrap()
+                .insert(picture * 7 % 1000003);
         }
     }
     index

@@ -40,12 +40,22 @@ fn main() {
         let priority = (rng.next() % 5) as u64;
         let customer = (rng.next() % customers) as u32;
         let cents = (rng.next() % 1000000) as u64;
-        orders.push(Order { priority, customer, rank: ranks[customer as usize], cents, id });
+        orders.push(Order {
+            priority,
+            customer,
+            rank: ranks[customer as usize],
+            cents,
+            id,
+        });
     }
     let mut sums = Vec::new();
     // The order's number fills the low bits, so an unstable sort keeps the right order.
     let mut keys: Vec<(u64, u64)> = Vec::with_capacity(orders.len());
-    keys.extend(orders.iter().map(|o| (o.priority << 32 | o.rank, o.cents << 40 | o.id)));
+    keys.extend(
+        orders
+            .iter()
+            .map(|o| (o.priority << 32 | o.rank, o.cents << 40 | o.id)),
+    );
     keys.sort_unstable();
     sums.push(checksum(keys.iter().map(|key| key.1 & 0xff_ffff_ffff)));
     // Equal amounts keep the place they had in the first order.
@@ -61,13 +71,18 @@ fn main() {
         .iter()
         .map(|&(key, id)| {
             let order = &orders[id as usize];
-            (order.rank << 20 | (1_000_000 - order.cents), key << 24 >> 24 << 24 | id)
+            (
+                order.rank << 20 | (1_000_000 - order.cents),
+                key << 24 >> 24 << 24 | id,
+            )
         })
         .collect();
     last.sort_unstable();
     sums.push(checksum(last.iter().map(|key| key.1 & 0xff_ffff)));
-    let mut sizes: Vec<u64> =
-        orders.iter().map(|order| (999 - order.cents / 1000) << 40 | order.id).collect();
+    let mut sizes: Vec<u64> = orders
+        .iter()
+        .map(|order| (999 - order.cents / 1000) << 40 | order.id)
+        .collect();
     sizes.sort_unstable();
     sums.push(checksum(sizes.iter().map(|key| key & 0xff_ffff_ffff)));
     let first = &orders[(sizes[0] & 0xff_ffff_ffff) as usize];

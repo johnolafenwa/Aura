@@ -42,7 +42,12 @@ fn main() {
             }
         }
     }
-    let alive = |board: &[u64]| board.iter().map(|word| word.count_ones() as usize).sum::<usize>();
+    let alive = |board: &[u64]| {
+        board
+            .iter()
+            .map(|word| word.count_ones() as usize)
+            .sum::<usize>()
+    };
     let mut most = alive(&board);
     let mut next = board.clone();
     for step in 1..=steps {

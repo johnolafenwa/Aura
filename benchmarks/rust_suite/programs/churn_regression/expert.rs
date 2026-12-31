@@ -102,5 +102,7 @@ fn main() {
         right += hit.reduce_add();
     }
     let norm: f64 = weights.iter().map(|weight| weight * weight).sum();
-    println!("churn_regression rows={rows} rounds={rounds} loss={loss:.9} right={right} norm={norm:.9}");
+    println!(
+        "churn_regression rows={rows} rounds={rounds} loss={loss:.9} right={right} norm={norm:.9}"
+    );
 }

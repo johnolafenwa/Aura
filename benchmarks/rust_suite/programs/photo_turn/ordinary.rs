@@ -27,7 +27,11 @@ fn make_photo(width: usize, height: usize, rng: &mut Rng) -> Photo {
             pixels.push(0xff000000 | red << 16 | green << 8 | noise);
         }
     }
-    Photo { width, height, pixels }
+    Photo {
+        width,
+        height,
+        pixels,
+    }
 }
 
 fn turn(photo: &Photo) -> Photo {
@@ -37,7 +41,11 @@ fn turn(photo: &Photo) -> Photo {
             pixels.push(photo.pixels[(photo.height - 1 - x) * photo.width + y]);
         }
     }
-    Photo { width: photo.height, height: photo.width, pixels }
+    Photo {
+        width: photo.height,
+        height: photo.width,
+        pixels,
+    }
 }
 
 fn darken(photo: &mut Photo, part: u32) {
@@ -64,7 +72,9 @@ fn add_mark(photo: &mut Photo, side: usize) {
 fn mirror(photo: &mut Photo) {
     for y in 0..photo.height {
         for x in 0..photo.width / 2 {
-            photo.pixels.swap(y * photo.width + x, (y + 1) * photo.width - 1 - x);
+            photo
+                .pixels
+                .swap(y * photo.width + x, (y + 1) * photo.width - 1 - x);
         }
     }
 }
@@ -85,5 +95,8 @@ fn main() {
     for &pixel in &photo.pixels {
         checksum = (checksum * 31 + pixel as u64) % 1000000007;
     }
-    println!("photo_turn width={} height={} rounds={rounds} checksum={checksum}", photo.width, photo.height);
+    println!(
+        "photo_turn width={} height={} rounds={rounds} checksum={checksum}",
+        photo.width, photo.height
+    );
 }

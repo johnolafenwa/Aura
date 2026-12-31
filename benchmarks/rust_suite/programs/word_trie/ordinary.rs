@@ -116,5 +116,8 @@ fn main() {
     for at in (0..count).step_by(2) {
         remove(&mut trie, &words[at], 0);
     }
-    println!("word_trie count={count} matches={matches} letters={letters} checksum={checksum} left={}", trie.words);
+    println!(
+        "word_trie count={count} matches={matches} letters={letters} checksum={checksum} left={}",
+        trie.words
+    );
 }

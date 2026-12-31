@@ -30,7 +30,11 @@ struct Window {
 
 impl Window {
     fn add(&mut self, request: Request) {
-        while self.slowest.back().is_some_and(|last| last.took <= request.took) {
+        while self
+            .slowest
+            .back()
+            .is_some_and(|last| last.took <= request.took)
+        {
             self.slowest.pop_back();
         }
         self.slowest.push_back(request);
@@ -68,8 +72,12 @@ fn allowed(recent: &mut VecDeque<i64>, time: i64) -> bool {
 fn main() {
     let count: usize = std::env::args().nth(1).unwrap().parse().unwrap();
     let mut rng = Rng { state: 179 };
-    let mut window =
-        Window { span: 2000, requests: VecDeque::new(), slowest: VecDeque::new(), total: 0 };
+    let mut window = Window {
+        span: 2000,
+        requests: VecDeque::new(),
+        slowest: VecDeque::new(),
+        total: 0,
+    };
     let mut users = vec![VecDeque::new(); 100];
     let mut time = 0;
     let mut refused = 0;
@@ -80,7 +88,11 @@ fn main() {
         time += rng.next() % 5;
         let user = rng.next() % 100;
         let user = user * (rng.next() % 100) / 100;
-        let request = Request { time, user, took: rng.next() % 900 };
+        let request = Request {
+            time,
+            user,
+            took: rng.next() % 900,
+        };
         if !allowed(&mut users[request.user as usize], time) {
             refused += 1;
             continue;

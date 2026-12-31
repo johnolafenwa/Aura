@@ -15,7 +15,11 @@ impl Rng {
 fn random_matrix(n: usize, rng: &mut Rng) -> Vec<Vec<f64>> {
     let mut rows: Vec<Vec<f64>> = Vec::new();
     for _ in 0..n {
-        rows.push((0..n).map(|_| rng.next() as f64 / 2147483647.0 - 0.5).collect());
+        rows.push(
+            (0..n)
+                .map(|_| rng.next() as f64 / 2147483647.0 - 0.5)
+                .collect(),
+        );
     }
     for (i, row) in rows.iter_mut().enumerate() {
         row[i] += 4.0;

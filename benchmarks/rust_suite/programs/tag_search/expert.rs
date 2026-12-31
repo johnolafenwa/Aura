@@ -31,7 +31,11 @@ fn main() {
     for search in 0..searches {
         let mut tag = || (rng.next() % 10) as usize;
         let (first, second, third) = (tag(), tag(), tag());
-        let (a, b, c) = (&index[first][..words], &index[second][..words], &index[third][..words]);
+        let (a, b, c) = (
+            &index[first][..words],
+            &index[second][..words],
+            &index[third][..words],
+        );
         let mut outside = 0;
         for word in 0..words {
             let mut hits = match search % 3 {
