@@ -2162,7 +2162,9 @@ impl FunctionCompiler<'_> {
         Some((entries, codes))
     }
 
-    /// The box of the local list `list`.
+    /// The box of the local list `list`, whose view the caller reads next.
+    /// A list kept in registers (see `stacks`) first writes its length to
+    /// the box.
     fn local_list_handle(&mut self, list: &str) -> std::result::Result<Val, String> {
         let vars = self.local_vars(list)?;
         let [var] = vars.as_slice() else {
@@ -2170,7 +2172,11 @@ impl FunctionCompiler<'_> {
                 "direct backend read the view of `{list}`, which is not one box"
             ));
         };
-        Ok(self.builder.use_var(*var))
+        let handle = self.builder.use_var(*var);
+        if let Some(&stack) = self.scalar_stacks.get(list) {
+            self.publish_stack(stack, handle);
+        }
+        Ok(handle)
     }
 
     /// The value of the `int64` local `place`, which a range guard reads.
