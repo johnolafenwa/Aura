@@ -1,0 +1,12 @@
+class Net:
+    table: Array[float64]
+
+    def add(mut self, at: int64, row: Array[float64]):
+        self.table[at, :] += row
+
+def main():
+    row = Array[float64].full([3], 2.0)
+    mut net = Net(table=Array[float64].zeros([2, 3]))
+    net.add(1, row)
+    print(net.table[1, 2])
+    net.add(2, row)

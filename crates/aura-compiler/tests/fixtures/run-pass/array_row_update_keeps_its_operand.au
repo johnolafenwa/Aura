@@ -1,0 +1,32 @@
+# `table[row, :] += value` only reads the value, so the program keeps it.
+class Holder:
+    row: Array[float64]
+
+
+def pick(a: Array[float64], b: Array[float64], first: bool) -> Array[float64]:
+    return a.clone() if first else b.clone()
+
+
+def main():
+    row = Array[float64].full([3], 2.0)
+    other = Array[float64].full([3], 5.0)
+    held = Holder(row=row.clone())
+    rows = [row.clone(), other.clone()]
+    pair = (row.clone(), 3)
+    maybe: Array[float64] | None = row.clone()
+    mut t = Array[float64].zeros([3, 3])
+    for i in range(2):
+        t[1, :] += row
+        t[1, :] += (row)
+        t[1, :] += held.row
+        t[1, :] += rows[i]
+        t[2, :] += row if i == 0 else other
+        t[2, :] += pick(row, other, i == 0)
+        t[2, :] += row * 2.0
+        t[0, :] += t[1, :]
+        t[0, :] += 1.0
+        if maybe is not None:
+            t[1, :] += maybe
+    view seen = row
+    t[1, :] += seen
+    print(f"{t[0, 0]} {t[1, 1]} {t[2, 2]} {row[0]} {other[0]} {held.row[1]} {rows[1][0]} {pair[0][0]}")
