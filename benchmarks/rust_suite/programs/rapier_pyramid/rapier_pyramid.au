@@ -1,0 +1,451 @@
+# Drops a pyramid of boxes a small way and lets it settle: rigid-body physics in two
+# dimensions, single precision.
+#
+# Each step finds the touching boxes with a grid, works out up to two contact points a
+# pair, and then takes four small steps. Contacts are soft springs, solved one after
+# another from the impulses of the step before, as Rapier does.
+import math
+import sys
+
+GAP: float32 = 0.02
+FRICTION: float32 = 0.6
+GRAVITY: float32 = -9.81
+SUBSTEPS = 4
+STEP: float32 = 1.0 / 60.0 / 4.0
+
+# Contacts this far apart already count, so that boxes slow down before they meet.
+MARGIN: float32 = 0.02
+# The most speed that pushing an overlap out may add.
+PUSH_SPEED: float32 = 3.0
+
+HALF: float32 = 0.5
+ZERO: float32 = 0.0
+ONE: float32 = 1.0
+
+# The cells of the grid are this wide. A box reaches 0.71 from its middle at most, so
+# boxes that touch are in the same cell or in cells next to each other.
+CELL: float32 = 1.5
+
+
+copy class Vector:
+    x: float32
+    y: float32
+
+    def plus(self, other: Vector) -> Vector:
+        return Vector(x=self.x + other.x, y=self.y + other.y)
+
+    def minus(self, other: Vector) -> Vector:
+        return Vector(x=self.x - other.x, y=self.y - other.y)
+
+    def times(self, factor: float32) -> Vector:
+        return Vector(x=self.x * factor, y=self.y * factor)
+
+    def dot(self, other: Vector) -> float32:
+        return self.x * other.x + self.y * other.y
+
+    def cross(self, other: Vector) -> float32:
+        return self.x * other.y - self.y * other.x
+
+    # Turned a quarter to the left.
+    def left(self) -> Vector:
+        return Vector(x=-self.y, y=self.x)
+
+
+# A box. Its rotation is kept as a cosine and a sine. The ground has no inverse mass.
+copy class Body:
+    position: Vector
+    axis: Vector
+    velocity: Vector
+    spin: float32
+    half: Vector
+    inverse_mass: float32
+    inverse_inertia: float32
+
+    def out(self, local: Vector) -> Vector:
+        return self.axis.times(local.x).plus(self.axis.left().times(local.y))
+
+    # How far a point of the box has moved since the box was at `start`.
+    def moved(self, start: Body, arm: Vector) -> Vector:
+        cosine = start.axis.dot(self.axis)
+        sine = start.axis.cross(self.axis)
+        turned = arm.times(cosine).plus(arm.left().times(sine))
+        return self.position.plus(turned).minus(start.position.plus(arm))
+
+
+copy class Point:
+    # From the middle of each box to the contact, and how far apart they were there.
+    arm_a: Vector
+    arm_b: Vector
+    gap: float32
+    feature: int64
+    normal_mass: float32
+    tangent_mass: float32
+    normal_impulse: float32
+    tangent_impulse: float32
+
+
+class Contact:
+    a: int64
+    b: int64
+    normal: Vector
+    points: list[Point]
+
+
+# How a soft contact turns overlap into speed.
+copy class Softness:
+    push: float32
+    mass: float32
+    impulse: float32
+
+
+def softness(frequency: float32) -> Softness:
+    damping: float32 = 10.0
+    omega = 2.0 * (math.pi as float32) * frequency
+    a = 2.0 * damping + STEP * omega
+    b = STEP * omega * a
+    c = ONE / (ONE + b)
+    return Softness(push=omega / a, mass=b * c, impulse=c)
+
+
+copy class Candidate:
+    position: Vector
+    feature: int64
+
+
+# The part of the edge from `first` to `second` that lies on the inner side of a line.
+def clip(edge: (Candidate, Candidate), normal: Vector, limit: float32, feature: int64) -> (Candidate, Candidate):
+    (first, second) = edge
+    one = first.position.dot(normal) - limit
+    two = second.position.dot(normal) - limit
+    if one > ZERO and two <= ZERO:
+        along = second.position.minus(first.position).times(one / (one - two))
+        return (Candidate(position=first.position.plus(along), feature=feature), second)
+    if two > ZERO and one <= ZERO:
+        along = first.position.minus(second.position).times(two / (two - one))
+        return (first, Candidate(position=second.position.plus(along), feature=feature))
+    return edge
+
+
+# The face of `box` that looks most against `normal`.
+def facing_edge(box: Body, normal: Vector) -> (Candidate, Candidate):
+    along = normal.dot(box.axis)
+    up = normal.dot(box.axis.left())
+    mut first = Vector(x=box.half.x, y=box.half.y)
+    mut second = Vector(x=box.half.x, y=box.half.y)
+    mut face = 0
+    if abs(along) > abs(up):
+        side = -box.half.x if along > ZERO else box.half.x
+        face = 0 if along > ZERO else 1
+        first = Vector(x=side, y=-box.half.y)
+        second = Vector(x=side, y=box.half.y)
+    else:
+        side = -box.half.y if up > ZERO else box.half.y
+        face = 2 if up > ZERO else 3
+        first = Vector(x=-box.half.x, y=side)
+        second = Vector(x=box.half.x, y=side)
+    return (
+        Candidate(position=box.position.plus(box.out(first)), feature=face * 4),
+        Candidate(position=box.position.plus(box.out(second)), feature=face * 4 + 1),
+    )
+
+
+# The gap between two boxes along the sides of the first, and the side it is widest at.
+def widest_gap(a: Body, b: Body) -> (float32, Vector):
+    offset = b.position.minus(a.position)
+    up = a.axis.left()
+    b_up = b.axis.left()
+    along_x = offset.dot(a.axis)
+    along_y = offset.dot(up)
+    reach_x = abs(b.axis.dot(a.axis)) * b.half.x + abs(b_up.dot(a.axis)) * b.half.y
+    reach_y = abs(b.axis.dot(up)) * b.half.x + abs(b_up.dot(up)) * b.half.y
+    gap_x = abs(along_x) - a.half.x - reach_x
+    gap_y = abs(along_y) - a.half.y - reach_y
+    if gap_x > gap_y:
+        return (gap_x, a.axis if along_x > ZERO else a.axis.times(-ONE))
+    return (gap_y, up if along_y > ZERO else up.times(-ONE))
+
+
+# The contact between two boxes, or nothing when they are too far apart.
+def collide(bodies: list[Body], a: int64, b: int64) -> Contact | None:
+    box_a = bodies[a]
+    box_b = bodies[b]
+    (gap_a, normal_a) = widest_gap(box_a, box_b)
+    if gap_a > MARGIN:
+        return None
+    (gap_b, normal_b) = widest_gap(box_b, box_a)
+    if gap_b > MARGIN:
+        return None
+    # Prefer the first box's side, so that nearly equal gaps do not alternate.
+    flipped = gap_b > gap_a + 0.0005
+    base = box_b if flipped else box_a
+    other = box_a if flipped else box_b
+    normal = normal_b if flipped else normal_a
+    side = normal.left()
+    on_x = abs(normal.dot(base.axis)) > HALF
+    width = base.half.y if on_x else base.half.x
+    depth = base.half.x if on_x else base.half.y
+    middle = base.position.dot(side)
+    mut edge = facing_edge(other, normal)
+    edge = clip(edge, side, middle + width, 2)
+    edge = clip(edge, side.times(-ONE), width - middle, 3)
+    surface = base.position.dot(normal) + depth
+    (first, second) = edge
+    mut points: list[Point] = []
+    outward = normal.times(-ONE) if flipped else normal
+    for candidate in [first, second]:
+        gap = candidate.position.dot(normal) - surface
+        if gap <= MARGIN:
+            place = candidate.position.minus(normal.times(gap * HALF))
+            arm_a = place.minus(box_a.position)
+            arm_b = place.minus(box_b.position)
+            points.append(
+                Point(
+                    arm_a=arm_a,
+                    arm_b=arm_b,
+                    gap=gap,
+                    feature=candidate.feature + (32 if flipped else 0),
+                    normal_mass=effective_mass(box_a, box_b, arm_a, arm_b, outward),
+                    tangent_mass=effective_mass(box_a, box_b, arm_a, arm_b, outward.left()),
+                    normal_impulse=ZERO,
+                    tangent_impulse=ZERO,
+                )
+            )
+    if points.len() == 0:
+        return None
+    return Contact(a=a, b=b, normal=outward, points=points)
+
+
+def effective_mass(a: Body, b: Body, arm_a: Vector, arm_b: Vector, normal: Vector) -> float32:
+    turn_a = arm_a.cross(normal)
+    turn_b = arm_b.cross(normal)
+    return ONE / (
+        a.inverse_mass
+        + b.inverse_mass
+        + a.inverse_inertia * turn_a * turn_a
+        + b.inverse_inertia * turn_b * turn_b
+    )
+
+
+# Pairs of boxes that share a cell of the grid or are in cells next to each other.
+# The ground is so wide that every box low enough is paired with it.
+def nearby_pairs(bodies: list[Body]) -> list[(int64, int64)]:
+    mut pairs: list[(int64, int64)] = []
+    mut left = bodies[1].position.x
+    mut right = left
+    mut top = ZERO
+    for body in bodies[1:]:
+        left = min(left, body.position.x)
+        right = max(right, body.position.x)
+        top = max(top, body.position.y)
+    columns = ((right - left) / CELL) as int64 + 3
+    rows = (max(top, ZERO) / CELL) as int64 + 3
+    mut first = [-1] * (columns * rows)
+    mut next = [-1] * bodies.len()
+    for i in range(1, bodies.len()):
+        body = bodies[i]
+        if body.position.y < 1.0:
+            pairs.append((0, i))
+        column = ((body.position.x - left) / CELL) as int64 + 1
+        row = (max(body.position.y, ZERO) / CELL) as int64 + 1
+        for y in range(row - 1, row + 2):
+            for x in range(column - 1, column + 2):
+                mut other = first[y * columns + x]
+                while other >= 0:
+                    offset = bodies[other].position.minus(body.position)
+                    if offset.dot(offset) < 2.1:
+                        pairs.append((other, i))
+                    other = next[other]
+        next[i] = first[row * columns + column]
+        first[row * columns + column] = i
+    return pairs
+
+
+# Finds this step's contacts, and starts each from its impulse in the last step.
+def find_contacts(bodies: list[Body], old: list[Contact]) -> list[Contact]:
+    mut known: dict[(int64, int64), int64] = {}
+    for i in range(old.len()):
+        known[(old[i].a, old[i].b)] = i
+    mut contacts: list[Contact] = []
+    for (a, b) in nearby_pairs(bodies):
+        match own collide(bodies, a, b):
+            case Contact as found:
+                mut contact = found
+                match known.lookup((a, b)):
+                    case Lookup.Found(at):
+                        for k in range(contact.points.len()):
+                            for before in old[at].points:
+                                if before.feature == contact.points[k].feature:
+                                    contact.points[k].normal_impulse = before.normal_impulse
+                                    contact.points[k].tangent_impulse = before.tangent_impulse
+                    case Lookup.Missing:
+                        pass
+                contacts.append(contact)
+            case None:
+                pass
+    return contacts
+
+
+# Gives an impulse to the second box and the opposite one to the first.
+def push(bodies: mut list[Body], contact: Contact, point: Point, impulse: Vector):
+    mut a = bodies[contact.a]
+    mut b = bodies[contact.b]
+    a.velocity = a.velocity.minus(impulse.times(a.inverse_mass))
+    a.spin -= a.inverse_inertia * point.arm_a.cross(impulse)
+    b.velocity = b.velocity.plus(impulse.times(b.inverse_mass))
+    b.spin += b.inverse_inertia * point.arm_b.cross(impulse)
+    bodies[contact.a] = a
+    bodies[contact.b] = b
+
+
+# How fast the second box moves away from the first at a contact point.
+def closing(bodies: list[Body], contact: Contact, point: Point) -> Vector:
+    a = bodies[contact.a]
+    b = bodies[contact.b]
+    at_a = a.velocity.plus(point.arm_a.left().times(a.spin))
+    at_b = b.velocity.plus(point.arm_b.left().times(b.spin))
+    return at_b.minus(at_a)
+
+
+def warm_start(bodies: mut list[Body], contacts: list[Contact]):
+    for contact in contacts:
+        for point in contact.points:
+            along = contact.normal.times(point.normal_impulse)
+            impulse = along.plus(contact.normal.left().times(point.tangent_impulse))
+            push(bodies, contact, point, impulse)
+
+
+# Solves every contact once. With `soft`, overlap is pushed out like a spring; without,
+# the speed that pushing added is taken away again, and friction acts.
+def solve(
+    bodies: mut list[Body],
+    starts: list[Body],
+    contacts: mut list[Contact],
+    soft: bool,
+):
+    between_boxes = softness(30.0)
+    on_ground = softness(60.0)
+    for i in range(contacts.len()):
+        # Aura 0.19 cannot build the loops with this length written inside range().
+        count = contacts[i].points.len()
+        for k in range(count):
+            point = contacts[i].points[k]
+            contact_a = contacts[i].a
+            contact_b = contacts[i].b
+            normal = contacts[i].normal
+            # The gap now, from how the boxes moved since the contact was found.
+            moved_b = bodies[contact_b].moved(starts[contact_b], point.arm_b)
+            moved_a = bodies[contact_a].moved(starts[contact_a], point.arm_a)
+            gap = point.gap + moved_b.minus(moved_a).dot(normal)
+            mut bias = ZERO
+            mut mass = ONE
+            mut give = ZERO
+            if gap > ZERO:
+                bias = gap / STEP
+            elif soft:
+                spring = on_ground if contact_a == 0 else between_boxes
+                bias = max(spring.push * gap, -PUSH_SPEED)
+                mass = spring.mass
+                give = spring.impulse
+            speed = closing(bodies, contacts[i], point).dot(normal)
+            change = -point.normal_mass * mass * (speed + bias) - give * point.normal_impulse
+            total = max(point.normal_impulse + change, ZERO)
+            contacts[i].points[k].normal_impulse = total
+            push(bodies, contacts[i], point, normal.times(total - point.normal_impulse))
+        if soft:
+            continue
+        for k in range(count):
+            point = contacts[i].points[k]
+            tangent = contacts[i].normal.left()
+            speed = closing(bodies, contacts[i], point).dot(tangent)
+            most = FRICTION * point.normal_impulse
+            wanted = point.tangent_impulse - point.tangent_mass * speed
+            total = max(-most, min(most, wanted))
+            contacts[i].points[k].tangent_impulse = total
+            push(bodies, contacts[i], point, tangent.times(total - point.tangent_impulse))
+
+
+def fall(bodies: mut list[Body]):
+    for i in range(bodies.len()):
+        if bodies[i].inverse_mass > ZERO:
+            bodies[i].velocity.y += GRAVITY * STEP
+
+
+def move(bodies: mut list[Body]):
+    for i in range(bodies.len()):
+        mut body = bodies[i]
+        body.position = body.position.plus(body.velocity.times(STEP))
+        turned = body.axis.plus(body.axis.left().times(body.spin * STEP))
+        length = math.sqrt(turned.dot(turned) as float64) as float32
+        body.axis = turned.times(ONE / length)
+        bodies[i] = body
+
+
+class World:
+    bodies: list[Body]
+    contacts: list[Contact]
+
+    def step(mut self):
+        self.contacts = find_contacts(self.bodies, self.contacts)
+        starts = self.bodies[:]
+        for _ in range(SUBSTEPS):
+            fall(self.bodies)
+            warm_start(self.bodies, self.contacts)
+            solve(self.bodies, starts, self.contacts, true)
+            move(self.bodies)
+            solve(self.bodies, starts, self.contacts, false)
+
+
+def make_box(x: float32, y: float32) -> Body:
+    # One unit wide, high and heavy. A square's inertia is a sixth of its mass.
+    return Body(
+        position=Vector(x=x, y=y),
+        axis=Vector(x=1.0, y=0.0),
+        velocity=Vector(x=0.0, y=0.0),
+        spin=0.0,
+        half=Vector(x=0.5, y=0.5),
+        inverse_mass=1.0,
+        inverse_inertia=6.0,
+    )
+
+
+def run(base: int64, steps: int64):
+    mut ground = make_box(0.0, -1.0)
+    ground.half = Vector(x=base as float32 + 10.0, y=1.0)
+    ground.inverse_mass = 0.0
+    ground.inverse_inertia = 0.0
+    mut world = World(bodies=[ground], contacts=[])
+    mut targets = [ground.position]
+    for row in range(base):
+        for column in range(base - row):
+            x = (column as float32 - (base - row) as float32 / 2.0) * 1.1
+            y = HALF + row as float32
+            world.bodies.append(make_box(x, y + GAP * (row + 1) as float32))
+            targets.append(Vector(x=x, y=y))
+
+    for _ in range(steps):
+        world.step()
+
+    mut settled = 0
+    mut height = ZERO
+    for i in range(1, targets.len()):
+        offset = world.bodies[i].position.minus(targets[i])
+        if abs(offset.x) < 0.1 and abs(offset.y) < 0.1:
+            settled += 1
+        height += world.bodies[i].position.y
+    boxes = targets.len() - 1
+    mean = height / boxes as float32
+    print(f"rapier_pyramid boxes={boxes} steps={steps} settled={settled} mean_height={mean:.1f}")
+    eprint(f"mean height {mean}")
+
+
+def main():
+    args = sys.args()
+    match parse_int64(args[0]):
+        case Result.Ok(base):
+            match parse_int64(args[1]):
+                case Result.Ok(steps):
+                    run(base, steps)
+                case Result.Err(_):
+                    print("usage: rapier_pyramid <base> <steps>")
+        case Result.Err(_):
+            print("usage: rapier_pyramid <base> <steps>")

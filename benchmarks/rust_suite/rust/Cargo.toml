@@ -10,8 +10,10 @@ axum = "=0.8.9"
 csv = "=1.4.0"
 hashbrown = "=0.17.2"
 petgraph = "=0.8.3"
+rapier2d = "=0.36.1"
 rayon = "=1.12.0"
 redb = "=5.0.1"
+rhai = { version = "=1.28.0", features = ["grain"] }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.158"
 tantivy = "=0.27.0"
@@ -159,6 +161,22 @@ path = "../programs/tantivy_search/ordinary.rs"
 [[bin]]
 name = "tantivy_search_expert"
 path = "../programs/tantivy_search/expert.rs"
+
+[[bin]]
+name = "rhai_script_ordinary"
+path = "../programs/rhai_script/ordinary.rs"
+
+[[bin]]
+name = "rhai_script_expert"
+path = "../programs/rhai_script/expert.rs"
+
+[[bin]]
+name = "rapier_pyramid_ordinary"
+path = "../programs/rapier_pyramid/ordinary.rs"
+
+[[bin]]
+name = "rapier_pyramid_expert"
+path = "../programs/rapier_pyramid/expert.rs"
 
 # Not a member of the Aura workspace.
 [workspace]

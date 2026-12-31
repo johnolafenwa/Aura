@@ -67,6 +67,599 @@
           "licence": "MIT OR Apache-2.0"
         }
       }
+    },
+    "fannkuch_redux": {
+      "tier": "well_known",
+      "category": "numeric",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "7"
+        ],
+        "small": [
+          "9"
+        ],
+        "medium": [
+          "11"
+        ],
+        "large": [
+          "12"
+        ]
+      },
+      "expected": "fannkuch_redux n=7 checksum=228 max_flips=16",
+      "rust": {
+        "ordinary": {
+          "bin": "fannkuch_redux_ordinary",
+          "source": "own code; rayon 1.12.0",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "fannkuch_redux_expert",
+          "source": "Benchmarks Game, Rust entry by Henry Jayakusuma, adapted; rayon 1.12.0",
+          "licence": "Revised BSD; MIT OR Apache-2.0"
+        }
+      }
+    },
+    "spectral_norm": {
+      "tier": "well_known",
+      "category": "numeric",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "100"
+        ],
+        "small": [
+          "1000"
+        ],
+        "medium": [
+          "3000"
+        ],
+        "large": [
+          "8000"
+        ]
+      },
+      "expected": "spectral_norm n=100 norm=1.274219991",
+      "rust": {
+        "ordinary": {
+          "bin": "spectral_norm_ordinary",
+          "source": "own code; rayon 1.12.0",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "spectral_norm_expert",
+          "source": "Benchmarks Game, Rust entry by Matt Brubeck and others, adapted; rayon 1.12.0",
+          "licence": "Revised BSD; MIT OR Apache-2.0"
+        }
+      }
+    },
+    "mandelbrot": {
+      "tier": "well_known",
+      "category": "numeric",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "200"
+        ],
+        "small": [
+          "1600"
+        ],
+        "medium": [
+          "4800"
+        ],
+        "large": [
+          "12000"
+        ]
+      },
+      "expected": "mandelbrot size=200 inside=15899 checksum=18498822",
+      "rust": {
+        "ordinary": {
+          "bin": "mandelbrot_ordinary",
+          "source": "own code; rayon 1.12.0",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "mandelbrot_expert",
+          "source": "Benchmarks Game, Rust entry by Matt Watson and TeXitoi, adapted; rayon 1.12.0",
+          "licence": "Revised BSD; MIT OR Apache-2.0"
+        }
+      }
+    },
+    "k_nucleotide": {
+      "tier": "well_known",
+      "category": "text",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "10000"
+        ],
+        "small": [
+          "500000"
+        ],
+        "medium": [
+          "5000000"
+        ],
+        "large": [
+          "25000000"
+        ]
+      },
+      "expected": "k_nucleotide length=10000 T:31.260,A:29.650,G:19.820,C:19.270 TT:9.801,AT:9.481,TA:9.271,AA:8.551,TG:6.291,GA:6.181,CT:6.011,GT:5.971,TC:5.891,AG:5.881,AC:5.741,CA:5.651,GC:3.860,CG:3.840,GG:3.810,CC:3.770 GGT:116 GGTA:39 GGTATT:5 GGTATTTTAATT:0 GGTATTTTAATTTATAGT:0",
+      "rust": {
+        "ordinary": {
+          "bin": "k_nucleotide_ordinary",
+          "source": "own code; standard library",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "k_nucleotide_expert",
+          "source": "Benchmarks Game, Rust entry by Alexander, adapted; hashbrown 0.17.2",
+          "licence": "Revised BSD; MIT OR Apache-2.0"
+        }
+      }
+    },
+    "rayon_sort": {
+      "tier": "well_known",
+      "category": "parallel",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "10000"
+        ],
+        "small": [
+          "500000"
+        ],
+        "medium": [
+          "4000000"
+        ],
+        "large": [
+          "20000000"
+        ]
+      },
+      "expected": "rayon_sort n=10000 least=3444 middle=501687331 greatest=999972689 checksum=329006203",
+      "rust": {
+        "ordinary": {
+          "bin": "rayon_sort_ordinary",
+          "source": "rayon 1.12.0, par_sort",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "rayon_sort_expert",
+          "source": "rayon 1.12.0",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "rayon_life": {
+      "tier": "well_known",
+      "category": "parallel",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "64",
+          "10"
+        ],
+        "small": [
+          "400",
+          "100"
+        ],
+        "medium": [
+          "1000",
+          "400"
+        ],
+        "large": [
+          "2000",
+          "1000"
+        ]
+      },
+      "expected": "rayon_life size=64 steps=10 alive=801 checksum=528581126",
+      "rust": {
+        "ordinary": {
+          "bin": "rayon_life_ordinary",
+          "source": "rayon 1.12.0",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "rayon_life_expert",
+          "source": "rayon 1.12.0, one reused board",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "rayon_nbody": {
+      "tier": "well_known",
+      "category": "parallel",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "100",
+          "5"
+        ],
+        "small": [
+          "1000",
+          "10"
+        ],
+        "medium": [
+          "4000",
+          "10"
+        ],
+        "large": [
+          "10000",
+          "20"
+        ]
+      },
+      "expected": "rayon_nbody bodies=100 steps=5 energy=-0.853062336",
+      "rust": {
+        "ordinary": {
+          "bin": "rayon_nbody_ordinary",
+          "source": "rayon 1.12.0",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "rayon_nbody_expert",
+          "source": "rayon 1.12.0",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "petgraph_dijkstra": {
+      "tier": "well_known",
+      "category": "collections",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "500",
+          "20"
+        ],
+        "small": [
+          "3000",
+          "50"
+        ],
+        "medium": [
+          "25000",
+          "140"
+        ],
+        "large": [
+          "100000",
+          "300"
+        ]
+      },
+      "expected": "petgraph_dijkstra nodes=500 reached=4000 sum=291449 farthest=145 side=20 grid_reached=3200 grid_sum=174672 grid_farthest=141",
+      "rust": {
+        "ordinary": {
+          "bin": "petgraph_dijkstra_ordinary",
+          "source": "petgraph 0.8.3, dijkstra",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "petgraph_dijkstra_expert",
+          "source": "petgraph 0.8.3",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "petgraph_components": {
+      "tier": "well_known",
+      "category": "collections",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "50000"
+        ],
+        "medium": [
+          "500000"
+        ],
+        "large": [
+          "2000000"
+        ]
+      },
+      "expected": "petgraph_components nodes=1000 edges=1500 strong=674 largest=327 connected=56 forest_weight=328852",
+      "rust": {
+        "ordinary": {
+          "bin": "petgraph_components_ordinary",
+          "source": "petgraph 0.8.3",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "petgraph_components_expert",
+          "source": "petgraph 0.8.3, TarjanScc over Csr and UnionFind",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "tokio_tasks": {
+      "tier": "well_known",
+      "category": "concurrency",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "10000"
+        ],
+        "medium": [
+          "100000"
+        ],
+        "large": [
+          "500000"
+        ]
+      },
+      "expected": "tokio_tasks spawned=1000 spawn_sum=24111375500 rounds=10 yield_sum=215431352153 pairs=100 ping_sum=238942550",
+      "rust": {
+        "ordinary": {
+          "bin": "tokio_tasks_ordinary",
+          "source": "tokio 1.55.1",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "tokio_tasks_expert",
+          "source": "tokio 1.55.1",
+          "licence": "MIT"
+        }
+      }
+    },
+    "tokio_channels": {
+      "tier": "well_known",
+      "category": "concurrency",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "30000"
+        ],
+        "medium": [
+          "300000"
+        ],
+        "large": [
+          "2000000"
+        ]
+      },
+      "expected": "tokio_channels sent=1000 sum=499500 kept=500 checksum=556736298",
+      "rust": {
+        "ordinary": {
+          "bin": "tokio_channels_ordinary",
+          "source": "tokio 1.55.1",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "tokio_channels_expert",
+          "source": "tokio 1.55.1",
+          "licence": "MIT"
+        }
+      }
+    },
+    "tokio_echo": {
+      "tier": "well_known",
+      "category": "concurrency",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "4",
+          "50"
+        ],
+        "small": [
+          "8",
+          "250"
+        ],
+        "medium": [
+          "16",
+          "1000"
+        ],
+        "large": [
+          "32",
+          "4000"
+        ]
+      },
+      "expected": "tokio_echo clients=4 lines=200 bytes=6800",
+      "rust": {
+        "ordinary": {
+          "bin": "tokio_echo_ordinary",
+          "source": "tokio 1.55.1",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "tokio_echo_expert",
+          "source": "tokio 1.55.1, whole reads and reused buffers",
+          "licence": "MIT"
+        }
+      }
+    },
+    "axum_json": {
+      "tier": "well_known",
+      "category": "concurrency",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "4",
+          "25"
+        ],
+        "small": [
+          "8",
+          "100"
+        ],
+        "medium": [
+          "8",
+          "1000"
+        ],
+        "large": [
+          "16",
+          "2000"
+        ]
+      },
+      "expected": "axum_json clients=4 requests=100 statuses=21684 prices=200448 bytes=4272 stats={\"count\":52,\"total\":221456}",
+      "rust": {
+        "ordinary": {
+          "bin": "axum_json_ordinary",
+          "source": "axum 0.8.9; serde_json 1.0.158; tokio 1.55.1",
+          "licence": "MIT; MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "axum_json_expert",
+          "source": "axum 0.8.9; serde_json 1.0.158; tokio 1.55.1; hashbrown 0.17.2",
+          "licence": "MIT; MIT OR Apache-2.0"
+        }
+      }
+    },
+    "redb_store": {
+      "tier": "well_known",
+      "category": "storage",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "{workdir}",
+          "2000"
+        ],
+        "small": [
+          "{workdir}",
+          "5000"
+        ],
+        "medium": [
+          "{workdir}",
+          "20000"
+        ],
+        "large": [
+          "{workdir}",
+          "50000"
+        ]
+      },
+      "expected": "redb_store inserts=2000 keys=1500 found=1500 bytes=120060 sum=78813 scanned=1969 scan_sum=1152742",
+      "rust": {
+        "ordinary": {
+          "bin": "redb_store_ordinary",
+          "source": "redb 5.0.1",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "redb_store_expert",
+          "source": "redb 5.0.1, changes in key order written into the page",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "tantivy_search": {
+      "tier": "well_known",
+      "category": "text",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2000",
+          "60"
+        ],
+        "small": [
+          "5000",
+          "200"
+        ],
+        "medium": [
+          "20000",
+          "1000"
+        ],
+        "large": [
+          "40000",
+          "4000"
+        ]
+      },
+      "expected": "tantivy_search documents=2000 queries=180 matches=15 checksum=251036603",
+      "rust": {
+        "ordinary": {
+          "bin": "tantivy_search_ordinary",
+          "source": "tantivy 0.27.0",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "tantivy_search_expert",
+          "source": "tantivy 0.27.0, no positions, queries built directly",
+          "licence": "MIT"
+        }
+      }
+    },
+    "rhai_script": {
+      "tier": "well_known",
+      "category": "interpreters",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1"
+        ],
+        "small": [
+          "2"
+        ],
+        "medium": [
+          "5"
+        ],
+        "large": [
+          "40"
+        ]
+      },
+      "expected": "rhai_script rounds=1 results=2584,127,669,3498642,-0.364065182,2032",
+      "rust": {
+        "ordinary": {
+          "bin": "rhai_script_ordinary",
+          "source": "rhai 1.28.0, Engine::eval",
+          "licence": "MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "rhai_script_expert",
+          "source": "rhai 1.28.0, grain bytecode machine, full optimisation",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "rapier_pyramid": {
+      "tier": "well_known",
+      "category": "numeric",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "6",
+          "60"
+        ],
+        "small": [
+          "10",
+          "200"
+        ],
+        "medium": [
+          "20",
+          "1000"
+        ],
+        "large": [
+          "25",
+          "3000"
+        ]
+      },
+      "expected": "rapier_pyramid boxes=21 steps=60 settled=21 mean_height=2.2",
+      "rust": {
+        "ordinary": {
+          "bin": "rapier_pyramid_ordinary",
+          "source": "rapier2d 0.36.1",
+          "licence": "Apache-2.0"
+        },
+        "expert": {
+          "bin": "rapier_pyramid_expert",
+          "source": "rapier2d 0.36.1, continuous collision detection off, sized up front",
+          "licence": "Apache-2.0"
+        }
+      }
     }
   }
 }
