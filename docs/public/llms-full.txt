@@ -10722,7 +10722,7 @@ These figures come from the clean Mac14,9 measurement at `181204b`.
 - `sandbox.run` and `aura run --sandbox` work on Linux and macOS. Windows returns `Unsupported`.
 - macOS holds the memory limit only in part, so it needs `allow_partial=true`. See [What Each System Enforces](/manual/sandbox#what-each-system-enforces).
 - A sandboxed function is a named function with plain data in and out. It cannot listen on the network, start a program or start another sandbox.
-- Sandboxes are new. What a first security review found is fixed, but do not rely on one alone against hostile code. See [Limits Of A Sandbox](/manual/sandbox#limits-of-a-sandbox).
+- Sandboxes are new. A first security review found problems, which are fixed apart from the limits that the manual lists. Do not rely on one alone against hostile code. See [Limits Of A Sandbox](/manual/sandbox#limits-of-a-sandbox).
 - `control.budget` limits the time of a call and nothing else. There is no memory budget for a task, because tasks share one allocator that does not record who allocated what.
 
 ### Other Runtime Limits
