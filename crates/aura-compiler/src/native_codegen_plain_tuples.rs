@@ -153,7 +153,7 @@ impl FunctionCompiler<'_> {
             let second = self.extract_field(right.clone(), &name)?;
             let trap = ArithmeticTrap::None;
             let ordered =
-                self.compile_binary(op, first.clone(), second.clone(), span, trap.clone())?;
+                self.compile_binary(op, first.clone(), second.clone(), span, trap)?;
             decided = Some(match decided {
                 None => ordered.values[0],
                 Some(rest) => {

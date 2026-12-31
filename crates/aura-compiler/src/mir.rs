@@ -24682,7 +24682,7 @@ impl<'a> Lowerer<'a> {
                     && function.decl.view_return.is_none()
                     && matches!(
                         function.decl.params.as_slice(),
-                        [params @ ..] if params.iter().all(|param| {
+                        params if params.iter().all(|param| {
                             param.mode == crate::ast::ParamMode::Default && !param.keyword_only
                         })
                     ) =>
