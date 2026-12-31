@@ -41,14 +41,17 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::inline_lends::Program;
 use super::list_snapshots::{mentioned_roots, reaches_list, root, strongly_connected};
 use super::peeled_loops::{own_temporaries, rename_instruction, rename_operand, retarget};
 use super::range_loops::{affine, changes, MAX_CHAIN};
 use super::{types, FunctionCompiler, IntCC, MemFlags, Val};
 use crate::ast::BinaryOp;
+use crate::mir::ownership::instruction_accesses;
 use crate::mir::{
-    terminator_place_mentions, ArithmeticTrap, BasicBlock, CallTarget, Instruction, MirArg,
-    MirFunction, MirLocalType, MirModule, Operand, Rvalue, Terminator,
+    instruction_place_mentions, mir_place_paths_overlap, terminator_place_mentions, ArithmeticTrap,
+    BasicBlock, CallTarget, Instruction, MirArg, MirFunction, MirLocalType, MirModule, Operand,
+    Rvalue, Terminator,
 };
 use crate::runtime_ops::{ListOp, RuntimeOp, ScalarElement};
 use crate::sema::Type;
@@ -73,20 +76,26 @@ type RowKey = (String, Option<String>, i64);
 
 /// Copies the loops of every function of `module` that keep to rows.
 pub(super) fn hold_rows(module: &mut MirModule) {
-    for function in &mut module.functions {
-        hold_rows_in(function);
+    let program = Program::of(module);
+    let lists = module
+        .functions
+        .iter()
+        .map(|function| nested_lists(function, &program))
+        .collect::<Vec<_>>();
+    drop(program);
+    for (function, lists) in module.functions.iter_mut().zip(lists) {
+        hold_rows_in(function, &lists);
     }
 }
 
-pub(super) fn hold_rows_in(function: &mut MirFunction) {
-    let lists = nested_lists(function);
+pub(super) fn hold_rows_in(function: &mut MirFunction, lists: &HashMap<String, Type>) {
     if lists.is_empty() {
         return;
     }
     let mut rows = 0;
     for blocks in innermost_loops(function) {
-        if let Some(plan) = plan(function, &lists, blocks) {
-            copy_loop(function, &lists, plan, &mut rows);
+        if let Some(plan) = plan(function, lists, blocks) {
+            copy_loop(function, lists, plan, &mut rows);
         }
     }
 }
@@ -119,10 +128,10 @@ pub(super) fn row_find(value: &Rvalue) -> Option<(&str, &Operand, bool)> {
     }
 }
 
-/// The locals and parameters that hold a list of lists of scalars and that
-/// only this function's own instructions reach, with the scalar's kind and
+/// The locals, parameters, and fields of either that hold a list of lists of
+/// scalars and that only this function's own instructions reach, each with
 /// the type of a row.
-fn nested_lists(function: &MirFunction) -> HashMap<String, Type> {
+pub(super) fn nested_lists(function: &MirFunction, program: &Program<'_>) -> HashMap<String, Type> {
     let mut lists = function
         .params
         .iter()
@@ -135,12 +144,122 @@ fn nested_lists(function: &MirFunction) -> HashMap<String, Type> {
         )
         .filter_map(|(name, ty)| row_kind(ty).map(|(row, _)| (name.clone(), row.clone())))
         .collect::<HashMap<_, _>>();
+    for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
+        let (Instruction::Lend { place, .. } | Instruction::BeginElementLoan { source: place, .. }) =
+            instruction
+        else {
+            continue;
+        };
+        if !lists.contains_key(place) {
+            let ty = field_type(function, program, place);
+            if let Some((row, _)) = ty.as_ref().and_then(row_kind) {
+                lists.insert(place.clone(), row.clone());
+            }
+        }
+    }
     if !lists.is_empty() {
         for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
-            lists.retain(|list, _| !reaches_list(instruction, list));
+            lists.retain(|list, _| {
+                let root = root(list);
+                // A field of what a view shows is the viewed place's.
+                let viewed = matches!(
+                    instruction,
+                    Instruction::BeginLoan { loan, .. }
+                    | Instruction::BeginElementLoan { loan, .. }
+                    | Instruction::BeginReturnedLoan { loan, .. }
+                    | Instruction::Reborrow { loan, .. }
+                    | Instruction::ReborrowElement { loan, .. } if loan == root
+                );
+                !viewed && !reaches_list(instruction, root)
+            });
         }
     }
     lists
+}
+
+/// The type of the field `place` names, such as `self.rows`, when each step
+/// to it is a field of an object that native code may keep in place.
+fn field_type(function: &MirFunction, program: &Program<'_>, place: &str) -> Option<Type> {
+    let (root, path) = place.split_once('.')?;
+    let mut ty = program.root_type(function, root)?;
+    for name in path.split('.') {
+        let class = program.inline_class(&ty)?;
+        let field = class.fields.iter().find(|field| field.name == name)?;
+        ty = field.ty.clone();
+    }
+    Some(ty)
+}
+
+/// Whether `mention`, a place an instruction names, is the list `list`, holds
+/// it, or lies in it.
+fn overlaps(mention: &str, list: &str) -> bool {
+    let mention = mention.split('[').next().unwrap_or(mention);
+    mir_place_paths_overlap(mention, list)
+}
+
+/// The places `instruction` names, the ones it assigns among them.
+fn named_places(instruction: &Instruction) -> Vec<&str> {
+    let mut places = Vec::new();
+    instruction_place_mentions(instruction, &mut places);
+    places.extend(
+        instruction_accesses(instruction)
+            .into_iter()
+            .map(|(place, _)| place),
+    );
+    if let Instruction::Assign { target, .. } = instruction {
+        places.push(target);
+    }
+    places
+}
+
+/// The fields that `blocks` lend to one operation each, by the temporary
+/// that takes the field: `self.rows[i]` reads its row through one.
+fn lent_fields<'f>(
+    function: &'f MirFunction,
+    blocks: &HashSet<String>,
+) -> HashMap<&'f str, &'f str> {
+    let mut lent = HashMap::new();
+    for block in function
+        .blocks
+        .iter()
+        .filter(|block| blocks.contains(&block.label))
+    {
+        for (at, window) in block.instructions.windows(3).enumerate() {
+            let [Instruction::Lend { place, temp, .. }, operation, Instruction::EndLend { temp: ended, .. }] =
+                window
+            else {
+                continue;
+            };
+            if place.contains('.')
+                && ended == temp
+                && temp.starts_with("%t")
+                && receiver(operation) == Some(temp)
+                && named_only_in(function, block, temp, at..at + 3)
+            {
+                lent.insert(temp.as_str(), place.as_str());
+            }
+        }
+    }
+    lent
+}
+
+/// The place `instruction` calls a runtime operation on.
+fn receiver(instruction: &Instruction) -> Option<&str> {
+    match instruction {
+        Instruction::Assign {
+            value:
+                Rvalue::Call {
+                    callee:
+                        CallTarget::Runtime {
+                            receiver: Some(Operand::Place(receiver)),
+                            ..
+                        },
+                    ..
+                },
+            ..
+        } => Some(receiver),
+        _ => None,
+    }
 }
 
 /// The type of a row of `ty` and the kind of its elements, when `ty` is a
@@ -269,6 +388,7 @@ fn plan(
         named: HashMap::new(),
         views: HashSet::new(),
     };
+    let lent = lent_fields(function, &blocks);
     for block in inside() {
         for (position, instruction) in block.instructions.iter().enumerate() {
             let use_ = match instruction {
@@ -285,25 +405,49 @@ fn plan(
                             args,
                             ..
                         },
-                } if lists.contains_key(list) => read_row(function, block, position, target)
-                    .map(|omitted| (target, list, &args[0].value, false, omitted)),
+                } => {
+                    let field = lent.get(list.as_str()).copied();
+                    let list = field.unwrap_or(list);
+                    lists
+                        .contains_key(list)
+                        .then(|| read_row(function, block, position, target))
+                        .flatten()
+                        .map(|mut omitted| {
+                            if field.is_some() {
+                                omitted.extend([position - 1, position + 1]);
+                            }
+                            let replaced = omitted.into_iter().map(|at| (at, Vec::new())).collect();
+                            (target, list, &args[0].value, false, replaced)
+                        })
+                }
                 Instruction::BeginElementLoan {
                     loan,
                     source,
                     selector,
                     projection,
                     ..
-                } if lists.contains_key(source) && projection.is_empty() => {
-                    loaned_row(function, block, position, loan).map(|loaned| {
-                        for temp in &loaned.temps {
-                            plan.named.insert(temp.clone(), RowKey::default());
-                        }
-                        (loan, source, selector, loaned.written, loaned.omitted)
-                    })
-                }
+                } if lists.contains_key(source) && projection.is_empty() => loaned_row(
+                    function,
+                    block,
+                    position,
+                    loan,
+                    list_element(&lists[source]).and_then(ScalarElement::of),
+                )
+                .map(|loaned| {
+                    for temp in &loaned.temps {
+                        plan.named.insert(temp.clone(), RowKey::default());
+                    }
+                    (
+                        loan,
+                        source.as_str(),
+                        selector,
+                        loaned.written,
+                        loaned.replaced,
+                    )
+                }),
                 _ => None,
             };
-            let Some((name, list, index, written, omitted)) = use_ else {
+            let Some((name, list, index, written, replaced)) = use_ else {
                 continue;
             };
             let key = affine(block, position, index, MAX_CHAIN)
@@ -318,7 +462,7 @@ fn plan(
                                 .any(|instruction| changes(instruction, base))
                         })
                 })
-                .map(|(base, offset)| (list.clone(), base.map(str::to_string), offset));
+                .map(|(base, offset)| (list.to_string(), base.map(str::to_string), offset));
             let Some(key) = key else {
                 plan.named.retain(|_, key| !key.0.is_empty());
                 continue;
@@ -329,9 +473,9 @@ fn plan(
             }
             plan.named.insert(name.clone(), key);
             plan.replaced.extend(
-                omitted
+                replaced
                     .into_iter()
-                    .map(|position| ((block.label.clone(), position), Vec::new())),
+                    .map(|(at, instead)| ((block.label.clone(), at), instead)),
             );
         }
     }
@@ -367,9 +511,16 @@ fn plan(
                     continue;
                 }
             }
-            if !copied_instruction(instruction) {
-                return None;
-            }
+            // The field an instruction reaches through a temporary.
+            let field = match instruction {
+                Instruction::Lend { temp, .. } | Instruction::EndLend { temp, .. } => {
+                    Some(*lent.get(temp.as_str())?)
+                }
+                _ if copied_instruction(instruction) => {
+                    receiver(instruction).and_then(|temp| lent.get(temp).copied())
+                }
+                _ => return None,
+            };
             let mentioned = mentioned_roots(instruction);
             // A view the copy reads as a row is used in no other way.
             if plan
@@ -379,17 +530,28 @@ fn plan(
             {
                 return None;
             }
+            let places = named_places(instruction);
             for list in &held {
-                if mentioned.contains(list)
-                    && (written.contains(list) || !reads_list(instruction, list))
-                {
+                let through = field == Some(*list);
+                let named = through || places.iter().any(|place| overlaps(place, list));
+                let reads = match instruction {
+                    // What lies between the two is judged on its own.
+                    Instruction::Lend { .. } | Instruction::EndLend { .. } => true,
+                    _ if through => reads_list(instruction, receiver(instruction)?),
+                    _ => reads_list(instruction, list),
+                };
+                if named && (written.contains(list) || !reads) {
+                    return None;
+                }
+                // A write to an object may give it another box.
+                if list.contains('.') && changes(instruction, root(list)) {
                     return None;
                 }
             }
         }
         if terminator_place_mentions(&block.terminator)
             .into_iter()
-            .any(|place| held.contains(root(place)))
+            .any(|place| held.iter().any(|list| overlaps(place, list)))
         {
             return None;
         }
@@ -672,17 +834,19 @@ struct LoanedRow {
     /// The temporaries the loan lends the row to.
     temps: Vec<String>,
     written: bool,
-    omitted: Vec<usize>,
+    /// What stands in the copy for each instruction of the loan.
+    replaced: Vec<(usize, Vec<Instruction>)>,
 }
 
 /// The loan `loan` of a row that `block` begins at `position`, when the
 /// block ends it and only lends it to operations that read or write
-/// scalars of the row.
+/// scalars of the row, or loans one such scalar from it at a time.
 fn loaned_row(
     function: &MirFunction,
     block: &BasicBlock,
     position: usize,
     loan: &str,
+    element: Option<ScalarElement>,
 ) -> Option<LoanedRow> {
     let ended = position
         + block.instructions[position..]
@@ -696,7 +860,7 @@ fn loaned_row(
     let mut loaned = LoanedRow {
         temps: Vec::new(),
         written: false,
-        omitted: vec![position, ended],
+        replaced: vec![(position, Vec::new()), (ended, Vec::new())],
     };
     let mut lent = None::<(&str, usize)>;
     for at in position + 1..ended {
@@ -704,7 +868,7 @@ fn loaned_row(
         match instruction {
             Instruction::Lend { place, temp, .. } if place == loan && lent.is_none() => {
                 lent = Some((temp, at));
-                loaned.omitted.push(at);
+                loaned.replaced.push((at, Vec::new()));
             }
             Instruction::EndLend { place, temp, .. } if place == loan => {
                 let (name, from) = lent.take().filter(|(name, _)| name == temp)?;
@@ -712,7 +876,17 @@ fn loaned_row(
                     return None;
                 }
                 loaned.temps.push(name.to_string());
-                loaned.omitted.push(at);
+                loaned.replaced.push((at, Vec::new()));
+            }
+            Instruction::ReborrowElement {
+                loan: inner,
+                parent,
+                ..
+            } if parent == loan => {
+                let (written, replaced) =
+                    viewed_element(function, block, at, inner, loan, element?)?;
+                loaned.written |= written;
+                loaned.replaced.extend(replaced);
             }
             _ => {
                 let mentioned = mentioned_roots(instruction);
@@ -1039,7 +1213,7 @@ impl FunctionCompiler<'_> {
     ) -> std::result::Result<(), String> {
         let (list, index, written) =
             row_find(value).ok_or_else(|| format!("`{target}` finds no row"))?;
-        let list_type = super::direct_type_to_type(&self.local_type(list)?);
+        let list_type = super::direct_type_to_type(&self.type_of_place(list)?);
         let (_, element) =
             row_kind(&list_type).ok_or_else(|| format!("`{list}` holds no rows of scalars"))?;
         let (scalars, _) = super::scalar_list_slot(element);
@@ -1051,19 +1225,9 @@ impl FunctionCompiler<'_> {
         let zero = self.builder.iconst(types::I64, 0);
         let join_block = self.builder.create_block();
         self.builder.append_block_param(join_block, types::I64);
-        // A local that may hold a box it does not own is never followed (see
-        // `element_loans`).
-        let owned = !(self.lent_elements.contains_key(list)
-            || self.lent_temps.contains_key(list)
-            || self.lookup_slots.contains(list)
-            || self.lent_places.contains(list))
-            && matches!(
-                self.variable_types.get(list),
-                Some(super::DirectType::Opaque(_))
-            );
-        if owned {
-            let list_var = self.local_vars(list)?[0];
-            let handle = self.builder.use_var(list_var);
+        let missed_block = self.builder.create_block();
+        if let Some(found) = self.loan_list(list, "list")? {
+            let handle = self.load_loan_list(&found, missed_block)?;
             let index =
                 self.load_operand_with_integer_hint(index, Some(super::ScalarKind::Int64))?;
             let index = index.values[0];
@@ -1093,6 +1257,11 @@ impl FunctionCompiler<'_> {
                 limit = self.builder.uload32(flags, handle, layout.capacity_offset);
                 let own = self.builder.icmp(IntCC::UnsignedLessThan, index, limit);
                 inside = self.builder.band(inside, own);
+                if list.contains('.') {
+                    let count = self.builder.uload32(flags, handle, holders);
+                    let alone = self.builder.icmp_imm(IntCC::Equal, count, 1);
+                    inside = self.builder.band(inside, alone);
+                }
             }
             next(self, inside);
             let rows = self
@@ -1117,8 +1286,11 @@ impl FunctionCompiler<'_> {
             let found = self.builder.select(ready, row, zero);
             self.builder.jump(join_block, &[found]);
         } else {
-            self.builder.jump(join_block, &[zero]);
+            self.builder.jump(missed_block, &[]);
         }
+        self.builder.switch_to_block(missed_block);
+        self.builder.seal_block(missed_block);
+        self.builder.jump(join_block, &[zero]);
         self.builder.switch_to_block(join_block);
         self.builder.seal_block(join_block);
         let found = self.builder.block_params(join_block)[0];

@@ -458,7 +458,7 @@ pub(super) fn rename_operand(operand: &mut Operand, renamed: &HashMap<String, St
 }
 
 /// Renames the locals of `instruction`, one [`plain_instruction`] passes,
-/// a release, or a fact about an index.
+/// a release, a lend, or a fact about an index.
 pub(super) fn rename_instruction(instruction: &mut Instruction, renamed: &HashMap<String, String>) {
     match instruction {
         Instruction::Assign { target, value } => {
@@ -502,6 +502,10 @@ pub(super) fn rename_instruction(instruction: &mut Instruction, renamed: &HashMa
         }
         Instruction::Eval { value } => rename_operand(value, renamed),
         Instruction::Release { place } => rename_place(place, renamed),
+        Instruction::Lend { place, temp, .. } | Instruction::EndLend { place, temp, .. } => {
+            rename_place(place, renamed);
+            rename_place(temp, renamed);
+        }
         Instruction::IndexInRange { list, index } => {
             rename_place(list, renamed);
             rename_place(index, renamed);

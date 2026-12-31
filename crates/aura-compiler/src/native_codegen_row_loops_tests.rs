@@ -3,9 +3,67 @@ use std::collections::HashSet;
 use crate::lower_source_to_mir;
 use crate::mir::{Instruction, MirFunction, Rvalue, Terminator};
 
-use super::{hold_rows_in, is_row_local, row_find};
+use super::{hold_rows_in, is_row_local, nested_lists, row_find, Program};
 
 const SOURCE: &str = r#"
+class Matrix:
+    rows: list[list[float64]]
+    sums: list[float64]
+    size: int64
+
+    def eliminate(mut self, i: int64, k: int64, m: float64):
+        for j in range(k, self.size):
+            left = self.rows[i][j] - m * self.rows[k][j]
+            self.rows[i][j] = left
+
+    def dot(self, other: Matrix, i: int64) -> float64:
+        mut sum = 0.0
+        for k in range(self.size):
+            sum += self.rows[i][k] * other.rows[0][k]
+        return sum
+
+    def add(mut self, i: int64):
+        for j in range(self.size):
+            self.sums[j] += self.rows[i][j]
+
+    def replaces(mut self, i: int64):
+        for j in range(self.size):
+            self.rows[i][j] = 1.0
+            self.rows = [[0.0]]
+
+    def renews(mut self, i: int64):
+        for j in range(self.size):
+            self.rows[i][j] = 1.0
+            self = Matrix(rows=[[0.0]], sums=[], size=1)
+
+    def grows(mut self, i: int64):
+        for j in range(self.size):
+            self.rows[i][j] = 1.0
+            self.rows.append([0.0])
+
+    def calls(mut self, i: int64):
+        for j in range(self.size):
+            self.rows[i][j] = 1.0
+            self.replaces(i)
+
+    def counts(mut self, i: int64):
+        for j in range(self.size):
+            self.rows[i][j] = 1.0
+            self.size -= 1
+
+class Pair:
+    left: Matrix
+    right: Matrix
+
+    def mix(mut self, i: int64, n: int64):
+        for k in range(n):
+            self.left.rows[i][k] += self.right.rows[i][k]
+
+def viewed(ms: mut list[Matrix], i: int64, n: int64):
+    view mut m = ms[0]
+    for j in range(n):
+        m.rows[i][j] = 1.0
+
 def eliminate(a: mut list[list[float64]], i: int64, k: int64, m: float64, n: int64):
     for j in range(k, n):
         left = a[i][j] - m * a[k][j]
@@ -85,11 +143,12 @@ fn held(name: &str) -> (MirFunction, MirFunction) {
     let module = lower_source_to_mir(SOURCE).expect("the source should lower");
     let before = module
         .functions
-        .into_iter()
+        .iter()
         .find(|function| function.name == name)
-        .expect("the function should exist");
+        .expect("the function should exist")
+        .clone();
     let mut after = before.clone();
-    hold_rows_in(&mut after);
+    hold_rows_in(&mut after, &nested_lists(&before, &Program::of(&module)));
     (before, after)
 }
 
@@ -240,4 +299,49 @@ fn a_loop_that_may_move_or_change_a_row_is_left_alone() {
     // Rows of strings and flat lists have copies of their own.
     is_left_alone("words");
     is_left_alone("flat");
+}
+
+#[test]
+fn a_row_in_a_field_is_found_through_the_object() {
+    let row = |list: &str, index: &str, written| (list.to_string(), index.to_string(), written);
+    let (_, after) = held("Matrix.eliminate");
+    assert_eq!(
+        finds(&after),
+        [row("self.rows", "i", true), row("self.rows", "k", false)]
+    );
+    for block in after.blocks.iter().filter(|b| b.label.ends_with("#rows")) {
+        for instruction in &block.instructions {
+            assert!(
+                !super::named_places(instruction).contains(&"self.rows"),
+                "{instruction:?}"
+            );
+        }
+    }
+    let (_, after) = held("Matrix.dot");
+    assert_eq!(
+        finds(&after),
+        [row("other.rows", "0", false), row("self.rows", "i", false)]
+    );
+    // Another list of the object may change beside it.
+    let (_, after) = held("Matrix.add");
+    assert_eq!(finds(&after), [row("self.rows", "i", false)]);
+    let (_, after) = held("Pair.mix");
+    assert_eq!(
+        finds(&after),
+        [
+            row("self.left.rows", "i", true),
+            row("self.right.rows", "i", false)
+        ]
+    );
+}
+
+#[test]
+fn a_loop_that_may_change_the_object_of_a_row_is_left_alone() {
+    is_left_alone("Matrix.replaces");
+    is_left_alone("Matrix.renews");
+    is_left_alone("Matrix.grows");
+    is_left_alone("Matrix.calls");
+    is_left_alone("Matrix.counts");
+    // What a view shows is not the function's own.
+    is_left_alone("viewed");
 }

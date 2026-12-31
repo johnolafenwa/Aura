@@ -22,9 +22,12 @@ copied the whole row.
 - Before an innermost loop, native code finds each row that the loop reaches at an
   index it does not change, such as `i`, `i - 1`, or `0`. A copy of the loop works on
   these rows as on flat lists. A row view that begins before the loop is such a row.
+  The nested list may be a local, a parameter, or a field of an object that either
+  holds, such as `self.rows` or `pair.left.rows`.
 - The copy runs only when every row is ready where the loop is entered. The index is
   in range, and the row keeps its elements as scalars. For a row that the loop writes,
-  nothing else shares the outer list, the row, or its elements.
+  nothing else shares the outer list, the row, or its elements. An object that holds
+  the list must keep its fields in place, which it does while nothing shares it.
 - Otherwise the loop runs as it was written. An index out of range stops the program
   at the same access after the same work, and a shared row is copied when it is first
   written.
@@ -45,6 +48,9 @@ reads stays the same, and so does the way that nested lists are stored.
   holds. A loop that names it in another way, or that may resize a row, has no copy.
 - A list that a closure or a task captures, or that a loan of the whole list reaches,
   has no copy.
+- A loop that writes a field of an object, assigns the object, or calls a method on it
+  has no copy for the lists of that object. A field of what a view shows has none
+  either. The loop may change the elements of another list of the object.
 - A write to a ready row changes one element where it lies. No row moves, so the rows
   found before the loop stay the rows of the list.
 - Two indexes may name the same row. Reads and writes then meet in memory, as in the
@@ -63,4 +69,6 @@ reads stays the same, and so does the way that nested lists are stored.
   instructions or 8 rows has no copy.
 - A test of `axpy(a[i], b, m)` takes 0.055 s. It was 0.52 s, and a flat list takes
   0.050 s.
-- Rows in a field, such as `self.rows[i][j]`, are still found in every pass.
+- A test of matrix methods on `self.rows[i][j]` takes 0.059 s. It was 0.50 s.
+- A loop that also writes a field, `self.total += self.rows[i][j]`, still finds its rows
+  in every pass. A local for the total avoids this.

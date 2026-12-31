@@ -49,6 +49,8 @@ in this file.
   `row[j]`, no longer copies the whole row.
 - A call that passes a row to a function that changes it, `scale(a[i], 2.0)`, runs as
   fast as one that passes a flat list.
+- Loops over rows of a nested list in a field, such as `self.rows[i][j]`, find each row
+  once before the loop too.
 - The verifier keeps the lengths of a list and of its rows over a loop that
   writes `a[i][j] = v`, and follows `a.swap(i, j)`. It proves the bounds checks
   of matrix code such as elimination with row swaps, and a release build leaves
