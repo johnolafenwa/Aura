@@ -40,7 +40,11 @@ const MOST_SCORES: usize = 1 << 18;
 const MOST_PLACES: usize = 1 << 14;
 
 /// What the kernels are written in. A 16-bit element is its bits, so a
-/// kernel stores exactly the rounding the CPU device gives.
+/// kernel stores exactly the rounding the CPU device gives. The functions
+/// are the precise ones by name: without it Metal takes its fast ones even
+/// with safe math, whose `tanh` of a large number is a NaN. The rounding to
+/// `bfloat` is Metal's own because the compiler drops a shift from one done
+/// on integers.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const DIALECT: &str = r#"#include <metal_stdlib>
 using namespace metal;
@@ -52,14 +56,14 @@ using namespace metal;
 #define AURA_PLACE , uint3 blockIdx [[threadgroup_position_in_grid]], \
     uint aura_lane [[thread_index_in_simdgroup]], uint aura_warp [[simdgroup_index_in_threadgroup]]
 #define AURA_UNROLL _Pragma("clang loop unroll(full)")
-#define expf exp
-#define logf log
-#define sinf sin
-#define cosf cos
-#define tanhf tanh
-#define sqrtf sqrt
+#define expf precise::exp
+#define logf precise::log
+#define sinf precise::sin
+#define cosf precise::cos
+#define tanhf precise::tanh
+#define sqrtf precise::sqrt
 #define fabsf fabs
-#define powf pow
+#define powf precise::pow
 #define fmaf fma
 #define fmaxf fmax
 #define log1pf aura_log1p
@@ -75,12 +79,8 @@ using namespace metal;
     operator float() const device { return LOAD; } \
     operator float() const threadgroup { return LOAD; } \
 };
-static inline ushort aura_brain(float value) {
-    const uint word = as_type<uint>(value);
-    return value != value ? ushort((word >> 16) | 0x40u) : ushort((word + 0x7FFFu + ((word >> 16) & 1u)) >> 16);
-}
 AURA_ELEMENT(aura_h, as_type<ushort>(half(value)), float(as_type<half>(bits)))
-AURA_ELEMENT(aura_b, aura_brain(value), as_type<float>(uint(bits) << 16))
+AURA_ELEMENT(aura_b, as_type<ushort>(bfloat(value)), float(as_type<bfloat>(bits)))
 "#;
 
 /// The functions the kernels call.

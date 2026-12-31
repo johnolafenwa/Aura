@@ -25,6 +25,10 @@ kernels, [ADR-0377](decisions/0377-metal-timeline.md) how they start and
 - The actions of a plan are ordered in waves. Those of one wave do not wait
   for each other.
 - A kernel takes at most 31 buffers.
+- The kernels name Metal's `precise::` functions. The plain names are the fast
+  ones even with safe math, and the fast `tanh` of a large number is a NaN.
+- `bfloat16` rounding is Metal 3.1's own. The compiler of Metal 3.0 dropped the
+  shift from a rounding written on integers.
 
 ## Checks
 

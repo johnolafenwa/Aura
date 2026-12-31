@@ -32,75 +32,10 @@ jobs:
           components: clippy
       - name: Machine
         run: sw_vers; xcodebuild -version; sysctl -n machdep.cpu.brand_string
-      - name: How this GPU converts 16-bit floats
+      - name: Tests on the virtual GPU
         run: |
-          mkdir -p "$RUNNER_TEMP/ask" && cd "$RUNNER_TEMP/ask"
-          cat > ask.m <<'EOF'
-          #import <Metal/Metal.h>
-          #include <stdio.h>
-          static NSString *text = @"#include <metal_stdlib>\nusing namespace metal;\n"
-            "static inline ushort brain(float v) { const uint w = as_type<uint>(v); return v != v ? ushort((w >> 16) | 0x40u) : ushort((w + 0x7FFFu + ((w >> 16) & 1u)) >> 16); }\n"
-            "kernel void ask(device uint *out [[buffer(0)]], const device ushort *in [[buffer(1)]], const device float *x [[buffer(2)]], uint at [[thread_position_in_grid]]) {\n"
-            "  const ushort b = in[at]; device uint *o = out + at * 10;\n"
-            "  o[0] = uint(b) << 16;\n"
-            "  o[1] = as_type<uint>(as_type<float>(uint(b) << 16));\n"
-            "  o[2] = as_type<uint>(as_type<float>(uint(b) << 16) + 1.0f);\n"
-            "  o[3] = as_type<uint>(as_type<float>(ushort2(0, b)) + 1.0f);\n"
-            "  o[4] = as_type<uint>(float(as_type<half>(b)) + 1.0f);\n"
-            "  o[5] = brain(x[at]);\n"
-            "  o[6] = as_type<ushort2>(x[at]).y;\n"
-            "  o[7] = x[at] != x[at];\n"
-            "#ifdef NATIVE\n"
-            "  o[8] = as_type<uint>(float(as_type<bfloat>(b)) + 1.0f);\n"
-            "  o[9] = as_type<ushort>(bfloat(x[at]));\n"
-            "#endif\n}\n";
-          int main(void) {
-            @autoreleasepool {
-              id<MTLDevice> d = MTLCreateSystemDefaultDevice();
-              printf("%s\n", d.name.UTF8String);
-              for (int f = 1001; f <= 1009; f++) printf("apple%d %d ", f - 1000, [d supportsFamily:(MTLGPUFamily)f]);
-              printf("metal3 %d\n", [d supportsFamily:MTLGPUFamilyMetal3]);
-              unsigned short in[4] = {0x4040, 0xBC2D, 0x3F80, 0x0000};
-              float x[4] = {3.0f, -0.0105590820f, 1.00390625f, -42.75f};
-              for (int mode = 0; mode < 4; mode++) {
-                MTLCompileOptions *o = [MTLCompileOptions new];
-                o.mathMode = mode & 1 ? MTLMathModeFast : MTLMathModeSafe;
-                o.languageVersion = mode & 2 ? MTLLanguageVersion3_1 : MTLLanguageVersion3_0;
-                if (mode & 2) o.preprocessorMacros = @{@"NATIVE": @1};
-                NSError *e = nil;
-                id<MTLLibrary> l = [d newLibraryWithSource:text options:o error:&e];
-                id<MTLComputePipelineState> p = l ? [d newComputePipelineStateWithFunction:[l newFunctionWithName:@"ask"] error:&e] : nil;
-                if (!p) { printf("mode %d: %s\n", mode, e.localizedDescription.UTF8String); continue; }
-                id<MTLBuffer> out = [d newBufferWithLength:160 options:0];
-                id<MTLCommandBuffer> c = [[d newCommandQueue] commandBuffer];
-                id<MTLComputeCommandEncoder> k = [c computeCommandEncoder];
-                [k setComputePipelineState:p];
-                [k setBuffer:out offset:0 atIndex:0];
-                [k setBuffer:[d newBufferWithBytes:in length:8 options:0] offset:0 atIndex:1];
-                [k setBuffer:[d newBufferWithBytes:x length:16 options:0] offset:0 atIndex:2];
-                [k dispatchThreads:MTLSizeMake(4, 1, 1) threadsPerThreadgroup:MTLSizeMake(4, 1, 1)];
-                [k endEncoding]; [c commit]; [c waitUntilCompleted];
-                printf("mode %d %s\n", mode, c.error ? c.error.localizedDescription.UTF8String : "ran");
-                for (int r = 0; r < 4; r++) { for (int i = 0; i < 10; i++) printf(" %08x", ((unsigned *)out.contents)[r * 10 + i]); printf("\n"); }
-              }
-            }
-          }
-          EOF
-          clang -fobjc-arc -framework Foundation -framework Metal -o ask ask.m
-          ./ask
-      - name: Tests on the virtual GPU, for each way to convert
-        run: |
-          export AURA_TENSOR_METAL_KERNELS=all
-          file=crates/aura-runtime/src/tensor_metal_codegen.rs
-          for way in shift pair native; do
-            git checkout -q -- crates
-            if [ $way = pair ]; then sed -i '' 's/as_type<float>(uint(bits) << 16)/as_type<float>(ushort2(0, bits))/' $file; fi
-            if [ $way = native ]; then
-              sed -i '' 's/AURA_ELEMENT(aura_b, aura_brain(value), as_type<float>(uint(bits) << 16))/AURA_ELEMENT(aura_b, as_type<ushort>(bfloat(value)), float(as_type<bfloat>(bits)))/' $file
-              sed -i '' 's/MTLLanguageVersion3_0/MTLLanguageVersion3_1/' crates/aura-runtime/src/metal_shim.m
-            fi
-            echo "== $way"; git diff --stat
-            cargo test --locked -p aura-runtime --lib tensor > $way.log 2>&1 || true
-            grep -E "^test result|\.\.\. FAILED" $way.log || tail -30 $way.log
-            grep -A3 "panicked at" $way.log | cut -c1-300 || true
-          done
+          cargo test --locked -p aura-runtime --lib tensor > usual.log 2>&1 || echo "usual: FAILED"
+          AURA_TENSOR_METAL_KERNELS=all cargo test --locked -p aura-runtime --lib tensor > all.log 2>&1 || echo "all: FAILED"
+          grep -hE "^test result|FAILED|^error" usual.log all.log
+          grep -hA3 "panicked at" usual.log all.log | cut -c1-300 || true
+          ! grep -q "FAILED\|^error" usual.log all.log

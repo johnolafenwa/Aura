@@ -28,7 +28,7 @@ in this file.
   `Q4_0`, `Q8_0`, `Q4_K`, `Q5_K` or `Q6_K`, and `pack` makes one from a
   float matrix. `linear` multiplies by it on every device.
 - Tensors: the Metal device runs language models on Macs with an M1 or a
-  later chip. 16-bit floats, packed matrices, the paged cache, `sample` and
+  later chip and macOS 14. 16-bit floats, packed matrices, the paged cache, `sample` and
   `start` used the CPU there.
 - `weight_names`, `load_float32` and the other loaders read GGUF files too,
   and `gguf_ints`, `gguf_floats` and `gguf_strings` read a file's other

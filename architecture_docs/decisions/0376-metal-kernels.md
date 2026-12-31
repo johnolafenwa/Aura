@@ -17,7 +17,7 @@ waits for each graph. The steps of a language model ran on the CPU.
 - A plan runs as kernels when it has a 16-bit float, a packed matrix, a paged
   cache, a pick of tokens, or a slice or selection of integers. Other plans,
   such as training steps, stay on MPSGraph.
-- The kernels need an M1 or a later chip. Other Macs run these plans on the
+- The kernels need an M1 or a later chip and macOS 14. Other Macs run these plans on the
   CPU, and so does a plan that needs more than 31 buffers in one kernel.
 - `AURA_TENSOR_METAL_KERNELS=0` turns the kernels off, and `all` runs every
   plan on them, whatever the chip. Both are for measuring and testing.

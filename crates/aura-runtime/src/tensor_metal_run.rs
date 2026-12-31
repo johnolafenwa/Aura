@@ -54,13 +54,15 @@ extern "C" {
 
 /// Whether the device runs Aura's own kernels: an M1 or a later chip.
 /// `AURA_TENSOR_METAL_KERNELS=0` leaves their operations to the CPU, and
-/// `all` does not ask which chip it is.
+/// `all` does not ask which chip it is. Neither do the tests, so they run
+/// on the virtual GPU of a hosted Mac.
 pub(crate) fn has_kernels() -> bool {
     static KERNELS: OnceLock<bool> = OnceLock::new();
     *KERNELS.get_or_init(|| {
         let setting = std::env::var("AURA_TENSOR_METAL_KERNELS").unwrap_or_default();
         // SAFETY: the shim call takes a number and may run on any thread.
-        setting != "0" && unsafe { aura_metal_kernels(i32::from(setting == "all")) } == 1
+        setting != "0"
+            && unsafe { aura_metal_kernels(i32::from(cfg!(test) || setting == "all")) } == 1
     })
 }
 

@@ -344,6 +344,24 @@ fn steps_that_wait_for_nothing_run_side_by_side() {
     });
 }
 
+/// Metal's fast `tanh` of a large number is a NaN, and its compiler once
+/// dropped a shift from the rounding to `bfloat16`.
+#[test]
+fn large_numbers_and_brain_floats_keep_their_values() {
+    let dialect = tensor_metal_codegen::prologue();
+    for function in ["exp", "log", "sin", "cos", "tanh", "sqrt", "pow"] {
+        assert!(dialect.contains(&format!("#define {function}f precise::{function}\n")));
+    }
+    deferred(|| {
+        let cpu = TensorDevice::Cpu;
+        let values = [200.0, -200.0, 90.0, 3.0, -0.010_559_082, 1.003_906_3, 0.0];
+        let x = tensor(float32(&values, &[7]), cpu);
+        check("tanh", &unary(&x, TANH_OPERATION).unwrap(), 8300);
+        let brain = host_tensor_cast(vec![x, int(Narrow::Brain.code())], None).unwrap();
+        check("brain", &binary(&brain, &brain, 0).unwrap(), 8301);
+    });
+}
+
 #[test]
 fn a_plan_metal_cannot_run_is_an_error() {
     deferred(|| {

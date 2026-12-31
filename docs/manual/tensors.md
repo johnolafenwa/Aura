@@ -741,8 +741,8 @@ they share is computed once.
 The two GPU devices do the work differently. Metal hands most expressions
 to Apple's MPSGraph. Expressions with 16-bit floats, a `PackedTensor`, a
 paged cache, `sample`, or a `slice` or `index_select` of integers run as
-Metal kernels that Aura writes, on an M1 or a later chip. A Mac with an
-Intel processor computes those on the CPU. CUDA has no library of elementwise operations, so
+Metal kernels that Aura writes, on an M1 or a later chip with macOS 14 or
+later. Other Macs compute those on the CPU. CUDA has no library of elementwise operations, so
 Aura writes the expression as one CUDA kernel, compiles it the first time
 the expression is evaluated, and keeps the compiled kernel. A chain of
 elementwise operations is a single pass over the data with no temporary

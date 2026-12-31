@@ -46,22 +46,9 @@ AURA_INLINE ulong aura_bits(long seed, ulong index) {
 AURA_INLINE float aura_unit_f(long seed, ulong index) {
     return (float)(uint)(aura_bits(seed, index) >> 40) * 5.9604644775390625e-8f;
 }
-// The cosine of an angle from 0 to 2 pi, within about one unit in the last
-// place of 1. Metal's own may be four away, which a normal then doubles.
-AURA_INLINE float aura_cos(float angle) {
-    const float quarters = floor(angle * 0.636619772367581f + 0.5f);
-    const float rest = fma(-quarters, -4.371139000186241e-8f, fma(-quarters, 1.5707963705062866f, angle));
-    const float s = rest * rest;
-    const float sine = fma(rest * s, fma(fma(-1.9515295891e-4f, s, 8.3321608736e-3f), s, -1.6666654611e-1f), rest);
-    const float cosine = fma(s * s, fma(fma(2.443315711809948e-5f, s, -1.388731625493765e-3f), s, 4.166664568298827e-2f),
-                             fma(-0.5f, s, 1.0f));
-    const int turn = (int)quarters & 3;
-    const float value = (turn & 1) ? sine : cosine;
-    return (turn == 1 || turn == 2) ? -value : value;
-}
 AURA_INLINE float aura_normal_f(long seed, ulong index) {
     const float first = aura_unit_f(seed, 2 * index), second = aura_unit_f(seed, 2 * index + 1);
-    return sqrt(-2.0f * log(1.0f - first)) * aura_cos(6.283185307179586f * second);
+    return sqrtf(-2.0f * logf(1.0f - first)) * cosf(6.283185307179586f * second);
 }
 // The error function, within about one unit in the last place.
 AURA_INLINE float aura_erf(float x) {
@@ -74,7 +61,7 @@ AURA_INLINE float aura_erf(float x) {
         r = fma(r, t, -6.34846687e-1f);
         r = fma(r, t, -1.28717512e-1f);
         r = fma(r, t, -t);
-        return copysign(1.0f - exp(r), x);
+        return copysign(1.0f - expf(r), x);
     }
     float r = -5.96761703e-4f;
     r = fma(r, s, 4.99119423e-3f);
@@ -87,7 +74,7 @@ AURA_INLINE float aura_erf(float x) {
 // The logarithm of `1 + x`, by Kahan's correction.
 AURA_INLINE float aura_log1p(float x) {
     const float u = 1.0f + x;
-    return u == 1.0f ? x : log(u) * (x / (u - 1.0f));
+    return u == 1.0f ? x : logf(u) * (x / (u - 1.0f));
 }
 
 // Adds into memory other threads add into. A GPU of Apple adds 32-bit
@@ -381,7 +368,7 @@ AURA_INLINE int aura_far(float best, float score, float temperature) {
     return steps < 1048575.0f ? (int)steps : 1048575;
 }
 AURA_INLINE ulong aura_odds(float best, float score, float temperature) {
-    const float odds = exp(-((best - score) / temperature)) * 1099511627776.0f;
+    const float odds = expf(-((best - score) / temperature)) * 1099511627776.0f;
     return odds == odds ? (ulong)odds : 0UL;
 }
 AURA_INLINE void aura_count(threadgroup atomic_uint* counts, threadgroup atomic_uint* parts, int step, ulong odds) {

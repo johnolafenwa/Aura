@@ -728,11 +728,15 @@ int32_t aura_metal_graph_run(void *handle, int32_t feeds, const int32_t *placeho
 // The kernels Aura writes itself. See `tensor_metal_run.rs`.
 
 // Whether the device runs them. They need the matrix instructions and the
-// groups of 32 threads of an M1 or a later chip. `untested` skips the
+// groups of 32 threads of an M1 or a later chip, and macOS 14. `untested` skips the
 // question about the chip, which a virtual machine answers with no.
 int32_t aura_metal_kernels(int32_t untested) {
-    return aura_metal_available() && aura_string_class != Nil && aura_compile_class != Nil &&
-           aura_pipeline_class != Nil && (untested || [aura_device supportsFamily:MTLGPUFamilyApple7]);
+    // The first version with 16-bit brain floats.
+    if (@available(macOS 14.0, *)) {
+        return aura_metal_available() && aura_string_class != Nil && aura_compile_class != Nil &&
+               aura_pipeline_class != Nil && (untested || [aura_device supportsFamily:MTLGPUFamilyApple7]);
+    }
+    return 0;
 }
 
 static void aura_explain(NSError *error, char *text, size_t room) {
@@ -761,10 +765,8 @@ void *aura_metal_library(const char *source, char *text, size_t room) {
                 options.fastMathEnabled = NO;
 #pragma clang diagnostic pop
             }
-            if (@available(macOS 13.0, *)) {
-                options.languageVersion = MTLLanguageVersion3_0;
-            } else {
-                options.languageVersion = MTLLanguageVersion2_3;
+            if (@available(macOS 14.0, *)) {
+                options.languageVersion = MTLLanguageVersion3_1;
             }
             NSError *error = nil;
             id<MTLLibrary> library = [aura_device newLibraryWithSource:[aura_string_class stringWithUTF8String:source]
