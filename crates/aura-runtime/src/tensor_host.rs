@@ -2524,6 +2524,16 @@ pub fn host_tensor_node_op(args: Vec<Value>, _: Option<&[String]>) -> Result<Val
             tensor_paged::operate_paged(code - 17, operand, sizes)
         }
         20 => tensor_paged::operate_sample(operand),
+        21 => {
+            #[cfg(target_os = "linux")]
+            let count = tensor_cuda::compiled_plans();
+            #[cfg(not(target_os = "linux"))]
+            let count = 0;
+            place(
+                operand.device(),
+                ArrayValue::new(Box::new([1]), ArrayStorage::Int64(vec![count].into()))?,
+            )
+        }
         12 => {
             operand.set_grad(None);
             Ok(Value::Tensor(operand.clone()))
@@ -2863,17 +2873,31 @@ pub fn host_tensor_weights_load(args: Vec<Value>, _: Option<&[String]>) -> Resul
     let code = int_arg(&args, 2, name)?;
     let dtype = dtype_arg(code, name)?;
     let device = device_arg(&args, 3, name)?;
-    let loaded = tensor_weights::load(
-        string_arg(&args, 0, name)?,
-        string_arg(&args, 1, name)?,
-        dtype,
-    );
-    Ok(result_of(match loaded {
-        Ok(elements) => {
-            place_as(device, elements, Narrow::from_code(code)).map_err(|error| error.message)
+    let (path, tensor) = (string_arg(&args, 0, name)?, string_arg(&args, 1, name)?);
+    let narrow = Narrow::from_code(code);
+    let loaded = tensor_weights::read(path, tensor).and_then(|stored| {
+        #[cfg(target_os = "linux")]
+        if let Some(narrow) = narrow.filter(|&narrow| {
+            device == TensorDevice::Cuda
+                && stored.is_narrow(narrow)
+                && stored.bytes.len() > SMALL_LEAF_BYTES
+        }) {
+            // The file holds what the device keeps, so the elements are
+            // never made as `float32` in host memory.
+            return tensor_cuda::Buffer::from_bytes(&stored.bytes)
+                .map(|buffer| {
+                    let storage = Storage::Cuda(Arc::new(buffer));
+                    let node =
+                        TensorValue::ready(device, ArrayDType::Float32, stored.shape(), storage);
+                    Value::Tensor(node.narrowed(Some(narrow)))
+                })
+                .map_err(|error| error.message);
         }
-        Err(message) => Err(message),
-    }))
+        let elements = tensor_weights::decode(&stored, tensor, dtype)?;
+        drop(stored);
+        place_as(device, elements, narrow).map_err(|error| error.message)
+    });
+    Ok(result_of(loaded))
 }
 
 /// A tensor set aside for a file: its name, its elements, and the

@@ -239,7 +239,7 @@ pub(super) fn set_aside(operand: &TensorValue) {
 
 /// Runs paged operation `code` over the operands set aside and `last`,
 /// the step's table.
-pub(super) fn operate_paged(code: i64, last: &TensorValue, sizes: [i64; 4]) -> Result<Value> {
+pub(super) fn operate_paged(code: i64, last: &TensorValue, sizes: [i64; 6]) -> Result<Value> {
     let mut operands = OPERANDS.with(|operands| std::mem::take(&mut *operands.borrow_mut()));
     operands.push(last.clone());
     let size = |at: usize| {
@@ -277,6 +277,17 @@ pub(super) fn operate_paged(code: i64, last: &TensorValue, sizes: [i64; 4]) -> R
     }
     let shapes: Vec<&[usize]> = operands.iter().map(TensorValue::shape).collect();
     paged.result_shape(&shapes)?;
+    // The table's page numbers were checked against these two.
+    let cache = shapes[usize::from(code != 0)];
+    if cache[0] < size(4)? || cache[2] != size(5)? {
+        return Err(tensor_error(
+            "tensor",
+            format!(
+                "expects a cache of at least {} pages of {} tokens, found shape {cache:?}",
+                sizes[4], sizes[5]
+            ),
+        ));
+    }
     operate(
         Operation::Paged(paged),
         &operands.iter().collect::<Vec<_>>(),

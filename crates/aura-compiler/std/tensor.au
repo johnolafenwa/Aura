@@ -3,6 +3,7 @@
 # functions that `builtin_modules.rs` declares. A `Tensor[T]` holds a
 # `tensor.Node`: memory that a device owns. Every operation is a host call
 # on nodes, so the same source runs on the CPU device and on a GPU.
+import math
 import tensor
 
 
@@ -413,6 +414,7 @@ public class Tensor[T]:
         ensures result.shape() == self.shape()
         return Tensor[float16](node=tensor.__aura_cast(self.node, 5))
 
+    @trusted("the host operation gives every element converted, in the same shape")
     public def to_bfloat16(self) -> Tensor[bfloat16]:
         """The elements as `bfloat16` floats: each is rounded to the
         nearest one."""
@@ -477,6 +479,30 @@ public class Parameter[T]:
         # Another handle to the same parameter. Private: handles leave
         # this module only through `parameters(mut self)`.
         return Parameter[T](Tensor[T](node=tensor.__aura_share(self.slot)))
+
+
+public def start[T](tensors: list[Tensor[T]]) -> None:
+    """Starts the work the tensors wait on and goes on without waiting for
+    it, so that a program can prepare its next work while a CUDA device
+    runs. Reading one of the tensors then waits for that one, and not for
+    work started later. The CPU and Metal devices finish the work here."""
+    if tensors.len() == 0:
+        return
+    mut at = 0
+    while at + 1 < tensors.len():
+        invariant 0 <= at and at < len(tensors)
+        tensor.__aura_node_op(tensors[at].node, 8, list[int64]())
+        at += 1
+    tensor.__aura_node_op(tensors[at].node, 19, list[int64]())
+
+
+@trusted("the host counts the plans the CUDA device has compiled")
+public def compiled_plans() -> int64:
+    """How many pieces of work this program has made kernels for. Work of
+    a shape that ran before adds nothing."""
+    ensures result >= 0
+    one = Tensor[int64].zeros([1], Device.cpu())
+    return Tensor[int64](node=tensor.__aura_node_op(one.node, 21, list[int64]())).item()
 
 
 # no-contract: it only runs pending device work; it returns nothing and changes no value a clause can read
@@ -905,6 +931,267 @@ public def layer_norm[T](x: Tensor[T], weight: Tensor[T], bias: Tensor[T], eps: 
     spread = (centered * centered).mean(-1, true)
     normed = centered / (spread + eps).sqrt() * scale + shift
     return Tensor[T](node=tensor.__aura_pair_op(normed.node, x.node, 5, none))
+
+
+@trusted("every step broadcasts `x` with tensors that keep its rank or with `weight`, so the result has at least the axes of `x`; the host steps that widen a 16-bit float tensor and narrow the result keep the shape, and the verifier does not model them")
+public def rms_norm[T](x: Tensor[T], weight: Tensor[T], eps: float64 = 0.000001) -> Tensor[T]:
+    """`x` divided by the root of the mean of the squares along its last
+    axis, times `weight`, for float tensors of any dtype. The sum is taken
+    in `float32` at least."""
+    ensures len(result.shape()) >= len(x.shape())
+    none = list[int64]()
+    wide = Tensor[T](node=tensor.__aura_node_op(x.node, 15, none))
+    scale = Tensor[T](node=tensor.__aura_node_op(weight.node, 15, none))
+    spread = (wide * wide).mean(-1, true)
+    normed = wide / (spread + eps).sqrt() * scale
+    return Tensor[T](node=tensor.__aura_pair_op(normed.node, x.node, 5, none))
+
+
+public class RotaryTable:
+    """The angles of rotary positions: for each place a text can have, a
+    row of cosines and a row of sines."""
+    cosines: Tensor[float32]
+    sines: Tensor[float32]
+    places: Tensor[int64]
+
+    @trusted("`index_select` gives a row of the table for each position; the verifier does not model the shapes of tensors inside module `tensor`")
+    public def rotate[T](self, x: Tensor[T], positions: Tensor[int64]) -> Tensor[T]:
+        """The vectors of `x`, of shape `[tokens, heads, width]`, turned by
+        the angles of their token's position. Element `i` turns with
+        element `i + width / 2`, as in the published Llama and Qwen
+        models."""
+        ensures len(result.shape()) == len(x.shape())
+        none = list[int64]()
+        wide = Tensor[float32](node=tensor.__aura_node_op(x.node, 15, none))
+        row = [positions.len(), 1, self.places.len()]
+        cosines = self.cosines.index_select(0, positions).reshape(row)
+        sines = self.sines.index_select(0, positions).reshape(row)
+        turned = wide * cosines + wide.index_select(-1, self.places) * sines
+        return Tensor[T](node=tensor.__aura_pair_op(turned.node, x.node, 5, none))
+
+
+public def rotary_rates(width: int64, base: float64) -> list[float64]:
+    """The usual rates of rotary positions for vectors of `width`
+    elements: element pair `i` turns `base ** (-2 * i / width)` radians for
+    each position."""
+    requires width >= 2 and width <= 65536 and width % 2 == 0
+    ensures len(result) == width // 2
+    mut rates = list[float64]()
+    while len(rates) < width // 2:
+        invariant len(rates) <= width // 2
+        pair = len(rates)
+        rates.append(base ** (-2.0 * (pair as float64) / (width as float64)))
+    return rates
+
+
+public def rotary_table(rates: list[float64], count: int64, device: Device) -> RotaryTable:
+    """The angles at positions below `count`, for vectors of twice as many
+    elements as there are `rates`. Element pair `i` turns `rates[i]`
+    radians for each position."""
+    requires len(rates) >= 1 and len(rates) <= 32768
+    requires count >= 1 and count <= 16777216
+    half = len(rates)
+    mut swapped = list[int64]()
+    mut at = 0
+    while at < 2 * half:
+        invariant 0 <= at and at <= 2 * half and half >= 1 and half <= 32768
+        swapped.append(at + half if at < half else at - half)
+        at += 1
+    # The angle is taken in `float64`: at a far position a `float32` one
+    # has lost most of its digits.
+    mut cosines = list[float32]()
+    mut sines = list[float32]()
+    mut position = 0
+    while position < count:
+        invariant 0 <= position and position <= count
+        for sign in [-1.0, 1.0]:
+            for rate in rates:
+                angle = position as float64 * rate
+                cosines.append(math.cos(angle) as float32)
+                sines.append((math.sin(angle) * sign) as float32)
+        position += 1
+    return RotaryTable(
+        cosines=Tensor[float32].from_array(Array[float32].from_list(cosines, [len(cosines)]), device).reshape([count, 2 * half]),
+        sines=Tensor[float32].from_array(Array[float32].from_list(sines, [len(sines)]), device).reshape([count, 2 * half]),
+        places=Tensor[int64].from_array(Array[int64].from_list(swapped, [len(swapped)]), device),
+    )
+
+
+public class PageTable:
+    """Where the tokens of one step of a language model belong in a
+    key-value cache kept in pages. `page_table` makes one."""
+    node: tensor.Node
+    sizes: list[int64]
+
+
+def spans_of(used: list[int64], size: int64) -> int64:
+    """How many spans of `size` pages cover the pages of every token."""
+    requires size >= 1 and size <= 4194304
+    requires forall(count in used, 0 <= count and count <= 1048576)
+    requires len(used) <= 1048576
+    ensures result >= 0
+    mut total = 0
+    mut at = 0
+    while at < len(used):
+        invariant 0 <= at and at <= len(used)
+        invariant 0 <= total and total <= at * 2097152
+        total += (used[at] + size - 1) // size
+        at += 1
+    return total
+
+
+public def page_table(rows: list[int64], positions: list[int64], pages: list[int64], pages_per_row: int64, page_tokens: int64, page_count: int64, device: Device) -> Result[PageTable, str]:
+    """The table of a step. Token `i` is at place `positions[i]` of the
+    text in row `rows[i]`, or fills the step and belongs to no text when
+    its row is -1. `pages` holds the pages of every row in order,
+    `pages_per_row` for each, with -1 past the end of a row. A page holds
+    `page_tokens` tokens, and a page number is below `page_count`."""
+    ensures match result:
+        case Ok(_): true
+        case Err(message): message != ""
+    if len(rows) == 0 or len(rows) != len(positions):
+        return Err("a page table needs a row and a position for each token")
+    if pages_per_row < 1 or pages_per_row > 1048576 or page_tokens < 1 or page_count < 1 or page_count > 2147483647:
+        return Err("a page table needs sizes of at least 1")
+    if len(rows) > 1048576 or len(pages) > 1073741824 or len(pages) == 0 or len(pages) % pages_per_row != 0:
+        return Err("a page table needs the pages of whole rows")
+    row_count = len(pages) // pages_per_row
+    # The pages each row holds, up to the first -1.
+    mut held = list[int64]()
+    mut row = 0
+    while row < row_count:
+        invariant 0 <= row and row <= row_count and len(held) == row
+        invariant row_count * pages_per_row == len(pages)
+        invariant forall(count in held, 0 <= count and count <= pages_per_row)
+        mut count = 0
+        while count < pages_per_row and pages[row * pages_per_row + count] >= 0:
+            invariant 0 <= count and count <= pages_per_row
+            if pages[row * pages_per_row + count] >= page_count:
+                return Err(f"row {row} has a page past the end of the cache")
+            count += 1
+        held.append(count)
+        row += 1
+    # The pages each token reads, and its row and position.
+    mut used = list[int64]()
+    mut places = list[int32]()
+    mut most = 1
+    mut at = 0
+    while at < len(rows):
+        invariant 0 <= at and at <= len(rows) and len(used) == at and len(places) == 2 * at
+        invariant len(rows) == len(positions) and len(held) == row_count and row_count <= 1073741824
+        invariant forall(count in held, 0 <= count and count <= pages_per_row)
+        invariant forall(count in used, 0 <= count and count <= 1048576)
+        invariant 1 <= most and most <= 1048576
+        owner = rows[at]
+        position = positions[at]
+        if owner == -1:
+            used.append(0)
+            places.append(-1)
+            places.append(0)
+        else:
+            if owner < 0 or owner >= row_count or position < 0 or position > 2147483647 or position // page_tokens >= held[owner]:
+                return Err(f"token {at} is outside the pages of its row")
+            count = position // page_tokens + 1
+            most = max(most, count)
+            used.append(count)
+            places.append(owner as int32)
+            places.append(position as int32)
+        at += 1
+    # A step has 64 spans beside one for each token. A GPU reads the spans
+    # of a token side by side, so a few long texts keep it as busy as many
+    # do.
+    span_count = (len(rows) + 64 + 7) // 8 * 8
+    # The shortest spans that fit, and at least four pages: starting a
+    # span costs about as much as reading a page.
+    mut size = 4
+    while size < most and spans_of(used, size) > span_count:
+        invariant 4 <= size and size <= 2097152 and most <= 1048576
+        invariant len(used) == len(rows) and len(rows) <= 1048576
+        invariant forall(count in used, 0 <= count and count <= 1048576)
+        size += size // 4
+    mut entries = list[int32]()
+    mut spans = list[int32]()
+    mut made = 0
+    mut token = 0
+    while token < len(rows):
+        invariant 0 <= token and token <= len(rows) and len(rows) <= 1048576
+        invariant len(used) == len(rows) and len(places) == 2 * len(rows)
+        invariant forall(count in used, 0 <= count and count <= 1048576)
+        invariant 0 <= made and made <= span_count and span_count <= 1048648
+        invariant 4 <= size and size <= 2097152
+        count = used[token]
+        first = made
+        mut page = 0
+        while page < count:
+            invariant 0 <= page and page <= 3145728 and count <= 1048576
+            invariant 0 <= first and first <= made and made <= span_count and span_count <= 1048648
+            invariant 0 <= token and token < 1048576 and 4 <= size and size <= 2097152
+            if made == span_count:
+                return Err("a page table made more spans than it counted")
+            spans.append(token as int32)
+            spans.append(page as int32)
+            spans.append(min(size, count - page) as int32)
+            made += 1
+            page += size
+        entries.append(places[2 * token])
+        entries.append(places[2 * token + 1])
+        entries.append(first as int32)
+        entries.append((made - first) as int32)
+        token += 1
+    while len(spans) < span_count * 3:
+        invariant span_count <= 1048648
+        spans.append(0)
+    entries.extend(spans)
+    for page in pages:
+        # `held` counted the pages that a token can read. The rest of a row
+        # is never read.
+        entries.append((page if 0 <= page and page < page_count else -1) as int32)
+    table = Tensor[int32].from_array(Array[int32].from_list(entries, [len(entries)]), device)
+    return Ok(PageTable(node=table.node, sizes=[len(rows), span_count, row_count, pages_per_row, page_count, page_tokens]))
+
+
+@trusted("the host gives a cache of the same shape")
+public def write_pages[T](cache: Tensor[T], values: Tensor[T], table: PageTable) -> Tensor[T]:
+    """`cache`, of shape `[pages, heads, page_tokens, width]`, with the
+    `[tokens, heads, width]` entries `values` of a step in their places.
+    The device writes into the memory of `cache` when nothing else holds
+    it, so assign the result to the name that held the old cache."""
+    ensures result.shape() == cache.shape()
+    none = list[int64]()
+    tensor.__aura_node_op(cache.node, 16, none)
+    tensor.__aura_node_op(values.node, 16, none)
+    return Tensor[T](node=tensor.__aura_node_op(table.node, 17, table.sizes))
+
+
+@trusted("the host gives one vector for each query")
+public def paged_attention[T](query: Tensor[T], keys: Tensor[T], values: Tensor[T], table: PageTable) -> Tensor[T]:
+    """The attention of a step's queries, of shape `[tokens, heads, width]`,
+    over the texts in a cache: each token attends to its own text up to
+    and including itself. The cache may have fewer heads than the queries.
+    Each of its heads then serves the same number of query heads. A token
+    that belongs to no text gives zeros."""
+    ensures result.shape() == query.shape()
+    none = list[int64]()
+    tensor.__aura_node_op(query.node, 16, none)
+    tensor.__aura_node_op(keys.node, 16, none)
+    tensor.__aura_node_op(values.node, 16, none)
+    return Tensor[T](node=tensor.__aura_node_op(table.node, 18, table.sizes))
+
+
+@trusted("the host gives one token for each row of `scores`")
+public def sample[T](scores: Tensor[T], limits: Tensor[float32], choices: Tensor[int64]) -> Tensor[int64]:
+    """A token for each row of `scores`, of shape `[rows, vocabulary]`.
+    A row of `limits` holds its temperature and its top-p, and a row of
+    `choices` its top-k, a seed, and the place of the token in its text.
+    A temperature of zero takes the best token. Top-k keeps that many of
+    the best tokens, or all of them when it is zero, and top-p then keeps
+    the best ones whose chances add up to it. The same scores, seed and
+    place always give the same token."""
+    ensures len(result.shape()) == 1
+    none = list[int64]()
+    tensor.__aura_node_op(scores.node, 16, none)
+    tensor.__aura_node_op(limits.node, 16, none)
+    return Tensor[int64](node=tensor.__aura_node_op(choices.node, 20, none))
 
 
 @trusted("`shape[rank - 1] as float64` is exact only up to 2^53, and a last axis of length zero makes the scale divide by zero; the verifier cannot bound the host's dimensions, so those checks stay at run time. The result is a product with `value`, so a matrix `value` gives its last axis")

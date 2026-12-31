@@ -165,14 +165,37 @@ pub(super) fn names(path: &str) -> std::result::Result<Vec<String>, String> {
     read_header(path).map(|(_, entries, _)| entries.into_iter().map(|entry| entry.name).collect())
 }
 
-/// The tensor `name` of the file at `path`, as elements of `dtype`. A
-/// float tensor of any width loads as either float dtype, and an integer
-/// tensor as either integer dtype.
-pub(super) fn load(
-    path: &str,
-    name: &str,
-    dtype: ArrayDType,
-) -> std::result::Result<ArrayValue, String> {
+/// A tensor as a file stores it.
+pub(super) struct Stored {
+    dtype: String,
+    shape: Vec<usize>,
+    pub(super) bytes: Vec<u8>,
+}
+
+impl Stored {
+    /// Whether the bytes are elements of `narrow`, as a device keeps
+    /// them.
+    pub(super) fn is_narrow(&self, narrow: Narrow) -> bool {
+        self.dtype
+            == match narrow {
+                Narrow::Half => "F16",
+                Narrow::Brain => "BF16",
+            }
+    }
+
+    /// The shape of the tensor. A tensor has at least one axis. The
+    /// format's rank-zero tensor is one element.
+    pub(super) fn shape(&self) -> Box<[usize]> {
+        if self.shape.is_empty() {
+            Box::new([1])
+        } else {
+            self.shape.clone().into()
+        }
+    }
+}
+
+/// The tensor `name` of the file at `path`, as the file stores it.
+pub(super) fn read(path: &str, name: &str) -> std::result::Result<Stored, String> {
     let (mut file, entries, data) = read_header(path)?;
     let entry = entries
         .iter()
@@ -201,7 +224,6 @@ pub(super) fn load(
     if u64::try_from(byte_count).ok() != Some(entry.end - entry.start) {
         return Err(wrongly());
     }
-    let count = byte_count / width;
     let mut bytes = Vec::new();
     if bytes.try_reserve_exact(byte_count).is_err() {
         return Err(out_of_memory(name));
@@ -210,6 +232,27 @@ pub(super) fn load(
     file.seek(SeekFrom::Start(data + entry.start))
         .and_then(|_| file.read_exact(&mut bytes))
         .map_err(|error| format!("cannot read `{path}`: {error}"))?;
+    Ok(Stored {
+        dtype: entry.dtype.clone(),
+        shape: entry.shape.clone(),
+        bytes,
+    })
+}
+
+/// The tensor `name` of the file at `path`, as elements of `dtype`.
+#[cfg(test)]
+fn load(path: &str, name: &str, dtype: ArrayDType) -> std::result::Result<ArrayValue, String> {
+    decode(&read(path, name)?, name, dtype)
+}
+
+/// The elements of tensor `name`, which a file stores as `entry`, in
+/// `dtype`. A float tensor of any width converts to either float dtype,
+/// and an integer tensor to either integer dtype.
+pub(super) fn decode(
+    entry: &Stored,
+    name: &str,
+    dtype: ArrayDType,
+) -> std::result::Result<ArrayValue, String> {
     let float_source = matches!(entry.dtype.as_str(), "F64" | "F32" | "F16" | "BF16");
     let float_target = matches!(dtype, ArrayDType::Float32 | ArrayDType::Float64);
     if float_source != float_target || dtype == ArrayDType::Bool || entry.dtype == "BOOL" {
@@ -219,7 +262,10 @@ pub(super) fn load(
             dtype.runtime_type_name()
         ));
     }
-    let chunks = bytes.chunks_exact(width);
+    let count = entry.shape.iter().product::<usize>();
+    // An empty tensor has no bytes to divide.
+    let width = entry.bytes.len().checked_div(count).unwrap_or(1).max(1);
+    let chunks = entry.bytes.chunks_exact(width);
     let floats = || {
         chunks.clone().map(|chunk| match entry.dtype.as_str() {
             "F64" => f64::from_le_bytes(chunk.try_into().expect("eight bytes")),
@@ -260,14 +306,7 @@ pub(super) fn load(
             .into(),
         ),
     };
-    // A tensor has at least one axis. The format's rank-zero tensor is
-    // one element.
-    let shape: Box<[usize]> = if entry.shape.is_empty() {
-        Box::new([1])
-    } else {
-        entry.shape.clone().into()
-    };
-    ArrayValue::new(shape, storage).map_err(|error| error.message)
+    ArrayValue::new(entry.shape(), storage).map_err(|error| error.message)
 }
 
 /// Why tensor `name` could not be loaded when its memory cannot be had.

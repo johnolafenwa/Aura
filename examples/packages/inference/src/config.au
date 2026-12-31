@@ -1,0 +1,192 @@
+"""The sizes of a language model, read from its `config.json`."""
+import fs
+import json
+import tensor
+
+
+public class Config:
+    """The parts of `config.json` that the engine uses."""
+
+    # The name of the model family, such as `qwen3` or `llama`.
+    public family: str
+    public vocabulary: int64
+    # The width of the hidden rows, and of the feed-forward rows.
+    public hidden: int64
+    public inner: int64
+    public layers: int64
+    public heads: int64
+    # Heads of keys and values. Several query heads share one.
+    public cache_heads: int64
+    public head_width: int64
+    # The most tokens the model was trained to read.
+    public longest_context: int64
+    public rope_base: float64
+    # How Llama 3.1 and later stretch the rotary positions, or `None`.
+    public stretch: Stretch | None
+    public norm_epsilon: float64
+    # Whether the scores come from the token embedding.
+    public tied: bool
+    # The ids that end a text.
+    public ends: list[int64]
+
+
+public class Stretch:
+    """The `rope_scaling` entry of a Llama 3.1 model. Slow rates are divided
+    by `factor`, fast ones are kept, and those between change smoothly."""
+
+    public factor: float64
+    public low: float64
+    public high: float64
+    public trained: float64
+
+
+public def read_object(path: str) -> Result[dict[str, json.Value], str]:
+    match fs.read_to_string(path):
+        case Result.Err(problem):
+            return Result.Err(f"cannot read {path}: {problem}")
+        case Result.Ok(text):
+            match own json.parse(text):
+                case Result.Ok(json.Value.Object(fields)):
+                    return Result.Ok(fields)
+                case _:
+                    return Result.Err(f"{path} does not hold a JSON object")
+
+
+def integer(fields: dict[str, json.Value], name: str) -> int64 | None:
+    match fields.get(name):
+        case Lookup.Found(json.Value.Int(value)):
+            return value
+        case _:
+            return None
+
+
+def integer_or(fields: dict[str, json.Value], name: str, otherwise: int64) -> int64:
+    value = integer(fields, name)
+    if value is None:
+        return otherwise
+    return value
+
+
+def size(fields: dict[str, json.Value], name: str) -> Result[int64, str]:
+    """A size that the model cannot work without."""
+    value = integer(fields, name)
+    if value is None or value < 1 or value > 0x1000000:
+        return Result.Err(f"config.json needs a size for `{name}`")
+    return Result.Ok(value)
+
+
+def number(fields: dict[str, json.Value], name: str, otherwise: float64) -> float64:
+    match fields.get(name):
+        case Lookup.Found(json.Value.Int(value)):
+            return value as float64
+        case Lookup.Found(json.Value.Float(value)):
+            return value
+        case _:
+            return otherwise
+
+
+def integers(fields: dict[str, json.Value], name: str) -> list[int64]:
+    """One integer or a list of them."""
+    mut found = list[int64]()
+    match fields.get(name):
+        case Lookup.Found(json.Value.Int(value)):
+            found.append(value)
+        case Lookup.Found(json.Value.Array(values)):
+            for value in values:
+                match value:
+                    case json.Value.Int(id):
+                        found.append(id)
+                    case _:
+                        pass
+        case _:
+            pass
+    return found
+
+
+def stretch_of(fields: dict[str, json.Value]) -> Stretch | None:
+    for name in ["rope_scaling", "rope_parameters"]:
+        match fields.get(name):
+            case Lookup.Found(json.Value.Object(inner)):
+                if "low_freq_factor" in inner:
+                    return Stretch(
+                        factor=number(inner, "factor", 8.0),
+                        low=number(inner, "low_freq_factor", 1.0),
+                        high=number(inner, "high_freq_factor", 4.0),
+                        trained=number(inner, "original_max_position_embeddings", 8192.0),
+                    )
+            case _:
+                pass
+    return None
+
+
+def rope_base_of(fields: dict[str, json.Value]) -> float64:
+    match fields.get("rope_parameters"):
+        case Lookup.Found(json.Value.Object(inner)):
+            return number(inner, "rope_theta", 10000.0)
+        case _:
+            return number(fields, "rope_theta", 10000.0)
+
+
+public def read_config(folder: str) -> Result[Config, str]:
+    """The sizes of the model whose files are in `folder`."""
+    fields = try read_object(f"{folder}/config.json")
+    mut family = ""
+    match fields.get("model_type"):
+        case Lookup.Found(json.Value.String(name)):
+            family = name.clone()
+        case _:
+            pass
+    hidden = try size(fields, "hidden_size")
+    heads = try size(fields, "num_attention_heads")
+    mut ends = integers(fields, "eos_token_id")
+    match read_object(f"{folder}/generation_config.json"):
+        case Result.Ok(more):
+            found = integers(more, "eos_token_id")
+            if len(found) > 0:
+                ends = found
+        case Result.Err(_):
+            pass
+    mut tied = false
+    match fields.get("tie_word_embeddings"):
+        case Lookup.Found(json.Value.Bool(value)):
+            tied = value
+        case _:
+            pass
+    return Result.Ok(
+        Config(
+            family=family,
+            vocabulary=try size(fields, "vocab_size"),
+            hidden=hidden,
+            inner=try size(fields, "intermediate_size"),
+            layers=try size(fields, "num_hidden_layers"),
+            heads=heads,
+            cache_heads=integer_or(fields, "num_key_value_heads", heads),
+            head_width=integer_or(fields, "head_dim", hidden // heads),
+            longest_context=try size(fields, "max_position_embeddings"),
+            rope_base=rope_base_of(fields),
+            stretch=stretch_of(fields),
+            norm_epsilon=number(fields, "rms_norm_eps", 0.000001),
+            tied=tied,
+            ends=ends,
+        )
+    )
+
+
+public def rates(config: Config) -> list[float64]:
+    """How fast each pair of elements turns with the position."""
+    plain = tensor.rotary_rates(config.head_width, config.rope_base)
+    stretch = config.stretch
+    if stretch is None:
+        return plain
+    mut stretched = list[float64]()
+    for rate in plain:
+        # The positions one full turn takes.
+        turn = 6.283185307179586 / rate
+        if turn < stretch.trained / stretch.high:
+            stretched.append(rate)
+        elif turn > stretch.trained / stretch.low:
+            stretched.append(rate / stretch.factor)
+        else:
+            mix = (stretch.trained / turn - stretch.low) / (stretch.high - stretch.low)
+            stretched.append((1.0 - mix) * rate / stretch.factor + mix * rate)
+    return stretched

@@ -1072,7 +1072,7 @@ impl Buffer {
     }
 
     /// A buffer holding `bytes`.
-    fn from_bytes(bytes: &[u8]) -> Result<Self> {
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let runtime = started()?;
         let buffer = Self::new(bytes.len())?;
         runtime.enter()?;
@@ -1626,6 +1626,14 @@ fn kept_constant(runtime: &Runtime, staged: &[u8]) -> Result<Arc<Buffer>> {
     Ok(whole)
 }
 
+/// The plans compiled so far.
+static COMPILED_PLANS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// How many plans this program has made kernels for.
+pub(crate) fn compiled_plans() -> i64 {
+    COMPILED_PLANS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The most compiled plans kept.
 const MAX_COMPILED_PLANS: usize = 256;
 
@@ -1687,6 +1695,7 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage], spent: &[bool]) -> Result<Vec
             compiled.clear();
         }
         compiled.insert(plan.clone(), Compiled::new(runtime, plan)?);
+        COMPILED_PLANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     let compiled = &compiled[plan];
     let prepared = began.elapsed();

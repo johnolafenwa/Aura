@@ -10,7 +10,7 @@ fn table(
     pages: &[&[i32]],
     page_tokens: i64,
     most: i64,
-) -> (Table, Value, [i64; 4]) {
+) -> (Table, Value, [i64; 6]) {
     let (mut entries, mut spans) = (Vec::new(), Vec::new());
     for (token, &(row, position)) in tokens.iter().enumerate() {
         let first = spans.len() / 3;
@@ -38,11 +38,19 @@ fn table(
     entries.extend(spans);
     entries.extend(pages.iter().flat_map(|row| row.iter().copied()));
     let node = tensor(int32(&entries, &[entries.len()]), TensorDevice::Cpu);
-    let list = [sizes.tokens, sizes.spans, sizes.rows, sizes.pages_per_row].map(|size| size as i64);
+    let page_count = pages.iter().flat_map(|row| row.iter()).max().unwrap() + 1;
+    let list = [
+        sizes.tokens as i64,
+        sizes.spans as i64,
+        sizes.rows as i64,
+        sizes.pages_per_row as i64,
+        page_count.into(),
+        page_tokens,
+    ];
     (sizes, node, list)
 }
 
-fn paged(operands: &[&Value], code: i64, sizes: [i64; 4]) -> Result<Value> {
+fn paged(operands: &[&Value], code: i64, sizes: [i64; 6]) -> Result<Value> {
     let (last, first) = operands.split_last().unwrap();
     for operand in first {
         node_op(operand, 16, &[])?;
@@ -336,7 +344,9 @@ fn a_paged_operation_rejects_operands_that_do_not_fit() {
         let message = paged(&operands, code, sizes).unwrap_err().message;
         assert!(message.contains(what), "{what}: {message}");
     }
-    assert!(paged(&[&cache, &good, &table], 0, [2, -1, 2, 3]).is_err());
+    assert!(paged(&[&cache, &good, &table], 0, [2, -1, 2, 3, 7, 4]).is_err());
+    let small = zeros(&[6, 2, 4, 64]);
+    assert!(paged(&[&small, &good, &table], 0, sizes).is_err(), "too few pages");
     // Rows of 16-bit floats and `float32` ones do not mix.
     assert!(paged(&[&cache, &half(&good), &table], 0, sizes).is_err());
     let whole = tensor(int32(&[0; 7 * 2 * 4 * 64], &[7, 2, 4, 64]), cpu);
