@@ -1,0 +1,294 @@
+"""Byte-pair encoding: joins the bytes of a word into tokens.
+
+A model comes with a list of merges, each a pair of tokens that become one.
+The merge that comes first in the list is made first, wherever in the word its
+pair is, and at its first place when it has several.
+"""
+
+from text.vocabulary import MAX_TOKENS
+
+# The rank of a pair that no merge joins.
+public const NONE: int64 = 2097152
+
+# A word of up to this many bytes is merged by looking through all its pairs
+# each time. A longer one takes a heap, so that no text takes quadratic time.
+public const SHORT: int64 = 48
+
+# A longer word than this has no place in the numbers of the heap.
+const PLACES: int64 = 1 << 40
+
+
+
+public copy class Pair:
+    """Two tokens and the one they become."""
+    public left: int64
+    public right: int64
+    public result: int64
+
+
+public class Merges:
+    """The merges of a model, found by their pair.
+
+    A slot holds the left id, the right id and the rank, 21 bits each, or -1.
+    `singles` holds the token of each byte, and `results` the token that the
+    merge of each rank makes.
+    """
+    public size: int64
+    singles: list[int64]
+    results: list[int64]
+    slots: list[int64]
+    invariant 0 < self.size and self.size <= MAX_TOKENS
+    invariant len(self.singles) == 256
+    invariant forall(id in self.singles, 0 <= id and id < self.size)
+    invariant forall(id in self.results, 0 <= id and id < self.size)
+    invariant 0 < len(self.slots) and len(self.slots) <= 1 << 40
+
+    public def rank(self, left: int64, right: int64) -> int64:
+        """The place of a pair in the list of merges, or `NONE`."""
+        requires 0 <= left and left < MAX_TOKENS and 0 <= right and right < MAX_TOKENS
+        ensures result == NONE or (0 <= result and result < len(self.results))
+        pair = left * MAX_TOKENS + right
+        count = len(self.slots)
+        mut at = place(pair, count)
+        for _ in range(count):
+            invariant 0 <= at and at < count
+            slot = self.slots[at]
+            if slot < 0:
+                return NONE
+            if slot // MAX_TOKENS == pair:
+                found = slot % MAX_TOKENS
+                return found if found < len(self.results) else NONE
+            at += 1
+            if at == count:
+                at = 0
+        return NONE
+
+    public def append_tokens(
+        self, data: list[uint8], start: int64, end: int64, out: mut list[int64],
+        ids: mut list[int64], ranks: mut list[int64],
+    ):
+        """Appends the tokens of the word from `start` to `end`.
+
+        `ids` and `ranks` are lists to work in, so that no word allocates.
+        """
+        requires 0 <= start and start <= end and end <= len(data)
+        requires len(ids) == SHORT and len(ranks) == SHORT
+        requires forall(id in ids, 0 <= id and id < self.size)
+        requires forall(id in out, 0 <= id and id < self.size)
+        ensures len(ids) == SHORT and len(ranks) == SHORT
+        ensures forall(id in ids, 0 <= id and id < self.size)
+        ensures forall(id in out, 0 <= id and id < self.size)
+        size = self.size
+        mut count = end - start
+        if count > SHORT:
+            self.append_long(data, start, end, out)
+            return
+        for i in range(count):
+            invariant len(ids) == SHORT and len(ranks) == SHORT
+            invariant forall(id in ids, 0 <= id and id < size)
+            ids[i] = self.singles[data[start + i] as int64]
+            ranks[i] = NONE
+        for i in range(count - 1):
+            invariant len(ranks) == SHORT
+            ranks[i] = self.rank(ids[i], ids[i + 1])
+        while count > 1:
+            invariant count <= SHORT and len(ids) == SHORT and len(ranks) == SHORT
+            invariant forall(id in ids, 0 <= id and id < size)
+            decreases count
+            # The first of the pairs with the lowest rank.
+            mut best = NONE
+            mut at = 0
+            for i in range(count - 1):
+                invariant 0 <= at and at < count - 1 and best <= NONE
+                rank = ranks[i]
+                if rank < best:
+                    best = rank
+                    at = i
+            if best < 0 or best >= len(self.results):
+                break
+            ids[at] = self.results[best]
+            count -= 1
+            for i in range(at + 1, count):
+                invariant len(ids) == SHORT and len(ranks) == SHORT
+                invariant forall(id in ids, 0 <= id and id < size)
+                id = ids[i + 1]
+                rank = ranks[i + 1]
+                ids[i] = id
+                ranks[i] = rank
+            ranks[count - 1] = NONE
+            if at + 1 < count:
+                ranks[at] = self.rank(ids[at], ids[at + 1])
+            if at > 0:
+                ranks[at - 1] = self.rank(ids[at - 1], ids[at])
+        for i in range(count):
+            invariant forall(id in out, 0 <= id and id < size)
+            out.append(ids[i])
+
+    public def append_long(self, data: list[uint8], start: int64, end: int64, out: mut list[int64]):
+        """As `append_tokens`, in time that grows little faster than the word.
+
+        The pairs wait in a heap as `rank * 2**40 + place`. A pair that a merge
+        beside it changed stays there, and is passed over when it comes up,
+        since its place has another rank by then.
+        """
+        requires 0 <= start and start <= end and end <= len(data)
+        requires forall(id in out, 0 <= id and id < self.size)
+        ensures forall(id in out, 0 <= id and id < self.size)
+        size = self.size
+        count = end - start
+        if count >= PLACES:
+            return
+        mut ids: list[int64] = [0] * count
+        mut ranks: list[int64] = [NONE] * count
+        mut before: list[int64] = [0] * count
+        mut after: list[int64] = [0] * count
+        for i in range(count):
+            invariant len(ids) == count and len(before) == count and len(after) == count
+            invariant forall(id in ids, 0 <= id and id < size)
+            invariant forall(k in before, -1 <= k and k < count)
+            invariant forall(k in after, 0 <= k and k <= count)
+            ids[i] = self.singles[data[start + i] as int64]
+            before[i] = i - 1
+            after[i] = i + 1
+        mut heap: list[int64] = []
+        for i in range(count - 1):
+            invariant len(ranks) == count
+            invariant forall(item in heap, 0 <= item)
+            rank = self.rank(ids[i], ids[i + 1])
+            ranks[i] = rank
+            if rank < NONE:
+                push(heap, rank * PLACES + i)
+        while len(heap) > 0:
+            invariant len(ids) == count and len(ranks) == count
+            invariant len(before) == count and len(after) == count
+            invariant forall(id in ids, 0 <= id and id < size)
+            invariant forall(k in before, -1 <= k and k < count)
+            invariant forall(k in after, 0 <= k and k <= count)
+            invariant forall(item in heap, 0 <= item)
+            item = pop(heap)
+            at = item % PLACES
+            rank = item // PLACES
+            if at >= count or ranks[at] != rank or rank >= len(self.results):
+                continue
+            gone = after[at]
+            if gone >= count:
+                continue
+            ids[at] = self.results[rank]
+            ranks[gone] = NONE
+            next = after[gone]
+            after[at] = next
+            ranks[at] = NONE
+            if next < count:
+                before[next] = at
+                found = self.rank(ids[at], ids[next])
+                ranks[at] = found
+                if found < NONE:
+                    push(heap, found * PLACES + at)
+            previous = before[at]
+            if previous >= 0:
+                found = self.rank(ids[previous], ids[at])
+                ranks[previous] = found
+                if found < NONE:
+                    push(heap, found * PLACES + previous)
+        mut at = 0
+        while at < count:
+            invariant 0 <= at
+            invariant forall(id in out, 0 <= id and id < size)
+            decreases count - at
+            out.append(ids[at])
+            at = max(at + 1, after[at])
+
+
+def push(heap: mut list[int64], item: int64):
+    """Adds a number to a heap whose first number is the lowest."""
+    requires 0 <= item and forall(other in heap, 0 <= other)
+    ensures forall(other in heap, 0 <= other)
+    ensures len(heap) == len(old(heap)) + 1
+    count = len(heap)
+    mut at = count
+    heap.append(item)
+    while at > 0:
+        invariant 0 <= at and at < len(heap)
+        invariant forall(other in heap, 0 <= other)
+        invariant len(heap) == count + 1
+        decreases at
+        up = (at - 1) // 2
+        above = heap[up]
+        if above <= item:
+            break
+        heap[at] = above
+        at = up
+    heap[at] = item
+
+
+def pop(heap: mut list[int64]) -> int64:
+    """Takes the lowest number out of a heap."""
+    requires len(heap) > 0 and forall(other in heap, 0 <= other)
+    ensures 0 <= result and forall(other in heap, 0 <= other)
+    ensures len(heap) == len(old(heap)) - 1
+    lowest = heap[0]
+    item = heap.pop()
+    count = len(heap)
+    if count == 0:
+        return lowest
+    mut at = 0
+    while at < count // 2:
+        invariant 0 <= at and at < count and len(heap) == count
+        invariant forall(other in heap, 0 <= other)
+        decreases count - at
+        mut down = 2 * at + 1
+        if down + 1 < count and heap[down + 1] < heap[down]:
+            down += 1
+        below = heap[down]
+        if below >= item:
+            break
+        heap[at] = below
+        at = down
+    heap[at] = item
+    return lowest
+
+
+def place(pair: int64, count: int64) -> int64:
+    """Where the search for a pair starts in a table of `count` slots."""
+    requires 0 <= pair and 0 < count
+    ensures 0 <= result and result < count
+    key = pair as uint64
+    hash = ((key & 0xFFFFFFFF) * 0x9E3779B1) ^ ((key >> 21) * 0xC2B2AE35)
+    return ((hash >> 20) % (count as uint64)) as int64
+
+
+public def build(singles: own list[int64], pairs: list[Pair], size: int64) -> Merges:
+    """The merges of a list, whose first one has rank 0. Later copies count for nothing."""
+    requires 0 < size and size <= MAX_TOKENS and len(singles) == 256
+    requires forall(id in singles, 0 <= id and id < size)
+    ensures result.size == size
+    mut count = 16
+    while count < 2 * MAX_TOKENS and count < 2 * min(len(pairs), MAX_TOKENS):
+        invariant 16 <= count and count < 4 * MAX_TOKENS
+        decreases 2 * MAX_TOKENS - count
+        count = count * 2
+    mut results: list[int64] = []
+    mut slots: list[int64] = [-1] * count
+    for pair in pairs:
+        invariant len(slots) == count and len(results) <= NONE
+        invariant forall(id in results, 0 <= id and id < size)
+        rank = len(results)
+        if rank == NONE or pair.result < 0 or pair.result >= size:
+            break
+        results.append(pair.result)
+        if pair.left < 0 or pair.left >= MAX_TOKENS or pair.right < 0 or pair.right >= MAX_TOKENS:
+            continue
+        key = pair.left * MAX_TOKENS + pair.right
+        mut at = place(key, count)
+        for _ in range(count):
+            invariant 0 <= at and at < count and len(slots) == count
+            slot = slots[at]
+            if slot < 0:
+                slots[at] = key * MAX_TOKENS + rank
+                break
+            if slot // MAX_TOKENS == key:
+                break
+            at += 1
+            if at == count:
+                at = 0
+    return Merges(size=size, singles=singles, results=results, slots=slots)

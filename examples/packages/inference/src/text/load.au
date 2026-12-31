@@ -1,0 +1,531 @@
+"""Loads the `tokenizer.json` that a model is published with.
+
+It takes the kind that Qwen and Llama use: byte-pair encoding over the bytes
+of UTF-8 text. Anything else in the file is an error, so a model never gets
+ids that its authors' tokenizer would not give.
+"""
+
+import fs
+import json
+from text.bpe import SHORT, Merges, Pair
+from text.bpe import build as build_merges
+from text.names import Names, add, no_names
+from text.scan import Member, after_item, after_key, is_at, members, open, read_number, read_string, skip_value
+from text.tokenizer import Tokenizer, assemble
+from text.unicode import decode, tables
+from text.vocabulary import MAX_TOKENS, Vocabulary, build
+
+# How the file writes the bytes that are not printable characters of Latin-1:
+# in order, as the characters from 256 on.
+const MOVED: int64 = 256
+
+const HEAD: str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|"
+const TAIL: str = r"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+
+
+public enum Error:
+    """Why a tokenizer file could not be loaded."""
+    Unreadable(path: str)
+    Malformed(what: str)
+    Unsupported(what: str)
+
+
+class Added:
+    """A token that a text can name."""
+    id: int64
+    name: list[uint8]
+    special: bool
+
+
+class Tokens:
+    """The tokens of the file's vocabulary, in the order they come."""
+    bytes: list[uint8]
+    ids: list[int64]
+    starts: list[int64]
+    ends: list[int64]
+    hashed: list[bool]
+
+
+def field(part: str, name: str) -> str:
+    """The JSON text of an entry of an object, or `null`."""
+    match own json.parse(part):
+        case Result.Ok(value):
+            match own json.into_object(value):
+                case dict[str, json.Value] as entries:
+                    if name in entries:
+                        return json.dumps(entries[name])
+                case None:
+                    pass
+        case Result.Err(_):
+            pass
+    return "null"
+
+
+def text_field(part: str, name: str) -> str:
+    """The text of an entry of an object, or an empty one."""
+    match own json.parse(field(part, name)):
+        case Result.Ok(value):
+            match own json.into_string(value):
+                case str as found:
+                    return found
+                case None:
+                    return ""
+        case Result.Err(_):
+            return ""
+
+
+def is_true(part: str, name: str) -> bool:
+    """Whether an entry of an object is `true`."""
+    return field(part, name) == "true"
+
+
+def items(part: str) -> list[str]:
+    """The JSON texts of the items of a list, or none."""
+    match own json.parse(part):
+        case Result.Ok(value):
+            match own json.into_array(value):
+                case list[json.Value] as found:
+                    return [json.dumps(item) for item in found]
+                case None:
+                    return []
+        case Result.Err(_):
+            return []
+
+
+def small(data: list[uint8], start: int64, end: int64) -> Result[str, Error]:
+    """The JSON text from `start` to `end`, one of the short parts of the file."""
+    requires 0 <= start and start <= end and end <= len(data)
+    match own str.from_bytes(data[start:end]):
+        case Result.Ok(part):
+            if json.is_valid(part):
+                return Result.Ok(part)
+            return Result.Err(Error.Malformed("a part of the file is not JSON"))
+        case Result.Err(_):
+            return Result.Err(Error.Malformed("the file is not UTF-8 text"))
+
+
+def number_of(part: str) -> int64:
+    """The whole number that a JSON text is, or -1."""
+    match parse_int64(part):
+        case Result.Ok(number):
+            return number
+        case Result.Err(_):
+            return -1
+
+
+def read_added(part: str) -> Result[list[Added], Error]:
+    """The added tokens of the file."""
+    mut found: list[Added] = []
+    for item in items(part):
+        for flag in ["single_word", "lstrip", "rstrip", "normalized"]:
+            if is_true(item, flag):
+                return Result.Err(Error.Unsupported(f"an added token with {flag}"))
+        id = number_of(field(item, "id"))
+        if id < 0 or id >= MAX_TOKENS:
+            return Result.Err(Error.Malformed("the id of an added token"))
+        found.append(Added(id=id, name=text_field(item, "content").to_bytes(), special=is_true(item, "special")))
+    return Result.Ok(found)
+
+
+def read_composed(part: str) -> Result[bool, Error]:
+    """Whether the file asks for the normal form C."""
+    if part == "null":
+        return Result.Ok(false)
+    if text_field(part, "type") == "NFC":
+        return Result.Ok(true)
+    return Result.Err(Error.Unsupported("a normalizer other than NFC"))
+
+
+def read_digits(part: str) -> Result[int64, Error]:
+    """How many digits a word may have, once the way to cut words is a known one."""
+    parts = items(field(part, "pretokenizers"))
+    if text_field(part, "type") == "Sequence" and len(parts) == 2:
+        cut = parts[0].clone()
+        bytes = parts[1].clone()
+        pattern = text_field(field(cut, "pattern"), "Regex")
+        plain = not is_true(bytes, "add_prefix_space") and not is_true(bytes, "use_regex")
+        if (
+            text_field(cut, "type") == "Split" and text_field(cut, "behavior") == "Isolated"
+            and not is_true(cut, "invert") and text_field(bytes, "type") == "ByteLevel" and plain
+        ):
+            if pattern == HEAD + r"\p{N}" + TAIL:
+                return Result.Ok(1)
+            if pattern == HEAD + r"\p{N}{1,3}" + TAIL:
+                return Result.Ok(3)
+    return Result.Err(Error.Unsupported("a way to cut words that neither Qwen nor Llama uses"))
+
+
+def read_first(part: str) -> Result[list[int64], Error]:
+    """The tokens that the file puts before every text."""
+    mut steps = [part.clone()]
+    if text_field(part, "type") == "Sequence":
+        steps = items(field(part, "processors"))
+    mut first: list[int64] = []
+    for step in steps:
+        if text_field(step, "type") != "TemplateProcessing":
+            continue
+        mut seen = false
+        for piece in items(field(step, "single")):
+            name = text_field(field(piece, "SpecialToken"), "id")
+            if name == "":
+                seen = true
+                continue
+            if seen:
+                return Result.Err(Error.Unsupported("tokens put after a text"))
+            for id in items(field(field(field(step, "special_tokens"), name), "ids")):
+                first.append(number_of(id))
+    return Result.Ok(first)
+
+
+def check_model(data: list[uint8], start: int64) -> Result[bool, Error]:
+    """Checks the short entries of the model, and tells whether `ignore_merges` is set."""
+    requires 0 <= start and start <= len(data)
+    mut ignores = false
+    mut kind = "\"BPE\""
+    match own members(data, start):
+        case list[Member] as entries:
+            for entry in entries:
+                match own str.from_bytes(entry.key):
+                    case Result.Ok(name):
+                        if name == "vocab" or name == "merges":
+                            continue
+                        if entry.start < 0 or entry.end > len(data) or entry.start > entry.end:
+                            continue
+                        value = try small(data, entry.start, entry.end)
+                        if name == "ignore_merges":
+                            ignores = value == "true"
+                        elif name == "type":
+                            kind = value
+                        elif value != "null" and value != "false" and value != "\"\"":
+                            return Result.Err(Error.Unsupported(f"a model with {name}"))
+                    case Result.Err(_):
+                        return Result.Err(Error.Malformed("the model"))
+        case None:
+            return Result.Err(Error.Malformed("the model"))
+    if kind != "\"BPE\"":
+        return Result.Err(Error.Unsupported("a model other than byte-pair encoding"))
+    return Result.Ok(ignores)
+
+
+def bytes_by_letter() -> list[int64]:
+    """The byte that each of the first 324 characters stands for, or -1."""
+    ensures len(result) == 324
+    mut table = [-1] * 324
+    mut moved = MOVED
+    for byte in range(256):
+        invariant len(table) == 324 and 256 <= moved and moved <= 256 + byte
+        if (byte >= 33 and byte <= 126) or (byte >= 161 and byte != 173):
+            table[byte] = byte
+        elif moved < 324:
+            table[moved] = byte
+            moved += 1
+    return table
+
+
+def append_token(name: list[uint8], letters: list[int64], out: mut list[uint8]) -> bool:
+    """Appends the bytes that a name in the file stands for.
+
+    It gives false, and appends the name itself, for one that has a character
+    which stands for no byte.
+    """
+    requires len(letters) == 324
+    ensures len(old(out)) <= len(out)
+    before = len(out)
+    mut at = 0
+    mut known = true
+    while at < len(name):
+        invariant 0 <= at and at <= len(name)
+        decreases len(name) - at
+        letter = decode(name, at)
+        if letter.code >= 324 or letters[letter.code] < 0:
+            known = false
+        at += letter.width
+    if not known:
+        for byte in name:
+            invariant before <= len(out)
+            out.append(byte)
+        return false
+    at = 0
+    while at < len(name):
+        invariant 0 <= at and at <= len(name) and before <= len(out)
+        decreases len(name) - at
+        letter = decode(name, at)
+        if letter.code < 324:
+            out.append((letters[letter.code] & 255) as uint8)
+        at += letter.width
+    return true
+
+
+def read_tokens(data: list[uint8], start: int64, letters: list[int64]) -> Result[Tokens, Error]:
+    """The vocabulary, an object from names to ids."""
+    requires 0 <= start and start <= len(data) and len(letters) == 324
+    mut tokens = Tokens(bytes=[], ids=[], starts=[], ends=[], hashed=[])
+    mut name: list[uint8] = []
+    mut place = open(data, start, 123)
+    while place >= 0 and not is_at(data, place, 125):
+        invariant -1 <= place and place < len(data)
+        decreases len(data) - place if place >= 0 else 0
+        name.clear()
+        named = read_string(data, place, name)
+        if named < 0:
+            return Result.Err(Error.Malformed("the name of a token"))
+        number = after_key(data, named)
+        if number < 0:
+            return Result.Err(Error.Malformed("the vocabulary"))
+        id = read_number(data, number, MAX_TOKENS - 1)
+        end = skip_value(data, number)
+        if id < 0 or end < 0:
+            return Result.Err(Error.Malformed("the id of a token"))
+        tokens.ids.append(id)
+        tokens.starts.append(len(tokens.bytes))
+        tokens.hashed.append(append_token(name, letters, tokens.bytes))
+        tokens.ends.append(len(tokens.bytes))
+        place = after_item(data, end)
+    if place < 0:
+        return Result.Err(Error.Malformed("the vocabulary"))
+    return Result.Ok(tokens)
+
+
+def make_vocabulary(tokens: own Tokens, added: list[Added]) -> Result[Vocabulary, Error]:
+    """The vocabulary of the file's tokens and its added ones."""
+    mut last = -1
+    for id in tokens.ids:
+        last = max(last, id)
+    for token in added:
+        last = max(last, token.id)
+    if last < 0 or last >= MAX_TOKENS:
+        return Result.Err(Error.Malformed("a vocabulary without tokens"))
+    size = last + 1
+    mut bytes = tokens.bytes.copy()
+    mut starts = [0] * size
+    mut ends = [0] * size
+    mut hashed: list[int64] = []
+    for i in range(min(len(tokens.ids), len(tokens.starts), len(tokens.ends), len(tokens.hashed))):
+        invariant len(starts) == size and len(ends) == size
+        id = tokens.ids[i]
+        if id >= 0 and id < size:
+            starts[id] = tokens.starts[i]
+            ends[id] = tokens.ends[i]
+            if tokens.hashed[i]:
+                hashed.append(id)
+    for token in added:
+        invariant len(starts) == size and len(ends) == size
+        if token.id >= 0 and token.id < size:
+            starts[token.id] = len(bytes)
+            bytes.extend(token.name.copy())
+            ends[token.id] = len(bytes)
+    return Result.Ok(build(bytes, starts, ends, hashed))
+
+
+def read_pair(data: list[uint8], start: int64, letters: list[int64], out: mut list[uint8]) -> (int64, int64):
+    """Appends the bytes of the two tokens of a merge.
+
+    The result is the number of bytes of the first one, and the place after
+    the merge, or -1. Files write a merge as a list of two names or as one
+    text with a space between them.
+    """
+    requires 0 <= start and start <= len(data) and len(letters) == 324 and len(out) == 0
+    ensures 0 <= result[0] and result[0] <= len(out)
+    ensures result[1] == -1 or (start < result[1] and result[1] <= len(data))
+    mut left: list[uint8] = []
+    mut right: list[uint8] = []
+    mut end = -1
+    if is_at(data, start, 91):
+        first = open(data, start, 91)
+        if first < 0:
+            return (0, -1)
+        middle = read_string(data, first, left)
+        if middle < 0:
+            return (0, -1)
+        second = after_item(data, middle)
+        if second < 0:
+            return (0, -1)
+        last = read_string(data, second, right)
+        if last < 0:
+            return (0, -1)
+        close = after_item(data, last)
+        if close < 0 or not is_at(data, close, 93):
+            return (0, -1)
+        end = close + 1
+    else:
+        mut both: list[uint8] = []
+        end = read_string(data, start, both)
+        mut space = 0
+        while space < len(both) and both[space] != 32:
+            invariant 0 <= space and space <= len(both)
+            decreases len(both) - space
+            space += 1
+        if end < 0 or space >= len(both):
+            return (0, -1)
+        left = both[0:space]
+        right = both[space + 1:]
+    if not append_token(left, letters, out):
+        return (0, -1)
+    count = len(out)
+    if not append_token(right, letters, out):
+        return (0, -1)
+    return (count, end)
+
+
+def read_merges(
+    data: list[uint8], start: int64, letters: list[int64], vocabulary: Vocabulary,
+) -> Result[list[Pair], Error]:
+    """The merges of the file, as ids."""
+    requires 0 <= start and start <= len(data) and len(letters) == 324
+    mut pairs: list[Pair] = []
+    mut place = open(data, start, 91)
+    while place >= 0 and not is_at(data, place, 93):
+        invariant -1 <= place and place < len(data)
+        decreases len(data) - place if place >= 0 else 0
+        mut both: list[uint8] = []
+        count, end = read_pair(data, place, letters, both)
+        if end < 0:
+            return Result.Err(Error.Malformed("a merge"))
+        left = vocabulary.find(both, 0, count)
+        right = vocabulary.find(both, count, len(both))
+        result = vocabulary.find(both, 0, len(both))
+        if left < 0 or right < 0 or result < 0:
+            return Result.Err(Error.Malformed("a merge of tokens that are not in the vocabulary"))
+        pairs.append(Pair(left=left, right=right, result=result))
+        place = after_item(data, end)
+    if place < 0:
+        return Result.Err(Error.Malformed("the merges"))
+    if len(pairs) > MAX_TOKENS:
+        return Result.Err(Error.Unsupported("a model with more than 2 million merges"))
+    return Result.Ok(pairs)
+
+
+def make_singles(vocabulary: Vocabulary) -> Result[list[int64], Error]:
+    """The token of each byte."""
+    ensures match result:
+        case Result.Ok(ids): len(ids) == 256 and forall(id in ids, 0 <= id and id < vocabulary.size)
+        case Result.Err(_): true
+    mut singles: list[int64] = []
+    for byte in range(256):
+        invariant len(singles) == byte
+        invariant forall(id in singles, 0 <= id and id < vocabulary.size)
+        id = vocabulary.find([byte as uint8], 0, 1)
+        if id < 0:
+            return Result.Err(Error.Unsupported("a vocabulary that lacks a byte"))
+        singles.append(id)
+    return Result.Ok(singles)
+
+
+def mark_broken(vocabulary: mut Vocabulary, merges: Merges):
+    """Finds the tokens that merging their own bytes does not give.
+
+    A word that is a token is looked up and not merged. That is right only
+    when the merges end at the same token.
+    """
+    requires merges.size == vocabulary.size
+    ensures vocabulary.size == old(vocabulary.size)
+    size = vocabulary.size
+    mut parts = [0] * SHORT
+    mut ranks = [0] * SHORT
+    for id in range(size):
+        invariant vocabulary.size == size and len(parts) == SHORT and len(ranks) == SHORT
+        invariant forall(part in parts, 0 <= part and part < size)
+        mut bytes: list[uint8] = []
+        vocabulary.append_bytes(id, bytes)
+        if len(bytes) < 2 or vocabulary.find(bytes, 0, len(bytes)) != id:
+            continue
+        mut made: list[int64] = []
+        merges.append_tokens(bytes, 0, len(bytes), made, parts, ranks)
+        if len(made) != 1:
+            vocabulary.mark_broken(id)
+
+
+def make_names(added: list[Added], size: int64) -> Result[Names, Error]:
+    """The tree of the names that a text can hold."""
+    ensures match result:
+        case Result.Ok(names): names.size == size
+        case Result.Err(_): true
+    mut names = no_names(size)
+    for token in added:
+        invariant names.size == size
+        if not add(names, token.name, token.id):
+            return Result.Err(Error.Unsupported("empty or very long names of added tokens"))
+    return Result.Ok(names)
+
+
+def part_of(parts: dict[str, str], name: str) -> str:
+    """The JSON text of an entry of the file, or `null`."""
+    if name in parts:
+        return parts[name].clone()
+    return "null"
+
+
+public def load(path: str) -> Result[Tokenizer, Error]:
+    """The tokenizer in the file `path`, a `tokenizer.json`."""
+    match own fs.read_bytes(path):
+        case Result.Ok(data):
+            return from_bytes(data)
+        case Result.Err(_):
+            return Result.Err(Error.Unreadable(path.clone()))
+
+
+public def from_bytes(data: list[uint8]) -> Result[Tokenizer, Error]:
+    """The tokenizer that the bytes of a `tokenizer.json` describe."""
+    mut parts: dict[str, str] = {}
+    mut model = -1
+    match own members(data, 0):
+        case list[Member] as entries:
+            for entry in entries:
+                invariant -1 <= model and model <= len(data)
+                if entry.start < 0 or entry.end > len(data) or entry.start > entry.end:
+                    continue
+                match own str.from_bytes(entry.key):
+                    case Result.Ok(name):
+                        if name == "model":
+                            model = entry.start
+                        else:
+                            parts[name] = try small(data, entry.start, entry.end)
+                    case Result.Err(_):
+                        return Result.Err(Error.Malformed("the file"))
+        case None:
+            return Result.Err(Error.Malformed("the file is not a JSON object"))
+    if model < 0:
+        return Result.Err(Error.Malformed("a file without a model"))
+    if text_field(part_of(parts, "decoder"), "type") != "ByteLevel":
+        return Result.Err(Error.Unsupported("a decoder other than ByteLevel"))
+    added = try read_added(part_of(parts, "added_tokens"))
+    composed = try read_composed(part_of(parts, "normalizer"))
+    digits = try read_digits(part_of(parts, "pre_tokenizer"))
+    first = try read_first(part_of(parts, "post_processor"))
+    ignores = try check_model(data, model)
+
+    mut vocabulary_at = -1
+    mut merges_at = -1
+    match own members(data, model):
+        case list[Member] as entries:
+            for entry in entries:
+                invariant -1 <= vocabulary_at and vocabulary_at <= len(data)
+                invariant -1 <= merges_at and merges_at <= len(data)
+                if entry.start < 0 or entry.start > len(data):
+                    continue
+                if entry.key == "vocab".to_bytes():
+                    vocabulary_at = entry.start
+                elif entry.key == "merges".to_bytes():
+                    merges_at = entry.start
+        case None:
+            pass
+    if vocabulary_at < 0 or merges_at < 0:
+        return Result.Err(Error.Malformed("a model without vocabulary or merges"))
+
+    letters = bytes_by_letter()
+    mut vocabulary = try make_vocabulary(try read_tokens(data, vocabulary_at, letters), added)
+    size = vocabulary.size
+    for id in first:
+        if id < 0 or id >= size:
+            return Result.Err(Error.Malformed("the tokens put before a text"))
+    pairs = try read_merges(data, merges_at, letters, vocabulary)
+    merges = build_merges(try make_singles(vocabulary), pairs, size)
+    if not ignores:
+        mark_broken(vocabulary, merges)
+    names = try make_names(added, size)
+    mut special = [false] * size
+    for token in added:
+        invariant len(special) == size
+        if token.id >= 0 and token.id < size:
+            special[token.id] = token.special
+    return Result.Ok(assemble(vocabulary, merges, names, tables(), special, composed, digits, first))

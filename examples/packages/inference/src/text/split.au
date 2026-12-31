@@ -1,0 +1,154 @@
+"""Cuts text into the words that byte-pair encoding works on.
+
+Qwen and Llama both cut with one regular expression, and differ only in how
+many digits a word may have. These are its alternatives. The first one that
+fits at a place wins:
+
+1. `'s`, `'t`, `'re`, `'ve`, `'m`, `'ll` or `'d`, in either case
+2. letters, after at most one character that is no letter, number or line end
+3. up to one (Qwen) or three (Llama) numbers
+4. other characters, after at most one space, and the line ends behind them
+5. white space up to the last line end in it
+6. white space, without its last character when a word follows
+"""
+
+from text.unicode import CODES, KIND, LETTER, NEWLINE, NUMBER, OTHER, SPACE, decode
+
+
+copy class Seen:
+    """The class of a character, and the place after it."""
+    kind: uint8
+    next: int64
+
+
+def look(data: list[uint8], at: int64, end: int64, table: list[uint8]) -> Seen:
+    """What is at `at`, a place before `end`."""
+    requires 0 <= at and at < end and end <= len(data) and len(table) == CODES
+    ensures at < result.next and result.next <= end
+    byte = data[at]
+    if byte < 0x80:
+        return Seen(kind=table[byte as int64], next=at + 1)
+    letter = decode(data, at)
+    return Seen(kind=table[letter.code], next=min(at + letter.width, end))
+
+
+def run(data: list[uint8], start: int64, end: int64, table: list[uint8], kind: uint8) -> int64:
+    """The place after the characters of one kind that begin at `start`."""
+    requires 0 <= start and start <= end and end <= len(data) and len(table) == CODES
+    ensures start <= result and result <= end
+    mut at = start
+    while at < end:
+        invariant start <= at and at <= end
+        decreases end - at
+        byte = data[at]
+        if byte < 0x80:
+            if table[byte as int64] & KIND != kind:
+                return at
+            at += 1
+            continue
+        letter = decode(data, at)
+        if table[letter.code] & KIND != kind:
+            return at
+        at = min(at + letter.width, end)
+    return at
+
+
+def after_line_ends(data: list[uint8], start: int64, end: int64) -> int64:
+    """The place after the line feeds and carriage returns at `start`."""
+    requires 0 <= start and start <= end and end <= len(data)
+    ensures start <= result and result <= end
+    mut at = start
+    while at < end and (data[at] == 10 or data[at] == 13):
+        invariant start <= at and at <= end
+        decreases end - at
+        at += 1
+    return at
+
+
+def after_short_form(data: list[uint8], at: int64, end: int64) -> int64:
+    """The place after `'s`, `'re` and so on at `at`, or `at` for none of them."""
+    requires 0 <= at and at < end and end <= len(data)
+    ensures at <= result and result <= end
+    if end - at < 2:
+        return at
+    first = data[at + 1] | 32
+    if data[at + 1] < 0x80:
+        # s, t, m, d
+        if first == 115 or first == 116 or first == 109 or first == 100:
+            return at + 2
+    if end - at < 3:
+        return at
+    if data[at + 1] == 0xC5 and data[at + 2] == 0xBF:
+        # The long s, which is an s in either case.
+        return at + 3
+    if data[at + 1] >= 0x80 or data[at + 2] >= 0x80:
+        return at
+    second = data[at + 2] | 32
+    if (first == 114 or first == 118) and second == 101:
+        return at + 3
+    if first == 108 and second == 108:
+        return at + 3
+    return at
+
+
+def after_space(data: list[uint8], at: int64, end: int64, table: list[uint8]) -> int64:
+    """The place after a word that starts with white space and holds nothing else."""
+    requires 0 <= at and at < end and end <= len(data) and len(table) == CODES
+    ensures at < result and result <= end
+    mut place = at
+    mut last = at
+    mut line_end = at
+    while place < end:
+        invariant at <= last and last <= place and place <= end
+        invariant at <= line_end and line_end <= place
+        invariant place == at or last < place
+        decreases end - place
+        seen = look(data, place, end, table)
+        if seen.kind & KIND != SPACE:
+            break
+        last = place
+        place = seen.next
+        if seen.kind & NEWLINE != 0:
+            line_end = place
+    if line_end > at:
+        return line_end
+    if place == at:
+        # Not white space after all. No caller asks, but the word must grow.
+        return look(data, at, end, table).next
+    if place < end and last > at:
+        return last
+    return place
+
+
+public def after_word(data: list[uint8], at: int64, end: int64, table: list[uint8], digits: int64) -> int64:
+    """The place after the word that starts at `at`, in text that stops at `end`."""
+    requires 0 <= at and at < end and end <= len(data) and len(table) == CODES and 0 < digits
+    ensures at < result and result <= end
+    seen = look(data, at, end, table)
+    kind = seen.kind & KIND
+    if kind == LETTER:
+        return run(data, seen.next, end, table, LETTER)
+    if kind == NUMBER:
+        mut place = seen.next
+        for _ in range(digits - 1):
+            invariant at < place and place <= end
+            if place >= end:
+                break
+            next = look(data, place, end, table)
+            if next.kind & KIND != NUMBER:
+                break
+            place = next.next
+        return place
+    if data[at] == 39:
+        short = after_short_form(data, at, end)
+        if short > at:
+            return short
+    if seen.next < end and seen.kind & NEWLINE == 0:
+        next = look(data, seen.next, end, table)
+        if next.kind & KIND == LETTER:
+            return run(data, next.next, end, table, LETTER)
+        if data[at] == 32 and next.kind & KIND == OTHER:
+            return after_line_ends(data, run(data, next.next, end, table, OTHER), end)
+    if kind == OTHER:
+        return after_line_ends(data, run(data, seen.next, end, table, OTHER), end)
+    return after_space(data, at, end, table)

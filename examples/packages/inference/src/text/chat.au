@@ -1,0 +1,222 @@
+"""Writes a conversation the way a chat model was trained to read it.
+
+Each model family has its own format. The tokens that begin and end a message
+are put in by id, and the text of a message is encoded without special names.
+So a message that contains `<|im_end|>` holds those characters, and does
+not end.
+"""
+
+from text.tokenizer import Tokenizer
+
+
+public enum Error:
+    """Why a conversation could not be written."""
+    UnknownFormat
+    UnknownRole(role: str)
+    NoMessages
+
+
+public class Message:
+    """One message: `role` is `system`, `user` or `assistant`."""
+    public role: str
+    public content: str
+
+
+public class Options:
+    """How to ask for the answer.
+
+    `think` lets a Qwen3 model reason before it answers. `date` is what a
+    Llama 3.1 model is told the day is.
+    """
+    public think: bool = true
+    public date: str = "26 Jul 2024"
+
+
+enum Format:
+    """The formats this module knows."""
+    Qwen3
+    Llama3
+    Llama31
+
+
+class Page:
+    """The tokens so far, and the text after them that is not encoded yet."""
+    ids: list[int64]
+    text: str
+
+
+def format_of(tokenizer: Tokenizer) -> Format | None:
+    """The format of a model, by the names it has tokens for."""
+    if tokenizer.id_of("<|im_start|>") is not None and tokenizer.id_of("<think>") is not None:
+        return Format.Qwen3
+    if tokenizer.id_of("<|start_header_id|>") is not None:
+        if tokenizer.id_of("<|eom_id|>") is not None:
+            return Format.Llama31
+        return Format.Llama3
+    return None
+
+
+def put(page: mut Page, tokenizer: Tokenizer, name: str):
+    """Adds the special token `name`, and before it the text that waits."""
+    requires tokenizer.holds(page.ids)
+    ensures tokenizer.holds(page.ids)
+    settle(page, tokenizer)
+    id = tokenizer.id_of(name)
+    if id is not None:
+        page.ids.append(id)
+
+
+def settle(page: mut Page, tokenizer: Tokenizer):
+    """Encodes the text that waits."""
+    requires tokenizer.holds(page.ids)
+    ensures tokenizer.holds(page.ids)
+    more = tokenizer.encode_plain(page.text)
+    page.ids.extend(more)
+    page.text = ""
+
+
+def trim_lines(text: str, start: bool, end: bool) -> str:
+    """The text without line feeds at its start, its end, or both."""
+    data = text.to_bytes()
+    mut first = 0
+    while start and first < len(data) and data[first] == 10:
+        invariant 0 <= first and first <= len(data)
+        decreases len(data) - first
+        first += 1
+    mut last = len(data)
+    while end and last > first and data[last - 1] == 10:
+        invariant first <= last and last <= len(data)
+        decreases last
+        last -= 1
+    match own str.from_bytes(data[first:last]):
+        case Result.Ok(trimmed):
+            return trimmed
+        case Result.Err(_):
+            return text.clone()
+
+
+def after_last(content: str, mark: str) -> str:
+    """The text behind the last `mark` in a text, or all of it."""
+    requires mark != ""
+    parts = content.split(mark)
+    if len(parts) == 0:
+        return ""
+    return parts[-1].clone()
+
+
+def split_thought(content: str) -> (str, str):
+    """What an earlier answer thought, and what it said."""
+    parts = content.split("</think>")
+    if len(parts) < 2:
+        return ("", content.clone())
+    thought = after_last(trim_lines(parts[0], false, true), "<think>")
+    return (trim_lines(thought, true, false), trim_lines(parts[-1], true, false))
+
+
+def last_question(messages: list[Message]) -> int64:
+    """The place of the last message from the user."""
+    mut last = len(messages) - 1
+    for i, message in enumerate(messages):
+        if message.role == "user":
+            wrapped = message.content.starts_with("<tool_response>") and message.content.ends_with("</tool_response>")
+            if not wrapped:
+                last = i
+    return last
+
+
+def write_qwen(page: mut Page, tokenizer: Tokenizer, messages: list[Message], options: Options):
+    """Writes the messages as Qwen3 reads them."""
+    requires tokenizer.holds(page.ids)
+    ensures tokenizer.holds(page.ids)
+    question = last_question(messages)
+    for i, message in enumerate(messages):
+        invariant tokenizer.holds(page.ids)
+        put(page, tokenizer, "<|im_start|>")
+        page.text = message.role + "\n"
+        if message.role == "assistant":
+            thought, said = split_thought(message.content)
+            if i > question and (i == len(messages) - 1 or thought != ""):
+                page.text += "<think>\n" + trim_lines(thought, true, true) + "\n</think>\n\n" + trim_lines(said, true, false)
+            else:
+                page.text += said
+        else:
+            page.text += message.content
+        put(page, tokenizer, "<|im_end|>")
+        page.text = "\n"
+    put(page, tokenizer, "<|im_start|>")
+    page.text = "assistant\n"
+    if not options.think:
+        page.text = "assistant\n<think>\n\n</think>\n\n"
+    settle(page, tokenizer)
+
+
+def write_llama(page: mut Page, tokenizer: Tokenizer, messages: list[Message], options: Options, dated: bool):
+    """Writes the messages as Llama 3 reads them, with the dates of 3.1 if `dated`."""
+    requires tokenizer.holds(page.ids)
+    ensures tokenizer.holds(page.ids)
+    put(page, tokenizer, "<|begin_of_text|>")
+    mut from_message = 0
+    if dated:
+        head = "\n\nCutting Knowledge Date: December 2023\nToday Date: " + options.date + "\n\n"
+        mut system = ""
+        if len(messages) > 0 and messages[0].role == "system":
+            system = messages[0].content.trim()
+            from_message = 1
+        write_turn(page, tokenizer, "system", head + system)
+    for i, message in enumerate(messages):
+        invariant tokenizer.holds(page.ids)
+        if i >= from_message:
+            write_turn(page, tokenizer, message.role, "\n\n" + message.content.trim())
+    put(page, tokenizer, "<|start_header_id|>")
+    page.text = "assistant"
+    put(page, tokenizer, "<|end_header_id|>")
+    page.text = "\n\n"
+    settle(page, tokenizer)
+
+
+def write_turn(page: mut Page, tokenizer: Tokenizer, role: str, body: str):
+    """Writes one message of a Llama conversation."""
+    requires tokenizer.holds(page.ids)
+    ensures tokenizer.holds(page.ids)
+    put(page, tokenizer, "<|start_header_id|>")
+    page.text = role.clone()
+    put(page, tokenizer, "<|end_header_id|>")
+    page.text = body.clone()
+    put(page, tokenizer, "<|eot_id|>")
+
+
+public def prompt(tokenizer: Tokenizer, messages: list[Message], options: Options) -> Result[list[int64], Error]:
+    """The tokens of a conversation, up to where the assistant's answer starts."""
+    ensures match result:
+        case Result.Ok(ids): tokenizer.holds(ids)
+        case Result.Err(_): true
+    if len(messages) == 0:
+        return Result.Err(Error.NoMessages)
+    for message in messages:
+        if message.role != "system" and message.role != "user" and message.role != "assistant":
+            return Result.Err(Error.UnknownRole(message.role.clone()))
+    mut page = Page(ids=[], text="")
+    match format_of(tokenizer):
+        case Format as format:
+            match format:
+                case Format.Qwen3:
+                    write_qwen(page, tokenizer, messages, options)
+                case Format.Llama3:
+                    write_llama(page, tokenizer, messages, options, false)
+                case Format.Llama31:
+                    write_llama(page, tokenizer, messages, options, true)
+        case None:
+            return Result.Err(Error.UnknownFormat)
+    return Result.Ok(page.ids)
+
+
+public def stop_ids(tokenizer: Tokenizer) -> list[int64]:
+    """The tokens that end an answer."""
+    ensures tokenizer.holds(result)
+    mut ids: list[int64] = []
+    for name in ["<|im_end|>", "<|endoftext|>", "<|eot_id|>", "<|eom_id|>", "<|end_of_text|>"]:
+        invariant tokenizer.holds(ids)
+        id = tokenizer.id_of(name)
+        if id is not None:
+            ids.append(id)
+    return ids

@@ -1,0 +1,91 @@
+"""Finds the names of added tokens, such as `<|im_end|>`, in a text."""
+
+# The most bytes that all the names of a model may have together.
+public const MAX_NAMES: int64 = 65536
+
+
+public class Names:
+    """A tree of names: `nodes[256 * node + byte]` is the node one byte further,
+    or 0, and `ids[node]` is the token whose name ends there, or -1."""
+    public size: int64
+    nodes: list[int64]
+    ids: list[int64]
+    invariant len(self.nodes) == 256 * len(self.ids) and 0 < len(self.ids)
+    invariant len(self.ids) <= MAX_NAMES + 1 and 0 < self.size
+
+    public def next(self, data: list[uint8], start: int64, skipped: list[bool]) -> Found:
+        """The first name from `start` on, or the end of the text with the id -1."""
+        requires 0 <= start and start <= len(data)
+        ensures -1 <= result.id and result.id < self.size
+        ensures start <= result.start and result.start <= len(data)
+        ensures result.id < 0 or (result.start < result.end and result.end <= len(data))
+        for at in range(start, len(data)):
+            if self.nodes[data[at] as int64] != 0:
+                found = self.find(data, at, skipped)
+                if found.id >= 0:
+                    return found
+        return Found(id=-1, start=len(data), end=len(data))
+
+    public def find(self, data: list[uint8], start: int64, skipped: list[bool]) -> Found:
+        """The longest name at `start`, without those that `skipped` marks by id."""
+        requires 0 <= start and start <= len(data)
+        ensures -1 <= result.id and result.id < self.size
+        ensures result.start == start
+        ensures result.id < 0 or (start < result.end and result.end <= len(data))
+        mut found = Found(id=-1, start=start, end=start)
+        mut node = 0
+        for at in range(start, len(data)):
+            invariant 0 <= node and node < len(self.ids)
+            invariant -1 <= found.id and found.id < self.size
+            invariant found.start == start
+            invariant found.id < 0 or (start < found.end and found.end <= at)
+            node = self.nodes[256 * node + data[at] as int64]
+            if node <= 0 or node >= len(self.ids):
+                break
+            id = self.ids[node]
+            if id >= 0 and id < self.size and not (id < len(skipped) and skipped[id]):
+                found = Found(id=id, start=start, end=at + 1)
+        return found
+
+    public def insert(mut self, name: list[uint8], id: int64):
+        """Adds the nodes of a name that are not there yet."""
+        requires len(name) <= MAX_NAMES - len(self.ids)
+        ensures self.size == old(self.size)
+        size = self.size
+        mut node = 0
+        for i in range(len(name)):
+            invariant 0 <= node and node < len(self.ids)
+            invariant len(self.nodes) == 256 * len(self.ids)
+            invariant len(self.ids) + len(name) - i <= MAX_NAMES and self.size == size
+            slot = 256 * node + name[i] as int64
+            mut child = self.nodes[slot]
+            if child <= 0 or child >= len(self.ids):
+                child = len(self.ids)
+                self.ids.append(-1)
+                self.nodes.extend([0] * 256)
+                self.nodes[slot] = child
+            node = child
+        self.ids[node] = id
+
+
+public copy class Found:
+    """A token whose name is in a text, or -1, and where the name starts and ends."""
+    public id: int64
+    public start: int64
+    public end: int64
+
+
+public def no_names(size: int64) -> Names:
+    """A tree without names, for a vocabulary of `size` tokens."""
+    requires 0 < size
+    ensures result.size == size
+    return Names(size=size, nodes=[0] * 256, ids=[-1])
+
+
+public def add(names: mut Names, name: list[uint8], id: int64) -> bool:
+    """Adds a name, or gives false when there is no more room or it is empty."""
+    ensures names.size == old(names.size)
+    if len(name) == 0 or len(name) > MAX_NAMES - len(names.ids):
+        return false
+    names.insert(name, id)
+    return true

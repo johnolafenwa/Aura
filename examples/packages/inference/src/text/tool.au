@@ -1,0 +1,128 @@
+"""Runs the tokenizer by itself, for the comparison with the reference.
+
+    tool tokenizer.json encode cases.jsonl     one JSON string a line, ids out
+    tool tokenizer.json plain cases.jsonl      the same, special names as text
+    tool tokenizer.json chat cases.jsonl       {"messages": [...], "think": true}
+    tool tokenizer.json decode cases.jsonl     {"ids": [...]} a line, text out
+    tool tokenizer.json speed text.txt         how long loading and encoding take
+"""
+
+import fs
+import json
+import sys
+import time
+from text.chat import Message, Options, prompt
+from text.load import load
+from text.stream import Decoder
+from text.tokenizer import Tokenizer
+
+
+class Turn:
+    """A message in a case."""
+    role: str
+    content: str
+
+
+impl json.Codec for Turn
+
+
+class Talk:
+    """A conversation in a case."""
+    messages: list[Turn]
+    think: bool
+
+
+impl json.Codec for Talk
+
+
+class Ids:
+    """The tokens in a case."""
+    ids: list[int64]
+
+
+impl json.Codec for Ids
+
+
+def encoded(tokenizer: Tokenizer, mode: str, line: str) -> str:
+    """The answer to one case, as JSON."""
+    if mode == "chat":
+        match own json.decode_text[Talk](line):
+            case Result.Ok(talk):
+                messages = [Message(role=turn.role.clone(), content=turn.content.clone()) for turn in talk.messages]
+                match prompt(tokenizer, messages, Options(think=talk.think)):
+                    case Result.Ok(ids):
+                        return str(ids)
+                    case Result.Err(error):
+                        return str(error)
+            case Result.Err(error):
+                return str(error)
+    if mode == "decode":
+        match own json.decode_text[Ids](line):
+            case Result.Ok(case_ids):
+                ids = case_ids.ids
+                whole = tokenizer.decode(ids)
+                mut decoder = Decoder()
+                mut parts: list[str] = []
+                for id in ids:
+                    parts.append(decoder.push(tokenizer, id))
+                parts.append(decoder.finish())
+                if "".join(parts) != whole:
+                    return "the streamed text differs"
+                return json.dumps(json.encode(whole))
+            case Result.Err(error):
+                return str(error)
+    match own json.decode_text[str](line):
+        case Result.Ok(text):
+            if mode == "plain":
+                return str(tokenizer.encode_plain(text))
+            return str(tokenizer.encode_prompt(text))
+        case Result.Err(error):
+            return str(error)
+
+
+def speed(tokenizer: Tokenizer, text: str):
+    """Prints the best time of ten to encode and decode a text."""
+    mut best = Duration.seconds(1000)
+    mut back = Duration.seconds(1000)
+    mut count = 0
+    for _ in range(10):
+        start = time.monotonic()
+        ids = tokenizer.encode(text)
+        took = time.monotonic() - start
+        if took < best:
+            best = took
+        count = len(ids)
+        again = time.monotonic()
+        decoded = tokenizer.decode(ids)
+        took_back = time.monotonic() - again
+        if took_back < back:
+            back = took_back
+        if decoded != text:
+            print("the text did not come back")
+    print(f"{text.byte_len()} bytes, {count} tokens, encode {best.to_ms()} ms, decode {back.to_ms()} ms")
+
+
+def main() -> int32:
+    args = sys.args()
+    if len(args) != 3:
+        print("usage: tool tokenizer.json encode|plain|chat|decode|speed file")
+        return 2
+    start = time.monotonic()
+    match own load(args[0]):
+        case Result.Ok(tokenizer):
+            loaded = time.monotonic() - start
+            match own fs.read_to_string(args[2]):
+                case Result.Ok(text):
+                    if args[1] == "speed":
+                        print(f"loaded in {loaded.to_ms()} ms")
+                        speed(tokenizer, text)
+                        return 0
+                    for line in text.lines():
+                        print(encoded(tokenizer, args[1], line))
+                    return 0
+                case Result.Err(error):
+                    print(error)
+                    return 1
+        case Result.Err(error):
+            print(error)
+            return 1

@@ -1,0 +1,32 @@
+"""Decodes an answer while the model writes it."""
+
+from text.tokenizer import Tokenizer
+from text.utf8 import cut_at, text_of
+
+
+public class Decoder:
+    """The text of one answer, given out as soon as it is certain.
+
+    A token can end in the middle of a character. Its bytes wait here for the
+    rest, so the parts that `push` and `finish` give, joined, are what
+    `Tokenizer.decode` gives for all the tokens at once.
+    """
+    waiting: list[uint8] = []
+
+    public def push(mut self, tokenizer: Tokenizer, id: int64) -> str:
+        """Takes the next token and gives the text that is now certain."""
+        tokenizer.append_bytes(id, self.waiting)
+        end = cut_at(self.waiting)
+        if end == len(self.waiting):
+            text = text_of(self.waiting)
+            self.waiting.clear()
+            return text
+        text = text_of(self.waiting[0:end])
+        self.waiting = self.waiting[end:]
+        return text
+
+    public def finish(mut self) -> str:
+        """Gives what is left, with U+FFFD for a character that never ended."""
+        text = text_of(self.waiting)
+        self.waiting.clear()
+        return text

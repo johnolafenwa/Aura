@@ -1,0 +1,184 @@
+"""The tokens of a model: their bytes, and which token some bytes are."""
+
+# One more than the largest token id. Two ids and the place of a merge in the
+# list of merges fit in one `int64`.
+public const MAX_TOKENS: int64 = 2097152
+
+# Bits 0-20 of a used slot hold the id plus one, bit 31 says that merging the
+# token's own bytes does not give the token, and the upper half holds part of
+# the hash.
+const ID_BITS: uint64 = 0x1FFFFF
+const BROKEN: uint64 = 0x80000000
+const UPPER: uint64 = 0xFFFFFFFF00000000
+
+
+public class Vocabulary:
+    """The bytes of every token, one after another, and a hash table of them.
+
+    A token that the model never makes from text, such as `<|im_end|>`, has
+    bytes but no slot. An id without a token has no bytes.
+    """
+    public size: int64
+    bytes: list[uint8]
+    starts: list[int64]
+    ends: list[int64]
+    slots: list[uint64]
+    invariant 0 < self.size and self.size <= MAX_TOKENS
+    invariant len(self.starts) == self.size and len(self.ends) == self.size
+    invariant 0 < len(self.slots) and len(self.slots) <= 1 << 40
+
+    public def append_bytes(self, id: int64, out: mut list[uint8]):
+        """Appends the bytes of token `id`, or nothing when there is none."""
+        ensures len(out) >= len(old(out))
+        if id < 0 or id >= self.size:
+            return
+        start = self.starts[id]
+        end = self.ends[id]
+        if 0 <= start and start <= end and end <= len(self.bytes):
+            before = len(out)
+            for at in range(start, end):
+                invariant len(out) >= before
+                out.append(self.bytes[at])
+
+    public def append_all(self, ids: list[int64], out: mut list[uint8]):
+        """Appends the bytes of some tokens, one after another."""
+        ensures len(out) >= len(old(out))
+        before = len(out)
+        for id in ids:
+            invariant len(out) >= before
+            self.append_bytes(id, out)
+
+    public def length(self, id: int64) -> int64:
+        """How many bytes token `id` has."""
+        ensures 0 <= result
+        if id < 0 or id >= self.size:
+            return 0
+        return max(0, self.ends[id].saturating_sub(self.starts[id]))
+
+    public def find(self, data: list[uint8], start: int64, end: int64) -> int64:
+        """The id of the token with the bytes from `start` to `end`, or -1."""
+        requires 0 <= start and start <= end and end <= len(data)
+        ensures -1 <= result and result < self.size
+        slot = self.slots[self.place(data, start, end)]
+        return min((slot & ID_BITS) as int64, self.size) - 1
+
+    public def find_whole(self, data: list[uint8], start: int64, end: int64) -> int64:
+        """As `find`, for a token that merging its bytes gives; else -1."""
+        requires 0 <= start and start <= end and end <= len(data)
+        ensures -1 <= result and result < self.size
+        slot = self.slots[self.place(data, start, end)]
+        if slot & BROKEN != 0:
+            return -1
+        return min((slot & ID_BITS) as int64, self.size) - 1
+
+    public def place(self, data: list[uint8], start: int64, end: int64) -> int64:
+        """The slot of some bytes, or a free slot when no token has them."""
+        requires 0 <= start and start <= end and end <= len(data)
+        ensures 0 <= result and result < len(self.slots)
+        hash = hash_bytes(data, start, end)
+        count = len(self.slots)
+        mut at = ((hash >> 20) % (count as uint64)) as int64
+        for _ in range(count):
+            invariant 0 <= at and at < count
+            slot = self.slots[at]
+            if slot == 0:
+                return at
+            if slot & UPPER == hash & UPPER and self.has(slot, data, start, end):
+                return at
+            at += 1
+            if at == count:
+                at = 0
+        return at
+
+    public def has(self, slot: uint64, data: list[uint8], start: int64, end: int64) -> bool:
+        """Whether the token in a used slot has the bytes from `start` to `end`."""
+        requires 0 <= start and start <= end and end <= len(data)
+        id = (slot & ID_BITS) as int64 - 1
+        if id < 0 or id >= self.size:
+            return false
+        first = self.starts[id]
+        if first < 0 or first > len(self.bytes) or end - start > len(self.bytes) - first:
+            return false
+        if self.ends[id] != first + (end - start):
+            return false
+        for i in range(end - start):
+            if self.bytes[first + i] != data[start + i]:
+                return false
+        return true
+
+    public def insert(mut self, id: int64):
+        """Makes token `id` one that `find` finds, unless another has its bytes."""
+        ensures self.size == old(self.size)
+        mut own_bytes: list[uint8] = []
+        self.append_bytes(id, own_bytes)
+        at = self.place(own_bytes, 0, len(own_bytes))
+        if self.slots[at] == 0 and 0 <= id and id < self.size:
+            hash = hash_bytes(own_bytes, 0, len(own_bytes))
+            self.slots[at] = (hash & UPPER) | ((id + 1) as uint64)
+
+    public def mark_broken(mut self, id: int64):
+        """Says that merging the bytes of token `id` does not give it."""
+        ensures self.size == old(self.size)
+        mut own_bytes: list[uint8] = []
+        self.append_bytes(id, own_bytes)
+        at = self.place(own_bytes, 0, len(own_bytes))
+        slot = self.slots[at]
+        if slot != 0:
+            self.slots[at] = slot | BROKEN
+
+
+def mix(hash: uint64, word: uint64) -> uint64:
+    """A hash that depends on another one and eight more bytes."""
+    both = hash ^ word
+    return ((both & 0xFFFFFFFF) * 0x9E3779B1) ^ ((both >> 32) * 0x85EBCA77) ^ (both >> 29)
+
+
+def hash_bytes(data: list[uint8], start: int64, end: int64) -> uint64:
+    """A number that depends on every byte from `start` to `end`."""
+    requires 0 <= start and start <= end and end <= len(data)
+    mut hash = (end - start) as uint64
+    mut at = start
+    while end - at >= 8:
+        invariant start <= at and at <= end
+        decreases end - at
+        word = (
+            (data[at] as uint64)
+            | ((data[at + 1] as uint64) * 0x100)
+            | ((data[at + 2] as uint64) * 0x10000)
+            | ((data[at + 3] as uint64) * 0x1000000)
+            | ((data[at + 4] as uint64) * 0x100000000)
+            | ((data[at + 5] as uint64) * 0x10000000000)
+            | ((data[at + 6] as uint64) * 0x1000000000000)
+            | ((data[at + 7] as uint64) * 0x100000000000000)
+        )
+        hash = mix(hash, word)
+        at += 8
+    mut rest: uint64 = 0
+    while at < end:
+        invariant start <= at and at <= end
+        decreases end - at
+        rest = ((rest & 0xFFFFFFFFFFFFFF) * 256) | (data[at] as uint64)
+        at += 1
+    return mix(mix(hash, rest), 0x9E3779B97F4A7C15)
+
+
+public def build(
+    bytes: own list[uint8], starts: own list[int64], ends: own list[int64], hashed: list[int64],
+) -> Vocabulary:
+    """The vocabulary whose token `id` has the bytes from `starts[id]` to `ends[id]`.
+
+    Only the ids in `hashed` can be found by their bytes. When two have the
+    same bytes, the first one is found.
+    """
+    requires 0 < len(starts) and len(starts) <= MAX_TOKENS and len(starts) == len(ends)
+    mut count = 16
+    while count < 2 * MAX_TOKENS and count < 2 * min(len(hashed), MAX_TOKENS):
+        invariant 16 <= count and count < 4 * MAX_TOKENS
+        decreases 2 * MAX_TOKENS - count
+        count = count * 2
+    size = len(starts)
+    mut made = Vocabulary(size=size, bytes=bytes, starts=starts, ends=ends, slots=[0 as uint64] * count)
+    for id in hashed:
+        invariant made.size == size
+        made.insert(id)
+    return made

@@ -1,0 +1,317 @@
+"""What the tokenizer needs to know about characters.
+
+A character is an `int64`, its Unicode scalar value. Text is a list of UTF-8
+bytes. Every function here takes any bytes at all and stays inside the list,
+so nothing rests on the text being well formed.
+"""
+
+from text.unicode_data import COMPOSED, DECOMPOSED, LETTERS, MARKS, NUMBERS, SPACES, UNSTABLE
+
+# One more than the largest number that `decode` can give.
+public const CODES: int64 = 2097152
+
+public const OTHER: uint8 = 0
+public const LETTER: uint8 = 1
+public const NUMBER: uint8 = 2
+public const SPACE: uint8 = 3
+# The bits of a class that hold one of the four numbers above.
+public const KIND: uint8 = 3
+# Set for a line feed and a carriage return, which are also `SPACE`.
+public const NEWLINE: uint8 = 4
+# Set for a character that NFC may change or join to the one before it.
+public const UNSTABLE_BIT: uint8 = 8
+
+
+public copy class Letter:
+    """One character of a text and the number of bytes it takes."""
+    public code: int64
+    public width: int64
+
+
+public def decode(data: list[uint8], at: int64) -> Letter:
+    """The character at `at`. A byte that starts none counts as one of its own."""
+    requires 0 <= at and at < len(data)
+    ensures 0 <= result.code and result.code < CODES
+    ensures 1 <= result.width and result.width <= 4 and at + result.width <= len(data)
+    first = data[at] as int64
+    left = len(data) - at
+    if first < 0xC0 or left < 2:
+        return Letter(code=first, width=1)
+    second = (data[at + 1] as int64) & 63
+    if first < 0xE0:
+        return Letter(code=(first & 31) * 64 + second, width=2)
+    if left < 3:
+        return Letter(code=first, width=1)
+    third = (data[at + 2] as int64) & 63
+    if first < 0xF0:
+        return Letter(code=(first & 15) * 4096 + second * 64 + third, width=3)
+    if left < 4:
+        return Letter(code=first, width=1)
+    fourth = (data[at + 3] as int64) & 63
+    return Letter(code=(first & 7) * 262144 + second * 4096 + third * 64 + fourth, width=4)
+
+
+public def encode(out: mut list[uint8], code: int64):
+    """Appends the bytes of a character."""
+    requires 0 <= code and code < CODES
+    if code < 0x80:
+        out.append(code as uint8)
+    elif code < 0x800:
+        out.append((0xC0 + code // 64) as uint8)
+        out.append((0x80 + code % 64) as uint8)
+    elif code < 0x10000:
+        out.append((0xE0 + code // 4096) as uint8)
+        out.append((0x80 + code // 64 % 64) as uint8)
+        out.append((0x80 + code % 64) as uint8)
+    else:
+        out.append((0xF0 + code // 262144) as uint8)
+        out.append((0x80 + code // 4096 % 64) as uint8)
+        out.append((0x80 + code // 64 % 64) as uint8)
+        out.append((0x80 + code % 64) as uint8)
+
+
+def mark(table: mut list[uint8], ranges: list[int64], bits: uint8):
+    """Sets `bits` for every character of some ranges."""
+    requires len(table) == CODES
+    ensures len(table) == CODES
+    for i in range(len(ranges) // 2):
+        invariant len(table) == CODES
+        first = max(0, ranges[2 * i])
+        last = min(CODES - 1, ranges[2 * i + 1])
+        for code in range(first, last + 1):
+            invariant len(table) == CODES
+            known = table[code]
+            table[code] = known | bits
+
+
+public class Tables:
+    """What Unicode says about every character.
+
+    `classes` holds the class of each character by its number. The others are
+    the lists of `unicode_data`.
+    """
+    public classes: list[uint8]
+    marks: list[int64]
+    decomposed: list[int64]
+    composed: list[int64]
+    invariant len(self.classes) == CODES
+
+
+def classes() -> list[uint8]:
+    """The class of every character, by its number."""
+    ensures len(result) == CODES
+    mut table = [0 as uint8] * CODES
+    mark(table, LETTERS, LETTER)
+    mark(table, NUMBERS, NUMBER)
+    mark(table, SPACES, SPACE)
+    mark(table, UNSTABLE, UNSTABLE_BIT)
+    table[10] = SPACE | NEWLINE
+    table[13] = SPACE | NEWLINE
+    return table
+
+
+public def tables() -> Tables:
+    """The tables, made once for each tokenizer."""
+    ensures len(result.classes) == CODES
+    return Tables(classes=classes(), marks=MARKS.copy(), decomposed=DECOMPOSED.copy(), composed=COMPOSED.copy())
+
+
+# ----------------------------------------------------------------------- NFC
+
+
+const FIRST_SYLLABLE: int64 = 44032
+const SYLLABLES: int64 = 11172
+const LEADS: int64 = 4352
+const VOWELS: int64 = 4449
+const TAILS: int64 = 4519
+
+
+def find(table: list[int64], width: int64, key: int64) -> int64:
+    """Where the row that starts with `key` is in a sorted table, or -1."""
+    requires 1 <= width and width <= 8
+    ensures result == -1 or (0 <= result and result <= len(table) - width)
+    mut low = 0
+    mut high = len(table) // width
+    while low < high:
+        invariant 0 <= low and low <= high and high <= len(table) // width
+        decreases high - low
+        middle = low + (high - low) // 2
+        found = table[middle * width]
+        if found == key:
+            return middle * width
+        if found < key:
+            low = middle + 1
+        else:
+            high = middle
+    return -1
+
+
+def order(marks: list[int64], code: int64) -> int64:
+    """The canonical combining class of a character, 0 for one that starts."""
+    ensures 0 <= result and result <= 255
+    mut low = 0
+    mut high = len(marks) // 3
+    while low < high:
+        invariant 0 <= low and low <= high and high <= len(marks) // 3
+        decreases high - low
+        middle = low + (high - low) // 2
+        if code < marks[middle * 3]:
+            high = middle
+        elif code > marks[middle * 3 + 1]:
+            low = middle + 1
+        else:
+            return marks[middle * 3 + 2] & 255
+    return 0
+
+
+def take_apart(decomposed: list[int64], codes: mut list[int64], code: int64):
+    """Appends the full decomposition of a character."""
+    ensures len(codes) >= len(old(codes))
+    if code >= FIRST_SYLLABLE and code < FIRST_SYLLABLE + SYLLABLES:
+        place = code - FIRST_SYLLABLE
+        codes.append(LEADS + place // 588)
+        codes.append(VOWELS + place % 588 // 28)
+        if place % 28 != 0:
+            codes.append(TAILS + place % 28)
+        return
+    row = find(decomposed, 5, code)
+    if row < 0:
+        codes.append(code)
+        return
+    before = len(codes)
+    for i in range(1, 5):
+        invariant len(codes) >= before
+        part = decomposed[row + i]
+        if part > 0:
+            codes.append(part)
+
+
+def join(composed: list[int64], first: int64, second: int64) -> int64:
+    """The character that two form, or -1."""
+    if first >= LEADS and first < LEADS + 19 and second >= VOWELS and second < VOWELS + 21:
+        return FIRST_SYLLABLE + ((first - LEADS) * 21 + second - VOWELS) * 28
+    if first >= FIRST_SYLLABLE and first < FIRST_SYLLABLE + SYLLABLES:
+        if (first - FIRST_SYLLABLE) % 28 == 0 and second > TAILS and second < TAILS + 28:
+            return first + second - TAILS
+        return -1
+    if first < 0 or first >= CODES or second < 0 or second >= CODES:
+        return -1
+    row = find(composed, 2, first * CODES + second)
+    if row < 0:
+        return -1
+    return composed[row + 1]
+
+
+def sort_marks(marks: list[int64], codes: list[int64]) -> list[int64]:
+    """The characters with each run of combining marks in canonical order."""
+    mut sorted_codes: list[int64] = []
+    mut run: list[int64] = []
+    for code in codes:
+        rank = order(marks, code)
+        if rank == 0:
+            flush(sorted_codes, run)
+            sorted_codes.append(code)
+        else:
+            # The place keeps marks of one class in the order they came.
+            place = len(run) & 0xFFFFFFFF
+            run.append(rank * (1 << 53) + place * CODES + code % CODES)
+    flush(sorted_codes, run)
+    return sorted_codes
+
+
+def flush(sorted_codes: mut list[int64], run: mut list[int64]):
+    """Moves a run of marks, sorted, to the end of `sorted_codes`."""
+    ensures len(run) == 0
+    if len(run) > 0:
+        run.sort()
+        for packed in run:
+            sorted_codes.append(packed % CODES)
+        run.clear()
+
+
+def compose(tables: Tables, codes: list[int64], out: mut list[uint8]):
+    """Appends the bytes of decomposed, ordered characters, joined where NFC does."""
+    mut start = -1
+    mut last = 0
+    mut waiting: list[int64] = []
+    for code in codes:
+        rank = order(tables.marks, code)
+        if start >= 0 and (last < rank or (last == 0 and len(waiting) == 0)):
+            joined = join(tables.composed, start, code)
+            if joined >= 0:
+                start = joined
+                continue
+        if rank == 0:
+            write(out, start, waiting)
+            start = code
+            last = 0
+            waiting.clear()
+        else:
+            waiting.append(code)
+            last = rank
+    write(out, start, waiting)
+
+
+def write(out: mut list[uint8], start: int64, waiting: list[int64]):
+    """Appends the bytes of a character, unless it is -1, and of the marks on it."""
+    if start >= 0:
+        encode(out, start % CODES)
+    for code in waiting:
+        encode(out, code % CODES)
+
+
+public def compose_text(data: list[uint8], start: int64, end: int64, tables: Tables) -> list[uint8]:
+    """The bytes from `start` to `end` in Unicode's normal form C.
+
+    Most text is already in it. This copies such text and works only on the
+    parts around characters that may change, each from the last character
+    before them that cannot.
+    """
+    requires 0 <= start and start <= end and end <= len(data)
+    mut out: list[uint8] = []
+    mut copied = start
+    mut anchor = start
+    mut at = start
+    while at < end:
+        invariant start <= copied and copied <= anchor and anchor <= at and at <= len(data)
+        decreases len(data) - at
+        letter = decode(data, at)
+        if tables.classes[letter.code] & UNSTABLE_BIT == 0:
+            anchor = at
+            at += letter.width
+            continue
+        mut codes: list[int64] = []
+        out.extend(data[copied:anchor])
+        mut to = anchor
+        while to < end:
+            invariant anchor <= to and to <= len(data) and at <= max(to, at)
+            decreases len(data) - to
+            next = decode(data, to)
+            if to > at and tables.classes[next.code] & UNSTABLE_BIT == 0:
+                break
+            take_apart(tables.decomposed, codes, next.code)
+            to += next.width
+        compose(tables, sort_marks(tables.marks, codes), out)
+        at = max(to, at + letter.width)
+        copied = at
+        anchor = at
+    if copied < end:
+        out.extend(data[copied:end])
+    return out
+
+
+public def is_composed(data: list[uint8], start: int64, end: int64, tables: Tables) -> bool:
+    """Whether the text from `start` to `end` has no character NFC may change."""
+    requires 0 <= start and start <= end and end <= len(data)
+    mut at = start
+    while at < end:
+        invariant start <= at and at <= len(data)
+        decreases len(data) - at
+        if data[at] < 0x80:
+            at += 1
+            continue
+        letter = decode(data, at)
+        if tables.classes[letter.code] & UNSTABLE_BIT != 0:
+            return false
+        at += letter.width
+    return true
