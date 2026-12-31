@@ -125,3 +125,37 @@ Calibration used a warm-up and three runs per Rust binary. The faster
 median exceeded 50 ms in every case after increasing the sort, archive,
 duplicate finder and mirror inputs. The runs use Linux x86-64 and a
 temporary filesystem for benchmark data.
+
+## Medium Times
+
+The suite rotated all three versions after a warm-up. Times are medians
+in milliseconds on this Linux Intel host. The runs column excludes the
+warm-up. One run is a sample only. No other builds or benchmarks ran
+during measurement. The last Rust column reports the expert binary.
+The suite uses whichever Rust median is lower for the expert comparison.
+Server timings depend on task placement. These are public programs.
+
+| Program | Category | Aura | Ordinary Rust | Expert Rust | Runs | Check |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `archive_catalog` | storage | 530.0 | 101.6 | 80.2 | 3 | Pass |
+| `cache_proxy` | networking | 435.8 | 905.8 | 916.2 | 3 | Pass |
+| `claim_pool` | concurrency | 582.4 | 909.8 | 104.6 | 3 | Pass |
+| `dispatch_board` | concurrency | 9604.1 | 325.7 | 140.1 | 3 | Pass |
+| `duplicate_files` | storage | 143.2 | 75.3 | 72.0 | 3 | Pass |
+| `external_sort` | storage | 1430.0 | 599.0 | 123.0 | 3 | Pass |
+| `journal_replay` | storage | 400.4 | 122.6 | 84.3 | 3 | Pass |
+| `lease_server` | networking | 137.3 | 783.8 | 662.9 | 3 | Pass |
+| `log_rotation` | storage | 120.4 | 97.9 | 86.4 | 3 | Pass |
+| `metric_ingest` | networking | 767.8 | 651.4 | 599.6 | 3 | Pass |
+| `packet_crc` | ffi | 213.6 | 266.9 | 164.3 | 3 | Pass |
+| `parcel_router` | networking | 216.8 | 569.9 | 602.2 | 3 | Pass |
+| `route_length` | ffi | 276.0 | 332.0 | 104.0 | 3 | Pass |
+| `snapshot_sync` | storage | 149.2 | 112.2 | 103.6 | 3 | Pass |
+| `sound_meter` | ffi | 460.5 | 480.1 | 115.1 | 3 | Pass |
+| `token_gateway` | networking | 458.0 | 620.0 | 625.7 | 3 | Pass |
+| `backup_filter` | ffi | 4096.5 | 3596.9 | 242.0 | 1 | Pass |
+| `fleet_exchange` | concurrency | 644.4 | 2576.1 | 520.0 | 1 | Pass |
+| `inventory_shards` | concurrency | 5567.0 | 11586.5 | 107.5 | 1 | Pass |
+| `sensor_ingest` | concurrency | 2620.3 | 5674.5 | 126.1 | 1 | Pass |
+| `subnet_report` | ffi | 3425.2 | 2290.7 | 287.9 | 1 | Pass |
+| `trace_fanout` | concurrency | 42918.4 | 91492.3 | 766.7 | 1 | Pass |
