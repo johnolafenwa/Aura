@@ -15,9 +15,11 @@ the rules a claim must follow.
 Every program has one Aura version and two Rust versions.
 
 - **Ordinary Rust** is what a Rust programmer writes first, with the crates
-  they would normally pick.
-- **Expert Rust** is the fastest version we can find. It comes from a
-  well-known project or its performance guide where one exists.
+  they would normally pick. It works the same way as the Aura version, so that
+  this comparison is between languages and not between methods.
+- **Expert Rust** is the fastest version we can find, by any method. It comes
+  from a well-known project or its performance guide where one exists. When
+  the ordinary version turns out faster, that is the time to beat.
 
 Both use Rust's release build with `lto = "fat"` and one codegen unit.
 Overflow checks are off, as they are by default. The Aura version is ordinary
@@ -114,23 +116,64 @@ nearest one that builds, say so in a comment, and report the defect.
 
 | Program | Category | Expert Rust |
 | --- | --- | --- |
-| `csv_report` | text | the `csv` crate, reusing one byte record |
-| `hash_join` | collections | `hashbrown` with its fast default hash |
+| `axum_json` | concurrency | axum 0.8.9; serde_json 1.0.158; tokio 1.55.1; hashbrown 0.17.2 |
+| `csv_report` | text | csv 1.4.0, read_byte_record into one record; hashbrown 0.17.2 |
+| `fannkuch_redux` | numeric | Benchmarks Game, Rust entry by Henry Jayakusuma, adapted; rayon 1.12.0 |
+| `hash_join` | collections | hashbrown 0.17.2 with foldhash |
+| `k_nucleotide` | text | Benchmarks Game, Rust entry by Alexander, adapted; hashbrown 0.17.2 |
+| `mandelbrot` | numeric | Benchmarks Game, Rust entry by Matt Watson and TeXitoi, adapted; rayon 1.12.0 |
+| `petgraph_components` | collections | petgraph 0.8.3, TarjanScc over Csr and UnionFind |
+| `petgraph_dijkstra` | collections | petgraph 0.8.3 |
+| `rapier_pyramid` | numeric | rapier2d 0.36.1, continuous collision detection off, sized up front |
+| `rayon_life` | parallel | rayon 1.12.0, one reused board |
+| `rayon_nbody` | parallel | rayon 1.12.0 |
+| `rayon_sort` | parallel | rayon 1.12.0 |
+| `redb_store` | storage | redb 5.0.1, changes in key order written into the page |
+| `rhai_script` | interpreters | rhai 1.28.0, grain bytecode machine, full optimisation |
+| `spectral_norm` | numeric | Benchmarks Game, Rust entry by Matt Brubeck and others, adapted; rayon 1.12.0 |
+| `tantivy_search` | text | tantivy 0.27.0, no positions, queries built directly |
+| `tokio_channels` | concurrency | tokio 1.55.1 |
+| `tokio_echo` | concurrency | tokio 1.55.1, whole reads and reused buffers |
+| `tokio_tasks` | concurrency | tokio 1.55.1 |
 
 ## First results
 
-Aura 0.19.0 loses both, measured on 31 December 2026 on one Intel Linux
-container with 11 runs each at the `medium` size. Times are medians in
-milliseconds.
+Measured on 31 December 2026 with the released Aura 0.19.0, on one Intel Linux
+container with 4 CPUs at the `medium` size. Times are medians of 11 runs.
 
-| Program | Aura | Ordinary Rust | Expert Rust | Aura / ordinary | Aura / expert |
+| Program | Aura ms | Ordinary Rust ms | Expert Rust ms | Aura / ordinary | Aura / expert |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `csv_report` | 1,272 | 120 | 83 | 10.64x | 15.25x |
-| `hash_join` | 3,663 | 203 | 90 | 18.08x | 40.94x |
+| `rayon_sort` | 138 | 144 | 91 | 0.96x | 1.52x |
+| `mandelbrot` | 425 | 427 | 102 | 1.00x | 4.18x |
+| `fannkuch_redux` | 981 | 921 | 339 | 1.06x | 2.89x |
+| `tokio_channels` | 232 | 194 | 111 | 1.20x | 2.10x |
+| `rayon_life` | 2,183 | 1,410 | 39 | 1.55x | 56x |
+| `k_nucleotide` | 412 | 236 | 123 | 1.75x | 3.35x |
+| `spectral_norm` | 249 | 133 | 83 | 1.87x | 2.99x |
+| `tokio_echo` | 175 | 84 | 82 | 2.10x | 2.15x |
+| `petgraph_components` | 1,191 | 407 | 148 | 2.93x | 8.07x |
+| `tokio_tasks` | 382 | 121 | 72 | 3.15x | 5.28x |
+| `csv_report` | 1,264 | 119 | 83 | 11x | 15x |
+| `hash_join` | 3,654 | 194 | 88 | 19x | 41x |
+| `rayon_nbody` | 7,963 | 182 | 88 | 44x | 91x |
+| `axum_json` | 3,685 | 57 | 56 | 64x | 65x |
+| `redb_store` | 4,014 | 61 | 96 | 66x | 66x |
+| `tantivy_search` | 6,645 | 72 | 102 | 92x | 92x |
+| `petgraph_dijkstra` * | 43,723 | 121 | 72 | 361x | 607x |
+| `rapier_pyramid` * | 124,911 | 297 | 129 | 421x | 968x |
+| `rhai_script` * | 117,274 | 124 | 88 | 946x | 1,333x |
 
-Aura's peak memory was 342 MiB against 20 MiB on `csv_report`, where
-`csv.parse` returns every row at once, and 58 MiB against 15 MiB on
-`hash_join`.
+\* One Aura run, with the three programs side by side on their own CPUs.
 
-The [work note](../../work/2026-12-31-rust-comparison-suite.md) says where the
-time goes. These programs stay as they are.
+Aura is ahead of ordinary Rust on 2 of 19 and level on another. The median
+program takes 3.2 times ordinary Rust's time and 15 times expert Rust's.
+Nine programs take more than ten times as long as ordinary Rust. The
+[work note](../../work/2026-12-31-rust-comparison-suite.md) has the causes
+found so far.
+
+`rapier_pyramid`, `tantivy_search` and `redb_store` first had the crate as
+their ordinary Rust. The crates use other methods than the Aura versions, so
+those files were rewritten on the same day, after a first timing, to do what
+the Aura version does. Aura's ratio fell for the physics and rose for the
+other two. In those two the plain version is also faster than the crate, which
+does more work, so it is the time to beat for both claims.

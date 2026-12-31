@@ -80,6 +80,7 @@ dependencies = [
  "axum",
  "csv",
  "hashbrown 0.17.2",
+ "memmap2",
  "petgraph",
  "rapier2d",
  "rayon",

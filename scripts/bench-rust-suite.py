@@ -214,9 +214,17 @@ def cpu_vendor():
     return platform.machine()
 
 
-def ratio(record, variant):
+def rust_samples(record, variant):
+    """The Rust times to beat. Expert Rust is the faster of the two versions."""
     samples = record['samples_s']
-    return statistics.median(samples['aura']) / statistics.median(samples[variant])
+    if variant == 'expert':
+        return min(samples['ordinary'], samples['expert'], key=statistics.median)
+    return samples[variant]
+
+
+def ratio(record, variant):
+    return (statistics.median(record['samples_s']['aura'])
+            / statistics.median(rust_samples(record, variant)))
 
 
 def interval(records, variant, seed=1):
@@ -227,14 +235,14 @@ def interval(records, variant, seed=1):
     """
     rng = random.Random(seed)
     medians = []
+    pairs = [(record, rust_samples(record, variant)) for record in records]
     for _ in range(RESAMPLES):
-        chosen = rng.choices(records, k=len(records))
+        chosen = rng.choices(pairs, k=len(pairs))
         medians.append(statistics.median(
             statistics.median(rng.choices(record['samples_s']['aura'],
                                           k=len(record['samples_s']['aura'])))
-            / statistics.median(rng.choices(record['samples_s'][variant],
-                                            k=len(record['samples_s'][variant])))
-            for record in chosen))
+            / statistics.median(rng.choices(rust, k=len(rust)))
+            for record, rust in chosen))
     medians.sort()
     return medians[int(RESAMPLES * 0.025)], medians[int(RESAMPLES * 0.975) - 1]
 

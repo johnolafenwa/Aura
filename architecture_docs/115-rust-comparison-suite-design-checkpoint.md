@@ -75,6 +75,9 @@ over the Rust version follows.
 
 ## Open
 
+- Four Aura programs split parallel work into four parts, because a program
+  cannot ask how many CPUs there are. rayon uses all of them. Settle this
+  before measuring on a machine with more than four.
 - Startup and build time are still measured by the older scripts.
 - Large applications do not exist yet.
 - Two reasons to skip a crate, `no_job` and `outside`, need judgement. The

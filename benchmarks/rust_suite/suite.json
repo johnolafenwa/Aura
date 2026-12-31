@@ -544,8 +544,8 @@
       "rust": {
         "ordinary": {
           "bin": "redb_store_ordinary",
-          "source": "redb 5.0.1",
-          "licence": "MIT OR Apache-2.0"
+          "source": "Written here, the same tree as the Aura version; memmap2 0.9.12",
+          "licence": "MIT; MIT OR Apache-2.0"
         },
         "expert": {
           "bin": "redb_store_expert",
@@ -581,7 +581,7 @@
       "rust": {
         "ordinary": {
           "bin": "tantivy_search_ordinary",
-          "source": "tantivy 0.27.0",
+          "source": "Written here, the same index as the Aura version",
           "licence": "MIT"
         },
         "expert": {
@@ -651,8 +651,8 @@
       "rust": {
         "ordinary": {
           "bin": "rapier_pyramid_ordinary",
-          "source": "rapier2d 0.36.1",
-          "licence": "Apache-2.0"
+          "source": "Written here, the same solver as the Aura version",
+          "licence": "MIT"
         },
         "expert": {
           "bin": "rapier_pyramid_expert",

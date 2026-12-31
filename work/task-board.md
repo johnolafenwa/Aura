@@ -16,7 +16,7 @@ Last updated: 2026-12-31
 - Done: the pass bar, the rule that draws fresh programs, the runner, and two programs against `csv` and
   `hashbrown`. ADR-0380, checkpoint 115.
   [Work note](2026-12-31-rust-comparison-suite.md)
-- Remaining: well-known programs, large applications, wide coverage, the
+- Remaining: more well-known programs, large applications, wide coverage, the
   first fresh draw at the 0.20 freeze, and runs on Intel, AMD and Apple chips.
 
 ## Fast rebuilds after an edit (in review)
