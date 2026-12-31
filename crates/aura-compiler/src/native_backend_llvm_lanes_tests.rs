@@ -103,7 +103,7 @@ fn a_function_that_is_no_lane_method_stays_as_it_is() {
 /// times with the method `name`, and returns the total's first lane.
 fn total_loop(name: &str, lanes: usize) -> String {
     let doubles = vec!["double"; lanes].join(", ");
-    let mut text = format!("define double @total(ptr %from, i64 %rounds) {{\nentry:\n  br label %loop\nloop:\n  %i = phi i64 [ 0, %entry ], [ %next, %loop ]\n");
+    let mut text = "define double @total(ptr %from, i64 %rounds) {\nentry:\n  br label %loop\nloop:\n  %i = phi i64 [ 0, %entry ], [ %next, %loop ]\n".to_string();
     for lane in 0..lanes {
         text += &format!("  %t{lane} = phi double [ 0.0, %entry ], [ %n{lane}, %loop ]\n");
     }

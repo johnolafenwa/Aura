@@ -149,7 +149,7 @@ fn join_result<'ctx>(module: &Module<'ctx>, function: FunctionValue<'ctx>) -> Op
         _ => None,
     };
     let vector = widened.unwrap_or(&tree).build(module, &builder, narrow)?;
-    let mut joined = shape.get_undef().into();
+    let mut joined = shape.get_undef();
     for lane in 0..lanes {
         let number = context.i32_type().const_int(lane as u64, false);
         let mut field = builder.build_extract_element(vector, number, "").ok()?;
