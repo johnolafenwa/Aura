@@ -164,7 +164,10 @@ pub(super) fn check_with_iterator_loops(
             let rewritten =
                 rewrite_generator_expressions(&mut module, &generators, &reducers, &collected);
             if rewritten > 0 {
-                if !generators.is_empty() {
+                if generators
+                    .values()
+                    .any(|source| *source != GeneratorSource::Reduction)
+                {
                     let namespace = crate::builtin_sources::internal_builtin_namespace(&[
                         ITER_MODULE.to_string(),
                     ])

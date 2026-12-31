@@ -1,0 +1,38 @@
+class Scores:
+    names: list[str]
+    scores: dict[str, int64]
+
+    def put(mut self, key: str, n: int64):
+        self.scores[key.clone()] = n
+
+    def forget(mut self, index: int64):
+        requires 0 <= index and index < self.names.len()
+        self.scores.remove(self.names[index])
+
+    def take(mut self, index: int64):
+        requires 0 <= index and index < self.names.len()
+        match self.scores.remove(self.names[index]):
+            case Lookup.Found(score):
+                print(score)
+            case Lookup.Missing:
+                print("missing")
+
+
+def main():
+    mut table = Scores(names=["", "λ", "anna", "🦀"], scores={})
+    names = ["", "λ", "anna", "🦀"]
+    for i in range(names.len()):
+        table.put(names[i], i)
+    table.put(names[2], 41)
+    print(table.scores.len())
+    if table.names.len() > 1:
+        table.forget(1)
+    if table.names.len() > 1:
+        table.take(1)
+    if table.names.len() > 2:
+        table.take(2)
+    if table.names.len() > 0:
+        table.take(0)
+    if table.names.len() > 3:
+        table.take(3)
+    print(table.scores.len())

@@ -418,7 +418,9 @@ Scheduler abandonment marks the remaining task cancelled and releases scheduler-
 
 ### Workers
 
-By default, the runtime uses the available parallelism the host reports. Set `AURA_WORKERS` to an integer from 1 through 4096 to select an explicit count.
+A native executable with no reachable task start uses one worker by default.
+Otherwise the runtime uses the available parallelism the host reports.
+Set `AURA_WORKERS` to an integer from 1 through 4096 to select an explicit count.
 
 A child starts out on its parent's worker. When the parent runs on that worker's thread, the newest child waits in a private slot. A parent that immediately waits for its child can then keep both on one core. Older children enter the worker's public queue.
 

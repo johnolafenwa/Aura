@@ -1,0 +1,22 @@
+def select_words(n: int64) -> list[str]:
+    requires 0 <= n and n <= 1000
+    ensures len(result) == n
+    mut pool: list[str] = ["fern", "", "a long string that needs separate storage"]
+    pool.append("ßé")
+    mut words: list[str] = []
+    for i in range(n):
+        invariant len(words) == i
+        mut word = pool[i % 4].clone()
+        if i % 3 == 0:
+            word = word.to_upper()
+        if i % 5 == 0:
+            word = word + "!"
+        elif i % 2 == 1:
+            word = word + "?"
+        words.append(word)
+    return words
+
+
+def main():
+    print("|".join(select_words(12)))
+    print(select_words(0).len())

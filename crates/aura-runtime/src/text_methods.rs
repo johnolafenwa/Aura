@@ -12,6 +12,13 @@ use crate::runtime_value::{
 };
 use aura_core::types::Type;
 
+#[path = "text_replace_table.rs"]
+mod replace_table;
+pub use replace_table::literal_replace_table;
+#[cfg(test)]
+use replace_table::replace_view;
+pub(crate) use replace_table::{checked_replacement, replace_from_table};
+
 /// The `str` text-convenience methods, in the order the direct backend
 /// numbers them for its runtime dispatcher.
 pub const TEXT_METHOD_NAMES: [&str; 11] = [
@@ -74,10 +81,12 @@ fn int64_value(value: usize) -> Value {
     ))
 }
 
-fn string_list<T: Into<crate::text::Text>>(parts: impl IntoIterator<Item = T>) -> Value {
+pub(crate) fn string_list<T: Into<crate::text::Text>>(parts: impl IntoIterator<Item = T>) -> Value {
     Value::Vec(VecValue {
         element_type: SharedType::from(str_type()),
-        elements: parts.into_iter().map(Value::string).collect(),
+        elements: crate::list_elements::ListElements::texts(
+            parts.into_iter().map(Into::into).collect(),
+        ),
         str_view: Default::default(),
     })
 }
@@ -96,10 +105,13 @@ pub fn trim_end(text: &str) -> Value {
     Value::String(crate::text::Text::from(text.trim_end()))
 }
 
-/// `str.split_once(separator)` and `str.rsplit_once(separator)`.
-///
-/// Returns `(before, after) | None`. An empty separator traps with `AU4003`.
-pub fn split_once(text: &str, separator: &str, from_end: bool) -> Result<Value> {
+/// The two borrowed halves for both the ordinary tuple and a direct
+/// destructuring. A missing match and an empty half are distinct.
+pub(crate) fn split_pair<'a>(
+    text: &'a str,
+    separator: &str,
+    from_end: bool,
+) -> Result<Option<(&'a str, &'a str)>> {
     let method = if from_end {
         "rsplit_once"
     } else {
@@ -120,6 +132,14 @@ pub fn split_once(text: &str, separator: &str, from_end: bool) -> Result<Value> 
         }
         (false, _) => text.split_once(separator),
     };
+    Ok(split)
+}
+
+/// `str.split_once(separator)` and `str.rsplit_once(separator)`.
+///
+/// Returns `(before, after) | None`. An empty separator traps with `AU4003`.
+pub fn split_once(text: &str, separator: &str, from_end: bool) -> Result<Value> {
+    let split = split_pair(text, separator, from_end)?;
     let pair_type = || Type::Tuple(vec![str_type(), str_type()]);
     Ok(optional_kept(
         "(str, str)",

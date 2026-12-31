@@ -533,7 +533,8 @@ impl FunctionCompiler<'_> {
                 found.held
                     || elements.contains(receiver)
                     || function.params.iter().any(|param| param.name == receiver)
-                    || (!self.str_slots.contains_key(receiver) && self.owns_counted_str(receiver))
+                    || (!self.str_slots.contains_key(receiver)
+                        && self.owns_counted_handle(receiver))
             });
             if loops.len() == before {
                 break;

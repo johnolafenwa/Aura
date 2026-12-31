@@ -67,6 +67,8 @@ enum Repr {
     Inline {
         ascii: bool,
         len: u8,
+        // If len < 8, the first word is zero-padded. Construction
+        // zeroes unused bytes, appends only grow and clear resets it.
         bytes: [u8; INLINE_CAPACITY],
     },
     Heap {
@@ -194,6 +196,59 @@ impl Text {
         Self(Repr::Heap { ascii, text })
     }
 
+    /// Copy and change case in one word. Only ASCII qualifies. Adding
+    /// either bias to an ASCII byte cannot carry into the next byte.
+    #[inline(always)]
+    pub(crate) fn short_ascii_case(bytes: &[u8], upper: bool) -> Option<Self> {
+        const HIGH: u64 = 0x8080_8080_8080_8080;
+        const ONES: u64 = 0x0101_0101_0101_0101;
+        let ShortBytes { word, len, .. } = ShortBytes::of(bytes)?;
+        if word & HIGH != 0 {
+            return None;
+        }
+        // Only the letters to change reach 128 with the first bias
+        // but not with the second. Toggle their case bit.
+        let first = if upper { b'a' } else { b'A' };
+        let lo = ONES * u64::from(128 - first);
+        let hi = ONES * u64::from(128 - (first + 26));
+        let letters = ((word + lo) ^ (word + hi)) & HIGH;
+        let mut bytes = [0; INLINE_CAPACITY];
+        bytes[..8].copy_from_slice(&(word ^ (letters >> 2)).to_le_bytes());
+        Some(Self(Repr::Inline {
+            ascii: true,
+            len,
+            bytes,
+        }))
+    }
+
+    /// Change only ASCII text in place. A Unicode case mapping can
+    /// change the length and goes through the checked conversion.
+    pub(crate) fn make_ascii_case(&mut self, upper: bool) -> bool {
+        match &mut self.0 {
+            Repr::Inline {
+                ascii: true,
+                len,
+                bytes,
+            } => {
+                let bytes = &mut bytes[..usize::from(*len)];
+                if upper {
+                    bytes.make_ascii_uppercase()
+                } else {
+                    bytes.make_ascii_lowercase()
+                }
+            }
+            Repr::Heap { ascii: true, text } => {
+                if upper {
+                    text.make_ascii_uppercase()
+                } else {
+                    text.make_ascii_lowercase()
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// The text with each ASCII letter mapped by `map`, such as
     /// `u8::to_ascii_lowercase`, or `None` when the text is not ASCII.
     pub fn map_ascii(&self, map: fn(&u8) -> u8) -> Option<Text> {
@@ -252,7 +307,7 @@ impl Text {
             Repr::Inline { len, bytes, .. } if *len <= 8 => {
                 let mask = ShortBytes::mask(*len);
                 Some(ShortBytes {
-                    word: first_word(bytes) & mask,
+                    word: first_word(bytes),
                     mask,
                     len: *len,
                 })
@@ -284,7 +339,7 @@ impl Text {
             Repr::Inline { len, bytes, .. } if *len <= 8 => {
                 let mask = ShortBytes::mask(*len);
                 Some(ShortBytes {
-                    word: first_word(bytes) & mask,
+                    word: first_word(bytes),
                     mask,
                     len: *len,
                 })
@@ -454,7 +509,8 @@ impl Text {
 
     pub fn clear(&mut self) {
         match &mut self.0 {
-            Repr::Inline { ascii, len, .. } => {
+            Repr::Inline { ascii, len, bytes } => {
+                bytes[..8].fill(0);
                 *len = 0;
                 *ascii = true;
             }
@@ -477,12 +533,47 @@ pub(crate) struct ShortBytes {
 }
 
 impl ShortBytes {
-    fn of(bytes: &[u8]) -> Option<Self> {
+    /// Up to seven bytes and their length fit in one word. Reserve zero
+    /// for unused slots, including in a table containing the empty key.
+    #[inline(always)]
+    pub(crate) fn packed(self) -> Option<u64> {
+        (self.len < 8).then_some(self.word | ((u64::from(self.len) + 1) << 56))
+    }
+
+    /// A one-byte hint for a small dict scan. The lookup still compares
+    /// every byte of the candidate. Different lengths can have the same
+    /// word if the last bytes are zero.
+    #[inline(always)]
+    pub(crate) fn hint_byte(self) -> u8 {
+        (self.word.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as u8 ^ self.len
+    }
+
+    /// A word for speculative slot selection. Varying suffixes contribute
+    /// to the low bits. A hit still has to match the full key.
+    #[inline(always)]
+    pub(crate) fn hint_word(self) -> u64 {
+        self.word.swap_bytes() ^ (u64::from(self.len) << 32)
+    }
+
+    #[inline(always)]
+    pub(crate) fn of(bytes: &[u8]) -> Option<Self> {
         let len = u8::try_from(bytes.len()).ok().filter(|len| *len <= 8)?;
-        let word = bytes
-            .iter()
-            .rev()
-            .fold(0_u64, |word, byte| (word << 8) | u64::from(*byte));
+        // Overlap two reads for lengths between powers of two. The
+        // common bytes have the same bits in each word.
+        let n = bytes.len();
+        let word = match len {
+            0 => 0,
+            1 => u64::from(bytes[0]),
+            2..=3 => {
+                u64::from(u16::from_le_bytes([bytes[0], bytes[1]]))
+                    | (u64::from(bytes[n - 1]) << ((n - 1) * 8))
+            }
+            _ => {
+                let first = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+                let last = u32::from_le_bytes(bytes[n - 4..].try_into().unwrap());
+                u64::from(first) | (u64::from(last) << ((n - 4) * 8))
+            }
+        };
         Some(Self {
             word,
             mask: Self::mask(len),

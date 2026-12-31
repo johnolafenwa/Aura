@@ -1,0 +1,32 @@
+def search(data: list[uint8], start: int64, needle: uint8) -> int64:
+    requires start >= 0
+    ensures result <= data.len()
+    mut i = start
+    while i < data.len():
+        if data[i] == needle:
+            return i
+        i += 1
+    return data.len()
+
+
+def main():
+    data = "aßb🐈a".to_bytes()
+    print(search(data, 0, 97))
+    print(search(data, 1, 97))
+    print(search(data, 2, 159))
+    print(search(data, 3, 98))
+    print(search(data, 4, 98))
+    print(search(data, 9, 97))
+    print(search(data, 90, 255))
+    print(search("".to_bytes(), 0, 0))
+    edges = ("x".repeat(15) + "/y" + "x".repeat(14) + "/z").to_bytes()
+    print(search(edges, 0, 47))
+    print(search(edges, 1, 47))
+    print(search(edges, 16, 47))
+    print(search(edges, 17, 47))
+    print(search(edges, 18, 47))
+    print(search(edges, 0, 122))
+    print(search(edges, 0, 0))
+    long = ("x".repeat(8192) + "z").to_bytes()
+    print(search(long, 0, 122))
+    print(search(long, 1, 47))

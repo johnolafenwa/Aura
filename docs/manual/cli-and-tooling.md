@@ -109,8 +109,9 @@ Runtime diagnostics include source context where possible.
 
 ### Task Workers
 
-By default, task execution uses the available parallelism that the host
-reports. The provisional `AURA_WORKERS` environment override accepts a
+A native executable with no reachable task start defaults to one worker.
+Other programs default to the available parallelism that the host reports.
+The provisional `AURA_WORKERS` environment override accepts a
 positive integer up to 4096, including a count larger than the host's
 available-core count.
 

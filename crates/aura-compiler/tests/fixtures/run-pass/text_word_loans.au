@@ -1,0 +1,35 @@
+def add(counts: mut dict[str, int64], key: str, amount: int64):
+    match mut counts.lookup(key):
+        case Lookup.Found(count):
+            count += amount
+        case Lookup.Missing:
+            counts[key.clone()] = amount
+
+
+def reset(counts: mut dict[str, int64], key: own str):
+    match mut counts.lookup(key):
+        case Lookup.Found(count):
+            count = 0
+        case Lookup.Missing:
+            counts[key] = 1
+
+
+def main():
+    mut counts: dict[str, int64] = {}
+    add(counts, "", 17)
+    add(counts, "λ", 3)
+    add(counts, "🦀", 5)
+    add(counts, "λ", -4)
+    old = counts.copy()
+    reset(counts, "")
+    reset(counts, "new")
+    print(counts.keys())
+    print(counts.values())
+    print(old.values())
+    counts.remove("λ")
+    add(counts, "λ", 8)
+    print(counts.keys())
+    print(counts.values())
+    mut literal = {"x": 7}
+    add(literal, "x", 1)
+    print(literal.values())

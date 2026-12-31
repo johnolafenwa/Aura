@@ -1016,7 +1016,15 @@ def main():
 - `any(...)` and `all(...)` of a generator expression stop at the first item
   that decides the answer. `sum`, `min`, `max`, `sorted`, `reversed`, and
   `list` read every item.
-- A second `for` clause reports `AU2232`; write a generator function instead.
+- A second `for` clause reports `AU2232`. Write a generator function instead.
+
+For a direct call such as `sum(i * i for i in range(n) if i % 2 == 0)`,
+the compiler can evaluate the filters and the reduction in one loop. This
+also applies to `min`, `max`, `any`, and `all`. The loop can read a named
+list of numbers or booleans in place when the element and filters use only
+scalar expressions and immutable scalar captures. A stored generator keeps
+its snapshot. If a later element traps, that error still takes precedence
+over an overflow in `sum`.
 
 ## F-Strings
 

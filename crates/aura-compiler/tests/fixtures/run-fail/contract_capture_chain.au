@@ -1,0 +1,14 @@
+def reserve(available: int64, requested: int64) -> int64:
+    requires requested <= available
+    ensures result >= 0
+    return available - requested
+
+
+def transfer(balance: int64, units: int64) -> int64:
+    ensures result >= 0
+    return reserve(balance, 2 * units)
+
+
+def main():
+    print(transfer(11, 3))
+    print(transfer(11, 6))

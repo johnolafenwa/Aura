@@ -1,8 +1,11 @@
 """Manifest, build commands, and result checks for the cross-language programs."""
 import importlib.util
+import json
 from pathlib import Path
 import re
+import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('cross_language_bench', Path(__file__).with_name('bench-cross-language.py'))
 bench = importlib.util.module_from_spec(spec)
@@ -19,7 +22,8 @@ class CrossLanguageBenchmarkTests(unittest.TestCase):
         self.assertEqual(directories, set(programs))
         for name in programs:
             for suffix in ('au', 'py', 'rs'):
-                self.assertTrue((bench.BENCH_DIR / name / f'{name}.{suffix}').is_file(), (name, suffix))
+                source = bench.aura_source(name) if suffix == 'au' else bench.BENCH_DIR / name / f'{name}.{suffix}'
+                self.assertTrue(source.is_file(), (name, suffix))
 
     def test_every_program_is_a_rust_bin_behind_the_cross_language_feature(self):
         manifest = (bench.rust_baselines.PROJECT / 'Cargo.toml').read_text()
@@ -34,6 +38,14 @@ class CrossLanguageBenchmarkTests(unittest.TestCase):
             self.assertNotIn('\n', program['expected'])
             self.assertEqual(len(program['check']), len(program['bench']), name)
             self.assertEqual(program['check'].count(bench.WORKDIR), program['bench'].count(bench.WORKDIR))
+
+    def test_the_payments_ledger_is_the_proved_example(self):
+        def ledger(path):
+            source = path.read_text()
+            return source[source.index('class Payment:'):source.index('        return true\n')]
+
+        self.assertEqual(ledger(bench.BENCH_DIR / 'payments_ledger/payments_ledger.au'),
+                         ledger(bench.ROOT / 'examples/proofs/payments_ledger.au'))
 
     def test_measure_keeps_going_past_a_failed_program_only_when_given_a_failure_list(self):
         def measure_program(_programs, name, *_rest):
@@ -80,6 +92,73 @@ class CrossLanguageBenchmarkTests(unittest.TestCase):
         record['stdout']['aura'] = 'x 2\n'
         with self.assertRaisesRegex(bench.BenchmarkError, 'aura printed'):
             bench.summarize_record('x', record)
+
+    def test_profile_comparison_rotates_and_checks_every_output(self):
+        spec = {'check': ['10'], 'bench': ['20'], 'expected': 'ok'}
+        runs = {'rust_checked': 'checked', 'rust_release': 'release', 'aura': 'aura'}
+        order = []
+
+        def timed(command, args, label, scratch):
+            order.append((command[0], args))
+            return ('ok' if args == ['10'] else 'ok20') + '\n', '', 0.25
+
+        with patch.object(bench, 'run_once', side_effect=timed):
+            record = bench.measure_profiles('p', spec, runs, 'bench', 3, None)
+        self.assertEqual(len(order), 12)
+        self.assertEqual([cmd for cmd, args in order if args == ['20']],
+                         ['checked', 'release', 'aura',
+                          'release', 'aura', 'checked',
+                          'aura', 'checked', 'release'])
+        self.assertEqual(record['samples_s']['aura'], [0.25] * 3)
+        self.assertEqual(record['stdout'], 'ok20')
+        for bad in [0, 3, 6, 11]:
+            results = [('ok' if i < 3 else 'ok20', '', 0.25) for i in range(12)]
+            results[bad] = ('wrong', '', 0.25)
+            with patch.object(bench, 'run_once', side_effect=results), self.assertRaises(bench.BenchmarkError):
+                bench.measure_profiles('p', spec, runs, 'bench', 3, None)
+
+    def test_compare_rust_cli_builds_both_profiles_and_never_summarizes_missing_rows(self):
+        profiles = []
+
+        def build(target, profile, names):
+            profiles.append(profile)
+            return {name: profile for name in names}
+
+        def once(command, args, label, scratch):
+            if label.startswith('nbody'):
+                raise bench.BenchmarkError('no output')
+            return bench.load_programs()['image_filters']['expected'], '', 0.2
+
+        with tempfile.TemporaryDirectory() as scratch:
+            output = Path(scratch) / 'raw.json'
+            args = ['bench', '--aura', 'aura', '--compare-rust', '--raw-json', str(output),
+                    '--repetitions', '3', '--keep-going', 'nbody', 'image_filters']
+            with patch.object(bench.sys, 'argv', args), patch.object(bench, 'build_rust', build), \
+                    patch.object(bench, 'build_aura', return_value={'image_filters': 'x', 'nbody': 'y'}), \
+                    patch.object(bench, 'run_once', once), \
+                    patch.object(bench.subprocess, 'check_output', return_value=''), \
+                    self.assertRaisesRegex(SystemExit, '1 program'):
+                bench.main()
+            report = json.loads(output.read_text())
+            self.assertEqual(profiles, ['cross-language', 'release'])
+            self.assertEqual(report['schema_version'], 2)
+            self.assertEqual(report['totals'], {})
+            self.assertEqual(report['failures'], ['nbody: no output'])
+            self.assertEqual(list(report['summary']), ['image_filters'])
+
+    def test_profile_ratios_use_program_medians_and_count_strict_wins(self):
+        records = {'p': {'samples_s': {'rust_checked': [2, 1, 3], 'rust_release': [1, 4, 1],
+                                       'aura': [1, 1, 9]}},
+                   'q': {'samples_s': {'rust_checked': [1], 'rust_release': [3], 'aura': [2]}}}
+        rows = {name: bench.profile_row(row) for name, row in records.items()}
+        self.assertEqual(rows['p']['aura_ms'], 1000)
+        self.assertEqual(rows['p']['aura_vs_rust_checked'], 0.5)
+        self.assertEqual(rows['p']['aura_vs_rust_release'], 1)
+        summary = bench.profile_totals(rows)
+        self.assertEqual(summary['rust_checked'], {'median': 1.25, 'wins': 1,
+                                                   'slowest': 'q', 'maximum': 2})
+        self.assertEqual(summary['rust_release']['wins'], 1)
+        self.assertAlmostEqual(summary['rust_release']['median'], (1 + 2 / 3) / 2)
 
     def test_callgrind_totals_are_parsed_and_shown_as_a_ratio(self):
         stderr = '==12== Events    : Ir\n==12== Collected : 123456\n==12==\n==12== I   refs:      123,456\n'

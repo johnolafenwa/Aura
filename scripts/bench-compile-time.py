@@ -39,6 +39,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 try:
     from scripts import benchmark_process, rust_baselines
 except ImportError:
@@ -89,10 +90,26 @@ def load_subjects(programs=None):
                 for name, (source, entry) in SUBJECTS.items()}
     for name, spec in (programs or json.loads(PROGRAMS.read_text())).items():
         if spec.get('build_times'):
-            subjects[name] = {'source': f'benchmarks/cross_language/{name}/{name}.au',
-                              'entry': f'{name}.au', 'args': spec['check'],
+            source, entry = f'benchmarks/cross_language/{name}', f'{name}.au'
+            if (ROOT / source / 'src/main.au').is_file():
+                entry = 'src/main.au'
+            else:
+                source = f'{source}/{entry}'
+            subjects[name] = {'source': source, 'entry': entry, 'args': spec['check'],
                               'expected': spec['expected']}
     return subjects
+
+
+def copy_package(source, root):
+    """Copy a package and its path dependencies to the same places under `root`."""
+    target = root / source.relative_to(ROOT)
+    if not target.exists():
+        shutil.copytree(source, target)
+        manifest = tomllib.loads((source / 'Aura.toml').read_text()) if (source / 'Aura.toml').is_file() else {}
+        for dependency in manifest.get('dependencies', {}).values():
+            if 'path' in dependency:
+                copy_package((source / dependency['path']).resolve(), root)
+    return target
 
 
 def compiled_units(stderr):
@@ -184,7 +201,7 @@ def measure_subject(aura, name, subject, runtime_cache, work, repetitions):
     source, entry_name = subject['source'], subject['entry']
     copy = work / 'src' / name
     if (ROOT / source).is_dir():
-        shutil.copytree(ROOT / source, copy)
+        copy = copy_package(ROOT / source, copy)
     else:
         copy.mkdir(parents=True)
         shutil.copy2(ROOT / source, copy / entry_name)

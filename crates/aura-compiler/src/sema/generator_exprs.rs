@@ -21,8 +21,8 @@
 //!
 //! The direct argument of the builtin `any` or `all` becomes
 //! `source'.filter(...).any(lambda target: element)`, which stops at the
-//! first deciding item. A builtin reduction (`sum`, `min`, `max`, `sorted`,
-//! `reversed`, `list`) of any iterator collects it first.
+//! first deciding item. Direct scalar reductions can use the comprehension
+//! loop itself. Other builtin reductions collect the iterator first.
 
 use super::{Diagnostic, Expr, ExprKind, FunctionChecker, LocalBinding, Result, Type};
 use crate::ast::{
@@ -43,6 +43,8 @@ pub(super) const ITER_ALIAS: &str = "__aura_genexp_iter";
 /// How a generator expression reads its source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum GeneratorSource {
+    /// The consuming builtin can use the scalar comprehension loop directly.
+    Reduction,
     /// The source is an iterator and is consumed as it is.
     Iterator,
     /// The source implements `IntoIterator`.
@@ -98,12 +100,16 @@ impl FunctionChecker<'_> {
         } else {
             GeneratorSource::Collection
         };
+        Ok(self.record_generator(span, kind))
+    }
+
+    pub(super) fn record_generator(&self, span: Span, kind: GeneratorSource) -> Diagnostic {
         super::iterator_loops::discover_generator_expression(self.module_name, span, kind);
-        Ok(Diagnostic::coded_at(
+        Diagnostic::coded_at(
             CODE,
             span,
             "a generator expression is not available here; use a list comprehension",
-        ))
+        )
     }
 
     /// Whether `ty` is an iterator, so a builtin reduction collects it.
@@ -119,6 +125,155 @@ impl FunctionChecker<'_> {
             argument.span,
             format!("`{ty}` is collected into a list first"),
         ))
+    }
+}
+
+/// A direct reduction can bind a scalar in its caller, without creating an
+/// iterator or a closure. No call in the producer can mutate the source or
+/// a capture: reading a list in place then sees exactly its snapshot.
+pub(super) fn scalar_reduction(
+    checker: &FunctionChecker<'_>,
+    argument: &Expr,
+    locals: &HashMap<String, LocalBinding>,
+) -> bool {
+    let ExprKind::Comprehension {
+        output: ComprehensionOutput::Generator(element),
+        clauses,
+    } = &argument.kind
+    else {
+        return false;
+    };
+    let [clause] = clauses.as_slice() else {
+        return false;
+    };
+    let BindingTarget::Name { name: target, .. } = &clause.target else {
+        return false;
+    };
+    if locals.contains_key(target) {
+        return false;
+    }
+    let scalar = |ty: &Type| super::is_numeric_type(ty) || *ty == Type::named("bool");
+    match &clause.iterable.kind {
+        ExprKind::Name(name) if !locals.contains_key("list") => {
+            let Some(Type::Named(kind, args)) = locals.get(name).map(|binding| &binding.ty) else {
+                return false;
+            };
+            if kind != "list" || !matches!(args.as_slice(), [item] if scalar(item)) {
+                return false;
+            }
+        }
+        ExprKind::Call { callee, args }
+            if matches!(&callee.kind, ExprKind::Name(name) if name == "range" && !locals.contains_key(name))
+                && args.iter().all(|arg| arg.name.is_none()) =>
+        {
+            // range_iter takes int64 arguments. The ordinary range builtin
+            // also takes narrower integer types, so keep their diagnostics.
+            if !args.iter().all(|arg| match &arg.value.kind {
+                ExprKind::Int(n) => *n <= i64::MAX as u128,
+                ExprKind::Name(name) => locals
+                    .get(name)
+                    .is_some_and(|b| b.ty == Type::named("int64")),
+                _ => false,
+            }) {
+                return false;
+            }
+            // Keep dynamic, zero and descending steps on RangeIter. In
+            // particular a zero step must fail at the original assertion.
+            match args.as_slice() {
+                [_] | [_, _] => {}
+                [_, _, step] if matches!(step.value.kind, ExprKind::Int(n) if n > 0 && n <= i64::MAX as u128) =>
+                    {}
+                _ => return false,
+            }
+        }
+        _ => return false,
+    }
+    let variable = |name: &str| {
+        name == target
+            || locals.get(name).is_some_and(|b| {
+                !b.assignable
+                    && !b.mutable_place
+                    && b.view.is_none()
+                    && b.passing != ReceiverKind::BorrowMut
+                    && scalar(&b.ty)
+            })
+    };
+    // A call through a local can capture the source. Neither a local nor
+    // the item binder may stand between the name and its declaration.
+    let helper = |name: &str, arity| {
+        name != target
+            && !locals.contains_key(name)
+            && super::BuiltinFunction::from_name(name).is_none()
+            && checker.resolve_function_info(name).is_some_and(|function| {
+                function.module_name == checker.module_name && scalar_helper(function, arity)
+            })
+    };
+    let eligible = |expr: &Expr| scalar_expression(expr, &variable, &helper);
+    eligible(element) && clause.filters.iter().all(eligible)
+}
+
+/// A single scalar return can neither mutate a capture nor observe a
+/// change to the source list. Check the body and contracts structurally,
+/// without assuming a proof marker implies purity. Keep the actual call:
+/// preconditions, arithmetic and postconditions run in their usual order.
+fn scalar_helper(function: &super::FunctionInfo, arity: usize) -> bool {
+    let decl = &function.decl;
+    let [crate::ast::Stmt::Return(ret)] = decl.body.as_slice() else {
+        return false;
+    };
+    let scalar = |ty: &Type| super::is_numeric_type(ty) || *ty == Type::named("bool");
+    let parameter = |name: &str| decl.params.iter().any(|p| p.name == name);
+    let no_calls = |_: &str, _: usize| false;
+    decl.params.len() == arity
+        && decl
+            .params
+            .iter()
+            .all(|p| p.mode == ParamMode::Default && !p.keyword_only && p.default.is_none())
+        && decl.type_params.is_empty()
+        && decl.decorators.is_empty()
+        && decl.machine.is_none()
+        && !decl.spec
+        && !decl.lemma
+        && function.signature.params.iter().all(scalar)
+        && scalar(&function.signature.return_type)
+        && ret
+            .value
+            .as_ref()
+            .is_some_and(|expr| scalar_expression(expr, &parameter, &no_calls))
+        && decl.contracts.iter().all(|c| {
+            let name = |n: &str| {
+                parameter(n) || n == "result" && c.kind == crate::ast::ContractKind::Ensures
+            };
+            c.olds.is_empty() && scalar_expression(&c.condition, &name, &no_calls)
+        })
+}
+
+fn scalar_expression(
+    expr: &Expr,
+    variable: &impl Fn(&str) -> bool,
+    helper: &impl Fn(&str, usize) -> bool,
+) -> bool {
+    let visit = |e: &Expr| scalar_expression(e, variable, helper);
+    match &expr.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+        ExprKind::Name(name) => variable(name),
+        ExprKind::Call { callee, args } => {
+            matches!(&callee.kind, ExprKind::Name(name) if helper(name, args.len()))
+                && args
+                    .iter()
+                    .all(|arg| arg.name.is_none() && visit(&arg.value))
+        }
+        ExprKind::Unary { expr, .. } | ExprKind::Group(expr) => visit(expr),
+        ExprKind::Binary { left, right, .. } => visit(left) && visit(right),
+        ExprKind::CompareChain { first, links } => {
+            visit(first) && links.iter().all(|link| visit(&link.operand))
+        }
+        ExprKind::Conditional {
+            then_expr,
+            condition,
+            else_expr,
+        } => visit(condition) && visit(then_expr) && visit(else_expr),
+        _ => false,
     }
 }
 
@@ -297,6 +452,21 @@ pub(super) fn lower_generator_expression(
     let iterable = clause.iterable;
     let iterable_span = iterable.span;
     let mut chain = match source {
+        GeneratorSource::Reduction => {
+            // Only this rewrite reaches legal generator sites. The following
+            // check runs the regular comprehension and builtin rules.
+            return expr(
+                ExprKind::Comprehension {
+                    output: ComprehensionOutput::List(Box::new(element)),
+                    clauses: vec![ComprehensionClause {
+                        direct_reduction: true,
+                        iterable,
+                        ..clause
+                    }],
+                },
+                span,
+            );
+        }
         GeneratorSource::Iterator => iterable,
         GeneratorSource::IntoIterator => {
             let call_span = spans.fresh();
@@ -341,6 +511,7 @@ pub(super) fn lower_generator_expression(
                 ExprKind::Comprehension {
                     output: ComprehensionOutput::List(Box::new(name_expr(&item, item_span))),
                     clauses: vec![ComprehensionClause {
+                        direct_reduction: false,
                         target: BindingTarget::Name {
                             name: item.clone(),
                             span: spans.fresh(),

@@ -1,0 +1,15 @@
+def select_words(pool: list[str], positions: list[int64]) -> str:
+    mut words: list[str] = []
+    for i in positions:
+        word = pool[i].clone()
+        if i == 0:
+            words.append(f"<{word}:{word}>")
+        else:
+            words.append(word)
+    return "|".join(words)
+
+
+def main():
+    pool = ["é", "", "a string longer than a short string slot"]
+    print(select_words(pool, [0, 1, -1, 0]))
+    print(select_words(pool, []).byte_len())

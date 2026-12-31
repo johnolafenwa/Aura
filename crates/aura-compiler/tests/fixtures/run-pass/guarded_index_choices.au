@@ -1,0 +1,22 @@
+def pick(items: list[int64], a: int64, b: int64) -> int64:
+    requires items.len() > 0
+    requires a >= 0 and b >= 0
+    ensures 0 <= result and result < items.len()
+    size = items.len()
+    mut best = 0
+    if a < size and items[a] < items[best]:
+        best = a
+    if b < size and items[b] < items[best]:
+        best = b
+    return best
+
+
+def main():
+    items = [4, 3, 3, 1, 7]
+    print(pick(items, 1, 2))
+    print(pick(items, 2, 1))
+    print(pick(items, 2, 3))
+    print(pick(items, 4, 2))
+    print(pick(items, 5, 3))
+    print(pick(items, 2, 9))
+    print(pick(items, 9, 5))

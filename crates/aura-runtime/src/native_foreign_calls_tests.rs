@@ -829,8 +829,8 @@ fn foreign_thread_callback_enables_stack_guard_and_releases_owned_handles() {
         super::task_runtime_boundary(|| super::runtime_error("foreign callback trapped"));
     }
 
-    let target = 0u8;
-    let target_ptr = &target as *const u8 as *mut c_void;
+    static TARGET: u8 = 0;
+    let target_ptr = &raw const TARGET as *mut c_void;
     OBSERVED_STACK_LIMIT.store(0, Ordering::SeqCst);
     TARGET_ADDR.store(target_ptr as usize, Ordering::SeqCst);
 
@@ -1078,6 +1078,8 @@ fn a_callback_copies_the_c_text_it_receives() {
     }
 }
 
+/// The addresses released so far, by every test of the process. A test gives
+/// it the address of a `static`: another thread can reuse one on a stack.
 static RELEASED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
 unsafe extern "C" fn note_release(address: *mut c_void) {
@@ -1097,9 +1099,9 @@ fn releases_of(address: *mut c_void) -> usize {
 fn a_handle_with_a_drop_function_releases_its_object_once() {
     use super::{aura_direct_ffi_give_up_handle, aura_direct_ffi_stored_handle};
     let name = "Database";
-    let targets = [0_u8; 5];
+    static TARGETS: [u8; 5] = [0; 5];
     let address =
-        |index: usize| -> *mut c_void { targets.as_ptr().wrapping_add(index) as *mut c_void };
+        |index: usize| -> *mut c_void { TARGETS.as_ptr().wrapping_add(index) as *mut c_void };
     let open = |index: usize| unsafe {
         aura_direct_ffi_handle(
             address(index),
@@ -1534,7 +1536,7 @@ fn an_invalid_c_writeback_releases_its_array_with_the_failed_task() {
         panic!("the corrupt boolean should trap")
     }
     let diagnostic =
-        super::super::run_direct_root_task(fail).expect_err("the C writeback should trap");
+        super::super::run_direct_root_task(fail, false).expect_err("the C writeback should trap");
     assert_eq!(diagnostic.code, "AU4001");
     assert!(
         FREED.load(Ordering::Relaxed),

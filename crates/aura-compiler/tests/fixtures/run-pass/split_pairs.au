@@ -1,0 +1,24 @@
+def unpack(line: str) -> int64:
+    ensures result >= -1
+    pair = line.split_once("→")
+    if pair is None:
+        return -1
+    left, right = pair
+    print(f"[{left}][{right}]")
+    return len(left)
+
+
+def report(lines: list[str]):
+    for line in lines:
+        pair = line.split_once("=")
+        if pair is not None:
+            key, value = pair
+            print(f"{key}:{value}")
+
+
+def main():
+    print(unpack(""))
+    print(unpack("→right"))
+    print(unpack("café→"))
+    print(unpack("雪→hello→world"))
+    report(["abc", "a=1", "=", "b=2=3", "none", "=x", "tail="])

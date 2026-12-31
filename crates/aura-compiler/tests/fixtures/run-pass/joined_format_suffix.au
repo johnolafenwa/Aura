@@ -1,0 +1,35 @@
+def row(prefix: str, n: int64) -> str:
+    ensures result.len() >= prefix.len()
+    return f"{prefix}[{n},{n}]" + f" / {prefix} = {n} or {n}!"
+
+
+def observed(prefix: str, n: int64) -> str:
+    ensures result.len() >= prefix.len()
+    suffix = f" / {prefix} = {n} or {n}!"
+    print(suffix)
+    return prefix + suffix
+
+
+class Counter:
+    ticks: int64
+
+    def next(mut self) -> int64:
+        requires self.ticks >= 0 and self.ticks < 100
+        ensures result == self.ticks
+        ensures self.ticks == old(self.ticks) + 1
+        self.ticks += 1
+        return self.ticks
+
+
+def ordered(c: mut Counter) -> str:
+    requires c.ticks == 0
+    ensures c.ticks == 4
+    return f"{c.next()} {c.next()}" + f" {c.next()} {c.next()}"
+
+
+def main():
+    print(row("β🌿", -9223372036854775808))
+    print(row("猫".repeat(75), 12).len())
+    print(observed("", 0))
+    mut c = Counter(ticks=0)
+    print(ordered(c))

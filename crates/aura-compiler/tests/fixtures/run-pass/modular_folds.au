@@ -1,0 +1,24 @@
+def bytes_score(data: list[uint8], seed: int64) -> int64:
+    requires seed >= 0
+    requires seed < 65521
+    ensures 0 <= result and result < 65521
+    mut acc = seed
+    for value in data:
+        invariant 0 <= acc and acc < 65521
+        acc = (acc * 257 + (value as int64)) % 65521
+    return acc
+
+
+def numbers(data: list[int64], seed: int64) -> int64:
+    mut acc = seed
+    for value in data:
+        acc = (acc * 5 + value) % 97
+    return acc
+
+
+def main():
+    print(bytes_score([], 54))
+    print(bytes_score("Aura".to_bytes(), 2))
+    print(bytes_score("abcdéx12日555abcdef123456789".to_bytes(), 65520))
+    print(numbers([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 3, 5, 1, 4, 3, -24, 8, 3], 80))
+    print(numbers([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 3, 5, 1, 4, 3], -12))

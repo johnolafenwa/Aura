@@ -327,35 +327,72 @@ compiler enforces both contracts, and every operation is statically checked.
 
 ## Proved, Not Only Tested
 
-A function can also state what it needs from its caller and what it promises
-in return. `aura run` checks those contracts while the program runs.
-`aura verify` proves them for every input, together with the traps the body
-could hit.
+A payments ledger has two rules: money is never created or lost, and no
+account goes below its limit. In Aura you write those rules first, as part of
+the code, and `aura verify` proves them for every payment anyone could make.
 
-```aura
-def average(scores: list[int64]) -> int64:
-    requires 0 < len(scores) and len(scores) <= 1000
-    requires forall(s in scores, 0 <= s and s <= 100)
-    ensures 0 <= result and result <= 100
-    mut total = 0
-    for i in range(len(scores)):
-        invariant 0 <= total and total <= i * 100
-        total += scores[i]
-    return total // len(scores)
+```aura fragment
+class Ledger:
+    balances: list[int64]
+    limits: list[int64]
+    invariant len(self.limits) == len(self.balances)
+    invariant in_range(self.balances) and in_range(self.limits)
+    invariant forall(i in range(len(self.limits)), self.balances[i] >= self.limits[i])
 
-def main():
-    print(average([70, 85, 100]))
+    spec def money(self) -> int64:
+        return total(self.balances, len(self.balances))
+
+    spec def can_pay(self, p: Payment) -> bool:
+        requires p.payer < len(self.balances)
+        return self.balances[p.payer] - p.cents >= self.limits[p.payer]
+
+    spec def has_room(self, p: Payment) -> bool:
+        requires p.payee < len(self.balances)
+        return self.balances[p.payee] + p.cents <= 1_000_000_000_000
+
+    public def pay(mut self, p: Payment) -> bool:
+        """Makes the payment if both accounts allow it, and returns whether it did."""
+        requires p.payer < len(self.balances) and p.payee < len(self.balances)
+        ensures self.money() == old(self.money())
+        ensures result == (old(self.can_pay(p)) and old(self.has_room(p)))
+        ensures not result or moved(old(self.balances), self.balances, p)
+        ensures result or self.balances == old(self.balances)
+        ensures self.limits == old(self.limits)
+        if not (self.can_pay(p) and self.has_room(p)):
+            return false
+        ghost start = self.balances[:]
+        ghost n = len(start)
+        self.balances[p.payer] -= p.cents
+        self.balances[p.payee] += p.cents
+        assert self.money() == total(start, n) by conserved(start, self.balances, p, n)
+        return true
 ```
+
+The `invariant` lines say what is true of every ledger: each balance is at or
+above its limit. The `ensures` lines say what `pay` promises: the total stays
+the same, exactly `cents` moves from payer to payee, and a refused payment
+changes nothing. The complete program is
+[about a hundred lines](https://github.com/johnolafenwa/Aura/blob/main/examples/proofs/payments_ledger.au),
+with the definitions of `total` and `moved` and the lemma `conserved`, which
+proves by induction that a payment keeps the total.
 
 ```console
-$ aura verify scores.au
-verified scores.au: 10 of 10 checks proved in 2 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+$ aura verify --strict payments_ledger.au
+verified payments_ledger.au: 78 of 78 checks proved in 3 functions (/usr/bin/z3 (Z3 version 5.3.3 - 64 bit))
+functions: 3 proved, 0 runtime-checked, 0 trusted, 0 failed
 ```
 
-The ten checks cover the `ensures` clause, the loop invariant, the call in
-`main`, and three traps: the sum cannot overflow, `scores[i]` is in range,
-and the divisor is never zero. When a check cannot be proved, the report
-gives the input that breaks it. [Contracts and proofs](/book/ch11-04-contracts-and-proofs)
+Leave out the line that credits the payee, and the program no longer builds:
+
+```text
+error[AU5101]: cannot prove `ensures` clause `not result or moved(old(self.balances), self.balances, p)`
+ --> payments_ledger.au:84:17
+   |
+84 |         ensures not result or moved(old(self.balances), self.balances, p)
+   |                 ^
+```
+
+[Contracts and proofs](/book/ch11-04-contracts-and-proofs)
 in the book teaches this step by step, and
 [Verification](/manual/verification) lists what the verifier models.
 [What Proofs Trust](/manual/trust) lists what a proof relies on and where it
@@ -4676,8 +4713,9 @@ Runtime diagnostics include source context where possible.
 
 ### Task Workers
 
-By default, task execution uses the available parallelism that the host
-reports. The provisional `AURA_WORKERS` environment override accepts a
+A native executable with no reachable task start defaults to one worker.
+Other programs default to the available parallelism that the host reports.
+The provisional `AURA_WORKERS` environment override accepts a
 positive integer up to 4096, including a count larger than the host's
 available-core count.
 
@@ -7680,7 +7718,8 @@ child before it starts or take over scheduling a preempted task. The
 task's stack stays on its original operating system thread. Tasks whose
 stacks share a thread still run one at a time.
 
-By default, Aura uses the available parallelism the host reports.
+A native executable with no reachable task start runs on one worker by
+default. Otherwise Aura uses the available parallelism the host reports.
 Set `AURA_WORKERS=1` to run tasks on one worker. The override accepts
 integers from 1 through 4096, even above the host default. The runtime
 rejects empty, signed, whitespace-padded, nonnumeric or out-of-range
@@ -10503,12 +10542,12 @@ time. [Freestanding Builds](/manual/freestanding)
 
 - The interpreter and native backend preempt a task at its next runtime scheduling check after a 5 ms slice. A long loop body, straight-line computation or unmarked foreign call can delay that check. Cancellation requires a separate check.
 - An idle worker can schedule a preempted task. Its stack stays on its original operating system thread. Tasks sharing that thread run one at a time.
-- `AURA_WORKERS` defaults to host parallelism. Set an integer from 1 through 4096 to override it. Invalid values fail before execution with `AU4006`.
+- Native executables with no reachable task start default to one worker. Otherwise `AURA_WORKERS` defaults to host parallelism. Set an integer from 1 through 4096 to override it. Invalid values fail before execution with `AU4006`.
 - Execution order and parallel speedup are unspecified. Aura exposes no worker identity, affinity controls or detached tasks. See [Workers And Scheduling](/manual/concurrency#workers-and-scheduling).
 
 #### Aura 0.19 Scheduling
 
-- Aura task code runs on pinned cooperative scheduler workers. The default count is the available parallelism reported by the host. The `AURA_WORKERS=<positive integer>` override selects an explicit count.
+- Aura task code runs on pinned cooperative scheduler workers.
 - A task keeps the worker that first runs it for its lifetime. Idle workers steal only children that have not started; a started task's coroutine stack never migrates, so a worker that took several long tasks cannot hand one off later.
 - A positive `AURA_WORKERS` value may exceed the host's available-core count. Empty, zero, signed, whitespace-padded, nonnumeric, and overflowing values are rejected before execution with `AU4006` and ``invalid AURA_WORKERS value `<raw>`: expected a positive integer``.
 - Scheduling is cooperative, not preemptive. The compiler checks every loop backedge and the entry of every function on a call cycle, and eventually yields from a tight loop or deep recursion, but only to runnable work assigned to that task's worker.
@@ -13332,7 +13371,9 @@ Scheduler abandonment marks the remaining task cancelled and releases scheduler-
 
 ### Workers
 
-By default, the runtime uses the available parallelism the host reports. Set `AURA_WORKERS` to an integer from 1 through 4096 to select an explicit count.
+A native executable with no reachable task start uses one worker by default.
+Otherwise the runtime uses the available parallelism the host reports.
+Set `AURA_WORKERS` to an integer from 1 through 4096 to select an explicit count.
 
 A child starts out on its parent's worker. When the parent runs on that worker's thread, the newest child waits in a private slot. A parent that immediately waits for its child can then keep both on one core. Older children enter the worker's public queue.
 
@@ -14565,7 +14606,15 @@ def main():
 - `any(...)` and `all(...)` of a generator expression stop at the first item
   that decides the answer. `sum`, `min`, `max`, `sorted`, `reversed`, and
   `list` read every item.
-- A second `for` clause reports `AU2232`; write a generator function instead.
+- A second `for` clause reports `AU2232`. Write a generator function instead.
+
+For a direct call such as `sum(i * i for i in range(n) if i % 2 == 0)`,
+the compiler can evaluate the filters and the reduction in one loop. This
+also applies to `min`, `max`, `any`, and `all`. The loop can read a named
+list of numbers or booleans in place when the element and filters use only
+scalar expressions and immutable scalar captures. A stored generator keeps
+its snapshot. If a later element traps, that error still takes precedence
+over an overflow in `sum`.
 
 ## F-Strings
 
@@ -27504,6 +27553,10 @@ still take about half of Rust's time. The highest ratio is `sql_engine` at
 3.2x Rust's time. All 34 take 4.4 seconds, against 40.0 for Python and 6.7
 for Rust.
 
+A later program, `gunzip`, runs the
+[proved decompressor](/manual/proved-decompressor#speed) against `zlib-rs` in
+Rust. It takes 1.2 times Rust's time.
+
 ### Per-Call Attribution
 
 Eleven symbol-preserving xctrace recordings on the foundations host attribute
@@ -27664,6 +27717,28 @@ Native code reads the length and the elements of an unboxed list in place,
 and appends, writes, and pops elements in place. `pop()` with no index
 returns the last element without a box. A list that another task can reach
 goes through the runtime.
+
+In native builds without task starts, a loop that appends the same scalar
+to a local list can reserve space and append in one call. This includes
+a comprehension such as `[0 for _ in range(n)]`. The loop must have no other work, and the
+value must be a literal or a local independent of the loop. The runtime
+keeps the ordinary loop for shared storage or a large reservation.
+
+A loop such as `for _ in range(n): step(xs, dt)` can keep values from
+`list[float64]` in registers across calls. This works for small steps
+with fixed indices, including indices from short constant ranges.
+The compiler preserves the order of floating-point operations. It checks
+the lengths and storage before starting. Overlapping writes, shared
+storage for an update, or a short list take the ordinary loop. A step
+that resizes a list or performs input or output also uses ordinary calls.
+
+For a square grid stored in a flat `list[int64]`, the compiler can
+check a pair of row and column loops once. The loop reads one grid and
+writes one cell of a separate grid at each step. The compiler bounds
+each index and arithmetic result in terms of the width. The runtime
+checks the width, storage, lengths and input values before the loop.
+This path accepts input cells from 0 through 65,535. If any condition
+fails, the ordinary loop runs with its original checks.
 
 On the shared Linux container, 11 alternating whole-process runs give these
 medians. Before reads lists as the List Reads section describes, with boxed
@@ -28409,19 +28484,18 @@ arm binds nothing keeps only the number in the same way, and builds no
 error text for input that does not parse. `csv_aggregate`, which parses
 three numbers per row, runs 6.6% fewer instructions.
 
-### Variants Without Payloads
+### Shared Variants
 
-A variant with no payloads, such as `Tree.Leaf`, is built once per
-program as a frozen box that every thread shares. Building it again
-returns that box, and a payload, field, or list element holds it as it
-is, so a tree whose leaves are `Tree.Leaf` allocates only its inner
-nodes. A new variant's box also starts with its type's tag, so the first
-function that takes it does not tag it.
+A variant with no payloads, such as `Tree.Leaf`, uses one frozen box
+per program. A variant with one `int64` from 0 through 255 can also
+share a frozen box. Threads can read a frozen value. A change through a
+field or a list element takes a separate copy.
 
-A program that builds and drops a tree of thousands of nodes reuses the
-same memory for the next tree (see Small Allocations below).
-`binary_trees` at depth 14 runs in about 3.8x Rust's time, down from
-8.7x.
+A recursive variant such as `Tree.Node(left, right)` can reuse a node
+when it contains only one to three children of the same type and every
+child is frozen. The runtime compares the children in order. Each
+variant keeps at most 128 shared nodes. On a miss with no free slot,
+the program allocates the node as usual.
 
 ### Field Reads In Place
 
@@ -29264,6 +29338,139 @@ These are not available: shell evaluation, pipelines, pseudo-terminals, Windows 
 
 Design records: [ADR-0018: Fixed resource read limits](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0018-fixed-resource-read-limits.md) and [ADR-0019: Duration conversion and timer policy](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0019-duration-conversion-and-timer-policy.md).
 
+## Source: docs/manual/proved-decompressor.md
+
+# A Proved Decompressor
+
+[`examples/packages/inflate`](https://github.com/johnolafenwa/Aura/tree/main/examples/packages/inflate)
+unpacks gzip and zip files. It is written in Aura, and `aura verify --strict`
+proves that no input can crash it or make it read outside its data.
+
+A decompressor is a hard case for this. Every byte it reads comes from
+outside, and the format is full of lengths and distances that say where to
+read and write next. A wrong bound there is a well-known source of security
+bugs in decoders written in C.
+
+## What Is Proved
+
+For any bytes, any length and any limit you pass:
+
+- It never reads or writes outside a list.
+- No integer overflows, no shift is out of range and nothing divides by zero.
+- Every loop ends.
+- It never returns more bytes than the caller's limit.
+
+All 885 checks are proved in 63 functions. The package contains no
+`@trusted` mark, so no part of it is taken on faith. Prove it yourself:
+
+```bash
+aura verify --strict examples/packages/inflate
+```
+
+## What Is Not Proved
+
+**The proof covers safety, not correct output.** It says that the decoder
+cannot crash on a file. It does not say that the bytes it returns are the
+ones that were compressed. A decoder that always returned an empty list
+would pass the same proof.
+
+Output is checked by testing instead:
+
+| Compared with | Input | Result |
+| --- | --- | --- |
+| zlib's own test streams | 19 hand-made DEFLATE streams from `infcover.c`, each at one rule or limit of the format | all agree |
+| The library's [`gzip`](/manual/gzip) module | 300,000 seeded files, most of them damaged; about 68,000 were still whole | both decoders return the same bytes or both refuse, every time |
+| The original files | 11 public files, each compressed 14 ways | all 154 come back unchanged |
+
+gzip and zip also store a checksum of the original bytes. The program
+compares it at run time and refuses a file that does not match.
+
+The proof has its own limits too. It relies on the verifier, the solver, the
+compiler and Aura's runtime being right. It does not cover running out of
+memory: choose a limit your machine can hold. Reading and writing files is
+the job of the [`fs`](/manual/filesystem) module.
+
+## Speed
+
+`aura build` leaves out the checks it proves. In the program below that is 570
+checks, and the same program built with `--keep-proved-checks` runs 3.6 times
+the instructions and takes 1.9 times as long. The benchmark `gunzip` decompresses the same generated files
+with three decoders:
+
+| Decoder | Time | Instructions |
+| --- | ---: | ---: |
+| `zlib-rs`, called from Rust | 209 ms | 1,801.5M |
+| This decoder, in Aura | 259 ms | 1,577.3M |
+| zlib, called from Python | 311 ms | not counted |
+
+These are medians of ten whole-process runs on 30 December 2026, in a Linux
+x86-64 container with 4 vCPUs. `zlib-rs` is the decoder inside Aura's own
+`gzip` module.
+
+On single files the result depends on the data. This is the decoder alone,
+against zlib 1.3 in C, on files from the public test set of Google's Snappy:
+
+| File | Aura, microseconds | zlib, microseconds |
+| --- | ---: | ---: |
+| `alice29.txt` | 596 | 661 |
+| `lcet10.txt` | 1,715 | 1,725 |
+| `plrabn12.txt` | 2,148 | 2,224 |
+| `kppkn.gtb` | 459 | 567 |
+| `urls.10K` | 2,916 | 2,662 |
+| `html` | 223 | 179 |
+| `geo.protodata` | 212 | 168 |
+| `paper-100k.pdf` | 673 | 455 |
+| `fireworks.jpeg` | 283 | 196 |
+
+It keeps up on text and is up to 1.5 times slower on data that is already
+compressed.
+
+## Use It
+
+The package is a program and a library. As a program:
+
+```bash
+aura build -o inflate examples/packages/inflate/src/main.au
+./inflate notes.txt.gz notes.txt
+./inflate photos.zip
+./inflate photos.zip cat.jpg cat.jpg
+```
+
+The second command lists a zip file, and the third unpacks one entry of it.
+
+From another package, add it as a [path dependency](/manual/packages) and
+call `gunzip` with the bytes and the most you will accept back:
+
+```aura fragment
+import inflate.gunzip
+
+match gunzip.gunzip(packed, 10_000_000):
+    case Result.Ok(plain):
+        print(len(plain))
+    case Result.Err(error):
+        print(error)
+```
+
+`inflate.unzip` lists and unpacks zip entries, and `inflate.deflate` decodes a
+bare DEFLATE stream. A zip file that is encrypted, split into parts or in the
+zip64 format is refused with an error.
+
+## How The Proof Stays Small
+
+Three choices do most of the work:
+
+- **One reading position.** The decoder keeps a single bit offset into the
+  input. The fast loop runs only while eight more bytes can be read, so its
+  condition is what proves each read is in range.
+- **Masks instead of promises.** A number taken from a table is masked where
+  it is used, as in `primary[word & 1023]` for a table of 1,024. The verifier reads the range off
+  the code, so no proof depends on what a table holds.
+- **Room before writing.** The output list grows first, with space for the
+  longest match. The writes after that are in range by arithmetic.
+
+None of the contracts needs a `forall`, so each check is proved within the
+one second a plain `aura build` allows, and the build can leave it out.
+
 ## Source: docs/manual/randomness.md
 
 # Randomness Module
@@ -29690,9 +29897,13 @@ so a pattern from an untrusted source cannot stall the program by
 backtracking. The 10 MiB limit on the compiled form bounds its memory.
 
 `is_match` and `count` are the cheapest calls, because they build no
-values. `find_all` builds only the matched texts. `matches` and `captures`
-build a `Match` or a group list for each result. Call the cheapest method
-that answers the question.
+values. `find_all` builds only the matched texts. `captures` builds a group
+list for each result.
+
+A loop such as `for hit in pattern.matches(text):` can work directly on
+pairs of offsets when it only reads `hit.start` and `hit.end`. Keeping the
+list, passing the match to another function or reading `hit.text` builds
+a `Match` for each result.
 
 The cross-language program
 [`regex_scan`](https://github.com/johnolafenwa/Aura/tree/main/benchmarks/cross_language/regex_scan)
@@ -31817,7 +32028,7 @@ There is no `Channel`, statement-form `select`, bare `spawn`, or detached task. 
 
 Both backends [preempt tasks at scheduling checks](/manual/concurrency#workers-and-scheduling) after a 5 ms slice.
 
-- The default worker count is the available parallelism reported by the host. The provisional `AURA_WORKERS` override accepts integers from 1 through 4096.
+- Native executables with no reachable task start default to one worker. Other programs default to host parallelism. The provisional `AURA_WORKERS` override accepts integers from 1 through 4096.
 - An idle worker can take a child before it starts or schedule a preempted task. Its stack stays on the original operating system thread.
 - `yield_now()` gives runnable tasks a turn without waiting for the end of a slice.
 - Compiler-inserted checks on every loop backedge keep a tight loop from starving ready timers, Queue operations, and sockets on the same worker indefinitely. Ordinary loop tails and `continue` take part. `break` and `return` bypass the backedge. The entry of every function on a call cycle carries the same check, so deep recursion with no loop yields too.
@@ -33253,7 +33464,7 @@ nothing about its result.
 
 ### Host Functions
 
-160 host functions in 18 modules.
+161 host functions in 18 modules.
 
 ::: details bytes: 9
 
@@ -33420,12 +33631,13 @@ nothing about its result.
 
 :::
 
-::: details regex: 6
+::: details regex: 7
 
 | Function | Why it is trusted |
 | --- | --- |
 | `__aura_count` | the runtime counts non-overlapping matches |
 | `__aura_split` | the splitter always yields the final piece, even when empty |
+| `__aura_split_lengths` | each split piece contributes a length, including the final piece |
 | `__aura_matches` | each match contributes its start and end offsets |
 | `__aura_captures` | a match lists each group's text and then one marker per group, group 0 included; no match gives an empty list |
 | `__aura_group_index` | the runtime returns the position of the named group or -1 |
@@ -35884,8 +36096,12 @@ booleans, with each integer type's range as a check:
   `Result` or of another enum, because a contract may not contain `match`
 - `min(xs)` and `max(xs)` also when the list is a field, as in
   `max(self.items)`
-- `len`, `abs`, `min`, and `max` of integers, list `append`, `pop`, `clear`,
-  element reads and writes, and `copy`
+- `len`, `abs`, `min`, and `max` of integers, list `append`, `extend`, `pop`,
+  `clear`, element reads and writes, `copy`, `xs + ys`, and `[x] * n`
+- module constants whose value is known before the program starts: integers
+  and `bool` in contracts and code, and lists of integers in code. In a
+  contract, a constant is not modeled when any parameter or local in the
+  program has its name
 - integer bit operations and shifts up to 64 bits. `<<` and `>>` are
   exact, with the count and lost-bits checks of the run time; `>>` keeps
   the sign. `&`, `|`, `^`, and `~` are exact, of literals and of values
@@ -36165,12 +36381,16 @@ aura: 7 checks proved and removed (1 bounds, 4 arithmetic, 2 assertion)
 
 It removes:
 
-- the list bounds checks of element reads and element borrows
-  (`view x = xs[i]`), when the index is proved to be in range and not
-  negative, since an unchecked read does not count from the end of the list
+- the list bounds checks of element reads, element borrows
+  (`view x = xs[i]`), and writes of a number or `bool` (`xs[i] = v`), when
+  the index is proved to be in range and not negative, since an unchecked
+  access does not count from the end of the list
 - the overflow and zero-divisor checks of integer `+`, `-`, `*`, `//`, `%`,
   `/`, and negation
 - `assert`s, and the `ensures`, loop `invariant`, and `decreases` checks
+
+This covers every source module of the program, dependencies included, but
+not the standard library or the body of a `@trusted` function.
 
 Removing an `assert` or a clause removes the stop on failure, not the work of
 its condition. The program still computes a proved `forall`, class invariant,
@@ -36197,7 +36417,9 @@ second for each one, and after three checks of a function run out of time,
 only the [built-in engine](#the-built-in-proof-engine) answers for the rest
 of that function. A check with no answer stays in the program. The limit
 counts solver steps, and answers go into the [proof cache](#proof-cache), so
-the next build does not ask again. `--remove-proved-checks` waits as long as
+the next build does not ask again. A check that no run makes, such as a class
+invariant at a function boundary, gets the full limit of `aura verify`, since
+one of these left open keeps every check in the program. `--remove-proved-checks` waits as long as
 `aura verify` does, which can remove more checks and take minutes. It needs a
 solver.
 
@@ -48647,8 +48869,9 @@ names` or `for name in own names` inside the brackets is a syntax error
 ### Something comprehensions don't do
 
 Drop the brackets inside a function call, as in `sum(s * 2 for s in
-scores)`, and you get a *generator expression* instead. It produces values one
-at a time rather than building a list first:
+scores)`, and you get a *generator expression*. Here the compiler doubles
+each score and adds it to the total in one pass. The original list stays
+available for the next line.
 
 ```aura
 @trusted("two small scores, so doubling and summing them cannot overflow")
@@ -48664,9 +48887,36 @@ $ aura run src/main.au
 true
 ```
 
-`any` stops as soon as it finds a score above 90. A generator expression takes
-one `for` clause; for anything more involved, write a generator function with
+`any` stops as soon as it finds a score above 90. A generator expression
+takes one `for` clause. For nested loops, write a generator function with
 `yield`. [Chapter 10](/book/ch10-04-iterators-and-generators) covers both.
+
+A range can give the compiler enough information to prove the sum fits in
+an integer. Let's add the squares of the even numbers below a limit.
+
+*Filename: examples/collections/filtered_sum.au*
+
+<<< ../../examples/collections/filtered_sum.au{aura}
+
+```console
+$ aura run examples/collections/filtered_sum.au
+120
+```
+
+The range starts at zero and stops before `limit`. Since `limit` is at
+most 1,000, every call to `square` meets its precondition. Each square
+is at most 1,000,000. The filter can only reduce the number of terms.
+That gives us the upper bound in `ensures`.
+
+Aura checks this generator as a loop. It can follow the range into
+`square` because the helper returns a single arithmetic expression of
+its argument. Run `aura verify --strict examples/collections/filtered_sum.au`
+to check both functions.
+
+For a sum such as `sum(i * i for i in range(limit) if i % 2 == 0)`,
+a native build can use a formula once Aura proves the arithmetic safe.
+You can write the same calculation as a loop with an invariant.
+Both forms keep any checks Aura still needs at run time.
 
 ## Reducing a collection to one value
 
@@ -63205,8 +63455,9 @@ code under the check is proved from there.
 
 ## What can cross into a task
 
-Two tasks can use two cores at once. By default, Aura starts one scheduler
-worker per unit of parallelism the host reports. You can set the count with
+Two tasks can use two cores at once. For programs that can start tasks,
+Aura defaults to one worker per unit of parallelism the host reports.
+You can set the count with
 `AURA_WORKERS`. A worker with nothing to do can pick up a child before it
 starts or take over scheduling a task that has used up its time slice.
 
@@ -68630,8 +68881,10 @@ Instruments or `xctrace` on macOS, and Valgrind's `callgrind`, which counts
 instructions instead of measuring time and is the tool the Performance page
 uses on its noisy shared container.
 
-`AURA_WORKERS` sets the number of scheduler worker threads, which defaults to
-the number of cores. `AURA_WORKERS=1` runs every task on one worker. Comparing
+`AURA_WORKERS` sets the number of scheduler worker threads. Native programs
+that cannot start a child task default to one worker. Other programs use
+the parallelism the host reports. `AURA_WORKERS=1` runs every task on one
+worker. Comparing
 a concurrent program at one worker and at several tells you quickly whether it
 is limited by computation that parallelizes, or by something else, such as a
 single queue every task waits on.

@@ -4,6 +4,14 @@ Started `benchmarks/rust_suite`: the pass bar, `scripts/bench-rust-suite.py`,
 34 well-known programs, 34 wide-coverage programs and 2 large applications. The
 bar was committed before anything was timed.
 
+## Growing to 500 Programs
+
+The suite now has three groups: feature tests, known real programs and fresh
+programs. ADR-0381 has the rules. Entries can live in `parts/*.json`, so several
+branches can add programs at once. Two suites that share a Cargo target
+directory must not share its folder: Cargo took one suite's binary for the
+other's, so the runner gives each its own.
+
 ## Wrong Results
 
 A finished program can read wrong memory in 0.19.0. This prints a different

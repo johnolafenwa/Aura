@@ -1,0 +1,22 @@
+def at_ends(text: str) -> bool:
+    ensures not result or text.len() >= 2
+    return text.starts_with("αb") and text.ends_with("🍃")
+
+
+def trimmed(text: str) -> bool:
+    ensures not result or text.len() >= 16
+    token = text.trim()
+    return token.starts_with("0123456789abcdef") and token.ends_with("xyz")
+
+
+def empty_parts(text: str) -> bool:
+    ensures result
+    return text.starts_with("") and text.ends_with("")
+
+
+def main():
+    for text in ["", "α", "αb", "αb🍃", "αb/🍃", "🍃", "αb🍃!"]:
+        print(at_ends(text))
+        print(empty_parts(text))
+    for text in ["  0123456789abcdefxyz  ", "0123456789abcde", "", "0123456789abcdef"]:
+        print(trimmed(text))

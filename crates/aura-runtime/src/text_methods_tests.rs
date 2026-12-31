@@ -1,6 +1,7 @@
 use super::{
     change_case_checked, chars, chr, evaluate_bytes_search, evaluate_text_method,
-    is_bytes_search_builtin, join_checked, ord, replace_checked,
+    is_bytes_search_builtin, join_checked, literal_replace_table, ord, replace_checked,
+    replace_from_table, replace_view, MAX_STRING_BYTES,
 };
 use crate::runtime_value::Value;
 
@@ -171,4 +172,138 @@ fn split_once_finds_one_byte_and_longer_separators_alike() {
     assert_eq!(split("日本語", "本"), Some("(日, 語)".to_string()));
     assert_eq!(split("日本語", "é"), None);
     assert!(super::split_once("a", "", false).is_err());
+}
+
+#[test]
+fn literal_replace_chains_compose_only_whole_bytes_and_keep_the_string_limit() {
+    for steps in [
+        [("x", "yy"), ("y", "é"), ("x", "unused")],
+        [("&", "&amp;"), ("<", "&lt;"), ("x", "&")],
+        [("x", "xx"), ("x", "λx"), ("x", "123")],
+        [("\0", "!"), ("y", "🦀"), ("x", "?")],
+    ] {
+        let table = literal_replace_table(&steps).unwrap();
+        for mut n in 0..6usize.pow(4) {
+            let text: String = (0..4)
+                .map(|_| {
+                    let c = ['<', 'x', 'y', '&', '\0', 'λ'][n % 6];
+                    n /= 6;
+                    c
+                })
+                .collect();
+            let expected = steps
+                .iter()
+                .fold(text.clone(), |s, (from, to)| s.replace(from, to));
+            let actual = replace_from_table(&text.clone().into(), &table).unwrap();
+            assert_eq!(actual.as_str(), expected, "{steps:?} on {text:?}");
+        }
+    }
+    for from in ["", "ab", "λ"] {
+        assert!(literal_replace_table(&[(from, "b"), ("b", "x")]).is_none());
+    }
+    assert!(literal_replace_table(&[("a", "b"), ("b", "")]).is_none());
+    assert!(literal_replace_table(&[("a", "aa"); 9]).is_none());
+    let table = literal_replace_table(&[("a", "aa"); 7]).unwrap();
+    let text = "a".repeat(MAX_STRING_BYTES / 128 + 1).into();
+    assert_eq!(
+        replace_from_table(&text, &table).unwrap_err().code,
+        "AU4005"
+    );
+}
+
+#[test]
+fn literal_replace_chains_check_the_limit_even_without_a_match() {
+    let table = literal_replace_table(&[("a", "a"), ("b", "x")]).unwrap();
+    let text = "z".repeat(MAX_STRING_BYTES + 1);
+    let reason = super::replaced_len_checked(&text, "a", "a")
+        .unwrap_err()
+        .code;
+    let got = replace_from_table(&text.into(), &table)
+        .err()
+        .map(|e| e.code);
+    assert_eq!(got, Some(reason));
+}
+
+#[test]
+fn literal_replace_chains_keep_short_outputs_inline() {
+    let table = literal_replace_table(&[("x", "é"), ("!", "🌷")]).unwrap();
+    for prefix in ["", "a", "漢", "hello"] {
+        for n in 0..=34 {
+            let input = format!("{prefix}x{}!", "a".repeat(n));
+            let expected = input.replace('x', "é").replace('!', "🌷");
+            let result = replace_from_table(&input.as_str().into(), &table).unwrap();
+            assert_eq!(result.as_str(), expected);
+            assert!(!result.is_ascii());
+            if expected.len() <= crate::text::INLINE_CAPACITY {
+                assert_eq!(result.capacity(), crate::text::INLINE_CAPACITY);
+            }
+        }
+    }
+}
+
+#[test]
+fn line_and_whitespace_lists_keep_texts_in_order() {
+    for (value, expected) in [
+        (super::lines("a\r\n\nβ\0\n"), vec!["a", "", "β\0"]),
+        (
+            super::split_whitespace("\t🌿\u{2002}a\0b  "),
+            vec!["🌿", "a\0b"],
+        ),
+        (super::lines(""), vec![]),
+    ] {
+        let Value::Vec(list) = value else { panic!() };
+        assert_eq!(list.elements.form(), crate::list_elements::ListForm::Texts);
+        assert_eq!(
+            list.elements.to_vec(),
+            expected.into_iter().map(Value::string).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn a_table_can_return_an_unchanged_borrowed_view() {
+    let table = literal_replace_table(&[("a", "ab"), ("b", "🍎")]).unwrap();
+    let input = "   no edits ✨   ".trim();
+    assert_eq!(replace_view(input, &table).unwrap(), None);
+    let changed = replace_view("  aβ  ".trim(), &table).unwrap().unwrap();
+    assert_eq!(changed.as_str(), "a🍎β");
+}
+
+#[test]
+fn checked_replacements_write_into_the_reserved_join_without_growing_it() {
+    use crate::text::Text;
+    for changes in [
+        [("x", "xy"), ("y", "yes")],
+        [("<", "&lt;"), ("&", "🐞")],
+        [("x", "xx"), ("x", "yx")],
+    ] {
+        let table = literal_replace_table(&changes).unwrap();
+        for prefix in ["", "head", "ç", "a long prefix that lives on the heap"] {
+            for input in ["", "xy", "hello", "x&y<", "🌷x<&", &"x<y🌷&".repeat(300)] {
+                let expected = changes
+                    .iter()
+                    .fold(input.to_owned(), |x, &(from, to)| x.replace(from, to));
+                let plan = super::checked_replacement(input, &table).unwrap();
+                assert_eq!(plan.len(), expected.len());
+                let mut result = Text::from(prefix);
+                result.try_reserve(plan.len()).unwrap();
+                let ptr = result.as_bytes().as_ptr();
+                let capacity = result.capacity();
+                plan.write_to(&mut result);
+                assert_eq!(result.as_str(), format!("{prefix}{expected}"));
+                assert_eq!(result.as_bytes().as_ptr(), ptr);
+                assert_eq!(result.capacity(), capacity);
+                assert_eq!(result.is_ascii(), result.as_str().is_ascii());
+            }
+        }
+    }
+    let table = literal_replace_table(&[("a", "aa"); 7]).unwrap();
+    let over = "a".repeat(MAX_STRING_BYTES / 128 + 1);
+    assert_eq!(
+        super::checked_replacement(&over, &table)
+            .err()
+            .unwrap()
+            .code,
+        "AU4005"
+    );
 }

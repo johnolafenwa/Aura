@@ -54,11 +54,14 @@ impl JsonTag {
 /// count, and both keep in `b` the index of the node just past them, so a
 /// reader skips a container in one step. An object's entries follow it as
 /// key, value, key, value; a key is a string node. A number keeps its bits
-/// in `b`.
+/// in `b`. For a parsed float, `a` is its byte offset in the source.
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
 struct Node {
     tag: JsonTag,
+    // A preorder visit skips object keys. Use one of the padding bytes
+    // so the tape still takes 16 bytes per node.
+    is_key: bool,
     a: u32,
     b: u64,
 }
@@ -107,6 +110,11 @@ pub unsafe fn array_len_at(address: usize) -> Option<usize> {
 pub const NODE_TAG_OFFSET: i32 = std::mem::offset_of!(Node, tag) as i32;
 /// Where a node keeps an `Int`'s or a `Float`'s bits.
 pub const NODE_SCALAR_OFFSET: i32 = std::mem::offset_of!(Node, b) as i32;
+/// A scan advances by this many bytes, skipping object keys. A string's
+/// length counts UTF-8 bytes in the decoded text.
+pub const NODE_SIZE: i64 = std::mem::size_of::<Node>() as i64;
+pub const NODE_KEY_OFFSET: i32 = std::mem::offset_of!(Node, is_key) as i32;
+pub const NODE_LENGTH_OFFSET: i32 = std::mem::offset_of!(Node, a) as i32;
 
 /// The most nodes a thread keeps buffer room for between parses.
 const SCRATCH_NODES_KEPT: usize = 1 << 16;
@@ -131,6 +139,14 @@ pub struct JsonTape {
     /// For each large object a lookup searched, its keys by text, so that
     /// looking up many keys of one object costs one pass over it.
     key_index: KeyIndexes,
+    /// A root whose original spelling may already be the compact output.
+    compact: Option<CompactSource>,
+}
+
+struct CompactSource {
+    len: usize,
+    values: usize,
+    has_floats: bool,
 }
 
 /// The value nodes of a large object's entries, by key.
@@ -174,6 +190,8 @@ impl JsonTape {
             source,
             index: 0,
             values: 0,
+            compact: true,
+            has_floats: false,
             max_depth,
             max_nodes: max_nodes.min(json_codec::MAX_JSON_VALUE_NODES),
             nodes,
@@ -190,6 +208,11 @@ impl JsonTape {
                 nodes: Box::from(parser.nodes.as_slice()),
                 text: parser.text.into_boxed_str(),
                 key_index: KeyIndexes::default(),
+                compact: parser.compact.then_some(CompactSource {
+                    len: source.len(),
+                    values: parser.values,
+                    has_floats: parser.has_floats,
+                }),
             })
         });
         let (mut nodes, mut keys) = (parser.nodes, parser.keys);
@@ -200,6 +223,27 @@ impl JsonTape {
             SCRATCH.with(|scratch| scratch.set((nodes, keys)));
         }
         tape
+    }
+
+    /// The input and the number of values it visits, only when writing
+    /// this exact document would reproduce the input. Defer checking
+    /// float spellings so a parse alone never formats a number.
+    fn compact_source(&self) -> Option<(&str, usize)> {
+        let compact = self.compact.as_ref()?;
+        let source = &self.text[..compact.len];
+        if compact.has_floats {
+            for node in &self.nodes {
+                if node.tag == JsonTag::Float
+                    && !json_codec::compact_float_matches(
+                        &source[node.a as usize..],
+                        f64::from_bits(node.b),
+                    )
+                {
+                    return None;
+                }
+            }
+        }
+        Some((source, compact.values))
     }
 
     /// The number of nodes, keys included.
@@ -257,7 +301,12 @@ impl TapeBuilder {
     }
 
     fn push(&mut self, tag: JsonTag, a: u32, b: u64) {
-        self.nodes.push(Node { tag, a, b });
+        self.nodes.push(Node {
+            tag,
+            is_key: false,
+            a,
+            b,
+        });
     }
 
     fn push_text(&mut self, text: &str) {
@@ -270,6 +319,7 @@ impl TapeBuilder {
     /// Appends the key of the object entry whose value comes next.
     pub fn key(&mut self, key: &str) {
         self.push_text(key);
+        self.nodes.last_mut().expect("just pushed the key").is_key = true;
     }
 
     pub fn null(&mut self) {
@@ -316,6 +366,7 @@ impl TapeBuilder {
             nodes: Box::from(self.nodes.as_slice()),
             text: Box::from(self.text.as_str()),
             key_index: KeyIndexes::default(),
+            compact: None,
         });
         // Buffers a huge document grew are not kept.
         if self.nodes.capacity() > SCRATCH_NODES_KEPT || self.text.capacity() > SCRATCH_TEXT_KEPT {
@@ -717,6 +768,17 @@ impl JsonNode {
         depth: usize,
         remaining: &mut usize,
     ) -> Option<()> {
+        // Only the immutable root represents the original input.
+        // A nested write can have a smaller depth budget.
+        if self.index == 0 && depth == 0 && indent.is_none() {
+            if let Some((source, count)) = self.tape.compact_source() {
+                if count <= *remaining {
+                    output.push_str(source).ok()?;
+                    *remaining -= count;
+                    return Some(());
+                }
+            }
+        }
         write_node(&self.tape, self.index, output, indent, depth, remaining)
     }
 
@@ -851,6 +913,8 @@ struct TapeParser<'a> {
     source: &'a str,
     index: usize,
     values: usize,
+    compact: bool,
+    has_floats: bool,
     max_depth: usize,
     max_nodes: usize,
     nodes: Vec<Node>,
@@ -879,6 +943,7 @@ impl TapeParser<'_> {
 
     fn skip_whitespace(&mut self) {
         while let Some(b' ' | b'\t' | b'\n' | b'\r') = self.bytes.get(self.index) {
+            self.compact = false;
             self.index += 1;
         }
     }
@@ -891,7 +956,12 @@ impl TapeParser<'_> {
     fn push(&mut self, tag: JsonTag, a: u32, b: u64) -> Option<u32> {
         let index = u32::try_from(self.nodes.len()).ok()?;
         crate::json_codec::reserve_items(&mut self.nodes, 1).ok()?;
-        self.nodes.push(Node { tag, a, b });
+        self.nodes.push(Node {
+            tag,
+            is_key: false,
+            a,
+            b,
+        });
         Some(index)
     }
 
@@ -926,6 +996,7 @@ impl TapeParser<'_> {
         if depth > self.max_depth {
             return None;
         }
+        self.compact &= depth <= json_codec::MAX_JSON_DEPTH;
         self.index += 1;
         let at = self.push(JsonTag::Array, 0, 0)?;
         self.skip_whitespace();
@@ -958,6 +1029,7 @@ impl TapeParser<'_> {
         if depth > self.max_depth {
             return None;
         }
+        self.compact &= depth <= json_codec::MAX_JSON_DEPTH;
         self.index += 1;
         let at = self.push(JsonTag::Object, 0, 0)?;
         self.skip_whitespace();
@@ -971,6 +1043,7 @@ impl TapeParser<'_> {
                     return None;
                 }
                 let key = self.string()?;
+                self.nodes[key as usize].is_key = true;
                 crate::json_codec::reserve_items(&mut self.keys, 1).ok()?;
                 let print = key_print(self.str_of(key));
                 self.keys.push((print, key));
@@ -992,7 +1065,14 @@ impl TapeParser<'_> {
             }
         }
         let count = self.keys.len() - base;
-        if self.repeats_a_key(base) {
+        // Strictly increasing keys prove both the writer's order and
+        // uniqueness. Otherwise preserve the ordinary duplicate check.
+        if self.compact {
+            self.compact = self.keys[base..]
+                .windows(2)
+                .all(|pair| self.str_of(pair[0].1) < self.str_of(pair[1].1));
+        }
+        if !self.compact && self.repeats_a_key(base) {
             return None;
         }
         self.keys.truncate(base);
@@ -1062,13 +1142,19 @@ impl TapeParser<'_> {
                     let escaped = match *self.bytes.get(self.index + 1)? {
                         b'"' => '"',
                         b'\\' => '\\',
-                        b'/' => '/',
+                        b'/' => {
+                            self.compact = false;
+                            '/'
+                        }
                         b'b' => '\u{8}',
                         b'f' => '\u{c}',
                         b'n' => '\n',
                         b'r' => '\r',
                         b't' => '\t',
                         b'u' => {
+                            // The writer may use a raw character, a named
+                            // escape or a different case for the hex digits.
+                            self.compact = false;
                             self.index += 2;
                             let first = self.hex4()?;
                             let code = match first {
@@ -1138,9 +1224,17 @@ impl TapeParser<'_> {
             }
             self.digits();
         }
-        match json_codec::json_number(&self.source[start..self.index], plain)? {
-            JsonNumber::Int(value) => self.push(JsonTag::Int, 0, value as u64),
-            JsonNumber::Float(value) => self.push(JsonTag::Float, 0, value.to_bits()),
+        let token = &self.source[start..self.index];
+        match json_codec::json_number(token, plain)? {
+            JsonNumber::Int(value) => {
+                // Integral fractions and exponents print as integers.
+                self.compact &= plain && token != "-0";
+                self.push(JsonTag::Int, 0, value as u64)
+            }
+            JsonNumber::Float(value) => {
+                self.has_floats = true;
+                self.push(JsonTag::Float, start as u32, value.to_bits())
+            }
         }
         .map(drop)
     }

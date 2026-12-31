@@ -1,0 +1,55 @@
+# Gzip decompression: many reads of one compressed log.
+#
+# Writes N log lines, compresses them once with the library's gzip module, and
+# decompresses the result 40 times. The Aura version uses the decoder in
+# examples/packages/inflate, which is written in Aura and proved safe on any
+# input. The Rust version uses zlib-rs and the Python version uses zlib.
+import gzip
+import inflate.gunzip
+import sys
+
+const LIMIT: int64 = 1 << 30
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def log(n: int64) -> list[uint8]:
+    paths = ["/", "/index.html", "/api/orders", "/api/users/profile", "/static/app.js"]
+    mut rng = Rng(state=17)
+    mut lines: list[uint8] = []
+    for i in range(n):
+        path = paths[rng.next() % 5].clone()
+        status = [200, 200, 200, 304, 404, 500][rng.next() % 6]
+        size = rng.next() % 100000
+        lines.extend(f"{1700000000 + i} GET {path} {status} {size}\n".to_bytes())
+    return lines
+
+
+def main() -> int32:
+    args = sys.args()
+    match parse_int64(args[0]):
+        case Result.Ok(n):
+            plain = log(n)
+            packed = gzip.compress(plain)
+            mut total = 0
+            mut same = true
+            for i in range(40):
+                match inflate.gunzip.gunzip(packed, LIMIT):
+                    case Result.Ok(data):
+                        total += len(data) + data[i * 7 % len(data)] as int64
+                        if i == 0:
+                            same = data == plain
+                    case Result.Err(error):
+                        print(error)
+                        return 1
+            print(f"gunzip bytes={len(plain)} total={total} same={same}")
+            return 0
+        case Result.Err(_):
+            print("usage: gunzip <lines>")
+            return 2
