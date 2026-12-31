@@ -59,5 +59,8 @@ slow builds. This work fixes four of them for every program.
   Rust 387 ms, expert Rust 95 ms. `rayon_life` 104 ms before, 80 ms after (small size).
 - A loop over two row views of 1,000 elements, 300 million passes: 0.14 s. Before, 3
   million passes took 1.6 s, because each read copied the row.
-- Open: a row passed to a function that changes it runs at about a third of the speed
-  of a flat list. Rows in a field, `self.rows[i][j]`, are still found in every pass.
+- A row passed to a function that changes it now stays in its list for the call: a
+  test of `axpy(a[i], b, m)` took 0.52 s before and 0.055 s after (flat list 0.050 s).
+- Open: rows in a field, `self.rows[i][j]`, are still found in every pass.
+- Open: `add_scaled(a[2], a[0], 1)`, with a `mut` first parameter, passes `aura check`
+  and then fails to build with AU2999 (invalid MIR loan). Older than this work.

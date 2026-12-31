@@ -30,6 +30,10 @@ copied the whole row.
   written.
 - One read of an element's list through a view lends the list where it lies. It no
   longer copies the list.
+- A row passed to a function that changes it, `scale(a[i], 2.0)`, stays in the outer
+  list for the call when the function keeps the row's box. Before, the row was taken
+  out for the call. The function's first write then found the row shared, and its loop
+  did not use its fast copy.
 
 This is a pass on native code's own copy of the MIR
 (`native_codegen_row_loops.rs`). The MIR that the interpreter runs and the verifier
@@ -45,13 +49,18 @@ reads stays the same, and so does the way that nested lists are stored.
   found before the loop stay the rows of the list.
 - Two indexes may name the same row. Reads and writes then meet in memory, as in the
   loop as written. LLVM checks for this before it uses its vectorized loop.
+- A function keeps the box of a list parameter when it only reads, writes, and resizes
+  the list, or passes it to such a function. A function that assigns a new list to the
+  parameter does not keep the box, and its row is taken out as before.
+- The checker refuses a call that names one list for a `mut` argument and for another
+  argument, so such a function never gets the same row twice. Native code keeps a row
+  in place only when every other argument comes from another list.
 
 ## Consequences
 
 - `lu_solve` takes 1.08 times as long as ordinary Rust. It was 9.8 times.
 - A program with such a loop holds the loop twice. A loop of more than 256
   instructions or 8 rows has no copy.
-- A row passed to a function that changes it, `scale(a[i], 2.0)`, is still taken out
-  of the list for the call. The function's first write finds it shared, so its loop
-  does not use its fast copy.
+- A test of `axpy(a[i], b, m)` takes 0.055 s. It was 0.52 s, and a flat list takes
+  0.050 s.
 - Rows in a field, such as `self.rows[i][j]`, are still found in every pass.

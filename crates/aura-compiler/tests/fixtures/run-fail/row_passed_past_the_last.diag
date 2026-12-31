@@ -1,0 +1,6 @@
+error[AU4003]: list index `2` is out of bounds for length `2`
+ --> crates/aura-compiler/tests/fixtures/run-fail/row_passed_past_the_last.au:8:22
+  |
+8 |         print(bump(a[i], 0))
+  |                      ^
+  = note: Aura call chain (innermost first): main at 5:1

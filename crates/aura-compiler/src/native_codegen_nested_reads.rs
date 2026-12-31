@@ -35,7 +35,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::inline_lends::{box_keepers, replace_call_place, Program, Slot};
+use super::inline_lends::{box_keepers, is_list, replace_call_place, Program, Slot};
 use super::*;
 use crate::mir::{instruction_place_mentions, mir_place_paths_overlap, terminator_place_mentions};
 use crate::runtime_ops::{ArrayOp, DictOp, ListOp, SetOp};
@@ -755,7 +755,7 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
     }
 
     /// `change(items[i])`, a call of a function whose `mut` parameter takes
-    /// the object an element loan selects: the function gets the box the
+    /// the object or list an element loan selects: the function gets the box the
     /// list keeps, and hands it back as it is (see `box_keepers`). The call
     /// names the list nowhere else, and no argument could reach it through a
     /// callable.
@@ -787,7 +787,9 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
         let callee = self.program.functions.get(function.as_str())?;
         let source = self.selected_list(loan)?;
         let ty = self.program.root_type(self.function, loan)?;
-        self.program.inline_class(&ty)?;
+        if self.program.inline_class(&ty).is_none() && !is_list(&ty) {
+            return None;
+        }
         let position = args
             .iter()
             .position(|arg| matches!(&arg.value, Operand::Place(place) if place == loan))?;
@@ -798,6 +800,15 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
             other == position
                 || (arg.writeback_place.as_deref().is_none_or(away)
                     && match &arg.value {
+                        // A view of an element of another list borrows it.
+                        Operand::Place(place)
+                            if self.elements.get(place.as_str()) == Some(&false) =>
+                        {
+                            place != loan
+                                && self
+                                    .selected_list(place)
+                                    .is_some_and(|other| root(&other) != root(&source))
+                        }
                         Operand::Place(place) | Operand::MovePlace(place) => away(place),
                         Operand::Function { .. } => false,
                         _ => true,

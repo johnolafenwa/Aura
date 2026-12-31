@@ -20,6 +20,8 @@ Six causes of slow programs and slow builds from the Rust comparison suite.
 - `native_codegen_constant_reads.rs` moves the read of a constant.
 - `verify_kept_lengths.rs` finds the lengths a loop keeps.
 - `native_codegen_row_loops.rs` finds rows before a loop and copies the loop.
+- `native_codegen_inline_lends.rs` finds functions that keep the box of a list, and
+  `native_codegen_nested_reads.rs` lends them a row where it lies.
 - `verify_exec.rs` makes float definitions lazy, and `verify.rs` builds each
   query.
 
