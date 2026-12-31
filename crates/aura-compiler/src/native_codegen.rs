@@ -8824,7 +8824,9 @@ impl<'a> FunctionCompiler<'a> {
                     }
                 } else if self.lent_payloads.contains(target.as_str()) {
                     self.read_lent_union_payload(target, loan)?;
-                } else if !self.read_native_loan(target, loan)? {
+                } else if !self.read_native_loan(target, loan)?
+                    && !self.read_native_text(target, loan)?
+                {
                     let loaded = self.load_place(loan)?;
                     let target_ty = self.type_of_place(target)?;
                     let loaded = self.coerce_value(loaded, &target_ty)?;
@@ -8832,7 +8834,10 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
             Instruction::WriteLoan { loan, value } => {
-                if !self.write_native_loan(loan, value)? && !self.write_native_slot(loan, value)? {
+                if !self.write_native_loan(loan, value)?
+                    && !self.write_native_slot(loan, value)?
+                    && !self.write_native_text(loan, value)?
+                {
                     let target_ty = self.type_of_place(loan)?;
                     let compiled = self.compile_rvalue_for_target(value, &target_ty)?;
                     let coerced = self.coerce_value(compiled, &target_ty)?;
@@ -15850,7 +15855,7 @@ impl<'a> FunctionCompiler<'a> {
                 if checked && self.check_field_list_index(loan, alternative)? {
                     return Ok(());
                 }
-                return self.emit_element_path_probe(loan, false);
+                return self.emit_element_path_probe(loan, None);
             }
         }
         let baseline = self.layout_scratch.clone();
@@ -15880,7 +15885,7 @@ impl<'a> FunctionCompiler<'a> {
 
             self.builder.switch_to_block(slow_block);
             self.builder.seal_block(slow_block);
-            self.emit_element_path_probe(loan, false)?;
+            self.emit_element_path_probe(loan, None)?;
             self.builder.jump(join_block, &[]);
 
             self.builder.switch_to_block(join_block);
@@ -15923,7 +15928,7 @@ impl<'a> FunctionCompiler<'a> {
 
         self.builder.switch_to_block(slow_block);
         self.builder.seal_block(slow_block);
-        self.emit_element_path_probe(loan, false)?;
+        self.emit_element_path_probe(loan, None)?;
         self.builder.jump(join_block, &[]);
 
         self.builder.switch_to_block(join_block);
