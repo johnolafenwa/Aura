@@ -1,0 +1,149 @@
+# A call on an object held in another object's field fails part way: what
+# ran before the failure stays, and cleanups see it, and drop hooks
+# still run.
+
+import control
+
+
+class Inner:
+    data: list[int64]
+    label: str
+
+    def push(mut self, value: int64) -> int64:
+        self.data.append(value)
+        self.label = f"{self.label}{value}"
+        assert value < 3, "too big"
+        return len(self.data)
+
+    def read(self, i: int64) -> int64:
+        return self.data[i]
+
+
+class Guard:
+    inner: Inner
+    count: int64
+
+    def __enter__(mut self):
+        print("enter")
+
+    def __exit__(mut self):
+        print(f"exit {self.inner.data} {self.inner.label} {self.count}")
+
+    def step(mut self, value: int64):
+        self.count += 1
+        self.inner.push(value)
+        self.count += 10
+
+
+class Dropped:
+    inner: Inner
+
+    def __drop__(mut self):
+        print(f"drop {self.inner.data[0]}")
+
+    def step(mut self, value: int64):
+        self.inner.push(value)
+
+
+class Box[T]:
+    held: T
+    tag: str
+
+
+trait Push:
+    def push_one(mut self, value: int64) -> int64
+
+
+impl Push for Inner:
+    def push_one(mut self, value: int64) -> int64:
+        return self.push(value)
+
+
+impl[T: Push] Push for Box[T]:
+    def push_one(mut self, value: int64) -> int64:
+        return self.held.push_one(value)
+
+
+class GuardBox:
+    held: Box[Inner]
+
+    def __enter__(mut self):
+        print("enter box")
+
+    def __exit__(mut self):
+        print(f"exit box {self.held.held.data}")
+
+    def step(mut self, value: int64) -> int64:
+        return self.held.push_one(value)
+
+
+class DroppedBox:
+    held: Box[Inner]
+
+    def __drop__(mut self):
+        print(f"drop box {self.held.held.data[0]}")
+
+    def step(mut self, value: int64) -> int64:
+        return self.held.push_one(value)
+
+
+def make() -> Inner:
+    return Inner(data=[], label="n")
+
+
+def guarded(limit: int64) -> int64:
+    with guard = Guard(inner=make(), count=0):
+        for i in range(limit):
+            guard.step(i)
+            guard.inner.push(i)
+        return guard.inner.read(limit)
+
+
+def dropped(limit: int64) -> int64:
+    mut value = Dropped(inner=make())
+    for i in range(limit):
+        value.step(i)
+    return value.inner.read(limit)
+
+
+def boxed(limit: int64) -> int64:
+    with guard = GuardBox(held=Box[Inner](held=make(), tag="t")):
+        for i in range(limit):
+            guard.step(i)
+            guard.held.push_one(i)
+        return guard.held.held.read(limit)
+
+
+def dropped_box(limit: int64) -> int64:
+    mut value = DroppedBox(held=Box[Inner](held=make(), tag="t"))
+    for i in range(limit):
+        value.step(i)
+    return value.held.held.read(limit)
+
+
+def bump(outer: mut Guard, value: int64):
+    outer.inner.push(value)
+
+
+def passed(limit: int64) -> int64:
+    with guard = Guard(inner=make(), count=0):
+        for i in range(limit):
+            bump(guard, i)
+        return guard.inner.read(limit)
+
+
+def report(name: str, outcome: Result[int64, control.Trap]):
+    match outcome:
+        case Ok(value):
+            print(f"{name} {value}")
+        case Err(trap):
+            print(f"{name} {trap.message}")
+
+
+def main():
+    for limit in [2, 5]:
+        report("guarded", control.recover(guarded, limit))
+        report("dropped", control.recover(dropped, limit))
+        report("boxed", control.recover(boxed, limit))
+        report("dropped box", control.recover(dropped_box, limit))
+        report("passed", control.recover(passed, limit))

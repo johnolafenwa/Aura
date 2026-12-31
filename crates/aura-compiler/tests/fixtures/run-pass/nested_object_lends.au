@@ -1,0 +1,230 @@
+# An object held in another object's field, called, passed on and changed
+# where it lies.
+
+class Names:
+    words: list[str]
+    seen: dict[str, int64]
+    label: str
+
+    def count(self) -> int64:
+        return len(self.words)
+
+    def add(mut self, word: str):
+        self.words.append(word.clone())
+        self.seen[word.clone()] = len(self.words)
+        self.label = f"{self.label}{word}"
+
+    def show(self) -> str:
+        return f"{self.label} {self.words} {len(self.seen)}"
+
+
+enum Mode:
+    Off
+    On(int64)
+
+
+class Inner:
+    data: list[int64]
+    total: int64
+    ratio: float64
+    mode: Mode
+    names: Names
+    maybe: str | None
+
+    def get(self, i: int64) -> int64:
+        if i < 0 or i >= len(self.data):
+            return -1
+        return self.data[i]
+
+    def add(mut self, value: int64) -> int64:
+        self.data.append(value)
+        self.total += value
+        self.mode = Mode.On(value)
+        return self.total
+
+    def add_all(mut self, other: Inner):
+        for value in other.data:
+            self.add(value)
+
+    def reset(mut self):
+        self = make(0)
+
+    def same(self, other: Inner) -> bool:
+        return self.total == other.total and len(self.data) == len(other.data)
+
+    def deep(mut self, depth: int64) -> int64:
+        if depth == 0:
+            return self.total
+        self.add(depth)
+        return self.deep(depth - 1)
+
+    def copy_of(self) -> Inner:
+        return make(self.total)
+
+    def fill(self, out: mut list[int64], count: mut int64):
+        for value in self.data:
+            out.append(value)
+            count += 1
+
+
+class Outer:
+    left: Inner
+    right: Inner
+    out: list[int64]
+    calls: int64
+
+    def sum(self, n: int64) -> int64:
+        mut total = 0
+        for i in range(n):
+            total += self.left.get(i % 4) * 10 + self.right.get(i % 3)
+        return total
+
+    def push(mut self, value: int64) -> int64:
+        self.calls += 1
+        return self.left.add(value) + self.right.add(value * 2)
+
+    def merge(mut self):
+        self.left.add_all(self.right)
+
+    def drain(mut self) -> int64:
+        mut count = 0
+        self.right.fill(self.out, count)
+        return count
+
+    def against(self, other: Outer) -> bool:
+        return self.left.same(other.left) and other.right.same(self.right)
+
+    def names(mut self, word: str) -> int64:
+        self.left.names.add(word)
+        return self.left.names.count()
+
+    def early(mut self, n: int64) -> int64:
+        for i in range(n):
+            if self.left.get(i) == 2:
+                return self.right.add(i)
+        return -1
+
+
+class Third:
+    outer: Outer
+    tag: str
+
+    def run(mut self) -> int64:
+        self.outer.left.add(7)
+        return self.outer.push(1) + self.outer.left.get(0) + peek(self.outer.right)
+
+
+def make(seed: int64) -> Inner:
+    return Inner(
+        data=[seed, seed + 1, seed + 2],
+        total=seed * 3 + 3,
+        ratio=0.5,
+        mode=Mode.Off,
+        names=Names(words=["a"], seen={"a": 1}, label="n"),
+        maybe=None,
+    )
+
+
+def make_outer(seed: int64) -> Outer:
+    return Outer(left=make(seed), right=make(seed + 10), out=[], calls=0)
+
+
+def peek(inner: Inner) -> int64:
+    return inner.total
+
+
+def both(a: Inner, b: Inner) -> int64:
+    return a.total * 1000 + b.total
+
+
+def poke(inner: mut Inner, value: int64) -> int64:
+    inner.maybe = f"poked {value}"
+    inner.ratio = inner.ratio * 2.0
+    return inner.add(value)
+
+
+def replace(inner: mut Inner, seed: int64):
+    inner = make(seed)
+
+
+def two(a: mut Inner, b: mut Inner):
+    a.add(100)
+    b.add(200)
+
+
+def keep(inner: Inner, kept: mut list[Inner]):
+    kept.append(make(inner.total))
+
+
+def name_of(mode: Mode) -> str:
+    match mode:
+        case Mode.Off:
+            return "off"
+        case Mode.On(value):
+            return f"on {value}"
+
+
+def show(inner: Inner) -> str:
+    mode = name_of(inner.mode)
+    maybe = "none"
+    match inner.maybe:
+        case str as text:
+            return f"{inner.data} {inner.total} {inner.ratio} {mode} {inner.names.show()} {text}"
+        case None:
+            return f"{inner.data} {inner.total} {inner.ratio} {mode} {inner.names.show()} {maybe}"
+
+
+def report(name: str, outer: Outer):
+    print(f"{name}: {show(outer.left)}")
+    print(f"{name}: {show(outer.right)} {outer.out} {outer.calls}")
+
+
+def main():
+    mut o = make_outer(1)
+    print(o.sum(10))
+    print(o.push(5))
+    print(o.sum(10))
+    report("push", o)
+    o.merge()
+    print(o.drain())
+    report("merge", o)
+    print(o.against(o))
+    print(both(o.left, o.left))
+    print(both(o.left, o.right))
+    print(poke(o.left, 3))
+    print(poke(o.left, 4))
+    report("poke", o)
+    two(o.left, o.right)
+    report("two", o)
+    replace(o.left, 40)
+    o.right.reset()
+    report("replace", o)
+    print(o.left.deep(5))
+    print(o.names("b") + o.names("c"))
+    report("names", o)
+    print(o.early(50) * 100 + o.early(1))
+    mut kept: list[Inner] = []
+    for i in range(3):
+        keep(o.left, kept)
+        o.left.add(i)
+    copied = o.left.copy_of()
+    o.left.add(1000)
+    print(f"{[inner.total for inner in kept]} {copied.total} {o.left.total}")
+    mut t = Third(outer=make_outer(3), tag="t")
+    print(t.run())
+    print(t.run())
+    report("third", t.outer)
+    moved = t.outer
+    print(peek(moved.left))
+    mut many = [make_outer(i) for i in range(3)]
+    for outer in many:
+        print(f"{outer.left.get(1)} {peek(outer.right)}")
+    for outer in mut many:
+        outer.left.add(9)
+        poke(outer.right, 1)
+    many[1].left.add(50)
+    print(f"{[peek(outer.left) for outer in many]} {many[1].left.get(4)}")
+    for i in range(3):
+        mut fresh = make_outer(i)
+        fresh.left.add(fresh.right.get(0))
+        print(peek(fresh.left))

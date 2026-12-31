@@ -318,6 +318,40 @@ impl LayoutTable {
         }
     }
 
+    /// Whether a value of `id` and a value of `other_id` in `other` are the
+    /// same bytes with the same meaning, so one can be moved to where the
+    /// other lies. An enum, a union or a block of its own, which may lead
+    /// back to itself, is never the same.
+    pub fn same_bytes(&self, id: LayoutId, other: &LayoutTable, other_id: LayoutId) -> bool {
+        let (one, two) = (self.get(id), other.get(other_id));
+        if one.size != two.size || one.align != two.align || one.ty != two.ty {
+            return false;
+        }
+        match (&one.kind, &two.kind) {
+            (LayoutKind::Unit, LayoutKind::Unit) | (LayoutKind::Handle, LayoutKind::Handle) => true,
+            (LayoutKind::Scalar(one), LayoutKind::Scalar(two)) => one == two,
+            (
+                LayoutKind::Struct {
+                    class: one_class,
+                    fields: one_fields,
+                },
+                LayoutKind::Struct {
+                    class: two_class,
+                    fields: two_fields,
+                },
+            ) => {
+                one_class == two_class
+                    && one_fields.len() == two_fields.len()
+                    && one_fields.iter().zip(two_fields).all(|(one, two)| {
+                        one.name == two.name
+                            && one.offset == two.offset
+                            && self.same_bytes(one.layout, other, two.layout)
+                    })
+            }
+            _ => false,
+        }
+    }
+
     /// Checks the rules every layout keeps: sizes are multiples of their
     /// alignment, alignments are powers of two, every field fits inside its
     /// value at an offset its alignment allows, a struct's fields do not
@@ -666,12 +700,28 @@ impl<'env> LayoutBuilder<'env> {
 
     /// The layout of an instance of the class `ty` in the box that holds
     /// it: its fields in order, each field `inline` accepts in its own
-    /// layout and every other field one handle. `None` when `ty` is not an
-    /// instantiated class of the environment.
+    /// layout and every other field one handle. A field of a class `nested`
+    /// accepts lies inline as this lays that class out, so its bytes are
+    /// those of an instance in a box of its own, and one can be moved, or
+    /// lent, as the other. `None` when `ty` is not an instantiated class of
+    /// the environment.
     pub fn boxed_class_layout(
         &mut self,
         ty: &Type,
         inline: impl Fn(&Type) -> bool,
+        nested: impl Fn(&Type) -> bool,
+    ) -> Result<Option<LayoutId>, LayoutError> {
+        self.boxed_class_layout_in(ty, &inline, &nested, &mut HashMap::new())
+    }
+
+    /// [`Self::boxed_class_layout`], with the classes laid out so far by
+    /// their keys, and `None` for one whose fields are being laid out.
+    fn boxed_class_layout_in(
+        &mut self,
+        ty: &Type,
+        inline: &dyn Fn(&Type) -> bool,
+        nested: &dyn Fn(&Type) -> bool,
+        laid_out: &mut HashMap<String, Option<LayoutId>>,
     ) -> Result<Option<LayoutId>, LayoutError> {
         let Type::Named(name, _) = ty else {
             return Ok(None);
@@ -679,12 +729,14 @@ impl<'env> LayoutBuilder<'env> {
         if !self.env.classes.contains_key(name) || !self.is_nominal(ty) || names_type_param(ty) {
             return Ok(None);
         }
+        if let Some(found) = laid_out.get(&type_key(ty)) {
+            return Ok(*found);
+        }
+        laid_out.insert(type_key(ty), None);
         let fields = self.class_fields(ty).unwrap_or_default();
         let mut laid = Vec::with_capacity(fields.len());
         for (field, field_ty) in fields {
-            let layout = if inline(&field_ty) {
-                self.layout(&field_ty)?
-            } else {
+            let layout = if !inline(&field_ty) {
                 // As for a boxed enum's payloads: not the layout `layout`
                 // keeps for the type.
                 self.push(Layout {
@@ -693,11 +745,23 @@ impl<'env> LayoutBuilder<'env> {
                     align: POINTER_BYTES,
                     kind: LayoutKind::Handle,
                 })
+            } else {
+                let class = if nested(&field_ty) {
+                    self.boxed_class_layout_in(&field_ty, inline, nested, laid_out)?
+                } else {
+                    None
+                };
+                match class {
+                    Some(class) => class,
+                    None => self.layout(&field_ty)?,
+                }
             };
             laid.push((field, layout));
         }
         let layout = self.struct_layout(ty, Some(name.clone()), laid);
-        Ok(Some(self.push(layout)))
+        let id = self.push(layout);
+        laid_out.insert(type_key(ty), Some(id));
+        Ok(Some(id))
     }
 
     fn indirect_to(&mut self, ty: &Type, target: LayoutId) -> LayoutId {
