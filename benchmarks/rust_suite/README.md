@@ -126,6 +126,13 @@ ordinary and expert Rust, how far behind the slowest 10% are, memory, 99th
 percentile response times and the usual tool. Quote those rows, not one
 median for everything.
 
+Each pull request runs `--sample`: the programs in [sample.json](sample.json),
+about a minute after the Rust build. It fails on wrong output, or when a
+program takes twice as long against ordinary Rust as the ratio written there.
+When Aura gets faster, lower those ratios. `null` means that only the output is
+checked. All known programs and feature tests run once a week in
+`.github/workflows/rust-suite.yml`.
+
 ## Adding a program
 
 1. Check the licence of any code or data you use. Record the source and the

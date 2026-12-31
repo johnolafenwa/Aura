@@ -273,8 +273,9 @@ class RustSuiteTests(unittest.TestCase):
             scores.merge([parts[0], {**parts[1], 'commit': 'b'}], names)
 
     def test_the_sample_fails_only_on_a_large_slowdown(self):
-        sample = {'fail_above': 1.5, 'programs': {'a': 2.0, 'b': 2.0}}
-        problems = bench.sample_problems(sample, {'a': record(2.9), 'b': record(3.1)})
+        sample = {'fail_above': 1.5, 'programs': {'a': 2.0, 'b': 2.0, 'c': None}}
+        problems = bench.sample_problems(sample, {'a': record(2.9), 'b': record(3.1),
+                                                  'c': record(9.0)})
         self.assertEqual(len(problems), 1)
         self.assertIn('b takes 3.10', problems[0])
 

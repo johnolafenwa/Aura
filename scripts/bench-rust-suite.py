@@ -514,7 +514,8 @@ def sample_problems(sample, records):
     problems = []
     for name, record in records.items():
         before, now = sample['programs'][name], ratio(record, 'ordinary')
-        if now > before * sample['fail_above']:
+        # Without a recorded ratio, times vary too much to judge and only the output counts.
+        if before is not None and now > before * sample['fail_above']:
             problems.append(f'{name} takes {now:.2f} times ordinary Rust, was {before:.2f}')
     return problems
 
