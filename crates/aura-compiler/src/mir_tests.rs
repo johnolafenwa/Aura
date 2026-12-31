@@ -9607,7 +9607,7 @@ fn lowerer_module_resolution_and_rendering_helpers_cover_imported_paths() {
         .expect("all-functions-only imported functions should resolve");
     assert_eq!(
         reexport_function_target.function_name.as_deref(),
-        Some("pkg.reexport::helper")
+        Some("pkg.helpers::helper")
     );
     let specialized_local_function = expr(ExprKind::Specialize {
         expr: Box::new(name_expr("local_helper")),
@@ -9619,7 +9619,10 @@ fn lowerer_module_resolution_and_rendering_helpers_cover_imported_paths() {
             .expect("specialized local functions should resolve as task targets")
             .function_name
             .as_deref(),
-        Some("local_helper")
+        // The name a task starts is the one the function is lowered under,
+        // which has its module for every module but the entry one. This
+        // helper's functions were checked in a module called `<main>`.
+        Some("<main>::local_helper")
     );
     let specialized_static_target = expr(ExprKind::Specialize {
         expr: Box::new(member_expr(name_expr("Thing"), "zero")),

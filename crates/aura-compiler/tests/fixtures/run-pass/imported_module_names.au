@@ -28,6 +28,14 @@ def main():
     print(imported_module_names_support.tasks.run_both())
     print(imported_module_names_support.loops.walk(["a", "bb"]))
     print(enumerate(1) + zip(1) + job(1))
+    with group = TaskGroup():
+        # `tasks` imports `serve` from `work`.
+        again = group.start(imported_module_names_support.tasks.serve, Big(n=9), Queue[str]())
+        match own again.result():
+            case TaskResult.Ready(Result.Ok(n)):
+                print(n)
+            case _:
+                print("failed")
     match serve(Big(n=1), Queue[str]()):
         case Result.Ok(n):
             print(n)

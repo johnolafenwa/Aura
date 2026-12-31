@@ -28155,9 +28155,10 @@ impl<'a> Lowerer<'a> {
                                 &function.signature.param_passings,
                             );
                             return Some(TaskStartTarget {
+                                // The module may import the function itself.
                                 function_name: Some(imported_module_function_name(
-                                    &module_path,
-                                    &function_name,
+                                    &function.module_name,
+                                    &function.decl.name,
                                 )),
                                 params: function.decl.params.clone(),
                                 param_types: function.signature.params.clone(),
