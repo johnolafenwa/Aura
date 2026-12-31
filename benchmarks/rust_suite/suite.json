@@ -762,7 +762,7 @@
     },
     "grep_tree": {
       "tier": "well_known",
-      "category": "files",
+      "category": "storage",
       "threads": "all",
       "hot_code": "aura",
       "sizes": {
@@ -832,7 +832,7 @@
     },
     "image_resize": {
       "tier": "well_known",
-      "category": "numbers",
+      "category": "numeric",
       "threads": "one",
       "hot_code": "aura",
       "sizes": {

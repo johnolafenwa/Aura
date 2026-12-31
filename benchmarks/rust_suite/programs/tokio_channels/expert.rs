@@ -10,7 +10,10 @@ const CAPACITY: usize = 100;
 /// Sends the values in groups as large as the free room.
 async fn send_all(out: &Sender<i64>, mut values: impl ExactSizeIterator<Item = i64>) {
     while values.len() > 0 {
-        let room = out.reserve_many(values.len().min(CAPACITY / 2)).await.unwrap();
+        let room = out
+            .reserve_many(values.len().min(CAPACITY / 2))
+            .await
+            .unwrap();
         for (slot, value) in room.zip(&mut values) {
             slot.send(value);
         }
@@ -63,9 +66,13 @@ async fn run(n: i64) {
     let (out, numbers) = mpsc::channel(CAPACITY);
     tokio::spawn(async move { send_all(&out, Numbers(0..n, 0, 1)).await });
     let (out, scrambled) = mpsc::channel(CAPACITY);
-    tokio::spawn(stage(numbers, out, |value| Some(value * 48271 % 2147483647)));
+    tokio::spawn(stage(numbers, out, |value| {
+        Some(value * 48271 % 2147483647)
+    }));
     let (out, mut odd) = mpsc::channel(CAPACITY);
-    tokio::spawn(stage(scrambled, out, |value| (value % 2 == 1).then_some(value)));
+    tokio::spawn(stage(scrambled, out, |value| {
+        (value % 2 == 1).then_some(value)
+    }));
     let mut kept = 0;
     let mut checksum = 0;
     while odd.recv_many(&mut taken, CAPACITY).await > 0 {

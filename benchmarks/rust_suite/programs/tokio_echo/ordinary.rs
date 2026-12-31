@@ -34,7 +34,12 @@ async fn talk(address: String, client: usize, count: usize) -> std::io::Result<(
 fn print_latency(mut times: Vec<u64>) {
     times.sort_unstable();
     let n = times.len();
-    eprintln!("latency_us p50={} p99={} max={}", times[n / 2], times[n * 99 / 100], times[n - 1]);
+    eprintln!(
+        "latency_us p50={} p99={} max={}",
+        times[n / 2],
+        times[n * 99 / 100],
+        times[n - 1]
+    );
 }
 
 #[tokio::main]
@@ -60,6 +65,9 @@ async fn main() -> std::io::Result<()> {
         times.extend(part_times);
     }
     print_latency(times);
-    println!("tokio_echo clients={clients} lines={} bytes={bytes}", clients * count);
+    println!(
+        "tokio_echo clients={clients} lines={} bytes={bytes}",
+        clients * count
+    );
     Ok(())
 }

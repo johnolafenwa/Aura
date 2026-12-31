@@ -142,4 +142,6 @@ def main():
             bodies.x[i] += moved.x * STEP
             bodies.y[i] += moved.y * STEP
             bodies.z[i] += moved.z * STEP
-    print(f"rayon_nbody bodies={n} steps={steps} energy={energy(bodies, velocities):.9f}")
+    print(
+        f"rayon_nbody bodies={n} steps={steps} energy={energy(bodies, velocities):.9f}"
+    )

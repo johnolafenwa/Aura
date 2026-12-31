@@ -119,14 +119,13 @@ fn stat(h: Map<u8>, seq_len: usize) -> String {
         .join(",")
 }
 
-fn found<
-    T: Default + std::hash::Hash + std::cmp::Eq + ShlXorMsk<T> + Copy,
->(
+fn found<T: Default + std::hash::Hash + std::cmp::Eq + ShlXorMsk<T> + Copy>(
     h: Map<T>,
     seq: &str,
 ) -> String {
     let mask = T::from_u64((1u64 << (2 * seq.len() as u32)) - 1);
-    let k = seq.to_ascii_lowercase()
+    let k = seq
+        .to_ascii_lowercase()
         .as_bytes()
         .iter()
         .map(|x| 0b11u8 & x >> 1)
@@ -134,16 +133,15 @@ fn found<
     format!("{}:{}", seq, h.get(&k).unwrap_or(&0))
 }
 
-fn freq<
-    T: Default + std::hash::Hash + std::cmp::Eq + ShlXorMsk<T> + Copy,
->(
+fn freq<T: Default + std::hash::Hash + std::cmp::Eq + ShlXorMsk<T> + Copy>(
     s_vec: &[u8],
     len: usize,
 ) -> Map<T> {
     let mut h = Map::default();
     let mask = T::mask(len);
     let mut it = s_vec.iter();
-    let mut a = it.by_ref()
+    let mut a = it
+        .by_ref()
         .take(len - 1)
         .fold(T::default(), |acc, &x| T::sh(acc, x, mask));
     for &x in it {

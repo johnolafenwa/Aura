@@ -14,7 +14,7 @@ Last updated: 2026-12-31
 
 - Target: a suite that can support, or refuse, a "faster than Rust" claim.
 - Done: the pass bar, the rule that draws fresh programs, the runner, and
-  19 well-known programs. ADR-0380, checkpoint 115.
+  34 well-known programs. ADR-0380, checkpoint 115.
   [Work note](2026-12-31-rust-comparison-suite.md)
 - Remaining: more well-known programs, large applications, wide coverage, the
   first fresh draw at the 0.20 freeze, and runs on Intel, AMD and Apple chips.

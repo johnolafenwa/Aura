@@ -47,7 +47,10 @@ class Index:
                         postings.documents.append(document)
                         postings.counts.append(1)
                 case Lookup.Missing:
-                    self.words[word.clone()] = Postings(documents=[document], counts=[1])
+                    self.words[word.clone()] = Postings(
+                        documents=[document],
+                        counts=[1],
+                    )
         self.lengths.append(length)
         self.total_length += length
 
@@ -106,7 +109,10 @@ def search_one(index: Index, word: str) -> Best:
             how = scorer(index, postings)
             for i in range(postings.documents.len()):
                 document = postings.documents[i]
-                best.offer(how.score(postings.counts[i], index.lengths[document]), document)
+                best.offer(
+                    how.score(postings.counts[i], index.lengths[document]),
+                    document,
+                )
         case Lookup.Missing:
             pass
     return best

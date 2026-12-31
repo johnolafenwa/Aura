@@ -109,14 +109,22 @@ fn main() {
     }
     let mut pulls = vec![[0.0; 3]; n];
     for _ in 0..steps {
-        pulls.par_iter_mut().enumerate().for_each(|(i, pull)| *pull = bodies.pull(i));
+        pulls
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(i, pull)| *pull = bodies.pull(i));
         for axis in 0..3 {
-            let moving = bodies.velocity[axis].iter_mut().zip(&mut bodies.position[axis]);
+            let moving = bodies.velocity[axis]
+                .iter_mut()
+                .zip(&mut bodies.position[axis]);
             for ((velocity, position), pull) in moving.zip(&pulls) {
                 *velocity += pull[axis] * STEP;
                 *position += *velocity * STEP;
             }
         }
     }
-    println!("rayon_nbody bodies={n} steps={steps} energy={:.9}", bodies.energy());
+    println!(
+        "rayon_nbody bodies={n} steps={steps} energy={:.9}",
+        bodies.energy()
+    );
 }

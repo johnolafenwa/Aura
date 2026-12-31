@@ -76,5 +76,8 @@ fn main() {
             }
         }
     }
-    println!("rayon_nbody bodies={n} steps={steps} energy={:.9}", energy(&bodies));
+    println!(
+        "rayon_nbody bodies={n} steps={steps} energy={:.9}",
+        energy(&bodies)
+    );
 }

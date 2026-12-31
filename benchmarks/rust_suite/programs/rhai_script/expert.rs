@@ -101,7 +101,9 @@ results
 "#;
 
 fn main() {
-    let rounds = std::env::args().nth(1).expect("usage: rhai_script <rounds>");
+    let rounds = std::env::args()
+        .nth(1)
+        .expect("usage: rhai_script <rounds>");
     let mut engine = Engine::new();
     engine.set_optimization_level(OptimizationLevel::Full);
     engine.set_max_operations(0);
@@ -113,7 +115,11 @@ fn main() {
         .compile(SCRIPT.replace("ROUNDS", &rounds))
         .expect("script does not parse");
     let program = Compiler::new().compile(&ast);
-    assert_eq!(program.residual_count(), 0, "part of the script is not bytecode");
+    assert_eq!(
+        program.residual_count(),
+        0,
+        "part of the script is not bytecode"
+    );
     let results = Vm::new(&engine)
         .eval(&program)
         .expect("script failed")

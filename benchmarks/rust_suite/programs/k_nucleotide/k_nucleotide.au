@@ -62,7 +62,9 @@ def shares(counts: dict[int64, int64], length: int64) -> str:
         rows.append((-seen, key))
     rows.sort()
     return ",".join(
-        [f"{name(key, length)}:{100.0 * (-seen as float64) / (total as float64):.3f}" for seen, key in rows]
+        [
+            f"{name(key, length)}:{100.0 * (-seen as float64) / (total as float64):.3f}" for seen, key in rows
+        ]
     )
 
 
@@ -92,7 +94,15 @@ def main():
     length = to_int(sys.args()[0])
     sequence = make_sequence(length)
     mut parts: list[str] = []
-    fragments = ["A", "AA", "GGT", "GGTA", "GGTATT", "GGTATTTTAATT", "GGTATTTTAATTTATAGT"]
+    fragments = [
+        "A",
+        "AA",
+        "GGT",
+        "GGTA",
+        "GGTATT",
+        "GGTATTTTAATT",
+        "GGTATTTTAATTTATAGT",
+    ]
     with group = TaskGroup():
         mut tasks: list[Task[str]] = []
         for fragment in fragments:

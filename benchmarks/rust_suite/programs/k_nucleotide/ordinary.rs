@@ -47,7 +47,8 @@ fn name(key: u64, length: usize) -> String {
 }
 
 fn key_of(text: &str) -> u64 {
-    text.bytes().fold(0, |key, byte| key << 2 | (byte >> 1 & 3) as u64)
+    text.bytes()
+        .fold(0, |key, byte| key << 2 | (byte >> 1 & 3) as u64)
 }
 
 fn shares(counts: &HashMap<u64, u32>, length: usize) -> String {
@@ -75,10 +76,21 @@ fn report(sequence: &[u8], fragment: &str) -> String {
 fn main() {
     let length = std::env::args().nth(1).unwrap().parse().unwrap();
     let sequence = make_sequence(length);
-    let fragments = ["A", "AA", "GGT", "GGTA", "GGTATT", "GGTATTTTAATT", "GGTATTTTAATTTATAGT"];
+    let fragments = [
+        "A",
+        "AA",
+        "GGT",
+        "GGTA",
+        "GGTATT",
+        "GGTATTTTAATT",
+        "GGTATTTTAATTTATAGT",
+    ];
     let parts: Vec<String> = thread::scope(|scope| {
         let threads = fragments.map(|fragment| scope.spawn(|| report(&sequence, fragment)));
-        threads.into_iter().map(|part| part.join().unwrap()).collect()
+        threads
+            .into_iter()
+            .map(|part| part.join().unwrap())
+            .collect()
     });
     println!("k_nucleotide length={length} {}", parts.join(" "));
 }

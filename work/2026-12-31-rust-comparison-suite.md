@@ -1,7 +1,7 @@
 # Rust Comparison Suite
 
 Started `benchmarks/rust_suite`: the pass bar, `scripts/bench-rust-suite.py`,
-and 19 well-known programs. The bar was committed before anything was timed.
+and 34 well-known programs. The bar was committed before anything was timed.
 
 ## Defects Found
 
@@ -38,7 +38,6 @@ Single runs of cut-down copies, built with `--no-verify`:
 - `csv_report` takes 1,300 ms. Making the text takes 94 ms, and with
   `csv.parse` added 1,020 ms, so the standard `csv` module is most of it.
 
-
 The 17 programs added next show more causes. The first three come from small
 probes, the others are not pinned down.
 
@@ -52,6 +51,27 @@ probes, the others are not pinned down.
   pops, against 9 ms for `Heap[int64]`. This hits `petgraph_dijkstra`.
 - `rapier_pyramid` updates a class that holds a list of copy classes.
 - `rayon_nbody` reads `Array` elements in its inner loop.
+
+The 15 text and data programs show these. "In the program" means that only
+this was changed in a copy of the whole program.
+
+- `wrapping_add` and `wrapping_sub` box their numbers. A million calls take
+  126 ms, against 4 ms for `+`. In the program, `blake3_hash` falls from 63 s
+  to 1.2 s without them. `image_qoi` has it too.
+- `enumerate` over a list boxes every element and a tuple. A million steps take
+  469 ms, against 4 ms with an index. In the program, `grep_literal` falls from
+  1,754 to 292 ms. Eight programs use it.
+- Reading JSON into classes takes 71 ms for 1,000 small messages, against 5 ms
+  for plain JSON values. This hits `json_typed` and `json_points`.
+- Changing a class value in a dictionary, or using a tuple as its key, is slow:
+  300,000 updates take 347 ms with both and 11 ms with integers. This hits
+  `table_group` and `table_join`.
+- `dict.get` copies the whole value. This hits `template_page`.
+- Passing on a slice costs twice as much as a list and a position. This hits
+  `markdown_html`.
+- Reading a list that is a field of a class in a list takes 81 ms or more for a
+  million reads, against 4 ms for a local list. This probably hits
+  `image_resize`.
 
 Fixing these is speed work, done elsewhere.
 
@@ -67,6 +87,15 @@ Every program was read for whether Rust wins by a better method.
 - `rhai_script` walks a tree on both sides. Aura turns names into slots first.
 - `axum_json` reads HTTP by hand in Aura, and hyper does more checks.
 
+- Six text and data programs had a crate as ordinary Rust, and now have the
+  same method as Aura. The benchmark README names them.
+- `grep_tree` starts 16 tasks in Aura and one thread per CPU in Rust. Four
+  other programs split work in 4 parts. Aura cannot ask for the number of
+  CPUs, so settle this before measuring on larger machines.
+
+Polars was planned as the expert for tables. `hashbrown` was faster in both
+table programs, and Polars brings in a `quick-xml` with open advisories.
+
 ## More Defects
 
 Each passes or gets past `aura check` and then fails or stalls in
@@ -81,3 +110,6 @@ Each passes or gets past `aura check` and then fails or stalls in
   local".
 - Build time doubles or more with each variant that holds `indirect` the enum
   itself: 2.1, 3.9 and 10.3 s for 7, 8 and 9 variants.
+- `lines[0] != "" and lines[0].starts_with("- ")` fails with AU2999, "ends
+  inactive loan".
+- An enum called `Node` fails with AU2999, "declares both class and enum".

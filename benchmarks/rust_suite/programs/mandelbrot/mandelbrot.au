@@ -52,7 +52,9 @@ def main():
     with group = TaskGroup():
         mut tasks: list[Task[list[uint8]]] = []
         for start in range(0, size, ROWS_PER_TASK):
-            tasks.append(group.start(draw, size, start, min(size, start + ROWS_PER_TASK)))
+            tasks.append(
+                group.start(draw, size, start, min(size, start + ROWS_PER_TASK))
+            )
         match wait_all(tasks):
             case WaitAll.Ready(bands):
                 for band in bands:
