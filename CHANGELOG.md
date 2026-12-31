@@ -15,11 +15,15 @@ in this file.
 - `aura build` accepts more programs that `aura check` accepted and it
   refused: `try` and early exits inside `match` arms and loops with open
   views, `match mut` on a field of a `mut` parameter or beside other uses of
-  its list, calls that lend one element and read another, module constants
-  read through an import, and an optional tested twice.
+  its list, calls that lend one element or two parts of one view and read
+  another, a match arm that changes the element it read a number from, module
+  constants read through an import, and an optional tested twice.
+- Optimized builds of functions with three or more nested loops over lists or
+  dictionaries take less than half the time.
 - `aura check` reports the programs of this kind that are errors: a `match
-  mut` arm that uses the list element it matched, a changed element inside
-  another element beside a view of the same list, and a view selected with an
+  mut` arm that uses the list element it matched, a `match` arm that changes
+  an element while it views its member, a changed element inside another
+  element beside a view or another argument from the same list, and a view selected with an
   index of the wrong type.
 - A class field such as `left: indirect Node | None` is one pointer, and a
   function that returns a tuple such as `(Node | None, Node | None)` to a

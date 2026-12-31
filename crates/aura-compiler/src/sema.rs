@@ -59,8 +59,8 @@ pub(crate) mod recover;
 #[cfg(test)]
 use loans::block_end_span;
 use loans::{
-    last_name_reference_span_in_match, last_name_reference_span_in_stmt, view_return_contract_key,
-    ActiveMatchBorrow, BorrowedCallPlace, ViewBinding,
+    arm_writes_back_through, last_name_reference_span_in_match, last_name_reference_span_in_stmt,
+    view_return_contract_key, ActiveMatchBorrow, BorrowedCallPlace, ViewBinding,
 };
 
 #[cfg(test)]
@@ -5970,6 +5970,7 @@ impl<'a> FunctionChecker<'a> {
                         self.expire_views_unused_in_branch(
                             &branch.body,
                             &control_last_uses,
+                            None,
                             &mut branch_locals,
                         );
                         let branch_flow = self.check_block(
@@ -6001,6 +6002,7 @@ impl<'a> FunctionChecker<'a> {
                         self.expire_views_unused_in_branch(
                             else_body,
                             &control_last_uses,
+                            None,
                             &mut else_locals,
                         );
                         let else_flow = self.check_block(

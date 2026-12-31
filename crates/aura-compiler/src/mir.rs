@@ -6765,6 +6765,37 @@ fn validated_loan_is_suspended(loan: &str, state: &ValidatedLoans) -> bool {
     state.get(loan).is_some_and(|loan| loan.mutable) && validated_loan_has_child(loan, state)
 }
 
+/// Whether a child reborrow keeps `place`, a path through a loan, from being
+/// used. A mutable loan is suspended while a child is active, but for the
+/// places no child covers: `lend(view.items[0], view.count)` reads one field
+/// beside the other. Sources are compared, which a child extends from its
+/// parent's as `place` does.
+fn validated_place_is_suspended(
+    place: &str,
+    state: &ValidatedLoans,
+) -> std::result::Result<bool, String> {
+    let root = place.split('.').next().unwrap_or_default();
+    if !validated_loan_is_suspended(root, state) {
+        return Ok(false);
+    }
+    let sources = validated_loan_sources(place, state)?;
+    Ok(state.values().any(|child| {
+        let mut parent = child.parent.as_deref();
+        while let Some(name) = parent {
+            if name == root {
+                return sources.iter().any(|source| {
+                    child
+                        .sources
+                        .iter()
+                        .any(|held| mir_place_paths_overlap(source, held))
+                });
+            }
+            parent = state.get(name).and_then(|loan| loan.parent.as_deref());
+        }
+        false
+    }))
+}
+
 fn union_payload_bases(place: &str) -> Vec<(String, usize)> {
     let segments = place.split('.').collect::<Vec<_>>();
     segments
@@ -7473,7 +7504,7 @@ fn validate_loan_place_access(
     validate_canonical_mir_place(function, place)?;
     let root = place.split('.').next().unwrap_or_default();
     if let Some(loan) = state.loans.get(root) {
-        if validated_loan_is_suspended(root, &state.loans) {
+        if validated_place_is_suspended(place, &state.loans)? {
             return Err(format!(
                 "invalid MIR in `{}` uses suspended parent loan `{root}`",
                 function.name
@@ -9751,7 +9782,7 @@ fn validate_loan_instruction(
                     function.name
                 ));
             }
-            if validated_loan_has_child(root, &state.loans) {
+            if validated_place_is_suspended(loan, &state.loans)? {
                 return Err(format!(
                     "invalid MIR in `{}` writes suspended parent loan `{root}`",
                     function.name
@@ -15549,6 +15580,23 @@ impl<'a> Lowerer<'a> {
         ordered
     }
 
+    /// Adds to `ending` the loans without a name that its loans were taken
+    /// through, as `view cell = rows[1].cells[0]` takes `rows[1].cells`. No
+    /// statement names them, so they end with the view.
+    fn end_hidden_parents(&self, ending: &mut BTreeSet<String>, needed_after: &BTreeSet<String>) {
+        let parents = ending
+            .iter()
+            .flat_map(|loan| self.loan_ancestors(loan))
+            .filter(|loan| {
+                self.loan_source_names
+                    .get(loan)
+                    .is_none_or(|name| name == loan)
+            })
+            .filter(|loan| !needed_after.contains(loan))
+            .collect::<Vec<_>>();
+        ending.extend(parents);
+    }
+
     /// Takes out of `ending` the loans that another one still borrows from
     /// when they end, because it is not in `ending` itself. The scope that
     /// declared such a loan ends it once the borrow is over.
@@ -18919,6 +18967,7 @@ impl<'a> Lowerer<'a> {
             })
             .cloned()
             .collect::<BTreeSet<_>>();
+        self.end_hidden_parents(&mut ending_loans, needed_after);
         self.keep_borrowed_loans(&mut ending_loans);
 
         if if_stmt.branches.is_empty() {
@@ -19142,6 +19191,7 @@ impl<'a> Lowerer<'a> {
             })
             .cloned()
             .collect::<BTreeSet<_>>();
+        self.end_hidden_parents(&mut ending_loans, needed_after);
         self.keep_borrowed_loans(&mut ending_loans);
         // The hidden loans of an element scrutinee end in each arm: after the
         // body of a `match mut` arm that binds a payload, which it writes
@@ -19251,15 +19301,19 @@ impl<'a> Lowerer<'a> {
                     );
                 }
                 // `match mut b` over a view writes the arm's bindings back
-                // through `b` after the body, so `b` ends after the writeback.
+                // through `b` after the body, so `b` ends after the writeback,
+                // as does a view that `match mut b.kind` or `b` goes through.
                 let deferred_end = writeback_root
                     .as_ref()
-                    .filter(|place| ending_loans.contains(*place))
-                    .cloned();
+                    .map(|place| place.split('.').next().unwrap_or(place))
+                    .into_iter()
+                    .flat_map(|root| {
+                        std::iter::once(root.to_string()).chain(self.loan_ancestors(root))
+                    })
+                    .filter(|loan| ending_loans.contains(loan))
+                    .collect::<Vec<_>>();
                 let mut arm_ending_loans = ending_loans.clone();
-                if let Some(loan) = &deferred_end {
-                    arm_ending_loans.remove(loan);
-                }
+                arm_ending_loans.retain(|loan| !deferred_end.contains(loan));
                 let mut hidden_end = Vec::new();
                 // `case int64 as n` views the member of a union in place, and
                 // ends with its last use, as any view does.
@@ -19275,7 +19329,7 @@ impl<'a> Lowerer<'a> {
                 {
                     arm_ending_loans.retain(|loan| !hidden.contains(loan));
                     hidden_end = self.loans_children_first(&hidden);
-                    hidden_end.retain(|loan| Some(loan) != deferred_end.as_ref());
+                    hidden_end.retain(|loan| !deferred_end.contains(loan));
                 }
                 let body_endings = self.branch_endings(&arm_ending_loans, |name| {
                     arm.body
@@ -19607,7 +19661,17 @@ impl<'a> Lowerer<'a> {
                     &member,
                     failure_block,
                 );
-                if !options.consume_payloads {
+                if !options.consume_payloads
+                    && !options.collect_writeback
+                    && type_is_copy_in_program(&member, self.program)
+                {
+                    // Nothing is held for a Copy member: the arm may change
+                    // the place it was read from.
+                    self.emit(Instruction::Assign {
+                        target,
+                        value: Rvalue::Use(Operand::Place(source)),
+                    });
+                } else if !options.consume_payloads {
                     let root = source.split('.').next().unwrap_or(&source);
                     if self.view_sources.contains_key(root) {
                         self.emit(Instruction::Reborrow {
@@ -21501,6 +21565,7 @@ impl<'a> Lowerer<'a> {
             })
             .cloned()
             .collect::<BTreeSet<_>>();
+        self.end_hidden_parents(&mut endings, needed_after);
         self.keep_borrowed_loans(&mut endings);
         self.loop_header_endings = endings;
         let mut lower_body = |lowerer: &mut Self| lowerer.lower_stmts(&for_stmt.body);
@@ -31983,7 +32048,9 @@ impl<'a> Lowerer<'a> {
         // collection field/tuple projection through a view as a separate
         // parent loan before applying the element selector.
         if let Some((root, projection)) = collection.split_once('.') {
-            if self.view_sources.contains_key(root) {
+            if let Some(parent) = self.reborrowed_collection(&collection, mutable) {
+                collection = parent;
+            } else if self.view_sources.contains_key(root) {
                 let parent = self.new_typed_temp(collection_ty);
                 self.emit(Instruction::Reborrow {
                     loan: parent.clone(),
@@ -32003,6 +32070,40 @@ impl<'a> Lowerer<'a> {
         }
         suffix.reverse();
         Some((collection, selector, suffix.join("."), span))
+    }
+
+    /// The hidden loan this statement already took of `collection`, a list or
+    /// dictionary reached through a view. The elements of
+    /// `swap(view.items[0], view.items[1])` are two children of one loan,
+    /// since two loans of the whole collection would exclude each other. A
+    /// shared loan becomes a mutable one when an element needs it.
+    fn reborrowed_collection(&mut self, collection: &str, mutable: bool) -> Option<String> {
+        let taken = self
+            .contextual_element_loans
+            .iter()
+            .filter(|loan| {
+                self.view_sources
+                    .get(*loan)
+                    .is_some_and(|source| source == collection)
+            })
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let current = self.current_block;
+        self.blocks[current]
+            .instructions
+            .iter_mut()
+            .rev()
+            .find_map(|instruction| match instruction {
+                Instruction::Reborrow {
+                    loan,
+                    mutable: held,
+                    ..
+                } if taken.contains(loan) => {
+                    *held |= mutable;
+                    Some(loan.clone())
+                }
+                _ => None,
+            })
     }
 
     fn infer_expr_type(&self, expr: &Expr) -> Option<Type> {
@@ -34257,6 +34358,7 @@ impl<'a> Lowerer<'a> {
             })
             .cloned()
             .collect::<BTreeSet<_>>();
+        self.end_hidden_parents(&mut ending_loans, needed_after);
         self.keep_borrowed_loans(&mut ending_loans);
         let manager_ty = self.infer_expr_type(&with_stmt.value);
         let shape = manager_ty.as_ref().and_then(|ty| {

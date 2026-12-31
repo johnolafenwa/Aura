@@ -3608,12 +3608,20 @@ impl<'a> FunctionChecker<'a> {
                                 callee_name,
                                 argument.span,
                             )?;
-                            borrowed_places.push(BorrowedCallPlace {
+                            let current = BorrowedCallPlace {
                                 path: place,
                                 passing: ReceiverKind::Borrow,
                                 param_name: param_decl.name.clone(),
                                 origin_span: argument.value.span,
-                            });
+                            };
+                            self.reject_inner_element_borrow(
+                                &borrowed_places,
+                                &current,
+                                callee_name,
+                                argument.span,
+                                locals,
+                            )?;
+                            borrowed_places.push(current);
                         }
                     }
                     ReceiverKind::BorrowMut => {
@@ -3657,12 +3665,20 @@ impl<'a> FunctionChecker<'a> {
                                 callee_name,
                                 argument.span,
                             )?;
-                            borrowed_places.push(BorrowedCallPlace {
+                            let current = BorrowedCallPlace {
                                 path: place,
                                 passing: ReceiverKind::BorrowMut,
                                 param_name: param_decl.name.clone(),
                                 origin_span: argument.value.span,
-                            });
+                            };
+                            self.reject_inner_element_borrow(
+                                &borrowed_places,
+                                &current,
+                                callee_name,
+                                argument.span,
+                                locals,
+                            )?;
+                            borrowed_places.push(current);
                         }
                     }
                 }

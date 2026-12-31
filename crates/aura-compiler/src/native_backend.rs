@@ -889,9 +889,9 @@ pub(crate) trait FunctionBackend {
     /// or the constant given with it, and `blocks` its false one. Nothing is
     /// copied, and
     /// every select keeps its false value, when a block outside `blocks`
-    /// uses a value defined in them, `entries` is empty, or the copy would
-    /// grow the body past a few times its size; the result says whether
-    /// the copy was made.
+    /// uses a value defined in them, `entries` is empty, one of the blocks
+    /// has several versions already, or the copy would grow the body past a
+    /// few times its size; the result says whether the copy was made.
     fn version_blocks(
         &mut self,
         blocks: &[Blk],
