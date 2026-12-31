@@ -581,7 +581,7 @@ impl InstanceElements {
 }
 
 /// The value of an instance whose fields `typed` holds.
-fn instance_value(layout: &'static ClassLayout, typed: TypedFields) -> Value {
+pub(crate) fn instance_value(layout: &'static ClassLayout, typed: TypedFields) -> Value {
     Value::Instance(InstanceValue {
         class_name: layout.runtime_name(),
         fields: InstanceFields::Typed(typed),

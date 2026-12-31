@@ -26620,7 +26620,10 @@ impl<'a> Lowerer<'a> {
             });
         }
 
+        // Only the arm that runs borrows its elements, so each arm ends its
+        // own loans once its value is stored.
         self.switch_to(then_block);
+        self.loan_scopes.push(Vec::new());
         let then_value = if arms_owned {
             self.lower_expr_for_owned_value(then_expr, Some(&result_ty))
         } else {
@@ -26630,9 +26633,11 @@ impl<'a> Lowerer<'a> {
             target: result.clone(),
             value: Rvalue::Use(then_value),
         });
+        self.end_innermost_loan_scope();
         self.terminate(Terminator::Goto(self.label(join_block)));
 
         self.switch_to(else_block);
+        self.loan_scopes.push(Vec::new());
         let else_value = if arms_owned {
             self.lower_expr_for_owned_value(else_expr, Some(&result_ty))
         } else {
@@ -26642,6 +26647,7 @@ impl<'a> Lowerer<'a> {
             target: result.clone(),
             value: Rvalue::Use(else_value),
         });
+        self.end_innermost_loan_scope();
         self.terminate(Terminator::Goto(self.label(join_block)));
 
         self.switch_to(join_block);
