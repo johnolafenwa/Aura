@@ -1,0 +1,7 @@
+# A function reads a constant its own module imported.
+from constant_import_support.tests import is_largest
+
+
+def main():
+    print(is_largest(9))
+    print(is_largest(8))

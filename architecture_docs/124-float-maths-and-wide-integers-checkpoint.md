@@ -8,7 +8,7 @@ Six causes of slow programs and slow builds from the Rust comparison suite.
 | 128-bit arithmetic made boxes | Two words, boxes at runtime borders | [ADR-0410](decisions/0410-hosted-wide-integers.md) |
 | Index checks were asked with every float | Float definitions on demand | [ADR-0411](decisions/0411-checks-without-unread-floats.md) |
 | A loop that wrote `a[i][j]` forgot the lengths of the rows | Each write says which lengths it keeps | [ADR-0416](decisions/0416-lengths-kept-by-element-writes.md) |
-| A loop found the same rows of a nested list in every pass, and a read through a row view copied the row | The rows are found once before the loop, which runs on them as flat lists | [ADR-0417](decisions/0417-rows-found-once-before-a-loop.md) |
+| A loop found the same rows of a nested list in every pass, and a read through a row view copied the row | The rows are found once before the loop, which runs on them as flat lists | [ADR-0419](decisions/0419-rows-found-once-before-a-loop.md) |
 | A loop asked the runtime for a constant in each pass | One read where the function begins | below |
 
 ## Where the Code Is

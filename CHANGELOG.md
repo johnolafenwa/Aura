@@ -11,6 +11,15 @@ in this file.
   object in a field, inserts into a dictionary field, and reads and writes
   such as `contacts[c].points[k].x += 1` no longer copy. Loops over them
   that took quadratic time take linear time.
+- `aura build` accepts more programs that `aura check` accepted and it
+  refused: `try` and early exits inside `match` arms and loops with open
+  views, `match mut` on a field of a `mut` parameter or beside other uses of
+  its list, calls that lend one element and read another, module constants
+  read through an import, and an optional tested twice.
+- `aura check` reports the programs of this kind that are errors: a `match
+  mut` arm that uses the list element it matched, a changed element inside
+  another element beside a view of the same list, and a view selected with an
+  index of the wrong type.
 - Tuples of numbers and booleans are kept unboxed in lists, class fields,
   parameters and returns, as copy classes are.
 - `sort` with `key=` or `compare=`, trait methods on a list of several classes,
@@ -92,6 +101,9 @@ in this file.
 - Fixed: a built program that only read a module constant could stop with
   "a module constant cannot change", or read freed memory, when it looped
   over a list inside the constant.
+- Fixed: a `for` loop over a `Range` held in a variable, a parameter or a field
+  leaves it as it was. Built programs used the range up, so a second loop over
+  it ran zero times. `aura run` was right.
 - `aura build --dev` builds a program for quick rebuilds. It keeps compiled
   code in Aura's cache, so a build after an edit compiles only what changed:
   the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s

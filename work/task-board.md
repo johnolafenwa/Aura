@@ -2,6 +2,14 @@
 
 Last updated: 2026-12-31
 
+## Programs that check but do not build (in review)
+
+- Target: `aura build` accepts every program `aura check` accepts.
+- Done: ADR-0417 and ADR-0418, six defects from the Rust comparison suite,
+  the ones generated programs found, and a CI step that builds six seeds.
+  [Work note](2026-12-31-check-but-not-build.md)
+- Remaining: CI on the PR, which joins the combined speed work.
+
 ## Tuples, sorting and trait calls (in review)
 
 - Target: tuples of numbers cost the same as copy classes. Sorts, trait calls
@@ -10,6 +18,15 @@ Last updated: 2026-12-31
   lists of functions that grow.
   [Work note](2026-12-31-tuples-sorting-trait-calls.md)
 - Remaining: CI on the PR, which lands after the 0.20 native performance work.
+
+## Enums, unions and heaps of classes (in review)
+
+- Target: matching an enum or a union, and a `Heap` of classes, cost no copy
+  of what they hold.
+- Done: ADR-0400 to ADR-0402, checkpoint 120, payloads used in their boxes,
+  layouts for generic and self-holding classes, and four enum defects.
+  [Work note](2026-12-31-enums-and-heaps.md)
+- Remaining: CI on the combined speed PR.
 
 ## Objects inside objects (in review)
 
@@ -78,7 +95,7 @@ Last updated: 2026-12-31
   constants read once for a loop, and checks proved without the floats they
   do not read. A loop that writes `a[i][j]` keeps the lengths of the rows.
   Loops find each row of a nested list once.
-  ADR-0409 to ADR-0411, ADR-0416, and ADR-0417, checkpoint 124.
+  ADR-0409 to ADR-0411, ADR-0416, and ADR-0419, checkpoint 124.
   [Work note](2026-12-31-float-maths-and-wide-integers.md)
 - Remaining: one PR with the other speed fixes of the suite. The wrapping and saturating methods of the 128-bit
   types still use boxes.

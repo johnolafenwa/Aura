@@ -54,7 +54,7 @@ slow builds. This work fixes four of them for every program.
 ## Follow-Up: Rows Of Nested Lists
 
 - Cause of the slow `lu_solve`: each pass of the inner loop found both rows again,
-  and the loop was not vectorized (ADR-0417).
+  and the loop was not vectorized (ADR-0419).
 - Suite, medium size, one machine: `lu_solve` 3,760 ms before, 417 ms after, ordinary
   Rust 387 ms, expert Rust 95 ms. `rayon_life` 104 ms before, 80 ms after (small size).
 - A loop over two row views of 1,000 elements, 300 million passes: 0.14 s. Before, 3

@@ -20,7 +20,9 @@ use callables::{
     default_argument_references_param, function_type_mismatch_message, required_ordered_arg,
     same_callable_contracts, ClosureArgumentPolicy, LambdaTypingRequest,
 };
-pub(crate) use loans::{synthetic_returned_view_decl, SYNTHETIC_CALLABLE_DECL};
+pub(crate) use loans::{
+    loop_ends_view_before_body, synthetic_returned_view_decl, SYNTHETIC_CALLABLE_DECL,
+};
 pub(crate) use types::closure_call_kind_for;
 mod display;
 pub(crate) mod fixed_arrays;
@@ -5583,6 +5585,7 @@ impl<'a> FunctionChecker<'a> {
                         view.span,
                         locals,
                     )?;
+                    self.check_viewed_selection(view_source, locals)?;
                     let last_use = body
                         .iter()
                         .skip(stmt_index + 1)
@@ -8299,7 +8302,30 @@ impl<'a> FunctionChecker<'a> {
         locals: &mut HashMap<String, LocalBinding>,
         hint: Option<&Type>,
     ) -> Result<Type> {
+        // The hint types a literal; it is no requirement. In `[0] *
+        // box.size()` and `gap * count()` the operands have different types,
+        // so a call that gives another type than the hint keeps its own, and
+        // the operator decides whether the two go together.
+        let is_leaf = matches!(
+            operand.kind,
+            ExprKind::Name(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::String(_)
+        );
+        let before = (hint.is_some() && !is_leaf).then(|| locals.clone());
         match self.type_of_expr_hint(operand, locals, hint) {
+            Err(error)
+                if before.is_some()
+                    && error.message.starts_with(callables::RESULT_MISMATCH)
+                    && hint.is_some_and(|hint| {
+                        error.message.ends_with(&format!("found `{hint}`"))
+                    }) =>
+            {
+                let mut unhinted = before.expect("checked above");
+                let Ok(ty) = self.type_of_expr_hint(operand, &mut unhinted, None) else {
+                    return Err(error);
+                };
+                *locals = unhinted;
+                Ok(ty)
+            }
             Err(error)
                 if matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
                     && error.code == "AU2010"
@@ -8320,6 +8346,22 @@ impl<'a> FunctionChecker<'a> {
                 .with_help("compare a direct member value, or select the member with a type pattern first"))
             }
             other => other,
+        }
+    }
+
+    /// Checks the index or key that selects the element a `view` lends, as
+    /// a read of the element does. The place of a view names only which
+    /// collection it selects from.
+    fn check_viewed_selection(
+        &self,
+        source: &Expr,
+        locals: &mut HashMap<String, LocalBinding>,
+    ) -> Result<()> {
+        match &source.kind {
+            ExprKind::Group(inner) => self.check_viewed_selection(inner, locals),
+            ExprKind::Member { object, .. } => self.check_viewed_selection(object, locals),
+            ExprKind::Index { .. } => self.type_of_member_object_expr(source, locals).map(|_| ()),
+            _ => Ok(()),
         }
     }
 
@@ -9274,6 +9316,11 @@ impl<'a> FunctionChecker<'a> {
                         ));
                     }
                     self.ensure_pattern_binding_not_stale(name, expr.span, binding)?;
+                    self.ensure_matched_place_not_read(
+                        &PlacePath::root(name.clone()),
+                        expr.span,
+                        locals,
+                    )?;
                     self.ensure_place_readable(
                         &PlacePath::root(name.clone()),
                         binding.view.as_ref().map(|_| name.as_str()),
@@ -10503,6 +10550,7 @@ impl<'a> FunctionChecker<'a> {
                         .get(&path.root)
                         .and_then(|binding| binding.view.as_ref())
                         .map(|_| path.root.as_str());
+                    self.ensure_matched_place_not_read(&path, expr.span, locals)?;
                     self.ensure_place_readable(&path, through_view, expr.span, locals)?;
                 }
                 if let Some((module_path, function_name)) = self.qualified_module_item(expr) {
@@ -10858,6 +10906,11 @@ impl<'a> FunctionChecker<'a> {
                 // A span element is an element of the base list.
                 let object_ty = span_as_list_type(object_ty);
                 if let Some(path) = &element_path {
+                    // `rows[0].name` reads one field, checked where it is
+                    // named, not the element.
+                    if self.index_place_read.get() != Some(expr.span) {
+                        self.ensure_matched_place_not_read(path, expr.span, locals)?;
+                    }
                     if vec_element_type(&object_ty).is_some()
                         || map_key_value_types(&object_ty).is_some()
                     {

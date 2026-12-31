@@ -1,0 +1,32 @@
+# A view that only makes the value a loop walks ends before the loop's body.
+class Leaf:
+    n: int64
+
+
+class Node:
+    by: dict[str, Leaf]
+    leaves: list[Leaf]
+    seen: int64
+
+
+def walk(node: mut Node):
+    view mut held = node
+    for key, leaf in held.by.items():
+        node.seen += leaf.n
+        print(key)
+    view again = node
+    for leaf in again.by.values():
+        node.seen += leaf.n
+    view third = node
+    for index, key in enumerate(third.by.keys()):
+        node.seen += index
+        print(key)
+    view last = node
+    for n in [leaf.n for leaf in last.leaves]:
+        node.seen += n
+
+
+def main():
+    mut node = Node(by={"a": Leaf(n=1), "b": Leaf(n=2)}, leaves=[Leaf(n=10)], seen=0)
+    walk(node)
+    print(node.seen)
