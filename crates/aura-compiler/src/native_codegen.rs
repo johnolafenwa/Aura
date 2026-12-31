@@ -173,6 +173,11 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
     peeled_loops::peel_short_loops(&mut module);
     index_choices::forward(&mut module);
     caller_chains::delay_integer_captures(&mut module);
+    // These lends need the hosted runtime's boxes.
+    if crate::freestanding_mode::freestanding_check_target().is_none() {
+        nested_reads::borrow_nested_reads(&mut module);
+        inline_lends::lend_inline_objects(&mut module);
+    }
     Ok(module)
 }
 
@@ -2923,6 +2928,7 @@ impl<'a> NativeCodegen<'a> {
                 && !lent_places.contains(place)
                 && !element_lend_temps.contains(place)
                 && !field_lend_temps.contains(place)
+                && !inline_lends::is_inline_lend_temp(place)
         };
         let borrowed_params = function
             .params
@@ -3120,6 +3126,7 @@ impl<'a> NativeCodegen<'a> {
                 || lent_element_reads.payloads.contains_key(local)
                 || element_lend_temps.contains(local)
                 || field_lend_temps.contains(local)
+                || inline_lends::is_inline_lend_temp(local)
         });
         let mut lent_elements = HashMap::new();
         let mut lent_names = lent_element_reads
@@ -3750,6 +3757,15 @@ impl<'a> NativeCodegen<'a> {
             builder.def_var(variable, zero);
             (plan, variable)
         });
+        let mut inline_lend_boxes = HashMap::new();
+        for temps in inline_lends::inline_lend_groups(function) {
+            let variable = Var(variable_index as u32);
+            variable_index += 1;
+            builder.declare_var(variable, types::I64);
+            let zero = builder.iconst(types::I64, 0);
+            builder.def_var(variable, zero);
+            inline_lend_boxes.extend(temps.into_iter().map(|temp| (temp, variable)));
+        }
         let mut compiler = FunctionCompiler {
             debugged,
             dev: self.dev,
@@ -3971,6 +3987,8 @@ impl<'a> NativeCodegen<'a> {
             list_snapshots,
             row_views,
             spare_lists,
+            inline_lend_boxes,
+            inline_lends: HashMap::new(),
             scalar_stacks: HashMap::new(),
             private_lists: HashMap::new(),
             private_rows: private_rows::Rows::default(),
@@ -4055,6 +4073,7 @@ impl<'a> NativeCodegen<'a> {
                 || compiler.lent_elements.contains_key(local)
                 || compiler.element_lend_temps.contains(local)
                 || compiler.field_lend_temps.contains(local)
+                || compiler.inline_lend_boxes.contains_key(local)
                 || compiler.key_loops.contains_key(list)
                 // A walk of a dict's entries reads the element as a box,
                 // so no element words come from a list.
@@ -5641,6 +5660,12 @@ struct FunctionCompiler<'a> {
     /// their type, and the variable that holds the kept box or 0 (see
     /// `native_codegen_spare_lists`).
     spare_lists: Option<(spare_lists::SpareListPlan, Var)>,
+    /// The temporaries that lend an object held inline in another, each
+    /// with the variable that keeps its box between lends (see
+    /// `native_codegen_inline_lends`).
+    inline_lend_boxes: HashMap<String, Var>,
+    /// The inline lends in progress, by their temporaries.
+    inline_lends: HashMap<String, inline_lends::InlineLend>,
     /// Confined int64 stacks whose only mutations are push and pop.
     scalar_stacks: HashMap<String, stacks::Stack>,
     private_lists: HashMap<String, private_lists::Fixed>,
@@ -8320,7 +8345,8 @@ impl<'a> FunctionCompiler<'a> {
                 temp,
                 mutable,
             } => {
-                if !self.lend_class_field(place, temp, *mutable)?
+                if !self.lend_inline_object(place, temp, *mutable)?
+                    && !self.lend_class_field(place, temp, *mutable)?
                     && !self.lend_native_element(place, temp, *mutable)?
                 {
                     self.lent_temps.insert(temp.clone(), *mutable);
@@ -8332,7 +8358,8 @@ impl<'a> FunctionCompiler<'a> {
                 temp,
                 mutable,
             } => {
-                if !self.end_native_record_lend(place, temp, *mutable)?
+                if !self.end_inline_object_lend(place, temp, *mutable)?
+                    && !self.end_native_record_lend(place, temp, *mutable)?
                     && !self.end_class_field_lend(place, temp, *mutable)?
                 {
                     self.end_lend_on_runtime_path(place, temp, *mutable)?;
@@ -8553,6 +8580,7 @@ impl<'a> FunctionCompiler<'a> {
                     }
                 }
                 self.view_places.insert(loan.clone(), source);
+                self.begin_native_field_loan(loan, parent, projection)?;
             }
             Instruction::ReadLoan { target, loan } => {
                 self.mark_emptied_store_root(target);
@@ -9237,6 +9265,7 @@ impl<'a> FunctionCompiler<'a> {
         }
         self.release_boxed_copy_roots()?;
         self.release_spare_list();
+        self.release_inline_lend_boxes();
         self.release_made_str_slots();
         if let Some(framed) = self.deferred_frame {
             let pushed = self.builder.use_var(framed);
@@ -20183,7 +20212,14 @@ impl<'a> FunctionCompiler<'a> {
         for place in places {
             resolved.push(match place {
                 Some(place) => {
-                    let resolved = self.resolve_view_place(place)?;
+                    // The sinks of an object lent from a field follow the
+                    // field.
+                    let place = self
+                        .inline_lends
+                        .get(place)
+                        .map_or(place, |lend| &lend.place)
+                        .clone();
+                    let resolved = self.resolve_view_place(&place)?;
                     any |= resolved
                         .alternatives
                         .iter()
@@ -21700,46 +21736,21 @@ impl<'a> FunctionCompiler<'a> {
                     ),
                     other => (other.clone(), direct_type_to_type(other)),
                 };
-                if object.ty == DirectType::Scalar(ScalarKind::Int64)
-                    && matches!(
-                        op,
-                        ScalarOp::WrappingAdd
-                            | ScalarOp::WrappingSub
-                            | ScalarOp::WrappingMul
-                            | ScalarOp::SaturatingAdd
-                            | ScalarOp::SaturatingSub
-                            | ScalarOp::SaturatingMul
-                    )
+                if let Some(kind) = object
+                    .ty
+                    .scalar_kind()
+                    .filter(|kind| kind.integer_bits().is_some())
                 {
                     let rhs = self.load_operand_for_target(&argument.value, &target)?;
                     let rhs = self.coerce_value(rhs, &target)?.values[0];
-                    let lhs = object.values[0];
-                    let value = match op {
-                        ScalarOp::WrappingAdd => self.builder.iadd(lhs, rhs),
-                        ScalarOp::WrappingSub => self.builder.isub(lhs, rhs),
-                        ScalarOp::WrappingMul => self.builder.imul(lhs, rhs),
-                        _ => {
-                            let (result, overflow) = match op {
-                                ScalarOp::SaturatingAdd => self.builder.sadd_overflow(lhs, rhs),
-                                ScalarOp::SaturatingSub => self.builder.ssub_overflow(lhs, rhs),
-                                _ => self.builder.smul_overflow(lhs, rhs),
-                            };
-                            let sign = if op == ScalarOp::SaturatingMul {
-                                self.builder.bxor(lhs, rhs)
-                            } else {
-                                lhs
-                            };
-                            let negative = self.builder.icmp_imm(IntCC::SignedLessThan, sign, 0);
-                            let min = self.builder.iconst(types::I64, i64::MIN);
-                            let max = self.builder.iconst(types::I64, i64::MAX);
-                            let limit = self.builder.select(negative, min, max);
-                            self.builder.select(overflow, limit, result)
-                        }
-                    };
-                    return Ok(ValueRef {
-                        values: vec![value],
-                        ty: target,
-                    });
+                    if let Some(value) =
+                        self.compile_width_operation(kind, op, object.values[0], rhs)?
+                    {
+                        return Ok(ValueRef {
+                            values: vec![value],
+                            ty: target,
+                        });
+                    }
                 }
                 let left = self.ensure_opaque(object)?;
                 let right = self.load_operand_as_opaque_direct(&argument.value, &target)?;
@@ -28294,10 +28305,14 @@ mod joins;
 
 #[path = "native_codegen_byte_search.rs"]
 mod byte_search;
+#[path = "native_codegen_inline_lends.rs"]
+mod inline_lends;
 #[path = "native_codegen_json_walks.rs"]
 mod json_walks;
 #[path = "native_codegen_modular.rs"]
 mod modular;
+#[path = "native_codegen_nested_reads.rs"]
+mod nested_reads;
 #[path = "native_codegen_private_lists.rs"]
 mod private_lists;
 #[path = "native_codegen_private_rows.rs"]
@@ -28314,6 +28329,7 @@ mod result_slots;
 mod series;
 #[path = "native_codegen_sorted.rs"]
 mod sorted;
+
 #[path = "native_codegen_spare_lists.rs"]
 mod spare_lists;
 #[path = "native_codegen_split_loops.rs"]
@@ -28446,6 +28462,9 @@ mod frozen;
 
 #[path = "native_integer_bits.rs"]
 mod integer_bits;
+
+#[path = "native_codegen_width_ops.rs"]
+mod width_ops;
 
 #[path = "native_freestanding_i128.rs"]
 pub(crate) mod wide_numbers;

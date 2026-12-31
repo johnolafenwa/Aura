@@ -15,7 +15,8 @@ use crate::integer::{IntegerKind, IntegerValue};
 use crate::list_elements::ListElements;
 use crate::native_runtime::{
     aura_direct_element_path_load, aura_direct_element_path_store, aura_direct_instance_copy_field,
-    aura_direct_instance_get_field, aura_direct_instance_new_typed,
+    aura_direct_instance_end_inline, aura_direct_instance_get_field,
+    aura_direct_instance_lend_inline, aura_direct_instance_new_typed,
     aura_direct_instance_new_typed_boxes, aura_direct_instance_put_field,
     aura_direct_instance_read_plain, aura_direct_instance_restore_field,
     aura_direct_instance_set_field, aura_direct_instance_set_field_owned,
@@ -1831,4 +1832,153 @@ fn deep_instances_copy_and_drop_without_recursion() {
         .expect("the thread starts")
         .join()
         .expect("neither walk overflows the stack");
+}
+
+/// The fields of a `Book` as an instance that holds one inline has them,
+/// their address, and the cell of the class.
+fn held_book(prefix: &str, access: u32) -> (TypedFields, *mut u8, &'static ClassLayoutCell) {
+    let held = typed_book(prefix, access);
+    let block = held.data();
+    (held, block, cell_of(layout(prefix, access)))
+}
+
+#[test]
+fn a_lent_instance_reads_and_changes_the_fields_where_they_lie() {
+    in_task(|| {
+        let (held, block, cell) = held_book("LentPlace", FIRST_TEST_ACCESS + 900);
+        // SAFETY: the test holds the fields and reaches them only through
+        // the lent box until the lend ends.
+        unsafe {
+            let lent = aura_direct_instance_lend_inline(cell, block);
+            let header = &*lent;
+            assert_eq!(
+                header.list_access.load(Ordering::Relaxed),
+                FIRST_TEST_ACCESS + 900
+            );
+            assert_eq!(header.list_elements.get(), block as usize);
+            assert_eq!(*(header.list_len.get() as *const usize), block as usize);
+            assert_eq!(field_of(lent, "items"), ints(&[1, 2]));
+            assert_eq!(field_of(lent, "meta"), meta("LentPlace", "m", 1));
+            let title = b"title";
+            aura_direct_instance_set_field_owned(
+                lent,
+                title.as_ptr(),
+                title.len(),
+                boxed_value(text("changed")),
+            );
+            aura_direct_instance_end_inline(cell, block, lent);
+        }
+        assert_eq!(held.get("title").as_deref(), Some(&text("changed")));
+        assert_eq!(held.get("items").as_deref(), Some(&ints(&[1, 2])));
+        assert_eq!(held.data(), block);
+    });
+}
+
+#[test]
+fn a_lent_box_shows_the_next_block_once_its_address_is_stored() {
+    in_task(|| {
+        let (first, block, cell) = held_book("LentNext", FIRST_TEST_ACCESS + 901);
+        let mut second = typed_book("LentNext", FIRST_TEST_ACCESS + 901);
+        second.insert("title", text("second")).unwrap();
+        // SAFETY: as above. The stores are the ones generated code makes to
+        // lend a kept box again.
+        unsafe {
+            let lent = aura_direct_instance_lend_inline(cell, block);
+            assert_eq!(field_of(lent, "title"), text("t"));
+            let header = &*lent;
+            *(header.list_len.get() as *mut usize) = second.data() as usize;
+            header.list_elements.set(second.data() as usize);
+            assert_eq!(field_of(lent, "title"), text("second"));
+            // The box may go after both blocks, and frees neither.
+            drop(first);
+            assert_eq!(second.get("title").as_deref(), Some(&text("second")));
+            drop(second);
+            aura_direct_release_value(lent);
+        }
+    });
+}
+
+#[test]
+fn a_lent_box_another_holder_keeps_gets_fields_of_its_own() {
+    in_task(|| {
+        let (mut held, block, cell) = held_book("LentKept", FIRST_TEST_ACCESS + 902);
+        // SAFETY: as above, with a second reference as a callee that keeps
+        // the object has.
+        unsafe {
+            let lent = aura_direct_instance_lend_inline(cell, block);
+            aura_direct_retain_value(lent);
+            aura_direct_instance_end_inline(cell, block, lent);
+            held.insert("title", text("after")).unwrap();
+            assert_eq!(field_of(lent, "title"), text("t"));
+            assert_eq!(held.get("title").as_deref(), Some(&text("after")));
+            assert_ne!((*lent).list_elements.get(), block as usize);
+            assert_eq!((*lent).list_len.get(), 0);
+            aura_direct_release_value(lent);
+        }
+    });
+}
+
+#[test]
+fn an_instance_a_call_put_in_place_of_the_lent_one_moves_into_the_block() {
+    in_task(|| {
+        let (held, block, cell) = held_book("LentPut", FIRST_TEST_ACCESS + 903);
+        let typed = |title: &str| {
+            let mut fields = typed_book("LentPut", FIRST_TEST_ACCESS + 903);
+            fields.insert("title", text(title)).unwrap();
+            instance("LentPutBook", InstanceFields::Typed(fields))
+        };
+        let mapped = |title: &str| {
+            let mut fields = book_fields("LentPut");
+            fields.insert("title".to_string(), text(title));
+            instance("LentPutBook", fields.into())
+        };
+        // SAFETY: as above. The call released the lent box and hands back
+        // one of its own.
+        unsafe {
+            for value in [typed("typed"), mapped("mapped")] {
+                let Value::Instance(new) = &value else {
+                    unreachable!("the test makes instances")
+                };
+                let title = new.fields.get("title").unwrap().into_owned();
+                aura_direct_release_value(aura_direct_instance_lend_inline(cell, block));
+                aura_direct_instance_end_inline(cell, block, boxed_value(value));
+                assert_eq!(held.get("title").as_deref(), Some(&title));
+                assert_eq!(held.data(), block);
+            }
+            // One something else still holds is copied into the block.
+            let shared = boxed_value(typed("shared"));
+            aura_direct_retain_value(shared);
+            aura_direct_instance_end_inline(cell, block, shared);
+            assert_eq!(held.get("title").as_deref(), Some(&text("shared")));
+            assert_eq!(field_of(shared, "title"), text("shared"));
+            aura_direct_release_value(shared);
+        }
+    });
+}
+
+#[test]
+fn a_lend_reports_what_it_cannot_put_in_place() {
+    let message = runtime_failure(|| {
+        let (_held, block, cell) = held_book("LentWrong", FIRST_TEST_ACCESS + 904);
+        // SAFETY: as above.
+        unsafe { aura_direct_instance_end_inline(cell, block, boxed_value(int64(1))) };
+    });
+    assert!(
+        message.contains("does not fit a field of type `LentWrongBook`"),
+        "{message}"
+    );
+    for null_box in [false, true] {
+        let message = runtime_failure(move || {
+            let (_held, block, cell) = held_book("LentWrong", FIRST_TEST_ACCESS + 904);
+            // SAFETY: a null pointer is refused before anything is read.
+            unsafe {
+                if null_box {
+                    aura_direct_instance_end_inline(cell, block, std::ptr::null_mut());
+                } else {
+                    aura_direct_instance_lend_inline(cell, std::ptr::null_mut());
+                }
+            }
+        });
+        assert!(message.contains("null field value"), "{message}");
+    }
 }

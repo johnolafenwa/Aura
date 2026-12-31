@@ -556,6 +556,8 @@ runtime_functions! {
     EnumNewTypedBoxes => ("aura_direct_enum_new_typed_boxes", [I64, I64, I64, I64], Some(I64)),
     InstancePutField => ("aura_direct_instance_put_field", [I64, I64], None),
     InstanceRestoreField => ("aura_direct_instance_restore_field", [I64, I64], None),
+    InstanceLendInline => ("aura_direct_instance_lend_inline", [I64, I64], Some(I64)),
+    InstanceEndInline => ("aura_direct_instance_end_inline", [I64, I64, I64], None),
     InstanceCopyField => ("aura_direct_instance_copy_field", [I64], Some(I64)),
     OwnLentPayload => ("aura_direct_own_lent_payload", [I64, I64], Some(I64)),
     SharePayload => ("aura_direct_share_payload", [I64, I64], Some(I64)),

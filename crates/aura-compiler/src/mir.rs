@@ -264,10 +264,45 @@ fn is_float_literal_expr(expr: &Expr) -> bool {
     }
 }
 
+/// Whether `expr` is arithmetic on numeric literals alone, such as
+/// `(1.0 - 0.75)`. In a context that gives it a type, the checker gives its
+/// literals that type.
+fn is_literal_arithmetic_expr(expr: &Expr) -> bool {
+    fn literals(expr: &Expr) -> bool {
+        is_integer_literal_expr(expr)
+            || is_float_literal_expr(expr)
+            || is_literal_arithmetic_expr(expr)
+    }
+    match &expr.kind {
+        ExprKind::Group(inner)
+        | ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => is_literal_arithmetic_expr(inner),
+        ExprKind::Binary {
+            op:
+                BinaryOp::Add
+                | BinaryOp::Sub
+                | BinaryOp::Mul
+                | BinaryOp::Div
+                | BinaryOp::FloorDiv
+                | BinaryOp::Mod,
+            left,
+            right,
+        } => literals(left) && literals(right),
+        _ => false,
+    }
+}
+
+fn is_numeric_type(ty: &Type) -> bool {
+    is_float_type(ty) || crate::sema::integer_type_bounds(ty).is_some()
+}
+
 fn sibling_literal_expected<'a>(expr: &Expr, sibling_ty: &'a Type) -> Option<&'a Type> {
     if (is_integer_literal_expr(expr)
         && (is_float_type(sibling_ty) || crate::sema::integer_type_bounds(sibling_ty).is_some()))
         || (is_float_literal_expr(expr) && is_float_type(sibling_ty))
+        || (is_literal_arithmetic_expr(expr) && is_numeric_type(sibling_ty))
     {
         Some(sibling_ty)
     } else {
@@ -463,6 +498,10 @@ fn adjusted_binary_operand_types(
         } else if is_integer_literal_expr(left_expr) || is_float_literal_expr(left_expr) {
             left_ty = right_ty.clone();
         } else if is_integer_literal_expr(right_expr) || is_float_literal_expr(right_expr) {
+            right_ty = left_ty.clone();
+        } else if is_literal_arithmetic_expr(left_expr) && is_numeric_type(&right_ty) {
+            left_ty = right_ty.clone();
+        } else if is_literal_arithmetic_expr(right_expr) && is_numeric_type(&left_ty) {
             right_ty = left_ty.clone();
         }
     }
@@ -7052,9 +7091,10 @@ fn validate_new_loan_overlap(
 
 /// The overlap-rule footprint of an element or entry loan of `collection`: a
 /// literal selector names one slot as a bracketed segment no place can
-/// spell, a place selector names the whole collection.
-fn element_loan_footprint(collection: &str, selector: &Operand) -> String {
-    match selector {
+/// spell, and the loan's place inside that slot follows it, so two fields of
+/// one element are apart. A place selector names the whole collection.
+fn element_loan_footprint(collection: &str, selector: &Operand, projection: &str) -> String {
+    let slot = match selector {
         Operand::Int(value) => format!("{collection}.[sel:i:{value}]"),
         Operand::Bool(value) => format!("{collection}.[sel:b:{value}]"),
         Operand::String(value) => {
@@ -7064,7 +7104,12 @@ fn element_loan_footprint(collection: &str, selector: &Operand) -> String {
                 .collect::<String>();
             format!("{collection}.[sel:s:{hex}]")
         }
-        _ => collection.to_string(),
+        _ => return collection.to_string(),
+    };
+    if projection.is_empty() {
+        slot
+    } else {
+        format!("{slot}.{projection}")
     }
 }
 
@@ -8958,7 +9003,7 @@ fn validate_loan_instruction(
             // conflicts); its footprint for the overlap rule is the one
             // selected slot when the selector is a literal.
             let sources = vec![source.clone()];
-            let footprints = vec![element_loan_footprint(source, selector)];
+            let footprints = vec![element_loan_footprint(source, selector, projection)];
             let typed_sources =
                 with_element_step(validated_typed_sources(source, &state.loans), projection);
             context.validate_element_loan_type(function, loan, source, projection)?;
@@ -9043,7 +9088,7 @@ fn validate_loan_instruction(
                 .as_deref()
                 .unwrap_or(&parent_loan.sources)
                 .iter()
-                .map(|footprint| element_loan_footprint(footprint, selector))
+                .map(|footprint| element_loan_footprint(footprint, selector, projection))
                 .collect::<Vec<_>>();
             let expanded_path_bytes = sources.iter().map(String::len).sum::<usize>();
             budget.reserve(function, loan, expanded_path_bytes)?;
@@ -10862,6 +10907,15 @@ fn element_target_root(target: &Expr) -> Option<&str> {
             element_target_root(object)
         }
         _ => None,
+    }
+}
+
+/// How many elements the place `target` names selects on the way to it.
+fn element_target_selections(target: &Expr) -> usize {
+    match &target.kind {
+        ExprKind::Member { object, .. } => element_target_selections(object),
+        ExprKind::Index { object, .. } => 1 + element_target_selections(object),
+        _ => 0,
     }
 }
 
@@ -16675,6 +16729,10 @@ impl<'a> Lowerer<'a> {
             }
         }
 
+        if let Some(split) = self.split_nested_element_assign(assign) {
+            self.lower_assign(&split);
+            return;
+        }
         if let Some((collection, selector, projection, span, target_expr)) =
             self.element_assign_target(&assign.target, assign.span)
         {
@@ -17093,6 +17151,120 @@ impl<'a> Lowerer<'a> {
             span,
         };
         Some((collection, selector, projection, index_span, target_expr))
+    }
+
+    /// `a[i].b[j].f = v` where `v` reads `a`: the write goes through a loan
+    /// of `a[i].b` that a nested loan selects from, and `v` could not read
+    /// `a` while either lives. So the selectors, then the current value of a
+    /// compound assignment, then `v` are lowered here, in that order, and
+    /// the statement left to lower names what they gave. A target inside a
+    /// view, as `item.b[j].f` is for `item in mut a`, is one of these too.
+    /// `None` for any other assignment.
+    fn split_nested_element_assign(&mut self, assign: &AssignStmt) -> Option<AssignStmt> {
+        let AssignTarget::Member { object, field } = &assign.target else {
+            return None;
+        };
+        let root = element_target_root(object)?;
+        let selections = element_target_selections(object);
+        let in_view = self
+            .view_sources
+            .contains_key(&self.render_local_name(root));
+        if selections + usize::from(in_view) < 2
+            || selections == 0
+            || !crate::sema::expr_references_name(&assign.value, root)
+        {
+            return None;
+        }
+        let object = Box::new(self.hold_target_selectors(object));
+        let place = Expr {
+            kind: ExprKind::Member {
+                object: object.clone(),
+                field: field.clone(),
+            },
+            span: assign.span,
+        };
+        let ty = self.infer_expr_type(&place);
+        let hold = |lowerer: &mut Self, expr: &Expr, ty: Option<&Type>| {
+            let held = match ty.cloned() {
+                Some(ty) => lowerer.new_typed_temp(ty),
+                None => lowerer.new_temp(),
+            };
+            let lent = lowerer.contextual_element_loans.clone();
+            let value = lowerer.lower_expr_for_owned_value(expr, ty);
+            lowerer.emit(Instruction::Assign {
+                target: held.clone(),
+                value: Rvalue::Use(value),
+            });
+            // The value is held, so what it was read through can end.
+            lowerer.end_contextual_element_loans_since(&lent);
+            Expr {
+                kind: ExprKind::Name(held),
+                span: expr.span,
+            }
+        };
+        let value = match assign.op {
+            Some(op) => {
+                let current = hold(self, &place, ty.as_ref());
+                let value_ty = self.infer_expr_type(&assign.value);
+                let right = hold(self, &assign.value, value_ty.as_ref());
+                Expr {
+                    kind: ExprKind::Binary {
+                        op,
+                        left: Box::new(current),
+                        right: Box::new(right),
+                    },
+                    span: assign.span,
+                }
+            }
+            None => hold(self, &assign.value, ty.as_ref()),
+        };
+        Some(AssignStmt {
+            target: AssignTarget::Member {
+                object,
+                field: field.clone(),
+            },
+            op: None,
+            value,
+            ..assign.clone()
+        })
+    }
+
+    /// `target` with each scalar selector evaluated into a temporary.
+    fn hold_target_selectors(&mut self, target: &Expr) -> Expr {
+        let kind = match &target.kind {
+            ExprKind::Member { object, field } => ExprKind::Member {
+                object: Box::new(self.hold_target_selectors(object)),
+                field: field.clone(),
+            },
+            ExprKind::Index { object, index } => {
+                let object = Box::new(self.hold_target_selectors(object));
+                let ty = self.infer_expr_type(index);
+                let held = match (&index.kind, ty) {
+                    (ExprKind::Int(_) | ExprKind::String(_), _) | (_, None) => (**index).clone(),
+                    (_, Some(ty)) => {
+                        let held = self.new_typed_temp(ty.clone());
+                        let value = self.lower_expr_for_owned_value(index, Some(&ty));
+                        self.emit(Instruction::Assign {
+                            target: held.clone(),
+                            value: Rvalue::Use(value),
+                        });
+                        Expr {
+                            kind: ExprKind::Name(held),
+                            span: index.span,
+                        }
+                    }
+                };
+                ExprKind::Index {
+                    object,
+                    index: Box::new(held),
+                }
+            }
+            kind => kind.clone(),
+        };
+        Expr {
+            kind,
+            span: target.span,
+        }
     }
 
     /// Writes through a mutable element loan that lives for the statement:
@@ -20868,7 +21040,11 @@ impl<'a> Lowerer<'a> {
         } else if let Some(range_args) = counted_range_args(for_stmt, iterable_ty.as_ref()) {
             // A loop over a `range(...)` call counts on int64 locals; no Range
             // value is ever built.
+            // The endpoints are read once, so what they borrow, such as the
+            // list in `range(rows[0].cells.len())`, is free in the body.
+            self.loan_scopes.push(Vec::new());
             counted_range = Some(self.lower_counted_range_endpoints(range_args));
+            self.end_innermost_loan_scope();
             Operand::Unit
         } else if for_stmt.borrow_mode == Some(ReceiverKind::Value) {
             let source = self.lower_expr_for_owned_value(&for_stmt.iterable, iterable_ty.as_ref());
@@ -25109,6 +25285,26 @@ impl<'a> Lowerer<'a> {
                 }
                 self.lower_expr(expr)
             }
+            // Arithmetic on literals takes the context's type literal by
+            // literal, as the checker typed it.
+            ExprKind::Binary { op, left, right }
+                if expected.is_some_and(is_numeric_type) && is_literal_arithmetic_expr(expr) =>
+            {
+                let left = self.lower_expr_with_expected(left, expected);
+                let right = self.lower_expr_with_expected(right, expected);
+                let temp = self.new_typed_temp(expected.expect("the guard checked it").clone());
+                self.emit(Instruction::Assign {
+                    target: temp.clone(),
+                    value: Rvalue::Binary {
+                        op: *op,
+                        left,
+                        right,
+                        span: expr.span,
+                        trap: ArithmeticTrap::None,
+                    },
+                });
+                Operand::Place(temp)
+            }
             // A float literal in a `float32` context is rounded where it is
             // written, so `aura run` stores the value native code stores.
             ExprKind::Float(value) if expected.is_some_and(is_float32_type) => {
@@ -26683,7 +26879,10 @@ impl<'a> Lowerer<'a> {
             });
         }
 
+        // Only the arm that runs borrows its elements, so each arm ends its
+        // own loans once its value is stored.
         self.switch_to(then_block);
+        self.loan_scopes.push(Vec::new());
         let then_value = if arms_owned {
             self.lower_expr_for_owned_value(then_expr, Some(&result_ty))
         } else {
@@ -26693,9 +26892,11 @@ impl<'a> Lowerer<'a> {
             target: result.clone(),
             value: Rvalue::Use(then_value),
         });
+        self.end_innermost_loan_scope();
         self.terminate(Terminator::Goto(self.label(join_block)));
 
         self.switch_to(else_block);
+        self.loan_scopes.push(Vec::new());
         let else_value = if arms_owned {
             self.lower_expr_for_owned_value(else_expr, Some(&result_ty))
         } else {
@@ -26705,6 +26906,7 @@ impl<'a> Lowerer<'a> {
             target: result.clone(),
             value: Rvalue::Use(else_value),
         });
+        self.end_innermost_loan_scope();
         self.terminate(Terminator::Goto(self.label(join_block)));
 
         self.switch_to(join_block);

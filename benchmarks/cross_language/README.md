@@ -1,6 +1,6 @@
 # Cross-language programs
 
-Thirty-four complete programs, each written in Aura, Python, and Rust, that do the
+Thirty-one complete programs, each written in Aura, Python, and Rust, that do the
 same work and print the same summary line. They cover the kinds of software
 people write: databases, servers, a web browser, compilers and interpreters,
 text and data processing, graphics, simulations, and concurrent pipelines.

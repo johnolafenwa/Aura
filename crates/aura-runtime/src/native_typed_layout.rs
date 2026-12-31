@@ -36,6 +36,7 @@ use crate::runtime_value::{
 };
 
 /// The layout of one type, with every layout it reaches.
+#[derive(Clone)]
 pub(crate) struct TypedLayout {
     table: LayoutTable,
     root: LayoutId,
@@ -256,6 +257,13 @@ static PLAIN_LOOKUP: OnceLock<fn(&Value) -> Option<&'static PlainLayout>> = Once
 #[derive(Default)]
 pub(super) struct LayoutRegistry {
     layouts: Vec<(String, &'static (dyn Any + Send + Sync), u32)>,
+}
+
+impl LayoutRegistry {
+    /// Every layout registered so far.
+    pub(super) fn layouts(&self) -> impl Iterator<Item = &'static (dyn Any + Send + Sync)> + '_ {
+        self.layouts.iter().map(|(_, layout, _)| *layout)
+    }
 }
 
 /// The layout of `registry` that `descriptor` describes, which `build`

@@ -4049,7 +4049,15 @@ fn list_view_of(value: &Value) -> (u32, usize, usize, u32, usize) {
         // An instance kept in its class's layout: generated code reads and
         // writes its fields at their offsets in the block.
         Value::Instance(instance) => match instance.fields.typed() {
-            Some(typed) => (typed.layout().access(), typed.data() as usize, 0, 0, 0),
+            // An instance that borrows its block shows where it keeps the
+            // block's address, so generated code can lend it another.
+            Some(typed) => (
+                typed.layout().access(),
+                typed.data() as usize,
+                typed.lent_block_slot(),
+                0,
+                0,
+            ),
             None => EMPTY_VALUE_VIEW,
         },
         // A variant kept in its enum's layout: generated code tests the
@@ -19218,9 +19226,27 @@ fn direct_element_walk_mut<R>(
                 )));
             };
             let len = vector.elements.len();
-            let mut element = normalize_vec_index(index, len)
-                .and_then(|normalized| vector.elements.get_mut(normalized))
+            let position = normalize_vec_index(index, len)
+                .filter(|position| *position < len)
                 .ok_or(DirectElementPathError::OutOfBounds { index, len })?;
+            // A list that keeps its elements unboxed keeps doing so: the
+            // element is edited as a value and stored back. Moving the list
+            // to values here would send every later element loan through
+            // the runtime.
+            if vector.elements.keeps_plain_elements() {
+                let mut element = vector
+                    .elements
+                    .get(position)
+                    .expect("the position is in range")
+                    .into_owned();
+                let result = direct_element_walk_mut(&mut element, rest, selectors, edit)?;
+                vector.elements.replace(position, element);
+                return Ok(result);
+            }
+            let mut element = vector
+                .elements
+                .get_mut(position)
+                .expect("the position is in range");
             direct_element_walk_mut(&mut element, rest, selectors, edit)
         }
         DirectElementPathStep::Key => {
@@ -22179,7 +22205,12 @@ unsafe fn empty_list_field_box(
 /// code, which is never `None`.
 #[inline(always)]
 pub(crate) fn boxed_typed_instance(layout: &'static ClassLayout) -> *mut OpaqueValue {
-    let fields = TypedFields::new(layout);
+    boxed_typed_fields(layout, TypedFields::new(layout))
+}
+
+/// As [`boxed_typed_instance`], for the instance whose fields are `fields`.
+#[inline(always)]
+fn boxed_typed_fields(layout: &'static ClassLayout, fields: TypedFields) -> *mut OpaqueValue {
     let view = (layout.access(), 0, 0, 0, 0);
     debug_assert_ne!(view.0, DirectListAccess::None as u32);
     let tag = layout.type_tag();
@@ -22204,6 +22235,7 @@ pub(crate) fn boxed_typed_instance(layout: &'static ClassLayout) -> *mut OpaqueV
             unreachable!("the box holds the typed instance just written")
         };
         header.list_elements.set(fields.data() as usize);
+        header.list_len.set(fields.lent_block_slot());
         header
             .shape_tag
             .store(std::ptr::from_ref(tag).cast_mut(), Ordering::Relaxed);
@@ -22980,6 +23012,104 @@ pub unsafe extern "C-unwind" fn aura_direct_instance_restore_field(
                 drop(boxed.value_mut());
             }
         }
+    })
+}
+
+/// A new box of the instance the class held inline at `block` is, which
+/// borrows its fields from there: a call takes the box as it takes any
+/// instance's, and reads and changes the fields where they lie.
+///
+/// The box's list view gives the block's address, as any instance's does,
+/// and its length word gives the address of the word where the box itself
+/// keeps that address. Once a lend ends with the box as it was, generated
+/// code may store another block of the class at both and lend it the same
+/// box. The box may outlive the block it last borrowed: nothing reads its
+/// fields then, and freeing it drops none of them.
+///
+/// # Safety
+///
+/// `cell` is one of the cells the program registered as a class layout, and
+/// `block` the bytes of a live instance of it held inline in an instance
+/// confined to this thread, which nothing else reaches before
+/// [`aura_direct_instance_end_inline`] or a lend that ended with the box as
+/// it was.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_instance_lend_inline(
+    cell: *const ClassLayoutCell,
+    block: *mut u8,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller's contract.
+        let layout =
+            unsafe { registered_class_layout(cell) }.unwrap_or_else(|error| runtime_error(error));
+        let Some(block) = NonNull::new(block) else {
+            runtime_error("direct runtime received a null field value");
+        };
+        // SAFETY: the caller's contract.
+        let fields = unsafe { TypedFields::lent(layout, block) };
+        boxed_typed_fields(layout, fields)
+    })
+}
+
+/// Ends a lend [`aura_direct_instance_lend_inline`] began after a call that
+/// did not leave its box as it was, and takes the caller's reference to
+/// `temp`. A box something else still holds gets a block of its own, with a
+/// copy of the fields. A box that no longer borrows `block` holds the
+/// field's new value, which moves there.
+///
+/// # Safety
+///
+/// As for [`aura_direct_instance_lend_inline`], with `temp` a live box the
+/// running task owns a reference to: the lent box, or the one the call put
+/// in its place.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_instance_end_inline(
+    cell: *const ClassLayoutCell,
+    block: *mut u8,
+    temp: *mut OpaqueValue,
+) {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller's contract.
+        let layout =
+            unsafe { registered_class_layout(cell) }.unwrap_or_else(|error| runtime_error(error));
+        // SAFETY: the caller owns a reference, so the box is live.
+        let Some(boxed) = (unsafe { temp.as_ref() }) else {
+            runtime_error("direct runtime received a null field value");
+        };
+        let shared = boxed.ref_count.load(Ordering::Acquire) > 1;
+        // SAFETY: the caller's reference keeps the box live, and only the
+        // block's own fields are reached.
+        let replaced = unsafe {
+            value_mut(temp, |value| {
+                if let Value::Instance(InstanceValue {
+                    fields: InstanceFields::Typed(fields),
+                    ..
+                }) = value
+                {
+                    if fields.is_lent() && fields.data() == block {
+                        if shared {
+                            let copy = fields.clone();
+                            *fields = copy;
+                        }
+                        return None;
+                    }
+                }
+                Some(if shared {
+                    value.clone()
+                } else {
+                    std::mem::replace(value, Value::Unit)
+                })
+            })
+        };
+        if let Some(value) = replaced {
+            // SAFETY: the caller's contract: the block is the holder's, and
+            // its fields are live or moved out.
+            if let Err(error) = unsafe { layout.replace_inline(block, value) } {
+                runtime_error(error);
+            }
+        }
+        // SAFETY: the caller hands its reference over.
+        unsafe { aura_direct_release_value(temp) };
     })
 }
 

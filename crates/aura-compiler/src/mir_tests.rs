@@ -10571,6 +10571,170 @@ fn lowerer_trait_and_member_type_helpers_cover_trait_bounds_and_variants() {
 }
 
 #[test]
+fn regex_split_lengths_only_project_unobserved_pieces() {
+    let program = checked_program(include_str!(
+        "../tests/fixtures/run-pass/regex_split_lengths.au"
+    ));
+    let specialized = |module: &MirModule, caller: &str| {
+        function_callees(module, caller)
+            .iter()
+            .any(|op| matches!(op, CallTarget::Name(name) if name == "regex::__aura_split_lengths"))
+    };
+    let module = lower(&program);
+    assert!(specialized(&module, "lengths"));
+    assert!(!specialized(&module, "contents"));
+    assert!(!specialized(
+        &lower_with_source_locations(&program),
+        "lengths"
+    ));
+    let kept = lower_with_proved_checks(&program, false, |_| Ok::<_, ()>(BTreeSet::new()))
+        .unwrap()
+        .0;
+    assert!(specialized(&kept, "lengths"));
+    crate::native_codegen::emit_host_object(&module).expect("projected lengths emit");
+    let output = crate::run_mir(&module).expect("projected lengths run");
+    assert_eq!(
+        output.stdout,
+        include_str!("../tests/fixtures/run-pass/regex_split_lengths.stdout")
+    );
+    for use_text in [
+        "print(first)",
+        "print(first.byte_len())",
+        "print(parts[0])",
+        "if text.len() > 1:\n        print(parts[0])",
+        "parts[0] = text.clone()",
+    ] {
+        let source = format!("import regex\n\ndef keep(pattern: regex.Regex, text: str):\n    mut parts = pattern.split(text)\n    view first = parts[0]\n    print(first.len())\n    {use_text}\n");
+        let kept = crate::lower_source_to_mir(&source).expect("observable split lowers");
+        assert!(!specialized(&kept, "keep"), "{source}");
+    }
+}
+
+#[test]
+fn regex_offset_loops_keep_checks_and_materialize_observable_matches() {
+    let program = checked_program(include_str!(
+        "../tests/fixtures/run-pass/regex_match_offsets.au"
+    ));
+    let module = lower(&program);
+    let uses = |module: &MirModule, caller: &str, callee_name: &str| {
+        module
+            .functions
+            .iter()
+            .filter(|f| f.name == caller)
+            .flat_map(|f| &f.blocks)
+            .flat_map(|b| &b.instructions)
+            .any(|instruction| {
+                let Instruction::Assign {
+                    value: Rvalue::Call { callee, .. },
+                    ..
+                } = instruction
+                else {
+                    return false;
+                };
+                match callee {
+                    CallTarget::Name(name) => name == callee_name,
+                    CallTarget::Member {
+                        dispatch: Some(MethodDispatch::Static { function }),
+                        ..
+                    } => function == callee_name,
+                    _ => false,
+                }
+            })
+    };
+    assert!(uses(&module, "offsets", "regex::__aura_matches"));
+    assert!(!uses(&module, "offsets", "regex::Regex.matches"));
+    assert!(uses(&module, "main", "regex::Regex.matches"));
+    assert!(uses(
+        &lower_with_source_locations(&program),
+        "offsets",
+        "regex::Regex.matches"
+    ));
+    let kept = lower_with_proved_checks(&program, false, |_| Ok::<_, ()>(BTreeSet::new()))
+        .unwrap()
+        .0;
+    assert!(uses(&kept, "offsets", "regex::__aura_matches"));
+    crate::native_codegen::emit_host_object(&module).expect("optimized loop emits");
+    let output = crate::run_mir(&module).expect("optimized loop runs");
+    assert_eq!(
+        output.stdout,
+        include_str!("../tests/fixtures/run-pass/regex_match_offsets.stdout")
+    );
+}
+
+#[test]
+fn contract_element_loans_end_before_the_body_and_result_move() {
+    let source = r#"
+def make(n: int64) -> list[list[int64]]:
+    ensures result.len() == 0 or result[0].len() == 2
+    if n == 0:
+        return []
+    return [[3, 7]]
+
+def take(rows: own list[list[int64]]) -> list[list[int64]]:
+    requires rows[0].len() == 2
+    ensures result[0].len() == 2
+    return rows
+
+def main():
+    print(make(0))
+    print(make(1))
+    print(take([[3, 7]]))
+"#;
+    let module = crate::lower_source_to_mir(source).unwrap();
+    assert_eq!(
+        crate::run_mir(&module).unwrap().stdout,
+        "[]\n[[3, 7]]\n[[3, 7]]\n"
+    );
+    crate::native_codegen::emit_host_object(&module).expect("balanced loan flow");
+    let failed =
+        crate::lower_source_to_mir(&source.replace("return [[3, 7]]", "return [[3]]")).unwrap();
+    let error = crate::run_mir(&failed).unwrap_err();
+    assert!(error.message.contains("ensures"), "{}", error.message);
+}
+
+#[test]
+fn string_interpolation_keeps_snapshots_across_effects_only() {
+    let source = r#"
+def label(word: str) -> str:
+    return f"<{word}>{word}</>"
+
+def update(value: mut str) -> int64:
+    value += "!"
+    return 7
+
+def around() -> str:
+    mut word = "A"
+    return f"{word}:{update(word)}:{word}"
+
+def main():
+    print(label("b"))
+    print(around())
+"#;
+    let mir = crate::lower_source_to_mir(source).unwrap();
+    let formats = |name: &str| {
+        mir.functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .filter(|inst| {
+                matches!(
+                    inst,
+                    Instruction::Assign {
+                        value: Rvalue::FormatString { .. },
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    assert_eq!(formats("label"), 1);
+    assert_eq!(formats("around"), 2);
+}
+
+#[test]
 fn lower_source_to_mir_covers_broad_control_flow_and_collection_surface() {
     let source = r#"
 trait Named:
@@ -14158,6 +14322,50 @@ fn element_loan_mut<'a>(module: &'a mut MirModule, name: &str) -> &'a mut Instru
 }
 
 #[test]
+fn two_fields_of_one_element_may_be_lent_at_once() {
+    let source = r#"
+class Point:
+    x: int64
+
+class Body:
+    pos: Point
+    vel: Point
+
+def push(a: mut Point, b: mut Point):
+    a.x += b.x
+    b.x += a.x
+
+def main():
+    mut bodies = [Body(pos=Point(x=1), vel=Point(x=2))]
+    push(bodies[0].pos, bodies[0].vel)
+    print(bodies[0].pos.x)
+    print(bodies[0].vel.x)
+"#;
+    let module = crate::lower_source_to_mir(source).expect("two fields of an element are apart");
+    assert_eq!(crate::run_mir(&module).unwrap().stdout, "3\n5\n");
+    crate::emit_host_native_object(&module).expect("the loans should not overlap");
+
+    // One field lent twice, or a field and the whole element, overlap.
+    for overlapping in ["pos", ""] {
+        let mut invalid = module.clone();
+        let second = invalid
+            .functions
+            .iter_mut()
+            .flat_map(|function| &mut function.blocks)
+            .flat_map(|block| &mut block.instructions)
+            .find_map(|instruction| match instruction {
+                Instruction::BeginElementLoan { projection, .. } if projection == "vel" => {
+                    Some(projection)
+                }
+                _ => None,
+            })
+            .expect("the call lends the second field");
+        *second = overlapping.to_string();
+        assert!(crate::emit_host_native_object(&invalid).is_err());
+    }
+}
+
+#[test]
 fn adr0061_element_loan_contracts_are_refused_at_every_public_boundary() {
     let source = r#"
 class Profile:
@@ -17082,168 +17290,4 @@ fn host_contracts_of_modules_a_program_never_imports_are_not_lowered() {
     )
     .expect("the program lowers");
     assert!(clauses_in(&with, "image::__aura_encode") > 0);
-}
-
-#[test]
-fn regex_split_lengths_only_project_unobserved_pieces() {
-    let program = checked_program(include_str!(
-        "../tests/fixtures/run-pass/regex_split_lengths.au"
-    ));
-    let specialized = |module: &MirModule, caller: &str| {
-        function_callees(module, caller)
-            .iter()
-            .any(|op| matches!(op, CallTarget::Name(name) if name == "regex::__aura_split_lengths"))
-    };
-    let module = lower(&program);
-    assert!(specialized(&module, "lengths"));
-    assert!(!specialized(&module, "contents"));
-    assert!(!specialized(
-        &lower_with_source_locations(&program),
-        "lengths"
-    ));
-    let kept = lower_with_proved_checks(&program, false, |_| Ok::<_, ()>(BTreeSet::new()))
-        .unwrap()
-        .0;
-    assert!(specialized(&kept, "lengths"));
-    crate::native_codegen::emit_host_object(&module).expect("projected lengths emit");
-    let output = crate::run_mir(&module).expect("projected lengths run");
-    assert_eq!(
-        output.stdout,
-        include_str!("../tests/fixtures/run-pass/regex_split_lengths.stdout")
-    );
-    for use_text in [
-        "print(first)",
-        "print(first.byte_len())",
-        "print(parts[0])",
-        "if text.len() > 1:\n        print(parts[0])",
-        "parts[0] = text.clone()",
-    ] {
-        let source = format!("import regex\n\ndef keep(pattern: regex.Regex, text: str):\n    mut parts = pattern.split(text)\n    view first = parts[0]\n    print(first.len())\n    {use_text}\n");
-        let kept = crate::lower_source_to_mir(&source).expect("observable split lowers");
-        assert!(!specialized(&kept, "keep"), "{source}");
-    }
-}
-
-#[test]
-fn regex_offset_loops_keep_checks_and_materialize_observable_matches() {
-    let program = checked_program(include_str!(
-        "../tests/fixtures/run-pass/regex_match_offsets.au"
-    ));
-    let module = lower(&program);
-    let uses = |module: &MirModule, caller: &str, callee_name: &str| {
-        module
-            .functions
-            .iter()
-            .filter(|f| f.name == caller)
-            .flat_map(|f| &f.blocks)
-            .flat_map(|b| &b.instructions)
-            .any(|instruction| {
-                let Instruction::Assign {
-                    value: Rvalue::Call { callee, .. },
-                    ..
-                } = instruction
-                else {
-                    return false;
-                };
-                match callee {
-                    CallTarget::Name(name) => name == callee_name,
-                    CallTarget::Member {
-                        dispatch: Some(MethodDispatch::Static { function }),
-                        ..
-                    } => function == callee_name,
-                    _ => false,
-                }
-            })
-    };
-    assert!(uses(&module, "offsets", "regex::__aura_matches"));
-    assert!(!uses(&module, "offsets", "regex::Regex.matches"));
-    assert!(uses(&module, "main", "regex::Regex.matches"));
-    assert!(uses(
-        &lower_with_source_locations(&program),
-        "offsets",
-        "regex::Regex.matches"
-    ));
-    let kept = lower_with_proved_checks(&program, false, |_| Ok::<_, ()>(BTreeSet::new()))
-        .unwrap()
-        .0;
-    assert!(uses(&kept, "offsets", "regex::__aura_matches"));
-    crate::native_codegen::emit_host_object(&module).expect("optimized loop emits");
-    let output = crate::run_mir(&module).expect("optimized loop runs");
-    assert_eq!(
-        output.stdout,
-        include_str!("../tests/fixtures/run-pass/regex_match_offsets.stdout")
-    );
-}
-
-#[test]
-fn contract_element_loans_end_before_the_body_and_result_move() {
-    let source = r#"
-def make(n: int64) -> list[list[int64]]:
-    ensures result.len() == 0 or result[0].len() == 2
-    if n == 0:
-        return []
-    return [[3, 7]]
-
-def take(rows: own list[list[int64]]) -> list[list[int64]]:
-    requires rows[0].len() == 2
-    ensures result[0].len() == 2
-    return rows
-
-def main():
-    print(make(0))
-    print(make(1))
-    print(take([[3, 7]]))
-"#;
-    let module = crate::lower_source_to_mir(source).unwrap();
-    assert_eq!(
-        crate::run_mir(&module).unwrap().stdout,
-        "[]\n[[3, 7]]\n[[3, 7]]\n"
-    );
-    crate::native_codegen::emit_host_object(&module).expect("balanced loan flow");
-    let failed =
-        crate::lower_source_to_mir(&source.replace("return [[3, 7]]", "return [[3]]")).unwrap();
-    let error = crate::run_mir(&failed).unwrap_err();
-    assert!(error.message.contains("ensures"), "{}", error.message);
-}
-
-#[test]
-fn string_interpolation_keeps_snapshots_across_effects_only() {
-    let source = r#"
-def label(word: str) -> str:
-    return f"<{word}>{word}</>"
-
-def update(value: mut str) -> int64:
-    value += "!"
-    return 7
-
-def around() -> str:
-    mut word = "A"
-    return f"{word}:{update(word)}:{word}"
-
-def main():
-    print(label("b"))
-    print(around())
-"#;
-    let mir = crate::lower_source_to_mir(source).unwrap();
-    let formats = |name: &str| {
-        mir.functions
-            .iter()
-            .find(|f| f.name == name)
-            .unwrap()
-            .blocks
-            .iter()
-            .flat_map(|b| &b.instructions)
-            .filter(|inst| {
-                matches!(
-                    inst,
-                    Instruction::Assign {
-                        value: Rvalue::FormatString { .. },
-                        ..
-                    }
-                )
-            })
-            .count()
-    };
-    assert_eq!(formats("label"), 1);
-    assert_eq!(formats("around"), 2);
 }

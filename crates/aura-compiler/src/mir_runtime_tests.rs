@@ -2739,7 +2739,7 @@ fn mir_nested_array_clone_allocation_failure_is_au4005_and_preserves_source() {
 
     // The copy shares the Array and allocates nothing. The first write to it
     // takes storage of its own, and fails recoverably when there is none.
-    let copied = crate::runtime_value::with_array_allocation_budget(0, || {
+    let mut copied = crate::runtime_value::with_array_allocation_budget(0, || {
         runtime.evaluate_call(
             &CallTarget::Member {
                 object: Operand::Place("nested".to_string()),
@@ -2752,8 +2752,7 @@ fn mir_nested_array_clone_allocation_failure_is_au4005_and_preserves_source() {
         )
     })
     .expect("a copy of a list shares its elements");
-    let mut copied = copied;
-    let crate::mir_runtime::RvalueOutcome::Value(Value::Vec(copy)) = &mut copied else {
+    let Value::Vec(copy) = &mut copied else {
         panic!("expected a list");
     };
     let Value::Array(written) = &mut copy.elements.values_mut()[0] else {

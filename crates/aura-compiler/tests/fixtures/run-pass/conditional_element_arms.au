@@ -1,0 +1,39 @@
+class Box:
+    parts: list[str]
+
+
+def last(parts: list[str]) -> str:
+    return parts[-1].clone() if len(parts) > 0 else ""
+
+
+def pick(boxes: list[Box], i: int64) -> str:
+    return boxes[i].parts[0].clone() if i < len(boxes) else boxes[0].parts[-1].clone()
+
+
+def size(text: str) -> int64:
+    return len(text)
+
+
+def longer(parts: list[str], other: str, first: bool) -> int64:
+    return size(parts[0] if first else other)
+
+
+def nested(parts: list[str], i: int64) -> str:
+    return parts[0].clone() if i == 0 else (parts[1].clone() if i == 1 else "none")
+
+
+def change(parts: mut list[str]):
+    text = parts[0].clone() if len(parts) > 1 else "x"
+    parts.append(text)
+
+
+def main():
+    mut parts = ["a", "bcd"]
+    print(last(parts))
+    print(last([]))
+    print(longer(parts, "four", true) * 10 + longer(parts, "four", false))
+    boxes = [Box(parts=["p", "q"]), Box(parts=["r"])]
+    print(pick(boxes, 1) + pick(boxes, 5))
+    print(nested(parts, 0) + nested(parts, 1) + nested(parts, 2))
+    change(parts)
+    print(parts)
