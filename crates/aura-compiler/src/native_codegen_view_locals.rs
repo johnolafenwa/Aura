@@ -198,7 +198,7 @@ fn hold_views_in(function: &mut MirFunction) {
 
 /// The loans that lead to one `function` returns. The caller gets the path
 /// from the parameter to the returned place, so each step of it stays a loan.
-fn returned_paths(function: &MirFunction) -> HashSet<String> {
+pub(super) fn returned_paths(function: &MirFunction) -> HashSet<String> {
     let mut returned = HashSet::new();
     let mut parents: HashMap<&str, Vec<&str>> = HashMap::new();
     for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {

@@ -138,6 +138,8 @@ pub struct PlainLayout {
     /// these, so a program that registers no plain layout links none of
     /// the converters, however many list operations it has.
     ops: &'static PlainOps,
+    /// Whether equal values are equal words, padding included.
+    exact: bool,
 }
 
 struct PlainOps {
@@ -197,6 +199,12 @@ impl PlainLayout {
                 field.offset == 8 * index as u64
                     && table.get(field.layout).kind == LayoutKind::Scalar(ScalarLayout::Int64)
             })
+    }
+
+    /// Whether two values [`Self::encode`] writes are equal exactly when
+    /// their words are.
+    pub fn is_exact(&self) -> bool {
+        self.exact
     }
 
     /// Whether `value` has this layout's shape, all the way down.
@@ -354,7 +362,7 @@ fn plain_value_key(value: &Value) -> Option<String> {
         Value::Instance(instance) => {
             Some(nominal_runtime_base_name(&instance.class_name).to_string())
         }
-        Value::Tuple(tuple) => plain_type_key(&Type::Tuple(tuple.element_types.clone())),
+        Value::Tuple(tuple) => plain_type_key(&Type::Tuple(tuple.element_types.to_vec())),
         _ => None,
     }
 }
@@ -404,6 +412,8 @@ pub fn register_plain_layout(
         .filter(|_| !layout.table.needs_drop(layout.root) && root.align <= 8)
         .ok_or_else(|| format!("`{}` has no plain layout", root.ty))?;
     let key = plain_type_key(&root.ty);
+    let exact = crate::key_words::KeyPlan::of(&layout.table, layout.root)
+        .is_some_and(|plan| plan.has_exact_bytes());
     let mut registry = registry
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -436,6 +446,7 @@ pub fn register_plain_layout(
         layout,
         stride_words,
         ops: &PLAIN_OPS,
+        exact,
     }));
     registry.by_descriptor.insert(descriptor.to_string(), plain);
     if let Some(key) = key {
@@ -1058,7 +1069,7 @@ unsafe fn write_tag(dst: *mut u8, width: u8, tag: usize) {
     }
 }
 
-unsafe fn read_tag(src: *const u8, width: u8) -> usize {
+pub(crate) unsafe fn read_tag(src: *const u8, width: u8) -> usize {
     unsafe {
         match width {
             1 => usize::from(src.read()),
@@ -1311,7 +1322,7 @@ unsafe fn visit(table: &LayoutTable, id: LayoutId, src: *mut u8, mode: Visit) ->
                     unreachable!("an unnamed struct lays out a tuple");
                 };
                 Value::Tuple(TupleValue {
-                    element_types: element_types.clone(),
+                    element_types: element_types.as_slice().into(),
                     elements: fields
                         .iter()
                         .map(|field| {

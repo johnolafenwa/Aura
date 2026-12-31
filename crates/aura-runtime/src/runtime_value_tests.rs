@@ -320,7 +320,7 @@ fn format_spec_variants_preserve_exact_output_and_teaching_diagnostics() {
     );
 
     let tuple = Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int64"), Type::named("str")],
+        element_types: vec![Type::named("int64"), Type::named("str")].into(),
         elements: vec![
             Value::Int(crate::integer::IntegerValue::from_i64(1)),
             Value::String("one".to_string().into()),
@@ -1325,7 +1325,8 @@ fn array_containing_language_copies_preserve_reachable_structure_and_independenc
             str_view: Default::default(),
         }),
         Value::Tuple(TupleValue {
-            element_types: vec![Type::named("str"), array_type.clone(), Type::named("int32")],
+            element_types: vec![Type::named("str"), array_type.clone(), Type::named("int32")]
+                .into(),
             elements: vec![
                 Value::String("before".to_string().into()),
                 source_array(&[2, 5]),
@@ -1434,7 +1435,7 @@ fn array_containing_language_copies_preserve_empty_containers() {
             str_view: Default::default(),
         }),
         Value::Tuple(TupleValue {
-            element_types: Vec::new(),
+            element_types: Vec::new().into(),
             elements: Vec::new(),
         }),
         Value::Set(SetValue {
@@ -1535,16 +1536,16 @@ fn array_containing_language_copy_reports_outer_shape_and_storage_allocation_fai
 
     // A tuple still copies its Arrays' shapes at once.
     let tuple = Value::Tuple(TupleValue {
-        element_types: vec![Type::Named("Array".to_string(), vec![Type::named("int32")])],
+        element_types: vec![Type::Named("Array".to_string(), vec![Type::named("int32")])].into(),
         elements: vec![vector_element(&vector)],
     });
     for (successful_allocations, expected_message) in [
         (
             0,
-            "Array-containing tuple type copy could not allocate storage for 1 array elements",
+            "Array-containing tuple copy could not allocate storage for 1 array elements",
         ),
         (
-            2,
+            1,
             "Array shape could not allocate storage for 1 array elements",
         ),
     ] {
@@ -1640,7 +1641,8 @@ fn adr0038_partial_capture_copies_release_every_projected_value_after_failure() 
                     "dict".to_string(),
                     vec![Type::named("str"), Type::named("Queue")],
                 ),
-            ],
+            ]
+            .into(),
             elements: vec![
                 Value::Vec(VecValue {
                     element_type: crate::runtime_value::SharedType::from(Type::named(
@@ -1746,11 +1748,12 @@ fn adr0038_partial_capture_copies_release_every_projected_value_after_failure() 
             element_types: vec![
                 Type::named("CaptureState"),
                 Type::Named("Array".to_string(), vec![Type::named("int32")]),
-            ],
+            ]
+            .into(),
             elements: vec![cleanup_tree(&tuple_channel), failing_array()],
         }),
         &tuple_channel,
-        4,
+        2,
         "Array shape could not allocate storage for 1 array elements",
     );
 
@@ -1765,7 +1768,7 @@ fn adr0038_partial_capture_copies_release_every_projected_value_after_failure() 
             .into(),
         }),
         &instance_channel,
-        2,
+        1,
         "Array shape could not allocate storage for 1 array elements",
     );
 }
@@ -3540,7 +3543,7 @@ fn p63_embedded_nominal_types_preserve_base_value_identity_and_rendering() {
 #[test]
 fn tuple_values_preserve_type_metadata_equality_and_rendering() {
     let pair = Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int64"), Type::named("str")],
+        element_types: vec![Type::named("int64"), Type::named("str")].into(),
         elements: vec![
             Value::Int(IntegerValue::from_signed(7)),
             Value::String("seven".to_string().into()),
@@ -3550,13 +3553,13 @@ fn tuple_values_preserve_type_metadata_equality_and_rendering() {
     assert_eq!(pair.render(), "(7, seven)");
 
     let singleton = Value::Tuple(TupleValue {
-        element_types: vec![Type::named("bool")],
+        element_types: vec![Type::named("bool")].into(),
         elements: vec![Value::Bool(true)],
     });
     assert_eq!(singleton.render(), "(true,)");
 
     let empty = Value::Tuple(TupleValue {
-        element_types: Vec::new(),
+        element_types: Vec::new().into(),
         elements: Vec::new(),
     });
     assert_eq!(empty.render(), "()");
@@ -3566,23 +3569,23 @@ fn tuple_values_preserve_type_metadata_equality_and_rendering() {
 #[test]
 fn tuple_value_equality_uses_elements_not_runtime_type_metadata() {
     let left = Value::Tuple(TupleValue {
-        element_types: vec![Type::Tuple(vec![Type::named("int64")])],
+        element_types: vec![Type::Tuple(vec![Type::named("int64")])].into(),
         elements: vec![Value::Tuple(TupleValue {
-            element_types: vec![Type::named("int64")],
+            element_types: vec![Type::named("int64")].into(),
             elements: vec![Value::Int(IntegerValue::from_signed(7))],
         })],
     });
     let same_elements_different_metadata = Value::Tuple(TupleValue {
-        element_types: vec![Type::Tuple(vec![Type::named("uint64")])],
+        element_types: vec![Type::Tuple(vec![Type::named("uint64")])].into(),
         elements: vec![Value::Tuple(TupleValue {
-            element_types: vec![Type::named("uint64")],
+            element_types: vec![Type::named("uint64")].into(),
             elements: vec![Value::Int(IntegerValue::from_signed(7))],
         })],
     });
     let different_elements = Value::Tuple(TupleValue {
-        element_types: vec![Type::Tuple(vec![Type::named("int64")])],
+        element_types: vec![Type::Tuple(vec![Type::named("int64")])].into(),
         elements: vec![Value::Tuple(TupleValue {
-            element_types: vec![Type::named("int64")],
+            element_types: vec![Type::named("int64")].into(),
             elements: vec![Value::Int(IntegerValue::from_signed(8))],
         })],
     });
@@ -6415,7 +6418,7 @@ fn numeric_divmod_returns_matching_typed_pairs_and_classifies_failures() {
         assert_eq!(
             result,
             Value::Tuple(TupleValue {
-                element_types: vec![ty.clone(), ty],
+                element_types: vec![ty.clone(), ty].into(),
                 elements: vec![
                     Value::Int(IntegerValue::from_typed_signed(-3, kind).unwrap()),
                     Value::Int(IntegerValue::from_typed_signed(2, kind).unwrap()),
@@ -6441,7 +6444,7 @@ fn numeric_divmod_returns_matching_typed_pairs_and_classifies_failures() {
         assert_eq!(
             result,
             Value::Tuple(TupleValue {
-                element_types: vec![ty.clone(), ty],
+                element_types: vec![ty.clone(), ty].into(),
                 elements: vec![
                     Value::Int(IntegerValue::from_typed_unsigned(2, kind).unwrap()),
                     Value::Int(IntegerValue::from_typed_unsigned(1, kind).unwrap()),
@@ -6466,7 +6469,7 @@ fn numeric_divmod_returns_matching_typed_pairs_and_classifies_failures() {
         assert_eq!(
             result,
             Value::Tuple(TupleValue {
-                element_types: vec![ty.clone(), ty],
+                element_types: vec![ty.clone(), ty].into(),
                 elements: vec![
                     Value::Int(
                         IntegerValue::from_typed_signed(quotient, IntegerKind::Int32).unwrap()
@@ -6485,7 +6488,7 @@ fn numeric_divmod_returns_matching_typed_pairs_and_classifies_failures() {
     assert_eq!(
         floating,
         Value::Tuple(TupleValue {
-            element_types: vec![float_ty.clone(), float_ty],
+            element_types: vec![float_ty.clone(), float_ty].into(),
             elements: vec![Value::Float(-3.0), Value::Float(2.0)],
         })
     );
@@ -6915,7 +6918,7 @@ fn cast_numeric_value_covers_success_and_failure_paths() {
 
     let tuple_cast = cast_numeric_value(
         Value::Tuple(TupleValue {
-            element_types: vec![Type::named("int64")],
+            element_types: vec![Type::named("int64")].into(),
             elements: vec![Value::Int(IntegerValue::from_signed(1))],
         }),
         &Type::named("int64"),
@@ -7674,7 +7677,7 @@ fn dynamic_json_runtime_conversion_round_trips_every_variant_and_preserves_objec
 #[test]
 fn flat_tuples_clone_like_their_elements() {
     let pair = Value::Tuple(TupleValue {
-        element_types: vec![Type::named("str"), Type::named("json.Value")],
+        element_types: vec![Type::named("str"), Type::named("json.Value")].into(),
         elements: vec![
             Value::String("city".to_string().into()),
             Value::EnumVariant(EnumVariantValue {
@@ -7690,7 +7693,7 @@ fn flat_tuples_clone_like_their_elements() {
     );
     // A tuple holding a collection still goes through the full copy.
     let nested = Value::Tuple(TupleValue {
-        element_types: vec![Type::named("list[int64]")],
+        element_types: vec![Type::named("list[int64]")].into(),
         elements: vec![Value::Vec(VecValue {
             element_type: crate::runtime_value::SharedType::from(Type::named("int64")),
             elements: vec![Value::Int(IntegerValue::from_i64(1))].into(),
@@ -12315,7 +12318,7 @@ fn nested_queue_producer_registration_walks_tuples_collections_instances_and_var
 
     let nested_values = [
         Value::Tuple(TupleValue {
-            element_types: vec![Type::named("Queue")],
+            element_types: vec![Type::named("Queue")].into(),
             elements: vec![Value::Channel(queue_in_tuple.clone())],
         }),
         Value::Vec(VecValue {
