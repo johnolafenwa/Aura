@@ -853,7 +853,7 @@ impl<'a> Generator<'a> {
     }
 
     fn new(plan: &'a Plan, target: Target) -> Result<Self> {
-        for slot in &plan.slots {
+        for slot in plan.slots.iter() {
             let (dtype, shape) = match slot {
                 Slot::Leaf { dtype, shape } | Slot::Step { dtype, shape, .. } => (*dtype, shape),
             };
@@ -875,7 +875,7 @@ impl<'a> Generator<'a> {
         let mut uses = vec![0_usize; count];
         let mut feeds_matmul = vec![false; count];
         let mut reshaped = vec![false; count];
-        for slot in &plan.slots {
+        for slot in plan.slots.iter() {
             if let Slot::Step {
                 operation, inputs, ..
             } = slot
@@ -975,7 +975,7 @@ impl<'a> Generator<'a> {
         // A product reads a transpose of memory that exists in place, so
         // a transpose only products read is never written.
         let mut matmul_uses = vec![0_usize; count];
-        for slot in &plan.slots {
+        for slot in plan.slots.iter() {
             if let Slot::Step {
                 operation: Operation::Matmul,
                 inputs,
@@ -2789,13 +2789,13 @@ mod tests {
         assert_eq!(strides(&[2, usize::MAX, 2]).unwrap_err().code, "AU4005");
         assert_eq!(split(usize::MAX, 2).unwrap_err().code, "AU4005");
         assert!(lane_parts(1, usize::MAX).is_some());
-        let bad_dtype = Plan {
-            slots: vec![Slot::Leaf {
+        let bad_dtype = Plan::new(
+            vec![Slot::Leaf {
                 dtype: 99,
                 shape: vec![1],
             }],
-            outputs: vec![0],
-        };
+            vec![0],
+        );
         assert_eq!(generate(&bad_dtype).unwrap_err().code, "AU4007");
     }
 }

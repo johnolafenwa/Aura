@@ -19,6 +19,17 @@ the CPU spends in between, which for a small model is as long as the step.
 - On the CPU device the work is done when `start` returns.
   [ADR-0377](0377-metal-timeline.md) covers Metal.
 
+- `tensor.Replay` keeps the plan of a step and where each leaf comes from: a
+  tensor the program gives, or one that is the same in every step. The next
+  step of the same shapes runs the plan without the program describing it.
+  Describing a step of Qwen3-0.6B took 10 ms on the CPU, longer than a GPU
+  needs for it.
+- A wrong replay would be silent, so the recorder is strict. It uses a step
+  after two equal descriptions in a row, compares numbers by value and every
+  longer tensor by its memory, and does not keep a step that read an element
+  or ran in parts. It cannot see a value that the program read elsewhere and
+  that was equal both times: the program must give every tensor that differs.
+
 ## Consequences
 
 - A step can use the result of the step before it as a tensor, before the
@@ -26,4 +37,4 @@ the CPU spends in between, which for a small model is as long as the step.
 - A device failure is reported when a result is read.
 
 Completion: the started work tests in `tensor_paged_tests.rs`, and the
-engine's `begin` and `finish`.
+engine's `begin` and `finish`. `tensor_replay_tests.rs` tests the replay.

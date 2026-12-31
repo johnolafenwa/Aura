@@ -89,8 +89,8 @@ pub(crate) fn makes_random() -> bool {
     *RANDOM.get_or_init(|| {
         const COUNT: usize = 96;
         let agrees = |fill: i64, seed: i64| -> Result<bool> {
-            let plan = Plan {
-                slots: vec![
+            let plan = Plan::new(
+                vec![
                     Slot::Leaf {
                         dtype: ArrayDType::Int64 as i64,
                         shape: vec![1],
@@ -106,8 +106,8 @@ pub(crate) fn makes_random() -> bool {
                         shape: vec![COUNT],
                     },
                 ],
-                outputs: vec![1],
-            };
+                vec![1],
+            );
             let leaf = ArrayValue::new(Box::new([1]), ArrayStorage::Int64(vec![seed].into()))?;
             let storage = run_graph(&plan, &[Storage::Host(leaf)])?
                 .pop()
@@ -288,6 +288,12 @@ impl Buffer {
         Ok(buffer)
     }
 
+    /// Which memory this is.
+    #[cfg(test)]
+    pub(crate) fn place(&self) -> usize {
+        self.memory.handle as usize
+    }
+
     /// The first byte of the buffer, after waiting for the kernels that
     /// write it.
     fn contents(&self) -> Result<*mut u8> {
@@ -436,7 +442,7 @@ impl Graph {
             Slot::Leaf { shape, .. } | Slot::Step { shape, .. } => shape,
         };
         let mut tensors: Vec<i32> = Vec::with_capacity(plan.slots.len());
-        for slot in &plan.slots {
+        for slot in plan.slots.iter() {
             let (slot_dtype, slot_shape) = match slot {
                 Slot::Leaf { dtype, shape } | Slot::Step { dtype, shape, .. } => (*dtype, shape),
             };
@@ -637,7 +643,7 @@ fn run_graph(plan: &Plan, leaves: &[Storage]) -> Result<Vec<Storage>> {
     let mut uploaded: Vec<Arc<Buffer>> = Vec::new();
     let mut buffers: Vec<*mut c_void> = Vec::with_capacity(leaves.len());
     let mut leaf_iter = leaves.iter();
-    for slot in &plan.slots {
+    for slot in plan.slots.iter() {
         let Slot::Leaf {
             dtype: leaf_dtype,
             shape: leaf_shape,

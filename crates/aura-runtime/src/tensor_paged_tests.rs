@@ -399,6 +399,73 @@ fn cut_wave(seed: usize) -> Value {
     slice(&whole, 0, seed as i64, seed as i64 + 2, 1).unwrap()
 }
 
+/// Where a tensor's memory is on the Metal device.
+#[cfg(target_os = "macos")]
+fn place(value: &Value) -> Option<usize> {
+    match node(value).storage().unwrap() {
+        Storage::Metal(buffer) => Some(buffer.place()),
+        _ => None,
+    }
+}
+#[cfg(not(target_os = "macos"))]
+fn place(_: &Value) -> Option<usize> {
+    None
+}
+
+#[test]
+fn a_step_that_runs_again_writes_its_cache_in_place() {
+    let narrow = Some(Narrow::Brain);
+    let steps = |device: TensorDevice| {
+        let recorder = node_op(&tensor(int64(&[0], &[1]), TensorDevice::Cpu), 22, &[]).unwrap();
+        let give = |value: Value| drop(node_op(&value, 23, &[]).unwrap());
+        let take = |dtype: i64| node_op(&recorder, 26, &[dtype]).unwrap();
+        let [mut cache, _] = CASES[0].empty(device, narrow);
+        node(&cache).storage().unwrap();
+        let (mut places, mut known) = (vec![place(&cache)], Vec::new());
+        for at in 0..6 {
+            let entries: Vec<f32> = (0..2 * 64)
+                .map(|index| (at * 128 + index) as f32 / 16.0)
+                .collect();
+            let entries = narrowed(
+                &tensor(float32(&entries, &[1, 2, 64]), device),
+                Narrow::Brain,
+            );
+            node(&entries).storage().unwrap();
+            let (_, table, sizes) = table(&[(0, at)], &PAGES, 4, 4);
+            let table = host_tensor_to_device(vec![table, int(device as i64)], None).unwrap();
+            // The recorder is the only one that holds the cache.
+            give(std::mem::replace(&mut cache, table.clone()));
+            give(entries);
+            give(table);
+            let ran = node_op(&recorder, 24, &[0]).unwrap();
+            let ran = host_tensor_item(vec![ran], None).unwrap() == Value::Bool(true);
+            known.push(ran);
+            if !ran {
+                let (held, entries) = (take(BRAIN_DTYPE), take(BRAIN_DTYPE));
+                let table = take(ArrayDType::Int32 as i64);
+                let written = paged(&[&held, &entries, &table], 0, sizes).unwrap();
+                drop(held);
+                give(written);
+                node_op(&recorder, 25, &[0, 0]).unwrap();
+            }
+            cache = take(BRAIN_DTYPE);
+            places.push(place(&cache));
+        }
+        (array(&cache), places, known)
+    };
+    let (host, _, _) = steps(TensorDevice::Cpu);
+    for device in gpus() {
+        let (found, places, known) = steps(device);
+        close_narrow("cache", &found, &host, Narrow::Brain);
+        assert_eq!(known[known.len() - 2..], [true, true], "{known:?}");
+        assert!(
+            places.iter().skip(2).all(|place| *place == places[1]),
+            "{places:?}"
+        );
+        println!("RAN: a cache written again on the {} device", device.name());
+    }
+}
+
 #[test]
 fn started_work_is_read_as_if_the_program_had_waited() {
     let devices: Vec<TensorDevice> = std::iter::once(TensorDevice::Cpu).chain(gpus()).collect();

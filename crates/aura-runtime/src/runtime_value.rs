@@ -2174,7 +2174,7 @@ impl fmt::Debug for VecValue {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
 #[repr(i64)]
 pub enum ArrayDType {
     Int32 = 0,

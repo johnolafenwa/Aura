@@ -856,3 +856,6 @@ fn a_gpu_device_agrees_on_heads_read_in_place() {
 
 #[path = "tensor_paged_tests.rs"]
 mod paged_tests;
+
+#[path = "tensor_replay_tests.rs"]
+mod replay_tests;
