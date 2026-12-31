@@ -3000,10 +3000,7 @@ impl<'a> FunctionChecker<'a> {
             {
                 return Err(Diagnostic::at(
                     span,
-                    format!(
-                        "{RESULT_MISMATCH} {callee_name}: {}",
-                        error.message
-                    ),
+                    format!("{RESULT_MISMATCH} {callee_name}: {}", error.message),
                 ));
             }
             for (name, ty) in from_expected {

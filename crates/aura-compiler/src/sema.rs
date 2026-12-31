@@ -20,7 +20,9 @@ use callables::{
     default_argument_references_param, function_type_mismatch_message, required_ordered_arg,
     same_callable_contracts, ClosureArgumentPolicy, LambdaTypingRequest,
 };
-pub(crate) use loans::{synthetic_returned_view_decl, SYNTHETIC_CALLABLE_DECL};
+pub(crate) use loans::{
+    loop_ends_view_before_body, synthetic_returned_view_decl, SYNTHETIC_CALLABLE_DECL,
+};
 pub(crate) use types::closure_call_kind_for;
 mod display;
 pub(crate) mod fixed_arrays;
@@ -5465,7 +5467,6 @@ impl<'a> FunctionChecker<'a> {
                             ),
                         ));
                     }
-                    self.check_viewed_selection(view_source, locals)?;
                     let parent = direct_parent
                         .or_else(|| self.returned_view_call_parent(view_source, locals));
                     let parent_kind = parent.as_deref().and_then(|name| {
@@ -5583,6 +5584,7 @@ impl<'a> FunctionChecker<'a> {
                         view.span,
                         locals,
                     )?;
+                    self.check_viewed_selection(view_source, locals)?;
                     let last_use = body
                         .iter()
                         .skip(stmt_index + 1)

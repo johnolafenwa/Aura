@@ -26,7 +26,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-PRELUDE = '''\
+PRELUDE = """\
 class Leaf:
     n: int64
     name: str
@@ -107,7 +107,7 @@ def show(result: Result[int64, str]):
             print(n)
         case Result.Err(text):
             print(text)
-'''
+"""
 
 # The fields a place expression can go through, by the type it has so far.
 FIELDS = {
@@ -390,7 +390,9 @@ class Function:
         for n, flag in enumerate(["true", "false", "true"]):
             call = f"f{self.number}(node, nodes, {n}, {flag})"
             lines.append(f"    show({call})" if self.fails else f"    print({call})")
-        lines.append("    print((node.leaf.n, node.leaves[0].n, nodes[1].leaf.n, len(node.leaf.xs)))")
+        lines.append(
+            "    print((node.leaf.n, node.leaves[0].n, nodes[1].leaf.n, len(node.leaf.xs)))"
+        )
         return "\n".join(lines) + "\n"
 
 
@@ -421,7 +423,7 @@ def generate(seed: int, count: int) -> list[Function]:
 def refused_functions(output: str, program: Program) -> dict[int, str]:
     """The functions `aura check` reports errors in, with the first error."""
     refused: dict[int, str] = {}
-    for found in re.finditer(r"^(error\[\w+\]: .*)\n +--> .*?:(\d+):\d+$", output, re.M):
+    for found in re.finditer(r"^(error\[\w+\]: .*)\n +--> .*?:(\d+):\d+$", output, re.MULTILINE):
         owner = program.owners.get(int(found[2]))
         if owner is not None:
             refused.setdefault(owner.number, found[1])
@@ -430,7 +432,7 @@ def refused_functions(output: str, program: Program) -> dict[int, str]:
 
 def printed(output: str) -> dict[int, str]:
     """What each function printed, by its number."""
-    parts = re.split(r"^f(\d+)\n", output, flags=re.M)
+    parts = re.split(r"^f(\d+)\n", output, flags=re.MULTILINE)
     return {int(number): text for number, text in zip(parts[1::2], parts[2::2])}
 
 
@@ -467,7 +469,7 @@ class Checker:
         code, output, errors = self.run(self.aura, *command)
         if code == 0:
             return None
-        found = re.search(r"^error.*", output + errors, re.M)
+        found = re.search(r"^error.*", output + errors, re.MULTILINE)
         return found[0] if found else f"exit code {code}"
 
     def check(self, seed: int, count: int) -> None:
@@ -535,7 +537,9 @@ def main(arguments: list[str]) -> int:
         for seed in options.seeds:
             checker.check(seed, options.functions)
     if checker.failures:
-        print(f"{len(checker.failures)} failures; pass `--out` to keep the programs", file=sys.stderr)
+        print(
+            f"{len(checker.failures)} failures; pass `--out` to keep the programs", file=sys.stderr
+        )
         return 1
     return 0
 

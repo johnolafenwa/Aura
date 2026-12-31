@@ -6539,19 +6539,22 @@ fn ordinary_for_target_scope_starts_after_iterable_evaluation() {
         "values".to_string(),
         Type::Named("list".to_string(), vec![Type::named("int64")]),
     );
-    lowerer.lower_for(&ForStmt {
-        contracts: Vec::new(),
-        target: BindingTarget::Name {
-            name: "values".to_string(),
+    lowerer.lower_for(
+        &ForStmt {
+            contracts: Vec::new(),
+            target: BindingTarget::Name {
+                name: "values".to_string(),
+                span: Span::new(1, 1),
+            },
+            iterable: name_expr("values"),
+            borrow_mode: None,
+            body: vec![Stmt::Pass(PassStmt {
+                span: Span::new(1, 1),
+            })],
             span: Span::new(1, 1),
         },
-        iterable: name_expr("values"),
-        borrow_mode: None,
-        body: vec![Stmt::Pass(PassStmt {
-            span: Span::new(1, 1),
-        })],
-        span: Span::new(1, 1),
-    });
+        &BTreeSet::new(),
+    );
 
     let iteration_receiver = lowerer
         .blocks
@@ -10991,19 +10994,22 @@ def main() -> int32:
         Some(Type::named("Pair"))
     );
 
-    lowerer.lower_for(&ForStmt {
-        contracts: Vec::new(),
-        target: BindingTarget::Name {
-            name: "item".to_string(),
+    lowerer.lower_for(
+        &ForStmt {
+            contracts: Vec::new(),
+            target: BindingTarget::Name {
+                name: "item".to_string(),
+                span: Span::new(1, 1),
+            },
+            iterable: expr(ExprKind::Bool(true)),
+            borrow_mode: None,
+            body: vec![Stmt::Pass(PassStmt {
+                span: Span::new(1, 1),
+            })],
             span: Span::new(1, 1),
         },
-        iterable: expr(ExprKind::Bool(true)),
-        borrow_mode: None,
-        body: vec![Stmt::Pass(PassStmt {
-            span: Span::new(1, 1),
-        })],
-        span: Span::new(1, 1),
-    });
+        &BTreeSet::new(),
+    );
     let fallback_binding = lowerer
         .blocks
         .iter()
@@ -11037,21 +11043,24 @@ def main() -> int32:
         return_place: parent_return_place.clone(),
         cleanup_depth: 0,
     });
-    return_lowerer.lower_for(&ForStmt {
-        contracts: Vec::new(),
-        target: BindingTarget::Name {
-            name: "item".to_string(),
+    return_lowerer.lower_for(
+        &ForStmt {
+            contracts: Vec::new(),
+            target: BindingTarget::Name {
+                name: "item".to_string(),
+                span: Span::new(1, 1),
+            },
+            iterable: name_expr("items"),
+            borrow_mode: Some(ReceiverKind::BorrowMut),
+            body: vec![Stmt::Return(crate::ast::ReturnStmt {
+                value: Some(name_expr("item")),
+                view: None,
+                span: Span::new(1, 1),
+            })],
             span: Span::new(1, 1),
         },
-        iterable: name_expr("items"),
-        borrow_mode: Some(ReceiverKind::BorrowMut),
-        body: vec![Stmt::Return(crate::ast::ReturnStmt {
-            value: Some(name_expr("item")),
-            view: None,
-            span: Span::new(1, 1),
-        })],
-        span: Span::new(1, 1),
-    });
+        &BTreeSet::new(),
+    );
     return_lowerer.return_redirects.pop();
     assert!(return_lowerer.blocks.iter().any(|block| matches!(
         block.terminator,

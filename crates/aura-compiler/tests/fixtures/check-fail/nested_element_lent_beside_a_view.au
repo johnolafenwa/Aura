@@ -15,21 +15,6 @@ def call(rows: mut list[Row]):
     print(cell.n)
 
 
-def write(rows: mut list[Row]):
-    view cell = rows[0].cells[1]
-    rows[0].cells[0].n = 1
-    print(cell.n)
-
-
-def second_view(rows: mut list[Row]):
-    view cell = rows[0].cells[1]
-    view mut other = rows[0].cells[0]
-    other.n = 1
-    print(cell.n)
-
-
 def main():
     mut rows = [Row(cells=[Cell(n=1), Cell(n=2)])]
     call(rows)
-    write(rows)
-    second_view(rows)

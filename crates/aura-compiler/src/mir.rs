@@ -4631,7 +4631,11 @@ fn loan_footprints_overlap(left: &str, right: &str) -> bool {
 
 fn validated_sorted_sources_overlap(left: &[String], right: &[String]) -> bool {
     // The merge below needs an order no slot known only at run time keeps.
-    if left.iter().chain(right).any(|source| source.contains(ANY_SLOT)) {
+    if left
+        .iter()
+        .chain(right)
+        .any(|source| source.contains(ANY_SLOT))
+    {
         return left.iter().any(|left| {
             right
                 .iter()
@@ -10306,39 +10310,28 @@ fn validate_function_loan_flow(
                 else_label,
             } = &block.terminator
             {
-                // Testing a tag that is already proved proves nothing new, and
-                // the edge that contradicts the proof is never taken. Both
-                // keep the proof, so it still holds where they join again.
-                let new_fact = state.tag_tests.get(condition).filter(|fact| {
-                    !state.active_union_tags.iter().any(|active| {
-                        active.sources == fact.sources && active.union_type == fact.union_type
-                    })
-                });
-                if let Some(fact) = new_fact.cloned() {
+                if let Some(fact) = state.tag_tests.get(condition) {
+                    // An edge only adds proofs. One that contradicts an older
+                    // proof is never taken, so both may stand there, and the
+                    // older one still holds where the two edges join.
+                    let mut proved = None;
                     if successor == then_label {
-                        successor_state
-                            .active_union_tags
-                            .retain(|active| active.sources != fact.sources);
-                        successor_state.active_union_tags.push(fact);
+                        proved = Some(fact.clone());
                     } else if successor == else_label {
-                        successor_state
-                            .active_union_tags
-                            .retain(|active| active != &fact);
                         // A failed test on a two-member union proves the other
                         // member, which narrowing relies on for `x is None`
                         // false edges.
-                        if let Type::Union(union) = &fact.union_type {
-                            if union.members.len() == 2 {
-                                let other = ValidatedUnionTagFact {
-                                    sources: fact.sources.clone(),
-                                    union_type: fact.union_type.clone(),
-                                    member_index: 1 - fact.member_index,
-                                };
-                                successor_state
-                                    .active_union_tags
-                                    .retain(|active| active.sources != other.sources);
-                                successor_state.active_union_tags.push(other);
-                            }
+                        if matches!(&fact.union_type, Type::Union(union) if union.members.len() == 2)
+                        {
+                            proved = Some(ValidatedUnionTagFact {
+                                member_index: 1 - fact.member_index,
+                                ..fact.clone()
+                            });
+                        }
+                    }
+                    if let Some(fact) = proved {
+                        if !successor_state.active_union_tags.contains(&fact) {
+                            successor_state.active_union_tags.push(fact);
                         }
                     }
                 }
@@ -13190,6 +13183,12 @@ struct Lowerer<'a> {
     needed_after_current_stmt: BTreeSet<String>,
     /// Hidden element loans created for contextual element uses.
     contextual_element_loans: BTreeSet<String>,
+    /// Hidden element loans that a loop inside one call uses in every round,
+    /// such as the list of `rows[i].sort(key=f)`. They begin before the loop.
+    looped_element_loans: BTreeSet<String>,
+    /// Views that end between the header of the `for` loop being lowered and
+    /// its body.
+    loop_header_endings: BTreeSet<String>,
     /// For each `for` loop being lowered, the block that asks for its next
     /// element, once the loop has made it.
     for_dispatch_blocks: Vec<Option<usize>>,
@@ -13466,6 +13465,8 @@ impl<'a> Lowerer<'a> {
             loan_scopes: Vec::new(),
             needed_after_current_stmt: BTreeSet::new(),
             contextual_element_loans: BTreeSet::new(),
+            looped_element_loans: BTreeSet::new(),
+            loop_header_endings: BTreeSet::new(),
             for_dispatch_blocks: Vec::new(),
             shared_value_locals: BTreeSet::new(),
             contextual_loan_by_span: BTreeMap::new(),
@@ -15877,7 +15878,7 @@ impl<'a> Lowerer<'a> {
                 true
             }
             Stmt::For(for_stmt) => {
-                self.lower_for(for_stmt);
+                self.lower_for(for_stmt, needed_after);
                 true
             }
             Stmt::With(with_stmt) => self.lower_with(with_stmt, needed_after),
@@ -18769,7 +18770,8 @@ impl<'a> Lowerer<'a> {
 
             self.switch_to(then_block);
             let body_endings = self.branch_endings(&ending_loans, |name| {
-                branch.body
+                branch
+                    .body
                     .iter()
                     .any(|stmt| crate::sema::stmt_references_name(stmt, name))
             });
@@ -19080,6 +19082,7 @@ impl<'a> Lowerer<'a> {
                 // `case int64 as n` views the member of a union in place, and
                 // ends with its last use, as any view does.
                 let views_member = matches!(pattern, Pattern::Type(_))
+                    && !consumes_scrutinee
                     && writeback_root.is_none()
                     && matches!(scrutinee_ty, Some(Type::Union(_)));
                 if views_member {
@@ -20796,7 +20799,7 @@ impl<'a> Lowerer<'a> {
         let value = self.lower_expr_at_sequence_point(iterable, None);
         let made = matches!(
             grouped_mir_expr(iterable).kind,
-            ExprKind::Call { .. } | ExprKind::Comprehension { .. }
+            ExprKind::Call { .. } | ExprKind::Comprehension { .. } | ExprKind::Slice { .. }
         ) && matches!(
             self.infer_expr_type(iterable),
             Some(Type::Named(name, _)) if name == "list" || name == "set"
@@ -20813,12 +20816,26 @@ impl<'a> Lowerer<'a> {
         value
     }
 
+    /// Ends the views that only the header of a `for` loop used, once the
+    /// values it walks are made. A call that lends a view keeps them.
+    fn end_loop_header_views(&mut self, endings: &BTreeSet<String>, walked: &[&Operand]) {
+        if walked.iter().any(|operand| self.operand_is_view(operand)) {
+            return;
+        }
+        for loan in self.loans_children_first(endings) {
+            self.emit(Instruction::EndLoan { loan });
+        }
+        self.remove_loans_from_lowering_state(endings);
+    }
+
     /// Lowers `for ... in enumerate(xs):` and `for ... in zip(xs, ys):`. Both
     /// read index-addressable collections in lockstep through the same
     /// position-indexed member the ordinary loop uses, and stop as soon as any
     /// one of them runs out.
+    #[allow(clippy::too_many_arguments)]
     fn lower_lockstep_for_with_body(
         &mut self,
+        header_endings: &BTreeSet<String>,
         for_stmt: &crate::ast::ForStmt,
         enumerated: bool,
         iterables: &[&Expr],
@@ -20875,6 +20892,11 @@ impl<'a> Lowerer<'a> {
             });
             place
         });
+        let walked = sources
+            .iter()
+            .map(|(object, ..)| object)
+            .collect::<Vec<_>>();
+        self.end_loop_header_views(header_endings, &walked);
 
         let index = self.new_typed_temp(Type::named("int64"));
         self.emit(Instruction::Assign {
@@ -21050,7 +21072,21 @@ impl<'a> Lowerer<'a> {
         self.switch_to(after_block);
     }
 
-    fn lower_for(&mut self, for_stmt: &crate::ast::ForStmt) {
+    fn lower_for(&mut self, for_stmt: &crate::ast::ForStmt, needed_after: &BTreeSet<String>) {
+        // The views whose last use is making the value this loop walks, such
+        // as `view` in `for key, value in view.table.items():`.
+        let mut endings = self
+            .view_sources
+            .keys()
+            .filter(|loan| !needed_after.contains(*loan))
+            .filter(|loan| {
+                let name = self.loan_source_names.get(*loan).unwrap_or(loan);
+                crate::sema::loop_ends_view_before_body(for_stmt, name)
+            })
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        self.keep_borrowed_loans(&mut endings);
+        self.loop_header_endings = endings;
         let mut lower_body = |lowerer: &mut Self| lowerer.lower_stmts(&for_stmt.body);
         self.lower_for_with_body(for_stmt, None, &mut lower_body);
     }
@@ -21139,10 +21175,12 @@ impl<'a> Lowerer<'a> {
         checked_binding: Option<&ComprehensionClauseInfo>,
         lower_body: &mut dyn FnMut(&mut Self),
     ) {
+        let header_endings = std::mem::take(&mut self.loop_header_endings);
         if let Some((enumerated, iterables, start)) =
             self.lockstep_loop_iterables(&for_stmt.iterable)
         {
             self.lower_lockstep_for_with_body(
+                &header_endings,
                 for_stmt,
                 enumerated,
                 &iterables,
@@ -21212,6 +21250,7 @@ impl<'a> Lowerer<'a> {
         } else {
             self.lower_iterable(&for_stmt.iterable)
         };
+        self.end_loop_header_views(&header_endings, &[&iterable]);
         let target_ty = checked_binding
             .map(|binding| binding.binding_type.clone())
             .unwrap_or_else(|| match iterable_ty.as_ref() {
@@ -24823,6 +24862,7 @@ impl<'a> Lowerer<'a> {
             );
             return;
         }
+        self.looped_element_loans.insert(root.to_string());
         let index = self.new_typed_temp(Type::named("int64"));
         let next = self.new_typed_temp(lookup_type(element_ty.clone()));
         let element = self.new_typed_temp(element_ty.clone());
@@ -26745,11 +26785,15 @@ impl<'a> Lowerer<'a> {
             .collect::<BTreeSet<_>>();
         let hidden_order = self.loans_children_first(&hidden);
         let after_block = self.new_block("match_expr_end");
+        // No value takes the path past the last arm, but it is checked like
+        // any other, so it ends the hidden loans as each arm does.
+        let unmatched_cleanup =
+            (!hidden.is_empty()).then(|| self.new_block("match_expr_no_arm_cleanup"));
         let mut next_case_block = self.current_block;
 
         for (index, arm) in arms.iter().enumerate() {
             let next_arm = if index + 1 == arms.len() {
-                after_block
+                unmatched_cleanup.unwrap_or(after_block)
             } else {
                 self.new_block("match_expr_next")
             };
@@ -26889,6 +26933,13 @@ impl<'a> Lowerer<'a> {
             }
         }
 
+        if let Some(cleanup_block) = unmatched_cleanup {
+            self.switch_to(cleanup_block);
+            for loan in hidden_order {
+                self.emit(Instruction::EndLoan { loan });
+            }
+            self.terminate(Terminator::Goto(self.label(after_block)));
+        }
         self.switch_to(after_block);
         self.remove_loans_from_lowering_state(&hidden);
         Operand::Place(result)
@@ -30892,7 +30943,10 @@ impl<'a> Lowerer<'a> {
                 Operand::Place(place) => place.split('.').next(),
                 _ => None,
             })
-            .filter(|root| self.contextual_element_loans.contains(*root))
+            .filter(|root| {
+                self.contextual_element_loans.contains(*root)
+                    && !self.looped_element_loans.contains(*root)
+            })
             .map(str::to_string)
             .collect::<Vec<_>>();
         for loan in lent {
@@ -30916,7 +30970,9 @@ impl<'a> Lowerer<'a> {
                 _ => false,
             };
             let position = loop {
-                let found = self.blocks[block].instructions[..end].iter().rposition(begins);
+                let found = self.blocks[block].instructions[..end]
+                    .iter()
+                    .rposition(begins);
                 if let Some(position) = found {
                     break position;
                 }
@@ -30972,12 +31028,14 @@ impl<'a> Lowerer<'a> {
         }
         let names = chain
             .iter()
-            .filter_map(|&(block, position)| match &self.blocks[block].instructions[position] {
-                Instruction::BeginElementLoan { loan, .. }
-                | Instruction::ReborrowElement { loan, .. }
-                | Instruction::Reborrow { loan, .. } => Some(loan.clone()),
-                _ => None,
-            })
+            .filter_map(
+                |&(block, position)| match &self.blocks[block].instructions[position] {
+                    Instruction::BeginElementLoan { loan, .. }
+                    | Instruction::ReborrowElement { loan, .. }
+                    | Instruction::Reborrow { loan, .. } => Some(loan.clone()),
+                    _ => None,
+                },
+            )
             .collect::<BTreeSet<_>>();
         // A loan something already used, as an earlier read of the same
         // place does, cannot begin later.
@@ -30990,9 +31048,9 @@ impl<'a> Lowerer<'a> {
                     let mut places = Vec::new();
                     instruction_place_mentions(instruction, &mut places);
                     !chain.contains(&(block, from + offset))
-                        && places.iter().any(|place| {
-                            names.contains(place.split('.').next().unwrap_or(place))
-                        })
+                        && places
+                            .iter()
+                            .any(|place| names.contains(place.split('.').next().unwrap_or(place)))
                 })
         });
         if used {

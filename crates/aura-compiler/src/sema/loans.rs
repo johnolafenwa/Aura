@@ -8,8 +8,8 @@ use super::{
     Argument, AssignTarget, BTreeMap, BTreeSet, BuiltinAssociatedFunction, BuiltinMember,
     CallConvention, ClassInfo, ClosureOwner, ComprehensionOutput, Diagnostic, Expr, ExprKind,
     FunctionChecker, FunctionDecl, FunctionInfo, FunctionSignature, HashMap, LocalBinding,
-    MatchStmt, MethodInfo, ParamMode, Pattern, PlacePath, ProjectedField, ReceiverKind, Result, Stmt,
-    TraitBound, TraitInfo, Type,
+    MatchStmt, MethodInfo, ParamMode, Pattern, PlacePath, ProjectedField, ReceiverKind, Result,
+    Stmt, TraitBound, TraitInfo, Type,
 };
 
 /// Name of the synthesized declaration a view-returning callable value
@@ -149,6 +149,37 @@ pub(super) fn last_name_reference_span_in_match(
 /// enclosing control-flow statement. Loan expiration compares source
 /// positions, so collapsing an inner use to an earlier `if`/`match`/loop
 /// header would otherwise end an inherited loan before checking that body.
+/// Whether a loop over `iterable` walks a place that `name` leads to, as
+/// `for leaf in name.leaves:` does. A call, a comprehension, a slice or a
+/// literal makes a value first, and `enumerate` and `zip` walk what they are
+/// given.
+fn walked_in_place(iterable: &Expr, name: &str) -> bool {
+    match &grouped_expr(iterable).kind {
+        ExprKind::Call { callee, args } => {
+            matches!(&callee.kind, ExprKind::Name(called) if called == "enumerate" || called == "zip")
+                && args
+                    .iter()
+                    .any(|argument| walked_in_place(&argument.value, name))
+        }
+        ExprKind::Name(_) | ExprKind::Member { .. } | ExprKind::Index { .. } => {
+            expr_references_name(iterable, name)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `name` is used by the header of a `for` loop alone, and only to
+/// make the value the loop walks. A view of that name ends before the body.
+pub(crate) fn loop_ends_view_before_body(for_stmt: &crate::ast::ForStmt, name: &str) -> bool {
+    expr_references_name(&for_stmt.iterable, name)
+        && !walked_in_place(&for_stmt.iterable, name)
+        && !super::clauses_reference_name(&for_stmt.contracts, name)
+        && !for_stmt
+            .body
+            .iter()
+            .any(|stmt| stmt_references_name(stmt, name))
+}
+
 pub(super) fn last_name_reference_span_in_stmt(
     stmt: &Stmt,
     name: &str,
@@ -181,6 +212,10 @@ pub(super) fn last_name_reference_span_in_stmt(
                 .map(|span| later_span(Some(for_stmt.span), Some(span)).unwrap_or(for_stmt.span))
                 .unwrap_or(for_stmt.span),
         ),
+        // A loop over a place reads it again for each element.
+        Stmt::For(for_stmt) if walked_in_place(&for_stmt.iterable, name) => {
+            later_span(Some(for_stmt.span), block_end_span(&for_stmt.body))
+        }
         // A name the body reads is read again on the next iteration, after
         // every later statement of the body.
         Stmt::For(for_stmt) => Some(
@@ -4694,9 +4729,7 @@ impl<'a> FunctionChecker<'a> {
                     let mut names = BTreeSet::new();
                     Self::collect_pattern_binding_names(pattern, &mut names);
                     let used = body.iter().rposition(|stmt| {
-                        names
-                            .iter()
-                            .any(|name| stmt_references_name(stmt, name))
+                        names.iter().any(|name| stmt_references_name(stmt, name))
                     });
                     match used.map(|used| body.get(used + 1)) {
                         None => MatchHold::Free,
@@ -4709,7 +4742,7 @@ impl<'a> FunctionChecker<'a> {
                 }
                 _ if active.in_element || (active.is_union && binds_member(pattern)) => {
                     MatchHold::WholeArm
-                },
+                }
                 _ => MatchHold::Free,
             };
         }

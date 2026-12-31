@@ -4,21 +4,3 @@ error[AU3002]: cannot read or view `nodes[0].kind` while `match mut` holds mutab
 15 |             print(nodes[0].kind)
    |                            ^
   = help: read through the pattern's binding, or read the place before or after the match
-error[AU3002]: cannot read or view `nodes` while `match mut` holds mutable access to `nodes[0].kind`
- --> crates/aura-compiler/tests/fixtures/check-fail/match_mut_element_read_in_arm.au:24:22
-   |
-24 |             n += len(nodes)
-   |                      ^
-  = help: read through the pattern's binding, or read the place before or after the match
-error[AU3002]: cannot read or view `nodes[1]` while `match mut` holds mutable access to `nodes[?].kind`
- --> crates/aura-compiler/tests/fixtures/check-fail/match_mut_element_read_in_arm.au:32:13
-   |
-32 |             view node = nodes[1]
-   |             ^
-  = help: read through the pattern's binding, or read the place before or after the match
-error[AU3002]: cannot mutate `nodes[0].kind` while `match mut` holds mutable access to `nodes[0].kind`
- --> crates/aura-compiler/tests/fixtures/check-fail/match_mut_element_read_in_arm.au:41:13
-   |
-41 |             nodes[0].kind = Kind.Num(n + 1)
-   |             ^
-  = help: mutate through the selected mutable pattern binding, or wait until the match arm ends

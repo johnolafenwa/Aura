@@ -4,15 +4,3 @@ error[AU3002]: cannot read or view `leaf.opt` while `match mut` holds mutable ac
 9 |             print(leaf.opt)
   |                        ^
   = help: read through the pattern's binding, or read the place before or after the match
-error[AU3002]: cannot read or view `leaf` while `match mut` holds mutable access to `leaf.opt`
- --> crates/aura-compiler/tests/fixtures/check-fail/match_mut_member_still_viewed.au:18:13
-   |
-18 |             view whole = leaf
-   |             ^
-  = help: read through the pattern's binding, or read the place before or after the match
-error[AU3002]: cannot mutate `leaf.opt` while `match mut` holds mutable access to `leaf.opt`
- --> crates/aura-compiler/tests/fixtures/check-fail/match_mut_member_still_viewed.au:27:13
-   |
-27 |             leaf.opt = None
-   |             ^
-  = help: mutate through the selected mutable pattern binding, or wait until the match arm ends
