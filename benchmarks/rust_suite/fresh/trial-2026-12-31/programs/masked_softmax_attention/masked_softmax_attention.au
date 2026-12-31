@@ -1,0 +1,111 @@
+# Two layers of masked multi-head self-attention over flat lists of float32.
+import math
+import sys
+
+WIDTH = 64
+HEADS = 4
+HEAD_WIDTH = 16
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Layer:
+    query: list[float32]
+    key: list[float32]
+    value: list[float32]
+    out: list[float32]
+
+
+def random_list(rng: mut Rng, count: int64, scale: float32) -> list[float32]:
+    mut values: list[float32] = []
+    for _ in range(count):
+        values.append(((rng.next() % 2001 - 1000) as float32) / 1000.0 * scale)
+    return values
+
+
+def make_layer(rng: mut Rng) -> Layer:
+    size = WIDTH * WIDTH
+    return Layer(
+        query=random_list(rng, size, 0.2),
+        key=random_list(rng, size, 0.2),
+        value=random_list(rng, size, 0.2),
+        out=random_list(rng, size, 0.2),
+    )
+
+
+def project(x: list[float32], weights: list[float32], rows: int64) -> list[float32]:
+    mut out: list[float32] = [0.0] * (rows * WIDTH)
+    for row in range(rows):
+        for column in range(WIDTH):
+            mut total: float32 = 0.0
+            for i in range(WIDTH):
+                total += x[row * WIDTH + i] * weights[column * WIDTH + i]
+            out[row * WIDTH + column] = total
+    return out
+
+
+def softmax(scores: mut list[float32]):
+    mut largest = scores[0]
+    for score in scores:
+        if score > largest:
+            largest = score
+    mut total: float32 = 0.0
+    for i in range(scores.len()):
+        value = math.exp((scores[i] - largest) as float64) as float32
+        scores[i] = value
+        total += value
+    for i in range(scores.len()):
+        scores[i] /= total
+
+
+def attend(x: list[float32], layer: Layer, padding: list[bool]) -> list[float32]:
+    rows = padding.len()
+    q = project(x, layer.query, rows)
+    k = project(x, layer.key, rows)
+    v = project(x, layer.value, rows)
+    mut mixed: list[float32] = [0.0] * (rows * WIDTH)
+    scale = 1.0 / math.sqrt(HEAD_WIDTH.to_float()) as float32
+    for head in range(HEADS):
+        offset = head * HEAD_WIDTH
+        for row in range(rows):
+            mut scores: list[float32] = [-1000000000.0] * rows
+            for other in range(row + 1):
+                if padding[other] and other != row:
+                    continue
+                mut total: float32 = 0.0
+                for i in range(HEAD_WIDTH):
+                    total += q[row * WIDTH + offset + i] * k[other * WIDTH + offset + i]
+                scores[other] = total * scale
+            softmax(scores)
+            for other in range(row + 1):
+                weight = scores[other]
+                for i in range(HEAD_WIDTH):
+                    mixed[row * WIDTH + offset + i] += weight * v[other * WIDTH + offset + i]
+    return project(mixed, layer.out, rows)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    rows = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut rng = Rng(state=31)
+    mut x = random_list(rng, rows * WIDTH, 1.0)
+    mut padding: list[bool] = []
+    for _ in range(rows):
+        padding.append(rng.next() % 10 == 0)
+    layers = [make_layer(rng), make_layer(rng)]
+    for layer in layers:
+        out = attend(x, layer, padding)
+        for i in range(x.len()):
+            x[i] += out[i]
+    mut total = 0.0
+    mut largest = x[0]
+    for value in x:
+        total += value as float64
+        largest = max(largest, value)
+    print(f"masked_softmax_attention rows={rows} sum={total:.3f} largest={largest:.3f}")

@@ -1,0 +1,147 @@
+# Works out a month's pay for salaried, hourly and commission staff, in cents.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+enum Pay:
+    Salary(annual: int64)
+    Hourly(rate: int64, weeks: list[int64])
+    Commission(base: int64, percent: int64, sales: list[int64])
+
+
+class Employee:
+    id: int64
+    name: str
+    department: str
+    pay: Pay
+
+
+class Payslip:
+    gross: int64
+    pension: int64
+    tax: int64
+
+    def net(self) -> int64:
+        return self.gross - self.pension - self.tax
+
+
+class Total:
+    people: int64 = 0
+    gross: int64 = 0
+    net: int64 = 0
+
+
+def make_employee(rng: mut Rng, id: int64) -> Employee:
+    first = ["Ada", "Bola", "Chen", "Dara", "Emeka", "Freya", "Goran", "Hana"]
+    last = ["Okafor", "Smith", "Ito", "Garcia", "Novak", "Haddad", "Larsen"]
+    departments = ["Sales", "Support", "Research", "Finance", "Operations", "Legal"]
+    name = f"{first[rng.next() % 8]} {last[rng.next() % 7]}"
+    department = departments[rng.next() % 6].clone()
+    kind = rng.next() % 3
+    if kind == 0:
+        pay = Pay.Salary(annual=2400000 + rng.next() % 9000000)
+        return Employee(id=id, name=name, department=department, pay=pay)
+    if kind == 1:
+        rate = 1200 + rng.next() % 4000
+        mut weeks: list[int64] = []
+        for _ in range(4):
+            weeks.append(20 + rng.next() % 35)
+        return Employee(
+            id=id, name=name, department=department, pay=Pay.Hourly(rate=rate, weeks=weeks)
+        )
+    base = 100000 + rng.next() % 100000
+    percent = 2 + rng.next() % 9
+    mut sales: list[int64] = []
+    for _ in range(rng.next() % 12):
+        sales.append(1000 + rng.next() % 900000)
+    return Employee(
+        id=id,
+        name=name,
+        department=department,
+        pay=Pay.Commission(base=base, percent=percent, sales=sales),
+    )
+
+
+def gross_pay(pay: Pay) -> int64:
+    match pay:
+        case Pay.Salary(annual):
+            return annual // 12
+        case Pay.Hourly(rate, weeks):
+            mut total = 0
+            for hours in weeks:
+                total += rate * min(hours, 40)
+                if hours > 40:
+                    total += rate * (hours - 40) * 3 // 2
+            return total
+        case Pay.Commission(base, percent, sales):
+            mut total = base
+            for sale in sales:
+                total += sale * percent // 100
+            return total
+
+
+def tax_due(taxable: int64) -> int64:
+    bands = [(100000, 0), (400000, 20), (1000000, 40)]
+    mut tax = 0
+    mut lower = 0
+    for limit, percent in bands:
+        if taxable <= lower:
+            return tax
+        tax += (min(taxable, limit) - lower) * percent // 100
+        lower = limit
+    if taxable > lower:
+        tax += (taxable - lower) * 45 // 100
+    return tax
+
+
+def make_payslip(employee: Employee) -> Payslip:
+    gross = gross_pay(employee.pay)
+    pension = gross * 5 // 100
+    return Payslip(gross=gross, pension=pension, tax=tax_due(gross - pension))
+
+
+def money(cents: int64) -> str:
+    return f"{cents // 100}.{cents % 100:02}"
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut rng = Rng(state=43)
+    mut staff: list[Employee] = []
+    for id in range(count):
+        staff.append(make_employee(rng, id))
+    mut lines: list[str] = []
+    mut totals: dict[str, Total] = {}
+    for employee in staff:
+        slip = make_payslip(employee)
+        lines.append(
+            f"{employee.id:06} {employee.name:<14} {money(slip.gross):>10} {money(slip.pension):>9} {money(slip.tax):>10} {money(slip.net()):>10}"
+        )
+        if employee.department not in totals:
+            totals[employee.department.clone()] = Total()
+        view mut total = totals[employee.department]
+        total.people += 1
+        total.gross += slip.gross
+        total.net += slip.net()
+    text = "\n".join(lines)
+    mut gross = 0
+    mut net = 0
+    mut best = ""
+    mut best_gross = -1
+    for name, total in totals.items():
+        gross += total.gross
+        net += total.net
+        if total.gross > best_gross:
+            best_gross = total.gross
+            best = name.clone()
+    print(
+        f"payroll_run employees={count} gross={money(gross)} net={money(net)} best={best} best_gross={money(best_gross)} text={text.byte_len()}"
+    )

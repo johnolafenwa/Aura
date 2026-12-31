@@ -1,0 +1,520 @@
+{
+  "filtered_cosine_top_k": {
+    "size": 100000,
+    "rust": {
+      "ms": [
+        144.2,
+        136.3,
+        130.3,
+        124.3,
+        143.6,
+        114.5,
+        116.4
+      ],
+      "median_ms": 130.3,
+      "correct": true,
+      "output": [
+        "filtered_cosine_top_k documents=100000 found=500 check=858439598 score=209.335\n"
+      ]
+    },
+    "old": {
+      "ms": [
+        498.7,
+        628.2,
+        605.4,
+        489.8,
+        418.4,
+        412.5,
+        394.7
+      ],
+      "median_ms": 489.8,
+      "correct": true,
+      "output": [
+        "filtered_cosine_top_k documents=100000 found=500 check=858439598 score=209.335\n"
+      ],
+      "ratio": 3.76
+    },
+    "new": {
+      "ms": [
+        427.8,
+        424.9,
+        482.0,
+        530.7,
+        347.0,
+        383.7,
+        340.2
+      ],
+      "median_ms": 424.9,
+      "correct": true,
+      "output": [
+        "filtered_cosine_top_k documents=100000 found=500 check=858439598 score=209.335\n"
+      ],
+      "ratio": 3.26
+    }
+  },
+  "gradient_boosted_stumps": {
+    "size": 100000,
+    "rust": {
+      "ms": [
+        166.1,
+        132.1,
+        129.0,
+        128.9,
+        198.4,
+        131.3,
+        163.9
+      ],
+      "median_ms": 132.1,
+      "correct": true,
+      "output": [
+        "gradient_boosted_stumps rows=100000 first=8.763936 last=0.119184 used=4\n"
+      ]
+    },
+    "old": {
+      "ms": [
+        12928.5
+      ],
+      "median_ms": 12928.5,
+      "correct": true,
+      "output": [
+        "gradient_boosted_stumps rows=100000 first=8.763936 last=0.119184 used=4\n"
+      ],
+      "ratio": 97.87
+    },
+    "new": {
+      "ms": [
+        11670.9
+      ],
+      "median_ms": 11670.9,
+      "correct": true,
+      "output": [
+        "gradient_boosted_stumps rows=100000 first=8.763936 last=0.119184 used=4\n"
+      ],
+      "ratio": 88.35
+    }
+  },
+  "http_request_head_parser": {
+    "size": 300,
+    "rust": {
+      "ms": [
+        131.5,
+        142.9,
+        206.4,
+        130.5,
+        197.2,
+        144.5,
+        200.6
+      ],
+      "median_ms": 144.5,
+      "correct": true,
+      "output": [
+        "http_request_head_parser rounds=300 requests=150000 headers=1002300 pairs=221100 body=6224100 closes=50100 check=666080807\n"
+      ]
+    },
+    "old": {
+      "ms": [
+        710.2,
+        846.1,
+        727.8,
+        889.1,
+        817.2,
+        933.4,
+        634.2
+      ],
+      "median_ms": 817.2,
+      "correct": true,
+      "output": [
+        "http_request_head_parser rounds=300 requests=150000 headers=1002300 pairs=221100 body=6224100 closes=50100 check=666080807\n"
+      ],
+      "ratio": 5.66
+    },
+    "new": {
+      "ms": [
+        670.8,
+        761.5,
+        641.5,
+        726.5,
+        783.0,
+        921.5,
+        627.7
+      ],
+      "median_ms": 726.5,
+      "correct": true,
+      "output": [
+        "http_request_head_parser rounds=300 requests=150000 headers=1002300 pairs=221100 body=6224100 closes=50100 check=666080807\n"
+      ],
+      "ratio": 5.03
+    }
+  },
+  "masked_softmax_attention": {
+    "size": 1000,
+    "rust": {
+      "ms": [
+        224.0,
+        136.1,
+        159.6,
+        139.7,
+        147.6,
+        146.1,
+        224.3
+      ],
+      "median_ms": 147.6,
+      "correct": true,
+      "output": [
+        "masked_softmax_attention rows=1000 sum=-111.871 largest=1.966\n"
+      ]
+    },
+    "old": {
+      "ms": [
+        2291.5,
+        2244.2,
+        2153.8,
+        2121.3,
+        2741.0,
+        2445.8,
+        3044.9
+      ],
+      "median_ms": 2291.5,
+      "correct": true,
+      "output": [
+        "masked_softmax_attention rows=1000 sum=-111.871 largest=1.966\n"
+      ],
+      "ratio": 15.53
+    },
+    "new": {
+      "ms": [
+        209.9,
+        239.1,
+        181.8,
+        283.5,
+        192.4,
+        219.4,
+        191.2
+      ],
+      "median_ms": 209.9,
+      "correct": true,
+      "output": [
+        "masked_softmax_attention rows=1000 sum=-111.871 largest=1.966\n"
+      ],
+      "ratio": 1.42
+    }
+  },
+  "payroll_run": {
+    "size": 150000,
+    "rust": {
+      "ms": [
+        109.8,
+        119.0,
+        146.5,
+        157.7,
+        155.8,
+        120.0,
+        103.5
+      ],
+      "median_ms": 120.0,
+      "correct": true,
+      "output": [
+        "payroll_run employees=150000 gross=682912504.96 net=518259670.13 best=Sales best_gross=115072984.48 text=9749999\n"
+      ]
+    },
+    "old": {
+      "ms": [
+        951.5,
+        797.1,
+        848.7,
+        1068.1,
+        1105.3,
+        1001.4,
+        859.0
+      ],
+      "median_ms": 951.5,
+      "correct": true,
+      "output": [
+        "payroll_run employees=150000 gross=682912504.96 net=518259670.13 best=Sales best_gross=115072984.48 text=9749999\n"
+      ],
+      "ratio": 7.93
+    },
+    "new": {
+      "ms": [
+        463.3,
+        537.7,
+        620.7,
+        643.5,
+        510.0,
+        507.6,
+        528.8
+      ],
+      "median_ms": 528.8,
+      "correct": true,
+      "output": [
+        "payroll_run employees=150000 gross=682912504.96 net=518259670.13 best=Sales best_gross=115072984.48 text=9749999\n"
+      ],
+      "ratio": 4.41
+    }
+  },
+  "plan_graph_executor": {
+    "size": 10000,
+    "rust": {
+      "ms": [
+        146.2,
+        163.4,
+        165.6,
+        148.6,
+        206.6,
+        173.2,
+        154.3
+      ],
+      "median_ms": 163.4,
+      "correct": true,
+      "output": [
+        "plan_graph_executor plans=10000 finished=395995 failed=784 skipped=3221 retries=55893 elapsed=6486322\n"
+      ]
+    },
+    "old": {
+      "ms": [
+        3525.5,
+        4391.1,
+        3363.2,
+        3422.4,
+        3783.7,
+        3239.3,
+        3434.0
+      ],
+      "median_ms": 3434.0,
+      "correct": true,
+      "output": [
+        "plan_graph_executor plans=10000 finished=395995 failed=784 skipped=3221 retries=55893 elapsed=6486322\n"
+      ],
+      "ratio": 21.02
+    },
+    "new": {
+      "ms": [
+        595.1,
+        681.9,
+        621.9,
+        598.6,
+        623.5,
+        638.3,
+        692.3
+      ],
+      "median_ms": 623.5,
+      "correct": true,
+      "output": [
+        "plan_graph_executor plans=10000 finished=395995 failed=784 skipped=3221 retries=55893 elapsed=6486322\n"
+      ],
+      "ratio": 3.82
+    }
+  },
+  "pratt_parser_and_folding": {
+    "size": 20000,
+    "rust": {
+      "ms": [
+        130.7,
+        130.8,
+        160.2,
+        147.8,
+        131.4,
+        185.5,
+        186.2
+      ],
+      "median_ms": 147.8,
+      "correct": true,
+      "output": [
+        "pratt_parser_and_folding expressions=20000 before=664566 after=541702 text=1698740 check=3246142.221\n"
+      ]
+    },
+    "old": {
+      "ms": [
+        602.6,
+        650.6,
+        552.6,
+        593.7,
+        457.9,
+        524.6,
+        464.3
+      ],
+      "median_ms": 552.6,
+      "correct": true,
+      "output": [
+        "pratt_parser_and_folding expressions=20000 before=664566 after=541702 text=1698740 check=3246142.221\n"
+      ],
+      "ratio": 3.74
+    },
+    "new": {
+      "ms": [
+        427.4,
+        368.9,
+        413.6,
+        371.3,
+        440.4,
+        335.8,
+        354.4
+      ],
+      "median_ms": 371.3,
+      "correct": true,
+      "output": [
+        "pratt_parser_and_folding expressions=20000 before=664566 after=541702 text=1698740 check=3246142.221\n"
+      ],
+      "ratio": 2.51
+    }
+  },
+  "quadtree_neighbours": {
+    "size": 300000,
+    "rust": {
+      "ms": [
+        170.4,
+        143.3,
+        154.4,
+        138.0,
+        141.7,
+        141.0,
+        149.9
+      ],
+      "median_ms": 143.3,
+      "correct": true,
+      "output": [
+        "quadtree_neighbours points=300000 nodes=98433 within=822741 nearest=68.600\n"
+      ]
+    },
+    "old": {
+      "ms": [
+        2940.2,
+        2684.7,
+        2824.6,
+        2562.2,
+        2699.2,
+        3226.0,
+        3672.3
+      ],
+      "median_ms": 2824.6,
+      "correct": true,
+      "output": [
+        "quadtree_neighbours points=300000 nodes=98433 within=822741 nearest=68.600\n"
+      ],
+      "ratio": 19.71
+    },
+    "new": {
+      "ms": [
+        1809.3,
+        1805.9,
+        1838.2,
+        1690.3,
+        2176.5,
+        1678.9,
+        1884.2
+      ],
+      "median_ms": 1809.3,
+      "correct": true,
+      "output": [
+        "quadtree_neighbours points=300000 nodes=98433 within=822741 nearest=68.600\n"
+      ],
+      "ratio": 12.63
+    }
+  },
+  "shard_placement_planner": {
+    "size": 20000,
+    "rust": {
+      "ms": [
+        95.2,
+        107.8,
+        100.5,
+        92.7,
+        102.1,
+        91.9,
+        97.4
+      ],
+      "median_ms": 97.4,
+      "correct": true,
+      "output": [
+        "shard_placement_planner layers=20000 tensors=160003 devices=48902445056 groups=17061 disk=6113423360 moves=17834 manifest=9341813\n"
+      ]
+    },
+    "old": {
+      "ms": [
+        629.9,
+        670.9,
+        583.4,
+        580.6,
+        632.4,
+        621.5,
+        588.9
+      ],
+      "median_ms": 621.5,
+      "correct": true,
+      "output": [
+        "shard_placement_planner layers=20000 tensors=160003 devices=48902445056 groups=17061 disk=6113423360 moves=17834 manifest=9341813\n"
+      ],
+      "ratio": 6.38
+    },
+    "new": {
+      "ms": [
+        332.5,
+        339.7,
+        336.8,
+        338.8,
+        340.5,
+        341.9,
+        330.3
+      ],
+      "median_ms": 338.8,
+      "correct": true,
+      "output": [
+        "shard_placement_planner layers=20000 tensors=160003 devices=48902445056 groups=17061 disk=6113423360 moves=17834 manifest=9341813\n"
+      ],
+      "ratio": 3.48
+    }
+  },
+  "spelling_corrector": {
+    "size": 7000,
+    "rust": {
+      "ms": [
+        131.7,
+        131.8,
+        135.3,
+        128.3,
+        130.5,
+        136.8,
+        132.5
+      ],
+      "median_ms": 131.8,
+      "correct": true,
+      "output": [
+        "spelling_corrector queries=7000 corrected=6883 matching=6255 length=45618\n"
+      ]
+    },
+    "old": {
+      "ms": [
+        379.8,
+        393.0,
+        390.3,
+        381.6,
+        395.3,
+        383.8,
+        384.0
+      ],
+      "median_ms": 384.0,
+      "correct": true,
+      "output": [
+        "spelling_corrector queries=7000 corrected=6883 matching=6255 length=45618\n"
+      ],
+      "ratio": 2.91
+    },
+    "new": {
+      "ms": [
+        460.6,
+        468.8,
+        493.3,
+        459.3,
+        453.4,
+        444.6,
+        455.2
+      ],
+      "median_ms": 459.3,
+      "correct": true,
+      "output": [
+        "spelling_corrector queries=7000 corrected=6883 matching=6255 length=45618\n"
+      ],
+      "ratio": 3.48
+    }
+  }
+}
