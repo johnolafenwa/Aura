@@ -8953,8 +8953,8 @@ def generic_helper[T](value: own T) -> T:
         path: "pkg".to_string(),
         source_path: None,
         modules: BTreeMap::from([
-            ("helpers".to_string(), helpers.clone()),
-            ("reexport".to_string(), reexport.clone()),
+            ("helpers".to_string(), helpers.clone().into()),
+            ("reexport".to_string(), reexport.clone().into()),
         ]),
         functions: BTreeMap::new(),
         extern_functions: BTreeMap::new(),
@@ -8974,9 +8974,9 @@ def generic_helper[T](value: own T) -> T:
         comprehensions: BTreeMap::new(),
     };
     pkg.imported_modules
-        .insert("helpers".to_string(), helpers.clone());
+        .insert("helpers".to_string(), helpers.clone().into());
     pkg.imported_modules
-        .insert("reexport".to_string(), reexport.clone());
+        .insert("reexport".to_string(), reexport.clone().into());
 
     let mut current = ModuleNamespace {
         union_injections: Default::default(),
@@ -9004,7 +9004,7 @@ def generic_helper[T](value: own T) -> T:
         all_classes: program.classes.clone(),
         all_enums: program.enums.clone(),
         all_traits: program.traits.clone(),
-        imported_modules: BTreeMap::from([("pkg".to_string(), pkg.clone())]),
+        imported_modules: BTreeMap::from([("pkg".to_string(), pkg.clone().into())]),
         closures: program.closures.clone(),
         comprehensions: program.comprehensions.clone(),
     };
@@ -9025,12 +9025,12 @@ def generic_helper[T](value: own T) -> T:
     );
 
     program.module_name = "<root>".to_string();
-    program.imported_modules = BTreeMap::from([("pkg".to_string(), pkg.clone())]);
+    program.imported_modules = BTreeMap::from([("pkg".to_string(), pkg.clone().into())]);
     program.module_registry = BTreeMap::from([
-        ("pkg".to_string(), pkg),
-        ("pkg.helpers".to_string(), helpers),
-        ("pkg.reexport".to_string(), reexport),
-        ("pkg.main".to_string(), current),
+        ("pkg".to_string(), pkg.into()),
+        ("pkg.helpers".to_string(), helpers.into()),
+        ("pkg.reexport".to_string(), reexport.into()),
+        ("pkg.main".to_string(), current.into()),
     ]);
 
     let program = Box::leak(Box::new(program));
@@ -9345,7 +9345,7 @@ fn lowerer_module_resolution_and_rendering_helpers_cover_imported_paths() {
     );
     assert_eq!(
         Lowerer::find_namespace_in_modules(
-            &BTreeMap::from([("pkg".to_string(), imported_only_root)]),
+            &BTreeMap::from([("pkg".to_string(), imported_only_root.into())]),
             "pkg.helpers",
         )
         .map(|namespace| namespace.path.as_str()),
@@ -9870,7 +9870,9 @@ def leaf_helper() -> int32:
     );
     let nested = namespace_from_program("nested", "pkg.helpers.nested", &nested_program);
     let mut helpers = namespace_from_program("helpers", "pkg.helpers", &helpers_program);
-    helpers.modules.insert("nested".to_string(), nested.clone());
+    helpers
+        .modules
+        .insert("nested".to_string(), nested.clone().into());
 
     let mut classes = Vec::new();
     let mut functions = Vec::new();
@@ -9925,8 +9927,8 @@ impl Named for User:
     let second = namespace_from_program("second", "pkg.second", &trait_program);
     let mut program = program;
     program.module_registry = BTreeMap::from([
-        ("pkg.first".to_string(), first),
-        ("pkg.second".to_string(), second),
+        ("pkg.first".to_string(), first.into()),
+        ("pkg.second".to_string(), second.into()),
     ]);
 
     let mut functions = Vec::new();
@@ -9969,11 +9971,11 @@ enum Status:
     program.imported_modules = BTreeMap::from([
         (
             "first".to_string(),
-            namespace_from_program("first", "first", &first_program),
+            namespace_from_program("first", "first", &first_program).into(),
         ),
         (
             "second".to_string(),
-            namespace_from_program("second", "second", &second_program),
+            namespace_from_program("second", "second", &second_program).into(),
         ),
     ]);
     let program = Box::leak(Box::new(program));

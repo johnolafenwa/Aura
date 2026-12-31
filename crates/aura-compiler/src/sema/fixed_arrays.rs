@@ -141,8 +141,8 @@ impl FunctionChecker<'_> {
 
 struct ShapeContext<'a> {
     classes: &'a BTreeMap<String, ClassInfo>,
-    imports: &'a BTreeMap<String, ModuleNamespace>,
-    registry: &'a BTreeMap<String, ModuleNamespace>,
+    imports: &'a BTreeMap<String, SharedNamespace>,
+    registry: &'a BTreeMap<String, SharedNamespace>,
 }
 
 impl ShapeContext<'_> {
@@ -203,6 +203,7 @@ impl ShapeContext<'_> {
             let classes = self
                 .registry
                 .get(&class.module_name)
+                .map(|namespace| &**namespace)
                 .or_else(|| {
                     super::resolve::find_namespace_in_modules(self.imports, &class.module_name)
                 })

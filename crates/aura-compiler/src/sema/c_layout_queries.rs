@@ -24,7 +24,7 @@ impl FunctionChecker<'_> {
 pub(crate) fn evaluate(
     callee: &Expr,
     args: &[Argument],
-    modules: &BTreeMap<String, ModuleNamespace>,
+    modules: &BTreeMap<String, SharedNamespace>,
     classes: &BTreeMap<String, ClassInfo>,
     shadowed: impl Fn(&str) -> bool,
 ) -> Option<Result<usize>> {
@@ -79,7 +79,7 @@ pub(crate) fn evaluate(
 
 fn query_type(
     expr: &Expr,
-    modules: &BTreeMap<String, ModuleNamespace>,
+    modules: &BTreeMap<String, SharedNamespace>,
     classes: &BTreeMap<String, ClassInfo>,
     shadowed: &impl Fn(&str) -> bool,
 ) -> Option<crate::c_layout::CFieldKind> {
@@ -132,12 +132,12 @@ fn query_type(
 /// Replace layout queries in a checked initializer with their target integer values.
 pub(super) fn folded_binding(
     decl: &crate::ast::ConstantDecl,
-    modules: &BTreeMap<String, ModuleNamespace>,
+    modules: &BTreeMap<String, SharedNamespace>,
     classes: &BTreeMap<String, ClassInfo>,
 ) -> crate::ast::ConstantDecl {
     fn fold(
         expr: &mut Expr,
-        modules: &BTreeMap<String, ModuleNamespace>,
+        modules: &BTreeMap<String, SharedNamespace>,
         classes: &BTreeMap<String, ClassInfo>,
     ) {
         if let ExprKind::Call { callee, args } = &expr.kind {

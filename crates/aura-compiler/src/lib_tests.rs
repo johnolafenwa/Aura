@@ -1817,7 +1817,7 @@ fn module_loader_helper_functions_cover_namespace_and_export_paths() {
     );
     program
         .imported_modules
-        .insert("named".to_string(), remote_only_namespace.clone());
+        .insert("named".to_string(), remote_only_namespace.clone().into());
     program.module_name = "pkg.user".to_string();
     program.source_path = Some(user_path.display().to_string());
 
@@ -1896,8 +1896,8 @@ fn module_loader_helper_functions_cover_namespace_and_export_paths() {
     first.path = "pkg.named".to_string();
     let mut second = remote_namespace.clone();
     second.path = "pkg.alt".to_string();
-    ambiguous_modules.insert(first.name.clone(), first);
-    ambiguous_modules.insert("alt".to_string(), second);
+    ambiguous_modules.insert(first.name.clone(), first.into());
+    ambiguous_modules.insert("alt".to_string(), second.into());
     let mut found = None;
     let mut ambiguous = false;
     find_type_namespace_path(&ambiguous_modules, "Named", &mut found, &mut ambiguous);
@@ -1996,8 +1996,8 @@ fn module_loader_helper_functions_cover_namespace_and_export_paths() {
     let mut local_namespace = remote_namespace.clone();
     local_namespace.name = "local".to_string();
     local_namespace.path = "pkg.local".to_string();
-    namespace_map.insert("named".to_string(), remote_namespace.clone());
-    namespace_map.insert("local".to_string(), local_namespace);
+    namespace_map.insert("named".to_string(), remote_namespace.clone().into());
+    namespace_map.insert("local".to_string(), local_namespace.into());
     qualify_imported_module_namespaces(
         &mut namespace_map,
         "dep",
@@ -2038,21 +2038,21 @@ fn module_loader_helper_functions_cover_namespace_and_export_paths() {
     insert_namespace_import(
         &mut bindings,
         &[],
-        namespace.clone(),
+        namespace.clone().into(),
         crate::diag::Span::new(1, 1),
     )
     .expect("empty namespace import should be ignored");
     insert_namespace_import(
         &mut bindings,
         &["pkg".to_string()],
-        namespace.clone(),
+        namespace.clone().into(),
         crate::diag::Span::new(1, 1),
     )
     .expect("single-segment namespace import should work");
     insert_namespace_import(
         &mut bindings,
         &["pkg".to_string(), "user".to_string()],
-        namespace.clone(),
+        namespace.clone().into(),
         crate::diag::Span::new(1, 1),
     )
     .expect("nested namespace import should work");
@@ -2071,7 +2071,7 @@ fn module_loader_helper_functions_cover_namespace_and_export_paths() {
     let duplicate = insert_namespace_import(
         &mut bindings,
         &["pkg".to_string(), "other".to_string()],
-        namespace,
+        namespace.into(),
         crate::diag::Span::new(1, 1),
     )
     .expect_err("non-module root bindings should reject namespace imports");
@@ -3881,7 +3881,7 @@ fn lib_helper_paths_cover_relative_paths_missing_reads_and_import_qualification(
         check_source("def main() -> None:\n    pass\n").expect("program should type-check");
     program.imported_modules.insert(
         "dep".to_string(),
-        exported_namespace(&["dep".to_string()], &imported),
+        exported_namespace(&["dep".to_string()], &imported).into(),
     );
 
     let qualified = qualify_export_type(
@@ -3963,8 +3963,8 @@ fn qualify_namespace_paths_recurse_into_nested_modules() {
     let leaf_path = leaf.path.clone();
     let mut parent = exported_namespace(&["pkg".to_string()], &program);
     let parent_path = parent.path.clone();
-    parent.modules.insert("user".to_string(), leaf);
-    let mut modules = BTreeMap::from([("pkg".to_string(), parent)]);
+    parent.modules.insert("user".to_string(), leaf.into());
+    let mut modules = BTreeMap::from([("pkg".to_string(), parent.into())]);
     qualify_imported_module_namespaces(&mut modules, "dep", &BTreeSet::new());
     let parent = modules.get("pkg").expect("parent namespace");
     assert_eq!(parent.path, format!("dep.{parent_path}"));

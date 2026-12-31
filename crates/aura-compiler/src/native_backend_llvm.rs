@@ -2060,10 +2060,14 @@ impl FunctionBackend for LlvmFunction<'_> {
         self.deferred_frame = Some((framed, descriptor, enter, free));
     }
 
-    fn defer_cold_frame(&mut self, enter: FuncRef) {
+    fn call_without_frame(&mut self, callee: FuncRef) {
         if let Some((_, _, _, free)) = &mut self.deferred_frame {
-            free.push(enter);
+            free.push(callee);
         }
+    }
+
+    fn defer_cold_frame(&mut self, enter: FuncRef) {
+        self.call_without_frame(enter);
         self.cold_frame_enter = Some(enter);
     }
 

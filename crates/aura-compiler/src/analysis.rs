@@ -2374,6 +2374,7 @@ impl<'a> AnalysisBuilder<'a> {
             self.program
                 .module_registry
                 .get(module_path)
+                .map(|namespace| &**namespace)
                 .or_else(|| self.module_namespace(module_path))
                 .and_then(|namespace| {
                     namespace
@@ -2580,6 +2581,7 @@ impl<'a> AnalysisBuilder<'a> {
                 .program
                 .module_registry
                 .get(module_path)
+                .map(|namespace| &**namespace)
                 .or_else(|| self.module_namespace(module_path))
                 .and_then(|namespace| {
                     namespace

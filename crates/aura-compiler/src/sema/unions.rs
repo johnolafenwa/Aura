@@ -57,6 +57,16 @@ pub struct NarrowedRead {
 }
 
 impl Program {
+    /// The namespace that holds what the checker recorded for `module_name`.
+    /// This program's own records are in its type definitions instead.
+    fn module_metadata(&self, module_name: &str) -> Option<&super::ModuleNamespace> {
+        if module_name == self.module_name {
+            return None;
+        }
+        find_registered_namespace(&self.module_registry, module_name)
+            .or_else(|| find_namespace_in_modules(&self.imported_modules, module_name))
+    }
+
     pub(crate) fn narrowed_read(
         &self,
         module_name: &str,
@@ -75,8 +85,7 @@ impl Program {
             .get(&id)
             .cloned()
             .or_else(|| {
-                find_namespace_in_modules(&self.module_registry, module_name)
-                    .or_else(|| find_namespace_in_modules(&self.imported_modules, module_name))
+                self.module_metadata(module_name)
                     .and_then(|namespace| namespace.narrowed_reads.get(&id).cloned())
             })
     }
@@ -99,8 +108,7 @@ impl Program {
             .get(&id)
             .cloned()
             .or_else(|| {
-                find_namespace_in_modules(&self.module_registry, module_name)
-                    .or_else(|| find_namespace_in_modules(&self.imported_modules, module_name))
+                self.module_metadata(module_name)
                     .and_then(|namespace| namespace.union_injections.get(&id).cloned())
             })
     }

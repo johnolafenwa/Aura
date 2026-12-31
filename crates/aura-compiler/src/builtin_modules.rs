@@ -8,7 +8,8 @@ use crate::ast::{
 use crate::diag::{Diagnostic, Result, Span};
 use crate::sema::{
     resolve_param_passing, ClassInfo, EnumInfo, EnumPayloadFieldInfo, EnumVariantInfo,
-    FunctionInfo, FunctionParamContract, FunctionSignature, ImportedBinding, ModuleNamespace, Type,
+    FunctionInfo, FunctionParamContract, FunctionSignature, ImportedBinding, ModuleNamespace,
+    SharedNamespace, Type,
 };
 
 #[path = "builtin_modules_build.rs"]
@@ -4795,7 +4796,7 @@ pub(crate) fn builtin_module_function_metadata(name: &str) -> Option<&'static Ho
         .get_or_init(|| {
             builtin_registry_for_imports(false)
                 .into_values()
-                .flat_map(|namespace| namespace.functions.into_values())
+                .flat_map(|namespace| namespace.into_inner().functions.into_values())
                 .map(|function| {
                     let metadata = HostBuiltinMetadata::from_function_info(&function);
                     (metadata.qualified_name.clone(), metadata)
@@ -4858,13 +4859,13 @@ pub(crate) fn builtin_module_namespace(path: &[String]) -> Option<ModuleNamespac
     }
 }
 
-pub(crate) fn builtin_module_registry() -> BTreeMap<String, ModuleNamespace> {
+pub(crate) fn builtin_module_registry() -> BTreeMap<String, SharedNamespace> {
     builtin_registry_for_imports(true)
 }
 
 pub(crate) fn builtin_registry_for_imports(
     imports_build: bool,
-) -> BTreeMap<String, ModuleNamespace> {
+) -> BTreeMap<String, SharedNamespace> {
     [
         "io",
         "fs",
@@ -4906,7 +4907,9 @@ pub(crate) fn builtin_registry_for_imports(
     ]
     .into_iter()
     .chain(imports_build.then_some("build"))
-    .filter_map(|name| builtin_root_namespace(name).map(|namespace| (name.to_string(), namespace)))
+    .filter_map(|name| {
+        builtin_root_namespace(name).map(|namespace| (name.to_string(), namespace.into()))
+    })
     .collect()
 }
 
