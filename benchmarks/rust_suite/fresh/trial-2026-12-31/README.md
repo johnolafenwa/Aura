@@ -5,7 +5,7 @@ Ten programs, written once and measured once, to answer one question: do the
 public suite? On that suite's 70 programs the median went from 10.6 times
 ordinary Rust's time on 0.19.0 to 3.1 times on commit `9ac04050c`.
 
-This is a trial, not evidence for the claim in [bar.json](../../bar.json).
+The results are in [RESULTS.md](RESULTS.md). This is a trial, not evidence for the claim in the suite's `bar.json`.
 
 ## Rule, committed before the draw
 
