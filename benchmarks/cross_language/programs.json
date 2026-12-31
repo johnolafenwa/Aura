@@ -109,6 +109,11 @@
     "bench": ["100000"],
     "expected": "order_book events=1000 orders=774 trades=599 volume=9741 notional=4839758 cancels=34 resting=117 best_bid=491 best_ask=494 checksum=753767155"
   },
+  "payments_ledger": {
+    "check": ["2000"],
+    "bench": ["50000"],
+    "expected": "payments_ledger payments=2000 paid=1983 refused=17 opening=10249500 closing=10249500 room=9 checksum=121343820"
+  },
   "pubsub_broker": {
     "check": ["1000"],
     "bench": ["50000"],

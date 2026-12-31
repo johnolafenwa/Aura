@@ -1,0 +1,103 @@
+# A payments ledger that cannot create or lose money. Amounts are in cents.
+#
+# `aura verify --strict` proves, for every ledger and every payment, that `pay`
+# keeps the total of all balances the same, takes no account below its limit,
+# and moves exactly the amount asked for or nothing at all.
+#
+# A deposit or withdrawal is a payment too: give the outside world an account of
+# its own, with a limit far below zero.
+
+
+class Payment:
+    payer: int64
+    payee: int64
+    cents: int64
+    invariant 0 <= self.payer and 0 <= self.payee
+    invariant 0 < self.cents and self.cents <= 1_000_000_000_000
+
+
+spec def total(cents: list[int64], n: int64) -> int64:
+    """The sum of the first `n` amounts."""
+    requires 0 <= n and n <= len(cents)
+    decreases n
+    return 0 if n == 0 else total(cents, n - 1) + cents[n - 1]
+
+
+spec def in_range(cents: list[int64]) -> bool:
+    """At most a million amounts, each within ten billion dollars of zero."""
+    return len(cents) <= 1_000_000 and forall(
+        c in cents,
+        -1_000_000_000_000 <= c and c <= 1_000_000_000_000,
+    )
+
+
+spec def change(p: Payment, i: int64) -> int64:
+    """What payment `p` adds to account `i`."""
+    return (p.cents if i == p.payee else 0) - (p.cents if i == p.payer else 0)
+
+
+spec def moved(before: list[int64], after: list[int64], p: Payment) -> bool:
+    """`after` is `before` with payment `p` made and no other account changed."""
+    return len(after) == len(before) and forall(
+        i in range(len(before)),
+        after[i] == before[i] + change(p, i),
+    )
+
+
+lemma def conserved(before: list[int64], after: list[int64], p: Payment, n: int64):
+    """Over the first `n` accounts, only the payer and payee change the total."""
+    requires in_range(before) and in_range(after) and moved(before, after, p)
+    requires 0 <= n and n <= len(before)
+    decreases n
+    ensures -n * 1_000_000_000_000 <= total(before, n)
+    ensures total(before, n) <= n * 1_000_000_000_000
+    ensures total(after, n) - total(before, n) == (p.cents if p.payee < n else 0) - (
+        p.cents if p.payer < n else 0
+    )
+    if n > 0:
+        conserved(before, after, p, n - 1)
+
+
+class Ledger:
+    balances: list[int64]
+    limits: list[int64]
+    invariant len(self.limits) == len(self.balances)
+    invariant in_range(self.balances) and in_range(self.limits)
+    invariant forall(i in range(len(self.limits)), self.balances[i] >= self.limits[i])
+
+    spec def money(self) -> int64:
+        return total(self.balances, len(self.balances))
+
+    spec def can_pay(self, p: Payment) -> bool:
+        requires p.payer < len(self.balances)
+        return self.balances[p.payer] - p.cents >= self.limits[p.payer]
+
+    spec def has_room(self, p: Payment) -> bool:
+        requires p.payee < len(self.balances)
+        return self.balances[p.payee] + p.cents <= 1_000_000_000_000
+
+    public def pay(mut self, p: Payment) -> bool:
+        """Makes the payment if both accounts allow it, and returns whether it did."""
+        requires p.payer < len(self.balances) and p.payee < len(self.balances)
+        ensures self.money() == old(self.money())
+        ensures result == (old(self.can_pay(p)) and old(self.has_room(p)))
+        ensures not result or moved(old(self.balances), self.balances, p)
+        ensures result or self.balances == old(self.balances)
+        ensures self.limits == old(self.limits)
+        if not (self.can_pay(p) and self.has_room(p)):
+            return false
+        ghost start = self.balances[:]
+        ghost n = len(start)
+        self.balances[p.payer] -= p.cents
+        self.balances[p.payee] += p.cents
+        assert self.money() == total(start, n) by conserved(start, self.balances, p, n)
+        return true
+
+
+def main():
+    mut ledger = Ledger(balances=[50_000, 20_000, 0], limits=[0, -10_000, 0])
+    print(ledger.pay(Payment(payer=0, payee=2, cents=12_500)))
+    print(ledger.pay(Payment(payer=1, payee=2, cents=25_000)))
+    print(ledger.pay(Payment(payer=1, payee=2, cents=25_000)))
+    print(ledger.balances)
+    print(ledger.money())
