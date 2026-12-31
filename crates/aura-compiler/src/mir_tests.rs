@@ -250,6 +250,7 @@ def main():
     view parent = value
     view child = parent
     print(child)
+    print(parent)
 "#,
     )
     .expect("valid shared reborrow source should lower");

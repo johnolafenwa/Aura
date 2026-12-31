@@ -35,7 +35,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::inline_lends::{box_keepers, replace_call_place, Program, Slot};
+use super::inline_lends::{box_keepers, is_list, replace_call_place, Program, Slot};
 use super::*;
 use crate::mir::{instruction_place_mentions, mir_place_paths_overlap, terminator_place_mentions};
 use crate::runtime_ops::{ArrayOp, DictOp, ListOp, SetOp};
@@ -73,11 +73,11 @@ pub(super) fn borrow_nested_reads(module: &mut MirModule) {
     }
 }
 
-fn root(place: &str) -> &str {
+pub(super) fn root(place: &str) -> &str {
     place.split(['.', '[']).next().unwrap_or(place)
 }
 
-fn is_collection(ty: &Type) -> bool {
+pub(super) fn is_collection(ty: &Type) -> bool {
     matches!(ty, Type::Named(name, _) if matches!(name.as_str(), "list" | "dict" | "set" | "Array"))
 }
 
@@ -86,7 +86,7 @@ fn is_array(ty: &Type) -> bool {
 }
 
 /// Whether `op` only reads its receiver, and its result holds no view of it.
-fn only_reads(op: RuntimeOp) -> bool {
+pub(super) fn only_reads(op: RuntimeOp) -> bool {
     matches!(
         op,
         RuntimeOp::List(
@@ -114,24 +114,32 @@ fn only_reads(op: RuntimeOp) -> bool {
     )
 }
 
-/// Whether `op` replaces one element of its receiver.
-fn replaces_element(op: RuntimeOp) -> bool {
+/// Whether `op` replaces elements of its receiver where they lie.
+fn replaces_elements(op: RuntimeOp) -> bool {
     matches!(
         op,
         RuntimeOp::List(ListOp::SetIndex | ListOp::SetIndexScalar(_) | ListOp::Swap)
-            | RuntimeOp::Array(ArrayOp::Set | ArrayOp::SetIndex | ArrayOp::WriteAt)
+            | RuntimeOp::Array(
+                ArrayOp::Set
+                    | ArrayOp::SetIndex
+                    | ArrayOp::WriteAt
+                    | ArrayOp::Fill
+                    | ArrayOp::Assign
+                    | ArrayOp::AssignWords
+                    | ArrayOp::UpdateWords
+            )
     )
 }
 
 /// A runtime operation on a receiver it names as a place.
-struct Operation<'i> {
+pub(super) struct Operation<'i> {
     target: &'i str,
-    op: RuntimeOp,
-    receiver: &'i str,
+    pub(super) op: RuntimeOp,
+    pub(super) receiver: &'i str,
     args: &'i [MirArg],
 }
 
-fn operation(instruction: &Instruction) -> Option<Operation<'_>> {
+pub(super) fn operation(instruction: &Instruction) -> Option<Operation<'_>> {
     let Instruction::Assign {
         target,
         value:
@@ -160,10 +168,14 @@ fn operation(instruction: &Instruction) -> Option<Operation<'_>> {
     })
 }
 
-impl Operation<'_> {
+impl<'i> Operation<'i> {
+    pub(super) fn target(&self) -> &'i str {
+        self.target
+    }
+
     /// The element this operation reads by position: the selector, where
     /// the read stands, and whether it checks the position.
-    fn selected(&self) -> Option<(Operand, Span, bool)> {
+    pub(super) fn selected(&self) -> Option<(Operand, Span, bool)> {
         let selector = self.args.first()?.value.clone();
         if !matches!(selector, Operand::Place(_) | Operand::Int(_)) {
             return None;
@@ -184,8 +196,42 @@ impl Operation<'_> {
         }
     }
 
+    /// The dictionary entry this operation reads: the key, and where the
+    /// read stands.
+    pub(super) fn selected_entry(&self) -> Option<(Operand, Span)> {
+        let (RuntimeOp::Dict(DictOp::Index), [key, line, column]) = (self.op, self.args) else {
+            return None;
+        };
+        let (Operand::Int(line), Operand::Int(column)) = (&line.value, &column.value) else {
+            return None;
+        };
+        let span = Span {
+            line: usize::try_from(*line).ok()?,
+            column: usize::try_from(*column).ok()?,
+        };
+        matches!(
+            key.value,
+            Operand::Place(_) | Operand::Int(_) | Operand::String(_)
+        )
+        .then(|| (key.value.clone(), span))
+    }
+
+    /// Whether the operation names nothing that overlaps `place` but its
+    /// receiver. Another field of the same object is a slot of its own.
+    fn leaves_place(&self, place: &str) -> bool {
+        let apart = |other: &str| !other.contains('[') && !mir_place_paths_overlap(other, place);
+        apart(self.target)
+            && self.args.iter().all(|arg| {
+                arg.writeback_place.is_none()
+                    && match &arg.value {
+                        Operand::Place(other) | Operand::MovePlace(other) => apart(other),
+                        _ => true,
+                    }
+            })
+    }
+
     /// Whether the operation names `place`'s root only as its receiver.
-    fn stays_away_from(&self, place: &str) -> bool {
+    pub(super) fn stays_away_from(&self, place: &str) -> bool {
         let away = |other: &str| root(other) != root(place);
         away(self.target)
             && self.args.iter().all(|arg| {
@@ -198,7 +244,7 @@ impl Operation<'_> {
     }
 }
 
-fn names_of(instruction: &Instruction) -> Vec<&str> {
+pub(super) fn names_of(instruction: &Instruction) -> Vec<&str> {
     let mut names = Vec::new();
     instruction_place_mentions(instruction, &mut names);
     if let Instruction::Assign { target, .. } = instruction {
@@ -227,6 +273,9 @@ struct Reads<'p, 'm, 'f> {
     /// The loans of a field of an element. A row of a list of lists is not
     /// one: generated code has forms of its own for those.
     fields: HashSet<&'f str>,
+    /// The place each `view mut` borrows, for a view begun at one place of
+    /// the function.
+    viewed: HashMap<&'f str, Option<&'f str>>,
     locals: Vec<crate::mir::MirLocalType>,
     changed: bool,
 }
@@ -241,6 +290,7 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
         let mut views = HashSet::new();
         let mut elements = HashMap::new();
         let mut fields = HashSet::new();
+        let mut viewed = HashMap::new();
         for block in &function.blocks {
             for instruction in &block.instructions {
                 let roots = names_of(instruction)
@@ -251,9 +301,21 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
                     *mentions.entry(name).or_insert(0) += 1;
                 }
                 match instruction {
-                    Instruction::BeginLoan { loan, .. }
-                    | Instruction::BeginReturnedLoan { loan, .. } => {
+                    Instruction::BeginLoan {
+                        loan,
+                        source,
+                        mutable,
+                        ..
+                    } => {
                         views.insert(loan.as_str());
+                        viewed
+                            .entry(loan.as_str())
+                            .and_modify(|source| *source = None)
+                            .or_insert(mutable.then_some(source.as_str()));
+                    }
+                    Instruction::BeginReturnedLoan { loan, .. } => {
+                        views.insert(loan.as_str());
+                        viewed.insert(loan.as_str(), None);
                     }
                     Instruction::Reborrow {
                         loan,
@@ -303,6 +365,7 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
             views,
             elements,
             fields,
+            viewed,
             locals: Vec::new(),
             changed: false,
         }
@@ -513,8 +576,8 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
                     selector,
                     projection: String::new(),
                     mutable: false,
-                    proved: false,
                     span,
+                    proved: false,
                 });
                 rewritten.extend(nested.instructions);
                 rewritten.push(Instruction::EndLoan {
@@ -553,7 +616,7 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
         let Instruction::ReadLoan { target, loan } = &instructions[index] else {
             return None;
         };
-        if !self.elements.contains_key(loan.as_str()) {
+        if super::view_locals::is_view_local(target) || !self.elements.contains_key(loan.as_str()) {
             return None;
         }
         let ty = self.program.root_type(self.function, target)?;
@@ -565,9 +628,6 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
         let start = index + 1 + usize::from(ended);
         let source = self.selected_list(loan)?;
         let mut rewrite = if is_collection(&ty) {
-            if !self.fields.contains(loan.as_str()) {
-                return None;
-            }
             self.collection_read(instructions, start, target, loan, &source)?
         } else {
             let mut rewrite = self.field_read(instructions, start, target, &source)?;
@@ -751,7 +811,7 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
     }
 
     /// `change(items[i])`, a call of a function whose `mut` parameter takes
-    /// the object an element loan selects: the function gets the box the
+    /// the object or list an element loan selects: the function gets the box the
     /// list keeps, and hands it back as it is (see `box_keepers`). The call
     /// names the list nowhere else, and no argument could reach it through a
     /// callable.
@@ -783,7 +843,9 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
         let callee = self.program.functions.get(function.as_str())?;
         let source = self.selected_list(loan)?;
         let ty = self.program.root_type(self.function, loan)?;
-        self.program.inline_class(&ty)?;
+        if self.program.inline_class(&ty).is_none() && !is_list(&ty) {
+            return None;
+        }
         let position = args
             .iter()
             .position(|arg| matches!(&arg.value, Operand::Place(place) if place == loan))?;
@@ -794,6 +856,15 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
             other == position
                 || (arg.writeback_place.as_deref().is_none_or(away)
                     && match &arg.value {
+                        // A view of an element of another list borrows it.
+                        Operand::Place(place)
+                            if self.elements.get(place.as_str()) == Some(&false) =>
+                        {
+                            place != loan
+                                && self
+                                    .selected_list(place)
+                                    .is_some_and(|other| root(&other) != root(&source))
+                        }
                         Operand::Place(place) | Operand::MovePlace(place) => away(place),
                         Operand::Function { .. } => false,
                         _ => true,
@@ -845,19 +916,41 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
         })
     }
 
+    /// The place `place` names once each `view mut` it starts at is replaced
+    /// by what it borrows.
+    fn borrowed_place(&self, place: &str) -> Option<String> {
+        let mut place = place.to_string();
+        // A view's source began before it, so the walk ends.
+        for _ in 0..=self.viewed.len() {
+            let start = root(&place);
+            let Some(source) = self.viewed.get(start) else {
+                return Some(place);
+            };
+            place = format!("{}{}", (*source)?, &place[start.len()..]);
+        }
+        None
+    }
+
     /// An operation on a collection inside an element a loan selects, or on
     /// an `Array` in a field of a local object, which the operation would
-    /// take a copy of.
+    /// take a copy of. A `view mut` of such a place stands for the place: it
+    /// is the only way to it while it lives.
     fn held_operation(&mut self, instructions: &[Instruction], index: usize) -> Option<Rewrite> {
         let operation = operation(&instructions[index])?;
-        let place = operation.receiver;
+        let place = self.borrowed_place(operation.receiver)?;
+        let place = place.as_str();
+        let ty = self.type_of(place)?;
+        // A row of a list of lists has forms of its own; an `Array` in a
+        // list or a dictionary has none.
+        let selected =
+            self.fields.contains(place) || (is_array(&ty) && self.elements.contains_key(place));
         if place.contains('[')
-            || !(place.contains('.') || self.fields.contains(place))
-            || !operation.stays_away_from(place)
+            || !(place.contains('.') || selected)
+            || !operation.leaves_place(operation.receiver)
+            || !operation.leaves_place(place)
         {
             return None;
         }
-        let ty = self.type_of(place)?;
         let mutable = match self.elements.get(root(place)) {
             Some(mutable) => is_collection(&ty).then_some(*mutable)?,
             None => {
@@ -867,7 +960,7 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
         };
         let writes = match operation.op {
             op if only_reads(op) => false,
-            op if mutable && replaces_element(op) => true,
+            op if mutable && replaces_elements(op) => true,
             _ => return None,
         };
         let temp = self.temporary(ty);

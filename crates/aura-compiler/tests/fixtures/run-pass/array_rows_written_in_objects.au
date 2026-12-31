@@ -1,0 +1,73 @@
+# Writes of rows of an Array that lies in a field, a list, a dictionary or a view. A copy
+# taken before a write keeps its numbers.
+
+class Net:
+    table: Array[float64]
+    step: Array[float64]
+
+    def train(mut self, row: Array[float64]):
+        self.table[1, :] += row
+        self.table[0, :] += self.step
+        self.table[:, 2] = 9.0
+        self.table[2, :] = self.table[0, :]
+        self.table[2, 0:2] *= self.table[1, 0:2]
+
+    def viewed(mut self, row: Array[float64]):
+        view mut table = self.table
+        table[1, :] -= row
+        table[1, 0] = 7.0
+
+
+class Nets:
+    first: Net
+    layers: list[Net]
+    named: dict[str, Array[float64]]
+    all: list[Array[float64]]
+
+
+def net() -> Net:
+    return Net(table=Array[float64].zeros([3, 3]), step=Array[float64].full([3], 0.5))
+
+
+def bump(table: mut Array[float64], row: Array[float64]):
+    table[1, :] += row
+
+
+def show(name: str, table: Array[float64]):
+    print(f"{name}: {table[0, 0]} {table[0, 2]} {table[1, 0]} {table[1, 1]} {table[2, 0]} {table[2, 2]}")
+
+
+def main():
+    row = Array[float64].full([3], 2.0)
+    mut one = net()
+    before = one.table.clone()
+    one.train(row)
+    show("before", before)
+    show("trained", one.table)
+    part = one.table[1, :]
+    one.viewed(row)
+    show("viewed", one.table)
+    print(f"{part[0]} {part[1]}")
+    bump(one.table, row)
+    show("bumped", one.table)
+    one.step.fill(4.0)
+    print(one.step[2])
+
+    mut nets = Nets(first=net(), layers=[net(), net()], named={"w": Array[float64].zeros([3, 3])}, all=[Array[float64].zeros([3, 3])])
+    kept = nets.named["w"].clone()
+    nets.first.table[1, :] += row
+    nets.layers[1].table[1, :] += row
+    for layer in mut nets.layers:
+        layer.table[0, :] += layer.step
+    nets.named["w"][1, :] += row
+    nets.named["w"][1, :] *= nets.named["w"][1, :]
+    nets.all[0][2, :] = row.clone()
+    nets.all[0][0, :] = nets.all[0][2, :]
+    view mut first = nets.first
+    first.table[2, :] += first.step
+    show("first", nets.first.table)
+    show("layer 0", nets.layers[0].table)
+    show("layer 1", nets.layers[1].table)
+    show("named", nets.named["w"])
+    show("kept", kept)
+    show("all", nets.all[0])

@@ -1,0 +1,14 @@
+class Bytes:
+    rows: list[list[uint8]]
+    total: uint8
+
+    def sum(mut self, i: int64, n: int64):
+        for j in range(n):
+            self.rows[i][j] += 1
+            self.total += self.rows[i][j]
+
+def main():
+    mut b = Bytes(rows=[[1, 2], [200, 100]], total=0)
+    b.sum(0, 2)
+    print(b.total)
+    b.sum(1, 2)

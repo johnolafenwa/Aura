@@ -383,3 +383,27 @@ def main():
     let (uses, _) = native_element_loans(main, |_| Vec::new(), |_| false, |_| false);
     assert!(!uses.contains_key(loan));
 }
+
+/// A branch that tests a field through a view reads it in the element: a
+/// loan that may change the element is still followed, and so is one that
+/// only reads it.
+#[test]
+fn a_branch_that_tests_a_field_follows_the_loan() {
+    let module = lower_source_to_mir(include_str!(
+        "../tests/fixtures/run-pass/element_view_fields_tested_in_place.au"
+    ))
+    .expect("the source should lower");
+    for (name, mutable) in [("Memory.sweep", true), ("Memory.living", false)] {
+        let function = module
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .expect("the method should exist");
+        let (uses, _) = super::native_element_loans(function, |_| Vec::new(), |_| false, |_| false);
+        let [usage] = uses.values().collect::<Vec<_>>()[..] else {
+            panic!("{name}: one loan is followed, found {uses:?}");
+        };
+        assert_eq!(usage.mutable, mutable, "{name}");
+        assert_eq!(usage.projects, mutable, "{name}");
+    }
+}

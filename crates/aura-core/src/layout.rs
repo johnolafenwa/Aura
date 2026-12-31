@@ -20,6 +20,9 @@
 //!   order, in the smallest unsigned width that holds every tag. Each
 //!   variant lays its payloads out as a struct at the start of the payload
 //!   area, so the variants overlap.
+//! - **Optional boxes.** A class field whose type is `None` or one member
+//!   that lies in a box can be the pointer to that box, null for `None`
+//!   ([`LayoutKind::Optional`]).
 //! - **Handles.** A runtime object, such as `str`, a collection, a file, a
 //!   task, or a callable, is one pointer to its box. So is any type that
 //!   names a type parameter, which generic code keeps erased.
@@ -204,6 +207,11 @@ pub enum LayoutKind {
     Scalar(ScalarLayout),
     /// One pointer to the value's box.
     Handle,
+    /// A union of `None`, member `none`, and one member that lies in a box:
+    /// one pointer to that member's box, null for `None`.
+    Optional {
+        none: usize,
+    },
     /// One pointer to a heap block that holds a value of the target layout.
     Indirect(LayoutId),
     /// A class, named, or a tuple, unnamed: its fields in order.
@@ -288,7 +296,7 @@ impl LayoutTable {
         }
         match &self.get(id).kind {
             LayoutKind::Unit | LayoutKind::Scalar(_) => false,
-            LayoutKind::Handle | LayoutKind::Indirect(_) => true,
+            LayoutKind::Handle | LayoutKind::Optional { .. } | LayoutKind::Indirect(_) => true,
             LayoutKind::Struct { fields, .. } => fields
                 .iter()
                 .any(|field| self.needs_drop_inner(field.layout, seen)),
@@ -306,7 +314,10 @@ impl LayoutTable {
     /// cycle goes through one, so the walk ends.
     pub fn holds_block(&self, id: LayoutId) -> bool {
         match &self.get(id).kind {
-            LayoutKind::Unit | LayoutKind::Scalar(_) | LayoutKind::Handle => false,
+            LayoutKind::Unit
+            | LayoutKind::Scalar(_)
+            | LayoutKind::Handle
+            | LayoutKind::Optional { .. } => false,
             LayoutKind::Indirect(_) => true,
             LayoutKind::Struct { fields, .. } => {
                 fields.iter().any(|field| self.holds_block(field.layout))
@@ -330,6 +341,7 @@ impl LayoutTable {
         match (&one.kind, &two.kind) {
             (LayoutKind::Unit, LayoutKind::Unit) | (LayoutKind::Handle, LayoutKind::Handle) => true,
             (LayoutKind::Scalar(one), LayoutKind::Scalar(two)) => one == two,
+            (LayoutKind::Optional { none: one }, LayoutKind::Optional { none: two }) => one == two,
             (
                 LayoutKind::Struct {
                     class: one_class,
@@ -415,6 +427,14 @@ impl LayoutTable {
                         return fail("is a handle that is not one pointer");
                     }
                 }
+                LayoutKind::Optional { none } => {
+                    if layout.size != POINTER_BYTES || layout.align != POINTER_BYTES {
+                        return fail("is an optional box that is not one pointer");
+                    }
+                    if optional_none(&layout.ty) != Some(*none) {
+                        return fail("is an optional box of no union of `None` and one member");
+                    }
+                }
                 LayoutKind::Indirect(target) => {
                     if layout.size != POINTER_BYTES || layout.align != POINTER_BYTES {
                         return fail("is a heap pointer that is not one pointer");
@@ -469,6 +489,9 @@ impl LayoutTable {
             LayoutKind::Unit => out.push_str("unit"),
             LayoutKind::Scalar(scalar) => out.push_str(scalar.name()),
             LayoutKind::Handle => out.push_str("handle"),
+            LayoutKind::Optional { none } => {
+                let _ = write!(out, "optional(none {none})");
+            }
             LayoutKind::Indirect(target) => {
                 out.push_str("indirect(");
                 if let Some(depth) = path.iter().position(|seen| seen == target) {
@@ -515,6 +538,33 @@ impl LayoutTable {
             }
         }
     }
+}
+
+/// The index of `None` in a union of `None` and one other member, the only
+/// type an [`LayoutKind::Optional`] layout lays out.
+pub fn optional_none(ty: &Type) -> Option<usize> {
+    let Type::Union(union) = ty else {
+        return None;
+    };
+    match union.members.as_slice() {
+        [Type::Unit, _] => Some(0),
+        [_, Type::Unit] => Some(1),
+        _ => None,
+    }
+}
+
+/// How the block of a class instance holds a field (see
+/// [`LayoutBuilder::boxed_class_layout`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldForm {
+    /// In the field's own layout.
+    Inline,
+    /// One handle to a box with the field's value.
+    Boxed,
+    /// The box of the member that is not `None`, or null
+    /// ([`LayoutKind::Optional`]). A type that is no union of `None` and
+    /// one other member takes one handle.
+    Optional,
 }
 
 /// The tag width in bytes for a variant count: the smallest unsigned width
@@ -699,8 +749,7 @@ impl<'env> LayoutBuilder<'env> {
     }
 
     /// The layout of an instance of the class `ty` in the box that holds
-    /// it: its fields in order, each field `inline` accepts in its own
-    /// layout and every other field one handle. A field of a class `nested`
+    /// it: its fields in order, each in the form `form` gives its type. A field of a class `nested`
     /// accepts lies inline as this lays that class out, so its bytes are
     /// those of an instance in a box of its own, and one can be moved, or
     /// lent, as the other. `None` when `ty` is not an instantiated class of
@@ -708,10 +757,10 @@ impl<'env> LayoutBuilder<'env> {
     pub fn boxed_class_layout(
         &mut self,
         ty: &Type,
-        inline: impl Fn(&Type) -> bool,
+        form: impl Fn(&Type) -> FieldForm,
         nested: impl Fn(&Type) -> bool,
     ) -> Result<Option<LayoutId>, LayoutError> {
-        self.boxed_class_layout_in(ty, &inline, &nested, &mut HashMap::new())
+        self.boxed_class_layout_in(ty, &form, &nested, &mut HashMap::new())
     }
 
     /// [`Self::boxed_class_layout`], with the classes laid out so far by
@@ -719,7 +768,7 @@ impl<'env> LayoutBuilder<'env> {
     fn boxed_class_layout_in(
         &mut self,
         ty: &Type,
-        inline: &dyn Fn(&Type) -> bool,
+        form: &dyn Fn(&Type) -> FieldForm,
         nested: &dyn Fn(&Type) -> bool,
         laid_out: &mut HashMap<String, Option<LayoutId>>,
     ) -> Result<Option<LayoutId>, LayoutError> {
@@ -736,18 +785,25 @@ impl<'env> LayoutBuilder<'env> {
         let fields = self.class_fields(ty).unwrap_or_default();
         let mut laid = Vec::with_capacity(fields.len());
         for (field, field_ty) in fields {
-            let layout = if !inline(&field_ty) {
+            let field_form = form(&field_ty);
+            let layout = if field_form != FieldForm::Inline {
+                let kind = match optional_none(&field_ty) {
+                    Some(none) if field_form == FieldForm::Optional => {
+                        LayoutKind::Optional { none }
+                    }
+                    _ => LayoutKind::Handle,
+                };
                 // As for a boxed enum's payloads: not the layout `layout`
                 // keeps for the type.
                 self.push(Layout {
                     ty: field_ty,
                     size: POINTER_BYTES,
                     align: POINTER_BYTES,
-                    kind: LayoutKind::Handle,
+                    kind,
                 })
             } else {
                 let class = if nested(&field_ty) {
-                    self.boxed_class_layout_in(&field_ty, inline, nested, laid_out)?
+                    self.boxed_class_layout_in(&field_ty, form, nested, laid_out)?
                 } else {
                     None
                 };
@@ -1320,6 +1376,10 @@ pub fn encode_layouts(table: &LayoutTable, root: LayoutId) -> String {
                 type_descriptor::push_string(&mut out, scalar.name());
             }
             LayoutKind::Handle => out.push('h'),
+            LayoutKind::Optional { none } => {
+                out.push('o');
+                type_descriptor::push_count(&mut out, *none);
+            }
             LayoutKind::Indirect(target) => {
                 out.push('i');
                 type_descriptor::push_count(&mut out, numbers[target]);
@@ -1363,7 +1423,10 @@ fn number_layouts(
         return;
     }
     match &table.get(id).kind {
-        LayoutKind::Unit | LayoutKind::Scalar(_) | LayoutKind::Handle => {}
+        LayoutKind::Unit
+        | LayoutKind::Scalar(_)
+        | LayoutKind::Handle
+        | LayoutKind::Optional { .. } => {}
         LayoutKind::Indirect(target) => pending.push(*target),
         LayoutKind::Struct { fields, .. } => {
             for field in fields {
@@ -1412,6 +1475,9 @@ pub fn decode_descriptor(descriptor: &str) -> Result<(LayoutTable, LayoutId), St
                     .ok_or_else(|| "layout descriptor names an unknown scalar".to_string())?,
             ),
             b'h' => LayoutKind::Handle,
+            b'o' => LayoutKind::Optional {
+                none: reader.number()?,
+            },
             b'i' => LayoutKind::Indirect(read_layout_id(&mut reader, count)?),
             b'c' => LayoutKind::Struct {
                 class: read_layout_name(&mut reader)?,

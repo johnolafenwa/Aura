@@ -919,18 +919,6 @@ impl FunctionCompiler<'_> {
             .call(self.runtime[RuntimeFn::VecPopPlain], &[list, slot, cell]);
         slot
     }
-
-    /// `pop()` of a list of records generated code must not pop from in
-    /// place (see `holds_field_box`).
-    pub(super) fn pop_plain_record_by_call(
-        &mut self,
-        record: &PlainRecord,
-        list: Val,
-        ty: &DirectType,
-    ) -> ValueRef {
-        let slot = self.call_plain_list_pop(record, list);
-        self.load_plain_record(record, slot, ty)
-    }
 }
 
 /// Declares a table the main wrapper registers, under the symbol `name`:

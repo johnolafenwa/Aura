@@ -69,13 +69,6 @@ fn ordered_receiver_keeps_lookups_snapshots_and_nested_set_updates_consistent() 
 fn ordered_sequence_receiver_declines_shared_backing_and_keeps_guarded_edits() {
     for (class, push, pop, descending, expected) in [
         (
-            "collections.Deque",
-            I64Op::PushBack,
-            I64Op::PopFront,
-            false,
-            8,
-        ),
-        (
             "collections.Heap",
             I64Op::HeapPush,
             I64Op::HeapPop,
@@ -137,18 +130,6 @@ fn ordered_receiver_reports_malformed_storage_and_definition_frames() {
 
     for (class, remove, before, name) in [
         (
-            "collections.Deque",
-            I64Op::PopFront,
-            None,
-            "collections::Deque.pop_front",
-        ),
-        (
-            "collections.Deque",
-            I64Op::PopBack,
-            Some(I64Op::PushBack),
-            "collections::Deque.pop_back",
-        ),
-        (
             "collections.Heap",
             I64Op::HeapPop,
             None,
@@ -208,10 +189,10 @@ fn ordered_receivers_reject_an_unformatted_trap_without_reading_its_fields() {
 }
 
 #[test]
-fn rejected_native_instructions_preserve_the_live_deque() {
+fn rejected_native_instructions_preserve_the_live_heap() {
     for entry in ["guarded", "open", "step"] {
-        let receiver = boxed_value(sequence("collections.Deque", false));
-        aura_direct_ordered_i64(receiver, I64Op::PushBack as i64, 41, 0);
+        let receiver = boxed_value(sequence("collections.Heap", false));
+        aura_direct_ordered_i64(receiver, I64Op::HeapPush as i64, 41, 0);
         let address = receiver as usize;
         let error = run_lightweight_root_task(move || {
             with_direct_task_runtime_scope(|| {
@@ -222,12 +203,12 @@ fn rejected_native_instructions_preserve_the_live_deque() {
                             aura_direct_ordered_i64(receiver, -1, 0, 0);
                         }
                         "open" => {
-                            // Map lookups cannot open a deque's packed sequence.
+                            // Map lookups cannot open a heap's packed sequence.
                             aura_direct_ordered_local_words(receiver, I64Op::MapGet as i64);
                         }
                         _ => {
                             let words =
-                                aura_direct_ordered_local_words(receiver, I64Op::PushBack as i64);
+                                aura_direct_ordered_local_words(receiver, I64Op::HeapPush as i64);
                             assert!(!words.is_null());
                             // SAFETY: the acquired address is exclusive and the receiver stays live.
                             unsafe { aura_direct_ordered_local_step(words, -1, 0) };
@@ -241,7 +222,7 @@ fn rejected_native_instructions_preserve_the_live_deque() {
         assert_eq!(error.code, "AU4001");
         assert_eq!(error.message, "invalid native ordered collection receiver");
         assert_eq!(
-            aura_direct_ordered_i64(receiver, I64Op::PopFront as i64, 0, 0),
+            aura_direct_ordered_i64(receiver, I64Op::HeapPop as i64, 0, 0),
             41
         );
         // SAFETY: the completed task borrowed the receiver for the call.
@@ -250,7 +231,7 @@ fn rejected_native_instructions_preserve_the_live_deque() {
 }
 
 #[test]
-fn packed_deque_open_declines_a_typed_receiver_without_storage() {
+fn packed_heap_open_declines_a_typed_receiver_without_storage() {
     use crate::native_runtime::class_layouts::{
         register_class_layout, TypedFields, FIRST_CLASS_ACCESS,
     };
@@ -271,7 +252,7 @@ fn packed_deque_open_declines_a_typed_receiver_without_storage() {
         class_name: name.into(),
         fields: InstanceFields::Typed(TypedFields::new(layout)),
     }));
-    assert!(aura_direct_ordered_local_words(receiver, I64Op::PushFront as i64).is_null());
+    assert!(aura_direct_ordered_local_words(receiver, I64Op::HeapPush as i64).is_null());
     // SAFETY: the declined borrow retained no reference to the receiver.
     unsafe { aura_direct_release_value(receiver) };
 }
@@ -294,10 +275,10 @@ fn native_empty_pop_keeps_its_registered_source_path() {
         );
         return;
     }
-    let path = "deque.au";
+    let path = "heap.au";
     let source = b"def main():\n    pass\n";
     aura_direct_runtime_init(path.as_ptr(), path.len(), source.as_ptr(), source.len());
-    let receiver = boxed_value(sequence("collections.Deque", false));
+    let receiver = boxed_value(sequence("collections.Heap", false));
     let address = receiver as usize;
     let error = run_lightweight_root_task(move || {
         with_direct_task_runtime_scope(|| {
@@ -305,7 +286,7 @@ fn native_empty_pop_keeps_its_registered_source_path() {
                 let site = I64Op::pop_site(Span::new(2, 5));
                 aura_direct_ordered_i64(
                     address as *mut OpaqueValue,
-                    I64Op::PopBack as i64,
+                    I64Op::HeapPop as i64,
                     site,
                     0,
                 );
@@ -313,15 +294,11 @@ fn native_empty_pop_keeps_its_registered_source_path() {
             })
         })
     })
-    .expect_err("an empty deque must trap");
+    .expect_err("an empty heap must trap");
     // SAFETY: the task has finished borrowing this receiver.
     unsafe { aura_direct_release_value(receiver) };
-    assert_eq!(
-        error.message,
-        "list pop index `-1` is out of bounds for length `0`"
-    );
     assert_eq!(error.code, "AU4003");
-    assert_eq!(error.call_frames[0].function, "collections::Deque.pop_back");
+    assert_eq!(error.call_frames[0].function, "collections::Heap.pop");
     assert_eq!(error.call_frames[0].span.path.as_deref(), Some(path));
     assert_eq!(error.call_frames[0].span.start, Span::new(2, 5));
 }

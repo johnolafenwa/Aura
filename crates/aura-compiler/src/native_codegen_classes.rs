@@ -15,6 +15,9 @@
 //! - a field box lent to a runtime operation is lent as it is, with no
 //!   take, no new box, and no store back, unless the operation left it
 //!   shared or replaced it;
+//! - a field of `None` or one member that lies in a box is that member's box
+//!   itself, or null, so reading, moving out, and writing such a field makes
+//!   no union around the member;
 //! - a class literal builds the block with one call and stores each field.
 //!
 //! Any other instance, such as a shared one or one the runtime built with
@@ -23,7 +26,10 @@
 
 use std::rc::Rc;
 
-use aura_core::layout::{encode_layouts, LayoutBuilder, LayoutId, LayoutKind, LayoutTable};
+use aura_core::layout::{
+    encode_layouts, optional_none, FieldForm, LayoutBuilder, LayoutId, LayoutKind, LayoutTable,
+    ScalarLayout,
+};
 use aura_runtime::native_runtime::{
     EMPTY_LIST_FIELD, FIRST_CLASS_ACCESS, FIRST_INSTANCE_LIST_ACCESS,
 };
@@ -56,6 +62,9 @@ pub(super) enum SlotKind {
     Leaves(Vec<PlainLeaf>),
     /// One box, null while the field is moved out.
     Handle,
+    /// The box of the member that is not `None`, or null for `None`, which
+    /// is member `none` of the union.
+    Optional { none: i64 },
 }
 
 /// How [`FunctionCompiler::load_class_slot`] reads a field of an instance
@@ -73,6 +82,14 @@ pub(super) enum SlowFieldRead {
 pub(super) struct FieldLend {
     pub(super) lent: Var,
     pub(super) slot: Var,
+}
+
+/// Where a field of an instance is read: in an instance box, whose layout
+/// the read checks, or in the block of one already found in its layout.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum FieldBlock {
+    Object(Val),
+    Block(Val),
 }
 
 impl PlainRecords {
@@ -154,7 +171,15 @@ impl PlainRecords {
         let root = builder
             .boxed_class_layout(
                 ty,
-                |field| self.field_lies_inline(field),
+                |field| {
+                    if self.field_lies_inline(field) {
+                        FieldForm::Inline
+                    } else if self.field_is_optional_box(field) {
+                        FieldForm::Optional
+                    } else {
+                        FieldForm::Boxed
+                    }
+                },
                 |field| match field {
                     Type::Named(name, args) => args.is_empty() && !self.copy_classes.contains(name),
                     _ => false,
@@ -200,6 +225,31 @@ impl PlainRecords {
         }
     }
 
+    /// Whether a field of type `ty` is the box of the one member that is not
+    /// `None`, or null. Generated code holds such a member as a box, so the
+    /// field is that box itself.
+    fn field_is_optional_box(&self, ty: &Type) -> bool {
+        let (Type::Union(union), Some(none)) = (ty, optional_none(ty)) else {
+            return false;
+        };
+        if !self.owner_types.is_empty() && super::class_drop::can_hold_owner(ty, &self.owner_types)
+        {
+            return false;
+        }
+        match &union.members[1 - none] {
+            Type::Named(name, args) => {
+                if self.env.classes.contains_key(name) {
+                    !self.copy_classes.contains(name)
+                } else {
+                    !args.is_empty()
+                        || (ScalarLayout::of_name(name).is_none()
+                            && (name == "str" || self.env.enums.contains_key(name)))
+                }
+            }
+            _ => false,
+        }
+    }
+
     /// Whether the layout of `ty` keeps part of a value behind a pointer to
     /// a block, as the layout of a recursive type does.
     fn holds_block(&self, ty: &Type) -> bool {
@@ -222,7 +272,7 @@ fn fits_list(table: &LayoutTable, id: LayoutId) -> bool {
         LayoutKind::Struct { fields, .. } => {
             fields.iter().all(|field| fits_list(table, field.layout))
         }
-        LayoutKind::Indirect(_) | LayoutKind::Tagged { .. } => false,
+        LayoutKind::Optional { .. } | LayoutKind::Indirect(_) | LayoutKind::Tagged { .. } => false,
     }
 }
 
@@ -510,6 +560,12 @@ impl ClassRecord {
         }
         let kind = match (&self.table.get(id).kind, ty) {
             (LayoutKind::Handle, DirectType::Opaque(_)) => SlotKind::Handle,
+            (LayoutKind::Optional { none }, DirectType::Union(union))
+                if union.members.len() == 2
+                    && matches!(union.members[1 - none].ty, DirectType::Opaque(_)) =>
+            {
+                SlotKind::Optional { none: *none as i64 }
+            }
             (_, DirectType::Scalar(_) | DirectType::PlainClass(_)) => {
                 let mut leaves = Vec::new();
                 if !collect_leaves(&self.table, id, ty, offset, &mut leaves) {
@@ -852,6 +908,17 @@ impl FunctionCompiler<'_> {
         &mut self,
         place: &str,
     ) -> std::result::Result<Option<(String, ClassSlot)>, String> {
+        let found = self.typed_class_place(place, &DirectType::Opaque(Type::Unit))?;
+        Ok(found.filter(|(_, slot)| matches!(slot.kind, SlotKind::Handle)))
+    }
+
+    /// The root and slot of a static field place of a class kept in place,
+    /// for a value generated code holds as `ty`.
+    fn typed_class_place(
+        &mut self,
+        place: &str,
+        ty: &DirectType,
+    ) -> std::result::Result<Option<(String, ClassSlot)>, String> {
         let Some((root, path)) = place.split_once('.') else {
             return Ok(None);
         };
@@ -862,10 +929,8 @@ impl FunctionCompiler<'_> {
             return Ok(None);
         };
         let segments = path.split('.').collect::<Vec<_>>();
-        let boxed = DirectType::Opaque(Type::Unit);
         Ok(self
-            .class_slot(&root_ty, &segments, &boxed)?
-            .filter(|(_, slot)| matches!(slot.kind, SlotKind::Handle))
+            .class_slot(&root_ty, &segments, ty)?
             .map(|(_, slot)| (root.to_string(), slot)))
     }
 
@@ -1044,6 +1109,9 @@ impl FunctionCompiler<'_> {
         place: &str,
         union: &DirectUnionType,
     ) -> std::result::Result<Option<ValueRef>, String> {
+        if let Some(lent) = self.lend_optional_field(place, union)? {
+            return Ok(Some(lent));
+        }
         let lends = |member: &DirectType| matches!(member, DirectType::Opaque(_));
         if !union.members.iter().any(|member| lends(&member.ty))
             || !union
@@ -1100,6 +1168,257 @@ impl FunctionCompiler<'_> {
         Ok(Some(lent))
     }
 
+    /// [`Self::lend_union_field`] for a field that keeps its member's box in
+    /// its slot: the words of the union around that box.
+    fn lend_optional_field(
+        &mut self,
+        place: &str,
+        union: &DirectUnionType,
+    ) -> std::result::Result<Option<ValueRef>, String> {
+        let Some((held, object, slot)) = self.optional_field_object(place, union)? else {
+            return Ok(None);
+        };
+        let null = self.builder.iconst(types::I64, 0);
+        let copy = self.declare_word_var();
+        self.builder.def_var(copy, null);
+        let slow_block = self.builder.create_block();
+        self.skip_class_check = self.confined_instances.contains(place_root(&held));
+        let lent = self.load_optional_slot(
+            &held,
+            object,
+            slow_block,
+            &slot,
+            union,
+            SlowFieldRead::Place,
+            Some(copy),
+        );
+        self.skip_class_check = false;
+        let copy = self.builder.use_var(copy);
+        self.layout_scratch.opaque.insert(copy);
+        lent.map(Some)
+    }
+
+    /// Whether `place` is an optional field that generated code reads where
+    /// its instance keeps it.
+    pub(super) fn is_optional_field(&mut self, place: &str) -> std::result::Result<bool, String> {
+        let Ok(ty @ DirectType::Union(_)) = self.type_of_place(place) else {
+            return Ok(false);
+        };
+        Ok(self
+            .typed_class_place(place, &ty)?
+            .is_some_and(|(_, slot)| matches!(slot.kind, SlotKind::Optional { .. })))
+    }
+
+    /// The words of the optional field at `slot` of the instance box
+    /// `object`. The union owns a copy of the member, or, with `lent`,
+    /// borrows the member where the field keeps it, and `lent` then holds the
+    /// copy the slow way made, or null.
+    #[allow(clippy::too_many_arguments)]
+    fn load_optional_slot(
+        &mut self,
+        place: &str,
+        object: Val,
+        slow_block: Blk,
+        slot: &ClassSlot,
+        union: &DirectUnionType,
+        slow_read: SlowFieldRead,
+        lent: Option<Var>,
+    ) -> std::result::Result<ValueRef, String> {
+        let SlotKind::Optional { none } = slot.kind else {
+            return Err(format!(
+                "direct backend reads `{place}` as an optional field"
+            ));
+        };
+        let ty = DirectType::Union(union.clone());
+        let fast_block = self.builder.create_block();
+        let join_block = self.builder.create_block();
+        for _ in 0..2 + usize::from(lent.is_some()) {
+            self.builder.append_block_param(join_block, types::I64);
+        }
+        self.emit_class_check(object, slot.access, slow_block, fast_block);
+        self.builder.switch_to_block(fast_block);
+        self.builder.seal_block(fast_block);
+        let block = self.class_block(object);
+        let fields = MemFlags::trusted_in(AliasClass::ClassFields);
+        let boxed = self.builder.load(types::I64, fields, block, slot.offset);
+        let null = self.builder.iconst(types::I64, 0);
+        let tag = self.optional_tag(boxed, none);
+        if lent.is_some() {
+            self.builder.jump(join_block, &[tag, boxed, null]);
+        } else {
+            let copy_block = self.builder.create_block();
+            self.builder
+                .brif(boxed, copy_block, &[], join_block, &[tag, null]);
+            self.builder.switch_to_block(copy_block);
+            self.builder.seal_block(copy_block);
+            let copy = self
+                .builder
+                .call(self.runtime[RuntimeFn::InstanceCopyField], &[boxed])
+                .results[0];
+            self.builder.jump(join_block, &[tag, copy]);
+        }
+
+        self.builder.switch_to_block(slow_block);
+        self.builder.seal_block(slow_block);
+        let caller_owned = self.layout_scratch.clone();
+        let loaded = self.load_field_slowly(place, slow_read)?;
+        let loaded = self.coerce_value(loaded, &ty)?;
+        let loaded = self.owned_union_words(loaded);
+        let member = self.optional_member_box(&loaded.values, none);
+        self.release_temporary_owned_since(&caller_owned);
+        let mut values = vec![loaded.values[0], member];
+        if lent.is_some() {
+            values.push(member);
+        }
+        self.builder.jump(join_block, &values);
+        self.layout_scratch = caller_owned;
+
+        self.builder.switch_to_block(join_block);
+        self.builder.seal_block(join_block);
+        let mut values = self.builder.block_params(join_block).to_vec();
+        if let Some(lent) = lent {
+            let copy = values.pop().expect("a borrowed read passes its copy");
+            self.builder.def_var(lent, copy);
+            return Ok(ValueRef { values, ty });
+        }
+        let value = ValueRef { values, ty };
+        self.mark_temporary_union_owned(&value);
+        Ok(value)
+    }
+
+    /// The tag of an optional field that holds `boxed`.
+    fn optional_tag(&mut self, boxed: Val, none: i64) -> Val {
+        let empty = self.builder.icmp_imm(IntCC::Equal, boxed, 0);
+        let none_tag = self.builder.iconst(types::I64, none);
+        let member_tag = self.builder.iconst(types::I64, 1 - none);
+        self.builder.select(empty, none_tag, member_tag)
+    }
+
+    /// The box an optional field keeps for the union `words`.
+    fn optional_member_box(&mut self, words: &[Val], none: i64) -> Val {
+        let empty = self.builder.icmp_imm(IntCC::Equal, words[0], none);
+        let null = self.builder.iconst(types::I64, 0);
+        self.builder.select(empty, null, words[1])
+    }
+
+    /// `value`, an inline union, with a reference of its own to its member,
+    /// which leaves the statement's temporaries.
+    fn owned_union_words(&mut self, value: ValueRef) -> ValueRef {
+        if self.temporary_owns_union(&value) {
+            self.clear_temporary_union_owned(&value);
+            return value;
+        }
+        let Some(union) = value.ty.owned_union() else {
+            return value;
+        };
+        self.retain_union_words(&union.clone(), &value.values);
+        let fresh = self.fresh_words(value);
+        self.retained_unions.insert(fresh.values[0]);
+        fresh
+    }
+
+    /// Moves a field of an instance kept in place out of its slot, which
+    /// stays null, with the runtime take for any other instance. `None` when
+    /// the field is no box in the block.
+    pub(super) fn take_class_place(
+        &mut self,
+        place: &str,
+    ) -> std::result::Result<Option<ValueRef>, String> {
+        let Some((root, slot, ty)) = self.class_place(place)? else {
+            return Ok(None);
+        };
+        let none = match slot.kind {
+            SlotKind::Leaves(_) => return Ok(None),
+            SlotKind::Handle => None,
+            SlotKind::Optional { none } => Some(none),
+        };
+        let object = self.load_root(&root)?.values[0];
+        let slow_block = self.builder.create_block();
+        let fast_block = self.builder.create_block();
+        let own_block = self.builder.create_block();
+        let join_block = self.builder.create_block();
+        for _ in 0..1 + usize::from(none.is_some()) {
+            self.builder.append_block_param(join_block, types::I64);
+        }
+        self.skip_class_check = self.confined_instances.contains(&root);
+        self.emit_class_check(object, slot.access, slow_block, fast_block);
+        self.skip_class_check = false;
+        self.builder.switch_to_block(fast_block);
+        self.builder.seal_block(fast_block);
+        let block = self.class_block(object);
+        let fields = MemFlags::trusted_in(AliasClass::ClassFields);
+        let boxed = self.builder.load(types::I64, fields, block, slot.offset);
+        let null = self.builder.iconst(types::I64, 0);
+        // A box moved out before takes the runtime's way, which reports it.
+        match none {
+            Some(none) => {
+                let none = self.builder.iconst(types::I64, none);
+                self.builder
+                    .brif(boxed, own_block, &[], join_block, &[none, null])
+            }
+            None => self.builder.brif(boxed, own_block, &[], slow_block, &[]),
+        };
+        self.builder.switch_to_block(own_block);
+        self.builder.seal_block(own_block);
+        self.builder.store(fields, null, block, slot.offset);
+        let owned = self
+            .builder
+            .call(self.runtime[RuntimeFn::InstanceOwnField], &[boxed])
+            .results[0];
+        match none {
+            Some(none) => {
+                let tag = self.builder.iconst(types::I64, 1 - none);
+                self.builder.jump(join_block, &[tag, owned]);
+            }
+            None => self.builder.jump(join_block, &[owned]),
+        }
+
+        self.builder.switch_to_block(slow_block);
+        self.builder.seal_block(slow_block);
+        let caller_owned = self.layout_scratch.clone();
+        let (_, path) = place.split_once('.').expect("a field place");
+        let taken = self.emit_take_field(object, path, &ty)?;
+        let values = if none.is_some() {
+            self.owned_union_words(taken).values
+        } else {
+            self.clear_temporary_opaque_owned(&taken);
+            taken.values
+        };
+        self.release_temporary_owned_since(&caller_owned);
+        self.builder.jump(join_block, &values);
+        self.layout_scratch = caller_owned;
+
+        self.builder.switch_to_block(join_block);
+        self.builder.seal_block(join_block);
+        let value = ValueRef {
+            values: self.builder.block_params(join_block).to_vec(),
+            ty,
+        };
+        self.mark_temporary_opaque_owned(&value);
+        self.mark_temporary_union_owned(&value);
+        Ok(Some(value))
+    }
+
+    /// Moves field path `path` of `object` out through the runtime.
+    pub(super) fn emit_take_field(
+        &mut self,
+        object: Val,
+        path: &str,
+        ty: &DirectType,
+    ) -> std::result::Result<ValueRef, String> {
+        let (field_ptr, field_len) = self.string_constant(path.as_bytes())?;
+        let inst = self.builder.call(
+            self.runtime[RuntimeFn::InstanceTakeField],
+            &[object, field_ptr, field_len],
+        );
+        let moved = ValueRef {
+            values: inst.results,
+            ty: DirectType::Opaque(direct_type_to_type(ty)),
+        };
+        self.mark_temporary_opaque_owned(&moved);
+        self.coerce_value(moved, ty)
+    }
+
     /// The static place `place` names through any views, the box of the
     /// instance that holds its field, and the slot of that field, when the
     /// class keeps the field in a box. The instance is a local, or the
@@ -1107,6 +1426,29 @@ impl FunctionCompiler<'_> {
     fn boxed_field_object(
         &mut self,
         place: &str,
+    ) -> std::result::Result<Option<(String, Val, ClassSlot)>, String> {
+        let found = self.field_object(place, &DirectType::Opaque(Type::Unit))?;
+        Ok(found.filter(|(_, _, slot)| matches!(slot.kind, SlotKind::Handle)))
+    }
+
+    /// As [`Self::boxed_field_object`], for an optional field, whose slot
+    /// holds the box of the member of `union` that is not `None`, or null.
+    fn optional_field_object(
+        &mut self,
+        place: &str,
+        union: &DirectUnionType,
+    ) -> std::result::Result<Option<(String, Val, ClassSlot)>, String> {
+        let found = self.field_object(place, &DirectType::Union(union.clone()))?;
+        Ok(found.filter(|(_, _, slot)| matches!(slot.kind, SlotKind::Optional { .. })))
+    }
+
+    /// The static place `place` names through any views, the box of the
+    /// instance that holds its field, and the slot of that field for a value
+    /// of type `ty`.
+    fn field_object(
+        &mut self,
+        place: &str,
+        ty: &DirectType,
     ) -> std::result::Result<Option<(String, Val, ClassSlot)>, String> {
         let resolved = self.resolve_view_place(place)?;
         let [alternative] = resolved.alternatives.as_slice() else {
@@ -1116,7 +1458,7 @@ impl FunctionCompiler<'_> {
             return Ok(None);
         }
         let held = alternative.place.clone();
-        if let Some((root, slot)) = self.boxed_class_place(&held)? {
+        if let Some((root, slot)) = self.typed_class_place(&held, ty)? {
             let object = self.load_root(&root)?.values[0];
             return Ok(Some((held, object, slot)));
         }
@@ -1133,8 +1475,7 @@ impl FunctionCompiler<'_> {
         let Some(member) = member.filter(|_| !path.is_empty()) else {
             return Ok(None);
         };
-        let slot = self.class_slot(&member.ty, &path, &DirectType::Opaque(Type::Unit))?;
-        let Some((_, slot)) = slot.filter(|(_, slot)| matches!(slot.kind, SlotKind::Handle)) else {
+        let Some((_, slot)) = self.class_slot(&member.ty, &path, ty)? else {
             return Ok(None);
         };
         // The payload words follow the tag; an instance is one box.
@@ -1187,6 +1528,9 @@ impl FunctionCompiler<'_> {
         let Ok(DirectType::Union(union)) = self.type_of_place(place) else {
             return Ok(None);
         };
+        if let Some(lent) = self.lend_optional_field(place, &union)? {
+            return Ok(Some(lent.values[0]));
+        }
         let Some(handle) = self.lend_union_box(place, &union)? else {
             return Ok(None);
         };
@@ -1234,7 +1578,13 @@ impl FunctionCompiler<'_> {
                 None => return Ok(None),
             }
         };
-        let Some((_, object, slot)) = self.boxed_field_object(&field)? else {
+        let optional = self.optional_field_object(&field, &union)?;
+        let is_optional = optional.is_some();
+        let found = match optional {
+            Some(found) => Some(found),
+            None => self.boxed_field_object(&field)?,
+        };
+        let Some((_, object, slot)) = found else {
             return Ok(None);
         };
 
@@ -1247,11 +1597,15 @@ impl FunctionCompiler<'_> {
         let fields = MemFlags::trusted_in(AliasClass::ClassFields);
         let handle = self.builder.load(types::I64, fields, block, slot.offset);
         let index = self.builder.iconst(types::I64, index as i64);
-        // A moved-out field is null, which lends nothing either.
-        let lent = self
-            .builder
-            .call(self.runtime[RuntimeFn::UnionPayloadLend], &[handle, index])
-            .results[0];
+        // A moved-out field is null, which lends nothing either. An optional
+        // field is the payload's box itself.
+        let lent = if is_optional {
+            handle
+        } else {
+            self.builder
+                .call(self.runtime[RuntimeFn::UnionPayloadLend], &[handle, index])
+                .results[0]
+        };
         let lent_block = self.builder.create_block();
         self.builder.brif(lent, lent_block, &[], slow_block, &[]);
         self.builder.switch_to_block(lent_block);
@@ -1605,6 +1959,11 @@ impl FunctionCompiler<'_> {
                     self.builder
                         .store(MemFlags::trusted(), boxed, buffer, slot.offset);
                 }
+                SlotKind::Optional { .. } => {
+                    return Err(format!(
+                        "direct backend builds `{class_name}` with an optional field in a list"
+                    ))
+                }
             }
         }
         let cell = self.builder.import_data(record.cell);
@@ -1656,6 +2015,19 @@ impl FunctionCompiler<'_> {
             .map(Some)
     }
 
+    /// Reads a field of an instance that is not in its layout.
+    fn load_field_slowly(
+        &mut self,
+        place: &str,
+        slow_read: SlowFieldRead,
+    ) -> std::result::Result<ValueRef, String> {
+        match slow_read {
+            SlowFieldRead::View => self.load_view_place(place),
+            SlowFieldRead::Place => self.load_static_place_slowly(place),
+            SlowFieldRead::Field(object) => self.extract_field(object, place),
+        }
+    }
+
     /// Reads the field at `slot` of the instance box `object` where it lies
     /// when the box keeps its fields in place, and `place` the slow way,
     /// branching to `slow_block`, otherwise. The slow way is the view walk
@@ -1670,7 +2042,48 @@ impl FunctionCompiler<'_> {
         ty: DirectType,
         slow_read: SlowFieldRead,
     ) -> std::result::Result<ValueRef, String> {
-        let fast_block = self.builder.create_block();
+        self.load_field_slot(
+            place,
+            FieldBlock::Object(object),
+            slow_block,
+            slot,
+            ty,
+            slow_read,
+        )
+    }
+
+    /// The block to read a field in, once the instance box is found in the
+    /// layout `access` names.
+    fn checked_block(&mut self, object: FieldBlock, access: i64, slow_block: Blk) -> Val {
+        match object {
+            FieldBlock::Block(block) => block,
+            FieldBlock::Object(object) => {
+                let fast_block = self.builder.create_block();
+                self.emit_class_check(object, access, slow_block, fast_block);
+                self.builder.switch_to_block(fast_block);
+                self.builder.seal_block(fast_block);
+                self.class_block(object)
+            }
+        }
+    }
+
+    /// [`Self::load_class_slot`] in an instance box or a block. An optional
+    /// field is read from a box only.
+    pub(super) fn load_field_slot(
+        &mut self,
+        place: &str,
+        object: FieldBlock,
+        slow_block: Blk,
+        slot: &ClassSlot,
+        ty: DirectType,
+        slow_read: SlowFieldRead,
+    ) -> std::result::Result<ValueRef, String> {
+        if let (FieldBlock::Object(object), SlotKind::Optional { .. }, DirectType::Union(union)) =
+            (object, &slot.kind, &ty)
+        {
+            return self
+                .load_optional_slot(place, object, slow_block, slot, union, slow_read, None);
+        }
         let join_block = self.builder.create_block();
         for abi in ty.abi_types() {
             self.builder.append_block_param(join_block, abi);
@@ -1684,11 +2097,7 @@ impl FunctionCompiler<'_> {
         if borrowed.is_some() {
             self.builder.append_block_param(join_block, types::I64);
         }
-        self.emit_class_check(object, slot.access, slow_block, fast_block);
-
-        self.builder.switch_to_block(fast_block);
-        self.builder.seal_block(fast_block);
-        let block = self.class_block(object);
+        let block = self.checked_block(object, slot.access, slow_block);
         let fields = MemFlags::trusted_in(AliasClass::ClassFields);
         let values = match &slot.kind {
             SlotKind::Leaves(leaves) => leaves
@@ -1713,17 +2122,18 @@ impl FunctionCompiler<'_> {
                     vec![copy.results[0]]
                 }
             }
+            SlotKind::Optional { .. } => {
+                return Err(format!(
+                    "direct backend reads `{place}` as an optional field"
+                ))
+            }
         };
         self.builder.jump(join_block, &values);
 
         self.builder.switch_to_block(slow_block);
         self.builder.seal_block(slow_block);
         let caller_owned = self.layout_scratch.clone();
-        let loaded = match slow_read {
-            SlowFieldRead::View => self.load_view_place(place)?,
-            SlowFieldRead::Place => self.load_static_place_slowly(place)?,
-            SlowFieldRead::Field(object) => self.extract_field(object, place)?,
-        };
+        let loaded = self.load_field_slowly(place, slow_read)?;
         let loaded = self.coerce_value(loaded, &ty)?;
         let loaded =
             if matches!(slot.kind, SlotKind::Handle) && !self.temporary_owns_opaque(&loaded) {
@@ -1825,6 +2235,33 @@ impl FunctionCompiler<'_> {
                 self.emit_set_field_owned(object, &path, boxed)?;
                 self.builder.jump(join_block, &[]);
             }
+            SlotKind::Optional { none } => {
+                let none = *none;
+                let value = self.owned_union_words(value);
+                self.skip_class_check = self.confined_instances.contains(&root);
+                self.emit_class_check(object, slot.access, slow_block, fast_block);
+                self.builder.switch_to_block(fast_block);
+                self.builder.seal_block(fast_block);
+                let member = self.optional_member_box(&value.values, none);
+                let block = self.class_block(object);
+                let field_slot = self.builder.iadd_imm(block, i64::from(slot.offset));
+                self.builder.call(
+                    self.runtime[RuntimeFn::InstancePutOptional],
+                    &[field_slot, member],
+                );
+                self.builder.jump(join_block, &[]);
+
+                self.builder.switch_to_block(slow_block);
+                self.builder.seal_block(slow_block);
+                let caller_owned = self.layout_scratch.clone();
+                self.mark_temporary_union_owned(&value);
+                let boxed = self.ensure_opaque(value)?;
+                let boxed = self.transfer_owned_opaque_value(&boxed);
+                self.emit_set_field_owned(object, &path, boxed)?;
+                self.release_temporary_owned_since(&caller_owned);
+                self.builder.jump(join_block, &[]);
+                self.layout_scratch = caller_owned;
+            }
         }
         self.builder.switch_to_block(join_block);
         self.builder.seal_block(join_block);
@@ -1872,7 +2309,13 @@ impl FunctionCompiler<'_> {
             // The copy of a method's body that keeps its receiver knows
             // the receiver's layout too.
             instance = self.instance_snapshot(&root);
-            (self.load_root(&root)?.values[0], slot)
+            (FieldBlock::Object(self.load_root(&root)?.values[0]), slot)
+        } else if let Some((address, slot, _)) = self.entry_field(place)? {
+            slow_block = self.builder.create_block();
+            (
+                FieldBlock::Block(self.entry_block(address, slow_block)),
+                slot,
+            )
         } else {
             // The operation takes a list whose storage is shared a copy of
             // its own, as it does for a field of a local instance.
@@ -1880,7 +2323,7 @@ impl FunctionCompiler<'_> {
                 Some((slot, _)) if matches!(slot.kind, SlotKind::Handle) => {
                     slow_block = self.builder.create_block();
                     let element = self.native_loan_element(place, slow_block)?;
-                    (element, slot)
+                    (FieldBlock::Object(element), slot)
                 }
                 _ => return Ok(false),
             }
@@ -1889,15 +2332,10 @@ impl FunctionCompiler<'_> {
         let slot_var = self.declare_word_var();
         let temp_var = self.local_vars(temp)?[0];
         self.lent_temps.insert(temp.to_string(), mutable);
-        let fast_block = self.builder.create_block();
         let lent_block = self.builder.create_block();
         let join_block = self.builder.create_block();
         self.class_check_snapshot = snapshot.or(instance);
-        self.emit_class_check(object, slot.access, slow_block, fast_block);
-
-        self.builder.switch_to_block(fast_block);
-        self.builder.seal_block(fast_block);
-        let block = self.class_block(object);
+        let block = self.checked_block(object, slot.access, slow_block);
         let field_slot = self.builder.iadd_imm(block, i64::from(slot.offset));
         let fields = MemFlags::trusted_in(AliasClass::ClassFields);
         let mut boxed = self.builder.load(types::I64, fields, field_slot, 0);
@@ -2022,15 +2460,6 @@ impl FunctionCompiler<'_> {
         Ok(true)
     }
 
-    /// Whether the receiver of the runtime operation being compiled is a
-    /// temporary that holds a field's own box, which generated code never
-    /// pops from in place: the runtime takes in what generated code
-    /// appended to a field box, but not what it popped. The operation sees
-    /// no receiver place, since it changes a lent receiver in place.
-    pub(super) fn holds_field_box(&self) -> bool {
-        self.field_box_receiver
-    }
-
     /// The layout of a copy-class record's class and the scalars of the
     /// whole record in its block, so a box of the record can hold the
     /// record's bytes. `None` for a record of any other type, or of a class
@@ -2129,7 +2558,7 @@ impl FunctionCompiler<'_> {
         let handles = slots
             .iter()
             .filter(
-                |(_, _, slot)| matches!(slot, Some(slot) if matches!(slot.kind, SlotKind::Handle)),
+                |(_, _, slot)| matches!(slot, Some(slot) if !matches!(slot.kind, SlotKind::Leaves(_))),
             )
             .count();
         if handles > 0 && slots.iter().all(|(_, _, slot)| slot.is_some()) {
@@ -2160,6 +2589,15 @@ impl FunctionCompiler<'_> {
                     self.builder.call(
                         self.runtime[RuntimeFn::InstancePutField],
                         &[field_slot, boxed],
+                    );
+                }
+                Some((offset, SlotKind::Optional { none })) => {
+                    let value = self.owned_union_words(loaded);
+                    let member = self.optional_member_box(&value.values, none);
+                    let field_slot = self.builder.iadd_imm(block, i64::from(offset));
+                    self.builder.call(
+                        self.runtime[RuntimeFn::InstancePutOptional],
+                        &[field_slot, member],
                     );
                 }
                 None => {
@@ -2228,9 +2666,14 @@ impl FunctionCompiler<'_> {
             let loaded = self.coerce_value(loaded, &field_ty)?;
             match slot.kind {
                 SlotKind::Leaves(slot_leaves) => leaves.push((slot_leaves, loaded)),
-                SlotKind::Handle => {
-                    let boxed = self.ensure_opaque(loaded)?;
-                    let boxed = self.transfer_owned_opaque_value(&boxed);
+                kind => {
+                    let boxed = if let SlotKind::Optional { none } = kind {
+                        let value = self.owned_union_words(loaded);
+                        self.optional_member_box(&value.values, none)
+                    } else {
+                        let boxed = self.ensure_opaque(loaded)?;
+                        self.transfer_owned_opaque_value(&boxed)
+                    };
                     let offset = self.builder.iconst(types::I64, i64::from(slot.offset));
                     let address = self.builder.stack_addr(types::I64, pairs, 16 * position);
                     self.builder.store(MemFlags::trusted(), offset, address, 0);

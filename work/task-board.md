@@ -2,6 +2,14 @@
 
 Last updated: 2026-12-31
 
+## Deque speed (in review)
+
+- Target: a `Deque` costs about what Rust's `VecDeque` costs.
+- Done: ADR-0425. Queues are two lists with no store in the runtime, 25 to 70
+  times faster for numbers and 4 to 13 times for objects and text.
+  [Work note](2026-12-31-deque-speed.md)
+- Remaining: CI on the second combined speed PR, and pops of objects and text.
+
 ## Programs that check but do not build (in review)
 
 - Target: `aura build` accepts every program `aura check` accepts.
@@ -26,6 +34,10 @@ Last updated: 2026-12-31
 - Done: ADR-0400 to ADR-0402, checkpoint 120, payloads used in their boxes,
   layouts for generic and self-holding classes, and four enum defects.
   [Work note](2026-12-31-enums-and-heaps.md)
+- Done, second round: ADR-0403, optional fields as one pointer, returned
+  tuples as words, and builds that skip functions nothing reaches.
+  [Work note](2026-12-31-optional-fields-and-returned-tuples.md)
+- Remaining: CI on the combined speed PR, then on the second one.
 - Remaining: CI on the combined speed PR.
 
 ## Objects inside objects (in review)
@@ -90,6 +102,8 @@ Last updated: 2026-12-31
 - Done: `enumerate` and `zip` without boxes, derived codecs that read a
   document in one pass, and span bounds worked out in place. ADR-0406 to
   ADR-0408. [Work note](2026-12-31-enumerate-json-and-slice-speed.md)
+- Done, second round: `image_resize`, `mark_sweep` and `json_write`.
+  [Work note](2026-12-31-element-fields-and-json-encoding.md)
 - Remaining: CI. Then lists of tuples and searches in a span.
 
 ## Float maths, 128-bit integers and proving float loops (in review)
@@ -99,7 +113,8 @@ Last updated: 2026-12-31
 - Done: maths, `**`, `Complex` and 128-bit arithmetic without boxes, compiled
   constants read once for a loop, and checks proved without the floats they
   do not read. A loop that writes `a[i][j]` keeps the lengths of the rows.
-  ADR-0409 to ADR-0411 and ADR-0416, checkpoint 124.
+  Loops find each row of a nested list once.
+  ADR-0409 to ADR-0411, ADR-0416, and ADR-0419, checkpoint 124.
   [Work note](2026-12-31-float-maths-and-wide-integers.md)
 - Remaining: one PR with the other speed fixes of the suite. The wrapping and saturating methods of the 128-bit
   types still use boxes.

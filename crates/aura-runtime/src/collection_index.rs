@@ -31,7 +31,7 @@ mod word_pairs;
 
 use crate::integer::{IntegerRepresentation, IntegerValue};
 use crate::runtime_value::{
-    nominal_runtime_base_name, Value, VariantPayloads, DIRECT_RUNTIME_TYPE_FIELD,
+    nominal_runtime_base_name, QueueValues, Value, VariantPayloads, DIRECT_RUNTIME_TYPE_FIELD,
 };
 
 /// Collections with at most this many entries scan instead of hashing.
@@ -437,6 +437,18 @@ fn hash_nodes(root: &Value, hasher: &mut impl Hasher, budget: &mut usize) {
             }
             Value::Instance(instance) => {
                 nominal_runtime_base_name(&instance.class_name).hash(hasher);
+                if let Some(queue) = QueueValues::of(instance) {
+                    // Equal queues may be split differently between their
+                    // two lists, so the values are hashed front to back.
+                    queue.len().hash(hasher);
+                    for value in queue.iter() {
+                        if *budget == 0 {
+                            break;
+                        }
+                        hash_nodes(&value, hasher, budget);
+                    }
+                    continue;
+                }
                 if instance.fields.typed().is_some() {
                     // The fields would be the next nodes visited, so hashing
                     // each here, in order, after the names, matches hashing

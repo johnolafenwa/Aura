@@ -176,6 +176,9 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
     caller_chains::delay_integer_captures(&mut module);
     // These lends need the hosted runtime's boxes.
     if crate::freestanding_mode::freestanding_check_target().is_none() {
+        row_loops::hold_rows(&mut module);
+        opened_elements::open_elements(&mut module);
+        view_locals::hold_views(&mut module);
         nested_reads::borrow_nested_reads(&mut module);
         inline_lends::lend_inline_objects(&mut module);
     }
@@ -187,8 +190,14 @@ mod index_choices;
 
 #[path = "native_codegen_constant_reads.rs"]
 mod constant_reads;
+#[path = "native_codegen_opened_elements.rs"]
+mod opened_elements;
 #[path = "native_codegen_peeled_loops.rs"]
 mod peeled_loops;
+#[path = "native_codegen_row_loops.rs"]
+mod row_loops;
+#[path = "native_codegen_view_locals.rs"]
+mod view_locals;
 
 #[path = "native_codegen_nonnegative.rs"]
 mod nonnegative;
@@ -2741,7 +2750,7 @@ impl<'a> NativeCodegen<'a> {
                 .view_twins
                 .get(&function.name)
                 .is_some_and(|twin| twin.result == Some(func_id)))
-        .then(|| result_slots::slot_parts(&function.return_type, &self.classes))
+        .then(|| result_slots::TwinShape::of(&function.return_type, &self.classes))
         .flatten();
         let mut sinkless_refs = HashMap::new();
         let mut sinkless_functions = self.sinkless_functions.iter().collect::<Vec<_>>();
@@ -2859,6 +2868,19 @@ impl<'a> NativeCodegen<'a> {
 
         let result_slots = match self.result_slot_plan.slots.get(&function.name) {
             Some(names) => result_slots::declare_slots(
+                builder,
+                names,
+                &self.classes,
+                &mut variable_index,
+                &mut variables,
+                &mut variable_types,
+                &mut explicit_locals.tracked,
+            ),
+            None => HashMap::new(),
+        };
+
+        let tuple_slots = match self.result_slot_plan.tuples.get(&function.name) {
+            Some(names) => tuple_slots::declare_slots(
                 builder,
                 names,
                 &self.classes,
@@ -3875,6 +3897,7 @@ impl<'a> NativeCodegen<'a> {
             result_twin_refs,
             result_twin_body,
             result_slots,
+            tuple_slots,
             result_twin_request: None,
             result_twin_called: false,
             result_twin_words: None,
@@ -3995,12 +4018,15 @@ impl<'a> NativeCodegen<'a> {
             pushed_str_view: None,
             lent_temps: HashMap::new(),
             read_only_field_lends: classes::read_only_field_lends(function, &field_lend_temps),
+            element_field_reads: elements::field_lends_only_read(function, &field_lend_temps),
+            element_field_copies: HashMap::new(),
+            view_local_copies: HashMap::new(),
+            entry_field_loans: HashMap::new(),
             field_lend_temps,
             field_lends: HashMap::new(),
             record_lends: HashMap::new(),
             element_calls: HashMap::new(),
             deferred_element_retain: None,
-            field_box_receiver: false,
             block_loans: element_loans::block_passed_loans(
                 function,
                 &native_loan_uses,
@@ -4162,6 +4188,7 @@ impl<'a> NativeCodegen<'a> {
         }
         compiler.retain_str_element_slots(|compiler, local, list| {
             compiler.result_slots.contains_key(local)
+                || compiler.tuple_slots.contains_key(local)
                 || compiler.lent_places.contains(local)
                 || compiler.lookup_slots.contains(local)
                 || compiler.recovery_slots.contains_key(local)
@@ -5648,9 +5675,11 @@ struct FunctionCompiler<'a> {
     result_twin_refs: HashMap<String, FuncRef>,
     /// The payload types of the `Result` this body returns as words, when
     /// it is a twin.
-    result_twin_body: Option<(DirectType, DirectType)>,
+    result_twin_body: Option<result_slots::TwinShape>,
     /// The locals kept as result slots.
     result_slots: HashMap<String, result_slots::ResultSlot>,
+    /// The element roots of each tuple slot (see `tuple_slots`).
+    tuple_slots: HashMap<String, Vec<String>>,
     /// The function whose call, now compiling, enters its twin.
     result_twin_request: Option<String>,
     /// Set between the call of a twin and the read of its results.
@@ -5991,6 +6020,18 @@ struct FunctionCompiler<'a> {
     /// The field lend temporaries whose one operation only reads the list.
     /// See `classes::read_only_field_lends`.
     read_only_field_lends: HashSet<String>,
+    /// The field lend temporaries whose one operation only reads a list,
+    /// scalars or not. See `elements::field_lends_only_read`.
+    element_field_reads: HashSet<String>,
+    /// The lends in progress of a lent element's field that read it where
+    /// it lies, each with the copy its runtime path made, or null.
+    element_field_copies: HashMap<String, Var>,
+    /// The copy each view local holds, or null where it holds the viewed
+    /// place's own box. See `view_locals`.
+    view_local_copies: HashMap<String, Var>,
+    /// The place in a followed loan of a dict entry's instance each reborrow
+    /// of a field in a box names. See `element_loans::entry_field`.
+    entry_field_loans: HashMap<String, String>,
     /// The field lends in progress that lent a box as it is, by temporary.
     field_lends: HashMap<String, classes::FieldLend>,
     /// The lends of a plain record to a method call in progress that read
@@ -6002,9 +6043,6 @@ struct FunctionCompiler<'a> {
     /// The followed loan of a box slot whose `Retain` waits for the `mut
     /// self` call the next instruction makes on it.
     deferred_element_retain: Option<String>,
-    /// Whether the runtime operation being compiled has such a lent box as
-    /// its receiver.
-    field_box_receiver: bool,
     /// The element loans generated code may follow to their place, and the
     /// temporaries their lends lend to one runtime operation. See
     /// `element_loans::native_element_loans`.
@@ -8383,6 +8421,8 @@ impl<'a> FunctionCompiler<'a> {
             // that only borrows, such as a call dispatched on a boxed
             // generic receiver, adds none.
             Instruction::IndexInRange { .. } | Instruction::Retain { .. } => {}
+            Instruction::ReadLoan { target, loan } if self.fill_view_local(target, loan)? => {}
+            Instruction::Release { place } if self.end_view_local(place)? => {}
             Instruction::Assign { target, value }
                 if self.compile_key_loop_assign(target, value)? => {}
             Instruction::Assign { target, value }
@@ -8453,6 +8493,7 @@ impl<'a> FunctionCompiler<'a> {
             Instruction::Release { place } if self.text_byte_slices.contains(place) => {}
             Instruction::Release { place } if self.release_deferred_bytes(place) => {}
             Instruction::Release { place } if self.release_result_slot(place)? => {}
+            Instruction::Release { place } if self.release_tuple_slot(place)? => {}
             // A found int64 kept as a word is in no box.
             Instruction::Release { place } if self.map_word_slots.contains_key(place) => {}
             Instruction::Release { place } => {
@@ -8460,7 +8501,20 @@ impl<'a> FunctionCompiler<'a> {
                     self.release_root(place)?;
                 }
             }
-            // A part of a lent element is copied, since the element's box
+            // A list in a lent element that the lend only reads is read where
+            // it lies.
+            Instruction::Lend { place, temp, .. }
+                if self.element_field_reads.contains(temp)
+                    && self
+                        .lent_elements
+                        .contains_key(place.split('.').next().unwrap_or(place)) =>
+            {
+                self.lend_element_field(place, temp)?;
+            }
+            Instruction::EndLend { temp, .. } if self.element_field_copies.contains_key(temp) => {
+                self.end_element_field_lend(temp)?;
+            }
+            // Any other part of a lent element is copied, since the element's box
             // belongs to its list, and the copy is released at the end.
             Instruction::Lend { place, temp, .. }
                 if self
@@ -8732,6 +8786,10 @@ impl<'a> FunctionCompiler<'a> {
                 }
                 self.view_places.insert(loan.clone(), source);
                 self.begin_native_field_loan(loan, parent, projection)?;
+                let place = format!("{parent}.{projection}");
+                if self.entry_field(&place)?.is_some() {
+                    self.entry_field_loans.insert(loan.clone(), place);
+                }
             }
             Instruction::ReadLoan { target, loan } => {
                 self.mark_emptied_store_root(target);
@@ -8801,6 +8859,11 @@ impl<'a> FunctionCompiler<'a> {
                     let key = self.builder.use_var(variable);
                     self.release_opaque_handle(key);
                 }
+            }
+            Instruction::Assign { target, value }
+                if row_loops::is_row_local(target) && row_loops::row_find(value).is_some() =>
+            {
+                self.find_loop_row(target, value)?;
             }
             Instruction::Assign { target, .. } if self.defer_str_copy(target)? => {}
             Instruction::Assign { target, value } if self.defer_decoded_text(target, value)? => {}
@@ -8907,6 +8970,8 @@ impl<'a> FunctionCompiler<'a> {
                 self.mark_emptied_store_root(target);
                 if self.result_slots.contains_key(target.as_str()) {
                     self.compile_result_slot_assign(target, value)?;
+                } else if self.tuple_slots.contains_key(target.as_str()) {
+                    self.compile_tuple_slot_assign(target, value)?;
                 } else if let Rvalue::Try {
                     value: try_value,
                     releases_on_error,
@@ -8977,10 +9042,11 @@ impl<'a> FunctionCompiler<'a> {
             // A discarded result slot is released where the module says.
             Instruction::Eval {
                 value: Operand::Place(place),
-            } if self.result_slots.contains_key(place.as_str()) => {}
+            } if self.result_slots.contains_key(place.as_str())
+                || self.tuple_slots.contains_key(place.as_str()) => {}
             Instruction::Eval {
                 value: Operand::MovePlace(place),
-            } if self.release_result_slot(place)? => {}
+            } if self.release_result_slot(place)? || self.release_tuple_slot(place)? => {}
             Instruction::Eval { value } => {
                 let baseline = self.layout_scratch.clone();
                 let _ = self.load_operand(value)?;
@@ -9022,6 +9088,7 @@ impl<'a> FunctionCompiler<'a> {
         self.shaped_boxes.clear();
         self.fresh_str_copies.clear();
         match terminator {
+            Terminator::Return(operand) if self.compile_tuple_slot_return(operand)? => {}
             Terminator::Return(operand) if self.compile_result_slot_return(operand)? => {}
             Terminator::Match {
                 scrutinee,
@@ -9496,7 +9563,7 @@ impl<'a> FunctionCompiler<'a> {
             // A box field of an instance kept in place is read where it
             // lies: the match or the payload read is done with the box
             // before anything can change the field.
-            if self.boxed_class_place(place)?.is_some() {
+            if self.boxed_class_place(place)?.is_some() || self.is_optional_field(place)? {
                 let ty = self.type_of_place(place)?;
                 return self.load_borrowed_field_argument(operand, &ty);
             }
@@ -9545,6 +9612,42 @@ impl<'a> FunctionCompiler<'a> {
         let loaded = loaded?;
         let copy = self.builder.use_var(copy);
         Ok((loaded, copy))
+    }
+
+    /// Lends `place`, a list in a field of a lent element, to `temp` for
+    /// one operation that only reads it. Nothing between the lend and its
+    /// end can reach the element, so its box keeps the field.
+    fn lend_element_field(&mut self, place: &str, temp: &str) -> std::result::Result<(), String> {
+        let ty = self.local_type(temp)?;
+        let (loaded, copy) = self.load_borrowed_field(&Operand::Place(place.to_string()), &ty)?;
+        let word = loaded.values[0];
+        // A read that lent nothing hands over a value of its own, or one
+        // that something else keeps.
+        let copy = if self.temporary_owns_opaque(&loaded) {
+            self.clear_temporary_opaque_owned(&loaded);
+            word
+        } else {
+            copy
+        };
+        self.lent_temps.insert(temp.to_string(), false);
+        let temp_var = self.local_vars(temp)?[0];
+        self.builder.def_var(temp_var, word);
+        let kept = self.declare_word_var();
+        self.builder.def_var(kept, copy);
+        self.element_field_copies.insert(temp.to_string(), kept);
+        Ok(())
+    }
+
+    fn end_element_field_lend(&mut self, temp: &str) -> std::result::Result<(), String> {
+        let Some(copy) = self.element_field_copies.remove(temp) else {
+            return Ok(());
+        };
+        let temp_var = self.local_vars(temp)?[0];
+        let zero = self.builder.iconst(types::I64, 0);
+        self.builder.def_var(temp_var, zero);
+        let copy = self.builder.use_var(copy);
+        self.release_opaque_handle(copy);
+        Ok(())
     }
 
     /// Takes the next variable for the copy a borrowed field read makes on
@@ -13463,6 +13566,12 @@ impl<'a> FunctionCompiler<'a> {
             .function_refs
             .get(name)
             .ok_or(format!("direct backend does not know function `{}`", name))?;
+        if self.compile_refill(name, args)? {
+            return Ok(unit_value(&mut *self.builder));
+        }
+        if let Some(element) = self.compile_collection_element(name, args)? {
+            return Ok(element);
+        }
         let mut lowered_args = Vec::new();
         let expected = self
             .function_param_types
@@ -14510,8 +14619,6 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
         }
-        let field_box_receiver = matches!(callee, MemberCallee::Runtime(_))
-            && matches!(object, Operand::Place(place) if self.field_lends.contains_key(place));
         let object = match (object, callee) {
             (Operand::Place(place), MemberCallee::Method { .. })
                 if self.moves_lent_temp(place, receiver_place)
@@ -14540,10 +14647,7 @@ impl<'a> FunctionCompiler<'a> {
         let receiver_place = receiver_place.filter(|place| {
             !(matches!(callee, MemberCallee::Runtime(_)) && self.lent_temps.contains_key(*place))
         });
-        let outer = std::mem::replace(&mut self.field_box_receiver, field_box_receiver);
-        let result = self.compile_member_callee_on_receiver(object, callee, receiver_place, args);
-        self.field_box_receiver = outer;
-        result
+        self.compile_member_callee_on_receiver(object, callee, receiver_place, args)
     }
 
     /// Whether a call only reads its receiver `place`, a view of a field or
@@ -16615,19 +16719,11 @@ impl<'a> FunctionCompiler<'a> {
 
         let moved_ty = self.type_of_place(place)?;
         if matches!(&root_ty, DirectType::Opaque(_)) {
-            let root_value = self.load_root(root)?;
-            let path = segments[1..].join(".");
-            let (field_ptr, field_len) = self.string_constant(path.as_bytes())?;
-            let inst = self.builder.call(
-                self.runtime[RuntimeFn::InstanceTakeField],
-                &[root_value.values[0], field_ptr, field_len],
-            );
-            let moved = ValueRef {
-                values: inst.results,
-                ty: DirectType::Opaque(direct_type_to_type(&moved_ty)),
-            };
-            self.mark_temporary_opaque_owned(&moved);
-            return self.coerce_value(moved, &moved_ty);
+            if let Some(moved) = self.take_class_place(place)? {
+                return Ok(moved);
+            }
+            let object = self.load_root(root)?.values[0];
+            return self.emit_take_field(object, &segments[1..].join("."), &moved_ty);
         }
 
         let vars = self.local_vars(root)?;
@@ -19306,6 +19402,10 @@ impl<'a> FunctionCompiler<'a> {
             if let Some(list) = self.entry_loop_tuples.get(place).cloned() {
                 return self.load_walked_entry(&list, index == 0, element_type);
             }
+            if let Some(element) = self.read_tuple_slot(place, index, false)? {
+                let direct_type = ensure_direct_type(element_type, &self.classes, "tuple element")?;
+                return self.coerce_value(element, &direct_type);
+            }
             if let Some(element) = self.take_word_tuple_element(place, index) {
                 let direct_type = ensure_direct_type(element_type, &self.classes, "tuple element")?;
                 return self.coerce_value(element, &direct_type);
@@ -19338,6 +19438,10 @@ impl<'a> FunctionCompiler<'a> {
         element_type: &Type,
     ) -> std::result::Result<ValueRef, String> {
         validate_tuple_take_place(place)?;
+        if let Some(element) = self.read_tuple_slot(place, index, true)? {
+            let direct_type = ensure_direct_type(element_type, &self.classes, "tuple element")?;
+            return self.coerce_value(element, &direct_type);
+        }
         if let Some(element) = self.take_word_tuple_element(place, index) {
             let direct_type = ensure_direct_type(element_type, &self.classes, "tuple element")?;
             return self.coerce_value(element, &direct_type);
@@ -22471,13 +22575,7 @@ impl<'a> FunctionCompiler<'a> {
                     .filter(|_| self.integer_constant(index) == Some(-1))
                 {
                     // `pop()` of a scalar comes back as raw bits, with no box.
-                    let bits = if self.holds_field_box() {
-                        let code = ScalarKind::of_element(kind).direct_kind_word();
-                        let code = self.builder.iconst(types::I64, code);
-                        self.builder
-                            .call(self.runtime[RuntimeFn::VecPopScalar], &[list, code])
-                            .results[0]
-                    } else if let Some(stack) = stack {
+                    let bits = if let Some(stack) = stack {
                         self.pop_stack(stack, list)
                     } else {
                         self.emit_scalar_list_pop(list, kind)
@@ -22500,11 +22598,7 @@ impl<'a> FunctionCompiler<'a> {
                 if self.integer_constant(index) == Some(-1) {
                     if let Some(record) = self.plain_record(&element_direct_ty)? {
                         // `pop()` of a record comes back as its words.
-                        let value = if self.holds_field_box() {
-                            self.pop_plain_record_by_call(&record, list, &element_direct_ty)
-                        } else {
-                            self.emit_plain_list_pop(&record, list, &element_direct_ty)
-                        };
+                        let value = self.emit_plain_list_pop(&record, list, &element_direct_ty);
                         self.store_receiver_back(receiver_place, &object)?;
                         return Ok(value);
                     }
@@ -26687,11 +26781,9 @@ fn result_twin_signature(
     classes: &HashMap<String, MirClass>,
 ) -> std::result::Result<Signature, String> {
     let mut signature = signature_for(function, classes)?;
-    let (ok, err) = result_slots::slot_parts(&function.return_type, classes)
-        .expect("a function with a twin returns a `Result` a slot can hold");
-    signature
-        .returns
-        .splice(0..1, result_slots::twin_results(&ok, &err));
+    let shape = result_slots::TwinShape::of(&function.return_type, classes)
+        .expect("a function with a twin returns a value a slot can hold");
+    signature.returns.splice(0..1, shape.results());
     Ok(signature)
 }
 
@@ -28918,6 +29010,8 @@ mod scalar_tuples;
 mod series;
 #[path = "native_codegen_sorted.rs"]
 mod sorted;
+#[path = "native_codegen_tuple_slots.rs"]
+mod tuple_slots;
 
 #[path = "native_codegen_spare_lists.rs"]
 mod spare_lists;

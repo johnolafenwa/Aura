@@ -12,15 +12,43 @@ in this file.
   such as `contacts[c].points[k].x += 1` no longer copy. Loops over them
   that took quadratic time take linear time. This includes objects of generic
   classes, such as a `Deque` or a `SortedMap` in a field.
+- `Deque` is 25 to 70 times faster for numbers, and faster for every other
+  type. It keeps its values in two lists. `pop()` on a list in a class field is
+  about ten times faster.
+- Two `Deque`s are equal, and are the same dictionary key, when they hold the
+  same values in the same order. For booleans, objects and other types the
+  answer depended on which ends the values were pushed to.
 - `aura build` accepts more programs that `aura check` accepted and it
   refused: `try` and early exits inside `match` arms and loops with open
   views, `match mut` on a field of a `mut` parameter or beside other uses of
-  its list, calls that lend one element and read another, module constants
-  read through an import, and an optional tested twice.
+  its list, calls that lend one element or two parts of one view and read
+  another, a match arm that changes the element it read a number from, a tuple,
+  list, or object made from an element's result and the list itself, as in
+  `(parts[0].copy(), parts)`, `add(parts[1], parts[1].copy())` with a `mut`
+  parameter, a view that only leads to another one, a loop over a list whose
+  object is also viewed, module
+  constants read through an import, and an optional tested twice.
+- Optimized builds of functions with three or more nested loops over lists or
+  dictionaries take less than half the time.
 - `aura check` reports the programs of this kind that are errors: a `match
-  mut` arm that uses the list element it matched, a changed element inside
-  another element beside a view of the same list, and a view selected with an
+  mut` arm that uses the list element it matched, a `match` arm that changes
+  an element while it views its member, a changed element inside another
+  element beside a view or another argument from the same list, and a view selected with an
   index of the wrong type.
+- A class field such as `left: indirect Node | None` is one pointer, and a
+  function that returns a tuple such as `(Node | None, Node | None)` to a
+  caller that takes it apart returns it without a box. Programs that split,
+  join or walk trees no longer make boxes at each step.
+- `aura build` no longer compiles functions of an imported module that the
+  program never reaches. A program that imports `tensor` builds in about half
+  the time.
+- `json.encode` of a class or enum with a derived codec writes the document in
+  one pass. Encoding records and writing them as text takes about half the time.
+- An inner loop over a list in a class element, such as `for w in
+  window.weights`, no longer copies the list at every step.
+- A branch that tests a field through a view of a list element, such as `if
+  slot.marked` after `view mut slot = self.slots[i]`, reads and changes the
+  element where it lies.
 - Tuples of numbers and booleans are kept unboxed in lists, class fields,
   parameters and returns, as copy classes are.
 - `sort` with `key=` or `compare=`, trait methods on a list of several classes,
@@ -57,6 +85,15 @@ in this file.
 - The verifier models `extend`, `xs + ys` and `[x] * n` on lists, and module
   constants: integers and `bool` in contracts and code, and lists of integers
   in code.
+- Loops over rows of a nested list, such as `a[i][j] -= m * a[k][j]`, run as fast
+  as loops over flat lists: each row is found once before the loop. Solving
+  1,000 linear equations by elimination takes a tenth of the time.
+- A read of an element through a view of a row, `view row = a[i]` and then
+  `row[j]`, no longer copies the whole row.
+- A call that passes a row to a function that changes it, `scale(a[i], 2.0)`, runs as
+  fast as one that passes a flat list.
+- Loops over rows of a nested list in a field, such as `self.rows[i][j]`, find each row
+  once before the loop too, also when the loop adds to a field such as `self.total`.
 - The verifier keeps the lengths of a list and of its rows over a loop that
   writes `a[i][j] = v`, and follows `a.swap(i, j)`. It proves the bounds checks
   of matrix code such as elimination with row swaps, and a release build leaves

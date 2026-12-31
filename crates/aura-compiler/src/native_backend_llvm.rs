@@ -705,6 +705,11 @@ impl LlvmModule {
     }
 }
 
+/// How many versions of one block `version_blocks` may leave. Three nested
+/// loops would leave eight of the innermost body, which take LLVM most of
+/// the build and make no program measurably faster.
+const MAX_VERSIONS: usize = 4;
+
 /// Runs the passes of an optimized object on `module`. The inline retain
 /// and release are inlined first, so the pass that shares one read of the
 /// task's frame stack sees the reads they make (see
@@ -1412,6 +1417,18 @@ impl FunctionIr {
         }
     }
 
+    /// How many versions of `block` sealed calls of `version_blocks` left,
+    /// itself among them.
+    fn version_count(&self, block: u32) -> usize {
+        let mut versions = HashSet::from([block]);
+        let mut work = vec![block];
+        while let Some(block) = work.pop() {
+            let copies = self.block_copies.get(&block).into_iter().flatten();
+            work.extend(copies.filter(|copy| versions.insert(**copy)));
+        }
+        versions.len()
+    }
+
     /// See [`FunctionBackend::version_blocks`].
     fn version_blocks(
         &mut self,
@@ -1486,6 +1503,12 @@ impl FunctionIr {
                     .last()
                     .is_some_and(|inst| self.pick(&self.insts[*inst as usize].op, &set).is_some())
         });
+        // Each loop around another doubles the versions of the inner one.
+        let versions = blocks
+            .iter()
+            .map(|block| self.version_count(block.0))
+            .max()
+            .unwrap_or(0);
         // A body grows to a few times its size at most.
         let size = members
             .iter()
@@ -1498,6 +1521,7 @@ impl FunctionIr {
             || entries.is_empty()
             || escapes
             || !enters
+            || versions * 2 > MAX_VERSIONS
             || self.insts.len() + size > budget
         {
             return false;

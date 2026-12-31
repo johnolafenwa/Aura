@@ -208,8 +208,8 @@ clause in the contract file, as in
 
 ## Limits
 
-- A clause can call only a `spec def`. A collection whose length lives in
-  a host store cannot state `index < self.len()`, so the bounds of
+- A clause can call only a `spec def`. A collection whose length comes from
+  an ordinary method cannot state `index < self.len()`, so the bounds of
   `Deque.at` and similar members stay run-time checks.
 - A host contract file cannot name a type of a module's Aura part, such as
   `xml.Element`, or use `forall`. Such facts sit on a trusted Aura wrapper.

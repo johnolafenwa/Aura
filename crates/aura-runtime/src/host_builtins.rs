@@ -651,6 +651,11 @@ pub fn host_json_is_null(args: Vec<Value>, _program_args: Option<&[String]>) -> 
     Ok(Value::Bool(variant.variant_name == "Null"))
 }
 
+pub fn host_json_encoded(args: Vec<Value>, _program_args: Option<&[String]>) -> Result<Value> {
+    host_expect_arity(crate::json_typed_encode::ENCODED, &args, 2)?;
+    crate::json_typed_encode::encoded_value(&args[0], &args[1])
+}
+
 pub fn host_json_typed_parts(args: Vec<Value>, _program_args: Option<&[String]>) -> Result<Value> {
     host_expect_arity(crate::json_typed_parts::TYPED_PARTS, &args, 2)?;
     crate::json_typed_parts::typed_parts_value(&args[0], &args[1])
@@ -1385,9 +1390,6 @@ pub fn host_builtin_function(name: &str) -> Option<HostBuiltinFn> {
         "collections::__aura_new" => ordered_collections::new,
         "collections::__aura_len" => ordered_collections::len,
         "collections::__aura_supported" => ordered_collections::supported,
-        "collections::__aura_deque_push" => ordered_collections::deque_push,
-        "collections::__aura_deque_pop" => ordered_collections::deque_pop,
-        "collections::__aura_deque_get" => ordered_collections::deque_get,
         "collections::__aura_heap_from" => ordered_collections::heap_from,
         "collections::__aura_heap_push" => ordered_collections::heap_push,
         "collections::__aura_heap_take" => ordered_collections::heap_take,
@@ -1460,6 +1462,7 @@ pub fn host_builtin_function(name: &str) -> Option<HostBuiltinFn> {
         "json::into_string" => host_json_into_string,
         "json::into_array" => host_json_into_array,
         "json::into_object" => host_json_into_object,
+        "json::__aura_encoded" => host_json_encoded,
         "json::__aura_typed_parts" => host_json_typed_parts,
         "json::is_valid" => host_json_is_valid,
         "json::stringify_map" => host_json_stringify_map,

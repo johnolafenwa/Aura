@@ -39596,6 +39596,30 @@ fn a_confined_text_word_read_distinguishes_fallback_from_miss_and_any_integer() 
 }
 
 #[test]
+fn a_confined_text_word_read_answers_for_words_of_any_spelling() {
+    // Few words, packed or not, and enough for a table in parts.
+    for count in [3_i64, 12, 5000] {
+        for ending in ["", "-longer-than-one-word", "-λ"] {
+            let map = super::aura_direct_map_empty();
+            let read = |bytes: &[u8]| unsafe { super::confined_text_word(map, bytes) };
+            let word = |i: i64| format!("{:x}q{ending}", i * 48271 % 1_000_003);
+            for i in 0..count {
+                let key = word(i);
+                super::aura_direct_map_set_index_int64_view(map, key.as_ptr(), key.len(), i);
+            }
+            for i in 0..count {
+                assert_eq!(read(word(i).as_bytes()), Some(Some(i)));
+            }
+            assert_eq!(read(b"missing"), Some(None));
+            assert_eq!(read(b""), Some(None));
+            // Bytes that are no text take the general lookup, which says so.
+            assert_eq!(read(&[255]), None);
+            unsafe { release_value(map) };
+        }
+    }
+}
+
+#[test]
 fn a_string_map_payload_copies_short_heap_text_into_its_result_box() {
     use crate::text::Text;
     super::GENERAL_LOOKUP_COPIES.set(0);

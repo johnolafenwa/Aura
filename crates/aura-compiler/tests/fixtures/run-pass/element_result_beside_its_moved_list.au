@@ -1,0 +1,53 @@
+# A value made from an element holds nothing of the list, which the same
+# expression may then move.
+class Part:
+    sizes: list[int64]
+
+    def copy(self) -> Part:
+        return Part(sizes=self.sizes[:])
+
+    def grow(mut self) -> int64:
+        self.sizes.append(9)
+        return len(self.sizes)
+
+class Kept:
+    first: Part
+    parts: list[Part]
+
+enum Held:
+    Both(first: Part, parts: list[Part])
+
+def make() -> list[Part]:
+    return [Part(sizes=[1, 2]), Part(sizes=[3])]
+
+def pair(parts: own list[Part]) -> (Part, list[Part]):
+    return (parts[0].copy(), parts)
+
+def grown(parts: own list[Part]) -> (int64, list[Part]):
+    mut held = parts
+    return (held[1].grow(), held)
+
+def keep(parts: own list[Part]) -> Kept:
+    return Kept(first=parts[1].copy(), parts=parts)
+
+def hold(parts: own list[Part]) -> Held:
+    return Held.Both(parts[0].copy(), parts)
+
+def entry(by: own dict[str, Part]) -> (Part, dict[str, Part]):
+    return (by["a"].copy(), by)
+
+def main():
+    first, parts = pair(make())
+    print(first.sizes[1] + len(parts))
+    count, rest = grown(make())
+    print(count + rest[1].sizes[1])
+    kept = keep(make())
+    print(kept.first.sizes[0] + len(kept.parts))
+    match hold(make()):
+        case Held.Both(one, all):
+            print(one.sizes[0] + len(all))
+    copied, by = entry({"a": Part(sizes=[7])})
+    print(copied.sizes[0] + len(by))
+    mine = make()
+    lists = [[mine[0].copy()], mine]
+    print(len(lists[0]) + len(lists[1]))

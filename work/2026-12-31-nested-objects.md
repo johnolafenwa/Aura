@@ -60,6 +60,6 @@ by class name before, which found the first use of a generic class only.
 ## Left
 
 - Unions in fields are copied for each call.
-- Calls on a `Deque` still cost more than on a list, wherever it lives. `len`
-  takes about 380 ns, because it asks the host store through a boxed value.
+- Calls on a `Deque` cost more than on a list, wherever it lives. Fixed the
+  same day: [Deque speed](2026-12-31-deque-speed.md).
 - `int128` and `uint128` wrapping operations call the runtime.

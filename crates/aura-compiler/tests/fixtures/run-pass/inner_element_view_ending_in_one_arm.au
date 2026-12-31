@@ -1,0 +1,37 @@
+# A view of an element inside another element ends in the arms that do not use
+# it, with the loan of the list it was taken through.
+class Cell:
+    n: int64
+
+
+class Row:
+    cells: list[Cell]
+    mark: int64 | None
+
+
+def add(rows: mut list[Row]) -> int64:
+    view mut cell = rows[1].cells[0]
+    match mut rows[0].mark:
+        case int64 as mark:
+            rows[1].cells.append(Cell(n=mark))
+        case None:
+            cell.n += 5
+    return len(rows[1].cells) * 100 + rows[1].cells[0].n
+
+
+def pick(rows: mut list[Row], flag: bool) -> int64:
+    view mut cell = rows[1].cells[0]
+    if flag:
+        rows[1].cells.append(Cell(n=0))
+    else:
+        cell.n += 1
+    return len(rows[1].cells) * 100 + rows[1].cells[0].n
+
+
+def main():
+    mut rows = [Row(cells=[], mark=7), Row(cells=[Cell(n=1)], mark=None)]
+    print(add(rows))
+    rows[0].mark = None
+    print(add(rows))
+    print(pick(rows, true))
+    print(pick(rows, false))

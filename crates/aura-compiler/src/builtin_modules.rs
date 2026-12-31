@@ -1927,28 +1927,6 @@ fn collections_namespace() -> ModuleNamespace {
             flag(),
         ),
         generic(
-            "__aura_deque_push",
-            vec!["T"],
-            vec![
-                write(),
-                own_param("value", t()),
-                value_param("front", flag()),
-            ],
-            state(),
-        ),
-        generic(
-            "__aura_deque_pop",
-            vec!["T"],
-            vec![write(), value_param("front", flag())],
-            pair(state(), t()),
-        ),
-        generic(
-            "__aura_deque_get",
-            vec!["T"],
-            vec![read(), value_param("index", index())],
-            lookup(t()),
-        ),
-        generic(
             "__aura_heap_from",
             vec!["T"],
             vec![own_param("items", list(t()))],
@@ -3460,6 +3438,18 @@ fn json_namespace() -> ModuleNamespace {
                 "dict",
                 vec![type_ref("str", Vec::new()), json_value()],
             )),
+        ),
+        // The document of a value a derived codec encodes (see
+        // `aura_runtime::json_typed_encode`).
+        generic_function_info(
+            "json",
+            "__aura_encoded",
+            vec!["T"],
+            vec![
+                borrow_param("value", type_ref("T", Vec::new())),
+                borrow_param("shape", type_ref("str", Vec::new())),
+            ],
+            option(json_value()),
         ),
         // The parts of a value that fits the type a derived codec decodes
         // (see `aura_runtime::json_typed_parts`).

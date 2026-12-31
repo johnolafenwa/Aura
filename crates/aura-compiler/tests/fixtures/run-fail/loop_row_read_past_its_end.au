@@ -1,0 +1,12 @@
+def total(a: list[list[int64]], b: mut list[int64], i: int64, n: int64) -> int64:
+    mut sum = 0
+    for j in range(n):
+        b[0] = j
+        sum += a[i][j]
+    return sum
+
+def main():
+    a = [[1, 2, 3], [4, 5]]
+    mut b = [0]
+    print(total(a, b, 0, 3))
+    print(total(a, b, 1, 3))

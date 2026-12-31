@@ -1,0 +1,6 @@
+error[AU4003]: list index `2` is out of bounds for length `2`
+ --> crates/aura-compiler/tests/fixtures/run-fail/loop_row_read_past_its_end.au:5:21
+  |
+5 |         sum += a[i][j]
+  |                     ^
+  = note: Aura call chain (innermost first): total at 1:1 -> main at 8:1

@@ -158,3 +158,70 @@ fn a_row_of_a_list_of_lists_is_left_alone() {
     );
     assert_eq!(lends(&source, "run").len(), 0);
 }
+
+#[test]
+fn a_call_that_keeps_a_row_takes_it_where_it_lies() {
+    let run = |callee: &str, call: &str| {
+        let source = world(&format!(
+            "{callee}\n\ndef run(a: mut list[list[float64]], b: list[list[float64]], i: int64):\n    {call}"
+        ));
+        lends(&source, "run").len()
+    };
+    let axpy = "def axpy(row: mut list[float64], other: list[float64], m: float64):\n    for j in range(row.len()):\n        row[j] += m * other[j]";
+    // The row that is only read is reached through a loan of its own.
+    assert!(run(axpy, "axpy(a[i], b[i], 2.0)") > 0);
+    assert!(run(
+        "def fill(row: mut list[float64], n: int64):\n    for j in range(n):\n        row.append(0.0)\n        row[j] = 1.0",
+        "fill(a[i], 3)"
+    ) > 0);
+    // Each of these may hand back another box than it was given.
+    for callee in [
+        "def fill(row: mut list[float64], n: int64):\n    row = [0.0] * n",
+        "def other(row: mut list[float64]):\n    row = [0.0]\n\ndef fill(row: mut list[float64], n: int64):\n    other(row)",
+    ] {
+        assert_eq!(run(callee, "fill(a[i], 3)"), 0, "{callee}");
+    }
+}
+
+#[test]
+fn a_row_of_an_array_is_written_where_the_array_lies() {
+    // A second holder of the Array would make the write copy all of it.
+    let run = |parameters: &str, body: &str| {
+        let source = format!(
+            "class Net:\n    table: Array[float64]\n    step: Array[float64]\n\nclass Nets:\n    first: Net\n    layers: list[Net]\n    named: dict[str, Array[float64]]\n\ndef run({parameters}, row: Array[float64]):\n    {body}\n\ndef main():\n    print(1)\n"
+        );
+        lends(&source, "run")
+    };
+    let net = "net: mut Net";
+    assert_eq!(run(net, "net.table[7, :] += row"), ["mut net.table"]);
+    assert_eq!(run(net, "net.table[7, :] = row.clone()"), ["mut net.table"]);
+    assert_eq!(run(net, "net.table.fill(0.5)"), ["mut net.table"]);
+    assert_eq!(run(net, "net.table[:, 1:3, 0] = 0.5"), ["mut net.table"]);
+    // Another field of the object is a slot of its own.
+    assert_eq!(run(net, "net.table[7, :] += net.step"), ["mut net.table"]);
+    assert_eq!(
+        run(net, "view mut table = net.table\n    table[7, :] += row"),
+        ["mut net.table"]
+    );
+    // The operand is the Array itself, so the call needs both.
+    assert!(run(net, "net.step += net.step").is_empty());
+    let nets = "nets: mut Nets";
+    for body in [
+        "nets.first.table[7, :] += row",
+        "nets.layers[0].table[7, :] += row",
+        "for net in mut nets.layers:\n        net.table[7, :] += row",
+        "nets.named[\"w\"][7, :] += row",
+        "view mut first = nets.first\n    first.table[7, :] += first.step",
+    ] {
+        let lent = run(nets, body);
+        assert_eq!(
+            lent.iter().filter(|lend| lend.starts_with("mut ")).count(),
+            1,
+            "{body}: {lent:?}"
+        );
+    }
+    assert_eq!(
+        run("all: mut list[Array[float64]]", "all[1][7, :] += row").len(),
+        1
+    );
+}

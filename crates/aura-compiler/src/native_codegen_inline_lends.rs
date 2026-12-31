@@ -264,6 +264,8 @@ fn call_slots(value: &Rvalue) -> Option<CallSlots<'_>> {
 /// The `mut` receivers and parameters whose function hands back the box it
 /// was given and stores it nowhere: it names the whole parameter only to
 /// pass it on to a parameter of this kind, or to one its callee borrows.
+/// A list may also be read, changed, and resized: its box stays the same
+/// one through each operation [`keeps_list_box`] names.
 pub(super) fn box_keepers(module: &MirModule, program: &Program<'_>) -> HashSet<Slot> {
     // Each candidate, with the slots its function passes it on to.
     let mut keepers = HashMap::<Slot, Vec<Slot>>::new();
@@ -278,7 +280,7 @@ pub(super) fn box_keepers(module: &MirModule, program: &Program<'_>) -> HashSet<
                 .iter()
                 .filter(|param| {
                     param.passing == MirReceiverKind::BorrowMut
-                        && program.inline_class(&param.ty).is_some()
+                        && (program.inline_class(&param.ty).is_some() || is_list(&param.ty))
                 })
                 .map(|param| param.name.as_str()),
         );
@@ -297,7 +299,9 @@ pub(super) fn box_keepers(module: &MirModule, program: &Program<'_>) -> HashSet<
                         )
                     })
                     .all(|instruction| {
-                        !named(instruction) || passes_on(instruction, name, program, &mut passed_to)
+                        !named(instruction)
+                            || keeps_list_box(instruction, name)
+                            || passes_on(instruction, name, program, &mut passed_to)
                     })
                     && !named(&block.terminator)
             });
@@ -318,6 +322,66 @@ pub(super) fn box_keepers(module: &MirModule, program: &Program<'_>) -> HashSet<
         for slot in dropped {
             keepers.remove(&slot);
         }
+    }
+}
+
+pub(super) fn is_list(ty: &Type) -> bool {
+    matches!(ty, Type::Named(name, args) if name == "list" && args.len() == 1)
+}
+
+/// Whether `instruction`, which names the list `name`, works on the list in
+/// its box: an operation on the list that hands out no reference to the
+/// box, a fact about it, or a loan of one of its elements.
+fn keeps_list_box(instruction: &Instruction, name: &str) -> bool {
+    let away = |operand: &Operand| {
+        !matches!(operand, Operand::Place(place) | Operand::MovePlace(place)
+            if place.split(['.', '[']).next() == Some(name))
+    };
+    match instruction {
+        Instruction::IndexInRange { list, index } => list == name && index != name,
+        Instruction::BeginElementLoan {
+            loan,
+            source,
+            selector,
+            ..
+        } => source == name && loan != name && away(selector),
+        Instruction::Assign {
+            target,
+            value:
+                Rvalue::Call {
+                    callee:
+                        CallTarget::Runtime {
+                            op: RuntimeOp::List(op),
+                            receiver: Some(Operand::Place(receiver)),
+                            receiver_place,
+                        },
+                    args,
+                    ..
+                },
+        } => {
+            receiver == name
+                && receiver_place.as_ref().is_none_or(|place| place == name)
+                && target != name
+                && args
+                    .iter()
+                    .all(|arg| away(&arg.value) && arg.writeback_place.is_none())
+                && matches!(
+                    op,
+                    ListOp::Len
+                        | ListOp::IsEmpty
+                        | ListOp::Contains
+                        | ListOp::Index
+                        | ListOp::IndexUnchecked
+                        | ListOp::IndexScalar(_)
+                        | ListOp::IndexScalarUnchecked(_)
+                        | ListOp::SetIndex
+                        | ListOp::SetIndexScalar(_)
+                        | ListOp::Swap
+                        | ListOp::Push
+                        | ListOp::PushScalar(_)
+                )
+        }
+        _ => false,
     }
 }
 
@@ -375,7 +439,7 @@ fn passes_on(
                 }) && arg.writeback_place.is_none() => {}
             MirReceiverKind::BorrowMut
                 if arg.writeback_place.as_deref() == Some(name)
-                    && program.inline_class(&param.ty).is_some() =>
+                    && (program.inline_class(&param.ty).is_some() || is_list(&param.ty)) =>
             {
                 passed_to.push((callee.name.clone(), param.name.clone()));
             }
