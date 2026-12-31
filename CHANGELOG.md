@@ -29,6 +29,9 @@ in this file.
 - Fixed programs refused after they passed `aura check`: an unsigned value
   combined with `a if c else b` of two literals, and an integer combined with
   a constant expression, as in `x * (1 << 8)` or `x >> (2 * 2)`.
+- Fixed list expressions refused after they passed `aura check`: `xs + []`,
+  `bytes + [0] * n`, `reals + [1]`, `xs += []`, and the same with a literal
+  inside a conditional or `match`.
 - `aura build --dev` builds a program for quick rebuilds. It keeps compiled
   code in Aura's cache, so a build after an edit compiles only what changed:
   the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s
