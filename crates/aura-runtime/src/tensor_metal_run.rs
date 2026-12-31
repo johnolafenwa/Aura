@@ -343,7 +343,12 @@ fn compiled(plan: &Plan) -> Result<(Option<Arc<Compiled>>, bool)> {
     }
     let made = match tensor_metal_codegen::generate(plan) {
         Ok(metal) => Some(Arc::new(Compiled::new(plan, metal)?)),
-        Err(_) => None,
+        Err(reason) => {
+            if trace_level() > 0 {
+                eprintln!("aura tensor: a plan runs on the CPU: {}", reason.message);
+            }
+            None
+        }
     };
     plans.insert(plan.clone(), made.clone());
     COMPILED_PLANS.fetch_add(1, Ordering::Relaxed);

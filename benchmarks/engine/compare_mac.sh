@@ -124,5 +124,6 @@ if wants tune; then
   say "time of each kind of kernel"
   AURA_TENSOR_TRACE=1 "$ENGINE" "$model" gpu speed=1x512 >"$OUT/trace.txt" 2>&1
   tail -25 "$OUT/trace.txt"
+  grep "runs on the CPU" "$OUT/trace.txt" | sort | uniq -c
 fi
 say "finished, results in $OUT"
