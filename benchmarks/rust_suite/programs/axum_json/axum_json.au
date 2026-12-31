@@ -1,0 +1,264 @@
+# A small JSON service over HTTP: clients post items, read them back and ask for
+# totals on connections that stay open.
+#
+# The service reads HTTP requests from TCP streams itself, because Aura's own HTTP
+# listener takes one request from each connection. An Aura stream stays with the
+# task that opened it, so every client gets a server task with its own listener.
+# All server tasks share one store.
+import io
+import json
+import net
+import sync
+import sys
+import time
+
+
+class Item:
+    id: int64
+    name: str
+    price: int64
+    tags: list[str]
+
+
+impl json.Codec for Item
+
+
+class Created:
+    id: int64
+    ok: bool
+
+
+impl json.Codec for Created
+
+
+class Stats:
+    count: int64
+    total: int64
+
+
+impl json.Codec for Stats
+
+
+class Failure:
+    error: str
+
+
+impl json.Codec for Failure
+
+
+class Store:
+    items: dict[int64, Item]
+    total: int64
+
+
+class Request:
+    method: str
+    path: str
+    body: str
+
+
+class Reply:
+    status: int64
+    body: str
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+# Reads header lines up to the empty one and returns the content length.
+def read_headers(stream: net.TcpStream) -> Result[int64, io.Error]:
+    mut length = 0
+    while true:
+        match try stream.read_line():
+            case str as line:
+                if line == "":
+                    return Result.Ok(length)
+                match line.find(":"):
+                    case int64 as colon:
+                        if line[:colon].to_lower() == "content-length":
+                            length = to_int(line[colon + 1 :].trim())
+                    case None:
+                        return Result.Err(io.Error.InvalidData)
+            case None:
+                return Result.Err(io.Error.UnexpectedEof)
+
+
+def read_body(stream: net.TcpStream, length: int64) -> Result[str, io.Error]:
+    if length == 0:
+        return Result.Ok("")
+    if length < 0 or length > 1000000:
+        return Result.Err(io.Error.InvalidData)
+    match own str.from_bytes(try stream.read_exact(length as int32)):
+        case Result.Ok(text):
+            return Result.Ok(text)
+        case Result.Err(_):
+            return Result.Err(io.Error.InvalidData)
+
+
+def read_request(stream: net.TcpStream) -> Result[Request | None, io.Error]:
+    match try stream.read_line():
+        case str as line:
+            mut parts = line.split(" ")
+            if parts.len() != 3:
+                return Result.Err(io.Error.InvalidData)
+            path = parts.pop(1)
+            method = parts.pop(0)
+            length = try read_headers(stream)
+            return Result.Ok(Request(method=method, path=path, body=try read_body(stream, length)))
+        case None:
+            return Result.Ok(None)
+
+
+def reply_with[T: json.Codec](status: int64, value: T) -> Reply:
+    return Reply(status=status, body=json.dumps(json.encode(value)))
+
+
+@trusted("prices are at most 9999, so the total stays small")
+def answer(request: Request, store: sync.Mutex[Store]) -> Reply:
+    if request.method == "POST" and request.path == "/items":
+        match own json.decode_text[Item](request.body):
+            case Result.Ok(item):
+                id = item.id
+                with shared = store.lock():
+                    shared.total += item.price
+                    shared.items[id] = item
+                return reply_with(201, Created(id=id, ok=true))
+            case Result.Err(_):
+                return reply_with(400, Failure(error="bad item"))
+    if request.method == "GET" and request.path == "/stats":
+        with shared = store.lock():
+            return reply_with(200, Stats(count=shared.items.len(), total=shared.total))
+    match request.path.strip_prefix("/items/"):
+        case str as id:
+            if request.method == "GET":
+                with shared = store.lock():
+                    match shared.items.lookup(to_int(id)):
+                        case Lookup.Found(item):
+                            return reply_with(200, item)
+                        case Lookup.Missing:
+                            pass
+        case None:
+            pass
+    return reply_with(404, Failure(error="not found"))
+
+
+def serve(addresses: Queue[str], store: sync.Mutex[Store]) -> Result[None, io.Error]:
+    with listener = try net.listen("127.0.0.1:0"):
+        _ = addresses.put(try listener.local_addr())
+        with stream = try listener.accept():
+            while true:
+                match try read_request(stream):
+                    case Request as request:
+                        reply = answer(request, store)
+                        try stream.write_all(
+                            f"HTTP/1.1 {reply.status} OK\r\ncontent-type: application/json\r\ncontent-length: {reply.body.byte_len()}\r\n\r\n{reply.body}"
+                        )
+                    case None:
+                        return Result.Ok(None)
+
+
+def call(stream: mut net.TcpStream, method: str, path: str, body: str) -> Result[Reply, io.Error]:
+    try stream.write_all(
+        f"{method} {path} HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\ncontent-length: {body.byte_len()}\r\n\r\n{body}"
+    )
+    match try stream.read_line():
+        case str as line:
+            status = to_int(line.split(" ")[1])
+            length = try read_headers(stream)
+            return Result.Ok(Reply(status=status, body=try read_body(stream, length)))
+        case None:
+            return Result.Err(io.Error.UnexpectedEof)
+
+
+class Summary:
+    statuses: int64 = 0
+    prices: int64 = 0
+    bytes: int64 = 0
+    times: list[int64] = []
+
+
+# Posts an item, reads an earlier one, and now and then asks for one that does
+# not exist.
+def talk(address: str, client: int64, count: int64) -> Result[Summary, io.Error]:
+    mut summary = Summary()
+    first = client * 1000000
+    with stream = try net.connect(address):
+        for i in range(count):
+            started = time.monotonic()
+            mut reply = Reply(status=0, body="")
+            if i % 2 == 0:
+                item = Item(
+                    id=first + i,
+                    name=f"item number {i}",
+                    price=i * 7919 % 10000,
+                    tags=["new", f"group-{i % 7}"],
+                )
+                reply = try call(stream, "POST", "/items", json.dumps(json.encode(item)))
+            elif i % 10 == 9:
+                reply = try call(stream, "GET", f"/items/{first + i}", "")
+            else:
+                reply = try call(stream, "GET", f"/items/{first + i // 2 // 2 * 2}", "")
+                match json.decode_text[Item](reply.body):
+                    case Result.Ok(item):
+                        summary.prices += item.price
+                    case Result.Err(_):
+                        return Result.Err(io.Error.InvalidData)
+            summary.times.append(((time.monotonic() - started).to_ms() * 1000.0) as int64)
+            summary.statuses += reply.status
+            summary.bytes += reply.body.byte_len()
+    return Result.Ok(summary)
+
+
+# Prints the middle, 99th and worst response times to standard error.
+@trusted("there is at least one reply; the index arithmetic is checked at run time")
+def print_latency(times: own list[int64]):
+    mut ordered = times
+    ordered.sort()
+    n = ordered.len()
+    eprint(f"latency_us p50={ordered[n // 2]} p99={ordered[n * 99 // 100]} max={ordered[n - 1]}")
+
+
+@trusted("a failed task stops the program; the counts stay small")
+def run(clients: int64, count: int64) -> str:
+    mut total = Summary()
+    store = sync.Mutex[Store](Store(items={}, total=0))
+    with group = TaskGroup():
+        addresses = Queue[str]()
+        for _ in range(clients):
+            group.start_soon(serve, addresses, store)
+        mut tasks: list[Task[Result[Summary, io.Error]]] = []
+        for client in range(clients):
+            match own addresses.get(timeout=5s):
+                case QueueReceive.Item(address):
+                    tasks.append(group.start(talk, address, client, count))
+                case _:
+                    assert false, "a server did not start"
+        match own wait_all(tasks):
+            case WaitAll.Ready(results):
+                for result in own results:
+                    match own result:
+                        case Result.Ok(summary):
+                            total.statuses += summary.statuses
+                            total.prices += summary.prices
+                            total.bytes += summary.bytes
+                            total.times.extend(summary.times)
+                        case Result.Err(error):
+                            assert false, f"a client failed: {error}"
+            case _:
+                assert false, "a client failed"
+    print_latency(total.times)
+    stats = answer(Request(method="GET", path="/stats", body=""), store)
+    return f"statuses={total.statuses} prices={total.prices} bytes={total.bytes} stats={stats.body}"
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    clients = to_int(sys.args()[0])
+    count = to_int(sys.args()[1])
+    summary = run(clients, count)
+    print(f"axum_json clients={clients} requests={clients * count} {summary}")

@@ -6,10 +6,14 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
+axum = "=0.8.9"
 csv = "=1.4.0"
 hashbrown = "=0.17.2"
 petgraph = "=0.8.3"
 rayon = "=1.12.0"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.158"
+tokio = { version = "=1.55.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync"] }
 
 # Rust's normal release build, with the settings that make it fastest.
 # Overflow checks stay off, as they are by default.
@@ -105,6 +109,38 @@ path = "../programs/petgraph_components/ordinary.rs"
 [[bin]]
 name = "petgraph_components_expert"
 path = "../programs/petgraph_components/expert.rs"
+
+[[bin]]
+name = "tokio_tasks_ordinary"
+path = "../programs/tokio_tasks/ordinary.rs"
+
+[[bin]]
+name = "tokio_tasks_expert"
+path = "../programs/tokio_tasks/expert.rs"
+
+[[bin]]
+name = "tokio_channels_ordinary"
+path = "../programs/tokio_channels/ordinary.rs"
+
+[[bin]]
+name = "tokio_channels_expert"
+path = "../programs/tokio_channels/expert.rs"
+
+[[bin]]
+name = "tokio_echo_ordinary"
+path = "../programs/tokio_echo/ordinary.rs"
+
+[[bin]]
+name = "tokio_echo_expert"
+path = "../programs/tokio_echo/expert.rs"
+
+[[bin]]
+name = "axum_json_ordinary"
+path = "../programs/axum_json/ordinary.rs"
+
+[[bin]]
+name = "axum_json_expert"
+path = "../programs/axum_json/expert.rs"
 
 # Not a member of the Aura workspace.
 [workspace]
