@@ -1573,6 +1573,60 @@ def main():
 }
 
 #[test]
+fn bfloat16_tensors_take_and_give_float32_numbers() {
+    let directory = std::env::temp_dir().join(format!("aura-bfloat16-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("w.safetensors");
+    let source = r#"from tensor import Device, Tensor, bfloat16, float16, load_bfloat16, save
+
+def run() -> Result[None, str]:
+    device = Device.cpu()
+    x = Tensor[bfloat16].from_array(Array[float32].from_list([1.0, 257.0, 65536.0, -2.0], [2, 2]), device)
+    print(f"{x.dtype()} {x.to_array()}")
+    one = Tensor[bfloat16].full([2, 2], 1.0, device)
+    print((x + one - Tensor[bfloat16].zeros([2, 2], device)).to_array())
+    print(x.matmul(one).to_array())
+    print((x * x.scalar(0.5)).sum().item())
+    print(x.to_float16().to_array())
+    print(one.to_float16().to_bfloat16().dtype())
+    try save(PATH, ["x"], [x])
+    again = try load_bfloat16(PATH, "x", device)
+    print(again.to_array())
+    match load_bfloat16(PATH, "y", device):
+        case Ok(_):
+            print("found")
+        case Err(message):
+            print(message != "")
+    return Ok(None)
+
+def main() -> None:
+    match run():
+        case Ok(_):
+            pass
+        case Err(message):
+            print(message)
+"#
+    .replace("PATH", &format!("{:?}", path.to_str().unwrap()));
+    let output = crate::run_source(&source).expect("bfloat16 tensors should run");
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(
+        output.stdout,
+        "bfloat16 Array[float32](shape=[2, 2], values=[1.0, 256.0, 65536.0, -2.0])\n\
+         Array[float32](shape=[2, 2], values=[2.0, 256.0, 65536.0, -1.0])\n\
+         Array[float32](shape=[2, 2], values=[256.0, 256.0, 65536.0, 65536.0])\n\
+         32768.0\n\
+         Array[float32](shape=[2, 2], values=[1.0, 256.0, inf, -2.0])\n\
+         bfloat16\n\
+         Array[float32](shape=[2, 2], values=[1.0, 256.0, 65536.0, -2.0])\n\
+         true\n"
+    );
+    crate::check_source(
+        "from tensor import Tensor, bfloat16, float16\n\ndef bad(x: Tensor[bfloat16], y: Tensor[float16]) -> Tensor[bfloat16]:\n    return x + y\n",
+    )
+    .expect_err("the two 16-bit floats do not mix");
+}
+
+#[test]
 fn float16_tensors_take_and_give_float32_numbers() {
     let directory = std::env::temp_dir().join(format!("aura-float16-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("a directory for the weights");

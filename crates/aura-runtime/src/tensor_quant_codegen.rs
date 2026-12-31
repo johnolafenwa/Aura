@@ -50,6 +50,13 @@ AURA_INLINE void aura_eight(const aura_h* from, float* to) {
         to[4 * i + 2] = aura_h2f((unsigned short)v.y); to[4 * i + 3] = aura_h2f((unsigned short)(v.y >> 16));
     }
 }
+AURA_INLINE void aura_eight(const aura_b* from, float* to) {
+    AURA_UNROLL for (int i = 0; i < 2; i++) {
+        const uint2 v = ((const uint2*)from)[i];
+        to[4 * i] = aura_as_f(v.x << 16); to[4 * i + 1] = aura_as_f(v.x & 0xFFFF0000u);
+        to[4 * i + 2] = aura_as_f(v.y << 16); to[4 * i + 3] = aura_as_f(v.y & 0xFFFF0000u);
+    }
+}
 AURA_INLINE unsigned int aura_moved(unsigned int word, int from, int to) {
     return from <= to ? word << (to - from) : word >> (from - to);
 }

@@ -9,6 +9,7 @@
 //! nothing.
 
 use super::tensor_codegen::{self, Action, Program, BLOCK_THREADS};
+use super::Narrow;
 use super::{Plan, Slot, Storage};
 use crate::runtime_value::*;
 use std::collections::HashMap;
@@ -158,7 +159,7 @@ struct Api {
         i64,
         c_int,
     ) -> Status,
-    /// The `float16` products, which an old cuBLAS may lack. The one and
+    /// The 16-bit float products, which an old cuBLAS may lack. The one and
     /// the zero they take are half-precision bits.
     half: Option<HalfApi>,
     #[allow(clippy::type_complexity)]
@@ -280,6 +281,8 @@ struct HalfApi {
 
 /// `CUDA_R_16F`: the elements of a product are halves.
 const HALF_TYPE: c_int = 2;
+/// `CUDA_R_16BF`: the elements of a product are `bfloat16`.
+const BRAIN_TYPE: c_int = 14;
 /// `CUBLAS_COMPUTE_32F`: the terms of a product are added in `float32`,
 /// so the scale factors are `float32` too.
 const ADD_IN_SINGLE: c_int = 68;
@@ -698,15 +701,23 @@ impl Runtime {
 /// The element type of a matrix product.
 #[derive(Clone, Copy)]
 enum Element {
-    Half,
+    Narrow(Narrow),
     Single,
     Double,
+}
+
+/// The cuBLAS code of a 16-bit float element.
+const fn narrow_type(narrow: Narrow) -> c_int {
+    match narrow {
+        Narrow::Half => HALF_TYPE,
+        Narrow::Brain => BRAIN_TYPE,
+    }
 }
 
 impl Element {
     const fn bytes(self) -> usize {
         match self {
-            Self::Half => 2,
+            Self::Narrow(_) => 2,
             Self::Single => 4,
             Self::Double => 8,
         }
@@ -728,7 +739,7 @@ impl Runtime {
         self.api
             .half
             .as_ref()
-            .ok_or_else(|| cuda_error("has a cuBLAS with no float16 matrix products"))
+            .ok_or_else(|| cuda_error("has a cuBLAS with no 16-bit float matrix products"))
     }
 
     /// One product of the matrices at `a` and `b` into `c`. Each is an
@@ -749,7 +760,7 @@ impl Runtime {
         // SAFETY: the caller upholds the sizes of the three matrices.
         Ok(unsafe {
             match product.kind {
-                Element::Half => (self.half()?.cublasGemmEx)(
+                Element::Narrow(narrow) => (self.half()?.cublasGemmEx)(
                     handle,
                     ta,
                     tb,
@@ -758,14 +769,14 @@ impl Runtime {
                     k,
                     &1.0,
                     a.0,
-                    HALF_TYPE,
+                    narrow_type(narrow),
                     a.1,
                     b.0,
-                    HALF_TYPE,
+                    narrow_type(narrow),
                     b.1,
                     &0.0,
                     c.0,
-                    HALF_TYPE,
+                    narrow_type(narrow),
                     c.1,
                     ADD_IN_SINGLE,
                     DEFAULT_ALGORITHM,
@@ -799,7 +810,7 @@ impl Runtime {
         // SAFETY: the caller upholds the tables and the matrices.
         Ok(unsafe {
             match product.kind {
-                Element::Half => (self.half()?.cublasGemmBatchedEx)(
+                Element::Narrow(narrow) => (self.half()?.cublasGemmBatchedEx)(
                     handle,
                     ta,
                     tb,
@@ -808,14 +819,14 @@ impl Runtime {
                     k,
                     &1.0,
                     a.0,
-                    HALF_TYPE,
+                    narrow_type(narrow),
                     a.1,
                     b.0,
-                    HALF_TYPE,
+                    narrow_type(narrow),
                     b.1,
                     &0.0,
                     c.0,
-                    HALF_TYPE,
+                    narrow_type(narrow),
                     c.1,
                     count,
                     ADD_IN_SINGLE,
@@ -851,7 +862,7 @@ impl Runtime {
         // SAFETY: the caller upholds the sizes and the spacing.
         Ok(unsafe {
             match product.kind {
-                Element::Half => (self.half()?.cublasGemmStridedBatchedEx)(
+                Element::Narrow(narrow) => (self.half()?.cublasGemmStridedBatchedEx)(
                     handle,
                     ta,
                     tb,
@@ -860,16 +871,16 @@ impl Runtime {
                     k,
                     &1.0,
                     a.0,
-                    HALF_TYPE,
+                    narrow_type(narrow),
                     a.1,
                     a.2,
                     b.0,
-                    HALF_TYPE,
+                    narrow_type(narrow),
                     b.1,
                     b.2,
                     &0.0,
                     c.0,
-                    HALF_TYPE,
+                    narrow_type(narrow),
                     c.1,
                     c.2,
                     count,
@@ -1001,13 +1012,13 @@ impl Buffer {
     }
 
     /// A buffer holding the elements of a non-empty `float32` Array as
-    /// half-precision floats: the memory of a `float16` tensor.
-    pub(crate) fn from_half_array(elements: &ArrayValue) -> Result<Self> {
-        Self::from_bytes(&super::tensor_kernels::half_bytes(elements)?)
+    /// 16-bit floats: the memory of a `float16` or `bfloat16` tensor.
+    pub(crate) fn from_narrow_array(elements: &ArrayValue, narrow: Narrow) -> Result<Self> {
+        Self::from_bytes(&super::tensor_kernels::narrow_bytes(elements, narrow)?)
     }
 
-    /// A `float32` Array holding the buffer's half-precision elements.
-    pub(crate) fn to_half_array(&self, shape: &[usize]) -> Result<ArrayValue> {
+    /// A `float32` Array holding the buffer's 16-bit float elements.
+    pub(crate) fn to_narrow_array(&self, shape: &[usize], narrow: Narrow) -> Result<ArrayValue> {
         let runtime = started()?;
         let len = checked_array_element_count(shape)?;
         if len.checked_mul(2) != Some(self.bytes) {
@@ -1022,7 +1033,7 @@ impl Buffer {
             (runtime.api.cuMemcpyDtoH_v2)(bytes.as_mut_ptr().cast(), self.pointer, self.bytes)
         };
         check(status, "copy elements from the device")?;
-        super::tensor_kernels::from_half_bytes(shape, &bytes)
+        super::tensor_kernels::from_narrow_bytes(shape, &bytes, narrow)
     }
 
     /// A buffer holding `bytes`.
@@ -1651,12 +1662,12 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage]) -> Result<Vec<Storage>> {
                     copied += 1;
                     copied_elements += elements.len();
                     let storage = elements.elements()?;
-                    // A `float16` leaf goes to the device as halves.
+                    // A 16-bit float leaf goes to the device in its bits.
                     let halves = match slot {
-                        Slot::Leaf { dtype, .. } if *dtype == super::HALF_DTYPE => {
-                            Some(super::tensor_kernels::half_bytes(elements)?)
-                        }
-                        _ => None,
+                        Slot::Leaf { dtype, .. } => Narrow::from_code(*dtype)
+                            .map(|narrow| super::tensor_kernels::narrow_bytes(elements, narrow))
+                            .transpose()?,
+                        Slot::Step { .. } => None,
                     };
                     let bytes = halves.as_deref().unwrap_or_else(|| storage_bytes(&storage));
                     validate_leaf_byte_len(slot, bytes.len())?;
@@ -1751,7 +1762,7 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage]) -> Result<Vec<Storage>> {
                 output,
                 bytes,
                 double,
-                half,
+                narrow,
                 rows,
                 inner,
                 columns,
@@ -1761,8 +1772,8 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage]) -> Result<Vec<Storage>> {
                 wide,
             } => Buffer::new(*bytes).and_then(|made| {
                 let (left, right) = (pointer(&buffers, *left), pointer(&buffers, *right));
-                let kind = match (*half, *double) {
-                    (true, _) => Element::Half,
+                let kind = match (*narrow, *double) {
+                    (Some(narrow), _) => Element::Narrow(narrow),
                     (_, true) => Element::Double,
                     _ => Element::Single,
                 };
@@ -2707,11 +2718,11 @@ fn validate_leaf_byte_len(slot: &Slot, actual_bytes: usize) -> Result<usize> {
     let Slot::Leaf { dtype, shape } = slot else {
         return Err(cuda_error("expected a leaf slot"));
     };
-    let expected_bytes = if *dtype == super::HALF_DTYPE {
+    let expected_bytes = if Narrow::from_code(*dtype).is_some() {
         checked_array_element_count(shape)?
             .checked_mul(2)
             .filter(|&bytes| bytes <= isize::MAX as usize)
-            .ok_or_else(|| cuda_error("float16 leaf byte size overflows"))?
+            .ok_or_else(|| cuda_error("16-bit float leaf byte size overflows"))?
     } else {
         let dtype = ArrayDType::from_code(*dtype)
             .ok_or_else(|| cuda_error("received an unknown leaf dtype"))?;

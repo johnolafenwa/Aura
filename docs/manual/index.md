@@ -5,7 +5,7 @@ runtime. It covers the complete syntax, name and type rules, ownership,
 execution, module APIs, diagnostics, limits, and tool contracts, in enough
 detail to reconstruct the language accurately.
 
-This Manual documents **Aura 0.18.0 (technical preview)**. The release stamp
+This Manual documents **Aura 0.19.0 (technical preview)**. The release stamp
 below records the implementation baseline commit the Manual was rendered from.
 
 <ReleaseStamp />
@@ -62,6 +62,8 @@ maintained surface by area and states how it may change.
   SMT solver, for every input, that contracts hold and that arithmetic,
   indexes, and key lookups cannot fail. It also covers the proof report,
   what the verifier models, and which proved checks `aura build` leaves out.
+- [What Proofs Trust](/manual/trust): every part a proof relies on, the known
+  gaps, and each trusted function of the standard library.
 - [Spec Mutation Testing](/manual/spec-mutation) finds function body edits that still verify.
 - [Library Contracts](/manual/library-contracts): the contracts of standard
   library functions, and how to add one.

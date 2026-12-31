@@ -535,6 +535,11 @@ fn host_functions_are_found_by_name() {
         "tensor::__aura_weights_load",
         "tensor::__aura_weights_put",
         "tensor::__aura_weights_write",
+        "tensor::__aura_weights_packed",
+        "tensor::__aura_weights_layout",
+        "tensor::__aura_gguf_ints",
+        "tensor::__aura_gguf_floats",
+        "tensor::__aura_gguf_strings",
     ] {
         assert!(tensor_host_function(name).is_some(), "{name}");
     }
@@ -890,8 +895,8 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
         for (slot, buffer) in plan.slots.iter().zip(buffers.iter_mut()) {
             if let Slot::Leaf { dtype, shape } = slot {
                 let elements = leaves.next().unwrap().to_host(*dtype, shape).unwrap();
-                *buffer = if *dtype == HALF_DTYPE {
-                    tensor_kernels::half_bytes(&elements).unwrap()
+                *buffer = if let Some(narrow) = Narrow::from_code(*dtype) {
+                    tensor_kernels::narrow_bytes(&elements, narrow).unwrap()
                 } else {
                     to_bytes(&elements)
                 };
@@ -998,7 +1003,7 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
                     output,
                     bytes,
                     double,
-                    half,
+                    narrow,
                     rows,
                     inner,
                     columns,
@@ -1007,14 +1012,12 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
                     spread,
                     wide,
                 } => {
-                    assert!(!double, "the test products are float32 or float16");
-                    let width = if *half { 2 } else { 4 };
+                    assert!(!double, "the test products are not float64");
+                    let width = if narrow.is_some() { 2 } else { 4 };
                     let read = |buffer: &[u8], index: usize| {
                         let bytes = &buffer[index * width..(index + 1) * width];
-                        if *half {
-                            tensor_kernels::half_to_single(u16::from_ne_bytes(
-                                bytes.try_into().unwrap(),
-                            ))
+                        if let Some(narrow) = narrow {
+                            narrow.single(u16::from_ne_bytes(bytes.try_into().unwrap()))
                         } else {
                             f32::from_ne_bytes(bytes.try_into().unwrap())
                         }
@@ -1045,10 +1048,9 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
                                     Some((step, starts)) => starts[product] + row * step + column,
                                     None => product * rows * columns + row * columns + column,
                                 } * width;
-                                if *half {
-                                    made[at..at + 2].copy_from_slice(
-                                        &tensor_kernels::single_to_half(sum).to_ne_bytes(),
-                                    );
+                                if let Some(narrow) = narrow {
+                                    made[at..at + 2]
+                                        .copy_from_slice(&narrow.bits(sum).to_ne_bytes());
                                 } else {
                                     made[at..at + 4].copy_from_slice(&sum.to_ne_bytes());
                                 }
@@ -1074,8 +1076,9 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
                             (*dtype, shape)
                         }
                     };
-                    if dtype == HALF_DTYPE {
-                        return tensor_kernels::from_half_bytes(shape, &buffers[output]).unwrap();
+                    if let Some(narrow) = Narrow::from_code(dtype) {
+                        return tensor_kernels::from_narrow_bytes(shape, &buffers[output], narrow)
+                            .unwrap();
                     }
                     from_bytes(
                         ArrayDType::from_code(dtype).unwrap(),

@@ -314,7 +314,7 @@ and `E` is its element type.
 | `V.splat` | `splat(value: E) -> V` | Every lane holds `value`. |
 | `V.load` | `load(values: list[E], at: int64) -> V` | Reads one element for each lane from index `at`. An index outside the list traps with `AU4003`. |
 | `V.store` | `store(self, values: mut list[E], at: int64)` | Writes one element for each lane from index `at`. An index outside the list traps with `AU4003`. |
-| `V` operators | `+`, `-`, `*`, unary `-`, and `/` on float lanes | The operation in each lane. Division by a zero lane traps with `AU4004`. An `int64` lane that overflows traps with `AU4002`. |
+| `V` operators | `+`, `-`, `*`, unary `-`, and `/` on float lanes | The operation in each lane. Division by a zero lane gives infinity or NaN. An `int64` lane that overflows traps with `AU4002`. |
 | `V.min`, `V.max` | `min(self, other: V) -> V` | The lesser or greater lane, `other` when the comparison is false. |
 | `V.abs`, `V.sqrt` | `abs(self) -> V` | The absolute value or square root of each lane. `sqrt` is on float lanes only. |
 | `V.mul_add` | `mul_add(self, factor: V, addend: V) -> V` | `self * factor + addend` in each lane, rounded twice. Float lanes only. |

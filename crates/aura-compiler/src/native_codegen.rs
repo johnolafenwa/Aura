@@ -80,6 +80,28 @@ pub fn emit_host_debug_objects_with_metadata(
     codegen.emit_units()
 }
 
+/// The program's objects for a development build (ADR-0330): unoptimized,
+/// and split so that an edit changes few of them. `compiler` names this
+/// compiler in every key. An object whose key `held` accepts is not
+/// compiled and comes without bytes.
+pub fn emit_host_dev_objects(
+    module: &MirModule,
+    program_path: &str,
+    program_source: &str,
+    compiler: &str,
+    held: &(dyn Fn(&str) -> bool + Sync),
+) -> std::result::Result<Vec<crate::native_backend::DevObject>, String> {
+    let module = validated_for_emission(module)?;
+    let mut codegen = NativeCodegen::with_validated_loans(&module, program_path, program_source)?;
+    codegen.dev = true;
+    codegen.module_backend()?.enable_dev();
+    codegen.define_program()?;
+    codegen
+        .take_module_backend()?
+        .finish_dev(compiler, held)
+        .map_err(|error| format!("failed to emit direct backend object: {error}"))
+}
+
 /// The objects of a program built as the C library `name` (ADR-0205): a
 /// C entry for each `export "C" def`, plus `<name>_init`,
 /// `<name>_shutdown`, `<name>_last_error` and `<name>_free`. There is no
@@ -830,6 +852,9 @@ struct NativeCodegen<'a> {
     /// Whether the object is a debug build, which describes each function
     /// and its variables for a debugger.
     debug_info: bool,
+    /// Whether this is a development build, which leaves out the analyses
+    /// that only make optimized code faster.
+    dev: bool,
     /// The module backend. A function definition holds it while the
     /// function's body is built, and the body reaches it through its
     /// function backend.
@@ -997,7 +1022,7 @@ fn word_cell(
     let id = match cells.get(key) {
         Some(id) => *id,
         None => {
-            let name = format!("aura_tag_cell_{}", cells.len());
+            let name = format!("aura_tag_cell_{}", &crate::sha256_hex(key.as_bytes())[..32]);
             let module = builder.module();
             let id = try_or_string_error!(
                 module.declare_data(&name, Linkage::Local, true),
@@ -1526,6 +1551,7 @@ impl<'a> NativeCodegen<'a> {
             instance_keepers,
             layout_keepers,
             debug_info: false,
+            dev: false,
             program_path: program_path.to_string(),
             program_source: program_source.to_string(),
             object: Some(object),
@@ -1881,7 +1907,7 @@ impl<'a> NativeCodegen<'a> {
     /// leaf method and returns its result. Its sink-free entry may use the
     /// method body directly, retaining both source frames on a trap.
     fn forwarded_leaf_method(&self, wrapper: &MirFunction) -> Option<&'a MirFunction> {
-        if !wrapper.name.contains("::__lambda_") || self.debug_info {
+        if !wrapper.name.contains("::__lambda_") || self.debug_info || self.dev {
             return None;
         }
         let [block] = wrapper.blocks.as_slice() else {
@@ -2086,15 +2112,17 @@ impl<'a> NativeCodegen<'a> {
         let descriptor = if self.freestanding.is_some() {
             builder.iconst(types::I64, 0)
         } else {
-            self.frame_descriptor_value(builder, function, &format!("aura_frame_{}", func_id.0))?
+            let symbol = format!("aura_frame_{}", builder.module().symbol(func_id));
+            let descriptor = self.frame_descriptor_value(builder, function, &symbol)?;
+            if let Some(data) = self.frame_descriptors.last() {
+                builder.set_line_base(*data, function.span.line as i64);
+            }
+            descriptor
         };
         let forwarding_frame = forwarded_by
             .map(|outer| {
-                self.frame_descriptor_value(
-                    builder,
-                    outer,
-                    &format!("aura_frame_wrapper_{}", func_id.0),
-                )
+                let symbol = format!("aura_frame_wrapper_{}", builder.module().symbol(func_id));
+                self.frame_descriptor_value(builder, outer, &symbol)
             })
             .transpose()?;
         // The entry block's code continues after the push, in the block
@@ -3258,10 +3286,11 @@ impl<'a> NativeCodegen<'a> {
                     && !lookup_slots.contains(list)
                     && !lent_places.contains(list)
             });
+        let dev = self.dev;
         let list_snapshots = list_snapshots::list_snapshot_regions(
             function,
             |list| {
-                list != "self"
+                !dev && list != "self"
                     && !explicit_locals.loans.contains(list)
                     && (matches!(
                         variable_types.get(list),
@@ -3392,7 +3421,7 @@ impl<'a> NativeCodegen<'a> {
         let field_regions = list_snapshots::field_list_snapshot_regions(
             function,
             |root| {
-                !explicit_locals.loans.contains(root)
+                !dev && !explicit_locals.loans.contains(root)
                     && match root {
                         "self" => function.receiver == Some(MirReceiverKind::BorrowMut),
                         _ => function
@@ -3505,6 +3534,8 @@ impl<'a> NativeCodegen<'a> {
             (plan, variable)
         });
         let mut compiler = FunctionCompiler {
+            dev: self.dev,
+            call_line: None,
             raw_cells: HashMap::new(),
             addressed_members: HashMap::new(),
             class_owners: class_drop::Owners::prepare(
@@ -5119,6 +5150,11 @@ fn direct_reverse_postorder(
 mod class_drop;
 
 struct FunctionCompiler<'a> {
+    /// See [`NativeCodegen::dev`].
+    dev: bool,
+    /// The source line the instruction being compiled passes to a runtime
+    /// operation. Only a development build follows it.
+    call_line: Option<i64>,
     raw_cells: HashMap<String, (crate::c_layout::CStruct, Val)>,
     addressed_members: HashMap<String, Vec<String>>,
     class_owners: class_drop::Owners,
@@ -6977,6 +7013,9 @@ impl<'a> FunctionCompiler<'a> {
         );
         self.shaped_boxes.clear();
         self.fresh_str_copies.clear();
+        if self.dev {
+            self.call_line = passed_line(instruction);
+        }
         // A fused run of instructions compiles the ones it covers here.
         if self.compile_split_part_step(block_label, instruction_index)? {
             return Ok(());
@@ -14371,7 +14410,7 @@ impl<'a> FunctionCompiler<'a> {
             Operand::Int(value) => {
                 if let Ok(narrowed) = i64::try_from(*value) {
                     return Ok(ValueRef {
-                        values: vec![self.builder.iconst(types::I64, narrowed)],
+                        values: vec![self.int_literal(narrowed)],
                         ty: DirectType::Scalar(ScalarKind::Int64),
                     });
                 }
@@ -14424,6 +14463,17 @@ impl<'a> FunctionCompiler<'a> {
         kind.is_integer().then_some(kind)
     }
 
+    /// The word of an integer literal. The first one that equals the line
+    /// its call passes is read as a source line, which holds the same value.
+    fn int_literal(&mut self, value: i64) -> Val {
+        if self.call_line == Some(value) {
+            self.call_line = None;
+            self.builder.source_line(value)
+        } else {
+            self.builder.iconst(types::I64, value)
+        }
+    }
+
     fn load_operand_with_integer_hint(
         &mut self,
         operand: &Operand,
@@ -14437,7 +14487,7 @@ impl<'a> FunctionCompiler<'a> {
             };
             if let Some(raw) = raw {
                 return Ok(ValueRef {
-                    values: vec![self.builder.iconst(types::I64, raw)],
+                    values: vec![self.int_literal(raw)],
                     ty: DirectType::Scalar(kind),
                 });
             }
@@ -14779,7 +14829,7 @@ impl<'a> FunctionCompiler<'a> {
     /// A span as the line and column words the runtime's indexing helpers
     /// take.
     fn span_operands(&mut self, span: Span) -> (Val, Val) {
-        let line = self.builder.iconst(types::I64, span.line as i64);
+        let line = self.builder.source_line(span.line as i64);
         let column = self.builder.iconst(types::I64, span.column as i64);
         (line, column)
     }
@@ -22851,7 +22901,7 @@ impl<'a> FunctionCompiler<'a> {
             self.string_constant(current_function_name.as_bytes())?;
         let (spawn_path_ptr, spawn_path_len) =
             self.string_constant(current_function_path.as_bytes())?;
-        let spawn_line = self.builder.iconst(types::I64, spawn_span.line as i64);
+        let spawn_line = self.builder.source_line(spawn_span.line as i64);
         let spawn_column = self.builder.iconst(types::I64, spawn_span.column as i64);
         // Every operation that can trap after raw allocation has completed.
         // Transfer the buffer from the direct cleanup stack to the task runtime
@@ -23176,13 +23226,13 @@ impl<'a> FunctionCompiler<'a> {
     }
 
     fn span_values(&mut self, span: Option<Span>) -> (Val, Val) {
-        let (line, column) = span
-            .map(|span| (span.line as i64, span.column as i64))
-            .unwrap_or((0, 0));
-        (
-            self.builder.iconst(types::I64, line),
-            self.builder.iconst(types::I64, column),
-        )
+        match span {
+            Some(span) => self.span_operands(span),
+            None => {
+                let zero = self.builder.iconst(types::I64, 0);
+                (zero, self.builder.iconst(types::I64, 0))
+            }
+        }
     }
 
     fn declare_temporary_result_storage(
@@ -24733,6 +24783,34 @@ fn declare_string_constant(
     Ok((ptr, len))
 }
 
+/// The source line `instruction` passes to a runtime operation as an
+/// argument.
+fn passed_line(instruction: &Instruction) -> Option<i64> {
+    let Instruction::Assign {
+        value:
+            Rvalue::Call {
+                callee: CallTarget::Runtime { op, .. },
+                args,
+                ..
+            },
+        ..
+    } = instruction
+    else {
+        return None;
+    };
+    let at = op.params().iter().position(|param| param.name == "line")?;
+    match args.get(at)?.value {
+        Operand::Int(line) => i64::try_from(line).ok(),
+        _ => None,
+    }
+}
+
+/// A constant's symbol, named by its contents, so a constant keeps its
+/// symbol whatever others the program has.
+fn string_data_name(bytes: &[u8]) -> String {
+    format!("aura_data_{}", &crate::sha256_hex(bytes)[..32])
+}
+
 fn string_data_id(
     object: &mut dyn ModuleBackend,
     string_data: &mut HashMap<Vec<u8>, DataHandle>,
@@ -24741,7 +24819,7 @@ fn string_data_id(
     if let Some(id) = string_data.get(bytes) {
         return Ok(*id);
     }
-    let name = format!("aura_data_{}", string_data.len());
+    let name = string_data_name(bytes);
     let id = try_or_string_error!(
         object.declare_data(&name, Linkage::Local, false),
         "failed to declare string data: {}"
@@ -24756,7 +24834,7 @@ fn string_data_id(
 
 // Field offsets of the runtime's `DirectFrameDescriptor`: a validation flag,
 // the line and column, then the path and function name as pointer and length.
-const FRAME_DESCRIPTOR_LINE: usize = 8;
+const FRAME_DESCRIPTOR_LINE: usize = crate::native_backend::LINE_BASE_OFFSET as usize;
 const FRAME_DESCRIPTOR_COLUMN: usize = 16;
 const FRAME_DESCRIPTOR_PATH_PTR: u32 = 24;
 const FRAME_DESCRIPTOR_PATH_LEN: usize = 32;
@@ -26299,7 +26377,7 @@ fn thunk_string_constant(
     let id = if let Some(id) = codegen.string_data.get(bytes) {
         *id
     } else {
-        let name = format!("aura_data_{}", codegen.string_data.len());
+        let name = string_data_name(bytes);
         let id = match builder.module().declare_data(&name, Linkage::Local, false) {
             Ok(id) => id,
             Err(error) => return Err(format!("failed to declare string data: {}", error)),

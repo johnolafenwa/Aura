@@ -96,8 +96,9 @@ and proofs elsewhere.
 
 ## Install With Chocolatey Instead
 
-A Chocolatey package is built but not published yet. Once it is,
-`choco install aura --pre` installs the same files. See
+In an administrator PowerShell, `choco install aura --pre` installs the same
+files. A new version can take days to appear, because Chocolatey's moderators
+review packages first. See
 [Install with a package manager](/install/package-managers#chocolatey).
 
 ## Differences From Linux And macOS

@@ -20,12 +20,49 @@ class CompileTimeBenchmarkTests(unittest.TestCase):
         self.assertEqual(bench.SUBJECTS['hello_world'][0], 'examples/basics/hello_world.au')
         self.assertEqual(bench.SUBJECTS['reference_agent'], ('examples/agents/tool_runner', 'src/main.au'))
 
-    def test_each_edit_appends_a_distinct_unused_function(self):
-        first = bench.edit_source('print("hi")\n', 1)
-        second = bench.edit_source('print("hi")\n', 2)
-        self.assertTrue(first.startswith('print("hi")\n'))
-        self.assertIn('def compile_time_edit_1() -> int64:\n    return 1\n', first)
-        self.assertNotEqual(first, second)
+    def test_marked_programs_of_the_suite_are_subjects(self):
+        subjects = bench.load_subjects()
+        self.assertLessEqual({*bench.SUBJECTS, 'sql_engine'}, set(subjects))
+        for name, subject in subjects.items():
+            path = bench.ROOT / subject['source']
+            self.assertTrue((path / subject['entry'] if path.is_dir() else path).is_file(), name)
+        programs = {'one': {'check': ['1'], 'expected': 'one x', 'build_times': True},
+                    'two': {'check': ['1'], 'expected': 'two x'}}
+        added = bench.load_subjects(programs)
+        self.assertEqual(added['one'], {'source': 'benchmarks/cross_language/one/one.au',
+                                        'entry': 'one.au', 'args': ['1'], 'expected': 'one x'})
+        self.assertNotIn('two', added)
+
+    def test_every_marked_program_has_a_main_to_edit(self):
+        for name, subject in bench.load_subjects().items():
+            if subject['expected'] is not None:
+                source = (bench.ROOT / subject['source']).read_text()
+                self.assertIn('build time edit 1")\n', bench.edit_source(source, 1), name)
+                self.assertFalse(bench.edit_source(source, 1).endswith('build time edit 1")\n'), name)
+
+    def test_each_edit_prints_first_in_main(self):
+        source = 'def main() -> int32:\n    return 0\n'
+        self.assertEqual(bench.edit_source(source, 1),
+                         'def main() -> int32:\n    print("build time edit 1")\n    return 0\n')
+        self.assertNotEqual(bench.edit_source(source, 1), bench.edit_source(source, 2))
+        self.assertEqual(bench.edit_source('print("hi")\n', 3),
+                         'print("hi")\nprint("build time edit 3")\n')
+
+    def test_the_unit_count_is_read_from_the_build_line(self):
+        self.assertEqual(bench.compiled_units('aura: built `a` with direct backend '
+                                              '(dev, compiled 2 of 17 units)\n'), (2, 17))
+        with self.assertRaises(ValueError):
+            bench.compiled_units('aura: built `a` with direct backend\n')
+
+    def test_check_reports_wrong_output_extra_units_and_slow_rebuilds(self):
+        row = {'wrong_output': [], 'dev_edit_units': (3, 40),
+               'modes': {'dev_edit': {'median_s': 0.4}}}
+        self.assertEqual(bench.problems('demo', row), [])
+        row = {'wrong_output': ['after an edit, the dev build printed []'],
+               'dev_edit_units': (40, 40), 'modes': {'dev_edit': {'median_s': 9.0}}}
+        found = bench.problems('demo', row)
+        self.assertEqual(len(found), 3)
+        self.assertTrue(all(problem.startswith('demo: ') for problem in found))
 
     def test_link_wrapper_calls_the_real_compiler_and_logs_its_time(self):
         wrapper = bench.link_wrapper('/usr/bin/python3', '/usr/bin/cc', Path('/tmp/link.log'))
@@ -38,6 +75,8 @@ class CompileTimeBenchmarkTests(unittest.TestCase):
         entry = Path('/w/main.au')
         self.assertEqual(bench.command(Path('/p/aura'), 'build', entry, Path('/w/out')),
                          ['/p/aura', 'build', '--backend', 'direct', '-o', '/w/out', '/w/main.au'])
+        self.assertEqual(bench.command(Path('/p/aura'), 'dev', entry, Path('/w/out')),
+                         ['/p/aura', 'build', '--dev', '-o', '/w/out', '/w/main.au'])
         self.assertEqual(bench.command(Path('/p/aura'), 'check', entry, None),
                          ['/p/aura', 'check', '/w/main.au'])
 

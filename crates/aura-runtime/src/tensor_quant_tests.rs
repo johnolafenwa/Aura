@@ -119,7 +119,7 @@ fn a_packed_matrix_multiplies_like_the_floats_it_stands_for() {
         let product = pair_op(&x, &words, 6, &numbers).unwrap();
         assert_eq!(node(&product).shape(), [2, 3, 6]);
         let expected = matmul(&x, &permute(&whole, &[1, 0]).unwrap()).unwrap();
-        close_products(format.name(), &array(&product), &array(&expected));
+        close_products(format.name(), &array(&product), &array(&expected), 2);
 
         let picks = tensor(int64(&[5, 0, 5], &[3]), cpu);
         let [format, rows, inner] = numbers;
@@ -128,40 +128,50 @@ fn a_packed_matrix_multiplies_like_the_floats_it_stands_for() {
             array(&rows_of),
             array(&pair_op(&whole, &picks, 1, &[0]).unwrap())
         );
-        let half = unpacked(&words, numbers, HALF_DTYPE);
-        assert!(node(&half).is_half());
+        for narrow in [Narrow::Half, Narrow::Brain] {
+            let rounded = unpacked(&words, numbers, narrow.code());
+            assert_eq!(node(&rounded).narrow(), Some(narrow));
+        }
     }
 }
 
-/// Products differ in the order their terms are added, so they agree to a
-/// share of the largest.
-fn close_products(name: &str, found: &ArrayValue, expected: &ArrayValue) {
+/// Products differ in the order their terms are added, and a long one in
+/// the rounding of the matrix it unpacks, so they agree to a share of the
+/// largest: a few steps of `dtype`.
+fn close_products(name: &str, found: &ArrayValue, expected: &ArrayValue, dtype: i64) {
+    let share = match dtype {
+        BRAIN_DTYPE => 2.0e-2,
+        HALF_DTYPE => 3.0e-3,
+        _ => 1.0e-5,
+    };
     assert_eq!(found.shape, expected.shape, "{name}: shape");
     let largest = floats(expected)
         .iter()
         .fold(1.0e-6_f64, |largest, value| largest.max(value.abs()));
     for (index, (found, expected)) in floats(found).iter().zip(floats(expected)).enumerate() {
         assert!(
-            (found - expected).abs() <= largest * 2.0e-3,
+            (found - expected).abs() <= largest * share,
             "{name}: element {index} is {found}, expected {expected}"
         );
     }
 }
 
+/// The dtypes a packed matrix multiplies and gives.
+const FLOATS: [i64; 3] = [2, HALF_DTYPE, BRAIN_DTYPE];
+
 /// The expressions the kernels are checked on: products of one token,
 /// of a few, of more than a tile and of enough to unpack the matrix, the
 /// rows of a few indices, and the whole matrix.
-fn expressions(format: Format, device: TensorDevice, half: bool) -> Vec<(String, Value)> {
+fn expressions(format: Format, device: TensorDevice, dtype: i64) -> Vec<(String, Value)> {
     let (words, numbers) = matrix(format, 7, 512, device);
     let [code, rows, inner] = numbers;
-    let dtype = if half { HALF_DTYPE } else { 2 };
     let mut all = Vec::new();
     for tokens in [1, 3, 8, 19, 70] {
         // Small enough that a product fits a half.
         let elements: Vec<f32> = wave(tokens * 512).iter().map(|x| x / 256.0).collect();
         let mut x = tensor(float32(&elements, &[tokens, 512]), device);
-        if half {
-            x = host_tensor_cast(vec![x, int(HALF_DTYPE)], None).unwrap();
+        if dtype != 2 {
+            x = host_tensor_cast(vec![x, int(dtype)], None).unwrap();
         }
         let product = pair_op(&x, &words, 6, &numbers).unwrap();
         all.push((format!("{} times {tokens}", format.name()), product));
@@ -185,18 +195,18 @@ fn expressions(format: Format, device: TensorDevice, half: bool) -> Vec<(String,
 
 #[test]
 fn the_kernels_of_packed_matrices_compute_what_the_cpu_computes() {
-    let checks: Vec<(usize, Format, bool)> = FORMATS
+    let checks: Vec<(usize, Format, i64)> = FORMATS
         .into_iter()
-        .flat_map(|format| [(format, false), (format, true)])
+        .flat_map(|format| FLOATS.map(|dtype| (format, dtype)))
         .enumerate()
-        .map(|(at, (format, half))| (at, format, half))
+        .map(|(at, (format, dtype))| (at, format, dtype))
         .collect();
     // Each check compiles its own kernels, so they run side by side.
     std::thread::scope(|scope| {
-        for (at, format, half) in checks {
+        for (at, format, dtype) in checks {
             scope.spawn(move || {
                 deferred(|| {
-                    let all = expressions(format, TensorDevice::Cpu, half);
+                    let all = expressions(format, TensorDevice::Cpu, dtype);
                     let roots: Vec<&TensorValue> =
                         all.iter().map(|(_, value)| node(value)).collect();
                     let (plan, storage) = Plan::collect_all(&roots);
@@ -208,7 +218,7 @@ fn the_kernels_of_packed_matrices_compute_what_the_cpu_computes() {
                         if name.starts_with("rows") || name.starts_with("elements") {
                             assert_eq!(found, &array(waiting), "{name}");
                         } else {
-                            close_products(name, found, &array(waiting));
+                            close_products(name, found, &array(waiting), dtype);
                         }
                     }
                 });
@@ -224,11 +234,11 @@ fn packed_matrices_on_the_gpu_compute_what_the_cpu_computes() {
         return;
     }
     for format in FORMATS {
-        for half in [false, true] {
-            let gpu = expressions(format, TensorDevice::Cuda, half);
-            let cpu = expressions(format, TensorDevice::Cpu, half);
+        for dtype in FLOATS {
+            let gpu = expressions(format, TensorDevice::Cuda, dtype);
+            let cpu = expressions(format, TensorDevice::Cpu, dtype);
             for ((name, gpu), (_, cpu)) in gpu.iter().zip(&cpu) {
-                close_products(name, &array(gpu), &array(cpu));
+                close_products(name, &array(gpu), &array(cpu), dtype);
             }
         }
     }

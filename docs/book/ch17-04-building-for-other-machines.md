@@ -16,7 +16,7 @@ different C library, musl, and an empty container image has no C library at
 all.
 
 `aura build --target` builds for a machine other than the one you are
-sitting at. In Aura 0.18 it runs on a Linux host and produces Linux
+sitting at. In Aura 0.19 it runs on a Linux host and produces Linux
 programs for four targets, the two architectures with each of the two C
 libraries. We will use a program small enough to keep in view:
 
@@ -168,8 +168,9 @@ target architecture before you trust it. `aura run` and `aura test` always
 build for the machine they run on, so the tests have to run there, or
 under emulation.
 
-This is as far as cross-building goes in 0.18. The host must be Linux and
-the targets are Linux. On macOS or Windows, `aura build --target` stops
+This is as far as building for another operating system goes in 0.19. The
+host must be Linux and the targets are Linux. (Aura also builds
+[WebAssembly](/manual/webassembly) from a source checkout.) On macOS or Windows, `aura build --target` stops
 with exit status 2, and so does any target name outside the table:
 
 ```console

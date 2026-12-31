@@ -6,9 +6,9 @@ import {
   resolveImplementationCommit
 } from './release-metadata.mjs'
 
-test('the maintained documentation source identifies the 0.18.0 technical preview', () => {
+test('the maintained documentation source identifies the 0.19.0 technical preview', () => {
   assert.deepEqual(AURA_RELEASE, {
-    version: '0.18.0',
+    version: '0.19.0',
     channel: 'technical preview'
   })
 })

@@ -300,8 +300,8 @@ a wrong proof would turn a trap into an out-of-bounds read or a wrapped
 integer. The
 [Verification](/manual/verification#trust) page of the Manual states exactly
 what is removed and what the build then trusts. Pass `--keep-proved-checks`
-to build with every check in place. A `--debug` build always keeps them, and
-so does one with `--no-verify`, which has no proofs to go by.
+to build with every check in place. A `--dev` or `--debug` build always keeps
+them, and so does one with `--no-verify`, which has no proofs to go by.
 
 Here is a reasonable routine for choosing between the commands:
 
@@ -312,9 +312,12 @@ Here is a reasonable routine for choosing between the commands:
 3. `aura run --backend direct` when the program does enough work that speed
    matters, or when you want to see native behavior without managing a
    binary.
-4. `aura verify` before a build that matters. It is slower than
+4. `aura build --dev` when you want a binary after each edit. It compiles
+   only what the edit changed, without optimizing. The binary stays on your
+   machine, because it uses files in Aura's cache.
+5. `aura verify` before a build that matters. It is slower than
    `aura check`, and it finds the traps that `aura check` cannot.
-5. `aura build` for anything you will copy, deploy, or hand to someone else.
+6. `aura build` for anything you will copy, deploy, or hand to someone else.
 
 ## Before you ship
 

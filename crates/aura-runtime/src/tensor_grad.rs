@@ -49,7 +49,7 @@ fn number(like: &TensorValue, value: f64) -> Result<TensorValue> {
     match place_as(
         like.device(),
         ArrayValue::new(Box::new([1]), storage)?,
-        like.is_half(),
+        like.narrow(),
     )? {
         Value::Tensor(node) => Ok(node),
         _ => unreachable!("placing elements gives a tensor"),

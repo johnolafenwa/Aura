@@ -35,6 +35,24 @@ versions must print the same line. `--callgrind` also counts the instructions
 the Aura and Rust versions execute under valgrind, and `--raw-json` saves
 every sample with the commit.
 
+## Build times
+
+A program with `"build_times": true` in `programs.json` is also a subject of
+the build-time check:
+
+```sh
+cargo build --release -p aura -p aura-runtime
+npm run check:build-times
+python3 scripts/bench-compile-time.py --check --repetitions 3 sql_engine
+```
+
+The check times a first build and a build after an edit, with `aura build`
+and with `aura build --dev`. Each edit adds a line that prints to `main`, and
+the edited program must print that line and the expected one. The check fails
+when an edit compiles more than four units with `--dev`, or when that rebuild
+takes longer than 2 s, a limit for shared CI machines. `--raw-json` saves
+every sample.
+
 ## Programs
 
 | Program | What it does |
@@ -95,125 +113,127 @@ every sample with the commit.
 
 ## Recorded results
 
-Measured on 29 November 2026 at the 0.18.0 release candidate, in a Linux
-x86-64 container with 4 vCPUs (Intel Xeon, 2.1 GHz), Python 3.13.18, and
-Rust 1.97.0. Each time is the median of twenty whole-process runs at the
-bench size, pooled from four passes, so it includes process startup and,
-for Aura, the runtime's task scheduler. Lower ratios are better for Aura.
-The Aura 0.17.0 column is the same program built by the published 0.17.0
-release archive, measured in the same passes on the same machine. The
-program sources are the ones 0.17.0 was measured with. `file_io` syncs a
-file to disk in all three versions, and its Aura medians ran from 1,682
-to 2,313 ms between passes.
+Measured on 30 December 2026 at the 0.19.0 release candidate, in a Linux
+x86-64 container with 4 vCPUs, Python 3.13.18, and Rust 1.95.0. Each time
+is the median of ten whole-process runs at the bench size (twenty for
+Python and Rust), pooled from two passes, so it includes process startup
+and, for Aura, the runtime's task scheduler. Lower ratios are better for
+Aura. The Aura 0.18.0 column is the same program built by the published
+0.18.0 release archive, measured in the same passes on the same machine.
+This machine is faster than the one 0.18.0 was measured on, so compare the
+two columns here and not these times with earlier releases. The Aura
+0.19.0 programs are built with the bundled solver, which removes the checks
+it proves. `csv_aggregate`, `graph_paths` and `interpreter` gained one line
+each since 0.18.0. `file_io` syncs a file to disk in all three versions.
 
-| Program | Size | Python ms | Rust ms | Aura ms | Aura 0.17.0 ms | Aura / Python | Aura / Rust |
+| Program | Size | Python ms | Rust ms | Aura ms | Aura 0.18.0 ms | Aura / Python | Aura / Rust |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `astar_pathfinding` | 500 | 2,171 | 92 | 117 | 151 | 0.05x | 1.3x |
-| `bank_ledger` | 200000 | 324 | 32 | 62 | 142 | 0.19x | 1.9x |
-| `binary_trees` | 14 | 325 | 60 | 149 | 176 | 0.46x | 2.5x |
-| `bytecode_vm` | 200000 | 2,079 | 37 | 35 | 60 | 0.02x | 0.9x |
-| `csv_aggregate` | 200000 | 506 | 131 | 193 | 504 | 0.38x | 1.5x |
-| `date_time` | 200000 | 5,070 | 220 | 314 | 405 | 0.06x | 1.4x |
-| `docdb` | 50000 | 641 | 510 | 425 | 400 | 0.66x | 0.8x |
-| `file_io` | 300000 | 999 | 948 | 1,752 | 2,163 | 1.75x | 1.8x |
-| `graph_paths` | 200000 | 5,901 | 324 | 488 | 1,048 | 0.08x | 1.5x |
-| `hashing` | 2000000 | 1,524 | 45 | 57 | 66 | 0.04x | 1.3x |
-| `http_api` | 3000 | 1,026 | 379 | 152 | 183 | 0.15x | 0.4x |
-| `http_stream` | 400000 | 5,662 | 724 | 332 | 1,007 | 0.06x | 0.5x |
-| `image_filters` | 1000 | 2,772 | 55 | 63 | 79 | 0.02x | 1.1x |
-| `interpreter` | 20000 | 2,816 | 325 | 466 | 932 | 0.17x | 1.4x |
-| `json_roundtrip` | 50 | 456 | 157 | 267 | 293 | 0.59x | 1.7x |
-| `kv_server` | 50000 | 2,682 | 2,331 | 374 | 489 | 0.14x | 0.2x |
-| `lru_cache` | 200000 | 214 | 27 | 57 | 91 | 0.27x | 2.2x |
-| `lzw_compress` | 1000000 | 452 | 42 | 79 | 224 | 0.17x | 1.9x |
-| `markdown_render` | 20000 | 815 | 61 | 82 | 269 | 0.10x | 1.3x |
-| `mini_browser` | 500 | 867 | 216 | 317 | 750 | 0.37x | 1.5x |
-| `nbody` | 300000 | 1,288 | 16 | 24 | 32 | 0.02x | 1.5x |
-| `order_book` | 100000 | 140 | 7 | 11 | 22 | 0.08x | 1.6x |
-| `pubsub_broker` | 50000 | 3,118 | 2,502 | 609 | 847 | 0.20x | 0.2x |
-| `raytracer` | 500 | 2,670 | 26 | 31 | 98 | 0.01x | 1.2x |
-| `regex_match` | 5000 | 1,570 | 93 | 146 | 472 | 0.09x | 1.6x |
-| `regex_scan` | 200000 | 1,830 | 331 | 803 | 1,062 | 0.44x | 2.4x |
-| `sort_records` | 100000 | 1,164 | 103 | 158 | 390 | 0.14x | 1.5x |
-| `spreadsheet` | 1200 | 918 | 34 | 124 | 164 | 0.14x | 3.7x |
-| `sql_engine` | 10000 | 595 | 49 | 213 | 333 | 0.36x | 4.4x |
-| `stream_io` | 400000 | 927 | 407 | 469 | 721 | 0.51x | 1.2x |
-| `task_pool` | 100000 | 737 | 261 | 294 | 362 | 0.40x | 1.1x |
-| `template_render` | 10000 | 575 | 261 | 385 | 855 | 0.67x | 1.5x |
-| `text_diff` | 20000 | 1,740 | 84 | 116 | 148 | 0.07x | 1.4x |
-| `word_freq` | 500000 | 736 | 236 | 413 | 588 | 0.56x | 1.7x |
+| `astar_pathfinding` | 500 | 1,655 | 67 | 69 | 75 | 0.04x | 1.0x |
+| `bank_ledger` | 200000 | 253 | 21 | 27 | 31 | 0.11x | 1.3x |
+| `binary_trees` | 14 | 233 | 45 | 70 | 96 | 0.30x | 1.5x |
+| `bytecode_vm` | 200000 | 1,694 | 29 | 26 | 27 | 0.02x | 0.9x |
+| `csv_aggregate` | 200000 | 337 | 86 | 122 | 125 | 0.36x | 1.4x |
+| `date_time` | 200000 | 3,785 | 153 | 140 | 232 | 0.04x | 0.9x |
+| `docdb` | 50000 | 411 | 234 | 191 | 195 | 0.46x | 0.8x |
+| `file_io` | 300000 | 356 | 74 | 90 | 146 | 0.25x | 1.2x |
+| `graph_paths` | 200000 | 3,617 | 160 | 287 | 247 | 0.08x | 1.8x |
+| `hashing` | 2000000 | 1,078 | 34 | 31 | 41 | 0.03x | 0.9x |
+| `http_api` | 3000 | 696 | 246 | 108 | 98 | 0.16x | 0.4x |
+| `http_stream` | 400000 | 4,249 | 424 | 264 | 229 | 0.06x | 0.6x |
+| `image_filters` | 1000 | 1,946 | 35 | 33 | 38 | 0.02x | 0.9x |
+| `interpreter` | 20000 | 2,364 | 227 | 246 | 335 | 0.10x | 1.1x |
+| `json_roundtrip` | 50 | 334 | 94 | 127 | 177 | 0.38x | 1.4x |
+| `kv_server` | 50000 | 1,825 | 1,611 | 236 | 232 | 0.13x | 0.1x |
+| `lru_cache` | 200000 | 175 | 19 | 33 | 37 | 0.19x | 1.8x |
+| `lzw_compress` | 1000000 | 355 | 30 | 50 | 56 | 0.14x | 1.7x |
+| `markdown_render` | 20000 | 602 | 44 | 48 | 58 | 0.08x | 1.1x |
+| `mini_browser` | 500 | 633 | 131 | 165 | 187 | 0.26x | 1.3x |
+| `nbody` | 300000 | 1,254 | 12 | 17 | 17 | 0.01x | 1.4x |
+| `order_book` | 100000 | 109 | 5 | 7 | 7 | 0.07x | 1.6x |
+| `pubsub_broker` | 50000 | 2,128 | 1,705 | 333 | 329 | 0.16x | 0.2x |
+| `raytracer` | 500 | 2,112 | 20 | 21 | 21 | 0.01x | 1.1x |
+| `regex_match` | 5000 | 1,213 | 65 | 54 | 93 | 0.04x | 0.8x |
+| `regex_scan` | 200000 | 1,416 | 229 | 504 | 531 | 0.36x | 2.2x |
+| `sort_records` | 100000 | 671 | 60 | 81 | 79 | 0.12x | 1.4x |
+| `spreadsheet` | 1200 | 617 | 23 | 66 | 63 | 0.11x | 2.8x |
+| `sql_engine` | 10000 | 464 | 31 | 100 | 111 | 0.22x | 3.2x |
+| `stream_io` | 400000 | 669 | 284 | 277 | 298 | 0.41x | 1.0x |
+| `task_pool` | 100000 | 572 | 133 | 130 | 133 | 0.23x | 1.0x |
+| `template_render` | 10000 | 465 | 178 | 236 | 258 | 0.51x | 1.3x |
+| `text_diff` | 20000 | 1,226 | 47 | 54 | 61 | 0.04x | 1.2x |
+| `word_freq` | 500000 | 466 | 116 | 179 | 204 | 0.39x | 1.5x |
 
-All 34 Aura programs take 9.6 seconds, against 55.3 seconds for Python
-and 11.1 seconds for Rust. The median program takes 0.16 times Python's
-time and 1.47 times Rust's. Aura is faster than Python on 33 programs and
-slower on `file_io`, which waits on the disk. No program is above 8x
-Rust; the highest is `sql_engine` at 4.4x. Six programs take less time
-than Rust: the four threaded network and task programs (`http_api`,
-`http_stream`, `kv_server`, `pubsub_broker`), `docdb` and `bytecode_vm`.
+All 34 Aura programs take 4.4 seconds, against 40.0 seconds for Python and
+6.7 seconds for Rust. The median program takes 0.13 times Python's time and
+1.19 times Rust's. Every program is faster than Python, `file_io` included.
+Twelve take less time than Rust. The highest ratio is `sql_engine` at 3.2x.
 
-With 0.17.0 the same programs take 15.5 seconds in the same passes, and
-their median is 2.68 times Rust's time and 0.33 times Python's. The
-difference is the work of the speed rounds since 0.17.0: `str` values and
-`Result` values travel as machine words, list and dictionary operations
-work in place, list elements and fields are lent instead of copied, and
-slow paths are kept out of hot loops. `template_render` takes 385 ms
-against 855 and is now faster than Python's 575.
+With 0.18.0 the same programs take 4.9 seconds in the same passes, and
+their median is 1.43 times Rust's time. The difference is speed rounds 28
+to 47 and the checks that a build now proves and removes.
+
+- `http_api` takes 11% longer than with 0.18.0 and `http_stream` 15%
+  longer, and both run 9% more instructions. The HTTP client and listener
+  gained HTTP/2 in this release. The extra work is spread over many
+  functions, and its cause was not pinned down. Both still take about half
+  of Rust's time.
+- `graph_paths` reads 16% longer but runs 13% fewer instructions. Its
+  medians moved between 256 and 299 ms from one pass to the next.
 
 ### Instruction counts
 
 Instructions executed under callgrind at the bench size, in millions, one
-run each, measured on 29 November 2026 for the 0.18.0 release candidate
-against the published 0.17.0 archive. They vary much less from run to run
+run each, measured on 30 December 2026 for the 0.19.0 release candidate
+against the published 0.18.0 archive. They vary much less from run to run
 than times do. The threaded programs (`http_api`, `kv_server`,
 `pubsub_broker`, `task_pool`) and `file_io` still move by up to a
 percent.
 
-| Program | Rust M | Aura M | Aura 0.17.0 M | Change | Aura / Rust |
+| Program | Rust M | Aura M | Aura 0.18.0 M | Change | Aura / Rust |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `astar_pathfinding` | 300.4 | 405.1 | 901.7 | -55.1% | 1.3x |
-| `bank_ledger` | 315.9 | 444.1 | 1,334.5 | -66.7% | 1.4x |
-| `binary_trees` | 778.1 | 1,422.8 | 1,786.1 | -20.3% | 1.8x |
-| `bytecode_vm` | 457.1 | 561.0 | 868.1 | -35.4% | 1.2x |
-| `csv_aggregate` | 1,329.8 | 1,775.5 | 4,079.0 | -56.5% | 1.3x |
-| `date_time` | 1,998.2 | 3,450.8 | 4,226.4 | -18.3% | 1.7x |
-| `docdb` | 1,365.4 | 2,013.9 | 1,981.2 | +1.7% | 1.5x |
-| `file_io` | 536.7 | 787.2 | 2,850.0 | -72.4% | 1.5x |
-| `graph_paths` | 557.5 | 774.2 | 3,059.9 | -74.7% | 1.4x |
-| `hashing` | 182.6 | 223.9 | 271.4 | -17.5% | 1.2x |
-| `http_api` | 177.3 | 373.1 | 549.9 | -32.1% | 2.1x |
-| `http_stream` | 1,336.4 | 2,504.1 | 8,830.4 | -71.6% | 1.9x |
-| `image_filters` | 297.1 | 433.8 | 753.9 | -42.5% | 1.5x |
-| `interpreter` | 4,476.6 | 6,535.3 | 13,180.7 | -50.4% | 1.5x |
-| `json_roundtrip` | 1,459.0 | 2,151.6 | 2,400.6 | -10.4% | 1.5x |
-| `kv_server` | 379.8 | 755.0 | 1,672.4 | -54.9% | 2.0x |
-| `lru_cache` | 239.5 | 450.8 | 792.2 | -43.1% | 1.9x |
-| `lzw_compress` | 273.2 | 640.5 | 1,946.6 | -67.1% | 2.3x |
-| `markdown_render` | 320.9 | 450.7 | 2,275.8 | -80.2% | 1.4x |
-| `mini_browser` | 727.4 | 1,803.4 | 4,521.7 | -60.1% | 2.5x |
-| `nbody` | 120.1 | 234.3 | 447.0 | -47.6% | 2.0x |
-| `order_book` | 19.8 | 47.9 | 156.0 | -69.3% | 2.4x |
-| `pubsub_broker` | 847.2 | 1,405.3 | 3,768.1 | -62.7% | 1.7x |
-| `raytracer` | 174.5 | 245.1 | 871.1 | -71.9% | 1.4x |
-| `regex_match` | 1,200.8 | 1,778.3 | 4,954.1 | -64.1% | 1.5x |
-| `regex_scan` | 3,492.0 | 6,555.0 | 9,198.1 | -28.7% | 1.9x |
-| `sort_records` | 468.0 | 557.1 | 2,294.0 | -75.7% | 1.2x |
-| `spreadsheet` | 179.2 | 316.5 | 617.9 | -48.8% | 1.8x |
-| `sql_engine` | 437.3 | 971.0 | 2,100.5 | -53.8% | 2.2x |
-| `stream_io` | 3,444.2 | 3,237.7 | 5,937.1 | -45.5% | 0.9x |
-| `task_pool` | 530.4 | 1,066.7 | 1,829.8 | -41.7% | 2.0x |
-| `template_render` | 3,172.1 | 3,966.7 | 8,374.2 | -52.6% | 1.3x |
-| `text_diff` | 497.7 | 631.8 | 1,123.7 | -43.8% | 1.3x |
-| `word_freq` | 1,105.8 | 1,976.2 | 3,434.5 | -42.5% | 1.8x |
+| `astar_pathfinding` | 300.4 | 329.0 | 405.1 | -18.8% | 1.1x |
+| `bank_ledger` | 316.0 | 357.4 | 444.1 | -19.5% | 1.1x |
+| `binary_trees` | 778.1 | 874.6 | 1,422.8 | -38.5% | 1.1x |
+| `bytecode_vm` | 457.1 | 521.5 | 561.0 | -7.0% | 1.1x |
+| `csv_aggregate` | 1,329.8 | 1,557.1 | 1,775.5 | -12.3% | 1.2x |
+| `date_time` | 1,998.2 | 2,150.9 | 3,450.8 | -37.7% | 1.1x |
+| `docdb` | 1,365.1 | 1,606.2 | 2,013.9 | -20.2% | 1.2x |
+| `file_io` | 536.7 | 524.6 | 795.4 | -34.0% | 1.0x |
+| `graph_paths` | 557.5 | 674.2 | 774.2 | -12.9% | 1.2x |
+| `hashing` | 182.6 | 153.6 | 223.9 | -31.4% | 0.8x |
+| `http_api` | 168.3 | 407.4 | 373.1 | +9.2% | 2.4x |
+| `http_stream` | 1,333.6 | 2,727.4 | 2,503.8 | +8.9% | 2.0x |
+| `image_filters` | 297.1 | 332.5 | 433.8 | -23.4% | 1.1x |
+| `interpreter` | 4,476.6 | 5,112.1 | 6,535.3 | -21.8% | 1.1x |
+| `json_roundtrip` | 1,285.2 | 1,698.3 | 2,151.8 | -21.1% | 1.3x |
+| `kv_server` | 379.1 | 756.1 | 745.7 | +1.4% | 2.0x |
+| `lru_cache` | 238.4 | 397.1 | 448.9 | -11.5% | 1.7x |
+| `lzw_compress` | 273.2 | 543.6 | 640.5 | -15.1% | 2.0x |
+| `markdown_render` | 320.9 | 376.0 | 450.7 | -16.6% | 1.2x |
+| `mini_browser` | 729.2 | 1,473.7 | 1,803.4 | -18.3% | 2.0x |
+| `nbody` | 120.1 | 210.9 | 234.3 | -10.0% | 1.8x |
+| `order_book` | 19.8 | 43.4 | 47.9 | -9.5% | 2.2x |
+| `pubsub_broker` | 846.9 | 1,355.4 | 1,405.3 | -3.6% | 1.6x |
+| `raytracer` | 174.5 | 243.4 | 245.1 | -0.7% | 1.4x |
+| `regex_match` | 1,200.7 | 1,050.4 | 1,778.3 | -40.9% | 0.9x |
+| `regex_scan` | 3,492.0 | 6,234.8 | 6,555.0 | -4.9% | 1.8x |
+| `sort_records` | 468.0 | 496.5 | 557.1 | -10.9% | 1.1x |
+| `spreadsheet` | 179.2 | 287.1 | 316.5 | -9.3% | 1.6x |
+| `sql_engine` | 437.4 | 842.8 | 971.0 | -13.2% | 1.9x |
+| `stream_io` | 3,444.1 | 3,108.8 | 3,238.3 | -4.0% | 0.9x |
+| `task_pool` | 532.0 | 944.0 | 1,066.7 | -11.5% | 1.8x |
+| `template_render` | 3,204.9 | 3,518.3 | 3,966.7 | -11.3% | 1.1x |
+| `text_diff` | 497.7 | 519.8 | 631.8 | -17.7% | 1.0x |
+| `word_freq` | 1,105.8 | 1,733.5 | 1,976.3 | -12.3% | 1.6x |
 
-The 34 programs run 50,947 million instructions, against 103,388
-million with 0.17.0 and 33,198 million for Rust. The median program runs
-1.48 times Rust's instructions, against 3.38 with 0.17.0. 18 programs run
-fewer than 1.5 times Rust's instructions, against 2 with 0.17.0, and six
-run more than twice: `mini_browser` (2.5x), `order_book` (2.4x),
-`lzw_compress` (2.3x), `sql_engine` (2.2x), `http_api` (2.1x) and
-`task_pool` (2.0x).
+The 34 programs run 43,162 million instructions, against 50,944 million
+with 0.18.0 and 33,046 million for Rust. The median program runs 1.19 times
+Rust's instructions, against 1.57 with 0.18.0. 20 programs run fewer than
+1.5 times Rust's instructions, and four run more than twice: `http_api`
+(2.4x), `order_book` (2.2x), `http_stream` (2.0x) and `mini_browser` (2.0x).
 
-- Every program but one runs fewer instructions. `markdown_render` runs
-  80% fewer, `sort_records` 76% fewer and `graph_paths` 75% fewer.
-- `docdb` runs 1.7% more. The cause was not looked for.
-- `stream_io` runs fewer instructions than Rust (0.94x).
+- 31 programs run fewer instructions. `regex_match` runs 41% fewer,
+  `binary_trees` 39% fewer and `date_time` 38% fewer.
+- `http_api` and `http_stream` run 9% more, and `kv_server` 1.4% more.
+- `file_io`, `hashing`, `regex_match` and `stream_io` run fewer instructions
+  than Rust.

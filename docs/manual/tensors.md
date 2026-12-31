@@ -74,7 +74,7 @@ there.
 
 ## Dtypes
 
-`T` is `float32`, `float16`, `int32`, `int64`, or `bool` on every
+`T` is `float32`, `float16`, `bfloat16`, `int32`, `int64`, or `bool` on every
 device, and also `float64` on the CPU and CUDA devices. A mask, the
 result of a comparison, is a `Tensor[bool]`.
 
@@ -127,6 +127,19 @@ enough to run a trained transformer in half precision.
 On the CUDA device a `float16` tensor is stored as halves and its
 products are cuBLAS half products. On the Metal device it is kept in
 host memory for now, and its operations run on the CPU.
+
+### bfloat16
+
+`tensor.bfloat16` names the other 16-bit float. It has the range of
+`float32` and about two decimal digits, so it does not overflow where a
+half does. Most language models are published in it. A
+`Tensor[bfloat16]` follows the rules above for a `Tensor[float16]`: it
+takes and gives `float32` numbers and arrays, rounds each result to the
+nearest `bfloat16`, and adds in `float32` inside a sum or a product.
+
+`to_bfloat16()` converts a tensor, and `load_bfloat16` reads one from a
+file. The two 16-bit floats do not mix with each other or with `float32`
+in one operation.
 
 Metal has no `float64`. Making a `Tensor[float64]` on the Metal device, or
 converting one to `float64` there, is error `AU4007`. A tensor never
@@ -242,7 +255,7 @@ one.
 | `index_add(indices, size, dim=0)` | The reverse of `index_select`: a tensor with `size` entries along `dim`, where entry `k` is the sum of this tensor's entries whose index is `k`. |
 | `cat(tensors, dim=0)` | A module function: the tensors of a list, one after another along `dim`. |
 | `expand(shape)` | This tensor repeated to a shape that its own broadcasts to. |
-| `to_int32()`, `to_int64()`, `to_float16()`, `to_float32()`, `to_float64()` | Each element converted. A float that does not fit the integer type is an error. A value that no half holds is rounded to the nearest one. |
+| `to_int32()`, `to_int64()`, `to_float16()`, `to_bfloat16()`, `to_float32()`, `to_float64()` | Each element converted. A float that does not fit the integer type is an error. A value that a 16-bit float does not hold is rounded to the nearest one. |
 | `to(device)` | This tensor on another device. |
 | `shape()`, `len()`, `device()` | The shape as `list[int64]`, the element count, and the device. |
 | `clone()` | Another handle to the same memory. Nothing is copied. |
@@ -590,11 +603,13 @@ Hugging Face libraries read and write.
 | `weight_names(path) -> Result[list[str], str]` | The names of the tensors in a file, in the file's order. |
 | `load_float32(path, name, device) -> Result[Tensor[float32], str]` | One float tensor of a file. A tensor stored as `float16`, `bfloat16`, or `float64` is converted. |
 | `load_float16(path, name, device) -> Result[Tensor[float16], str]` | One float tensor of a file as halves. A tensor stored at another width is rounded. |
+| `load_bfloat16(path, name, device) -> Result[Tensor[bfloat16], str]` | One float tensor of a file as `bfloat16` floats. A tensor stored at another width is rounded. |
 | `load_int64(path, name, device) -> Result[Tensor[int64], str]` | One integer tensor of a file. |
 
 The error is a message that names the file and what is wrong with it. A
 tensor the file stores with no axes loads with shape `[1]`. `save`
-writes a `Tensor[float16]` as the format's `F16`, two bytes an element.
+writes a `Tensor[float16]` as the format's `F16` and a
+`Tensor[bfloat16]` as its `BF16`, two bytes an element.
 
 ## When the Work Runs
 
@@ -647,8 +662,9 @@ On a GPU device these run on the GPU:
 - conversions from an integer dtype to a float dtype, and from `int32` to
   `int64`
 
-A float tensor is `float32` on Metal and `float16`, `float32` or
-`float64` on CUDA. `index_add` on a `float16` tensor runs on the CPU.
+A float tensor is `float32` on Metal and `float16`, `bfloat16`, `float32`
+or `float64` on CUDA. `index_add` on a 16-bit float tensor runs on the
+CPU.
 
 An attention splits `[batch, length, width]` rows into heads with a
 `reshape` and a `permute`. On CUDA the products of the attention read
@@ -688,9 +704,9 @@ The directory can be deleted at any time.
 | `sum`, `mean`, `matmul` | Within a few units in the last place. The GPU adds in a different order. |
 | `exp`, `log`, `sin`, `cos`, `pow`, `tanh`, `sigmoid`, `erf`, `randn` | Within a few units in the last place. |
 | `slice`, `index_select`, `cat`, `expand`, `argmax`, `argmin`, `rand` | Equal. |
-| `+`, `-`, `*`, `/`, `sqrt` and the conversions on `float16` | Equal. |
-| `sum`, `mean` and the functions on `float16` | Within a few half-precision steps. |
-| `matmul` on `float16` | Close. Both devices add the terms of a product in `float32` and round the sum once. |
+| `+`, `-`, `*`, `/`, `sqrt` and the conversions on `float16` and `bfloat16` | Equal. |
+| `sum`, `mean` and the functions on `float16` and `bfloat16` | Within a few steps of the dtype. |
+| `matmul` on `float16` and `bfloat16` | Close. Both devices add the terms of a product in `float32` and round the sum once. |
 | `index_add` | Within a few units in the last place. The GPU adds in a different order, and the order can differ from one run to the next. |
 
 The test suite checks these on a machine with a GPU. The hosted CI
@@ -713,9 +729,8 @@ CI run.
 - Convolution and pooling take square kernels over two dimensions, with
   one stride and one padding for both. There is no dilation, no groups,
   and no one- or three-dimensional form.
-- No `float16` number, array, layer or optimizer: `float16` is a
-  tensor dtype for inference. No `bfloat16` tensors: a `bfloat16` file
-  loads as `float32` or `float16`.
+- No `float16` or `bfloat16` number, array, layer or optimizer: both are
+  tensor dtypes for inference.
 - One GPU. A tensor does not span devices or machines.
 - No way yet to write your own GPU operation. That is the planned kernel
   layer, which will work on these same tensors without copying them.

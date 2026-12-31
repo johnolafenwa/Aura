@@ -254,8 +254,7 @@ fn elements_of(
             "F16" => {
                 tensor_kernels::half_to_single(u16::from_le_bytes([chunk[0], chunk[1]])).into()
             }
-            // The top half of a float32.
-            _ => f32::from_bits(u32::from(u16::from_le_bytes([chunk[0], chunk[1]])) << 16).into(),
+            _ => tensor_kernels::brain_to_single(u16::from_le_bytes([chunk[0], chunk[1]])).into(),
         })
     };
     let integers = || {
@@ -321,21 +320,29 @@ fn gather<T>(
 }
 
 /// Writes `tensors` to the file at `path` and gives the file's length.
-/// Each is a name, the elements, and whether they are a `float16`
-/// tensor's. The file appears whole or not at all.
+/// Each is a name, the elements, and the 16-bit float dtype they are in,
+/// if any. The file appears whole or not at all.
 pub(super) fn save(
     path: &str,
-    tensors: &[(String, ArrayValue, bool)],
+    tensors: &[(String, ArrayValue, Option<Narrow>)],
 ) -> std::result::Result<u64, String> {
     let mut header = serde_json::Map::new();
     let mut data: Vec<u8> = Vec::new();
-    for (name, elements, half) in tensors {
+    for (name, elements, narrow) in tensors {
         let start = data.len();
         let storage = elements.elements().map_err(|error| error.message)?;
         let dtype = match &*storage {
-            ArrayStorage::Float32(_) if *half => {
-                data.extend(tensor_kernels::half_bytes(elements).map_err(|error| error.message)?);
-                "F16"
+            ArrayStorage::Float32(values) if narrow.is_some() => {
+                let narrow = narrow.expect("the guard checked the dtype");
+                data.extend(
+                    values
+                        .iter()
+                        .flat_map(|&value| narrow.bits(value).to_le_bytes()),
+                );
+                match narrow {
+                    Narrow::Half => "F16",
+                    Narrow::Brain => "BF16",
+                }
             }
             ArrayStorage::Int32(values) => {
                 data.extend(values.iter().flat_map(|value| value.to_le_bytes()));
@@ -445,11 +452,7 @@ mod tests {
             ArrayStorage::Float32(vec![1.0, 2.0].into_boxed_slice().into()),
         )
         .unwrap();
-        let written = save(
-            target.to_str().unwrap(),
-            &[("w".to_string(), sample, false)],
-        )
-        .unwrap();
+        let written = save(target.to_str().unwrap(), &[("w".to_string(), sample, None)]).unwrap();
         assert!(written > 0);
         assert_eq!(std::fs::read(&sentinel).unwrap(), b"original-sentinel");
         let loaded = load(target.to_str().unwrap(), "w", ArrayDType::Float32).unwrap();

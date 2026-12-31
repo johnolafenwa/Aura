@@ -316,6 +316,7 @@ const SAME_SHAPE: &[&str] = &[
     "to_int32",
     "to_int64",
     "to_float16",
+    "to_bfloat16",
     "to_float32",
     "to_float64",
     "detach",

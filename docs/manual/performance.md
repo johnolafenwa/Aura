@@ -238,7 +238,21 @@ keep every observation.
 
 ### Build Times
 
-`scripts/bench-compile-time.py` times `aura build` with the direct backend
+`npm run check:build-times` times the first build of each subject and a build
+after an edit, with and without `--dev`. With Z3 on a 4-core Linux
+container, for the 460-line `sql_engine`:
+
+| Build | First build | After an edit |
+| --- | ---: | ---: |
+| `aura build` | 11.6 s | 3.0 s |
+| `aura build --dev` | 0.38 s | 0.35 s |
+
+Most of the first `aura build` proves which checks it can remove. A
+[development build](/manual/cli-and-tooling#development-builds) keeps them
+all. The first one on a machine also links the shared runtime, which takes
+about a second.
+
+`scripts/bench-compile-time.py` also timed `aura build` with the direct backend
 from an installed runtime. These medians come from the same container at
 `aa52bfc`:
 
@@ -648,6 +662,26 @@ more. `markdown_render` runs 80% fewer, `sort_records` 76% fewer and
 on `file_io`, which waits on the disk. The highest ratio is `sql_engine`
 at 4.4x Rust's time. All 34 take 9.6 seconds, against 55.3 for Python and
 11.1 for Rust.
+
+Aura 0.19.0 finishes those speed rounds, and a release build leaves out the
+checks it proves. Both compilers measured in the same two passes on 30
+December 2026, median of ten runs, on a faster machine than the table above:
+
+| Measure | Aura 0.18.0 | Aura 0.19.0 |
+| --- | ---: | ---: |
+| All 34 programs, wall time | 4.9 s | 4.4 s |
+| Median Aura / Rust, wall time | 1.4x | 1.2x |
+| Median Aura / Python 3.13, wall time | 0.13x | 0.13x |
+| Programs faster than Python | 34 | 34 |
+| Programs faster than Rust | 6 | 12 |
+| Instructions, all 34 programs | 50.9 billion | 43.2 billion |
+| Median Aura / Rust, instructions | 1.6x | 1.2x |
+
+31 programs run fewer instructions. `http_api` and `http_stream` run 9%
+more and take 11% and 15% longer, in the release that added HTTP/2; both
+still take about half of Rust's time. The highest ratio is `sql_engine` at
+3.2x Rust's time. All 34 take 4.4 seconds, against 40.0 for Python and 6.7
+for Rust.
 
 ### Per-Call Attribution
 

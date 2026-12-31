@@ -23,22 +23,34 @@ Ordering tests use explicit handshakes. This keeps the hosted Rust suite
 parallel, and it keeps shared-runner scheduling noise out of the product
 contract.
 
-## Extension Secrets
+## Extension Registries
 
-Configure these GitHub Actions repository secrets:
+The `publish-extension` job publishes one VSIX,
+`JohnOlafenwa.vscode-aura-lang`, to two registries.
 
-- `VSCE_PAT` publishes `JohnOlafenwa.vscode-aura-lang` to the Visual Studio
-  Marketplace.
-- `OVSX_TOKEN` publishes the same VSIX to the `JohnOlafenwa` Open VSX
-  namespace.
+**Visual Studio Marketplace.** The job uses trusted publishing. GitHub
+Actions gives the job a short-lived OpenID Connect (OIDC) token, and
+`vsce publish --oidc` exchanges it for a Marketplace credential that lasts
+15 minutes. There is no secret to store or renew. The Marketplace accepts
+the token because of a policy on the
+[publisher page](https://marketplace.visualstudio.com/manage/publishers/JohnOlafenwa),
+under **Trusted Publishing**:
 
-If a secret is absent, its registry step prints a visible notice and skips
-successfully. The release workflow stays green while you configure or rotate
-secrets.
+| Field | Value |
+| --- | --- |
+| Repository owner | `johnolafenwa` |
+| Repository | `Aura` |
+| Workflow | `release.yml` |
+| Environment | `release-extension` |
 
-`VSCE_PAT`: global personal access tokens (PATs) are unsupported after
-2026-12-01. Renew it as an org-scoped token from Marketplace -> Manage. Then
-verify it with `npx @vscode/vsce verify-pat JohnOlafenwa`.
+If you rename the repository, the workflow file or the environment, change
+the policy too. If this step fails, the job fails, but Open VSX is still
+published. Correct the policy, then follow
+[Publish An Existing Release Extension](#publish-an-existing-release-extension).
+
+**Open VSX.** The repository secret `OVSX_TOKEN` publishes to the
+`JohnOlafenwa` namespace. If the secret is absent, the step prints a notice
+and skips successfully.
 
 Renew `OVSX_TOKEN` from the Open VSX account settings and update the GitHub
 secret. Confirm that the account is authorized for the `JohnOlafenwa`
@@ -74,8 +86,8 @@ files.
 | `publish-chocolatey` | `aura.<version>.nupkg` to the Chocolatey community repository | The secret `CHOCOLATEY_API_KEY` |
 | `publish-apt` | Starts the Docs workflow, which builds the apt repository into the site at `/Aura/apt` | The secret `APT_SIGNING_KEY` |
 
-If a secret is absent, its job prints a notice and succeeds, as the
-extension registries do. Set each one up once:
+If a secret is absent, its job prints a notice and succeeds, as Open VSX
+does. Set each one up once:
 
 - **Homebrew.** Create the public repository `johnolafenwa/homebrew-aura`
   with a README. Create a fine-grained personal access token limited to
@@ -122,7 +134,7 @@ npx @vscode/vsce package --out aura-language.vsix --no-dependencies
 ```
 
 Inspect the resulting VSIX. Confirm that the identity is
-`JohnOlafenwa.vscode-aura-lang` and the Marketplace version is plain `0.18.0`.
+`JohnOlafenwa.vscode-aura-lang` and the Marketplace version is plain `0.19.0`.
 
 ## Publish An Extension-Only Patch
 
@@ -134,7 +146,7 @@ gh auth login
 gh auth status
 gh workflow run release.yml --ref main \
   -f source_ref=main \
-  -f release_tag=v0.18.0 \
+  -f release_tag=v0.19.0 \
   -f publish=false \
   -f publish_extension=true
 ```
@@ -150,23 +162,25 @@ stay skipped.
 
 ## Publish An Existing Release Extension
 
-Once the secrets exist, you can publish the VSIX for the current preview
-release without moving or recreating its tag:
+You can publish the VSIX for the current preview release without moving or
+recreating its tag:
 
 ```bash
 gh auth login
 gh auth status
 gh workflow run release.yml --ref main \
-  -f release_tag=v0.18.0-preview \
+  -f release_tag=v0.19.0-preview \
   -f publish=false \
   -f publish_extension=true
 ```
 
 Omit `source_ref` to make the workflow download the exact VSIX attached to the
 release. The workflow confirms that the GitHub Release exists and verifies the
-packaged publisher and plain version. It then publishes only to registries
-whose secrets are configured. The release tag remains the immutable version
-identity.
+packaged publisher and plain version. It then publishes to the Marketplace,
+and to Open VSX if its secret is configured. The release tag remains the
+immutable version identity. The publishing tools come from the branch you
+run the workflow on, so a corrected tool on `main` can publish an older
+release. A registry that already has the version is skipped.
 
 An explicit `source_ref` selects the extension-only patch path above. Use it
 only when the rebuilt source is intentionally the artifact you publish.

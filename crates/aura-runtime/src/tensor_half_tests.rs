@@ -8,6 +8,13 @@ fn half(value: &Value) -> Value {
     host_tensor_cast(vec![value.clone(), int(HALF_DTYPE)], None).unwrap()
 }
 
+/// `value` as a tensor of the 16-bit float `narrow`.
+fn narrowed(value: &Value, narrow: Narrow) -> Value {
+    host_tensor_cast(vec![value.clone(), int(narrow.code())], None).unwrap()
+}
+
+const NARROWS: [Narrow; 2] = [Narrow::Half, Narrow::Brain];
+
 fn halves(values: &[f32], shape: &[usize], device: TensorDevice) -> Value {
     half(&tensor(float32(values, shape), device))
 }
@@ -26,12 +33,20 @@ fn elements(value: &Value) -> Vec<f32> {
 /// CPU device's: a few half-precision steps, for a sum whose order
 /// differs and for the library's functions.
 fn close_halves(name: &str, generated: &ArrayValue, host: &ArrayValue) {
+    close_narrow(name, generated, host, Narrow::Half);
+}
+
+fn close_narrow(name: &str, generated: &ArrayValue, host: &ArrayValue, narrow: Narrow) {
+    let step = match narrow {
+        Narrow::Half => 1.0 / 1024.0,
+        Narrow::Brain => 1.0 / 128.0,
+    };
     assert_eq!(generated.shape, host.shape, "{name}: shape");
     assert_eq!(generated.dtype(), host.dtype(), "{name}: dtype");
     for index in 0..host.len() {
         match (generated.value_at_flat(index), host.value_at_flat(index)) {
             (Value::Float(generated), Value::Float(host)) => {
-                let tolerance = 4.0 / 1024.0 * host.abs().max(1.0 / 64.0);
+                let tolerance = 4.0 * step * host.abs().max(1.0 / 64.0);
                 assert!(
                     generated == host
                         || (generated.is_nan() && host.is_nan())
@@ -66,9 +81,13 @@ fn elements_of(elements: &ArrayValue) -> impl Iterator<Item = f64> + '_ {
     })
 }
 
+fn rounded_to_half(value: f32) -> f32 {
+    Narrow::Half.single(Narrow::Half.bits(value))
+}
+
 #[test]
 fn a_half_is_the_nearest_one_to_a_float32() {
-    use tensor_kernels::{half_to_single, rounded_to_half, single_to_half};
+    use tensor_kernels::{half_to_single, single_to_half};
     // Every half is a float32 exactly, and comes back as itself.
     for bits in 0..=u16::MAX {
         let value = half_to_single(bits);
@@ -112,14 +131,14 @@ fn a_half_is_the_nearest_one_to_a_float32() {
     assert!(rounded_to_half(f32::NAN).is_nan());
 
     let ints = int64(&[1], &[1]);
-    assert!(tensor_kernels::round_half(&ints).is_err());
-    assert!(tensor_kernels::half_bytes(&ints).is_err());
+    assert!(tensor_kernels::round_narrow(&ints, Narrow::Half).is_err());
+    assert!(tensor_kernels::narrow_bytes(&ints, Narrow::Half).is_err());
     let values = float32(&[1.0, -2.0, 0.1], &[3]);
-    let bytes = tensor_kernels::half_bytes(&values).unwrap();
+    let bytes = tensor_kernels::narrow_bytes(&values, Narrow::Half).unwrap();
     assert_eq!(bytes[..4], [0x00, 0x3C, 0x00, 0xC0]);
     assert_eq!(
-        tensor_kernels::from_half_bytes(&[3], &bytes).unwrap(),
-        tensor_kernels::round_half(&values).unwrap()
+        tensor_kernels::from_narrow_bytes(&[3], &bytes, Narrow::Half).unwrap(),
+        tensor_kernels::round_narrow(&values, Narrow::Half).unwrap()
     );
 }
 
@@ -128,54 +147,40 @@ fn a_float16_tensor_rounds_every_result_to_half_precision() {
     let cpu = TensorDevice::Cpu;
     let a = halves(&[2048.0, 60000.0, 0.1, -3.0], &[4], cpu);
     let b = halves(&[1.0, 60000.0, 0.2, 2.0], &[4], cpu);
-    assert!(node(&a).is_half() && node(&a).dtype() == ArrayDType::Float32);
+    assert!(node(&a).narrow().is_some() && node(&a).dtype() == ArrayDType::Float32);
     assert_eq!(node(&a).dtype_name(), "float16");
     assert_eq!(
         node(&tensor(float32(&[1.0], &[1]), cpu)).dtype_name(),
         "float32"
     );
-    let tenth = tensor_kernels::rounded_to_half(0.1);
-    let fifth = tensor_kernels::rounded_to_half(0.2);
+    let tenth = rounded_to_half(0.1);
+    let fifth = rounded_to_half(0.2);
     assert_eq!(elements(&a), [2048.0, 60000.0, tenth, -3.0]);
     // A sum is rounded, and one past the largest half is an infinity.
     let sum = binary(&a, &b, 0).unwrap();
-    assert!(node(&sum).is_half());
+    assert!(node(&sum).narrow().is_some());
     assert_eq!(
         elements(&sum),
-        [
-            2048.0,
-            f32::INFINITY,
-            tensor_kernels::rounded_to_half(tenth + fifth),
-            -1.0
-        ]
+        [2048.0, f32::INFINITY, rounded_to_half(tenth + fifth), -1.0]
     );
     let quotient = binary(&a, &b, 3).unwrap();
-    assert_eq!(
-        elements(&quotient)[2],
-        tensor_kernels::rounded_to_half(tenth / fifth)
-    );
+    assert_eq!(elements(&quotient)[2], rounded_to_half(tenth / fifth));
     let root = unary(&unary(&a, 0).unwrap(), 1).unwrap();
-    assert_eq!(
-        elements(&root)[3],
-        tensor_kernels::rounded_to_half(3.0_f32.sqrt())
-    );
+    assert_eq!(elements(&root)[3], rounded_to_half(3.0_f32.sqrt()));
     // A comparison gives a mask, and the place of a largest element an
     // integer.
     let mask = compare(&a, &b, 2).unwrap();
-    assert!(!node(&mask).is_half() && node(&mask).dtype() == ArrayDType::Bool);
+    assert!(node(&mask).narrow().is_none() && node(&mask).dtype() == ArrayDType::Bool);
     let place = node_op(&a, 2, &[0]).unwrap();
-    assert!(!node(&place).is_half() && node(&place).dtype() == ArrayDType::Int64);
-    assert!(node(&choose(&mask, &a, &b).unwrap()).is_half());
+    assert!(node(&place).narrow().is_none() && node(&place).dtype() == ArrayDType::Int64);
+    assert!(node(&choose(&mask, &a, &b).unwrap()).narrow().is_some());
     // Reductions, reshapes and products keep the dtype.
     let total = reduce(&halves(&[0.1; 64], &[64], cpu), 0, None).unwrap();
-    assert!(node(&total).is_half());
-    assert_eq!(
-        elements(&total),
-        [tensor_kernels::rounded_to_half(tenth * 64.0)]
-    );
+    assert!(node(&total).narrow().is_some());
+    assert_eq!(elements(&total), [rounded_to_half(tenth * 64.0)]);
     let grid = reshape(&a, &[2, 2]).unwrap();
     let squared = matmul(&grid, &grid).unwrap();
-    assert!(node(&grid).is_half() && node(&squared).is_half());
+    assert!(node(&grid).narrow().is_some() && node(&squared).narrow().is_some());
     assert!(elements(&squared)[1].is_infinite());
 
     // The conversions: to itself, to wider floats exactly, and from
@@ -185,7 +190,7 @@ fn a_float16_tensor_rounds_every_result_to_half_precision() {
         node(&a).0.as_ref()
     ));
     let single = cast(&a, ArrayDType::Float32).unwrap();
-    assert!(!node(&single).is_half());
+    assert!(node(&single).narrow().is_none());
     assert_eq!(elements(&single), elements(&a));
     let double = cast(&a, ArrayDType::Float64).unwrap();
     assert_eq!(node(&double).dtype(), ArrayDType::Float64);
@@ -226,40 +231,39 @@ fn float16_tensors_are_made_filled_moved_and_kept() {
         None,
     )
     .unwrap();
-    assert!(node(&full).is_half());
-    assert_eq!(elements(&full), [tensor_kernels::rounded_to_half(0.1); 4]);
+    assert!(node(&full).narrow().is_some());
+    assert_eq!(elements(&full), [rounded_to_half(0.1); 4]);
     assert!(host_tensor_full(vec![ints(&[1]), Value::Float(0.1), int(8), int(0)], None).is_err());
     // A number beside a float16 tensor is one.
     let number = host_tensor_scalar_like(vec![full.clone(), Value::Float(0.3)], None).unwrap();
-    assert!(node(&number).is_half());
-    assert_eq!(elements(&number), [tensor_kernels::rounded_to_half(0.3)]);
+    assert!(node(&number).narrow().is_some());
+    assert_eq!(elements(&number), [rounded_to_half(0.3)]);
     let whole = host_tensor_scalar_like(vec![full.clone(), int(7)], None).unwrap();
-    assert!(node(&whole).is_half());
-    assert!(node(&binary(&full, &number, 2).unwrap()).is_half());
+    assert!(node(&whole).narrow().is_some());
+    assert!(node(&binary(&full, &number, 2).unwrap()).narrow().is_some());
     // Random halves are the float32 ones, rounded.
     let random = |dtype: i64| {
         host_tensor_filled(vec![ints(&[5]), int(0), int(11), int(dtype), int(0)], None).unwrap()
     };
     let (drawn, wide) = (random(HALF_DTYPE), random(2));
-    assert!(node(&drawn).is_half() && !node(&wide).is_half());
-    let rounded: Vec<f32> = elements(&wide)
-        .into_iter()
-        .map(tensor_kernels::rounded_to_half)
-        .collect();
+    assert!(node(&drawn).narrow().is_some() && node(&wide).narrow().is_none());
+    let rounded: Vec<f32> = elements(&wide).into_iter().map(rounded_to_half).collect();
     assert_eq!(elements(&drawn), rounded);
     assert!(host_tensor_filled(vec![ints(&[5]), int(0), int(11), int(7), int(0)], None).is_err());
     // The same device gives the same tensor, and another device a
     // float16 one.
     let moved = host_tensor_to_device(vec![full.clone(), int(0)], None).unwrap();
-    assert!(node(&moved).is_half());
+    assert!(node(&moved).narrow().is_some());
     // Watching, detaching and holding in a parameter keep the dtype.
     let watched = node_op(&full, 4, &[]).unwrap();
-    assert!(node(&watched).is_half() && node(&watched).is_tracked());
+    assert!(node(&watched).narrow().is_some() && node(&watched).is_tracked());
     let doubled = binary(&watched, &watched, 0).unwrap();
-    assert!(node(&node_op(&doubled, 5, &[]).unwrap()).is_half());
+    assert!(node(&node_op(&doubled, 5, &[]).unwrap()).narrow().is_some());
     let parameter = node_op(&full, 6, &[]).unwrap();
-    assert!(node(&parameter).is_half());
-    assert!(node(&node_op(&parameter, 7, &[]).unwrap()).is_half());
+    assert!(node(&parameter).narrow().is_some());
+    assert!(node(&node_op(&parameter, 7, &[]).unwrap())
+        .narrow()
+        .is_some());
     // A parameter of float16 does not take a float32 tensor.
     let plain = tensor(float32(&[1.0; 4], &[2, 2]), cpu);
     assert!(pair_op(&parameter, &plain, 4, &[]).is_err());
@@ -267,9 +271,15 @@ fn float16_tensors_are_made_filled_moved_and_kept() {
     deferred(|| {
         let waiting = binary(&full, &full, 0).unwrap();
         assert!(!node(&waiting).is_ready());
-        assert!(node(&node_op(&node_op(&waiting, 4, &[]).unwrap(), 5, &[]).unwrap()).is_half());
+        assert!(
+            node(&node_op(&node_op(&waiting, 4, &[]).unwrap(), 5, &[]).unwrap())
+                .narrow()
+                .is_some()
+        );
         pair_op(&parameter, &binary(&full, &full, 0).unwrap(), 4, &[]).unwrap();
-        assert!(node(&node_op(&parameter, 7, &[]).unwrap()).is_half());
+        assert!(node(&node_op(&parameter, 7, &[]).unwrap())
+            .narrow()
+            .is_some());
     });
 }
 
@@ -281,7 +291,7 @@ fn a_float16_tensor_widens_for_its_sums_and_narrows_again() {
     // The dtype sums are added in: `float32` for halves, and a tensor of
     // another dtype as it is.
     let wide = node_op(&narrow, 15, &[]).unwrap();
-    assert!(!node(&wide).is_half() && node(&wide).dtype() == ArrayDType::Float32);
+    assert!(node(&wide).narrow().is_none() && node(&wide).dtype() == ArrayDType::Float32);
     assert!(std::ptr::eq(
         node(&node_op(&plain, 15, &[]).unwrap()).0.as_ref(),
         node(&plain).0.as_ref()
@@ -293,11 +303,8 @@ fn a_float16_tensor_widens_for_its_sums_and_narrows_again() {
     assert!(elements(&binary(&narrow, &narrow, 2).unwrap())[0].is_infinite());
     let root = unary(&reduce(&squares, 3, None).unwrap(), 1).unwrap();
     let back = pair_op(&root, &narrow, 5, &[]).unwrap();
-    assert!(node(&back).is_half());
-    assert_eq!(
-        elements(&back),
-        [tensor_kernels::rounded_to_half(6.5e6_f32.sqrt())]
-    );
+    assert!(node(&back).narrow().is_some());
+    assert_eq!(elements(&back), [rounded_to_half(6.5e6_f32.sqrt())]);
     assert!(std::ptr::eq(
         node(&pair_op(&plain, &wide, 5, &[]).unwrap()).0.as_ref(),
         node(&plain).0.as_ref()
@@ -306,7 +313,7 @@ fn a_float16_tensor_widens_for_its_sums_and_narrows_again() {
     let watched = node_op(&narrow, 4, &[]).unwrap();
     let total = reduce(&node_op(&watched, 15, &[]).unwrap(), 0, None).unwrap();
     let slope = pair_op(&total, &watched, 3, &[]).unwrap();
-    assert!(node(&slope).is_half());
+    assert!(node(&slope).narrow().is_some());
     assert_eq!(elements(&slope), [1.0, 1.0]);
 }
 
@@ -315,13 +322,13 @@ fn a_gradient_of_float16_tensors_is_float16() {
     let x = node_op(&halves(&[1.0, -2.0, 0.5], &[3], TensorDevice::Cpu), 4, &[]).unwrap();
     let squares = reduce(&binary(&x, &x, 2).unwrap(), 0, None).unwrap();
     let slope = pair_op(&squares, &x, 3, &[]).unwrap();
-    assert!(node(&slope).is_half());
+    assert!(node(&slope).narrow().is_some());
     assert_eq!(elements(&slope), [2.0, -4.0, 1.0]);
     // A tensor the result does not depend on has a gradient of zeros of
     // its dtype.
     let other = node_op(&halves(&[1.0], &[1], TensorDevice::Cpu), 4, &[]).unwrap();
     let none = pair_op(&squares, &other, 3, &[]).unwrap();
-    assert!(node(&none).is_half());
+    assert!(node(&none).narrow().is_some());
     assert_eq!(elements(&none), [0.0]);
 }
 
@@ -354,84 +361,147 @@ fn float16_tensors_are_saved_as_halves_and_loaded_from_any_float() {
     };
     let unwrap = |value: Value| value;
     let again = unwrap(load("small", HALF_DTYPE));
-    assert!(node(&again).is_half());
+    assert!(node(&again).narrow().is_some());
     assert_eq!(elements(&again), elements(&small));
     // A float32 tensor loads as float16, rounded.
     let narrowed = unwrap(load("wide", HALF_DTYPE));
-    assert!(node(&narrowed).is_half());
-    assert_eq!(
-        elements(&narrowed),
-        [tensor_kernels::rounded_to_half(0.1), f32::INFINITY]
-    );
+    assert!(node(&narrowed).narrow().is_some());
+    assert_eq!(elements(&narrowed), [rounded_to_half(0.1), f32::INFINITY]);
     // And a float16 one as float32.
     let widened = unwrap(load("small", 2));
-    assert!(!node(&widened).is_half());
+    assert!(node(&widened).narrow().is_none());
     assert_eq!(elements(&widened), elements(&small));
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
 /// The leaves of the planned expressions, with the float ones as
-/// `float16`.
-fn half_leaves(device: TensorDevice) -> Leaves {
+/// `narrow` floats.
+fn half_leaves(device: TensorDevice, narrow: Narrow) -> Leaves {
     let l = leaves(device);
     Leaves {
-        a: half(&l.a),
-        b: half(&l.b),
-        row: half(&l.row),
-        tall: half(&l.tall),
-        two: half(&l.two),
+        a: narrowed(&l.a, narrow),
+        b: narrowed(&l.b, narrow),
+        row: narrowed(&l.row, narrow),
+        tall: narrowed(&l.tall, narrow),
+        two: narrowed(&l.two, narrow),
         ..l
     }
 }
 
-/// The planned expressions that keep `float16` operands apart from
+/// The planned expressions that keep 16-bit float operands apart from
 /// `float32` ones.
-fn half_expressions() -> impl Iterator<Item = &'static (&'static str, Expression)> {
+fn half_expressions(narrow: Narrow) -> impl Iterator<Item = &'static (&'static str, Expression)> {
     PLANNED
         .iter()
         .chain(INDEXED)
-        .filter(|(_, expression)| expression(&half_leaves(TensorDevice::Cpu)).is_ok())
+        .filter(move |(_, expression)| expression(&half_leaves(TensorDevice::Cpu, narrow)).is_ok())
 }
 
 #[test]
-fn a_plan_of_float16_tensors_gives_what_each_operation_gives_at_once() {
-    let mut halves = 0;
-    for (name, expression) in half_expressions() {
-        let eager = expression(&half_leaves(TensorDevice::Cpu)).unwrap();
-        let waiting = deferred(|| expression(&half_leaves(TensorDevice::Cpu)).unwrap());
-        assert_eq!(
-            node(&waiting).is_half(),
-            node(&eager).is_half(),
-            "{name}: dtype"
-        );
-        assert_eq!(
-            node(&waiting).shape(),
-            node(&eager).shape(),
-            "{name}: shape"
-        );
-        halves += usize::from(node(&eager).is_half());
-        close(name, &array(&waiting), &array(&eager));
+fn a_plan_of_narrow_tensors_gives_what_each_operation_gives_at_once() {
+    for narrow in NARROWS {
+        let mut narrows = 0;
+        for (name, expression) in half_expressions(narrow) {
+            let eager = expression(&half_leaves(TensorDevice::Cpu, narrow)).unwrap();
+            let waiting = deferred(|| expression(&half_leaves(TensorDevice::Cpu, narrow)).unwrap());
+            assert_eq!(
+                node(&waiting).narrow(),
+                node(&eager).narrow(),
+                "{name}: dtype"
+            );
+            assert_eq!(
+                node(&waiting).shape(),
+                node(&eager).shape(),
+                "{name}: shape"
+            );
+            narrows += usize::from(node(&eager).narrow() == Some(narrow));
+            close(name, &array(&waiting), &array(&eager));
+        }
+        assert!(narrows > 30, "the expressions cover {narrow:?}: {narrows}");
     }
-    assert!(halves > 30, "the expressions cover float16: {halves}");
 }
 
 #[test]
-fn the_generated_kernels_of_float16_tensors_agree_with_the_cpu_device() {
+fn the_generated_kernels_of_narrow_tensors_agree_with_the_cpu_device() {
     deferred(|| {
-        for (tag, (name, expression)) in half_expressions().enumerate() {
-            let waiting = expression(&half_leaves(TensorDevice::Cpu)).unwrap();
-            if node(&waiting).is_ready() {
-                // An operation no GPU library runs has no plan.
-                continue;
+        for narrow in NARROWS {
+            let first = 5000 + 1000 * narrow.code() as usize;
+            for (tag, (name, expression)) in half_expressions(narrow).enumerate() {
+                let waiting = expression(&half_leaves(TensorDevice::Cpu, narrow)).unwrap();
+                if node(&waiting).is_ready() {
+                    // An operation no GPU library runs has no plan.
+                    continue;
+                }
+                let (plan, storage) = Plan::collect(node(&waiting));
+                let Some(generated) = generated_kernels::run(&plan, &storage, first + tag) else {
+                    eprintln!("SKIPPED: this machine has no C++ compiler");
+                    return;
+                };
+                close_narrow(name, &generated, &array(&waiting), narrow);
             }
-            let (plan, storage) = Plan::collect(node(&waiting));
-            let Some(generated) = generated_kernels::run(&plan, &storage, 5000 + tag) else {
-                eprintln!("SKIPPED: this machine has no C++ compiler");
-                return;
-            };
-            close_halves(name, &generated, &array(&waiting));
         }
     });
+}
+
+#[test]
+fn a_bfloat16_is_the_nearest_one_to_a_float32() {
+    let rounded = |value: f32| Narrow::Brain.single(Narrow::Brain.bits(value));
+    // A tie goes to the even pattern, and anything past it goes up.
+    assert_eq!(rounded(1.0 + 1.0 / 256.0), 1.0);
+    assert_eq!(rounded(1.0 + 3.0 / 256.0), 1.0 + 1.0 / 64.0);
+    assert_eq!(rounded(1.0 + 1.0 / 256.0 + 1.0 / 8192.0), 1.0 + 1.0 / 128.0);
+    assert_eq!(rounded(-1.0 - 3.0 / 256.0), -1.0 - 1.0 / 64.0);
+    assert_eq!(rounded(f32::MAX), f32::INFINITY);
+    assert_eq!(rounded(f32::MIN), f32::NEG_INFINITY);
+    assert_eq!(rounded(f32::INFINITY), f32::INFINITY);
+    assert_eq!(rounded(-0.0).to_bits(), (-0.0_f32).to_bits());
+    assert!(rounded(f32::NAN).is_nan());
+    // A NaN whose bits are all in the half that is dropped stays one.
+    assert!(rounded(f32::from_bits(0x7F80_0001)).is_nan());
+    // Every pattern comes back as itself.
+    for bits in 0..=u16::MAX {
+        let value = Narrow::Brain.single(bits);
+        assert!(value.is_nan() || Narrow::Brain.bits(value) == bits);
+    }
+}
+
+#[test]
+fn a_bfloat16_tensor_has_the_range_of_float32_and_does_not_mix() {
+    let cpu = TensorDevice::Cpu;
+    let wide = tensor(float32(&[1.0e30, 257.0, 0.1], &[3]), cpu);
+    let x = narrowed(&wide, Narrow::Brain);
+    assert_eq!(node(&x).dtype_name(), "bfloat16");
+    let tenth = Narrow::Brain.single(Narrow::Brain.bits(0.1));
+    assert_eq!(elements(&x)[1..], [256.0, tenth]);
+    assert!(elements(&x)[0].is_finite());
+    let one = host_tensor_scalar_like(vec![x.clone(), Value::Float(1.0)], None).unwrap();
+    // The sum is rounded again: 257 is a tie between 256 and 258.
+    assert_eq!(elements(&binary(&x, &one, 0).unwrap())[1], 256.0);
+    let half = half(&wide);
+    for mixed in [binary(&x, &half, 0), binary(&x, &wide, 0)] {
+        let message = mixed.unwrap_err().message;
+        assert!(message.contains("found bfloat16 and float"), "{message}");
+    }
+    // One 16-bit float converts to the other through its number.
+    assert!(elements(&narrowed(&x, Narrow::Half))[0].is_infinite());
+    assert_eq!(elements(&narrowed(&half, Narrow::Brain))[1], 256.0);
+
+    let directory = std::env::temp_dir().join(format!("aura-brain-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("w.safetensors");
+    let path_text = text(path.to_str().unwrap());
+    host_tensor_weights_put(vec![path_text.clone(), text("x"), x.clone()], None).unwrap();
+    outcome(host_tensor_weights_write(vec![path_text.clone()], None).unwrap()).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(String::from_utf8_lossy(&bytes[8..]).contains(r#""dtype":"BF16""#));
+    let again = outcome(
+        host_tensor_weights_load(vec![path_text, text("x"), int(BRAIN_DTYPE), int(0)], None)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(node(&again).narrow(), Some(Narrow::Brain));
+    assert_eq!(elements(&again), elements(&x));
+    std::fs::remove_dir_all(&directory).unwrap();
 }
 
 /// A softmax over the rows of a `[rows, length]` tensor of `float16`.
@@ -510,12 +580,20 @@ fn float16_lanes_and_long_reductions_add_in_float32() {
 fn a_gpu_device_agrees_on_float16_tensors() {
     for device in gpus() {
         let mut planned = 0;
-        for (name, expression) in half_expressions() {
-            let host = expression(&half_leaves(TensorDevice::Cpu)).unwrap();
-            let gpu = expression(&half_leaves(device)).unwrap();
-            assert_eq!(node(&gpu).is_half(), node(&host).is_half(), "{name}: dtype");
+        // Metal has no bfloat16 kernels yet, so it runs them on the host.
+        for (narrow, (name, expression)) in NARROWS
+            .into_iter()
+            .flat_map(|narrow| half_expressions(narrow).map(move |case| (narrow, case)))
+        {
+            let host = expression(&half_leaves(TensorDevice::Cpu, narrow)).unwrap();
+            let gpu = expression(&half_leaves(device, narrow)).unwrap();
+            assert_eq!(
+                node(&gpu).narrow().is_some(),
+                node(&host).narrow().is_some(),
+                "{name}: dtype"
+            );
             planned += usize::from(!node(&gpu).is_ready());
-            close_halves(name, &array(&gpu), &array(&host));
+            close_narrow(name, &array(&gpu), &array(&host), narrow);
         }
         type Made = fn(TensorDevice) -> Value;
         let large: [(&str, Made); 4] = [
@@ -550,7 +628,7 @@ fn a_gpu_device_agrees_on_float16_tensors() {
         // back as itself.
         let values = half(&wave(1 << 14, &[1 << 14], TensorDevice::Cpu));
         let placed = host_tensor_to_device(vec![values.clone(), int(device as i64)], None).unwrap();
-        assert!(node(&placed).is_half());
+        assert!(node(&placed).narrow().is_some());
         assert_eq!(array(&placed), array(&values));
         println!(
             "RAN: {planned} float16 expressions on the {} device",
@@ -619,11 +697,11 @@ fn products_read_the_heads_of_an_attention_in_place() {
                     Action::Matmul {
                         wide,
                         swapped,
-                        half,
+                        narrow: product,
                         pairs,
                         ..
                     } => {
-                        assert_eq!(*half, narrow);
+                        assert_eq!(*product, narrow.then_some(Narrow::Half));
                         Some((*wide, *swapped, pairs.len()))
                     }
                     _ => None,

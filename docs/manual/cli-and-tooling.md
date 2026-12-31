@@ -29,6 +29,7 @@ aura check app.au
 | `aura build -o path file.au` | Verify, then build a native binary without the bounds, overflow, divisor, and `assert` checks that are proved never to fail. See [Verification](/manual/verification#trust). |
 | `aura build --no-verify -o path file.au` | Build without verifying first; `aura run` and `aura test` take `--no-verify` too. See [Verification in Every Build](/manual/verification#verification-in-every-build). |
 | `aura build --no-rpath -o path file.au` | Build a native binary without embedding `library_paths` as run-time search paths. |
+| `aura build --dev -o path file.au` | Build an unoptimized native binary, and rebuild it quickly after an edit. See [Development Builds](#development-builds). |
 | `aura build --debug -o path file.au` | Build an unoptimized native binary with debug information, for a debugger. |
 | `aura build --keep-proved-checks -o path file.au` | Build a native binary that keeps every check, proved or not. |
 | `aura build --remove-proved-checks -o path file.au` | Spend as long as `aura verify` does on finding checks to remove. Also removes checks with `--no-verify` or `--freestanding`. |
@@ -66,7 +67,7 @@ aura check app.au
 | `aura upgrade` | Download and run the verified installer to replace the compiler and bundled runtime with the latest published release. When Homebrew, apt or Chocolatey installed Aura, print that package manager's upgrade command. |
 | `aura lsp` | Run the persistent JSON-lines compiler service used by the language server. |
 | `aura help` / `aura --help` | Print usage. |
-| `aura version` / `aura --version` | Print the build channel and 12-hex-digit source commit. Release archives print `aura 0.18.0-preview (0123456789ab)`. Source builds print `aura 0.18.0-dev (0123456789ab)`. |
+| `aura version` / `aura --version` | Print the build channel and 12-hex-digit source commit. Release archives print `aura 0.19.0-preview (0123456789ab)`. Source builds print `aura 0.19.0-dev (0123456789ab)`. |
 
 MIR is Aura's mid-level intermediate representation. The editor query
 commands `signature-help`, `references`, `prepare-rename`, and `rename` are
@@ -184,6 +185,34 @@ Set `aura.freestandingTarget` in VS Code to check a board for its target.
 The formatter preserves the contents of assembly strings. Verification
 reports AU4035 when it encounters assembly.
 [Freestanding Builds](/manual/freestanding)
+
+### Development Builds
+
+`aura build --dev -o app app.au` is for the time between an edit and the
+next run. A rebuild compiles only the parts of the program that the edit
+changed:
+
+```console
+$ aura build --dev -o app app.au
+aura: built `app` with direct backend (dev, compiled 64 of 64 units)
+$ aura build --dev -o app app.au
+aura: built `app` with direct backend (dev, compiled 3 of 64 units)
+```
+
+- The program is proved as in any build, at the same time as it compiles.
+  Nothing is linked when verification fails. `--no-verify` skips it.
+- The code is unoptimized and keeps every run-time check, so it traps where
+  a release build would, with the same message.
+- `build.debug` is true, as in a `--debug` build. There is no
+  debug information.
+- Compiled parts are kept in Aura's cache directory for each source path.
+  Those of a program not built for 30 days are removed.
+- On Linux and macOS the binary loads the Aura runtime from the cache
+  directory. It runs on the machine that built it. Use `aura build` for a
+  binary to copy or ship, and build again if the cache was cleared.
+
+`--dev` does not combine with `--debug`, `--lib`, `--target`,
+`--freestanding` or `--remove-proved-checks`.
 
 ### Debug Builds
 
@@ -343,7 +372,7 @@ build.
 
 ## Native Executable Profile
 
-Workspace release builds of Aura 0.18.0 use `opt-level=3`, fat LTO, one codegen
+Workspace release builds of Aura 0.19.0 use `opt-level=3`, fat LTO, one codegen
 unit, `debug=false`, and `strip="symbols"`. Panic unwinding stays enabled for
 the runtime's `extern "C-unwind"` boundaries. This profile reduces shipped
 compiler metadata. It does not strip the runtime archive's linkable symbols or
@@ -461,7 +490,7 @@ that would collide or change binding. No lexical rename fallback is used.
 `ast-json`, `analyze`, `complete`, and `lsp` emit JSON.
 
 - The `analyze` and `complete` shapes on this page are maintained tooling
-  contracts for Aura 0.18.
+  contracts for Aura 0.19.
 - `ast`, `ast-json`, and `mir` expose compiler inspection data for people and
   tests. Their exact formatting and internal node and block shape are not a
   stable cross-version serialization API.
@@ -1478,12 +1507,12 @@ graph, source-size, recursion, runtime, and backend limits.
 ## Status
 
 The commands and contracts this page documents as maintained are implemented
-in Aura 0.18. CLI, compiler, LSP, extension, backend-parity, and
+in Aura 0.19. CLI, compiler, LSP, extension, backend-parity, and
 repository-gate tests cover them. `analyze`, `complete`, and diagnostic schema
 version `1` are maintained tooling contracts. Internal AST and MIR layouts are
 deliberately unstable.
 
-Aura 0.18 has no package registry, no publishing and installation workflow, and no annotation-based test discovery. Its maintained execution engines are the MIR runtime and the direct
+Aura 0.19 has no package registry, no publishing and installation workflow, and no annotation-based test discovery. Its maintained execution engines are the MIR runtime and the direct
 native backend.
 
 Design record:

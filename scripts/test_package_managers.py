@@ -409,13 +409,13 @@ class DebianPackageTests(unittest.TestCase):
             fake_dpkg_deb.chmod(0o755)
 
             for arch, ver in (
-                ("i386", "0.18.0"),
-                ("amd64 -o", "0.18.0"),
-                ("../amd64", "0.18.0"),
+                ("i386", "0.19.0"),
+                ("amd64 -o", "0.19.0"),
+                ("../amd64", "0.19.0"),
                 ("amd64", "../escape"),
                 ("amd64", "1.0..2"),
-                ("amd64", "-0.18.0"),
-                ("amd64", "0.18.0/extra"),
+                ("amd64", "-0.19.0"),
+                ("amd64", "0.19.0/extra"),
             ):
                 with self.subTest(arch=arch, ver=ver):
                     output = root / f"out-{hash((arch, ver)) & 0xffff}"
