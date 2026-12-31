@@ -76,6 +76,7 @@ public def cut_at(data: list[uint8]) -> int64:
     return at
 
 
+@allow("missing-contract")
 public def text_of(data: list[uint8]) -> str:
     """The text of some bytes, with U+FFFD for those that are no character."""
     match own str.from_bytes(data):

@@ -13,6 +13,7 @@ public class Decoder:
     """
     waiting: list[uint8] = []
 
+    @allow("missing-contract")
     public def push(mut self, tokenizer: Tokenizer, id: int64) -> str:
         """Takes the next token and gives the text that is now certain."""
         tokenizer.append_bytes(id, self.waiting)
@@ -25,6 +26,7 @@ public class Decoder:
         self.waiting = self.waiting[end:]
         return text
 
+    @allow("missing-contract")
     public def finish(mut self) -> str:
         """Gives what is left, with U+FFFD for a character that never ended."""
         text = text_of(self.waiting)

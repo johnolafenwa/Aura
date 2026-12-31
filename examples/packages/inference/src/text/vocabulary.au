@@ -116,6 +116,15 @@ public class Vocabulary:
             hash = hash_bytes(own_bytes, 0, len(own_bytes))
             self.slots[at] = (hash & UPPER) | ((id + 1) as uint64)
 
+    public def mark_all_broken(mut self, ids: list[int64]):
+        """As `mark_broken`, for some tokens."""
+        ensures self.size == old(self.size)
+        size = self.size
+        for id in ids:
+            invariant self.size == size and len(self.starts) == size and len(self.ends) == size
+            invariant 0 < len(self.slots) and len(self.slots) <= 1 << 40
+            self.mark_broken(id)
+
     public def mark_broken(mut self, id: int64):
         """Says that merging the bytes of token `id` does not give it."""
         ensures self.size == old(self.size)
@@ -179,6 +188,7 @@ public def build(
     size = len(starts)
     mut made = Vocabulary(size=size, bytes=bytes, starts=starts, ends=ends, slots=[0 as uint64] * count)
     for id in hashed:
-        invariant made.size == size
+        invariant made.size == size and len(made.starts) == size and len(made.ends) == size
+        invariant 0 < len(made.slots) and len(made.slots) <= 1 << 40
         made.insert(id)
     return made

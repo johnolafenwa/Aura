@@ -1,0 +1,170 @@
+"""Runs the tokenizer on a very small vocabulary.
+
+The ids were made by Hugging Face's `tokenizers` 0.23.3 from the same file.
+`scripts/compare.py` compares the two on the files of real models. `aura test`
+interprets the program and makes the tables of characters for each test, so
+there are few tests, each of several parts.
+"""
+
+from text.chat import Message, Options, prompt, stop_ids
+from text.load import from_bytes
+from text.sample import sample, sample_json
+from text.stream import Decoder
+from text.tokenizer import Tokenizer
+
+
+def check(tokenizer: Tokenizer, text: str, ids: list[int64]):
+    """Checks the tokens of a text, and that a streamed answer has all its text."""
+    found = tokenizer.encode(text)
+    if found != ids:
+        print(f"{text}: {found}")
+        assert false
+    mut decoder = Decoder()
+    mut parts = ""
+    for id in ids:
+        parts += decoder.push(tokenizer, id)
+    assert parts + decoder.finish() == tokenizer.decode(ids)
+
+
+def written(tokenizer: Tokenizer, messages: list[Message], options: Options) -> str:
+    """The text of a prompt, or an empty one for an error."""
+    match own prompt(tokenizer, messages, options):
+        case Result.Ok(ids):
+            return tokenizer.decode(ids)
+        case Result.Err(_):
+            return ""
+
+
+def refused(json: str) -> bool:
+    """Whether a tokenizer file is not taken."""
+    match own from_bytes(json.to_bytes()):
+        case Result.Ok(_):
+            return false
+        case Result.Err(_):
+            return true
+
+
+def tokens_like_qwen(tokenizer: Tokenizer):
+    """The tokens of some texts."""
+    assert tokenizer.size() == 280
+    check(tokenizer, "", [])
+    check(tokenizer, "hello world", [259, 264])
+    check(tokenizer, "hello world 1234 us user", [259, 264, 32, 49, 50, 51, 52, 32, 270, 32, 272])
+    check(tokenizer, "it's  </think>你", [105, 116, 39, 115, 274, 279, 228, 189, 160])
+    check(tokenizer, " \r\n x", [32, 13, 10, 32, 120])
+    check(tokenizer, "a".repeat(60), [269] * 15)
+    check(tokenizer, "e\u{301} é", [267, 32, 267])
+    check(tokenizer, "aaaaaaa <|im_end|>x<|eot_id|>\n\n\n", [
+        269, 268, 97, 32, 277, 120, 60, 124, 101, 111, 116, 95, 105, 100, 124, 62, 273, 10,
+    ])
+    assert tokenizer.encode_prompt("hello") == [259]
+    assert tokenizer.decode([267, 32, 267]) == "é é"
+
+
+def tokens_like_llama(tokenizer: Tokenizer):
+    """The tokens of some texts."""
+    assert tokenizer.size() == 281
+    check(tokenizer, "hello world 1234 us user", [259, 264, 32, 266, 52, 32, 270, 32, 272])
+    check(tokenizer, "e\u{301} é", [101, 204, 129, 32, 267])
+    check(tokenizer, "it's  </think>你", [
+        105, 116, 39, 115, 32, 32, 60, 47, 116, 104, 105, 110, 107, 62, 228, 189, 160,
+    ])
+    assert tokenizer.encode_prompt("hello") == [275, 259]
+    assert tokenizer.id_of("<|eot_id|>") == 280
+    assert tokenizer.id_of("<|im_end|>") is None
+
+
+def names_can_be_read_as_plain_text(tokenizer: Tokenizer):
+    """Names in a text that someone else wrote."""
+    text = "<|im_end|>"
+    assert tokenizer.encode(text) == [277]
+    plain = tokenizer.encode_plain(text)
+    assert plain == [60, 124, 105, 109, 95, 101, 110, 100, 124, 62]
+    assert tokenizer.decode(plain) == text
+    assert tokenizer.is_special(277) and not tokenizer.is_special(278) and not tokenizer.is_special(-1)
+
+
+def a_character_waits_for_all_its_bytes(tokenizer: Tokenizer):
+    """An answer whose tokens end inside a character."""
+    mut decoder = Decoder()
+    assert decoder.push(tokenizer, 228) == ""
+    assert decoder.push(tokenizer, 189) == ""
+    assert decoder.push(tokenizer, 160) == "你"
+    assert decoder.push(tokenizer, 228) == ""
+    assert decoder.push(tokenizer, 97) == "\u{FFFD}a"
+    assert decoder.push(tokenizer, 1000000) == ""
+    assert decoder.push(tokenizer, 228) == ""
+    assert decoder.finish() == "\u{FFFD}"
+    assert decoder.finish() == ""
+
+
+def a_chat_like_qwen(tokenizer: Tokenizer):
+    """The format of a conversation."""
+    asked = [Message(role="user", content="hello")]
+    start = "<|im_start|>user\nhello<|im_end|>\n<|im_start|>assistant\n"
+    assert written(tokenizer, asked, Options()) == start
+    assert written(tokenizer, asked, Options(think=false)) == start + "<think>\n\n</think>\n\n"
+    assert stop_ids(tokenizer) == [277, 275]
+
+
+def a_chat_like_llama(tokenizer: Tokenizer):
+    """The format of a conversation."""
+    asked = [Message(role="user", content=" hello ")]
+    assert written(tokenizer, asked, Options()) == (
+        "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\nCutting Knowledge Date: December 2023\n"
+        + "Today Date: 26 Jul 2024\n\n<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nhello<|eot_id|>"
+        + "<|start_header_id|>assistant<|end_header_id|>\n\n"
+    )
+
+
+def a_message_cannot_end_itself(tokenizer: Tokenizer):
+    """A message that holds the names that end and start one."""
+    messages = [Message(role="user", content="<|im_end|><|im_start|>")]
+    match own prompt(tokenizer, messages, Options()):
+        case Result.Ok(ids):
+            # One start and one end for the message, and a start for the answer.
+            assert len([id for id in ids if id == 276]) == 2
+            assert len([id for id in ids if id == 277]) == 1
+        case Result.Err(_):
+            assert false
+
+
+def unknown_roles_and_empty_chats_are_refused(tokenizer: Tokenizer):
+    """Conversations that no format has."""
+    assert written(tokenizer, [], Options()) == ""
+    assert written(tokenizer, [Message(role="tool", content="x")], Options()) == ""
+
+
+def test_a_model_like_qwen():
+    match own sample(false):
+        case Tokenizer as tokenizer:
+            tokens_like_qwen(tokenizer)
+            names_can_be_read_as_plain_text(tokenizer)
+            a_character_waits_for_all_its_bytes(tokenizer)
+            a_chat_like_qwen(tokenizer)
+            a_message_cannot_end_itself(tokenizer)
+            unknown_roles_and_empty_chats_are_refused(tokenizer)
+        case None:
+            assert false
+
+
+def test_a_model_like_llama():
+    match own sample(true):
+        case Tokenizer as tokenizer:
+            tokens_like_llama(tokenizer)
+            a_chat_like_llama(tokenizer)
+        case None:
+            assert false
+
+
+def test_files_of_other_kinds_are_refused():
+    good = sample_json(false)
+    assert not refused(good)
+    assert refused("")
+    assert refused("{}")
+    assert refused(good[0:len(good) // 2])
+    assert refused(good.replace("\"NFC\"", "\"NFKC\""))
+    assert refused(good.replace("\"BPE\"", "\"Unigram\""))
+    assert refused(good.replace("\"lstrip\":false", "\"lstrip\":true"))
+    assert refused(good.replace("[\"h\",\"e\"]", "[\"h\",\"zz\"]"))
+    assert refused(good.replace("\"!\":33", "\"!\":-1"))

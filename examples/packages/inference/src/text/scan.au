@@ -24,6 +24,12 @@ public class Member:
     public end: int64
 
 
+public class Outline:
+    """The entries of an object, and of the object in one of them."""
+    public outer: list[Member]
+    public inner: list[Member]
+
+
 public def skip_space(data: list[uint8], at: int64) -> int64:
     """The first place from `at` on that is not white space."""
     requires 0 <= at and at <= len(data)
@@ -245,26 +251,67 @@ public def read_number(data: list[uint8], at: int64, limit: int64) -> int64:
     return value
 
 
-public def members(data: list[uint8], at: int64) -> list[Member] | None:
-    """The entries of the object at `at`, or None when it is not one."""
+def read_key(data: list[uint8], at: int64, key: mut list[uint8]) -> int64:
+    """Reads the key at `at` of an object, and gives the place of its value, or -1."""
     requires 0 <= at and at <= len(data)
-    mut found: list[Member] = []
+    ensures result == -1 or (at < result and result <= len(data))
+    named = read_string(data, at, key)
+    if named < 0:
+        return -1
+    return after_key(data, named)
+
+
+def read_members(data: list[uint8], at: int64, found: mut list[Member]) -> int64:
+    """Adds the entries of the object at `at`, and gives the place after it, or -1."""
+    requires 0 <= at and at <= len(data)
+    ensures result == -1 or (at < result and result <= len(data))
     mut place = open(data, at, OPEN_OBJECT)
+    while place >= 0 and not is_at(data, place, CLOSE_OBJECT):
+        invariant place == -1 or (at < place and place < len(data))
+        decreases len(data) - place if place >= 0 else 0
+        mut key: list[uint8] = []
+        start = read_key(data, place, key)
+        if start < 0:
+            return -1
+        end = skip_value(data, start)
+        if end < 0:
+            return -1
+        found.append(Member(key=key, start=start, end=end))
+        place = after_item(data, end)
+    if place < 0:
+        return -1
+    return place + 1
+
+
+@allow("missing-contract")
+public def outline(data: list[uint8], name: str) -> Outline | None:
+    """The entries of the object that is the whole text, and of the one in its entry `name`.
+
+    Finding both at once reads the text once. There is no outline when either
+    is not an object, or `name` is missing.
+    """
+    wanted = name.to_bytes()
+    mut outer: list[Member] = []
+    mut inner: list[Member] = []
+    mut seen = false
+    mut place = open(data, 0, OPEN_OBJECT)
     while place >= 0 and not is_at(data, place, CLOSE_OBJECT):
         invariant -1 <= place and place < len(data)
         decreases len(data) - place if place >= 0 else 0
         mut key: list[uint8] = []
-        named = read_string(data, place, key)
-        if named < 0:
-            return None
-        start = after_key(data, named)
+        start = read_key(data, place, key)
         if start < 0:
             return None
-        end = skip_value(data, start)
+        mut end = -1
+        if key == wanted and not seen:
+            seen = true
+            end = read_members(data, start, inner)
+        else:
+            end = skip_value(data, start)
         if end < 0:
             return None
-        found.append(Member(key=key, start=start, end=end))
+        outer.append(Member(key=key, start=start, end=end))
         place = after_item(data, end)
-    if place < 0:
+    if place < 0 or not seen:
         return None
-    return found
+    return Outline(outer=outer, inner=inner)

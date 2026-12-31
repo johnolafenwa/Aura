@@ -10,24 +10,15 @@ reference's NFC, which follows an older Unicode: a character or a mark that it
 does not know is left alone here too.
 """
 
+import itertools
 import pathlib
+import textwrap
 import unicodedata
 
 from tokenizers import Regex, normalizers, pre_tokenizers
 
 EVERY = [code for code in range(0x110000) if not 0xD800 <= code < 0xE000]
 OUTPUT = pathlib.Path(__file__).parent.parent / "src/text/unicode_data.au"
-
-
-def ranges(codes):
-    """The first and last code of each run in sorted codes."""
-    found = []
-    for code in codes:
-        if found and found[-1][1] == code - 1:
-            found[-1][1] = code
-        else:
-            found.append([code, code])
-    return found
 
 
 def matching(pattern):
@@ -52,14 +43,8 @@ def combining(code, reference):
 
 
 def table(name, comment, numbers):
-    lines = [f"# {comment}", f"public const {name}: list[int64] = ["]
-    line = "   "
-    for number in numbers:
-        if len(line) + len(str(number)) + 2 > 100:
-            lines.append(line)
-            line = "   "
-        line += f" {number},"
-    return "\n".join([*lines, line, "]"]) + "\n"
+    lines = textwrap.wrap(" ".join(map(str, numbers)), 116)
+    return "\n".join([f"# {comment}", f'public const {name}: str = """', *lines, '"""']) + "\n"
 
 
 def main():
@@ -99,13 +84,19 @@ def main():
         for code in EVERY
         if code in joining or orders[code] or unicodedata.normalize("NFC", chr(code)) != chr(code)
     ]
+    classes = [0] * 0x110000
+    for bits, codes in (
+        (1, matching(r"\p{L}+")), (2, matching(r"\p{N}+")), (3, matching(r"\s+")), (4, [10, 13]), (8, unstable),
+    ):
+        for code in codes:
+            classes[code] |= bits
+    runs = [(len(list(same)), bits) for bits, same in itertools.groupby(classes)]
+    if runs[-1][1] == 0:
+        runs.pop()
     flat = lambda rows: [number for row in rows for number in row]
     parts = [
-        '"""Unicode tables, written by scripts/unicode_tables.py."""\n',
-        table("LETTERS", "The first and last character of each range of letters.", flat(ranges(matching(r"\p{L}+")))),
-        table("NUMBERS", "The same for numbers.", flat(ranges(matching(r"\p{N}+")))),
-        table("SPACES", "The same for white space.", flat(ranges(matching(r"\s+")))),
-        table("UNSTABLE", "The same for characters NFC may change or join to the one before.", flat(ranges(unstable))),
+        '"""Unicode tables, written by scripts/unicode_tables.py.\n\nEach is a text of whole numbers, which `unicode.numbers` reads.\n"""\n',
+        table("CLASSES", "How many characters in a row have a class, and the class, from U+0000 on.", flat(runs)),
         table("MARKS", "First, last and combining class of each range of combining marks.", flat(marks)),
         table("DECOMPOSED", "A character and its full decomposition, filled up with zeros to four.", decomposed),
         table("COMPOSED", "Two characters, as first * 2097152 + second, and the one they form. Sorted.", flat(composed)),

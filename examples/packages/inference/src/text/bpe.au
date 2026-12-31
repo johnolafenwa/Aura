@@ -250,14 +250,14 @@ def pop(heap: mut list[int64]) -> int64:
 
 def place(pair: int64, count: int64) -> int64:
     """Where the search for a pair starts in a table of `count` slots."""
-    requires 0 <= pair and 0 < count
+    requires 0 <= pair and pair < 1 << 42 and 0 < count
     ensures 0 <= result and result < count
     key = pair as uint64
     hash = ((key & 0xFFFFFFFF) * 0x9E3779B1) ^ ((key >> 21) * 0xC2B2AE35)
     return ((hash >> 20) % (count as uint64)) as int64
 
 
-public def build(singles: own list[int64], pairs: list[Pair], size: int64) -> Merges:
+public def build_merges(singles: own list[int64], pairs: list[Pair], size: int64) -> Merges:
     """The merges of a list, whose first one has rank 0. Later copies count for nothing."""
     requires 0 < size and size <= MAX_TOKENS and len(singles) == 256
     requires forall(id in singles, 0 <= id and id < size)

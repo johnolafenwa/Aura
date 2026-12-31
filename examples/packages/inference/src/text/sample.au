@@ -1,0 +1,84 @@
+"""A very small tokenizer, for tests that should not need a model's files."""
+
+from text.load import from_bytes
+from text.tokenizer import Tokenizer
+
+const PATTERN_START: str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|"
+const PATTERN_END: str = r"| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
+const MERGES: list[(str, str)] = [
+    ("h", "e"), ("l", "l"), ("he", "ll"), ("hell", "o"), ("Ġ", "w"), ("o", "r"), ("Ġw", "or"), ("l", "d"), ("Ġwor", "ld"),
+    ("1", "2"), ("12", "3"), ("Ã", "©"), ("a", "a"), ("aa", "aa"), ("u", "s"), ("e", "r"), ("us", "er"),
+    ("Ċ", "Ċ"), ("Ġ", "Ġ"),
+]
+
+
+def letters() -> list[str]:
+    """The character that a tokenizer file writes for each byte."""
+    mut found: list[str] = []
+    mut moved = 256
+    for byte in range(256):
+        if (byte >= 33 and byte <= 126) or (byte >= 161 and byte != 173):
+            found.append(chr(byte))
+        else:
+            found.append(chr(moved))
+            moved += 1
+    return found
+
+
+def quoted(text: str) -> str:
+    """A text as JSON writes it."""
+    return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+
+public def sample_json(llama: bool) -> str:
+    """The `tokenizer.json` of a tokenizer like Qwen3's, or like Llama 3.1's.
+
+    Tokens 0 to 255 are the bytes. The merged ones and the special ones follow.
+    """
+    ensures result != ""
+    mut names = letters()
+    for left, right in MERGES:
+        if left + right not in names:
+            names.append(left + right)
+    vocabulary = ",".join([f"{quoted(name)}:{id}" for id, name in enumerate(names)])
+    merges = ",".join([f"[{quoted(left)},{quoted(right)}]" for left, right in MERGES])
+    special = (
+        ["<|begin_of_text|>", "<|end_of_text|>", "<|start_header_id|>", "<|end_header_id|>", "<|eom_id|>", "<|eot_id|>"]
+        if llama else ["<|endoftext|>", "<|im_start|>", "<|im_end|>", "<think>", "</think>"]
+    )
+    base = min(len(names), 512)
+    mut added: list[str] = []
+    for i, name in enumerate(special):
+        marked = "false" if name.ends_with("think>") else "true"
+        added.append(
+            f"{{\"id\":{base + i},\"content\":\"{name}\",\"single_word\":false,\"lstrip\":false,"
+            + f"\"rstrip\":false,\"normalized\":false,\"special\":{marked}}}"
+        )
+    digits = r"\\p{N}{1,3}" if llama else r"\\p{N}"
+    first = (
+        "{\"type\":\"TemplateProcessing\",\"single\":[{\"SpecialToken\":{\"id\":\"<|begin_of_text|>\",\"type_id\":0}},"
+        + "{\"Sequence\":{\"id\":\"A\",\"type_id\":0}}],\"pair\":[{\"Sequence\":{\"id\":\"A\",\"type_id\":0}}],\"special_tokens\":"
+        + f"{{\"<|begin_of_text|>\":{{\"id\":\"<|begin_of_text|>\",\"ids\":[{base}],\"tokens\":[\"<|begin_of_text|>\"]}}}}}}"
+        if llama else "null"
+    )
+    normal = "null" if llama else "{\"type\":\"NFC\"}"
+    level = "{\"type\":\"ByteLevel\",\"add_prefix_space\":false,\"trim_offsets\":true,\"use_regex\":false}"
+    return (
+        "{\"version\":\"1.0\",\"truncation\":null,\"padding\":null,\"added_tokens\":[" + ",".join(added)
+        + "],\"normalizer\":" + normal + ",\"pre_tokenizer\":{\"type\":\"Sequence\",\"pretokenizers\":["
+        + "{\"type\":\"Split\",\"pattern\":{\"Regex\":\"" + PATTERN_START + digits + PATTERN_END
+        + "\"},\"behavior\":\"Isolated\",\"invert\":false}," + level + "]},\"post_processor\":" + first
+        + ",\"decoder\":" + level + ",\"model\":{\"type\":\"BPE\",\"dropout\":null,\"unk_token\":null,"
+        + "\"continuing_subword_prefix\":null,\"end_of_word_suffix\":null,\"fuse_unk\":false,\"byte_fallback\":false,"
+        + "\"ignore_merges\":" + ("true" if llama else "false") + ",\"vocab\":{" + vocabulary + "},\"merges\":[" + merges + "]}}"
+    )
+
+
+@allow("missing-contract")
+public def sample(llama: bool) -> Tokenizer | None:
+    """The tokenizer of `sample_json`."""
+    match own from_bytes(sample_json(llama).to_bytes()):
+        case Result.Ok(tokenizer):
+            return tokenizer
+        case Result.Err(_):
+            return None

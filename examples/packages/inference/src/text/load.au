@@ -7,10 +7,9 @@ ids that its authors' tokenizer would not give.
 
 import fs
 import json
-from text.bpe import SHORT, Merges, Pair
-from text.bpe import build as build_merges
-from text.names import Names, add, no_names
-from text.scan import Member, after_item, after_key, is_at, members, open, read_number, read_string, skip_value
+from text.bpe import SHORT, Merges, Pair, build_merges
+from text.names import Added, Names, build_names
+from text.scan import Member, Outline, after_item, after_key, is_at, open, outline, read_number, read_string, skip_value
 from text.tokenizer import Tokenizer, assemble
 from text.unicode import decode, tables
 from text.vocabulary import MAX_TOKENS, Vocabulary, build
@@ -28,13 +27,6 @@ public enum Error:
     Unreadable(path: str)
     Malformed(what: str)
     Unsupported(what: str)
-
-
-class Added:
-    """A token that a text can name."""
-    id: int64
-    name: list[uint8]
-    special: bool
 
 
 class Tokens:
@@ -138,6 +130,9 @@ def read_composed(part: str) -> Result[bool, Error]:
 
 def read_digits(part: str) -> Result[int64, Error]:
     """How many digits a word may have, once the way to cut words is a known one."""
+    ensures match result:
+        case Result.Ok(digits): 0 < digits
+        case Result.Err(_): true
     parts = items(field(part, "pretokenizers"))
     if text_field(part, "type") == "Sequence" and len(parts) == 2:
         cut = parts[0].clone()
@@ -177,34 +172,40 @@ def read_first(part: str) -> Result[list[int64], Error]:
     return Result.Ok(first)
 
 
-def check_model(data: list[uint8], start: int64) -> Result[bool, Error]:
+def check_model(data: list[uint8], entries: list[Member]) -> Result[bool, Error]:
     """Checks the short entries of the model, and tells whether `ignore_merges` is set."""
-    requires 0 <= start and start <= len(data)
     mut ignores = false
     mut kind = "\"BPE\""
-    match own members(data, start):
-        case list[Member] as entries:
-            for entry in entries:
-                match own str.from_bytes(entry.key):
-                    case Result.Ok(name):
-                        if name == "vocab" or name == "merges":
-                            continue
-                        if entry.start < 0 or entry.end > len(data) or entry.start > entry.end:
-                            continue
-                        value = try small(data, entry.start, entry.end)
-                        if name == "ignore_merges":
-                            ignores = value == "true"
-                        elif name == "type":
-                            kind = value
-                        elif value != "null" and value != "false" and value != "\"\"":
-                            return Result.Err(Error.Unsupported(f"a model with {name}"))
-                    case Result.Err(_):
-                        return Result.Err(Error.Malformed("the model"))
-        case None:
-            return Result.Err(Error.Malformed("the model"))
+    for entry in entries:
+        match own str.from_bytes(entry.key):
+            case Result.Ok(name):
+                if name == "vocab" or name == "merges":
+                    continue
+                if entry.start < 0 or entry.end > len(data) or entry.start > entry.end:
+                    continue
+                value = try small(data, entry.start, entry.end)
+                if name == "ignore_merges":
+                    ignores = value == "true"
+                elif name == "type":
+                    kind = value
+                elif value != "null" and value != "false" and value != "\"\"":
+                    return Result.Err(Error.Unsupported(f"a model with {name}"))
+            case Result.Err(_):
+                return Result.Err(Error.Malformed("the model"))
     if kind != "\"BPE\"":
         return Result.Err(Error.Unsupported("a model other than byte-pair encoding"))
     return Result.Ok(ignores)
+
+
+def place_of(entries: list[Member], name: str, limit: int64) -> int64:
+    """Where the value of an entry starts, or -1 when there is none before `limit`."""
+    requires 0 <= limit
+    ensures -1 <= result and result <= limit
+    key = name.to_bytes()
+    for entry in entries:
+        if entry.key == key and entry.start >= 0 and entry.start <= limit:
+            return entry.start
+    return -1
 
 
 def bytes_by_letter() -> list[int64]:
@@ -317,54 +318,35 @@ def make_vocabulary(tokens: own Tokens, added: list[Added]) -> Result[Vocabulary
     return Result.Ok(build(bytes, starts, ends, hashed))
 
 
-def read_pair(data: list[uint8], start: int64, letters: list[int64], out: mut list[uint8]) -> (int64, int64):
-    """Appends the bytes of the two tokens of a merge.
+def read_names(data: list[uint8], start: int64, left: mut list[uint8], right: mut list[uint8]) -> int64:
+    """Reads the names of the two tokens of a merge, and gives the place after it, or -1.
 
-    The result is the number of bytes of the first one, and the place after
-    the merge, or -1. Files write a merge as a list of two names or as one
-    text with a space between them.
+    Files write a merge as a list of two names or as one text with a space
+    between them.
     """
-    requires 0 <= start and start <= len(data) and len(letters) == 324 and len(out) == 0
-    ensures 0 <= result[0] and result[0] <= len(out)
-    ensures result[1] == -1 or (start < result[1] and result[1] <= len(data))
-    mut left: list[uint8] = []
-    mut right: list[uint8] = []
-    mut end = -1
+    requires 0 <= start and start <= len(data)
+    ensures result == -1 or (start < result and result <= len(data))
     if is_at(data, start, 91):
         first = open(data, start, 91)
-        if first < 0:
-            return (0, -1)
-        middle = read_string(data, first, left)
-        if middle < 0:
-            return (0, -1)
-        second = after_item(data, middle)
-        if second < 0:
-            return (0, -1)
-        last = read_string(data, second, right)
-        if last < 0:
-            return (0, -1)
-        close = after_item(data, last)
+        middle = read_string(data, first, left) if first >= 0 else -1
+        second = after_item(data, middle) if middle >= 0 else -1
+        last = read_string(data, second, right) if second >= 0 else -1
+        close = after_item(data, last) if last >= 0 else -1
         if close < 0 or not is_at(data, close, 93):
-            return (0, -1)
-        end = close + 1
-    else:
-        mut both: list[uint8] = []
-        end = read_string(data, start, both)
-        mut space = 0
-        while space < len(both) and both[space] != 32:
-            invariant 0 <= space and space <= len(both)
-            decreases len(both) - space
-            space += 1
-        if end < 0 or space >= len(both):
-            return (0, -1)
-        left = both[0:space]
-        right = both[space + 1:]
-    if not append_token(left, letters, out):
-        return (0, -1)
-    count = len(out)
-    if not append_token(right, letters, out):
-        return (0, -1)
-    return (count, end)
+            return -1
+        return close + 1
+    mut both: list[uint8] = []
+    end = read_string(data, start, both)
+    mut spaces = 0
+    for byte in both:
+        invariant 0 <= spaces and spaces <= 1
+        if byte == 32 and spaces == 0:
+            spaces = 1
+        elif spaces == 0:
+            left.append(byte)
+        else:
+            right.append(byte)
+    return end if spaces == 1 else -1
 
 
 def read_merges(
@@ -373,13 +355,21 @@ def read_merges(
     """The merges of the file, as ids."""
     requires 0 <= start and start <= len(data) and len(letters) == 324
     mut pairs: list[Pair] = []
+    mut left_name: list[uint8] = []
+    mut right_name: list[uint8] = []
+    mut both: list[uint8] = []
     mut place = open(data, start, 91)
     while place >= 0 and not is_at(data, place, 93):
         invariant -1 <= place and place < len(data)
         decreases len(data) - place if place >= 0 else 0
-        mut both: list[uint8] = []
-        count, end = read_pair(data, place, letters, both)
-        if end < 0:
+        left_name.clear()
+        right_name.clear()
+        both.clear()
+        end = read_names(data, place, left_name, right_name)
+        if end < 0 or not append_token(left_name, letters, both):
+            return Result.Err(Error.Malformed("a merge"))
+        count = len(both)
+        if not append_token(right_name, letters, both):
             return Result.Err(Error.Malformed("a merge"))
         left = vocabulary.find(both, 0, count)
         right = vocabulary.find(both, count, len(both))
@@ -411,19 +401,19 @@ def make_singles(vocabulary: Vocabulary) -> Result[list[int64], Error]:
     return Result.Ok(singles)
 
 
-def mark_broken(vocabulary: mut Vocabulary, merges: Merges):
-    """Finds the tokens that merging their own bytes does not give.
+def broken(vocabulary: Vocabulary, merges: Merges) -> list[int64]:
+    """The tokens that merging their own bytes does not give.
 
     A word that is a token is looked up and not merged. That is right only
     when the merges end at the same token.
     """
     requires merges.size == vocabulary.size
-    ensures vocabulary.size == old(vocabulary.size)
     size = vocabulary.size
+    mut found: list[int64] = []
     mut parts = [0] * SHORT
     mut ranks = [0] * SHORT
     for id in range(size):
-        invariant vocabulary.size == size and len(parts) == SHORT and len(ranks) == SHORT
+        invariant len(parts) == SHORT and len(ranks) == SHORT
         invariant forall(part in parts, 0 <= part and part < size)
         mut bytes: list[uint8] = []
         vocabulary.append_bytes(id, bytes)
@@ -432,20 +422,22 @@ def mark_broken(vocabulary: mut Vocabulary, merges: Merges):
         mut made: list[int64] = []
         merges.append_tokens(bytes, 0, len(bytes), made, parts, ranks)
         if len(made) != 1:
-            vocabulary.mark_broken(id)
+            found.append(id)
+    return found
 
 
-def make_names(added: list[Added], size: int64) -> Result[Names, Error]:
-    """The tree of the names that a text can hold."""
+def inside(ids: list[int64], size: int64) -> Result[list[int64], Error]:
+    """The same ids when they are all inside a vocabulary of `size` tokens."""
     ensures match result:
-        case Result.Ok(names): names.size == size
+        case Result.Ok(good): forall(id in good, 0 <= id and id < size)
         case Result.Err(_): true
-    mut names = no_names(size)
-    for token in added:
-        invariant names.size == size
-        if not add(names, token.name, token.id):
-            return Result.Err(Error.Unsupported("empty or very long names of added tokens"))
-    return Result.Ok(names)
+    mut checked: list[int64] = []
+    for id in ids:
+        invariant forall(good in checked, 0 <= good and good < size)
+        if id < 0 or id >= size:
+            return Result.Err(Error.Malformed("the tokens put before a text"))
+        checked.append(id)
+    return Result.Ok(checked)
 
 
 def part_of(parts: dict[str, str], name: str) -> str:
@@ -455,6 +447,7 @@ def part_of(parts: dict[str, str], name: str) -> str:
     return "null"
 
 
+@allow("missing-contract")
 public def load(path: str) -> Result[Tokenizer, Error]:
     """The tokenizer in the file `path`, a `tokenizer.json`."""
     match own fs.read_bytes(path):
@@ -464,68 +457,56 @@ public def load(path: str) -> Result[Tokenizer, Error]:
             return Result.Err(Error.Unreadable(path.clone()))
 
 
+@allow("missing-contract")
 public def from_bytes(data: list[uint8]) -> Result[Tokenizer, Error]:
     """The tokenizer that the bytes of a `tokenizer.json` describe."""
-    mut parts: dict[str, str] = {}
-    mut model = -1
-    match own members(data, 0):
-        case list[Member] as entries:
-            for entry in entries:
-                invariant -1 <= model and model <= len(data)
-                if entry.start < 0 or entry.end > len(data) or entry.start > entry.end:
-                    continue
-                match own str.from_bytes(entry.key):
-                    case Result.Ok(name):
-                        if name == "model":
-                            model = entry.start
-                        else:
-                            parts[name] = try small(data, entry.start, entry.end)
-                    case Result.Err(_):
-                        return Result.Err(Error.Malformed("the file"))
+    match own outline(data, "model"):
+        case Outline as found:
+            return from_outline(data, found.outer, found.inner)
         case None:
-            return Result.Err(Error.Malformed("the file is not a JSON object"))
-    if model < 0:
-        return Result.Err(Error.Malformed("a file without a model"))
+            return Result.Err(Error.Malformed("the file is not a JSON object with a model"))
+
+
+def from_outline(data: list[uint8], outer: list[Member], model: list[Member]) -> Result[Tokenizer, Error]:
+    """The tokenizer of a file, by the places of its entries and of its model's."""
+    mut parts: dict[str, str] = {}
+    for entry in outer:
+        if entry.start < 0 or entry.end > len(data) or entry.start > entry.end:
+            continue
+        match own str.from_bytes(entry.key):
+            case Result.Ok(name):
+                if name != "model":
+                    parts[name] = try small(data, entry.start, entry.end)
+            case Result.Err(_):
+                return Result.Err(Error.Malformed("the file"))
     if text_field(part_of(parts, "decoder"), "type") != "ByteLevel":
         return Result.Err(Error.Unsupported("a decoder other than ByteLevel"))
     added = try read_added(part_of(parts, "added_tokens"))
     composed = try read_composed(part_of(parts, "normalizer"))
     digits = try read_digits(part_of(parts, "pre_tokenizer"))
-    first = try read_first(part_of(parts, "post_processor"))
+    start = try read_first(part_of(parts, "post_processor"))
     ignores = try check_model(data, model)
-
-    mut vocabulary_at = -1
-    mut merges_at = -1
-    match own members(data, model):
-        case list[Member] as entries:
-            for entry in entries:
-                invariant -1 <= vocabulary_at and vocabulary_at <= len(data)
-                invariant -1 <= merges_at and merges_at <= len(data)
-                if entry.start < 0 or entry.start > len(data):
-                    continue
-                if entry.key == "vocab".to_bytes():
-                    vocabulary_at = entry.start
-                elif entry.key == "merges".to_bytes():
-                    merges_at = entry.start
-        case None:
-            pass
+    vocabulary_at = place_of(model, "vocab", len(data))
+    merges_at = place_of(model, "merges", len(data))
     if vocabulary_at < 0 or merges_at < 0:
         return Result.Err(Error.Malformed("a model without vocabulary or merges"))
 
     letters = bytes_by_letter()
     mut vocabulary = try make_vocabulary(try read_tokens(data, vocabulary_at, letters), added)
     size = vocabulary.size
-    for id in first:
-        if id < 0 or id >= size:
-            return Result.Err(Error.Malformed("the tokens put before a text"))
     pairs = try read_merges(data, merges_at, letters, vocabulary)
     merges = build_merges(try make_singles(vocabulary), pairs, size)
     if not ignores:
-        mark_broken(vocabulary, merges)
-    names = try make_names(added, size)
+        found = broken(vocabulary, merges)
+        vocabulary.mark_all_broken(found)
     mut special = [false] * size
     for token in added:
         invariant len(special) == size
         if token.id >= 0 and token.id < size:
             special[token.id] = token.special
-    return Result.Ok(assemble(vocabulary, merges, names, tables(), special, composed, digits, first))
+    first = try inside(start, size)
+    match own build_names(added, size):
+        case Names as names:
+            return Result.Ok(assemble(vocabulary, merges, names, tables(), special, composed, digits, first))
+        case None:
+            return Result.Err(Error.Unsupported("empty or very long names of added tokens"))

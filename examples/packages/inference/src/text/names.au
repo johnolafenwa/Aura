@@ -55,17 +55,31 @@ public class Names:
         mut node = 0
         for i in range(len(name)):
             invariant 0 <= node and node < len(self.ids)
+            invariant len(self.ids) <= MAX_NAMES and self.size == size
+            invariant len(self.ids) + (len(name) - i) <= MAX_NAMES
             invariant len(self.nodes) == 256 * len(self.ids)
-            invariant len(self.ids) + len(name) - i <= MAX_NAMES and self.size == size
             slot = 256 * node + name[i] as int64
             mut child = self.nodes[slot]
             if child <= 0 or child >= len(self.ids):
                 child = len(self.ids)
                 self.ids.append(-1)
-                self.nodes.extend([0] * 256)
+                self.nodes.extend(no_children())
                 self.nodes[slot] = child
             node = child
         self.ids[node] = id
+
+
+def no_children() -> list[int64]:
+    """The links of a node that no name goes on from."""
+    ensures len(result) == 256
+    return [0] * 256
+
+
+public class Added:
+    """A token that a text can name. A special one controls the model."""
+    public id: int64
+    public name: list[uint8]
+    public special: bool
 
 
 public copy class Found:
@@ -75,17 +89,18 @@ public copy class Found:
     public end: int64
 
 
-public def no_names(size: int64) -> Names:
-    """A tree without names, for a vocabulary of `size` tokens."""
+public def build_names(added: list[Added], size: int64) -> Names | None:
+    """The tree of the names of some tokens, in a vocabulary of `size` tokens.
+
+    There is none when a name is empty or all of them together are too long.
+    """
     requires 0 < size
-    ensures result.size == size
-    return Names(size=size, nodes=[0] * 256, ids=[-1])
-
-
-public def add(names: mut Names, name: list[uint8], id: int64) -> bool:
-    """Adds a name, or gives false when there is no more room or it is empty."""
-    ensures names.size == old(names.size)
-    if len(name) == 0 or len(name) > MAX_NAMES - len(names.ids):
-        return false
-    names.insert(name, id)
-    return true
+    ensures result is None or result.size == size
+    mut names = Names(size=size, nodes=[0] * 256, ids=[-1])
+    for token in added:
+        invariant names.size == size and 0 < len(names.ids) and len(names.ids) <= MAX_NAMES + 1
+        invariant len(names.nodes) == 256 * len(names.ids)
+        if len(token.name) == 0 or len(token.name) > MAX_NAMES - len(names.ids):
+            return None
+        names.insert(token.name, token.id)
+    return names
