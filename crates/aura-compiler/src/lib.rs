@@ -2171,6 +2171,17 @@ fn exported_namespace(path: &[String], program: &Program) -> ModuleNamespace {
                 )
             })
             .collect(),
+        imported_constants: program
+            .constants
+            .iter()
+            .filter(|(_, info)| info.module_name != program.module_name)
+            .map(|(name, info)| {
+                (
+                    name.clone(),
+                    qualify_constant_info_for_export(program, info),
+                )
+            })
+            .collect(),
         name,
         path: path.join("."),
         source_path: program.source_path.clone(),
@@ -2348,6 +2359,7 @@ fn insert_namespace_import(
             aliases: BTreeMap::new(),
             constants: BTreeMap::new(),
             all_constants: BTreeMap::new(),
+            imported_constants: BTreeMap::new(),
             name: root_name.clone(),
             path: root_name.clone(),
             source_path: None,
@@ -2397,6 +2409,7 @@ fn insert_namespace_import(
                 aliases: BTreeMap::new(),
                 constants: BTreeMap::new(),
                 all_constants: BTreeMap::new(),
+                imported_constants: BTreeMap::new(),
                 name: segment.clone(),
                 path: prefix.clone(),
                 source_path: None,

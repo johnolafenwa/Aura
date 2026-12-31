@@ -28,6 +28,45 @@ in this file.
   whose body writes the list its `range` bound measures, an assignment to a
   nested element that reads the same list, a call that takes two fields of
   one element as `mut`, and literal arithmetic beside a `float32`.
+- `examples/packages/inflate` unpacks gzip and zip files, and `aura verify
+  --strict` proves that no input can crash it or make it read out of bounds.
+  The proof does not cover correct output, which tests compare with zlib. See
+  [A Proved Decompressor](docs/manual/proved-decompressor.md).
+- `aura build` leaves out proved checks in every source module of a program.
+  Before, only the entry module lost them.
+- `aura build` also leaves out the bounds check of a proved write of a number
+  or `bool` to a list element.
+- One hard proof of a check that no run makes, such as a class invariant at a
+  function boundary, no longer keeps every check in the program: a build
+  gives it the full limit of `aura verify`.
+- The verifier models `extend`, `xs + ys` and `[x] * n` on lists, and module
+  constants: integers and `bool` in contracts and code, and lists of integers
+  in code.
+- The verifier keeps the lengths of a list and of its rows over a loop that
+  writes `a[i][j] = v`, and follows `a.swap(i, j)`. It proves the bounds checks
+  of matrix code such as elimination with row swaps, and a release build leaves
+  them out.
+- `[x] * n` fills the list directly, without a temporary list.
+- Fixed a compiler crash on `counts = [0] * 16` followed by
+  `counts[i] += 1`.
+- Fixed a crash when an imported module reads a constant that it imports
+  itself with `from`.
+- Fixed programs refused after they passed `aura check`: an unsigned value
+  combined with `a if c else b` of two literals, and an integer combined with
+  a constant expression, as in `x * (1 << 8)` or `x >> (2 * 2)`.
+- Native programs run `math` functions, `**` on numbers and the methods of
+  `numbers.Complex` 9 to 100 times faster, because the numbers no longer go
+  through boxes. Results are the same to the last bit.
+- `int128` and `uint128` arithmetic in native programs takes 1 to 12 ns in
+  place of 230 or more.
+- The manual now says that `math` functions return the same number on every
+  platform. They always did: Aura brings its own math library.
+- Proving a function that computes floats in nested loops over lists is much
+  faster. An LU factorization that took 7.5 s to verify takes 0.1 s, and its
+  index checks now show a counterexample in place of "could not decide".
+- A loop that indexes a constant table, such as CRC-32, runs twice as fast.
+- Fixed native programs that read wrong memory through a view returned from a
+  function when the dictionary's key is a `copy class` with several fields.
 - `aura build --dev` builds a program for quick rebuilds. It keeps compiled
   code in Aura's cache, so a build after an edit compiles only what changed:
   the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s

@@ -70,6 +70,18 @@ Last updated: 2026-12-31
   ADR-0408. [Work note](2026-12-31-enumerate-json-and-slice-speed.md)
 - Remaining: CI. Then lists of tuples and searches in a span.
 
+## Float maths, 128-bit integers and proving float loops (in review)
+
+- Target: the maths, wide integer and build time causes found by the Rust
+  comparison suite.
+- Done: maths, `**`, `Complex` and 128-bit arithmetic without boxes, compiled
+  constants read once for a loop, and checks proved without the floats they
+  do not read. A loop that writes `a[i][j]` keeps the lengths of the rows.
+  ADR-0409 to ADR-0411 and ADR-0416, checkpoint 124.
+  [Work note](2026-12-31-float-maths-and-wide-integers.md)
+- Remaining: one PR with the other speed fixes of the suite. The wrapping and saturating methods of the 128-bit
+  types still use boxes.
+
 ## Release 0.19.0-preview (in progress)
 
 - Target: publish everything merged since 0.18.0, up to `d99a2145`.
@@ -84,6 +96,14 @@ Last updated: 2026-12-31
 - Done: `aura build --dev`, faster code generation in every build, and the
   build-time check. ADR-0330, ADR-0331, checkpoint 102, manual, book and
   changelog. [Work note](2026-12-30-fast-rebuilds.md)
+- Remaining: CI on the PR.
+
+## Proved decompressor (in review)
+
+- Target: a gzip and zip decompressor proved never to crash, the main verified
+  program of 0.20.
+- Done: the package, tests, benchmark, manual page, ADR-0342, ADR-0343 and
+  checkpoint 105. [Work note](2026-12-30-proved-decompressor.md)
 - Remaining: CI on the PR.
 
 ## Trust page (in review)

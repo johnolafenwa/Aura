@@ -300,6 +300,8 @@ package authorization.
 | `local_path_dependencies/app/` | `Aura.toml`, `src/`, a sibling path dependency, and a package-local helper module | `12` |
 | `workspace/app/` | A workspace-root `Aura.toml`, member packages, and a sibling path dependency resolved through the member package manifest | `8` |
 | `test_coverage/` | A test suite that covers both outcomes of a function in an imported package module | `2 passed; 0 failed` and file coverage totals |
+| `inflate/` | A gzip and zip decompressor proved never to crash or read out of bounds on any input ([what the proof covers](../docs/manual/proved-decompressor.md)) | the files it unpacks |
+| `inflate_check/` | Compares `inflate` with the library's `gzip` on seeded, mostly damaged input | `2000 rounds agree, 435 streams were whole` for `7 2000` |
 | `ffi_getpid/` | Selects the Windows `_getpid` or Unix `getpid` C function | `true` on both backends |
 | `ffi_blocking/` | Checks a path through a blocking C call | `true` on both backends |
 | `sqlite_notes/` | A binding of the system SQLite library: `[ffi] libraries`, `cstr` text, `mut Handle \| None` out-parameters, a row callback, and opaque handles with `drop` functions | three row ids, two notes, a row report, an SQLite error message, and `0` bytes still allocated |
@@ -312,6 +314,13 @@ Run commands:
 - `workspace/app/`:
   `cargo run -p aura -- run examples/packages/workspace/app/src/main.au`
 - `test_coverage/`: Run `aura test --coverage` from the example package root.
+- `inflate/`, with a gzip file of your own:
+  `cargo run -p aura -- run examples/packages/inflate/src/main.au -- file.gz output`.
+  `aura test` in the package runs its tests, which take a few minutes with a
+  debug build of the compiler.
+- `inflate_check/`, built first because the interpreter is slow at this:
+  `aura build -o inflate_check examples/packages/inflate_check/src/main.au`,
+  then `./inflate_check 7 2000`.
 - `ffi_getpid/` through both backends:
   - `cargo run -p aura -- run --backend mir examples/packages/ffi_getpid/src/main.au`
   - `cargo run -p aura -- run --backend direct examples/packages/ffi_getpid/src/main.au`

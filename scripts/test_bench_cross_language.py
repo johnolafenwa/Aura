@@ -22,7 +22,8 @@ class CrossLanguageBenchmarkTests(unittest.TestCase):
         self.assertEqual(directories, set(programs))
         for name in programs:
             for suffix in ('au', 'py', 'rs'):
-                self.assertTrue((bench.BENCH_DIR / name / f'{name}.{suffix}').is_file(), (name, suffix))
+                source = bench.aura_source(name) if suffix == 'au' else bench.BENCH_DIR / name / f'{name}.{suffix}'
+                self.assertTrue(source.is_file(), (name, suffix))
 
     def test_every_program_is_a_rust_bin_behind_the_cross_language_feature(self):
         manifest = (bench.rust_baselines.PROJECT / 'Cargo.toml').read_text()

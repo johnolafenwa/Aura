@@ -214,10 +214,9 @@ impl LlvmModule {
         if self.freestanding.is_some() {
             machine_attributes::apply(&lowerer, self)?;
         }
-        if self.freestanding.is_some()
-            && module
-                .get_function(crate::native_codegen::wide_numbers::SYMBOL)
-                .is_some()
+        if module
+            .get_function(crate::native_codegen::wide_numbers::SYMBOL)
+            .is_some()
         {
             link_wide_integer_helpers(context, &module)?;
         }

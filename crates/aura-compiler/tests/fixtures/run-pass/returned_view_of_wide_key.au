@@ -1,0 +1,30 @@
+# A view returned from a function keeps its dictionary key in a box when the
+# key takes more than one word.
+
+
+copy class Cell:
+    row: int64
+    column: int64
+
+
+def at_cell(table: mut dict[Cell, int64], key: Cell) -> view mut int64 from table:
+    return view mut table[key]
+
+
+def at_wide(table: mut dict[uint128, str], key: uint128) -> view mut str from table:
+    return view mut table[key]
+
+
+def main():
+    mut cells: dict[Cell, int64] = {Cell(row=1, column=2): 5}
+    view mut five = at_cell(cells, Cell(row=1, column=2))
+    five += 1
+    print(cells[Cell(row=1, column=2)])
+
+    huge: uint128 = 340282366920938463463374607431768211455
+    mut names: dict[uint128, str] = {huge: "most", 0: "least"}
+    for i in range(3):
+        view mut name = at_wide(names, huge)
+        name = f"{name}{i}"
+    print(names[huge])
+    print(names[0])

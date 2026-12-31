@@ -521,6 +521,8 @@ pub struct ModuleNamespace {
     pub trait_impls: Vec<TraitImplInfo>,
     pub all_functions: BTreeMap<String, FunctionInfo>,
     pub all_constants: BTreeMap<String, ConstantInfo>,
+    /// Constants of other modules that `from` imports name here.
+    pub imported_constants: BTreeMap<String, ConstantInfo>,
     pub all_extern_functions: BTreeMap<String, ExternFunctionInfo>,
     pub all_opaque_handles: BTreeMap<String, OpaqueHandleInfo>,
     pub all_classes: BTreeMap<String, ClassInfo>,

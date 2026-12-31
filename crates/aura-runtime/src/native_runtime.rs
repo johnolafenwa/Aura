@@ -128,6 +128,8 @@ mod class_layouts;
 mod element_boxes;
 #[path = "native_enum_layouts.rs"]
 mod enum_layouts;
+#[path = "native_float_math.rs"]
+pub mod float_math;
 #[path = "native_foreign_calls.rs"]
 pub mod foreign_calls;
 #[path = "native_frame_stack.rs"]
@@ -144,6 +146,8 @@ pub mod str_views;
 #[cfg_attr(not(test), allow(dead_code))]
 #[path = "native_typed_layout.rs"]
 mod typed_layout;
+#[path = "native_wide_integers.rs"]
+pub mod wide_integers;
 
 use typed_layout::{celled_plain_layout, registered_plain_layout};
 pub use typed_layout::{

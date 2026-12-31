@@ -520,6 +520,7 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
                     selector,
                     projection: String::new(),
                     mutable: false,
+                    proved: false,
                     span,
                 });
                 rewritten.extend(nested.instructions);
