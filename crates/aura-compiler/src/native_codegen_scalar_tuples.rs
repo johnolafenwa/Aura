@@ -454,7 +454,12 @@ impl FunctionCompiler<'_> {
             .iter()
             .flat_map(|block| &block.instructions)
             .filter_map(|instruction| match instruction {
-                Instruction::BeginElementLoan { source, loan, .. } => {
+                Instruction::BeginElementLoan { source, loan, .. }
+                | Instruction::ReborrowElement {
+                    parent: source,
+                    loan,
+                    ..
+                } => {
                     let dict = matches!(
                         self.type_of_place(source),
                         Ok(DirectType::Opaque(Type::Named(name, _))) if name == "dict"

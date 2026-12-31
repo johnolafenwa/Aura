@@ -1,0 +1,6 @@
+error[AU4003]: array coordinate 2 on axis 0 normalizes to 2, outside 0..2
+ --> crates/aura-compiler/tests/fixtures/run-fail/array_row_in_a_field_out_of_range.au:5:9
+  |
+5 |         self.table[at, :] += row
+  |         ^
+  = note: Aura call chain (innermost first): Net.add at 4:5 -> main at 7:1

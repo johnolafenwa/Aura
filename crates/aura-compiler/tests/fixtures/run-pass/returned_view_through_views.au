@@ -1,0 +1,37 @@
+# A function that returns a view of what a view of its own selects, after reading that
+# view in a loop.
+
+class Box:
+    values: list[int64]
+    name: str
+
+
+class Shelf:
+    boxes: list[Box]
+
+
+def largest(shelf: Shelf) -> view int64 from shelf:
+    view values = shelf.boxes[0].values
+    mut best = 0
+    for i in range(values.len()):
+        if values[i] > values[best]:
+            best = i
+    return view values[best]
+
+
+def named(shelf: Shelf, name: str) -> view list[int64] from shelf:
+    view boxes = shelf.boxes
+    mut found = 0
+    for i in range(boxes.len()):
+        if boxes[i].name == name:
+            found = i
+    return view boxes[found].values
+
+
+def main():
+    shelf = Shelf(boxes=[Box(values=[3, 9, 4], name="a"), Box(values=[5, 6], name="b")])
+    view top = largest(shelf)
+    print(top)
+    view found = named(shelf, "b")
+    print(found)
+    print(found[1])

@@ -1,0 +1,11 @@
+class Job:
+    id: int64
+    name: str
+
+def identify(jobs: dict[str, Job], key: str) -> int64:
+    return jobs[key].id
+
+def main():
+    jobs = {"a": Job(4, "x")}
+    print(identify(jobs, "a"))
+    print(identify(jobs, "b"))

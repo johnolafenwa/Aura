@@ -18049,8 +18049,8 @@ pub unsafe extern "C-unwind" fn aura_direct_map_get_word(
     })
 }
 
-/// A read of numbered counters needs no lock, allocation or
-/// diagnostic on a confined map. The outer option asks for the
+/// A read of a dictionary that keeps text keys beside its words needs no
+/// lock, allocation or diagnostic on a confined map. The outer option asks for the
 /// general lookup, including when a view needs a UTF-8 diagnostic.
 ///
 /// # Safety
@@ -18062,7 +18062,7 @@ unsafe fn confined_text_word(map: *mut OpaqueValue, key: &[u8]) -> Option<Option
     let Value::Map(map) = (unsafe { confined_unlisted_value(map) })? else {
         return None;
     };
-    map.entries.numbered_text_word(key)
+    map.entries.text_word_of_bytes(key)
 }
 
 /// `aura_direct_map_get_str_payload` for a dict of `int64` values, as the
@@ -19698,12 +19698,17 @@ pub extern "C-unwind" fn aura_direct_element_path_load(
 /// `native_codegen_element_loans.rs` in the compiler) on each list its path
 /// selects from. A confined list of `Value`s, or one whose boxes another
 /// list shares, moves its elements into boxes of its own once the misses
-/// reach an eighth of its length, as [`aura_direct_vec_lend`] does, so
-/// later loans stay in generated code. The walk follows the path into each
+/// reach an eighth of its length, or `at_once`, as [`aura_direct_vec_lend`]
+/// does, so later loans stay in generated code. The walk follows the path into each
 /// list that keeps its elements in boxes, and into the fields of an
 /// instance kept in place; any other step ends it, and so does a list of
 /// strings, which keeps its elements unboxed.
-fn promote_element_path(value: &mut Value, steps: &[DirectElementPathStep<'_>], selectors: &[i64]) {
+fn promote_element_path(
+    value: &mut Value,
+    steps: &[DirectElementPathStep<'_>],
+    selectors: &[i64],
+    at_once: bool,
+) {
     let Some((step, rest)) = steps.split_first() else {
         return;
     };
@@ -19729,19 +19734,22 @@ fn promote_element_path(value: &mut Value, steps: &[DirectElementPathStep<'_>], 
                 // confined to this thread.
                 let view = unsafe { vector.str_view.get_or_create() };
                 view.copied_reads += 1;
-                if view.copied_reads.saturating_mul(LEND_COPIES_PER_ELEMENT) < len {
+                if !at_once && view.copied_reads.saturating_mul(LEND_COPIES_PER_ELEMENT) < len {
                     return;
                 }
                 view.copied_reads = 0;
                 vector.elements.lend(position);
             }
             // Only boxes the list keeps to itself are changed in place, so
-            // the walk copies no storage on its way.
-            if rest.is_empty() || !matches!(vector.elements, ListElements::Boxes(_)) {
+            // the walk copies no storage on its way. A loan that looks again
+            // needs the room of each list on the way, and of the element it
+            // reaches when that is a list: a read takes the room back, and
+            // the end of a change gives it again.
+            if (rest.is_empty() && !at_once) || !matches!(vector.elements, ListElements::Boxes(_)) {
                 return;
             }
             if let Some(ElementRefMut::Boxed(mut element)) = vector.elements.get_mut(position) {
-                promote_element_path(&mut element, rest, selectors);
+                promote_element_path(&mut element, rest, selectors, at_once);
             }
         }
         // Only a field that holds a list the path selects from, which is a
@@ -19755,7 +19763,7 @@ fn promote_element_path(value: &mut Value, steps: &[DirectElementPathStep<'_>], 
             }) = value
             {
                 let _ = typed.with_field_mut(projection, |field| {
-                    promote_element_path(field, rest, selectors)
+                    promote_element_path(field, rest, selectors, at_once)
                 });
             }
         }
@@ -19838,7 +19846,7 @@ pub extern "C-unwind" fn aura_direct_element_path_probe(
     task_runtime_boundary(|| {
         let path = literal_str(path_ptr, path_len);
         let selectors = (selectors_ptr, selector_count);
-        probe_element_path(collection, path, selectors, (line, column), false)
+        probe_element_path(collection, path, selectors, (line, column), None)
     })
 }
 
@@ -19846,8 +19854,10 @@ pub extern "C-unwind" fn aura_direct_element_path_probe(
 /// its place (see `native_codegen_element_loans.rs` in the compiler), when
 /// it missed. A confined collection also counts the miss on each list the
 /// path selects from, so the list moves its elements into boxes of its own
-/// once misses pay for it (see [`promote_element_path`]).
+/// once misses pay for it, or at the first when `at_once` is set, by a loop
+/// that is to reach the whole list (see [`promote_element_path`]).
 #[cfg_attr(not(coverage), no_mangle)]
+#[allow(clippy::too_many_arguments)]
 pub extern "C-unwind" fn aura_direct_element_path_promote(
     collection: *mut OpaqueValue,
     path_ptr: *const u8,
@@ -19856,11 +19866,18 @@ pub extern "C-unwind" fn aura_direct_element_path_promote(
     selector_count: usize,
     line: i64,
     column: i64,
+    at_once: i64,
 ) {
     task_runtime_boundary(|| {
         let path = literal_str(path_ptr, path_len);
         let selectors = (selectors_ptr, selector_count);
-        probe_element_path(collection, path, selectors, (line, column), true)
+        probe_element_path(
+            collection,
+            path,
+            selectors,
+            (line, column),
+            Some(at_once != 0),
+        )
     })
 }
 
@@ -19869,7 +19886,7 @@ fn probe_element_path(
     path: &str,
     (selectors_ptr, selector_count): (*const i64, usize),
     (line, column): (i64, i64),
-    promote: bool,
+    promote: Option<bool>,
 ) {
     let steps = direct_element_path_steps(path).unwrap_or_else(|message| runtime_error(message));
     let words = direct_element_selector_words(selectors_ptr, selector_count);
@@ -19884,8 +19901,12 @@ fn probe_element_path(
         with_value(collection, |value| {
             let result =
                 direct_element_walk(value, &steps, &mut selectors).and_then(|_| selectors.finish());
-            let promotes =
-                promote && result.is_ok() && confined && path_promotes(value, &steps, words);
+            let promotes = result.is_ok()
+                && confined
+                && match promote {
+                    Some(at_once) => at_once || path_promotes(value, &steps, words),
+                    None => false,
+                };
             (result, promotes)
         })
     };
@@ -19896,7 +19917,7 @@ fn probe_element_path(
         // SAFETY: the caller passes a live box, confined to this thread.
         unsafe {
             value_mut(collection, |value| {
-                promote_element_path(value, &steps, words)
+                promote_element_path(value, &steps, words, promote == Some(true))
             })
         };
     }
