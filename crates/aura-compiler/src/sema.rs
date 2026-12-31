@@ -6677,7 +6677,17 @@ impl<'a> FunctionChecker<'a> {
                     assign.span,
                     locals,
                 )?;
+                // The write changes an element inside the payload. The union
+                // still holds the same member, so its fact stays.
+                let kept = locals
+                    .get(&place.root)
+                    .and_then(|binding| binding.narrowed.get(&place.projections))
+                    .cloned();
                 self.invalidate_narrowing(&place, assign.span, "indexed assignment", locals);
+                if let (Some(fact), Some(binding)) = (kept, locals.get_mut(&place.root)) {
+                    binding.stale_narrowing.remove(&place.projections);
+                    binding.narrowed.insert(place.projections.clone(), fact);
+                }
             }
             // A slice assignment to a list or `str` is refused for what it
             // is, whether or not the place is mutable.

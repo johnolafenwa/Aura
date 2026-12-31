@@ -35,6 +35,7 @@ class Leaf:
     name: str
     opt: int64 | None
     xs: list[int64]
+    more: list[int64] | None
 
     def size(self) -> int64:
         return len(self.xs)
@@ -100,7 +101,7 @@ def total(xs: list[int64]) -> int64:
 
 
 def make_leaf(i: int64) -> Leaf:
-    return Leaf(n=i, name=f"l{i}", opt=None if i % 2 == 0 else i, xs=[i, i + 1])
+    return Leaf(n=i, name=f"l{i}", opt=None if i % 2 == 0 else i, xs=[i, i + 1], more=None if i % 3 == 0 else [i, 7])
 
 
 def make_kind(i: int64) -> Kind:
@@ -135,7 +136,7 @@ FIELDS = {
         ("maybe", "Leaf?"),
         ("leaf", "Leaf"),
     ],
-    "Leaf": [("n", "int"), ("name", "str"), ("opt", "int?"), ("xs", "list[int]")],
+    "Leaf": [("n", "int"), ("name", "str"), ("opt", "int?"), ("xs", "list[int]"), ("more", "list[int]?")],
 }
 MAX_STEPS = 3
 MAX_DEPTH = 4
@@ -220,7 +221,10 @@ class Function:
         if choice < 0.82 and changed:
             # An element read, then a call that changes a list.
             first = self.random.choice([f"{place('Leaf')}.size()", f"{changed}[0]"])
-            return f"({first} + push({changed}, {self.random.randint(0, 9)}))"
+            change = f"push({changed}, {self.random.randint(0, 9)})"
+            if self.random.random() < 0.4:
+                change = f"({change} if {self.condition(scope)} else 0)"
+            return f"({first} + {change})"
         return place("int") or "0"
 
     def condition(self, scope: list[Name]) -> str:
@@ -316,6 +320,7 @@ class Function:
                 ("int", "{place} = {value}"),
                 ("int", "{place} += {value} % 9"),
                 ("list[int]", "t += push({place}, {value})"),
+                ("list[int]", "{place}[0] = {value}", "{place}[1] += {value} % 9"),
                 ("Leaf", "t += touch({place}, {value})", "{place}.bump({value})"),
                 ("Leaf", "t += mix({place}, {leaf})"),
                 (
@@ -379,12 +384,13 @@ class Function:
     def conditional(self, scope: list[Name], indent: int, depth: int) -> None:
         inner = scope
         test = self.condition(scope)
-        kind = self.random.choice(["Leaf?", "int?"])
-        place = self.place(scope, kind)
+        kind = self.random.choice(["Leaf?", "int?", "list[int]?"])
+        mutable = self.random.random() < 0.5
+        place = self.place(scope, kind, mutable)
         # A test proves a named place, not a selected element.
         if place and "[" not in place and self.random.random() < 0.35:
             test = f"{place} is not None"
-            inner = [*scope, Name(place, kind[:-1], False)]
+            inner = [*scope, Name(place, kind[:-1], mutable)]
         self.emit(indent, f"if {test}:")
         self.block(inner, indent + 1, depth + 1)
         if self.random.random() < 0.2:
@@ -418,7 +424,43 @@ class Function:
             self.emit(indent + 1, "case None:")
         self.block(scope, indent + 2, depth + 1)
 
+    def nested_loops(self, scope: list[Name], indent: int, depth: int) -> None:
+        """`mut` loops in each other, and a use of a field beside the one held."""
+        place = self.place(scope, "list[Node]", mutable=True)
+        if not place:
+            return
+        node, leaf, number = self.new_name(), self.new_name(), self.new_name()
+        self.emit(indent, f"for {node} in mut {place}:")
+        self.emit(indent + 1, f"for {leaf} in mut {node}.leaves:")
+        inner = [*scope, Name(node, "Node", True), Name(leaf, "Leaf", True)]
+        uses = [
+            f"{leaf}.n += {node}.leaf.xs.len()",
+            f"{leaf}.n += len({node}.leaf.xs)",
+            f"{node}.leaf.n = ({node}.leaf.n + {leaf}.n) % 1000",
+            f"t += push({node}.leaf.xs, {leaf}.n)",
+            f"t += mix({leaf}, {node}.leaf)",
+            f"{node}.kind = make_kind({leaf}.n % 5)",
+        ]
+        numbers = [
+            f"{number} += {node}.leaf.xs.len() + {leaf}.n",
+            f"{leaf}.n = ({leaf}.n + {number}) % 1000",
+            f"{node}.leaf.n = ({number} + t) % 1000",
+        ]
+        self.loops += 1
+        self.emit(indent + 2, self.random.choice(uses))
+        if self.random.random() < 0.5:
+            self.emit(indent + 2, f"for {number} in mut {leaf}.xs:")
+            self.emit(indent + 3, self.random.choice(numbers))
+        # Most random statements name what the loops hold, which the checker
+        # refuses.
+        if self.random.random() < 0.4:
+            self.block(inner, indent + 2, depth + 2)
+        self.loops -= 1
+
     def loop(self, scope: list[Name], indent: int, depth: int) -> None:
+        if self.random.random() < 0.25:
+            self.nested_loops(scope, indent, depth)
+            return
         name = self.new_name()
         choice = self.random.random()
         bound = [Name(name, "int", False)]
