@@ -2412,10 +2412,8 @@ fn insert_namespace_import(
     let mut prefix = root_name.clone();
     for segment in &path[1..path.len() - 1] {
         prefix = format!("{}.{}", prefix, segment);
-        current = current
-            .modules
-            .entry(segment.clone())
-            .or_insert_with(|| ModuleNamespace::new(ModuleNamespaceData {
+        current = current.modules.entry(segment.clone()).or_insert_with(|| {
+            ModuleNamespace::new(ModuleNamespaceData {
                 union_injections: Default::default(),
                 narrowed_reads: Default::default(),
                 type_param_calls: Default::default(),
@@ -2444,7 +2442,8 @@ fn insert_namespace_import(
                 imported_modules: BTreeMap::new(),
                 closures: BTreeMap::new(),
                 comprehensions: BTreeMap::new(),
-            }));
+            })
+        });
     }
     let last = path[path.len() - 1].clone();
     current.modules.insert(last, leaf);

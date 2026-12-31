@@ -11,6 +11,23 @@ fn removed_checks(
     parts: &str,
     main: &str,
 ) -> Option<(crate::mir::ProvedChecks, BTreeMap<String, usize>)> {
+    // The limits of a plain `aura build` whose checks at level `contracts`
+    // are proved.
+    let options = Options {
+        undecided_limit: Some(3),
+        timeout_ms: 1_000,
+        passed_level: Some(Level::Contracts),
+        ..Options::default()
+    };
+    removed_checks_with(test, parts, main, &options)
+}
+
+fn removed_checks_with(
+    test: &str,
+    parts: &str,
+    main: &str,
+    options: &Options,
+) -> Option<(crate::mir::ProvedChecks, BTreeMap<String, usize>)> {
     if smt::SolverCommand::find(None).is_err() {
         assert!(
             std::env::var_os("CI").is_none(),
@@ -27,13 +44,10 @@ fn removed_checks(
     let program = crate::check_path(&entry).expect("checks");
     let _ = std::fs::remove_dir_all(&dir);
     let (module, removed) = crate::mir::lower_with_proved_checks(&program, false, |module| {
-        // The options of a plain `aura build`.
         let options = Options {
             prove_sites: true,
             sites_only: true,
-            undecided_limit: Some(3),
-            timeout_ms: 1_000,
-            ..Options::default()
+            ..options.clone()
         };
         verify_module(&program, module, &options).map(|report| {
             // Printed with a failed test: what keeps every check.
@@ -225,4 +239,96 @@ def main():
         return;
     };
     assert_eq!(marks["fill"], 1);
+}
+
+#[test]
+fn a_check_the_passed_level_asks_about_gets_the_usual_limit() {
+    let parts = r#"
+public def powers(count: int64) -> list[int64]:
+    requires 0 <= count and count < 100
+    ensures forall(k in range(len(result)), result[k] == k * k)
+    mut out: list[int64] = []
+    for i in range(count):
+        invariant len(out) == i
+        invariant forall(k in range(len(out)), out[k] == k * k)
+        out.append(i * i)
+    return out
+"#;
+    let main = "from parts import powers\n\ndef main():\n    print(len(powers(9)))\n";
+    // Nothing left to ask the solver: only a check that was proved before
+    // may still go to it.
+    let removed = |passed_level| {
+        let options = Options {
+            undecided_limit: Some(0),
+            timeout_ms: 1_000,
+            passed_level,
+            ..Options::default()
+        };
+        removed_checks_with("passed", parts, main, &options).map(|(removed, _)| removed)
+    };
+    let (Some(unknown), Some(contracts), Some(strict)) = (
+        removed(None),
+        removed(Some(Level::Contracts)),
+        removed(Some(Level::Strict)),
+    ) else {
+        return;
+    };
+    assert!(
+        unknown.assertions < contracts.assertions,
+        "{unknown:?} {contracts:?}"
+    );
+    assert_eq!(contracts.assertions, strict.assertions);
+    assert!(
+        contracts.arithmetic < strict.arithmetic,
+        "{contracts:?} {strict:?}"
+    );
+}
+
+#[test]
+fn a_lemma_call_and_ghost_code_leave_the_checks_around_them_removable() {
+    let program = |step: &str, index: &str| {
+        format!(
+            r#"
+lemma def fine(xs: list[int64]):
+    requires len(xs) > 2
+    ensures len(xs) > 1
+
+public def tail(xs: list[int64], at: int64) -> list[int64]:
+    requires len(xs) > 2
+    first = xs[0]
+    {step}
+    second = xs[{index}]
+    mut out: list[int64] = []
+    for i in range(first.wrapping_add(second)):
+        invariant forall(k in range(len(out)), 0 <= out[k])
+        out.append(i)
+    return out
+"#
+        )
+    };
+    let main = "from parts import tail\n\ndef main():\n    print(len(tail([1, 2, 3], 1)))\n";
+    let removed = |step: &str, index: &str| {
+        removed_checks("ghost-code", &program(step, index), main).map(|(removed, _)| removed)
+    };
+    let Some(plain) = removed("pass", "1") else {
+        return;
+    };
+    assert!(plain.assertions > 0 && plain.bounds > 0, "{plain:?}");
+    for step in [
+        "fine(xs)",
+        "ghost size = len(xs)",
+        "assert len(xs) > 1 by fine(xs)",
+    ] {
+        let with_step = removed(step, "1").expect("a solver");
+        assert_eq!(with_step.bounds, plain.bounds, "{step}");
+        assert_eq!(with_step.arithmetic, plain.arithmetic, "{step}");
+        assert!(
+            with_step.assertions >= plain.assertions,
+            "{step}: {with_step:?} {plain:?}"
+        );
+        // A check of the program stays a check after ghost code: when it is
+        // not proved, only it stays.
+        let open = removed(step, "at").expect("a solver");
+        assert_eq!(open.bounds, plain.bounds - 1, "{step}");
+    }
 }

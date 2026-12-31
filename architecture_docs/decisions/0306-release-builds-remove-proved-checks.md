@@ -38,6 +38,10 @@ four minutes to build.
 **Bounded work.** A plain build gives the solver one second's worth of steps
 for each check. After three undecided checks in a function, only the
 built-in engine answers for the rest of it (`Options::undecided_limit`).
+A check that the package's level asks about was proved before the build, so
+it gets the limit it had there and is always asked (`Options::passed_level`).
+Left in, such a check can cost more than the code around it: a loop invariant
+over a list reads the whole list each time round.
 Both limits count work, not time, so the same source gives the same binary
 on every machine, apart from the wall-clock backstop of ADR-0222. Undecided
 answers stay in the proof cache. `--remove-proved-checks` keeps the limits

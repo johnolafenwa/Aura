@@ -7,7 +7,7 @@
 
 use aura_compiler::diag::Diagnostic;
 use aura_compiler::mir::ProvedChecks;
-use aura_compiler::verify::{OpenRule, Options, SpecLints};
+use aura_compiler::verify::{Level, OpenRule, Options, SpecLints};
 
 use super::DiagnosticFormat;
 
@@ -16,7 +16,8 @@ const KEEP: &str = "--keep-proved-checks";
 
 /// The solver's limit for each check of a build that was not asked to
 /// remove checks. A check that needs longer stays a run-time check, so a
-/// hard query does not hold up the build. The limit counts solver steps,
+/// hard query does not hold up the build. A check that the build's own
+/// verification has proved gets the limit it had there. The limit counts solver steps,
 /// so every machine removes the same checks.
 const DEFAULT_TIMEOUT_MS: u64 = 1_000;
 
@@ -66,9 +67,9 @@ pub(super) fn take_choice_or_exit(args: Vec<String>) -> (Choice, Vec<String>) {
 
 impl Choice {
     /// How to prove the checks a build removes, or `None` when it keeps
-    /// them all. `verified` says whether the build's own verification ran
-    /// and passed. A `debug` build keeps every check.
-    pub(super) fn options(self, verified: bool, debug: bool) -> Option<Options> {
+    /// them all. `verified` is the level the build's own verification
+    /// passed, if it ran. A `debug` build keeps every check.
+    pub(super) fn options(self, verified: Option<Level>, debug: bool) -> Option<Options> {
         let shared = Options {
             cache_dir: super::verify_cache_root(),
             // The build's verification has already reported these.
@@ -80,7 +81,8 @@ impl Choice {
             _ if debug => None,
             Self::Keep => None,
             Self::Remove => Some(shared),
-            Self::Default => verified.then_some(Options {
+            Self::Default => verified.map(|level| Options {
+                passed_level: Some(level),
                 timeout_ms: DEFAULT_TIMEOUT_MS,
                 undecided_limit: Some(DEFAULT_UNDECIDED_LIMIT),
                 engine_without_solver: true,
@@ -191,12 +193,15 @@ mod tests {
 
     #[test]
     fn only_a_verified_release_build_removes_checks_by_default() {
-        assert!(Choice::Default.options(true, false).is_some());
-        assert!(Choice::Default.options(false, false).is_none());
-        assert!(Choice::Remove.options(false, false).is_some());
-        assert!(Choice::Keep.options(true, false).is_none());
+        let options = Choice::Default.options(Some(Level::Contracts), false);
+        assert_eq!(options.unwrap().passed_level, Some(Level::Contracts));
+        assert!(Choice::Default.options(None, false).is_none());
+        assert!(Choice::Remove.options(None, false).is_some());
+        assert!(Choice::Keep
+            .options(Some(Level::Contracts), false)
+            .is_none());
         for choice in [Choice::Default, Choice::Remove, Choice::Keep] {
-            assert!(choice.options(true, true).is_none());
+            assert!(choice.options(Some(Level::Contracts), true).is_none());
         }
     }
 }

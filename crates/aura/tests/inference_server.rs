@@ -155,7 +155,9 @@ fn count(answer: &str, name: &str) -> i64 {
 fn the_server_answers_completions_and_chats() {
     let server = Server::start();
     let greedy = |prompt: &str, more: &str| {
-        format!(r#"{{"prompt":"{prompt}","max_tokens":20,"temperature":0,"ignore_eos":true{more}}}"#)
+        format!(
+            r#"{{"prompt":"{prompt}","max_tokens":20,"temperature":0,"ignore_eos":true{more}}}"#
+        )
     };
 
     // The same text comes back whole, in pieces, and from many at once.
@@ -174,7 +176,10 @@ fn the_server_answers_completions_and_chats() {
         .map(|event| event.strip_prefix("data: ").expect("an event"))
         .collect();
     assert_eq!(events.len(), 22, "{events:?}");
-    let pieces: String = events[..20].iter().map(|event| field(event, "text")).collect();
+    let pieces: String = events[..20]
+        .iter()
+        .map(|event| field(event, "text"))
+        .collect();
     assert_eq!(pieces, whole);
     assert_eq!(field(events[19], "finish_reason"), "length");
     assert_eq!(count(events[20], "prompt_tokens"), 11);
@@ -183,7 +188,13 @@ fn the_server_answers_completions_and_chats() {
 
     // More requests than rows, each long enough to run out of pages.
     let prompts: Vec<String> = (0..12)
-        .map(|k| format!("{}{}", "the same opening for all of them, ".repeat(3), "x".repeat(k)))
+        .map(|k| {
+            format!(
+                "{}{}",
+                "the same opening for all of them, ".repeat(3),
+                "x".repeat(k)
+            )
+        })
         .collect();
     let alone: Vec<String> = prompts
         .iter()
@@ -222,11 +233,36 @@ fn the_server_answers_completions_and_chats() {
     for (path, body, status, reason) in [
         ("/v1/completions", "{", 400, "not a JSON object"),
         ("/v1/completions", "{}", 400, "prompt must be"),
-        ("/v1/completions", r#"{"prompt":""}"#, 400, "prompt is empty"),
-        ("/v1/completions", r#"{"prompt":[999]}"#, 400, "unknown token"),
-        ("/v1/completions", r#"{"prompt":"a","temperature":3}"#, 400, "between"),
-        ("/v1/completions", r#"{"prompt":"a","n":2}"#, 400, "n must be"),
-        ("/v1/chat/completions", r#"{"messages":[]}"#, 400, "messages is empty"),
+        (
+            "/v1/completions",
+            r#"{"prompt":""}"#,
+            400,
+            "prompt is empty",
+        ),
+        (
+            "/v1/completions",
+            r#"{"prompt":[999]}"#,
+            400,
+            "unknown token",
+        ),
+        (
+            "/v1/completions",
+            r#"{"prompt":"a","temperature":3}"#,
+            400,
+            "between",
+        ),
+        (
+            "/v1/completions",
+            r#"{"prompt":"a","n":2}"#,
+            400,
+            "n must be",
+        ),
+        (
+            "/v1/chat/completions",
+            r#"{"messages":[]}"#,
+            400,
+            "messages is empty",
+        ),
         ("/v1/unknown", "{}", 404, "no such address"),
     ] {
         let answer = server.post(path, body);

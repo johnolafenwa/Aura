@@ -388,7 +388,9 @@ fn main() {
                 (false, false) => lower_path_to_mir(Path::new(&input.path)),
                 (false, true) => lower_path_to_mir_with_source_locations(Path::new(&input.path)),
             };
-            let result = if let Some(options) = proved_checks.options(verified.is_some(), debug) {
+            let result = if let Some(options) =
+                proved_checks.options(verified.as_ref().map(|passed| passed.level), debug)
+            {
                 match aura_compiler::lower_path_to_mir_with_proved_checks(
                     Path::new(&input.path),
                     input.from_stdin.then_some(input.source.as_str()),
@@ -6180,7 +6182,7 @@ fn build_freestanding(args: Vec<String>, diagnostics: source_diagnostics::Option
     let program = checked_freestanding_program(&input, diagnostic_format);
     // No verification runs before a freestanding build, so it keeps every
     // check unless asked.
-    let lowered = if let Some(options) = proved_checks.options(false, false) {
+    let lowered = if let Some(options) = proved_checks.options(None, false) {
         aura_compiler::lower_program_to_mir_with_proved_checks(&program, false, &options).map(
             |(mir, removed, open_rules)| {
                 proved_checks.report(removed, diagnostic_format);

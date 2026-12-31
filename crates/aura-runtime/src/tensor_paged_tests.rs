@@ -346,7 +346,10 @@ fn a_paged_operation_rejects_operands_that_do_not_fit() {
     }
     assert!(paged(&[&cache, &good, &table], 0, [2, -1, 2, 3, 7, 4]).is_err());
     let small = zeros(&[6, 2, 4, 64]);
-    assert!(paged(&[&small, &good, &table], 0, sizes).is_err(), "too few pages");
+    assert!(
+        paged(&[&small, &good, &table], 0, sizes).is_err(),
+        "too few pages"
+    );
     // Rows of 16-bit floats and `float32` ones do not mix.
     assert!(paged(&[&cache, &half(&good), &table], 0, sizes).is_err());
     let whole = tensor(int32(&[0; 7 * 2 * 4 * 64], &[7, 2, 4, 64]), cpu);

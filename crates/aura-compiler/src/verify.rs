@@ -704,6 +704,11 @@ pub struct Options {
     /// solver may leave undecided. After that many, only the built-in
     /// engine answers for the function. `None` asks about every check.
     pub undecided_limit: Option<usize>,
+    /// With [`Options::sites_only`], the level this program has already
+    /// passed with the usual limit. The checks that level asks about are
+    /// proved, so they get the usual limit again whatever `timeout_ms` and
+    /// `undecided_limit` say.
+    pub passed_level: Option<Level>,
     /// Ask a second solver about every check the first one proves.
     pub cross_check: bool,
     /// The second solver of a cross-check; the other one of Z3 and cvc5
@@ -782,6 +787,7 @@ impl Default for Options {
             prove_sites: false,
             sites_only: false,
             undecided_limit: None,
+            passed_level: None,
             cross_check: false,
             cross_solver: None,
             engine: EngineMode::from_env(),
@@ -2306,10 +2312,11 @@ pub fn verify_module(
                 let sample = (floats && !options.sites_only)
                     .then(|| Lane::new(&mut sample_solver, &sample_start));
                 // An erased check left open keeps every check of the
-                // program, so a build with a short limit gives it the
-                // usual one.
-                let erased_only = options.sites_only && options.timeout_ms <= QUICK_TIMEOUT_MS;
-                let full_ms = if erased_only {
+                // program, and a check the program's level asks about was
+                // proved before, so a build with a short limit gives both
+                // the usual one.
+                let some_only = options.sites_only && options.timeout_ms <= QUICK_TIMEOUT_MS;
+                let full_ms = if some_only {
                     Options::default().timeout_ms
                 } else {
                     options.timeout_ms
@@ -2326,7 +2333,7 @@ pub fn verify_module(
                     .then_some(Retry {
                         quick_ms: options.timeout_ms.min(QUICK_TIMEOUT_MS),
                         full_ms,
-                        erased_only,
+                        only: some_only.then_some(options.passed_level),
                         start: &full_start,
                     });
                 let solved = solve(
@@ -2340,6 +2347,7 @@ pub fn verify_module(
                     if options.sites_only {
                         Effort::Sites {
                             undecided_limit: options.undecided_limit,
+                            passed: options.passed_level,
                         }
                     } else {
                         Effort::Every
@@ -2690,7 +2698,10 @@ fn cache_key(version: &str, options: &Options, exec: &exec::Exec<'_>) -> String 
     });
     part(&options.timeout_ms.to_string());
     if options.sites_only {
-        part(&format!("sites {:?}", options.undecided_limit));
+        part(&format!(
+            "sites {:?} {:?}",
+            options.undecided_limit, options.passed_level
+        ));
     }
     for decl in &exec.decls {
         part(decl);
@@ -3043,8 +3054,9 @@ struct Retry<'a> {
     quick_ms: u64,
     /// The limit of a check, in milliseconds.
     full_ms: u64,
-    /// Whether only an erased check gets the second attempt.
-    erased_only: bool,
+    /// Whether only an erased check and one that this level asks about get
+    /// the second attempt.
+    only: Option<Option<Level>>,
     /// Starts a fresh solver with the full limit.
     start: &'a dyn Fn() -> std::result::Result<smt::Solver, String>,
 }
@@ -3259,10 +3271,26 @@ enum Effort {
     UntilOpen,
     /// For a build: none for a site that already has an open check, and
     /// only the built-in engine's answer once the solver has left
-    /// `undecided_limit` checks undecided. An erased check is always asked.
+    /// `undecided_limit` checks undecided. An erased check and one that the
+    /// level `passed` asks about are always asked.
     Sites {
         undecided_limit: Option<usize>,
+        passed: Option<Level>,
     },
+}
+
+/// Whether a build asks about `obligation` with the usual limit. An erased
+/// check left open keeps every check of the program. A check that the level
+/// `passed` asks about has a proof, and left in it can cost more than all
+/// the code around it: a loop invariant over a list reads the list each
+/// time round.
+fn needs_answer(obligation: &exec::Obligation, passed: Option<Level>) -> bool {
+    obligation.erased
+        || match passed {
+            Some(Level::Strict) => true,
+            Some(Level::Contracts) => obligation.is_written(),
+            Some(Level::Off) | None => false,
+        }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3337,7 +3365,11 @@ fn solve(
     let mut answered: BTreeMap<(usize, &str, &str, &[usize], bool), usize> = BTreeMap::new();
     let mut undecided = 0usize;
     for (number, obligation) in exec.obligations.iter().enumerate() {
-        let retry = retry.filter(|retry| !retry.erased_only || obligation.erased);
+        let retry = retry.filter(|retry| {
+            retry
+                .only
+                .is_none_or(|passed| needs_answer(obligation, passed))
+        });
         // Once a check is not proved, a caller that needs all of them
         // proved learns nothing from the rest.
         if let (Effort::Sites { .. }, Some(last)) = (effort, number.checked_sub(1)) {
@@ -3474,11 +3506,10 @@ fn solve(
         }
         if let Effort::Sites {
             undecided_limit: Some(limit),
+            passed,
         } = effort
         {
-            // An erased check left open keeps every check of the program, so
-            // it is always asked.
-            if undecided >= limit && !obligation.erased {
+            if undecided >= limit && !needs_answer(obligation, passed) {
                 statuses.push(Status::Unknown);
                 continue;
             }

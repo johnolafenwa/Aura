@@ -11182,6 +11182,13 @@ const GHOST_NUMBERING: usize = 1_000_000_000;
 /// longer literal is built as a list, which takes less code.
 const LITERAL_ITERATION_ELEMENTS: usize = 8;
 
+/// The name the program's own lowering gives the block that `label` names in
+/// the verifier's. `ghost` code splits a block: the part after it is named
+/// after the whole block, with a number that grows from part to part.
+pub(crate) fn program_label(label: &str) -> &str {
+    label.split('@').next().unwrap_or(label)
+}
+
 /// Whether a block holds `ghost` code, whose checks no run performs.
 pub(crate) fn is_ghost_label(label: &str) -> bool {
     label
@@ -13937,10 +13944,7 @@ impl<'a> Lowerer<'a> {
     /// Whether `expr`, a statement, calls a `lemma def`, which only the
     /// verifier reads: outside verification the call is erased. Its
     /// arguments are pure, so nothing is lost.
-    fn erased_lemma_call(&self, expr: &Expr) -> bool {
-        if VERIFICATION.with(std::cell::Cell::get) {
-            return false;
-        }
+    fn calls_lemma(&self, expr: &Expr) -> bool {
         let ExprKind::Call { callee, .. } = &expr.kind else {
             return false;
         };
@@ -15567,7 +15571,15 @@ impl<'a> Lowerer<'a> {
             Stmt::Expr(stmt) if crate::inline_asm::is_asm(&stmt.expr) => {
                 self.lower_inline_asm(&stmt.expr)
             }
-            Stmt::Expr(expr_stmt) if self.erased_lemma_call(&expr_stmt.expr) => true,
+            Stmt::Expr(expr_stmt) if self.calls_lemma(&expr_stmt.expr) => {
+                self.lower_ghost(|this| {
+                    let value_type = this.infer_expr_type(&expr_stmt.expr);
+                    let value =
+                        this.lower_expr_for_owned_value(&expr_stmt.expr, value_type.as_ref());
+                    this.emit(Instruction::Eval { value });
+                });
+                true
+            }
             Stmt::Assert(assert_stmt)
                 if assert_stmt.by.is_some()
                     || assert_stmt.proof_only
@@ -33322,7 +33334,8 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Lowers `ghost` code: erased outside verification, and otherwise in
-    /// blocks of its own, numbered apart.
+    /// blocks of its own, numbered apart. The program's code goes on in a
+    /// block named after the one it left (see [`program_label`]).
     fn lower_ghost(&mut self, lower: impl FnOnce(&mut Self)) {
         if !VERIFICATION.with(std::cell::Cell::get) {
             return;
@@ -33334,10 +33347,18 @@ impl<'a> Lowerer<'a> {
         std::mem::swap(&mut self.block_counter, &mut self.ghost_counters.0);
         std::mem::swap(&mut self.temp_counter, &mut self.ghost_counters.1);
         self.in_ghost = true;
+        let left = self.label(self.current_block);
         let start = self.new_block("ghost");
         self.terminate(Terminator::Goto(self.label(start)));
         self.switch_to(start);
         lower(self);
+        let rest = self.new_block("rest");
+        let number = self.block_counter;
+        self.blocks[rest].label = format!("{}@{number}", program_label(&left));
+        if !self.current_terminated() {
+            self.terminate(Terminator::Goto(self.label(rest)));
+        }
+        self.switch_to(rest);
         self.in_ghost = false;
         std::mem::swap(&mut self.block_counter, &mut self.ghost_counters.0);
         std::mem::swap(&mut self.temp_counter, &mut self.ghost_counters.1);

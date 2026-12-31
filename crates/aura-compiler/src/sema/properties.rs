@@ -1040,7 +1040,11 @@ pub(super) fn map_key_value_types(ty: &Type) -> Option<(&Type, &Type)> {
 pub(crate) fn is_transfer_resource(name: &str) -> bool {
     matches!(
         name,
-        "process.Completed" | "net.UdpDatagram" | "http.Stream" | "net.HttpExchange" | "tensor.Node"
+        "process.Completed"
+            | "net.UdpDatagram"
+            | "http.Stream"
+            | "net.HttpExchange"
+            | "tensor.Node"
     )
 }
 

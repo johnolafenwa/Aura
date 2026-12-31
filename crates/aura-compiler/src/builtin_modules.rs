@@ -8,7 +8,8 @@ use crate::ast::{
 use crate::diag::{Diagnostic, Result, Span};
 use crate::sema::{
     resolve_param_passing, ClassInfo, EnumInfo, EnumPayloadFieldInfo, EnumVariantInfo,
-    FunctionInfo, FunctionParamContract, FunctionSignature, ImportedBinding, ModuleNamespace, ModuleNamespaceData, Type,
+    FunctionInfo, FunctionParamContract, FunctionSignature, ImportedBinding, ModuleNamespace,
+    ModuleNamespaceData, Type,
 };
 
 #[path = "builtin_modules_build.rs"]

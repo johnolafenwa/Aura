@@ -990,7 +990,7 @@ fn proved_change(
         .blocks
         .iter()
         .enumerate()
-        .find(|(_, b)| b.label == source_block.label)?;
+        .find(|(_, b)| b.label == super::program_label(&source_block.label))?;
     if position == crate::verify::ENTRY_INVARIANT_SITE {
         return Some(ProvedChange::Entry(function_index));
     }
@@ -1006,7 +1006,8 @@ fn proved_change(
         }
         let source_branch = only_branch_into(source, &source_block.label)?;
         let target_branch = only_branch_into(target, &target_block.label)?;
-        let same = source.blocks[source_branch].label == target.blocks[target_branch].label
+        let same = super::program_label(&source.blocks[source_branch].label)
+            == target.blocks[target_branch].label
             && format!("{:?}", source.blocks[source_branch].terminator)
                 == format!("{:?}", target.blocks[target_branch].terminator);
         // A union tag test's branch is the proof of the tag that a later
@@ -1028,9 +1029,13 @@ fn proved_change(
             })
             .then_some(ProvedChange::Region(function_index, *region));
     }
-    // The check is the n-th instruction both lowerings emit.
-    let shared = source_block.instructions[..position]
+    // The check is the n-th instruction both lowerings emit. The parts of a
+    // block that `ghost` code splits follow each other in `source`.
+    let shared = source.blocks[..block]
         .iter()
+        .filter(|part| super::program_label(&part.label) == target_block.label)
+        .flat_map(|part| &part.instructions)
+        .chain(&source_block.instructions[..position])
         .filter(|instruction| !debug_only(instruction))
         .count();
     let (target_position, found) = target_block

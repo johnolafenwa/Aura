@@ -92,8 +92,8 @@ pub(crate) use program::INITIALIZER_NAME;
 pub use program::{
     AliasInfo, ClassInfo, ConstantInfo, EnumInfo, EnumPayloadFieldInfo, EnumVariantInfo,
     ExternFunctionInfo, FieldInfo, FunctionInfo, FunctionSignature, ImportedBinding, MethodInfo,
-    ModuleContext, ModuleNamespace, ModuleNamespaceData, OpaqueHandleInfo, Program, TraitImplInfo, TraitImplMethodInfo,
-    TraitInfo, TraitMethodInfo,
+    ModuleContext, ModuleNamespace, ModuleNamespaceData, OpaqueHandleInfo, Program, TraitImplInfo,
+    TraitImplMethodInfo, TraitInfo, TraitMethodInfo,
 };
 mod aliases;
 mod assoc_bounds;
@@ -174,7 +174,6 @@ mod properties;
 pub(crate) use properties::integer_type_bounds;
 #[cfg(test)]
 use properties::is_builtin_copy_named_type;
-pub(crate) use properties::{is_builtin_io_resource_type, is_transfer_resource};
 use properties::{
     array_element_type, is_array_dtype, is_builtin_type, is_float_type, is_integer_type,
     is_numeric_type, is_string_type, map_key_value_types, preserves_qualified_builtin_type_name,
@@ -183,6 +182,7 @@ use properties::{
     type_is_copy_in_context_with_modules, type_reaches_class_through_non_indirect_fields,
     vec_element_type, ArrayDtypeClass, RngCloneSafety, TaskObservationSummary,
 };
+pub(crate) use properties::{is_builtin_io_resource_type, is_transfer_resource};
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};

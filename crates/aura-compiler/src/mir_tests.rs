@@ -5,7 +5,9 @@ use crate::ast::{
 };
 use crate::diag::Span;
 use crate::integer::IntegerValue;
-use crate::sema::{binary_operator_trait, unary_operator_trait, ModuleNamespace, ModuleNamespaceData, TraitBound};
+use crate::sema::{
+    binary_operator_trait, unary_operator_trait, ModuleNamespace, ModuleNamespaceData, TraitBound,
+};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
