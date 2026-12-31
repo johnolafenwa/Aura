@@ -1106,8 +1106,12 @@ fn direct_array_surface_relocates_only_to_dedicated_native_array_kernels() {
 def double(value: int32) -> float64:
     return value.to_float() * 2.0
 
+def is_large(value: int32) -> bool:
+    return value > 2
+
 def main():
     mut values = Array[int32].from_list(values=[1, 2, 3, 4], shape=[2, 2])
+    print(values.map(is_large))
     copied = values.clone()
     values.set(index=[0, 1], value=9)
     values.fill(value=2)

@@ -1,5 +1,4 @@
-use crate::lower_source_to_mir;
-use crate::mir::MirFunction;
+use crate::mir::{lower_source_keeping_calls, MirFunction};
 
 use super::{list_snapshot_regions, ListSnapshotRegion};
 
@@ -124,7 +123,7 @@ def main():
 "#;
 
 fn function(name: &str) -> MirFunction {
-    lower_source_to_mir(SOURCE)
+    lower_source_keeping_calls(SOURCE)
         .expect("the source should lower")
         .functions
         .into_iter()
@@ -239,7 +238,7 @@ fn a_loop_after_another_on_the_list_takes_the_words_it_read() {
 
 #[test]
 fn loops_that_read_views_once_compile_with_their_copies() {
-    let module = lower_source_to_mir(SOURCE).expect("the source should lower");
+    let module = crate::lower_source_to_mir(SOURCE).expect("the source should lower");
     crate::native_backend::without_optimization(|| super::super::emit_host_object(&module))
         .expect("the loops should compile");
 }
@@ -251,7 +250,7 @@ fn loops_inside_and_across_each_other_compile_with_their_copies() {
     // records, first for the scalars alone.
     let source =
         include_str!("../tests/fixtures/run-pass/nested_and_overlapping_loops_read_views_once.au");
-    let module = lower_source_to_mir(source).expect("the source should lower");
+    let module = crate::lower_source_to_mir(source).expect("the source should lower");
     crate::native_backend::without_optimization(|| super::super::emit_host_object(&module))
         .expect("the loops should compile");
     super::super::emit_host_object(&module).expect("the loops should compile optimized");
@@ -265,7 +264,7 @@ fn loops_whose_operations_check_one_access_code_compile_entered_on_it() {
     let source = include_str!(
         "../tests/fixtures/run-pass/loops_enter_their_copies_on_checked_access_codes.au"
     );
-    let module = lower_source_to_mir(source).expect("the source should lower");
+    let module = crate::lower_source_to_mir(source).expect("the source should lower");
     crate::native_backend::without_optimization(|| super::super::emit_host_object(&module))
         .expect("the loops should compile");
     super::super::emit_host_object(&module).expect("the loops should compile optimized");
@@ -291,7 +290,7 @@ fn loops_after_other_loops_compile_taking_their_words() {
     // scalars and an Array, which reads its layout itself.
     let source =
         include_str!("../tests/fixtures/run-pass/sibling_loops_take_the_view_words_once.au");
-    let module = lower_source_to_mir(source).expect("the source should lower");
+    let module = crate::lower_source_to_mir(source).expect("the source should lower");
     crate::native_backend::without_optimization(|| super::super::emit_host_object(&module))
         .expect("the loops should compile");
     super::super::emit_host_object(&module).expect("the loops should compile optimized");
@@ -301,7 +300,7 @@ fn loops_after_other_loops_compile_taking_their_words() {
         found.iter().any(|region| region.carry.is_some()),
         "{found:?}"
     );
-    let module = lower_source_to_mir(ARRAY_SOURCE).expect("the source should lower");
+    let module = crate::lower_source_to_mir(ARRAY_SOURCE).expect("the source should lower");
     super::super::emit_host_object(&module).expect("the Array loops should compile");
 }
 
@@ -356,7 +355,7 @@ def main():
 "#;
 
 fn array_function(name: &str) -> MirFunction {
-    lower_source_to_mir(ARRAY_SOURCE)
+    lower_source_keeping_calls(ARRAY_SOURCE)
         .expect("the source should lower")
         .functions
         .into_iter()
@@ -421,7 +420,7 @@ fn a_loop_with_two_ranks_or_another_member_keeps_reading_the_view() {
 
 #[test]
 fn array_loops_compile_with_their_copies() {
-    let module = lower_source_to_mir(ARRAY_SOURCE).expect("the source should lower");
+    let module = crate::lower_source_to_mir(ARRAY_SOURCE).expect("the source should lower");
     crate::native_backend::without_optimization(|| super::super::emit_host_object(&module))
         .expect("the loops should compile");
     super::super::emit_host_object(&module).expect("the loops should compile optimized");
@@ -555,7 +554,7 @@ fn method_region(name: &str, keeps: bool, exclusive: bool) -> Option<ListSnapsho
 }
 
 fn all_field_regions(name: &str, keeps: bool, exclusive: bool) -> Vec<ListSnapshotRegion> {
-    let function = lower_source_to_mir(FIELD_SOURCE)
+    let function = lower_source_keeping_calls(FIELD_SOURCE)
         .expect("the source should lower")
         .functions
         .into_iter()
@@ -640,7 +639,7 @@ fn a_method_that_keeps_its_receiver_in_its_layout_is_one_region() {
     let total = method_region("Shelf.total", false, true).expect("`total` keeps `self`");
     assert_eq!(total.list, "self");
     assert!(total.entries.is_empty() && total.temps.is_empty() && !total.writes);
-    let function = lower_source_to_mir(FIELD_SOURCE)
+    let function = lower_source_keeping_calls(FIELD_SOURCE)
         .expect("the source should lower")
         .functions
         .into_iter()
@@ -672,7 +671,7 @@ fn keeper_regions(
     std::collections::HashMap<String, std::collections::HashSet<String>>,
     Vec<ListSnapshotRegion>,
 ) {
-    let functions = lower_source_to_mir(KEEPER_SOURCE)
+    let functions = lower_source_keeping_calls(KEEPER_SOURCE)
         .expect("the source should lower")
         .functions;
     let scalar = |place: &str| place == "self.total";
@@ -744,7 +743,7 @@ fn a_loop_may_call_methods_that_keep_their_receiver() {
     }
     // A loop that calls one of the others reads the view again after the
     // call: no copy holds the block that makes it.
-    let functions = lower_source_to_mir(KEEPER_SOURCE)
+    let functions = lower_source_keeping_calls(KEEPER_SOURCE)
         .expect("the source should lower")
         .functions;
     for (name, callee) in [
@@ -776,7 +775,7 @@ fn a_loop_may_call_methods_that_keep_their_receiver() {
 
 #[test]
 fn loops_that_call_methods_keeping_their_receiver_compile_with_their_copies() {
-    let module = lower_source_to_mir(KEEPER_SOURCE).expect("the source should lower");
+    let module = crate::lower_source_to_mir(KEEPER_SOURCE).expect("the source should lower");
     crate::native_backend::without_optimization(|| super::super::emit_host_object(&module))
         .expect("the loops should compile");
     super::super::emit_host_object(&module).expect("the loops should compile optimized");
@@ -787,7 +786,7 @@ fn methods_that_keep_their_receiver_compile_with_their_copies() {
     // A method's copy, one through a field and a list element, and a
     // class that keeps its fields in a map, which has no copy.
     let source = include_str!("../tests/fixtures/run-pass/methods_that_keep_their_receiver.au");
-    let module = lower_source_to_mir(source).expect("the source should lower");
+    let module = crate::lower_source_to_mir(source).expect("the source should lower");
     crate::native_backend::without_optimization(|| super::super::emit_host_object(&module))
         .expect("the methods should compile");
     super::super::emit_host_object(&module).expect("the methods should compile optimized");
@@ -795,7 +794,7 @@ fn methods_that_keep_their_receiver_compile_with_their_copies() {
 
 #[test]
 fn loops_over_field_lists_compile_with_their_copies() {
-    let module = lower_source_to_mir(FIELD_SOURCE).expect("the source should lower");
+    let module = crate::lower_source_to_mir(FIELD_SOURCE).expect("the source should lower");
     crate::native_backend::without_optimization(|| super::super::emit_host_object(&module))
         .expect("the loops should compile");
     super::super::emit_host_object(&module).expect("the loops should compile optimized");
@@ -815,7 +814,7 @@ const LENDING_SOURCE: &str =
     include_str!("../tests/fixtures/run-pass/loops_lend_boxes_of_shared_lists.au");
 
 fn lending_regions(name: &str, lends_box: bool) -> Vec<ListSnapshotRegion> {
-    let function = lower_source_to_mir(LENDING_SOURCE)
+    let function = lower_source_keeping_calls(LENDING_SOURCE)
         .expect("the source should lower")
         .functions
         .into_iter()
@@ -853,7 +852,7 @@ fn a_loan_begun_outside_a_loop_may_write_its_list() {
 
 #[test]
 fn loops_that_lend_boxes_compile_with_their_copies() {
-    let module = lower_source_to_mir(LENDING_SOURCE).expect("the source should lower");
+    let module = crate::lower_source_to_mir(LENDING_SOURCE).expect("the source should lower");
     crate::native_backend::without_optimization(|| super::super::emit_host_object(&module))
         .expect("the loops should compile");
     super::super::emit_host_object(&module).expect("the loops should compile optimized");
