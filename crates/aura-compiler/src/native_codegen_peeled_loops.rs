@@ -203,7 +203,7 @@ fn qualifies(
 
 /// Whether a copy of `instruction` in another block runs as it does: it
 /// keeps nothing but the locals it assigns.
-fn plain_instruction(instruction: &Instruction) -> bool {
+pub(super) fn plain_instruction(instruction: &Instruction) -> bool {
     match instruction {
         Instruction::Safepoint | Instruction::SourceLocation { .. } | Instruction::Eval { .. } => {
             true
@@ -322,10 +322,11 @@ fn root(place: &str) -> &str {
     place.split(['.', '[']).next().unwrap_or(place)
 }
 
-fn peel(function: &mut MirFunction, found: &PeeledLoop) {
-    let header = found.header.as_str();
-    let inside = |label: &str| found.blocks.contains(label);
-    // The temporaries only the loop names.
+/// The temporaries only the blocks `inside` names.
+pub(super) fn own_temporaries(
+    function: &MirFunction,
+    inside: &impl Fn(&str) -> bool,
+) -> HashSet<String> {
     let mut own = HashSet::new();
     for block in function.blocks.iter().filter(|block| inside(&block.label)) {
         let mut mentions = Vec::new();
@@ -359,6 +360,13 @@ fn peel(function: &mut MirFunction, found: &PeeledLoop) {
                 && !terminator_changes(&block.terminator, local)
         });
     }
+    own
+}
+
+fn peel(function: &mut MirFunction, found: &PeeledLoop) {
+    let header = found.header.as_str();
+    let inside = |label: &str| found.blocks.contains(label);
+    let own = own_temporaries(function, &inside);
     let label = |name: &str, pass: usize| format!("{name}#peel{pass}");
     let mut copies = Vec::new();
     for pass in 0..found.passes {
@@ -432,7 +440,7 @@ fn peel(function: &mut MirFunction, found: &PeeledLoop) {
 }
 
 /// Points each block `terminator` jumps to at `to(block)`.
-fn retarget(terminator: &mut Terminator, to: impl Fn(&str) -> String) {
+pub(super) fn retarget(terminator: &mut Terminator, to: impl Fn(&str) -> String) {
     relabel(terminator, |label| *label = to(label));
 }
 
@@ -443,14 +451,15 @@ fn rename_place(place: &mut String, renamed: &HashMap<String, String>) {
     }
 }
 
-fn rename_operand(operand: &mut Operand, renamed: &HashMap<String, String>) {
+pub(super) fn rename_operand(operand: &mut Operand, renamed: &HashMap<String, String>) {
     if let Operand::Place(place) | Operand::MovePlace(place) = operand {
         rename_place(place, renamed);
     }
 }
 
-/// Renames the locals of `instruction`, one [`plain_instruction`] passes.
-fn rename_instruction(instruction: &mut Instruction, renamed: &HashMap<String, String>) {
+/// Renames the locals of `instruction`, one [`plain_instruction`] passes,
+/// a release, or a fact about an index.
+pub(super) fn rename_instruction(instruction: &mut Instruction, renamed: &HashMap<String, String>) {
     match instruction {
         Instruction::Assign { target, value } => {
             rename_place(target, renamed);
@@ -492,6 +501,11 @@ fn rename_instruction(instruction: &mut Instruction, renamed: &HashMap<String, S
             }
         }
         Instruction::Eval { value } => rename_operand(value, renamed),
+        Instruction::Release { place } => rename_place(place, renamed),
+        Instruction::IndexInRange { list, index } => {
+            rename_place(list, renamed);
+            rename_place(index, renamed);
+        }
         _ => {}
     }
 }

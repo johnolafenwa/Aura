@@ -520,8 +520,8 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
                     selector,
                     projection: String::new(),
                     mutable: false,
-                    proved: false,
                     span,
+                    proved: false,
                 });
                 rewritten.extend(nested.instructions);
                 rewritten.push(Instruction::EndLoan {
@@ -572,9 +572,6 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
         let start = index + 1 + usize::from(ended);
         let source = self.selected_list(loan)?;
         let mut rewrite = if is_collection(&ty) {
-            if !self.fields.contains(loan.as_str()) {
-                return None;
-            }
             self.collection_read(instructions, start, target, loan, &source)?
         } else {
             let mut rewrite = self.field_read(instructions, start, target, &source)?;
