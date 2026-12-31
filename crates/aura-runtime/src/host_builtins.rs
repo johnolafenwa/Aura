@@ -508,16 +508,10 @@ pub fn host_control_retry_cancel_if_requested(
 pub fn host_sys_args(args: Vec<Value>, program_args: Option<&[String]>) -> Result<Value> {
     let name = "sys::args";
     host_expect_arity(name, &args, 0)?;
-    Ok(Value::Vec(VecValue {
-        element_type: SharedType::named("str"),
-        elements: program_args
-            .map(<[String]>::to_vec)
-            .unwrap_or_else(host_process_args)
-            .into_iter()
-            .map(Value::string)
-            .collect(),
-        str_view: Default::default(),
-    }))
+    Ok(match program_args {
+        Some(args) => crate::text_methods::string_list(args.iter().map(String::as_str)),
+        None => crate::text_methods::string_list(host_process_args()),
+    })
 }
 
 pub fn host_sys_env(args: Vec<Value>, _program_args: Option<&[String]>) -> Result<Value> {

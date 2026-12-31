@@ -1,0 +1,21 @@
+def walk(n: int64, visits: list[int64], count: int64) -> int64:
+    requires 0 <= n and n <= 10000
+    requires 0 <= count
+    mut rows: list[list[int64]] = []
+    for i in range(n):
+        rows.append(list[int64]())
+        for j in range(i % 4):
+            rows[i].append(10 * i + j)
+    mut total = 0
+    for _ in range(count):
+        for i in visits:
+            for value in rows[i]:
+                total += value
+    return total
+
+
+def main():
+    print(walk(256, [0, -1, 2, 7, -5, 2], 20))
+    print(walk(256, [7, 4], 0))
+    print(walk(4, [1, 2, 3], 2))
+    print(walk(0, [], 10))

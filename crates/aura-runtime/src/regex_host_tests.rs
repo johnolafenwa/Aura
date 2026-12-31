@@ -346,3 +346,301 @@ fn escape_refuses_a_result_over_the_string_limit() {
         host("regex::__aura_escape", vec![Value::string(dots)]).expect_err("over the string limit");
     assert_eq!(error.code.as_str(), "AU4005");
 }
+
+#[test]
+fn projected_matches_reject_invalid_scalar_offsets_before_iteration() {
+    for (start, end) in [(-1, 2), (2, 1), (0, 4)] {
+        let error = super::check_match_offsets(start, end, 3).unwrap_err();
+        assert_eq!(error.code, "AU4009");
+    }
+    super::check_match_offsets(3, 3, 3).unwrap();
+    let positions = call("regex::__aura_matches", &["", "é🚀"]).unwrap();
+    assert_eq!(items(&positions), int_values(&[0, 0, 1, 1, 2, 2]));
+}
+
+#[test]
+fn ascii_character_runs_agree_with_regex_on_every_short_input() {
+    for pattern in [
+        r"\d+",
+        r"[\p{L}_]{2,4}",
+        r"\s",
+        r"(?i:[a-z]+)",
+        r"\W{2,}",
+        r"[,;]\s*",
+        r"(?P<left>x+)([x1]?)",
+        r"[a-z][0-9]{0,2}",
+        r"(?-u:[x0]+)",
+        r".+",
+        r"(?s:.)",
+        r"([a-z]){2}",
+        r"[é-ê]+",
+    ] {
+        let program = compiled(number(pattern)).unwrap();
+        let regex = Regex::new(pattern).unwrap();
+        for code in 0..4096 {
+            let mut input = String::new();
+            let mut n = code;
+            for _ in 0..5 {
+                input.push([',', '1', 'x', 'A', ' ', '\n', ';', '\0'][n & 7]);
+                n >>= 3;
+            }
+            let expected: Vec<_> = regex.find_iter(&input).map(|m| m.range()).collect();
+            let runs = program.runs(&input).unwrap_or_else(|| panic!("{pattern}"));
+            assert_eq!(runs.collect::<Vec<_>>(), expected, "{pattern} on {input:?}");
+        }
+        let ascii: String = (0u8..=127).map(char::from).collect();
+        let expected: Vec<_> = regex.find_iter(&ascii).map(|m| m.range()).collect();
+        assert_eq!(program.runs(&ascii).unwrap().collect::<Vec<_>>(), expected);
+        assert_eq!(program.count_in(&ascii), expected.len());
+        assert!(program.runs("xñx").is_none());
+        assert_eq!(program.count_in("xñx"), regex.find_iter("xñx").count());
+    }
+}
+
+#[test]
+fn ascii_character_runs_decline_empty_lazy_anchored_and_multi_byte_repeats() {
+    for pattern in [
+        r"a*",
+        r"a+?",
+        r"^a",
+        r"\b\w+",
+        r"(xy)+",
+        r"ab+",
+        r"\p{L}*\d+",
+        r".\s*?",
+        r"a|bc",
+    ] {
+        let program = compiled(number(pattern)).unwrap();
+        assert!(program.runs("ab xyy").is_none(), "{pattern}");
+    }
+    for (pattern, input) in [
+        (r"\d+", "123:٤١:"),
+        (r"\w+", "abc☃d"),
+        (r"[,;]\s*", ";  xy,  ;"),
+        (r"\S+", ""),
+        (r"a*", "aba"),
+        (r"[^x]+", "x\nxx;"),
+        (r"\d{2,3}", "1 123456 1"),
+        (r"[a-z][0-9]?", "aba01"),
+    ] {
+        let re = Regex::new(pattern).unwrap();
+        let split = call("regex::__aura_split", &[pattern, input]).unwrap();
+        assert_eq!(texts(&split), re.split(input).collect::<Vec<_>>());
+        let matches = call("regex::__aura_matches", &[pattern, input]).unwrap();
+        let spans: Vec<_> = re
+            .find_iter(input)
+            .flat_map(|m| [m.start(), m.end()])
+            .map(|i| Value::Int(IntegerValue::from_i64(input[..i].chars().count() as i64)))
+            .collect();
+        assert_eq!(items(&matches), spans);
+    }
+}
+
+#[test]
+fn regex_split_lengths_count_scalars_including_empty_pieces() {
+    for (pattern, input) in [
+        (r"[a-z]+", "a1abc45d"),
+        (r"[,;]\s*", "猫☀, a; 🍀"),
+        (r"[,:]+", "a,::,b"),
+        (r",", ",é,,猫,"),
+        (r",", "🚀π"),
+        (r"\d+", ""),
+        (r"", "a🍀"),
+        (r"a*", "abaa"),
+    ] {
+        let split = call("regex::__aura_split", &[pattern, input]).unwrap();
+        let expected = texts(&split)
+            .iter()
+            .map(|part| Value::Int(IntegerValue::from_i64(part.chars().count() as i64)))
+            .collect::<Vec<_>>();
+        let lengths = call("regex::__aura_split_lengths", &[pattern, input]).unwrap();
+        assert!(!expected.is_empty());
+        assert_eq!(items(&lengths), expected, "{pattern:?} on {input:?}");
+    }
+}
+
+#[test]
+fn captures_of_separated_runs_agree_with_regex() {
+    for pattern in [
+        r"(?P<key>[a-z]+)=(\d+)",
+        r"([a-z]+)@([a-z]+)\.example",
+        r"(?P<word>\w+)@(\w+)",
+        r"(x+)=(a+)",
+        r"([ab]+)::([xy]+)::([01]+)!",
+        r"([ab]{2,})=\d+:(\w+)",
+        r"(?i:(\p{L}+))=(\d+)",
+        r"(?-u:([ab]+)=([0-9]+))",
+    ] {
+        let program = compiled(number(pattern)).unwrap();
+        let regex = Regex::new(pattern).unwrap();
+        let check = |text: &str| {
+            let mut ranges = program
+                .capture_runs(text)
+                .unwrap_or_else(|| panic!("{pattern}"));
+            for groups in regex.captures_iter(text) {
+                let found = ranges
+                    .next()
+                    .unwrap_or_else(|| panic!("{pattern} on {text:?}"));
+                assert_eq!(found.range(), groups.get(0).unwrap().range());
+                assert_eq!(found.len(), groups.len());
+                for i in 0..=groups.len() {
+                    assert_eq!(
+                        found.get(i),
+                        groups.get(i).map(|m| m.as_str()),
+                        "{pattern} on {text:?}"
+                    );
+                }
+            }
+            assert!(ranges.next().is_none(), "{pattern} on {text:?}");
+        };
+        for text in [
+            "",
+            "@",
+            "ab=12:xy a=4 ab=42:y2 ab=1234:0",
+            "a@b@c d@e",
+            "a@b@c.examplef@g.example x@aa.bad",
+            "ab::y::10!bbb::xy::0!",
+            "B=1 a=2 b=33",
+            "x=axa=axxx=aa",
+            "x=11:a xxx=11:zz",
+        ] {
+            check(text);
+        }
+        for mut n in 0..4096 {
+            let text: String = (0..6)
+                .map(|_| {
+                    let c = ['x', 'a', '=', '1'][n & 3];
+                    n >>= 2;
+                    c
+                })
+                .collect();
+            check(&text);
+        }
+        assert!(program.capture_runs("abc=１２").is_none());
+    }
+}
+
+#[test]
+fn capture_runs_fall_back_on_ambiguous_boundaries_empty_and_nested_groups() {
+    for pattern in [
+        r"(a*)=(a+)",
+        r"(a+?)=(x+)",
+        r"(a+)=(x*)",
+        r"^(a+)=(x+)",
+        r"([a=]+)=(x+)",
+        r"(a+)=([a=]+)!",
+        r"(a+)=(x+)x",
+        r"((a)+)=(x+)",
+        r"(a)+(x+)",
+        r"(a){2,}=(x+)",
+        r"(a{1,3})=(b+)",
+        r"([a-z]+)=(\w+)\b",
+        r"(a+)(x+)",
+        r"(a+)=(b+)|(x+)=(x+)",
+        r"(a+)=(b+)(?:=x)?",
+        r"(a+)=(x+)=(a+)=(x+)=(a+)=(x+)=(a+)=(x+)=(a+)",
+    ] {
+        let program = compiled(number(pattern)).unwrap();
+        assert!(program.capture_runs("aaa=xaa").is_none(), "{pattern}");
+    }
+}
+
+#[test]
+fn separated_runs_keep_the_same_capture_values_replacements_and_limits() {
+    let pattern = r"(?P<first>[a-z]+)@([a-z]+)\.example";
+    let regex = Regex::new(pattern).unwrap();
+    let id = number(pattern);
+    let program = compiled(id).unwrap();
+    let text = "ab@c.example z@k@w.examplea@b.example";
+    let groups =
+        evaluate_regex_builtin("regex::__aura_captures", id, text, RegexArgument::None).unwrap();
+    let expected: Vec<_> = ["ab@c.example", "ab", "c", "y", "y", "y"]
+        .into_iter()
+        .map(Value::string)
+        .collect();
+    assert_eq!(items(&groups), expected);
+    for text in [text, "abc", "x@b.exampleéa@y.example"] {
+        for replacement in [
+            "$0/$1/$2",
+            "${first} $$ $2x $first",
+            "$2/$1",
+            "${+1}$",
+            "",
+            "$99$",
+            "λ",
+        ] {
+            assert_eq!(
+                bounded_replace(&program, text, replacement, true).unwrap(),
+                regex.replace_all(text, replacement)
+            );
+            assert_eq!(
+                bounded_replace(&program, text, replacement, false).unwrap(),
+                regex.replace(text, replacement)
+            );
+        }
+    }
+    crate::builtin_limit::with_allowance(256, || {
+        assert!(program.capture_runs(text).is_none());
+        Ok(())
+    })
+    .unwrap();
+    assert!(program.capture_runs(text).is_some());
+}
+
+#[test]
+fn replacement_lengths_match_expansion_and_enforce_the_byte_limit() {
+    for (pattern, text) in [
+        (
+            r"(?P<a>[a-z]+)@([a-z]+)\.example",
+            "甲 a@b.example c@de.example π",
+        ),
+        (r"(?P<a>\w+)(?:/(\w+))?", "猫/☀ x/🍀 é𐐀 z/β"),
+        (r"x*", "a🙂xe\u{301}"),
+        ("", ""),
+        ("absent", "🙂🚩"),
+    ] {
+        let id = number(pattern);
+        let regex = Regex::new(pattern).unwrap();
+        for replacement in ["", "$0", "${a}$$$2!", "$2/$1", "$", "$nope", "𝄞${0}é"] {
+            for all in [false, true] {
+                let expected = if all {
+                    regex.replace_all(text, replacement)
+                } else {
+                    regex.replace(text, replacement)
+                };
+                assert_eq!(
+                    regex_replacement_length(id, text, replacement, all).unwrap(),
+                    expected.chars().count() as i64,
+                    "{pattern:?} {text:?} {replacement:?} {all}"
+                );
+            }
+        }
+    }
+
+    let block = "🚩".repeat(1024);
+    let exact = "x".repeat(MAX_STRING_BYTES / block.len());
+    let pattern = number("x");
+    assert_eq!(
+        regex_replacement_length(pattern, &exact, &block, true).unwrap(),
+        (MAX_STRING_BYTES / 4) as i64
+    );
+    let error = regex_replacement_length(pattern, &(exact + "a"), &block, true).unwrap_err();
+    assert_eq!(error, replacement_too_long());
+    assert!(regex_replacement_length(-1, "bad", "", false).is_err());
+}
+
+#[test]
+fn regex_text_lists_keep_their_payloads_without_value_tags() {
+    for operation in [
+        "regex::__aura_find_all",
+        "regex::__aura_split",
+        "regex::__aura_captures",
+    ] {
+        for text in ["foo:a", "", "🚩a🍀ab"] {
+            let Value::Vec(list) = call(operation, &["(a)(b)?", text]).unwrap() else {
+                panic!("expected a string list");
+            };
+            assert!(matches!(list.elements, ListElements::Texts(_)));
+        }
+    }
+}

@@ -27,6 +27,7 @@
     "check:cross-language": "python3 scripts/bench-cross-language.py --check",
     "check:build-times": "python3 scripts/bench-compile-time.py --check --repetitions 3",
     "check:rust-suite": "python3 scripts/bench-rust-suite.py --check",
+    "check:rust-suite-sample": "python3 scripts/bench-rust-suite.py --sample --repetitions 5",
     "check:operation-probes": "python3 scripts/bench-operation-probes.py --check",
     "test:bench-scalable-runtime": "python3 -m unittest scripts/test_bench_scalable_runtime.py",
     "test:bench-numeric-arrays": "python3 -m unittest scripts/test_bench_numeric_arrays.py",
@@ -75,7 +76,7 @@
     "vitepress": "2.0.0-alpha.17"
   },
   "overrides": {
-    "glob": "^14.0.3",
+    "glob": "^15.0.4",
     "minimatch": "^11.0.3",
     "picomatch": "4.0.7"
   }

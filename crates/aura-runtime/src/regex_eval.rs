@@ -51,7 +51,7 @@ pub(super) fn text(number: i64) -> Result<Arc<str>> {
     })
 }
 
-fn compile_local(pattern: &str, table_bytes: usize) -> std::result::Result<Rc<Regex>, String> {
+fn compile_local(pattern: &str, table_bytes: usize) -> std::result::Result<Rc<Program>, String> {
     let available = crate::builtin_limit::allowance()
         .unwrap_or(0)
         .saturating_sub(table_bytes);
@@ -59,7 +59,7 @@ fn compile_local(pattern: &str, table_bytes: usize) -> std::result::Result<Rc<Re
         .size_limit(available.saturating_mul(3) / 4)
         .dfa_size_limit(available / 4)
         .build()
-        .map(Rc::new)
+        .map(|regex| Rc::new(Program::new(regex)))
         .map_err(|error| {
             if matches!(error, regex::Error::CompiledTooBig(_)) {
                 crate::builtin_limit::fits(u64::MAX);
@@ -68,7 +68,7 @@ fn compile_local(pattern: &str, table_bytes: usize) -> std::result::Result<Rc<Re
         })
 }
 
-pub(super) fn compiled(number: i64) -> Result<Rc<Regex>> {
+pub(super) fn compiled(number: i64) -> Result<Rc<Program>> {
     let pattern = text(number)?;
     LOCAL
         .with(|table| compile_local(&pattern, table.borrow().bytes))
@@ -84,7 +84,10 @@ pub(super) fn bound_search(
     let length = text.len() as u64;
     let bytes = match name {
         "regex::__aura_find" => regex.find(text).map_or(0, |m| m.len() as u64 + 32),
-        "regex::__aura_find_all" | "regex::__aura_matches" | "regex::__aura_split" => {
+        "regex::__aura_find_all"
+        | "regex::__aura_matches"
+        | "regex::__aura_split"
+        | "regex::__aura_split_lengths" => {
             let count = regex.find_iter(text).count() as u64;
             length.saturating_add((count + 1).saturating_mul(32))
         }

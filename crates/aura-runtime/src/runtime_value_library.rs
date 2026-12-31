@@ -133,6 +133,7 @@ pub fn start_library_workers() -> std::result::Result<(), Diagnostic> {
                 Box::new(|| Ok(Value::Unit)),
                 None,
                 LightweightWorkerFaults::default(),
+                false,
             );
         })
         .map_err(|error| {

@@ -1,0 +1,15 @@
+def square(x: int64) -> int64:
+    requires 0 <= x and x < 1000
+    ensures result == x * x
+    ensures 0 <= result and result <= 1_000_000
+    return x * x
+
+
+def even_squares(limit: int64) -> int64:
+    requires 0 <= limit and limit <= 1000
+    ensures 0 <= result and result <= limit * 1_000_000
+    return sum(square(i) for i in range(limit) if i % 2 == 0)
+
+
+def main():
+    print(even_squares(10))

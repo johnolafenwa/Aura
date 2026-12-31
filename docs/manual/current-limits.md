@@ -203,12 +203,12 @@ time. [Freestanding Builds](/manual/freestanding)
 
 - The interpreter and native backend preempt a task at its next runtime scheduling check after a 5 ms slice. A long loop body, straight-line computation or unmarked foreign call can delay that check. Cancellation requires a separate check.
 - An idle worker can schedule a preempted task. Its stack stays on its original operating system thread. Tasks sharing that thread run one at a time.
-- `AURA_WORKERS` defaults to host parallelism. Set an integer from 1 through 4096 to override it. Invalid values fail before execution with `AU4006`.
+- Native executables with no reachable task start default to one worker. Otherwise `AURA_WORKERS` defaults to host parallelism. Set an integer from 1 through 4096 to override it. Invalid values fail before execution with `AU4006`.
 - Execution order and parallel speedup are unspecified. Aura exposes no worker identity, affinity controls or detached tasks. See [Workers And Scheduling](/manual/concurrency#workers-and-scheduling).
 
 #### Aura 0.19 Scheduling
 
-- Aura task code runs on pinned cooperative scheduler workers. The default count is the available parallelism reported by the host. The `AURA_WORKERS=<positive integer>` override selects an explicit count.
+- Aura task code runs on pinned cooperative scheduler workers.
 - A task keeps the worker that first runs it for its lifetime. Idle workers steal only children that have not started; a started task's coroutine stack never migrates, so a worker that took several long tasks cannot hand one off later.
 - A positive `AURA_WORKERS` value may exceed the host's available-core count. Empty, zero, signed, whitespace-padded, nonnumeric, and overflowing values are rejected before execution with `AU4006` and ``invalid AURA_WORKERS value `<raw>`: expected a positive integer``.
 - Scheduling is cooperative, not preemptive. The compiler checks every loop backedge and the entry of every function on a call cycle, and eventually yields from a tight loop or deep recursion, but only to runnable work assigned to that task's worker.

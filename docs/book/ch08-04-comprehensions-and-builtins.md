@@ -139,8 +139,9 @@ names` or `for name in own names` inside the brackets is a syntax error
 ### Something comprehensions don't do
 
 Drop the brackets inside a function call, as in `sum(s * 2 for s in
-scores)`, and you get a *generator expression* instead. It produces values one
-at a time rather than building a list first:
+scores)`, and you get a *generator expression*. Here the compiler doubles
+each score and adds it to the total in one pass. The original list stays
+available for the next line.
 
 ```aura
 @trusted("two small scores, so doubling and summing them cannot overflow")
@@ -156,9 +157,36 @@ $ aura run src/main.au
 true
 ```
 
-`any` stops as soon as it finds a score above 90. A generator expression takes
-one `for` clause; for anything more involved, write a generator function with
+`any` stops as soon as it finds a score above 90. A generator expression
+takes one `for` clause. For nested loops, write a generator function with
 `yield`. [Chapter 10](/book/ch10-04-iterators-and-generators) covers both.
+
+A range can give the compiler enough information to prove the sum fits in
+an integer. Let's add the squares of the even numbers below a limit.
+
+*Filename: examples/collections/filtered_sum.au*
+
+<<< ../../examples/collections/filtered_sum.au{aura}
+
+```console
+$ aura run examples/collections/filtered_sum.au
+120
+```
+
+The range starts at zero and stops before `limit`. Since `limit` is at
+most 1,000, every call to `square` meets its precondition. Each square
+is at most 1,000,000. The filter can only reduce the number of terms.
+That gives us the upper bound in `ensures`.
+
+Aura checks this generator as a loop. It can follow the range into
+`square` because the helper returns a single arithmetic expression of
+its argument. Run `aura verify --strict examples/collections/filtered_sum.au`
+to check both functions.
+
+For a sum such as `sum(i * i for i in range(limit) if i % 2 == 0)`,
+a native build can use a formula once Aura proves the arithmetic safe.
+You can write the same calculation as a loop with an invariant.
+Both forms keep any checks Aura still needs at run time.
 
 ## Reducing a collection to one value
 

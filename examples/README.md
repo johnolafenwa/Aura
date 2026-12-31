@@ -72,6 +72,7 @@ reports timing per invocation.
 | `span_views.au` | `Span[T]` slice views: a range passed to a `Span[T]` parameter, a whole list coerced to a span, a mutable span sorted and written in place, a `mut Span[T]` parameter, a returned range view, and membership | `18`, `27`, `3`, `[1, 5, 7]`, `[4, 9, 1, 5, 7]`, `[40, 90, 1, 5, 7]`, `[90, 1, 5]`, `true` |
 | `list_basics.au` | List literals, indexed reads, `list[T]` methods, and indexed mutation through `set(...)` | `3`, `1`, `2`, `2`, `20`, `1`, `99`, `false` |
 | `list_iteration.au` | Empty-list construction with `list[T]()`, `extend(...)`, explicit `list[T]` annotations, bare shared iteration, and consuming `own` iteration | `Ada`, `Grace`, `2`, `4`, `5`, `2` |
+| `filtered_sum.au` | A filtered generator that proves a helper's precondition and bounds the sum | `120` |
 | `lazy_pipelines.au` | Generator expressions, lazy iterator adapters, tuple sort keys, a `compare` sort, and an f-string width chosen at run time | `17`, `[0, 9, 36]`, `[fig, pear, kiwi, banana]` |
 | `list_polish.au` | Negative direct and method indexes, cloned reads of non-copy values, `mut` iteration, cast-free `list.len()` with `range(...)`, `insert(...)`, `swap(...)`, `reverse()`, `extend(...)`, `clear()`, and list equality | `Ada`, `Grace`, `true`, `4`, `1`, `14`, `13`, `12`, `11`, `true`, `100`, `true`, `true` |
 | `list_algorithms.au` | Eager shared `map` and `filter`, stable natural sorting of numbers and `str`, stable key sorting that calls the key once per element, and source retention | `[6, 2, 4, 8]`, `[2, 4]`, `[1, 2, 3, 4]`, `[4, 3, 2, 1]`, `second`, `first`, `third`, `[Apple, fig, pear]`, `[3, 1, 2, 4]` |
@@ -299,6 +300,8 @@ package authorization.
 | `local_path_dependencies/app/` | `Aura.toml`, `src/`, a sibling path dependency, and a package-local helper module | `12` |
 | `workspace/app/` | A workspace-root `Aura.toml`, member packages, and a sibling path dependency resolved through the member package manifest | `8` |
 | `test_coverage/` | A test suite that covers both outcomes of a function in an imported package module | `2 passed; 0 failed` and file coverage totals |
+| `inflate/` | A gzip and zip decompressor proved never to crash or read out of bounds on any input ([what the proof covers](../docs/manual/proved-decompressor.md)) | the files it unpacks |
+| `inflate_check/` | Compares `inflate` with the library's `gzip` on seeded, mostly damaged input | `2000 rounds agree, 435 streams were whole` for `7 2000` |
 | `ffi_getpid/` | Selects the Windows `_getpid` or Unix `getpid` C function | `true` on both backends |
 | `ffi_blocking/` | Checks a path through a blocking C call | `true` on both backends |
 | `sqlite_notes/` | A binding of the system SQLite library: `[ffi] libraries`, `cstr` text, `mut Handle \| None` out-parameters, a row callback, and opaque handles with `drop` functions | three row ids, two notes, a row report, an SQLite error message, and `0` bytes still allocated |
@@ -311,6 +314,13 @@ Run commands:
 - `workspace/app/`:
   `cargo run -p aura -- run examples/packages/workspace/app/src/main.au`
 - `test_coverage/`: Run `aura test --coverage` from the example package root.
+- `inflate/`, with a gzip file of your own:
+  `cargo run -p aura -- run examples/packages/inflate/src/main.au -- file.gz output`.
+  `aura test` in the package runs its tests, which take a few minutes with a
+  debug build of the compiler.
+- `inflate_check/`, built first because the interpreter is slow at this:
+  `aura build -o inflate_check examples/packages/inflate_check/src/main.au`,
+  then `./inflate_check 7 2000`.
 - `ffi_getpid/` through both backends:
   - `cargo run -p aura -- run --backend mir examples/packages/ffi_getpid/src/main.au`
   - `cargo run -p aura -- run --backend direct examples/packages/ffi_getpid/src/main.au`
@@ -334,6 +344,12 @@ compiler, CLI, and language-server regression tests cover them instead.
 | File | Shows | Prints |
 | --- | --- | --- |
 | `try_result.au` | `try expr` over `Result[T, E]` with propagated errors | `6`, `division by zero` |
+
+### `proofs/`
+
+| File | Shows | Prints |
+| --- | --- | --- |
+| `payments_ledger.au` | A ledger whose `pay` is proved never to create or lose money and never to take an account below its limit. Uses class invariants, a recursive `spec def`, and a `lemma def` proved by induction. Check it with `aura verify --strict examples/proofs/payments_ledger.au`. | `true`, `true`, `false`, `[37500, -5000, 37500]`, `70000` |
 
 ### `resources/`
 
@@ -497,6 +513,7 @@ cargo run -p aura -- run examples/basics/numbers.au
 cargo run -p aura -- run examples/basics/pass_keyword.au
 cargo run -p aura -- run examples/collections/list_basics.au
 cargo run -p aura -- run examples/collections/list_iteration.au
+cargo run -p aura -- run examples/collections/filtered_sum.au
 cargo run -p aura -- run examples/collections/list_polish.au
 cargo run -p aura -- run examples/collections/slices.au
 cargo run -p aura -- run examples/collections/span_views.au

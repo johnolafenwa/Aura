@@ -1,0 +1,21 @@
+def exercise(n: int64) -> int64:
+    requires n >= 1
+    requires n <= 2000
+    mut stack: list[int64] = []
+    mut total = 0
+    for i in range(n):
+        stack.append(i)
+        if i % 2 == 0:
+            top = stack[-1]
+            stack.append(top + 7)
+            total += stack.pop()
+    while not stack.is_empty():
+        total += stack.pop()
+    stack.append(42)
+    return total + stack.pop()
+
+
+def main():
+    print(exercise(1))
+    print(exercise(9))
+    print(exercise(2000))

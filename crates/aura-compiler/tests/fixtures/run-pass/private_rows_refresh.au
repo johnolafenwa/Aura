@@ -1,0 +1,25 @@
+copy class Point:
+    x: int64
+    y: int64
+
+
+def report(n: int64):
+    mut rows: list[list[Point]] = []
+    mut total = 0
+    for i in range(n):
+        invariant rows.len() == i
+        rows.append(list[Point]())
+        rows[i].append(Point(x=i, y=1))
+        for point in rows[i]:
+            total = total % 1000000 + point.x % 1000000
+        rows[0].append(Point(x=i, y=2))
+        for point in rows[0]:
+            total = total % 1000000 + point.y % 1000000
+        for point in rows[-1]:
+            total = total % 1000000 + point.x % 1000000
+    print(total)
+
+
+def main():
+    report(1)
+    report(100)

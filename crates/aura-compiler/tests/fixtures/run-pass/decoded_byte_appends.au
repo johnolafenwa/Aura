@@ -1,0 +1,18 @@
+def read_token(data: list[uint8], start: int64, end: int64) -> str:
+    match own str.from_bytes(data[start:end]):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            return "invalid"
+
+
+def main():
+    mut data = "héllo".to_bytes()
+    mut tokens: list[str] = []
+    tokens.append(read_token(data, 0, 3))
+    tokens.append(read_token(data, 0, 2))
+    tokens.append(read_token(data, 2, 2))
+    tokens.append(read_token(data, -3, 6))
+    data[0] = 87
+    tokens.append(read_token(data, 0, 1))
+    print("|".join(tokens))

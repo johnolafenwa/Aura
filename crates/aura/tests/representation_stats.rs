@@ -831,6 +831,40 @@ def main() -> None:
 }
 
 #[test]
+fn short_counter_keys_need_no_temporary_boxes_per_call() {
+    let sample = |n: i64| {
+        let source = format!(
+            r#"def tally(counts: mut dict[str, int64], key: own str):
+    match mut counts.lookup(key):
+        case Lookup.Found(value):
+            value += 1
+        case Lookup.Missing:
+            counts[key] = 1
+
+def repeat(left: own str, right: own str):
+    mut counts: dict[str, int64] = {{}}
+    for _ in range({n}):
+        tally(counts, left.clone())
+        tally(counts, left + right)
+        tally(counts, left + "/" + right)
+    print(counts.values())
+
+def main():
+    repeat("red", "é")
+"#
+        );
+        let (output, stats) = run_with_stats("repr-counter-keys", &source, "direct");
+        assert_eq!(output, format!("[{n}, {n}, {n}]\n"));
+        assert_eq!(stats.freed_boxes, stats.opaque_boxes);
+        stats
+    };
+    let short = sample(2);
+    let long = sample(200);
+    assert_eq!(long.opaque_boxes, short.opaque_boxes);
+    assert_eq!(long.clones, short.clones);
+}
+
+#[test]
 fn small_bigint_arithmetic_keeps_the_loop_accumulator_inline() {
     let sample = |count: u64| {
         let source = format!(
@@ -847,4 +881,330 @@ fn small_bigint_arithmetic_keeps_the_loop_accumulator_inline() {
         "additional small additions allocate no boxes"
     );
     assert_eq!(long.union_payload_boxes, short.union_payload_boxes);
+}
+
+#[test]
+fn frozen_children_are_released_without_expanding_the_tree() {
+    let source = r#"enum Tree:
+    Leaf
+    Fork(a: indirect Tree, b: indirect Tree)
+
+def make(depth: int64) -> Tree:
+    if depth == 0:
+        return Tree.Leaf
+    return Tree.Fork(a=make(depth - 1), b=make(depth - 1))
+
+def size(t: Tree) -> int64:
+    match t:
+        case Tree.Leaf:
+            return 1
+        case Tree.Fork(a, b):
+            return 1 + size(a) + size(b)
+
+def main():
+    print(size(make(8)))
+"#;
+    let (_, direct) = assert_both_backends("repr-frozen-tree", source, "511\n");
+    assert_eq!(direct.opaque_boxes, direct.freed_boxes, "{direct:?}");
+    assert!(direct.opaque_boxes < 32, "{direct:?}");
+}
+
+#[test]
+fn repeated_text_variants_copy_only_when_necessary() {
+    let source = r#"enum Cell:
+    Word(value: str)
+    Number(value: int64)
+
+def key(cell: Cell) -> str:
+    match cell:
+        case Cell.Word(value):
+            return value.clone()
+        case Cell.Number(value):
+            return f"{value}"
+
+def main():
+    mut cells: list[Cell] = []
+    for _ in range(6):
+        cells.append(Cell.Word(value="héllo"))
+    mut total = 0
+    for _ in range(100):
+        total += key(cells[5]).byte_len()
+    print(total)
+"#;
+    let (_, direct) = assert_both_backends("repr-shared-word", source, "600\n");
+    assert_eq!(direct.opaque_boxes, direct.freed_boxes, "{direct:?}");
+    assert!(direct.opaque_boxes < 32, "{direct:?}");
+}
+
+#[test]
+fn repeated_text_payload_as_a_dictionary_key_needs_no_box_per_lookup() {
+    let source = r#"enum Cell:
+    Word(value: str)
+    Number(value: int64)
+
+
+def main():
+    mut cells: list[Cell] = []
+    for _ in range(8):
+        cells.append(Cell.Word(value="héllo"))
+    mut weights: dict[str, int64] = {"héllo": 4}
+    mut total = 0
+    for i in range(128):
+        mut name = ""
+        match cells[7]:
+            case Cell.Word(s):
+                name = s.clone()
+            case Cell.Number(n):
+                name = f"{n}"
+        match weights.get(name):
+            case Lookup.Found(found):
+                total += found
+            case Lookup.Missing:
+                weights[name.clone()] = i
+    print(total)
+"#;
+    let (_, direct) = assert_both_backends("repr-shared-key", source, "512\n");
+    assert_eq!(direct.opaque_boxes, direct.freed_boxes, "{direct:?}");
+    assert!(direct.opaque_boxes < 32, "{direct:?}");
+}
+
+#[test]
+fn borrowed_dictionary_fields_can_be_read_by_an_independent_mutable_receiver() {
+    let source = r#"
+class Cursor:
+    keys: list[str]
+    index: int64
+
+    def read(mut self, values: dict[str, int64]) -> int64:
+        key = self.keys[self.index].clone()
+        self.index += 1
+        return values[key]
+
+
+class Scores:
+    values: dict[str, int64]
+
+    def total(self, count: int64) -> int64:
+        requires count >= 0 and count <= 100
+        mut cursor = Cursor(keys=["a", "b"], index=0)
+        mut score = 0
+        for _ in range(count):
+            cursor.index = 0
+            score += cursor.read(self.values)
+            score += cursor.read(self.values)
+        return score
+
+
+def main() -> int32:
+    scores = Scores(values={"a": 31, "b": -7})
+    print(scores.total(80))
+    return 0
+"#;
+    let (_, direct) = assert_both_backends("repr-method-field-reads", source, "1920\n");
+    assert_eq!(direct.cloned_elements, 0, "copied the scores during a read");
+    // At most one key per read, plus the fixed setup.
+    assert!(direct.opaque_boxes <= 175, "{} boxes", direct.opaque_boxes);
+}
+
+#[test]
+fn unchanged_word_copies_need_no_boxes_along_unedited_paths() {
+    let source = include_str!("../../aura-compiler/tests/fixtures/run-pass/edited_words.au");
+    let sample = |n: i64| {
+        let mut source = source
+            .split("def main")
+            .next()
+            .unwrap()
+            .replace("i % 3 == 0", "i == 0")
+            .replace("i % 5 == 0", "i == 1")
+            .replace("i % 2 == 1", "i == 2");
+        source.push_str(&format!(
+            "def main():\n    print(select_words({n}).len())\n"
+        ));
+        let (out, stats) = run_with_stats("repr-edited-words", &source, "direct");
+        assert_eq!(out, format!("{n}\n"));
+        assert_eq!(stats.freed_boxes, stats.opaque_boxes);
+        stats
+    };
+    let short = sample(4);
+    let long = sample(400);
+    assert_eq!(long.opaque_boxes, short.opaque_boxes);
+    // The destination list still copies each string into its own
+    // storage. Only the temporary box goes away.
+    assert_eq!((short.clones, long.clones), (4, 400));
+}
+
+#[test]
+fn json_preorder_visits_use_constant_boxes_on_a_parsed_document() {
+    let fixture = include_str!("../../aura-compiler/tests/fixtures/run-pass/json_preorder.au");
+    let sample = |n: usize| {
+        let mut source = fixture.split("def main").next().unwrap().to_owned();
+        let item = r#"{\"k\":[0,\"é\",true,null]}"#;
+        let text = vec![item; n].join(",");
+        source.push_str(&format!("def main():\n    report(\"[{text}]\")\n"));
+        let (out, stats) = run_with_stats("repr-json-preorder", &source, "direct");
+        assert_eq!(out, format!("0 {} {} {}\n", 2 * n, 2 * n + 1, 11 * n));
+        assert_eq!(stats.freed_boxes, stats.opaque_boxes);
+        stats.opaque_boxes
+    };
+    assert_eq!(sample(120), sample(2));
+}
+
+#[test]
+fn length_only_regex_replacement_keeps_no_string_box_per_call() {
+    let measure = |n: i64| {
+        let source = format!(
+            r#"import regex
+
+def main():
+    match regex.compile(r"([a-z]+)=([0-9]+)"):
+        case Result.Ok(pattern):
+            mut total = 0
+            for _ in range({n}):
+                result = pattern.replace_all("a=10 b=2", "$2☀$1")
+                total += result.len()
+            print(total)
+        case Result.Err(regex.Error.Invalid(message)):
+            print(message)
+"#
+        );
+        let (out, stats) = run_with_stats("repr-regex-length", &source, "direct");
+        assert_eq!(out, format!("{}\n", 8 * n));
+        assert_eq!(stats.freed_boxes, stats.opaque_boxes);
+        stats.opaque_boxes
+    };
+    assert_eq!(measure(100), measure(10));
+}
+
+#[test]
+fn private_format_suffix_needs_only_the_prefix_and_final_result() {
+    let sample = |n: usize| {
+        let source = format!(
+            r#"def main():
+    mut size: int64 = 0
+    for i in range({n}):
+        line = f"{{i}} of {{{n}}}: " + f"{{i}} / {{i}}."
+        size += line.byte_len()
+    print(size)
+"#
+        );
+        let expected: usize = (0..n)
+            .map(|i| format!("{i} of {n}: {i} / {i}.").len())
+            .sum();
+        let (out, stats) = run_with_stats("repr-format-suffix", &source, "direct");
+        assert_eq!(out, format!("{expected}\n"));
+        assert_eq!(stats.freed_boxes, stats.opaque_boxes);
+        stats.opaque_boxes
+    };
+    assert!(sample(100) <= sample(10) + 2 * 90);
+}
+
+#[test]
+fn a_replacement_helper_can_append_without_a_box_per_part() {
+    let sample = |n: usize| {
+        let source = format!(
+            r#"def escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;")
+
+def write(out: mut list[str], text: str):
+    out.append(escape(text))
+
+def render(text: str) -> str:
+    mut parts: list[str] = []
+    for _ in range({n}):
+        write(parts, text)
+    return "-".join(parts)
+
+def main():
+    print(render("β<&"))
+"#
+        );
+        let (out, stats) = run_with_stats("repr-replacement-join", &source, "direct");
+        assert_eq!(out, format!("{}\n", vec!["β&lt;&amp;"; n].join("-")));
+        assert_eq!(stats.freed_boxes, stats.opaque_boxes);
+        stats.opaque_boxes
+    };
+    assert_eq!(sample(100), sample(10));
+}
+
+#[test]
+fn joining_dictionary_text_allocates_no_box_per_read() {
+    let sample = |n: usize| {
+        let source = format!(
+            r#"def escape(s: str) -> str:
+    return s.replace("&", "&amp;").replace("<", "&lt;")
+
+def choose_text(first: dict[str, str], second: dict[str, str], key: str) -> str:
+    match first.get(key):
+        case Lookup.Found(s):
+            return s.clone()
+        case Lookup.Missing:
+            return second[key].clone()
+
+def write(out: mut list[str], names: list[str], first: dict[str, str], second: dict[str, str]):
+    for i in range({n}):
+        out.append(escape(choose_text(first, second, names[i % 2])))
+
+def render() -> str:
+    mut parts: list[str] = []
+    write(parts, ["sky", "sea"], {{"sky": "<β"}}, {{"sea": "&海"}})
+    return ".".join(parts)
+
+def main():
+    print(render())
+"#
+        );
+        let (out, stats) = run_with_stats("repr-dictionary-join", &source, "direct");
+        assert_eq!(out, format!("{}\n", vec!["&lt;β.&amp;海"; n / 2].join(".")));
+        assert_eq!(stats.freed_boxes, stats.opaque_boxes);
+        stats.opaque_boxes
+    };
+    assert_eq!(sample(100), sample(10));
+}
+
+#[test]
+fn literal_dictionary_assignments_do_not_clone_the_key_on_every_write() {
+    let sample = |n: usize| {
+        let source = format!(
+            r#"def main():
+    mut flags: dict[str, bool] = {{}}
+    mut counts: dict[str, int64] = {{}}
+    for i in range({n}):
+        counts["café"] = i
+        flags[""] = i % 2 == 0
+    print(counts["café"])
+    print(flags[""])
+"#
+        );
+        let (out, stats) = run_with_stats("repr-literal-keys", &source, "direct");
+        assert_eq!(out, format!("{}\nfalse\n", n - 1));
+        assert_eq!(stats.freed_boxes, stats.opaque_boxes);
+        stats.clones
+    };
+    assert_eq!(sample(100), sample(10));
+}
+
+#[test]
+fn local_dictionary_joins_allocate_no_box_per_read() {
+    let sample = |n: usize| {
+        let source = format!(
+            r#"def escape(s: str) -> str:
+    return s.replace("&", "&amp;").replace("<", "&lt;")
+
+def render(table: dict[str, str], key: str) -> str:
+    mut parts: list[str] = []
+    for _ in range({n}):
+        parts.append(table[key].clone())
+        parts.append(escape(table[key].clone()))
+    return "/".join(parts)
+
+def main():
+    print(render({{"k": "猫<&"}}, "k"))
+"#
+        );
+        let (out, stats) = run_with_stats("repr-local-dictionary-join", &source, "direct");
+        assert_eq!(out, format!("{}\n", vec!["猫<&/猫&lt;&amp;"; n].join("/")));
+        assert_eq!(stats.freed_boxes, stats.opaque_boxes);
+        stats.opaque_boxes
+    };
+    assert_eq!(sample(100), sample(10));
 }

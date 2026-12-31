@@ -74,6 +74,7 @@ date of that decision, not the state of the implementation today.
 - [95-derives-design-checkpoint.md](95-derives-design-checkpoint.md): derived `Eq`, `Hash`, `Ord`, `Display`, and generic `json.Codec`
 - [96-lint-and-repl-design-checkpoint.md](96-lint-and-repl-design-checkpoint.md): `aura lint` rules and settings, and the replaying `aura repl`
 - [97-proved-check-removal-default-design-checkpoint.md](97-proved-check-removal-default-design-checkpoint.md): release builds leave out proved checks by default
+- [105-proved-decompressor-design-checkpoint.md](105-proved-decompressor-design-checkpoint.md): a gzip and zip decompressor proved safe on every input
 - [115-rust-comparison-suite-design-checkpoint.md](115-rust-comparison-suite-design-checkpoint.md): the suite and bar behind a "faster than Rust" claim
 
 Accepted language and runtime decisions are recorded separately in

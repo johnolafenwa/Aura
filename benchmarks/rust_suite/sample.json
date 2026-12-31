@@ -1,0 +1,19 @@
+{
+  "size": "small",
+  "fail_above": 2.0,
+  "measured_at": "c14781217",
+  "programs": {
+    "build_order": 2.2,
+    "csv_report": 6.6,
+    "hash_join": 15.1,
+    "json_value": 1.6,
+    "markdown_html": 7.8,
+    "petgraph_components": 4.5,
+    "price_rules": 18.5,
+    "shape_scene": 117.6,
+    "spectral_norm": 2.7,
+    "sql_parse": 7.4,
+    "tokio_channels": null,
+    "word_counts": 5.3
+  }
+}

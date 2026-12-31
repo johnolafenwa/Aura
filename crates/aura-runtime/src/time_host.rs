@@ -40,17 +40,12 @@ const MONTHS: [&str; 12] = [
 
 /// Appends `value` in at least `width` characters, filled on the left with
 /// `fill`.
+#[inline(always)]
 fn push_number(out: &mut String, value: i64, width: usize, fill: u8) {
-    if value < 0 {
-        // No field of a `DateTime` in range is negative.
-        use std::fmt::Write;
-        let _ = write!(out, "{value:0width$}");
-        return;
-    }
     let pairs = crate::native_runtime::DECIMAL_PAIRS;
     // Most fields are two digits: they go in as one pair, with no copy of
     // a length unknown here.
-    if width == 2 && value < 100 {
+    if width == 2 && (0..100).contains(&value) {
         let pair = value as usize * 2;
         let mut two = [pairs[pair], pairs[pair + 1]];
         if value < 10 {
@@ -60,6 +55,25 @@ fn push_number(out: &mut String, value: i64, width: usize, fill: u8) {
         out.push_str(unsafe { std::str::from_utf8_unchecked(&two) });
         return;
     }
+    if width == 4 && fill == b'0' && (0..10_000).contains(&value) {
+        let hi = (value / 100) as usize * 2;
+        let lo = (value % 100) as usize * 2;
+        let year = [pairs[hi], pairs[hi + 1], pairs[lo], pairs[lo + 1]];
+        // SAFETY: both pairs contain only decimal digits.
+        out.push_str(unsafe { std::str::from_utf8_unchecked(&year) });
+        return;
+    }
+    push_variable_number(out, value, width, fill);
+}
+
+fn push_variable_number(out: &mut String, value: i64, width: usize, fill: u8) {
+    if value < 0 {
+        // No field of a `DateTime` in range is negative.
+        use std::fmt::Write;
+        let _ = write!(out, "{value:0width$}");
+        return;
+    }
+    let pairs = crate::native_runtime::DECIMAL_PAIRS;
     let mut digits = [fill; 20];
     let mut at = digits.len();
     let mut rest = value as u64;
@@ -156,7 +170,162 @@ struct Fields {
     offset_minutes: i64,
     /// 0 for Monday to 6 for Sunday.
     weekday: usize,
-    day_of_year: i64,
+    days: i64,
+}
+
+#[inline(always)]
+fn last_two_digits(value: u32) -> [u8; 2] {
+    let n = (value % 100) as usize * 2;
+    let pairs = crate::native_runtime::DECIMAL_PAIRS;
+    [pairs[n], pairs[n + 1]]
+}
+
+#[inline(always)]
+fn year_digits(value: u32) -> [u8; 4] {
+    let [a, b] = last_two_digits(value / 100);
+    let [c, d] = last_two_digits(value);
+    [a, b, c, d]
+}
+
+impl Fields {
+    #[inline]
+    fn fixed_width_fields(&self) -> bool {
+        (0..10000).contains(&self.year)
+            && (0..1_000_000_000).contains(&self.nanos)
+            && (-1439..=1439).contains(&self.offset_minutes)
+    }
+
+    /// Render short fixed-width directives directly into the inline
+    /// string. Long output, variable-width names and invalid patterns
+    /// use the general formatter, including its exact diagnostics.
+    fn compact_format(&self, pattern: &str) -> Option<Text> {
+        use crate::text::INLINE_CAPACITY;
+        if pattern.len() > 2 * INLINE_CAPACITY || !self.fixed_width_fields() {
+            return None;
+        }
+        // Each directive below writes at most six bytes.
+        let mut buf = [0; INLINE_CAPACITY + 6];
+        let mut i = 0;
+        let mut chars = pattern.bytes();
+        while let Some(b) = chars.next() {
+            if i >= INLINE_CAPACITY {
+                return None;
+            }
+            if b != b'%' {
+                buf[i] = b;
+                i += 1;
+                continue;
+            }
+            let two = match chars.next()? {
+                b'Y' => {
+                    buf[i..i + 4].copy_from_slice(&year_digits(self.year as u32));
+                    i += 4;
+                    continue;
+                }
+                b'y' => last_two_digits(self.year as u32),
+                b'm' => last_two_digits(self.month as u32),
+                b'd' => last_two_digits(self.day as u32),
+                b'H' => last_two_digits(self.hour as u32),
+                b'M' => last_two_digits(self.minute as u32),
+                b'S' => last_two_digits(self.second as u32),
+                b'b' => {
+                    buf[i..i + 3].copy_from_slice(&MONTHS[self.month as usize - 1].as_bytes()[..3]);
+                    i += 3;
+                    continue;
+                }
+                b'a' => {
+                    buf[i..i + 3].copy_from_slice(&WEEKDAYS[self.weekday].as_bytes()[..3]);
+                    i += 3;
+                    continue;
+                }
+                flag @ (b'z' | b':') => {
+                    let m = self.offset_minutes.unsigned_abs() as u32;
+                    buf[i] = if self.offset_minutes < 0 { b'-' } else { b'+' };
+                    buf[i + 1..i + 3].copy_from_slice(&last_two_digits(m / 60));
+                    i += 3;
+                    if flag == b':' {
+                        if chars.next() != Some(b'z') {
+                            return None;
+                        }
+                        buf[i] = b':';
+                        i += 1;
+                    }
+                    last_two_digits(m % 60)
+                }
+                b'%' => {
+                    buf[i] = b'%';
+                    i += 1;
+                    continue;
+                }
+                _ => return None,
+            };
+            buf[i..i + 2].copy_from_slice(&two);
+            i += 2;
+        }
+        if i > INLINE_CAPACITY {
+            return None;
+        }
+        // SAFETY: literal UTF-8 bytes were copied unchanged. Each
+        // directive starts and ends in ASCII and emits ASCII.
+        Some(Text::from_str_with(
+            unsafe { std::str::from_utf8_unchecked(&buf[..i]) },
+            pattern.is_ascii(),
+        ))
+    }
+
+    /// Lay out all fixed fields at once. An offset can take the local
+    /// year past 9999, in which case the full year needs another digit.
+    fn write_rfc3339(&self) -> Text {
+        if !self.fixed_width_fields() {
+            return self.rfc3339().into();
+        }
+        let mut buf = *b"0000-00-00T00:00:00.000000000+00:00";
+        buf[..4].copy_from_slice(&year_digits(self.year as u32));
+        buf[5..7].copy_from_slice(&last_two_digits(self.month as u32));
+        buf[8..10].copy_from_slice(&last_two_digits(self.day as u32));
+        buf[11..13].copy_from_slice(&last_two_digits(self.hour as u32));
+        buf[14..16].copy_from_slice(&last_two_digits(self.minute as u32));
+        buf[17..19].copy_from_slice(&last_two_digits(self.second as u32));
+        let n = self.nanos as u32;
+        let mut end = 19;
+        if n != 0 {
+            let ms = n / 1_000_000;
+            buf[20] = b'0' + (ms / 100) as u8;
+            buf[21..23].copy_from_slice(&last_two_digits(ms));
+            end = 23;
+            if !n.is_multiple_of(1_000_000) {
+                let us = n / 1_000;
+                buf[23] = b'0' + ((us / 100) % 10) as u8;
+                buf[24..26].copy_from_slice(&last_two_digits(us));
+                end = 26;
+                if !n.is_multiple_of(1_000) {
+                    buf[26] = b'0' + ((n / 100) % 10) as u8;
+                    buf[27..29].copy_from_slice(&last_two_digits(n));
+                    end = 29;
+                }
+            }
+        }
+        let offset = self.offset_minutes;
+        if offset == 0 {
+            buf[end] = b'Z';
+            end += 1;
+        } else {
+            let m = offset.unsigned_abs() as u32;
+            let [h1, h2] = last_two_digits(m / 60);
+            let [m1, m2] = last_two_digits(m % 60);
+            buf[end..end + 6].copy_from_slice(&[
+                if offset < 0 { b'-' } else { b'+' },
+                h1,
+                h2,
+                b':',
+                m1,
+                m2,
+            ]);
+            end += 6;
+        }
+        // SAFETY: the template and every byte written into it are ASCII.
+        Text::from_str_with(unsafe { std::str::from_utf8_unchecked(&buf[..end]) }, true)
+    }
 }
 
 impl Fields {
@@ -175,7 +344,7 @@ impl Fields {
             nanos,
             offset_minutes,
             weekday: (days + 3).rem_euclid(7) as usize,
-            day_of_year: days - days_from_civil(year, 1, 1) + 1,
+            days,
         }
     }
 
@@ -253,7 +422,10 @@ impl Fields {
                 'M' => push_number(&mut out, self.minute, 2, b'0'),
                 'S' => push_number(&mut out, self.second, 2, b'0'),
                 'f' => push_number(&mut out, self.nanos / 1_000, 6, b'0'),
-                'j' => push_number(&mut out, self.day_of_year, 3, b'0'),
+                'j' => {
+                    let ordinal = self.days - days_from_civil(self.year, 1, 1) + 1;
+                    push_number(&mut out, ordinal, 3, b'0');
+                }
                 'a' => out.push_str(&WEEKDAYS[self.weekday][..3]),
                 'A' => out.push_str(WEEKDAYS[self.weekday]),
                 'b' => out.push_str(&MONTHS[self.month as usize - 1][..3]),
@@ -273,6 +445,13 @@ impl Fields {
     }
 }
 
+#[inline]
+fn decimal_pair([a, b]: [u8; 2]) -> Option<i64> {
+    let a = a.wrapping_sub(b'0');
+    let b = b.wrapping_sub(b'0');
+    (a < 10 && b < 10).then(|| i64::from(10 * a + b))
+}
+
 /// A cursor over the text being parsed.
 struct Reader<'a> {
     rest: &'a str,
@@ -280,8 +459,35 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     /// Reads from `min` to `max` ASCII digits as a number.
+    #[inline]
     fn digits(&mut self, min: usize, max: usize, what: &str) -> std::result::Result<i64, String> {
-        // One pass reads the digits and their number.
+        let bytes = self.rest.as_bytes();
+        // A successful pair also establishes a UTF-8 boundary. Only
+        // advance after checking the entire field. Variable-width dates
+        // still accept one digit if the second byte is a separator.
+        if max == 2 && min <= 2 {
+            if let Some(value) = bytes.first_chunk().copied().and_then(decimal_pair) {
+                self.rest = &self.rest[2..];
+                return Ok(value);
+            }
+        } else if min == 4 && max == 4 {
+            if let Some(&[a, b, c, d]) = bytes.first_chunk() {
+                if let (Some(hi), Some(lo)) = (decimal_pair([a, b]), decimal_pair([c, d])) {
+                    self.rest = &self.rest[4..];
+                    return Ok(hi * 100 + lo);
+                }
+            }
+            return Err(self.expected(what));
+        }
+        self.variable_digits(min, max, what)
+    }
+
+    fn variable_digits(
+        &mut self,
+        min: usize,
+        max: usize,
+        what: &str,
+    ) -> std::result::Result<i64, String> {
         let bytes = self.rest.as_bytes();
         let mut count = 0;
         let mut value = 0_i64;
@@ -333,17 +539,29 @@ impl<'a> Reader<'a> {
         short: bool,
         what: &str,
     ) -> std::result::Result<usize, String> {
-        for (index, name) in names.iter().enumerate() {
-            let name = if short { &name[..3] } else { name };
-            if self.rest.len() >= name.len()
-                && self.rest.is_char_boundary(name.len())
-                && self.rest[..name.len()].eq_ignore_ascii_case(name)
-            {
-                self.rest = &self.rest[name.len()..];
-                return Ok(index);
+        if short {
+            if let Some(prefix) = self.rest.as_bytes().first_chunk::<3>() {
+                // All short names start with three ASCII letters.
+                for (index, name) in names.iter().enumerate() {
+                    if prefix.eq_ignore_ascii_case(&name.as_bytes()[..3]) {
+                        self.rest = &self.rest[3..];
+                        return Ok(index);
+                    }
+                }
+            }
+        } else {
+            for (index, name) in names.iter().enumerate() {
+                if self
+                    .rest
+                    .get(..name.len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(name))
+                {
+                    self.rest = &self.rest[name.len()..];
+                    return Ok(index);
+                }
             }
         }
-        Err(format!("expected {what} at `{}`", self.preview()))
+        Err(self.expected(what))
     }
 
     /// Reads a fraction of a second of one to nine digits as nanoseconds.
@@ -449,8 +667,33 @@ impl Parsed {
     }
 }
 
-fn parse_rfc3339(text: &str) -> std::result::Result<(i64, i64, i64), String> {
-    let mut reader = Reader { rest: text };
+/// The fixed-width part of an RFC 3339 time. A successful read also
+/// establishes the UTF-8 boundary after the seconds. On failure the
+/// field reader diagnoses the first error at the original position.
+fn rfc3339_prefix(text: &str) -> Option<Parsed> {
+    let b = text.as_bytes().first_chunk::<19>()?;
+    if b[4] != b'-'
+        || b[7] != b'-'
+        || !matches!(b[10], b'T' | b't' | b' ')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let pair = |at: usize| decimal_pair([b[at], b[at + 1]]);
+    Some(Parsed {
+        year: Some(pair(0)? * 100 + pair(2)?),
+        month: Some(pair(5)?),
+        day: Some(pair(8)?),
+        hour: Some(pair(11)?),
+        minute: Some(pair(14)?),
+        second: Some(pair(17)?),
+        ..Parsed::default()
+    })
+}
+
+#[cold]
+fn read_rfc3339_fields(reader: &mut Reader<'_>) -> std::result::Result<Parsed, String> {
     let mut parsed = Parsed {
         year: Some(reader.digits(4, 4, "four year digits")?),
         ..Parsed::default()
@@ -468,6 +711,17 @@ fn parse_rfc3339(text: &str) -> std::result::Result<(i64, i64, i64), String> {
     parsed.minute = Some(reader.digits(2, 2, "two minute digits")?);
     reader.literal(':')?;
     parsed.second = Some(reader.digits(2, 2, "two second digits")?);
+    Ok(parsed)
+}
+
+fn parse_rfc3339(text: &str) -> std::result::Result<(i64, i64, i64), String> {
+    let mut reader = Reader { rest: text };
+    let mut parsed = if let Some(parsed) = rfc3339_prefix(text) {
+        reader.rest = &text[19..];
+        parsed
+    } else {
+        read_rfc3339_fields(&mut reader)?
+    };
     if let Some(rest) = reader.rest.strip_prefix('.') {
         reader.rest = rest;
         parsed.nanos = reader.fraction()?;
@@ -583,8 +837,18 @@ pub(crate) fn format_text(
     nanos: i64,
     offset_minutes: i64,
     pattern: &str,
-) -> String {
-    let formatted = Fields::new(unix_seconds, nanos, offset_minutes).format(pattern);
+) -> Text {
+    let fields = Fields::new(unix_seconds, nanos, offset_minutes);
+    // Keep the same conservative size check under an output allowance.
+    let short = if crate::builtin_limit::active() {
+        None
+    } else {
+        fields.compact_format(pattern)
+    };
+    let formatted = match short {
+        Some(text) => Ok(text),
+        None => fields.format(pattern).map(Text::from),
+    };
     OUTCOME.with(|outcome| match formatted {
         Ok(text) => {
             outcome.failed.set(false);
@@ -592,7 +856,7 @@ pub(crate) fn format_text(
         }
         Err(message) => {
             keep_failure(outcome, message);
-            String::new()
+            Text::new()
         }
     })
 }
@@ -761,8 +1025,8 @@ pub fn host_time_duration(args: Vec<Value>, _program_args: Option<&[String]>) ->
 }
 
 /// The RFC 3339 text of an instant read at `offset_minutes`.
-pub(crate) fn rfc3339_text(unix_seconds: i64, nanos: i64, offset_minutes: i64) -> String {
-    Fields::new(unix_seconds, nanos, offset_minutes).rfc3339()
+pub(crate) fn rfc3339_text(unix_seconds: i64, nanos: i64, offset_minutes: i64) -> Text {
+    Fields::new(unix_seconds, nanos, offset_minutes).write_rfc3339()
 }
 
 /// `time::__aura_rfc3339`.

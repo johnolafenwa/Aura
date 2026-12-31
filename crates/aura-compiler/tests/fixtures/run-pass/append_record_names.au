@@ -1,0 +1,23 @@
+class Item:
+    index: int64
+    label: str
+
+
+def collect(rows: list[Item]) -> list[str]:
+    ensures result.len() == rows.len()
+    mut names: list[str] = []
+    for item in rows:
+        names.append(item.label.clone())
+    return names
+
+
+def main():
+    rows = [
+        Item(index=0, label=""),
+        Item(index=1, label="Δ"),
+        Item(index=2, label="a deliberately long label to outlive a record"),
+    ]
+    mut names = collect(rows)
+    names.append("last")
+    print("|".join(names))
+    print(rows[1].label)

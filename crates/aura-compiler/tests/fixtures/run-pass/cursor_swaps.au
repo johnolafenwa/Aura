@@ -1,0 +1,33 @@
+def place(items: mut list[int64], value: int64) -> int64:
+    requires items.len() > 0 and items.len() < 1000
+    ensures 0 <= result and result < items.len()
+    ensures items.len() > 0 and items.len() < 1000
+    items[0] = value
+    count = items.len()
+    mut i = 0
+    while true:
+        invariant 0 <= i and i < count
+        invariant count == items.len() and count < 1000
+        a = i + 1
+        b = a + 1
+        mut best = i
+        if a < count and items[a] < items[best]:
+            best = a
+        if b < count and items[b] < items[best]:
+            best = b
+        if best == i:
+            break
+        items.swap(best, i)
+        i = best
+    return i
+
+
+def main():
+    mut items = [0, 3, 3, 5, 2, 8]
+    print(place(items, 7))
+    print(items)
+    print(place(items, -1))
+    print(items)
+    mut one = [9]
+    print(place(one, 5))
+    print(one)

@@ -1,0 +1,15 @@
+class Names:
+    names: list[str]
+
+    def put(mut self, index: int64, key: str):
+        requires 0 <= index and index < self.names.len()
+        self.names[index] = key.clone()
+
+
+def main():
+    mut table = Names(names=["", "before", "end"])
+    names = ["λ", "🦀", ""]
+    for i in range(names.len()):
+        if i < table.names.len():
+            table.put(i, names[i])
+    print(table.names)

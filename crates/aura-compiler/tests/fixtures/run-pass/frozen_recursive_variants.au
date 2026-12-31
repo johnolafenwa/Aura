@@ -1,0 +1,30 @@
+# Equal trees with frozen leaves can share storage. Each list keeps
+# its own contents after a copy, a replacement and a consuming match.
+enum Tree:
+    Leaf(value: int64)
+    Fork(left: indirect Tree, right: indirect Tree)
+
+
+def leftmost(tree: own Tree) -> int64:
+    match own tree:
+        case Tree.Leaf(value):
+            return value
+        case Tree.Fork(left, _):
+            return leftmost(left)
+
+
+def pair(a: int64, b: int64) -> Tree:
+    return Tree.Fork(left=Tree.Leaf(value=a), right=Tree.Leaf(value=b))
+
+
+def main():
+    mut trees = [pair(3, 5), pair(3, 5), pair(5, 3)]
+    saved = trees.copy()
+    trees[0] = pair(500, 1)
+    print(saved[0] == saved[1])
+    print(saved[0] == trees[0])
+    print(leftmost(trees.pop()))
+    print(leftmost(trees.pop()))
+    print(leftmost(trees.pop()))
+    print(saved[2] == pair(5, 3))
+    print(saved[1] == pair(3, 5))

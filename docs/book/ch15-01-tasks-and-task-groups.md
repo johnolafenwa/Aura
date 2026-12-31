@@ -575,8 +575,9 @@ code under the check is proved from there.
 
 ## What can cross into a task
 
-Two tasks can use two cores at once. By default, Aura starts one scheduler
-worker per unit of parallelism the host reports. You can set the count with
+Two tasks can use two cores at once. For programs that can start tasks,
+Aura defaults to one worker per unit of parallelism the host reports.
+You can set the count with
 `AURA_WORKERS`. A worker with nothing to do can pick up a child before it
 starts or take over scheduling a task that has used up its time slice.
 

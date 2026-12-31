@@ -1,6 +1,7 @@
 # ADR-0380: What it takes to say Aura is faster than Rust
 
-Status: Accepted.
+Status: Accepted. [ADR-0381](0381-five-hundred-programs.md) raises the counts
+and adds a small sample to pull requests.
 
 ## Context
 

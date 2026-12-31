@@ -1,0 +1,25 @@
+def change(value: mut str) -> int64:
+    ensures result == 7
+    value += "!"
+    return 7
+
+
+def surround(word: str) -> str:
+    return f"<{word}>{word}</>"
+
+
+def numbered(words: list[str], i: int64) -> str:
+    requires words.len() >= 1
+    view first = words[0]
+    return f"{first}:{(i // 7) % 8 + 5}"
+
+
+def main():
+    mut word = "α"
+    print(f"{word}:{change(word)}:{word}")
+    print(surround(word))
+    print(surround(""))
+    print(numbered(["日本語"], 23))
+    print(numbered(["outside the inline capacity of a short word"], 64))
+    word += f" {word} {word}"
+    print(word)

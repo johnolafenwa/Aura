@@ -7,6 +7,31 @@ in this file.
 
 ## Unreleased
 
+- `examples/packages/inflate` unpacks gzip and zip files, and `aura verify
+  --strict` proves that no input can crash it or make it read out of bounds.
+  The proof does not cover correct output, which tests compare with zlib. See
+  [A Proved Decompressor](docs/manual/proved-decompressor.md).
+- `aura build` leaves out proved checks in every source module of a program.
+  Before, only the entry module lost them.
+- `aura build` also leaves out the bounds check of a proved write of a number
+  or `bool` to a list element.
+- One hard proof of a check that no run makes, such as a class invariant at a
+  function boundary, no longer keeps every check in the program: a build
+  gives it the full limit of `aura verify`.
+- The verifier models `extend`, `xs + ys` and `[x] * n` on lists, and module
+  constants: integers and `bool` in contracts and code, and lists of integers
+  in code.
+- `[x] * n` fills the list directly, without a temporary list.
+- Fixed a compiler crash on `counts = [0] * 16` followed by
+  `counts[i] += 1`.
+- Fixed a crash when an imported module reads a constant that it imports
+  itself with `from`.
+- Fixed programs refused after they passed `aura check`: an unsigned value
+  combined with `a if c else b` of two literals, and an integer combined with
+  a constant expression, as in `x * (1 << 8)` or `x >> (2 * 2)`.
+- Fixed list expressions refused after they passed `aura check`: `xs + []`,
+  `bytes + [0] * n`, `reals + [1]`, `xs += []`, and the same with a literal
+  inside a conditional or `match`.
 - `aura build --dev` builds a program for quick rebuilds. It keeps compiled
   code in Aura's cache, so a build after an edit compiles only what changed:
   the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s
@@ -17,6 +42,9 @@ in this file.
 - The manual has a page on [what proofs trust](docs/manual/trust.md): every
   part a proof relies on, the known gaps, and each trusted function of the
   standard library with its reason.
+- The homepage shows a payments ledger that `aura verify` proves never creates
+  or loses money and never takes an account below its limit. The program is
+  `examples/proofs/payments_ledger.au`.
 
 ## VS Code extension 0.19.0 — 2026-12-30
 

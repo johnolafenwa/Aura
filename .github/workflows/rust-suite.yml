@@ -1,0 +1,153 @@
+name: Rust comparison suite
+
+# Runs every known program and feature test once a week and prints the scores.
+# Hosted runners are shared machines, so this finds wrong output and large
+# changes. It never supports a claim about speed (ADR-0381).
+
+on:
+  schedule:
+    - cron: '0 3 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-suite-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
+        with:
+          toolchain: 1.95.0
+
+      - name: Install LLVM's system libraries
+        run: sudo apt-get update && sudo apt-get install -y libzstd-dev libxml2-dev
+
+      - name: Cache LLVM
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ~/.cache/aura/llvm/22.1.2
+          key: llvm-22.1.2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-llvm.sh') }}
+
+      - name: Install LLVM
+        run: bash scripts/install-llvm.sh
+
+      - name: Build the release compiler and runtime
+        run: cargo build --release --locked -p aura -p aura-runtime
+
+      - name: Package it
+        run: |
+          version="$(target/release/aura --version | awk '{ print $2 }')"
+          scripts/package-cli.sh "aura-v$version-x86_64-unknown-linux-gnu"
+          mv "aura-v$version-x86_64-unknown-linux-gnu.tar.gz" aura.tar.gz
+
+      - name: Keep it for the other jobs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: aura
+          path: aura.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  programs:
+    needs: compiler
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [known, features]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+        exclude:
+          - { group: features, part: 3 }
+          - { group: features, part: 4 }
+          - { group: features, part: 5 }
+          - { group: features, part: 6 }
+          - { group: features, part: 7 }
+          - { group: features, part: 8 }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
+        with:
+          toolchain: 1.95.0
+
+      - name: Download the compiler
+        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          name: aura
+          path: ${{ runner.temp }}
+
+      - name: Check and time the programs
+        env:
+          GROUP: ${{ matrix.group }}
+          PART: ${{ matrix.part }}
+        run: |
+          tar -xzf "$RUNNER_TEMP/aura.tar.gz" -C "$RUNNER_TEMP"
+          aura="$(ls "$RUNNER_TEMP"/aura-v*/bin/aura)"
+          parts=8
+          if [ "$GROUP" = features ]; then parts=2; fi
+          python3 scripts/bench-rust-suite.py --aura "$aura" --group "$GROUP" \
+            --shard "$PART/$parts" --repetitions 3 \
+            --report "$RUNNER_TEMP/$GROUP-$PART.json"
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: report-${{ matrix.group }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/${{ matrix.group }}-*.json
+          if-no-files-found: error
+
+  scores:
+    needs: programs
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Download the reports
+        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          pattern: report-*
+          path: reports
+          merge-multiple: true
+
+      - name: Print the scores
+        run: |
+          for group in known features; do
+            python3 scripts/bench-rust-suite.py --merge reports/"$group"-*.json --report "$group.json"
+            {
+              echo "### $group"
+              echo
+              python3 scripts/bench-rust-suite.py --scores "$group.json"
+              echo
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Keep the merged reports
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rust-suite
+          path: |
+            known.json
+            features.json
+          retention-days: 90
