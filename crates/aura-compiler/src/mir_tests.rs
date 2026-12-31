@@ -8556,6 +8556,7 @@ fn namespace_from_program(name: &str, path: &str, program: &Program) -> ModuleNa
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: name.to_string(),
         path: path.to_string(),
         source_path: None,
@@ -8643,6 +8644,7 @@ def generic_helper[T](value: own T) -> T:
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "pkg".to_string(),
         path: "pkg".to_string(),
         source_path: None,
@@ -8680,6 +8682,7 @@ def generic_helper[T](value: own T) -> T:
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "main".to_string(),
         path: "pkg.main".to_string(),
         source_path: None,
@@ -9010,6 +9013,7 @@ fn lowerer_module_resolution_and_rendering_helpers_cover_imported_paths() {
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "pkg".to_string(),
         path: "pkg".to_string(),
         source_path: None,
@@ -16913,4 +16917,61 @@ fn host_contracts_of_modules_a_program_never_imports_are_not_lowered() {
     )
     .expect("the program lowers");
     assert!(clauses_in(&with, "image::__aura_encode") > 0);
+}
+
+#[test]
+fn constant_operands_take_the_type_beside_them() {
+    let output = crate::run_source(
+        r#"
+class Tally:
+    counts: list[int64]
+
+def flip(on: bool, x: uint32) -> uint32:
+    return x ^ (0xEDB88320 if on else 0)
+
+def main():
+    print(flip(true, 1))
+    byte = 5 as uint8
+    print((byte as uint64) * (1 << 8) + (2 ** 3 - 1))
+    print((7 as int32) % (1 + 1))
+    print((300 as uint16) >> (2 * 2))
+    mut counts = [0] * 4
+    counts[1] += 1
+    print(counts)
+    mut tally = Tally(counts=2 * [0])
+    tally.counts[1] += 5
+    print(tally.counts)
+"#,
+    )
+    .expect("runs");
+    assert_eq!(
+        output.stdout,
+        "3988292385\n1287\n1\n18\n[0, 1, 0, 0]\n[0, 5]\n"
+    );
+}
+
+#[test]
+fn right_list_operands_take_the_left_element_type() {
+    let source = include_str!("../tests/fixtures/run-pass/list_operand_types.au");
+    let expected = include_str!("../tests/fixtures/run-pass/list_operand_types.stdout");
+    assert_eq!(crate::run_source(source).expect("runs").stdout, expected);
+}
+
+#[test]
+fn a_match_beside_a_list_takes_its_element_type() {
+    let output = crate::run_source(
+        r#"
+def pick(bytes: list[uint8], n: int64) -> list[uint8]:
+    return bytes + (match n:
+        case 1: [7]
+        case _: []
+    )
+
+def main():
+    print(pick([3 as uint8], 1))
+    print(pick([3 as uint8], 2))
+"#,
+    )
+    .expect("runs");
+    assert_eq!(output.stdout, "[3, 7]\n[3]\n");
 }

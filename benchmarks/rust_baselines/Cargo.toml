@@ -80,6 +80,11 @@ path = "../cross_language/graph_paths/graph_paths.rs"
 required-features = ["cross-language"]
 
 [[bin]]
+name = "gunzip"
+path = "../cross_language/gunzip/gunzip.rs"
+required-features = ["cross-language"]
+
+[[bin]]
 name = "hashing"
 path = "../cross_language/hashing/hashing.rs"
 required-features = ["cross-language"]

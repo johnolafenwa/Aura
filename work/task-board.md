@@ -18,6 +18,14 @@ Last updated: 2026-12-30
   changelog. [Work note](2026-12-30-fast-rebuilds.md)
 - Remaining: CI on the PR.
 
+## Proved decompressor (in review)
+
+- Target: a gzip and zip decompressor proved never to crash, the main verified
+  program of 0.20.
+- Done: the package, tests, benchmark, manual page, ADR-0342, ADR-0343 and
+  checkpoint 105. [Work note](2026-12-30-proved-decompressor.md)
+- Remaining: CI on the PR.
+
 ## Trust page (in review)
 
 - Target: one public page with everything Aura's proofs trust and their

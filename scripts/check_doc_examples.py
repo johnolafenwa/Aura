@@ -19,7 +19,8 @@ shows a proof failing on purpose:
   reports exactly that code.
 
 `--verify` (on in CI) runs the verifier on those blocks and on every program
-under `examples/`, which must pass at `strict` too; it needs an SMT solver
+under `examples/`, which must pass at `strict` too, and runs the tests of each
+example package that has them; it needs an SMT solver
 (`scripts/install-z3.sh`).
 
 There is no manifest, no hash, and no expected output. Prose is never read.
@@ -227,9 +228,15 @@ def check_program(aura: Path, program: Path) -> str | None:
     if relative in UNVERIFIED_EXAMPLES:
         return None
     code, text = verify(aura, [relative], ROOT)
-    if code is None:
-        return None
-    return f"{relative}: example is not proved at `strict` ({code})\n{text}"
+    if code is not None:
+        return f"{relative}: example is not proved at `strict` ({code})\n{text}"
+    if (program / "tests").is_dir():
+        result = subprocess.run(
+            [str(aura), "test", "--timeout-ms", "600000"], cwd=program, capture_output=True, text=True
+        )
+        if result.returncode:
+            return f"{relative}: the package's tests failed\n{result.stdout}{result.stderr}"
+    return None
 
 
 def main() -> int:

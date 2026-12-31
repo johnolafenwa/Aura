@@ -44,6 +44,12 @@
     "bench": ["200000"],
     "expected": "graph_paths nodes=1000 edges=5000 reachable=1000 hops=4327 max_hops=7 settled=1000 pushes=1388 dist_sum=151999 max_dist=249 components=1 largest=1000"
   },
+  "gunzip": {
+    "check": ["500"],
+    "bench": ["50000"],
+    "expected": "gunzip bytes=18418 total=739076 same=true",
+    "build_times": true
+  },
   "hashing": {
     "check": ["10000"],
     "bench": ["2000000"],
