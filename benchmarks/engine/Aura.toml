@@ -1,0 +1,11 @@
+[package]
+name = "engine_bench"
+version = "0.1.0"
+edition = "2026"
+
+[dependencies]
+inference = { path = "../../examples/packages/inference" }
+
+# A timing tool: its checks stay at run time.
+[verify]
+level = "off"

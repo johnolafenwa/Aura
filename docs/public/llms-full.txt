@@ -33038,6 +33038,7 @@ fields are layers. See [Modules](#modules).
 | `scaled_dot_product_attention(query, key, value, is_causal=false)` | Attention over the last two axes, for float tensors of any dtype. With `is_causal`, row `i` attends to rows `0` to `i` only. |
 | `linear(x, weight, bias)` | What a `Linear` layer computes, for float tensors of any dtype: the last axis of `x` times the `[in, out]` matrix `weight`, plus `bias`. |
 | `layer_norm(x, weight, bias, eps=0.00001)` | What a `LayerNorm` layer computes, for float tensors of any dtype. |
+| `rms_norm(x, weight, eps=0.000001)` | `x` divided by the root of the mean of its squares along the last axis, times `weight`, for float tensors of any dtype. |
 | `cross_entropy(logits, targets)` | The mean over the rows of `logits` of the negative logarithm of the softmax entry the row's target names. |
 | `SGD(params, lr)` | `step()` moves each parameter against its gradient. |
 | `AdamW(params, lr=0.001, weight_decay=0.01)` | `step()` takes one Adam step with weight decay. |
@@ -33293,6 +33294,60 @@ in `cuda-kernels` under `~/.cache/aura` (or under `AURA_CACHE_DIR` when
 it is set), so a later run of the program does not compile them again.
 The directory can be deleted at any time.
 
+## Running Language Models
+
+These functions run a language model that serves many texts at once. The
+texts share one cache of keys and values, and each step reads tokens from any
+mix of them. The [inference example](https://github.com/johnolafenwa/Aura/tree/main/examples/packages/inference)
+runs Qwen3 and Llama models with them.
+
+| Function | Meaning |
+| --- | --- |
+| `page_table(rows, positions, pages, pages_per_row, page_tokens, page_count, device) -> Result[PageTable, str]` | Where the tokens of a step belong. Token `i` is at place `positions[i]` of the text in row `rows[i]`. `pages` lists the pages of each row in order, with -1 past the end. |
+| `write_pages(cache, values, table)` | The cache with the `[tokens, heads, width]` entries `values` in their places. A cache has the shape `[pages, heads, page_tokens, width]`. |
+| `paged_attention(query, keys, values, table)` | The attention of each token over its own text, up to and including itself. |
+| `rotary_rates(width, base)` | The usual rates of rotary positions, `width / 2` of them. |
+| `rotary_table(rates, count, device) -> RotaryTable` | The angles of positions below `count`. |
+| `RotaryTable.rotate(x, positions)` | The `[tokens, heads, width]` vectors of `x` turned by their positions. |
+| `sample(scores, limits, choices)` | One token for each row of `scores`. |
+| `start(tensors)` | Starts the work of the tensors and does not wait for it. |
+| `compiled_plans() -> int64` | How many pieces of work the program has made kernels for. |
+
+A text may hold its pages in any order, and several texts may read the same
+page, for example when they begin with the same words. A token with row -1
+fills a step up to a fixed size: it writes nothing and gives zeros. The
+kernels depend on the number of tokens in a step and not on whose they are,
+so a server compiles a few sizes before its first request and none later.
+
+`write_pages` gives a new cache and leaves the old one as it was. When nothing
+else holds the old cache, a CUDA device writes into its memory and copies
+nothing. So move the cache in, and keep only the result:
+
+```aura fragment
+keys = write_pages(keys, new_keys, table)
+values = write_pages(values, new_values, table)
+mixed = paged_attention(query, keys, values, table)
+```
+
+A cache may have fewer heads than the queries. Each of its heads then serves
+the same number of query heads.
+
+`sample` takes a temperature and a top-p for each row in `limits`, a
+`[rows, 2]` tensor, and a top-k, a seed and a place in the text in `choices`,
+a `[rows, 3]` tensor. A temperature of zero takes the best token. Top-k keeps
+that many of the best tokens, or all of them when it is zero. Top-p then
+keeps the best tokens whose chances add up to it. The same scores, seed and
+place give the same token on every device, whatever the other rows hold.
+
+`start` lets a program prepare its next step while a CUDA device runs this
+one. The next step can use a tensor of the running one, such as the tokens it
+picks. Reading a started tensor waits for that tensor and not for work that
+was started after it. On the CPU and Metal devices the work is done when
+`start` returns.
+
+The paged operations and `sample` run on CUDA and on the CPU. A Metal tensor
+computes them on the CPU.
+
 ## Results Across Devices
 
 | Operation | GPU result compared with the CPU device |
@@ -33301,7 +33356,8 @@ The directory can be deleted at any time.
 | `+`, `-`, `*`, `/`, `sqrt`, `abs`, `minimum`, `maximum`, `min`, `max` on `float32` | Equal. |
 | `sum`, `mean`, `matmul` | Within a few units in the last place. The GPU adds in a different order. |
 | `exp`, `log`, `sin`, `cos`, `pow`, `tanh`, `sigmoid`, `erf`, `randn` | Within a few units in the last place. |
-| `slice`, `index_select`, `cat`, `expand`, `argmax`, `argmin`, `rand` | Equal. |
+| `slice`, `index_select`, `cat`, `expand`, `argmax`, `argmin`, `rand`, `write_pages`, `sample` | Equal. |
+| `paged_attention` | Within a few units in the last place. |
 | `+`, `-`, `*`, `/`, `sqrt` and the conversions on `float16` and `bfloat16` | Equal. |
 | `sum`, `mean` and the functions on `float16` and `bfloat16` | Within a few steps of the dtype. |
 | `matmul` on `float16` and `bfloat16` | Close. Both devices add the terms of a product in `float32` and round the sum once. |
@@ -80604,9 +80660,17 @@ ms in Aura and 369 to 372 in PyTorch. Converting the weights with
 `to_float16()` and running the model through `tensor.linear`,
 `tensor.layer_norm` and `tensor.scaled_dot_product_attention` brings
 that to 100 ms, against PyTorch's 126, and the model names the same
-tokens. Not every program is ahead. Writing text one token at a time is
-about twice as slow as PyTorch, and training a character model like
-Chapter 24's at a larger size is 1.2 times slower.
+tokens. Not every program is ahead. Writing text one token at a time by
+running the whole text again is about twice as slow as PyTorch, and
+training a character model like Chapter 24's at a larger size is 1.2
+times slower.
+
+Programs that serve a language model keep the keys and values of the
+tokens they have read, so each new token costs one row and not the
+whole text. The manual's
+[Running Language Models](/manual/tensors#running-language-models) lists
+the functions for that, and `examples/packages/inference` runs published
+models with them.
 
 The CPU device is a different story, and you have felt it in the last two
 chapters. It is the reference for what every operation means. It runs one

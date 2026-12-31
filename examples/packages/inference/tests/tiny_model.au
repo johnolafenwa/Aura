@@ -1,5 +1,7 @@
-"""A model of two small layers with made-up weights. The expected tokens are
-the ones Hugging Face `transformers` 5.27.1 picks with the same weights."""
+"""Models of two small layers with made-up weights. The expected tokens are
+the ones Hugging Face `transformers` 5.27.1 picks with the same weights. The
+texts were chosen so that the best token is always well ahead of the second,
+because these models compute in 16 bits and the reference in 32."""
 import engine
 import fs
 from engine import Engine, Settings
@@ -7,39 +9,88 @@ from step import Runner, Sampling, Step
 from tensor import Device, Tensor, bfloat16, randn, save
 
 
-const CONFIG: str = "{\"model_type\": \"qwen3\", \"vocab_size\": 64, \"hidden_size\": 16, \"intermediate_size\": 32, \"num_hidden_layers\": 2, \"num_attention_heads\": 4, \"num_key_value_heads\": 2, \"head_dim\": 8, \"max_position_embeddings\": 64, \"rope_theta\": 10000.0, \"rms_norm_eps\": 0.000001, \"tie_word_embeddings\": true, \"eos_token_id\": 63}"
+const QWEN: str = "{\"model_type\": \"qwen3\", \"vocab_size\": 64, \"hidden_size\": 16, \"intermediate_size\": 32, \"num_hidden_layers\": 2, \"num_attention_heads\": 4, \"num_key_value_heads\": 2, \"head_dim\": 8, \"max_position_embeddings\": 64, \"rope_theta\": 10000.0, \"rms_norm_eps\": 0.000001, \"tie_word_embeddings\": true, \"eos_token_id\": 63}"
+# One of the two rates of this model is kept and the other is stretched.
+const LLAMA: str = "{\"model_type\": \"llama\", \"vocab_size\": 64, \"hidden_size\": 16, \"intermediate_size\": 32, \"num_hidden_layers\": 2, \"num_attention_heads\": 4, \"num_key_value_heads\": 2, \"max_position_embeddings\": 64, \"rope_theta\": 10.0, \"rope_scaling\": {\"rope_type\": \"llama3\", \"factor\": 4.0, \"low_freq_factor\": 1.0, \"high_freq_factor\": 4.0, \"original_max_position_embeddings\": 32}, \"rms_norm_eps\": 0.00001, \"tie_word_embeddings\": false, \"eos_token_id\": 63}"
 
 
-def write_model(folder: str) -> Result[None, str]:
+class Family:
+    """What one kind of model has in its files."""
+
+    config: str
+    # Names of the tensors outside the layers.
+    outer: list[str]
+    outer_shapes: list[list[int64]]
+    # The norms of the heads, which Llama does not have.
+    head_norms: list[str]
+    head_width: int64
+
+
+def qwen() -> Family:
+    return Family(
+        config=QWEN.clone(),
+        outer=["model.embed_tokens", "model.norm"],
+        outer_shapes=[[64, 16], [16]],
+        head_norms=["self_attn.q_norm", "self_attn.k_norm"],
+        head_width=8,
+    )
+
+
+def llama() -> Family:
+    return Family(
+        config=LLAMA.clone(),
+        outer=["model.embed_tokens", "model.norm", "lm_head"],
+        outer_shapes=[[64, 16], [16], [64, 16]],
+        head_norms=list[str](),
+        head_width=4,
+    )
+
+
+def write_model(folder: str, family: Family) -> Result[None, str]:
     match fs.create_dir_all(folder):
         case Result.Ok(_):
             pass
         case Result.Err(problem):
             return Result.Err(f"{problem}")
-    device = Device.cpu()
-    mut names = ["model.embed_tokens.weight", "model.norm.weight"]
-    mut shapes = [[64, 16], [16]]
+    width = family.head_width
+    mut names = [f"{name}.weight" for name in family.outer]
+    mut shapes = [shape.copy() for shape in family.outer_shapes]
     for layer in range(2):
-        for (name, shape) in [
-            ("input_layernorm", [16]),
-            ("post_attention_layernorm", [16]),
-            ("self_attn.q_norm", [8]),
-            ("self_attn.k_norm", [8]),
-            ("self_attn.q_proj", [32, 16]),
-            ("self_attn.k_proj", [16, 16]),
-            ("self_attn.v_proj", [16, 16]),
-            ("self_attn.o_proj", [16, 32]),
-            ("mlp.gate_proj", [32, 16]),
-            ("mlp.up_proj", [32, 16]),
-            ("mlp.down_proj", [16, 32]),
-        ]:
-            names.append(f"model.layers.{layer}.{name}.weight")
-            shapes.append(shape.copy())
+        mut parts = ["input_layernorm", "post_attention_layernorm"]
+        mut sizes = [[16], [16]]
+        for name in family.head_norms:
+            parts.append(name.clone())
+            sizes.append([width])
+        parts.extend(
+            [
+                "self_attn.q_proj",
+                "self_attn.k_proj",
+                "self_attn.v_proj",
+                "self_attn.o_proj",
+                "mlp.gate_proj",
+                "mlp.up_proj",
+                "mlp.down_proj",
+            ]
+        )
+        sizes.extend(
+            [
+                [4 * width, 16],
+                [2 * width, 16],
+                [2 * width, 16],
+                [16, 4 * width],
+                [32, 16],
+                [32, 16],
+                [16, 32],
+            ]
+        )
+        for (part, size) in zip(parts, sizes):
+            names.append(f"model.layers.{layer}.{part}.weight")
+            shapes.append(size.copy())
     mut weights = list[Tensor[bfloat16]]()
     for at in range(len(names)):
-        weights.append((randn(shapes[at], at, device) * 0.5).to_bfloat16())
+        weights.append((randn(shapes[at], at, Device.cpu()) * 0.5).to_bfloat16())
     try save(f"{folder}/model.safetensors", names, weights)
-    match fs.write_string(f"{folder}/config.json", CONFIG):
+    match fs.write_string(f"{folder}/config.json", family.config):
         case Result.Ok(_):
             return Result.Ok(None)
         case Result.Err(problem):
@@ -60,8 +111,8 @@ def pages() -> list[int64]:
     return found
 
 
-def make(folder: str) -> Result[Engine, str]:
-    try write_model(folder)
+def make(folder: str, family: Family) -> Result[Engine, str]:
+    try write_model(folder, family)
     made = load(folder)
     # The engine has the weights in memory, so the files can go.
     match fs.remove_dir_all(folder):
@@ -105,13 +156,16 @@ def step_of(
     )
 
 
-def answers(folder: str) -> Result[list[list[int64]], str]:
+def answers(
+    folder: str,
+    family: Family,
+    first: list[int64],
+    second: list[int64],
+) -> Result[list[list[int64]], str]:
     """Runs a text of 11 tokens and one of 3 together. The first step holds
     a part of the long text and all of the short one, and each later step
     starts before the ids of the step before it are read."""
-    mut runner = try make(folder)
-    first = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-    second = [20, 40, 60]
+    mut runner = try make(folder, family)
     try runner.begin(
         step_of(
             tokens=first[0:5] + second,
@@ -153,16 +207,35 @@ def answers(folder: str) -> Result[list[list[int64]], str]:
 
 
 def test_the_engine_picks_the_reference_tokens():
-    match answers("tiny-model-answers"):
+    match answers(
+        "tiny-qwen",
+        qwen(),
+        [26, 39, 42, 49, 48, 47, 36, 61, 45, 4, 50],
+        [36, 52, 57],
+    ):
         case Result.Ok(found):
-            assert found[0] == [17, 49, 17, 49, 17, 49, 17, 49, 17, 49, 17]
-            assert found[1] == [5, 55, 11, 55, 11, 54, 11, 11, 11, 47, 11, 47]
+            assert found[0] == [62, 52, 1, 17, 62, 52, 60, 3, 60, 3, 60]
+            assert found[1] == [60, 46, 17, 62, 55, 4, 17, 52, 60, 62, 55, 4]
+        case Result.Err(problem):
+            assert problem == ""
+
+
+def test_a_llama_model_picks_the_reference_tokens():
+    match answers(
+        "tiny-llama",
+        llama(),
+        [14, 61, 18, 33, 60, 16, 47, 29, 36, 41, 42],
+        [5, 26, 26],
+    ):
+        case Result.Ok(found):
+            assert found[0] == [8, 61, 61, 61, 55, 6, 61, 61, 61, 61, 12]
+            assert found[1] == [12, 0, 60, 0, 3, 42, 12, 12, 12, 12, 12, 12]
         case Result.Err(problem):
             assert problem == ""
 
 
 def refused(folder: str) -> Result[list[str], str]:
-    mut runner = try make(folder)
+    mut runner = try make(folder, qwen())
     mut problems = list[str]()
     for (tokens, wanted) in [([1], [0]), ([1, 2], [0, 1, 0])]:
         match runner.begin(

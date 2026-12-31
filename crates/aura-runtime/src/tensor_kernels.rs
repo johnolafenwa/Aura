@@ -629,6 +629,7 @@ pub(crate) fn round_narrow(elements: &ArrayValue, narrow: Narrow) -> Result<Arra
 
 /// The bits of a `float32` Array's elements in `narrow`, little-endian,
 /// as the CUDA device and a safetensors file keep them.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn narrow_bytes(elements: &ArrayValue, narrow: Narrow) -> Result<Vec<u8>> {
     Ok(wide_elements(elements, narrow)?
         .into_iter()

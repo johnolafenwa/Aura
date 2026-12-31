@@ -223,3 +223,7 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 368. [ADR-0368: An HTTP exchange can move to another task](0368-http-exchanges-move-to-tasks.md) — Accepted; `net.HttpExchange` is `Transfer`; one list for the checker and the MIR validator
 369. [ADR-0369: One task runs the model, and steps overlap](0369-inference-engine-loop.md) — Accepted; two steps under way, guesses with rollback, pausing when pages run out
 360. [ADR-0360: `bfloat16` is a second 16-bit tensor dtype](0360-bfloat16-tensors.md) — Accepted; `Tensor[bfloat16]`, `Narrow` in the runtime, `float32` arithmetic in the CUDA kernels and products, `load_bfloat16`
+361. [ADR-0361: A key-value cache in pages, read by one attention operation](0361-paged-attention.md) — Accepted; `page_table`, `write_pages`, `paged_attention`, one kernel for any mix of texts, in place when nothing else holds the cache
+362. [ADR-0362: `tensor.start` runs work without waiting for it](0362-started-work.md) — Accepted; results copied to host memory behind an event, so reading one step does not wait for the next
+363. [ADR-0363: The device picks tokens, the same way on every device](0363-sampling-on-the-device.md) — Accepted; `sample` with temperature, top-k, top-p, seed and place per row, chances added as integers
+364. [ADR-0364: Rotary positions come from a table made in `float64`](0364-rotary-tables.md) — Accepted; `rotary_rates`, `rotary_table`, `RotaryTable.rotate`, `rms_norm`
