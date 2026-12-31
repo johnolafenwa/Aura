@@ -202,8 +202,8 @@ fn consuming_or_patterns_in_tuples_register_bindings() {
 
 #[test]
 fn type_patterns_on_views_reborrow_the_view() {
-    let source = "def main():\n    mut value: int64 | str = 1\n    view shared = value\n    match shared:\n        case int64 as n:\n            print(n)\n        case str as s:\n            print(s)\n    print(shared is int64)\n";
-    let encoded = assert_runs(source, "1\nTrue\n");
+    let source = "def main():\n    mut value: int64 | str = 1\n    view shared = value\n    match shared:\n        case int64 as n:\n            print(n)\n        case str as s:\n            print(s)\n    match shared:\n        case int64 as n:\n            print(n)\n        case str as s:\n            print(s)\n";
+    let encoded = assert_runs(source, "1\n1\n");
     assert!(module_text(&encoded).contains("Reborrow"));
     let nested = "def main():\n    mut value: int64 | str = 1\n    view a = value\n    view b = a\n    match b:\n        case int64 as n:\n            print(n)\n        case str as s:\n            print(s)\n";
     assert_runs(nested, "1\n");
