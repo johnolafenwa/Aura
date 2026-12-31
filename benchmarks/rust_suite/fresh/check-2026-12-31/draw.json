@@ -1,0 +1,52 @@
+[
+  {
+    "half": "machine_learning",
+    "area": "model_serving",
+    "program": "semantic_response_cache"
+  },
+  {
+    "half": "machine_learning",
+    "area": "batching_and_scheduling",
+    "program": "pipeline_stage_partition"
+  },
+  {
+    "half": "machine_learning",
+    "area": "agent_tools",
+    "program": "knowledge_graph_rules"
+  },
+  {
+    "half": "machine_learning",
+    "area": "cpu_tensor_maths",
+    "program": "einsum_contraction_order"
+  },
+  {
+    "half": "machine_learning",
+    "area": "data_loading",
+    "program": "stratified_group_split"
+  },
+  {
+    "half": "general",
+    "area": "business",
+    "program": "recurring_calendar"
+  },
+  {
+    "half": "general",
+    "area": "language_tools",
+    "program": "type_unification"
+  },
+  {
+    "half": "general",
+    "area": "networking",
+    "program": "stream_reassembly"
+  },
+  {
+    "half": "general",
+    "area": "codecs",
+    "program": "base32_with_checksum"
+  },
+  {
+    "half": "general",
+    "area": "simulation",
+    "program": "bank_queue_events"
+  }
+]
