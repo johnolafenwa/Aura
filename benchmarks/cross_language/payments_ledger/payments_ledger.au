@@ -1,0 +1,165 @@
+# Business logic: a payments ledger that never creates or loses money.
+#
+# Makes N payments between 1,000 accounts, each with its own overdraft limit. A
+# payment that would take the payer below its limit, or the payee above the
+# largest balance, is refused and changes nothing. Reports the payments made and
+# refused, the money before and after, the smallest room any account has left
+# above its limit, and a checksum of the balances.
+#
+# The ledger is the one in examples/proofs/payments_ledger.au. `aura build`
+# proves that `pay` conserves the money and respects every limit. Some of
+# the contracts read all 1,000 balances. The build leaves out what it proves,
+# conditions included, so this program shows that proved contracts cost
+# nothing at run time.
+import sys
+
+
+class Payment:
+    payer: int64
+    payee: int64
+    cents: int64
+    invariant 0 <= self.payer and 0 <= self.payee
+    invariant 0 < self.cents and self.cents <= 1_000_000_000_000
+
+
+spec def total(cents: list[int64], n: int64) -> int64:
+    """The sum of the first `n` amounts."""
+    requires 0 <= n and n <= len(cents)
+    decreases n
+    return 0 if n == 0 else total(cents, n - 1) + cents[n - 1]
+
+
+spec def in_range(cents: list[int64]) -> bool:
+    """At most a million amounts, each within ten billion dollars of zero."""
+    return len(cents) <= 1_000_000 and forall(
+        c in cents,
+        -1_000_000_000_000 <= c and c <= 1_000_000_000_000,
+    )
+
+
+spec def change(p: Payment, i: int64) -> int64:
+    """What payment `p` adds to account `i`."""
+    return (p.cents if i == p.payee else 0) - (p.cents if i == p.payer else 0)
+
+
+spec def moved(before: list[int64], after: list[int64], p: Payment) -> bool:
+    """`after` is `before` with payment `p` made and no other account changed."""
+    return len(after) == len(before) and forall(
+        i in range(len(before)),
+        after[i] == before[i] + change(p, i),
+    )
+
+
+lemma def conserved(before: list[int64], after: list[int64], p: Payment, n: int64):
+    """Over the first `n` accounts, only the payer and payee change the total."""
+    requires in_range(before) and in_range(after) and moved(before, after, p)
+    requires 0 <= n and n <= len(before)
+    decreases n
+    ensures -n * 1_000_000_000_000 <= total(before, n)
+    ensures total(before, n) <= n * 1_000_000_000_000
+    ensures total(after, n) - total(before, n) == (p.cents if p.payee < n else 0) - (
+        p.cents if p.payer < n else 0
+    )
+    if n > 0:
+        conserved(before, after, p, n - 1)
+
+
+class Ledger:
+    balances: list[int64]
+    limits: list[int64]
+    invariant len(self.limits) == len(self.balances)
+    invariant in_range(self.balances) and in_range(self.limits)
+    invariant forall(i in range(len(self.limits)), self.balances[i] >= self.limits[i])
+
+    spec def money(self) -> int64:
+        return total(self.balances, len(self.balances))
+
+    spec def can_pay(self, p: Payment) -> bool:
+        requires p.payer < len(self.balances)
+        return self.balances[p.payer] - p.cents >= self.limits[p.payer]
+
+    spec def has_room(self, p: Payment) -> bool:
+        requires p.payee < len(self.balances)
+        return self.balances[p.payee] + p.cents <= 1_000_000_000_000
+
+    public def pay(mut self, p: Payment) -> bool:
+        """Makes the payment if both accounts allow it, and returns whether it did."""
+        requires p.payer < len(self.balances) and p.payee < len(self.balances)
+        ensures self.money() == old(self.money())
+        ensures result == (old(self.can_pay(p)) and old(self.has_room(p)))
+        ensures not result or moved(old(self.balances), self.balances, p)
+        ensures result or self.balances == old(self.balances)
+        ensures self.limits == old(self.limits)
+        if not (self.can_pay(p) and self.has_room(p)):
+            return false
+        ghost start = self.balances[:]
+        ghost n = len(start)
+        self.balances[p.payer] -= p.cents
+        self.balances[p.payee] += p.cents
+        assert self.money() == total(start, n) by conserved(start, self.balances, p, n)
+        return true
+
+
+class Rng:
+    state: int64
+    invariant 0 <= self.state and self.state < 2147483647
+
+    public def next(mut self) -> int64:
+        ensures 0 <= result and result < 2147483647
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def new_ledger() -> Ledger:
+    """A ledger of 1,000 accounts with overdraft limits from 0 to 9,000 cents."""
+    ensures len(result.balances) == 1000
+    mut balances: list[int64] = []
+    mut limits: list[int64] = []
+    for i in range(1000):
+        invariant len(balances) == i and len(limits) == i
+        invariant forall(b in balances, 10_000 <= b and b < 10_500)
+        invariant forall(l in limits, -9_000 <= l and l <= 0)
+        balances.append(10_000 + i % 500)
+        limits.append(-1_000 * (i % 10))
+    return Ledger(balances=balances, limits=limits)
+
+
+def run(payments: int64):
+    requires 0 <= payments
+    mut ledger = new_ledger()
+    mut rng = Rng(state=59)
+    opening = sum(ledger.balances)
+    mut paid = 0
+    for i in range(payments):
+        invariant 0 <= paid and paid <= i
+        invariant 0 <= rng.state and rng.state < 2147483647
+        invariant len(ledger.balances) == 1000 and len(ledger.limits) == 1000
+        invariant in_range(ledger.balances) and in_range(ledger.limits)
+        invariant forall(a in range(1000), ledger.balances[a] >= ledger.limits[a])
+        payer = rng.next() % 1000
+        payee = rng.next() % 1000
+        if ledger.pay(Payment(payer=payer, payee=payee, cents=1 + rng.next() % 5_000)):
+            paid += 1
+    closing = sum(ledger.balances)
+    mut room = 1_000_000_000_000
+    mut checksum = 0
+    for i in range(1000):
+        invariant 0 <= checksum and checksum < 1000000007
+        room = min(room, ledger.balances[i] - ledger.limits[i])
+        checksum = (checksum * 31 + ledger.balances[i]) % 1000000007
+    print(
+        f"payments_ledger payments={payments} paid={paid} refused={payments - paid} opening={opening} closing={closing} room={room} checksum={checksum}"
+    )
+
+
+def main():
+    args = sys.args()
+    if len(args) == 1:
+        match parse_int64(args[0]):
+            case Result.Ok(payments):
+                if payments >= 0:
+                    run(payments)
+                    return
+            case Result.Err(_):
+                pass
+    print("usage: payments_ledger <payments>")

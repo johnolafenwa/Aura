@@ -26,13 +26,14 @@
 //! and an unchecked access no fact covers. The interpreter reads an
 //! unchecked read as a checked one, and checks each fact.
 
+use super::check_regions::{self, RegionKind};
 use super::ownership::root_of;
 use super::{
     ArithmeticTrap, BasicBlock, Instruction, MirArg, MirFunction, MirLoanValidationContext,
-    MirModule, Operand, Rvalue,
+    MirModule, Operand, ProofStep, Rvalue,
 };
 use crate::ast::{BinaryOp, UnaryOp};
-use crate::runtime_ops::RuntimeOp;
+use crate::runtime_ops::{ListOp, RuntimeOp};
 use crate::sema::Type;
 
 /// The numeric layout class of an operand: one of the types MIR computes
@@ -345,6 +346,34 @@ fn element_loan(instruction: &Instruction) -> Option<(&str, &str)> {
     }
 }
 
+/// The list and index of a scalar store `list.__set_index(index, value, ..)`.
+fn element_store(instruction: &Instruction) -> Option<(&str, &str)> {
+    let Instruction::Assign {
+        value:
+            Rvalue::Call {
+                callee:
+                    super::CallTarget::Runtime {
+                        op: RuntimeOp::List(ListOp::SetIndexScalar(_)),
+                        receiver: Some(Operand::Place(list)),
+                        ..
+                    },
+                args,
+                ..
+            },
+        ..
+    } = instruction
+    else {
+        return None;
+    };
+    match args.first() {
+        Some(MirArg {
+            value: Operand::Place(index),
+            ..
+        }) => Some((list, index)),
+        _ => None,
+    }
+}
+
 /// Calls `visit` with each instruction of `block` and what the facts in
 /// force before it cover, then applies the instruction to the facts.
 fn walk_facts<'a>(
@@ -378,7 +407,7 @@ fn walk_facts<'a>(
                 list: Some(list),
                 index,
             }),
-            Instruction::Retain { .. } => {}
+            Instruction::Retain { .. } | Instruction::ProofStep(_) => {}
             Instruction::Release { place } => changes(&mut facts, place),
             Instruction::Lend { place, temp, .. } | Instruction::EndLend { place, temp, .. } => {
                 changes(&mut facts, place);
@@ -705,7 +734,8 @@ impl ProvedChecks {
 /// those accesses skip their bounds check;
 /// it names trap `Proved` on each integer operation proved not to fail;
 /// and it turns each `assert` or clause check proved to hold into a jump
-/// past it. `proved` names sites by function, block, and position in
+/// past it, and takes out the code that only such checks read (see
+/// `check_regions`). `proved` names sites by function, block, and position in
 /// `verified`, the module the verifier read, where a block's terminator
 /// is at the position after its last instruction. `verified` was lowered
 /// with source locations, which `module` may lack, so positions are
@@ -717,6 +747,14 @@ pub(crate) fn remove_proved_checks(
     proved: &std::collections::BTreeSet<(String, usize, usize)>,
 ) -> ProvedChecks {
     let mut removed = ProvedChecks::default();
+    // The marked code each function may lose, and the failure blocks of the
+    // checks it no longer makes.
+    let mut regions: std::collections::BTreeMap<usize, std::collections::BTreeSet<usize>> =
+        Default::default();
+    let mut held = std::collections::BTreeSet::new();
+    // The functions whose callers prove the class invariant they check on
+    // entry.
+    let mut entered = std::collections::BTreeSet::new();
     // Each target block's facts, by position.
     let mut inserts: std::collections::BTreeMap<(usize, usize), Vec<(usize, Instruction)>> =
         Default::default();
@@ -740,10 +778,22 @@ pub(crate) fn remove_proved_checks(
             }
             Some(ProvedChange::Branch(function, block)) => {
                 let terminator = &mut module.functions[function].blocks[block].terminator;
-                if let super::Terminator::Branch { then_label, .. } = terminator {
+                if let super::Terminator::Branch {
+                    then_label,
+                    else_label,
+                    ..
+                } = terminator
+                {
+                    held.insert((function, else_label.clone()));
                     *terminator = super::Terminator::Goto(then_label.clone());
                     removed.assertions += 1;
                 }
+            }
+            Some(ProvedChange::Entry(function)) => {
+                entered.insert(function);
+            }
+            Some(ProvedChange::Region(function, region)) => {
+                regions.entry(function).or_default().insert(region);
             }
             None => {}
         }
@@ -758,17 +808,33 @@ pub(crate) fn remove_proved_checks(
             removed.bounds += 1;
         }
     }
+    for (index, function) in module.functions.iter_mut().enumerate() {
+        if let Some(regions) = regions.get(&index) {
+            removed.assertions += check_regions::remove(function, &|kind, region| {
+                regions.contains(&region)
+                    && match kind {
+                        RegionKind::Condition { fail } => held.contains(&(index, fail.clone())),
+                        RegionKind::Value | RegionKind::Invariant => true,
+                        RegionKind::EntryInvariant => entered.contains(&index),
+                    }
+            });
+        }
+    }
+    for function in module.functions.iter_mut().chain(&mut module.top_level) {
+        check_regions::drop_marks(function);
+    }
     mark_covered_accesses(module);
     removed
 }
 
 /// The name `remove_proved_checks` gives the line argument of an element read
-/// it proves in range. A program cannot spell it, and it names no parameter.
+/// or scalar store it proves in range. A program cannot spell it, and it names no parameter.
 const PROVED_READ: &str = "%proved";
 
 /// Marks `instruction`, when it is a read `list.__index(index, line,
-/// column)` or a loan of `list[index]`, as one a proof put in range, and says
-/// whether it is.
+/// column)`, a scalar store `list.__set_index(index, value, line, column)`, or
+/// a loan of `list[index]`, as one a proof put in range, and says whether it
+/// is.
 ///
 /// The access keeps its checked form, and no fact covers it. The ownership
 /// pass and many passes of native code know a shape of code by the checked
@@ -795,6 +861,22 @@ fn mark_proved_access(instruction: &mut Instruction) -> bool {
             args[1].name = Some(PROVED_READ.to_string());
             true
         }
+        Instruction::Assign {
+            value:
+                Rvalue::Call {
+                    callee:
+                        super::CallTarget::Runtime {
+                            op: RuntimeOp::List(ListOp::SetIndexScalar(_)),
+                            ..
+                        },
+                    args,
+                    ..
+                },
+            ..
+        } if args.len() == 4 => {
+            args[2].name = Some(PROVED_READ.to_string());
+            true
+        }
         Instruction::BeginElementLoan { proved, .. } => {
             *proved = true;
             true
@@ -807,6 +889,15 @@ fn mark_proved_access(instruction: &mut Instruction) -> bool {
 pub(crate) fn is_proved_read(args: &[MirArg]) -> bool {
     matches!(args, [index, line, column]
         if index.name.is_none()
+            && line.name.as_deref() == Some(PROVED_READ)
+            && column.name.is_none())
+}
+
+/// Whether `args` are those of a scalar store a proof put in range.
+pub(crate) fn is_proved_store(args: &[MirArg]) -> bool {
+    matches!(args, [index, value, line, column]
+        if index.name.is_none()
+            && value.name.is_none()
             && line.name.as_deref() == Some(PROVED_READ)
             && column.name.is_none())
 }
@@ -864,6 +955,10 @@ enum ProvedChange {
     Trap(usize, usize, usize),
     /// The check that ends a function's block.
     Branch(usize, usize),
+    /// The class invariant a function checks on entry.
+    Entry(usize),
+    /// A function's marked stretch of check code, by its number.
+    Region(usize, usize),
 }
 
 /// The change that removes the check at `position` of block `block` of
@@ -879,7 +974,9 @@ fn proved_change(
     let debug_only = |instruction: &&Instruction| {
         matches!(
             instruction,
-            Instruction::SourceLocation { .. } | Instruction::SourceName { .. }
+            Instruction::SourceLocation { .. }
+                | Instruction::SourceName { .. }
+                | Instruction::ProofStep(_)
         )
     };
     let source = verified.functions.iter().find(|f| f.name == name)?;
@@ -894,6 +991,9 @@ fn proved_change(
         .iter()
         .enumerate()
         .find(|(_, b)| b.label == source_block.label)?;
+    if position == crate::verify::ENTRY_INVARIANT_SITE {
+        return Some(ProvedChange::Entry(function_index));
+    }
     if position == crate::verify::CHECK_FAILURE_SITE {
         // The check whose failure block this is: the one branch into the
         // same failure, the same in both lowerings.
@@ -917,6 +1017,17 @@ fn proved_change(
         return same.then_some(ProvedChange::Branch(function_index, target_branch));
     }
     let instruction = source_block.instructions.get(position)?;
+    if let Instruction::ProofStep(ProofStep::Begin { region, kind }) = instruction {
+        // Both lowerings number the stretches alike.
+        return target_block
+            .instructions
+            .iter()
+            .any(|found| {
+                matches!(found, Instruction::ProofStep(ProofStep::Begin { region: number, kind: found })
+                    if number == region && found == kind)
+            })
+            .then_some(ProvedChange::Region(function_index, *region));
+    }
     // The check is the n-th instruction both lowerings emit.
     let shared = source_block.instructions[..position]
         .iter()
@@ -940,7 +1051,9 @@ fn proved_change(
             target_position,
         ));
     }
-    let (list, index) = element_read(found).or_else(|| element_loan(found))?;
+    let (list, index) = element_read(found)
+        .or_else(|| element_loan(found))
+        .or_else(|| element_store(found))?;
     let fact = Instruction::IndexInRange {
         list: list.to_string(),
         index: index.to_string(),

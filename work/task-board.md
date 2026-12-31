@@ -2,6 +2,15 @@
 
 Last updated: 2026-12-30
 
+## Proved checks cost nothing (in review)
+
+- Target: a release build leaves out the whole condition of a proved check,
+  and the `requires` that every caller proves.
+- Done: ADR-0350, ADR-0351, checkpoint 108, a differential program,
+  manual, book and changelog.
+  [Work note](2026-12-30-proved-checks-cost-nothing.md)
+- Remaining: CI on the PR.
+
 ## Release 0.19.0-preview (in progress)
 
 - Target: publish everything merged since 0.18.0, up to `d99a2145`.
@@ -16,6 +25,14 @@ Last updated: 2026-12-30
 - Done: `aura build --dev`, faster code generation in every build, and the
   build-time check. ADR-0330, ADR-0331, checkpoint 102, manual, book and
   changelog. [Work note](2026-12-30-fast-rebuilds.md)
+- Remaining: CI on the PR.
+
+## Proved decompressor (in review)
+
+- Target: a gzip and zip decompressor proved never to crash, the main verified
+  program of 0.20.
+- Done: the package, tests, benchmark, manual page, ADR-0342, ADR-0343 and
+  checkpoint 105. [Work note](2026-12-30-proved-decompressor.md)
 - Remaining: CI on the PR.
 
 ## Trust page (in review)
@@ -5286,3 +5303,7 @@ The mutation command reports edits that survive verification. [Work note](2026-1
 ## Zero-Copy Views Of Mapped Files
 
 `view part = map[a:b]` lends an `fs.Mmap` or `fs.MmapMut` as a shared `Span[uint8]` without copying. ADR-0240, Checkpoint 75.
+
+## Proved Payments Ledger
+
+- `examples/proofs/payments_ledger.au` is the homepage example, a regression test and a cross-language benchmark. [Work note and compiler findings](2026-12-30-payments-ledger.md)

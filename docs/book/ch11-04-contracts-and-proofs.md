@@ -235,9 +235,11 @@ clamped number, the invariant is yours to write.
 ## Proofs and run-time checks
 
 A proof is also what lets a check go. `aura build` leaves out the bounds,
-overflow and contract checks it has proved can never fail. A function's
-`requires` always stays, so a value that arrives from outside still meets it
-while the program runs, and `aura run` keeps every check.
+overflow and contract checks it has proved can never fail, along with the
+work of computing their conditions. A function's `requires` stays unless
+every call of the function is proved to meet it, so a value that arrives from
+outside still meets a check while the program runs. `aura run` keeps every
+check.
 
 What the verifier decides is whether the program may run at all. `aura run`,
 `aura build`, and `aura test` verify the program first, at a *verification

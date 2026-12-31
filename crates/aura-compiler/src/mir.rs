@@ -245,7 +245,44 @@ fn is_integer_literal_expr(expr: &Expr) -> bool {
             op: UnaryOp::Neg,
             expr: inner,
         } => matches!(inner.kind, ExprKind::Int(_)),
+        // `1 if ready else 0` takes the type its context gives, as each of
+        // its literals does.
+        ExprKind::Conditional {
+            then_expr,
+            else_expr,
+            ..
+        } => is_integer_literal_expr(then_expr) && is_integer_literal_expr(else_expr),
         _ => false,
+    }
+}
+
+/// An expression of integer literals alone, such as `(1 << 8)`. On the right
+/// of an integer the checker gives it that integer's type.
+fn is_integer_constant_expr(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Group(inner) => is_integer_constant_expr(inner),
+        ExprKind::Unary {
+            op: UnaryOp::Neg | UnaryOp::BitNot,
+            expr: inner,
+        } => is_integer_constant_expr(inner),
+        ExprKind::Binary { op, left, right } => {
+            matches!(
+                op,
+                BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::FloorDiv
+                    | BinaryOp::Mod
+                    | BinaryOp::Pow
+                    | BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::Shl
+                    | BinaryOp::Shr
+            ) && is_integer_constant_expr(left)
+                && is_integer_constant_expr(right)
+        }
+        _ => is_integer_literal_expr(expr),
     }
 }
 
@@ -452,6 +489,10 @@ fn adjusted_binary_operand_types(
         // `//` through trait dispatch.
         return (left_ty, right_ty);
     }
+    if crate::call::list_binary_result_type(BinaryOp::Mul, &left_ty, &right_ty).is_some() {
+        // `[0] * 16`: the count is a number of its own, not a list.
+        return (left_ty, right_ty);
+    }
     if left_ty != right_ty {
         if is_integer_literal_expr(left_expr) && is_float_type(&right_ty) {
             left_ty = right_ty.clone();
@@ -459,7 +500,11 @@ fn adjusted_binary_operand_types(
             right_ty = left_ty.clone();
         } else if is_integer_literal_expr(left_expr) || is_float_literal_expr(left_expr) {
             left_ty = right_ty.clone();
-        } else if is_integer_literal_expr(right_expr) || is_float_literal_expr(right_expr) {
+        } else if is_integer_literal_expr(right_expr)
+            || is_float_literal_expr(right_expr)
+            || (is_integer_constant_expr(right_expr)
+                && crate::sema::integer_type_bounds(&left_ty).is_some())
+        {
             right_ty = left_ty.clone();
         }
     }
@@ -909,6 +954,16 @@ pub enum ProofStep {
     /// Shows the body of the `opaque spec def` that the qualified name
     /// `function` names to the proofs on this path.
     Reveal { function: String },
+    /// The code of a check that a build leaves out once it is proved starts
+    /// here (ADR-0350). `region` numbers it within the function. Unlike the
+    /// steps above, a build that removes proved checks lowers with these
+    /// too, and drops them before any later pass.
+    Begin {
+        region: usize,
+        kind: check_regions::RegionKind,
+    },
+    /// The code that `region` names ends here.
+    End { region: usize },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -11042,6 +11097,8 @@ thread_local! {
     static SOURCE_LOCATIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Set while lowering for the verifier, which reads each check's clause
     /// as written and so needs the local behind each source name in scope.
+    /// Whether lowering marks the code of each check (ADR-0350).
+    static CHECK_REGIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static VERIFICATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -11065,6 +11122,21 @@ pub(crate) fn lower_unspecialized(program: &Program) -> MirModule {
     make_explicit(program, lower_unresolved(program))
 }
 
+/// Makes lowering mark the code of each check while it lives.
+struct CheckRegions(bool);
+
+impl CheckRegions {
+    fn mark() -> Self {
+        Self(CHECK_REGIONS.with(|enabled| enabled.replace(true)))
+    }
+}
+
+impl Drop for CheckRegions {
+    fn drop(&mut self) {
+        CHECK_REGIONS.with(|enabled| enabled.set(self.0));
+    }
+}
+
 /// Lowers `program` for `aura verify`: every generic call copied, every
 /// trap named, and every method call resolved, with a `SourceLocation`
 /// before each statement, but no ownership pass. Retains and releases
@@ -11083,6 +11155,7 @@ pub fn lower_for_verification(program: &Program) -> MirModule {
         }
     }
     let _restore = Restore(SOURCE_LOCATIONS.with(|enabled| enabled.replace(true)));
+    let _regions = CheckRegions::mark();
     let _verification = RestoreVerification(VERIFICATION.with(|enabled| enabled.replace(true)));
     let mut module = lower_unresolved(program);
     specialize::specialize_generic_functions(&mut module);
@@ -11135,6 +11208,7 @@ pub fn lower_with_proved_checks<E>(
         }
     }
     let _restore = Restore(SOURCE_LOCATIONS.with(|enabled| enabled.replace(debug)));
+    let _regions = CheckRegions::mark();
     let mut module = lower_unresolved(program);
     specialize::specialize_generic_functions(&mut module);
     resolve_runtime_ops_and_unions(program, &mut module);
@@ -13029,6 +13103,8 @@ struct Lowerer<'a> {
     ghost_counters: (usize, usize),
     /// Set while `ghost` code is lowered.
     in_ghost: bool,
+    /// How many stretches of check code are marked so far.
+    region_counter: usize,
     /// How many `by` hint scopes the verifier's lowering has opened.
     proof_scopes: usize,
     loop_stack: Vec<LoopLabels>,
@@ -13323,6 +13399,7 @@ impl<'a> Lowerer<'a> {
             block_counter: 0,
             ghost_counters: (GHOST_NUMBERING, GHOST_NUMBERING),
             in_ghost: false,
+            region_counter: 0,
             proof_scopes: 0,
             loop_stack: Vec::new(),
             return_redirects: Vec::new(),
@@ -14705,7 +14782,11 @@ impl<'a> Lowerer<'a> {
         if self.module_name == self.program.module_name {
             self.program.constants.get(name)
         } else {
-            self.current_module_namespace()?.all_constants.get(name)
+            let namespace = self.current_module_namespace()?;
+            namespace
+                .all_constants
+                .get(name)
+                .or_else(|| namespace.imported_constants.get(name))
         }
     }
 
@@ -15736,7 +15817,7 @@ impl<'a> Lowerer<'a> {
         self.lower_contract_checks(function, crate::ast::ContractKind::Invariant);
         let guarded = self.guarded_self_class(function);
         if let Some(class) = &guarded {
-            self.emit_class_invariant_check("self", class);
+            self.emit_invariant_check("self", class, check_regions::RegionKind::EntryInvariant);
         }
         // A generator's `ensures` describes each item, which its body
         // checks at every `yield`, not the generator the wrapper returns.
@@ -15803,7 +15884,12 @@ impl<'a> Lowerer<'a> {
         let olds = contracts
             .iter()
             .flat_map(|clause| clause.olds.iter())
-            .map(|old| (old.name.clone(), self.lower_old_value(&old.expr)))
+            .map(|old| {
+                let region = self.begin_region(check_regions::RegionKind::Value);
+                let place = self.lower_old_value(&old.expr);
+                self.end_region(region);
+                (old.name.clone(), place)
+            })
             .collect::<std::collections::HashMap<_, _>>();
         let has_olds = !olds.is_empty();
         if has_olds {
@@ -15954,11 +16040,13 @@ impl<'a> Lowerer<'a> {
             return;
         };
         let entry = self.new_typed_temp(Type::named("int64"));
+        let region = self.begin_region(check_regions::RegionKind::Value);
         let value = self.lower_expr(&clause.condition);
         self.emit(Instruction::Assign {
             target: entry.clone(),
             value: Rvalue::Use(value),
         });
+        self.end_region(region);
         let span = clause.condition.span;
         let non_negative = Expr {
             kind: ExprKind::Binary {
@@ -16090,11 +16178,13 @@ impl<'a> Lowerer<'a> {
                 continue;
             };
             let place = self.new_temp_for_expr(value);
+            let region = self.begin_region(check_regions::RegionKind::Value);
             let operand = self.lower_expr(value);
             self.emit(Instruction::Assign {
                 target: place.clone(),
                 value: Rvalue::Use(operand),
             });
+            self.end_region(region);
             scope.insert(param.name.clone(), place);
         }
         let span = callee.span;
@@ -16153,11 +16243,13 @@ impl<'a> Lowerer<'a> {
     /// than on the previous entry, then records it.
     fn lower_decreases_check(&mut self, state: &DecreasesState) {
         let current = self.new_typed_temp(Type::named("int64"));
+        let region = self.begin_region(check_regions::RegionKind::Value);
         let value = self.lower_expr(&state.clause.condition);
         self.emit(Instruction::Assign {
             target: current.clone(),
             value: Rvalue::Use(value),
         });
+        self.end_region(region);
         let span = state.clause.condition.span;
         let name = |name: &str| Expr {
             kind: ExprKind::Name(name.to_string()),
@@ -16295,11 +16387,26 @@ impl<'a> Lowerer<'a> {
     }
 
     fn lower_check(&mut self, assert_stmt: &crate::ast::AssertStmt, kind: AssertKind) -> Operand {
+        // The failure block has no name yet.
+        let region = self.begin_region(check_regions::RegionKind::Condition {
+            fail: String::new(),
+        });
         let (condition, pending_captures) = self
             .lower_introspected_assertion_condition(&assert_stmt.condition)
             .unwrap_or_else(|| (self.lower_expr(&assert_stmt.condition), Vec::new()));
+        self.end_region(region);
         let failure_block = self.new_block("assert_fail");
         let continuation_block = self.new_block("assert_pass");
+        if let Some((_, block, position)) = region {
+            let label = self.label(failure_block);
+            if let Instruction::ProofStep(ProofStep::Begin {
+                kind: check_regions::RegionKind::Condition { fail },
+                ..
+            }) = &mut self.blocks[block].instructions[position]
+            {
+                *fail = label;
+            }
+        }
         let checked = condition.clone();
         self.terminate(Terminator::Branch {
             condition,
@@ -22976,7 +23083,25 @@ impl<'a> Lowerer<'a> {
                         .and_then(|ty| sibling_literal_expected(right, ty))
                 });
                 let left = self.lower_expr_at_sequence_point(left, left_expected);
-                let right = self.lower_expr_with_expected(right, right_expected);
+                let mut lowered_right = self.lower_expr_with_expected(right, right_expected);
+                if let Some(ty) = left_ty.as_ref().filter(|ty| {
+                    is_integer_constant_expr(right)
+                        && !is_integer_literal_expr(right)
+                        && crate::sema::integer_type_bounds(ty).is_some()
+                }) {
+                    // `x >> (2 * 2)`: the constant takes the type of `x`.
+                    let typed = self.new_typed_temp(ty.clone());
+                    self.emit(Instruction::Assign {
+                        target: typed.clone(),
+                        value: Rvalue::Cast {
+                            value: lowered_right,
+                            ty: ty.clone(),
+                            span: right.span,
+                        },
+                    });
+                    lowered_right = Operand::Place(typed);
+                }
+                let right = lowered_right;
                 let temp = self.new_temp_for_expr(expr);
                 self.emit(Instruction::Assign {
                     target: temp.clone(),
@@ -23676,8 +23801,17 @@ impl<'a> Lowerer<'a> {
             self.emit_list_member_call(&result, "extend", vec![Operand::MovePlace(other)]);
             return Some(Operand::Place(result));
         }
-        // `list * n`: copy the list once, then append its elements `n` times.
         let list_on_left = sequence_builtin_element_type(&left_ty, false).is_some();
+        if let (true, ExprKind::List(items)) = (list_on_left, &left.kind) {
+            if let ([item], true) = (
+                items.as_slice(),
+                type_is_copy_in_program(&element_ty, self.program),
+            ) {
+                self.lower_repeated_value(expr.span, item, &element_ty, right, &result);
+                return Some(Operand::Place(result));
+            }
+        }
+        // `list * n`: copy the list once, then append its elements `n` times.
         let (list_expr, list_expr_ty, count_expr) = if list_on_left {
             (left, &left_ty, right)
         } else {
@@ -23754,6 +23888,70 @@ impl<'a> Lowerer<'a> {
         self.lower_for_with_body(&for_stmt, None, &mut lower_body);
         self.scoped_names.pop();
         Some(Operand::Place(result))
+    }
+
+    /// `[item] * n` for a Copy item: `n` appends of one value, the loop a
+    /// comprehension over `range(n)` runs.
+    fn lower_repeated_value(
+        &mut self,
+        span: Span,
+        item: &Expr,
+        element_ty: &Type,
+        count: &Expr,
+        result: &str,
+    ) {
+        let value = self.new_typed_temp(element_ty.clone());
+        let lowered = self.lower_expr_for_owned_value(item, Some(element_ty));
+        self.emit(Instruction::Assign {
+            target: value.clone(),
+            value: Rvalue::Use(lowered),
+        });
+        let count = self.lower_index_domain_expr(count);
+        let count = self.materialize_int64(count);
+        self.emit(Instruction::Assign {
+            target: result.to_string(),
+            value: Rvalue::VecLiteral {
+                elements: Vec::new(),
+                element_type: element_ty.clone(),
+            },
+        });
+        const COUNT: &str = "%repeat_count";
+        self.scoped_names.push(std::collections::HashMap::from([(
+            COUNT.to_string(),
+            count,
+        )]));
+        let name = |name: &str| Expr {
+            kind: ExprKind::Name(name.to_string()),
+            span,
+        };
+        let for_stmt = crate::ast::ForStmt {
+            contracts: Vec::new(),
+            target: BindingTarget::Name {
+                name: "_".to_string(),
+                span,
+            },
+            iterable: Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(name("range")),
+                    args: vec![Argument {
+                        name: None,
+                        value: name(COUNT),
+                        span,
+                    }],
+                },
+                span,
+            },
+            borrow_mode: None,
+            body: Vec::new(),
+            span,
+        };
+        let result = result.to_string();
+        let mut lower_body = |lowerer: &mut Self| {
+            let value = Operand::Place(value.clone());
+            lowerer.emit_vec_push(Operand::Place(result.clone()), &result, value);
+        };
+        self.lower_for_with_body(&for_stmt, None, &mut lower_body);
+        self.scoped_names.pop();
     }
 
     /// `value` in an `int64` temporary of its own, so later code reads the
@@ -29662,6 +29860,16 @@ impl<'a> Lowerer<'a> {
     /// Calls the class's hidden invariant method on `object`, when the class
     /// declares `invariant` clauses.
     fn emit_class_invariant_check(&mut self, object: &str, class: &crate::sema::ClassInfo) {
+        self.emit_invariant_check(object, class, check_regions::RegionKind::Invariant);
+    }
+
+    /// `emit_class_invariant_check`, with what the check is marked as.
+    fn emit_invariant_check(
+        &mut self,
+        object: &str,
+        class: &crate::sema::ClassInfo,
+        kind: check_regions::RegionKind,
+    ) {
         if !class
             .methods
             .contains_key(crate::ast::CLASS_INVARIANT_METHOD)
@@ -29689,7 +29897,9 @@ impl<'a> Lowerer<'a> {
             INVARIANT_SUBJECT.to_string(),
             object.to_string(),
         )]));
+        let region = self.begin_region(kind);
         self.lower_expr(&call);
+        self.end_region(region);
         self.scoped_names.pop();
     }
 
@@ -33133,6 +33343,27 @@ impl<'a> Lowerer<'a> {
         std::mem::swap(&mut self.temp_counter, &mut self.ghost_counters.1);
     }
 
+    /// Marks where the code of a check starts, when lowering marks it (see
+    /// `check_regions`), and returns its number and where the mark is.
+    /// `ghost` code runs nowhere, so it needs no mark.
+    fn begin_region(&mut self, kind: check_regions::RegionKind) -> Option<(usize, usize, usize)> {
+        if self.in_ghost || !CHECK_REGIONS.with(std::cell::Cell::get) {
+            return None;
+        }
+        let region = self.region_counter;
+        self.region_counter += 1;
+        let block = self.current_block;
+        let position = self.blocks[block].instructions.len();
+        self.emit(Instruction::ProofStep(ProofStep::Begin { region, kind }));
+        Some((region, block, position))
+    }
+
+    fn end_region(&mut self, region: Option<(usize, usize, usize)>) {
+        if let Some((region, ..)) = region {
+            self.emit(Instruction::ProofStep(ProofStep::End { region }));
+        }
+    }
+
     fn new_block(&mut self, prefix: &str) -> usize {
         let suffix = self.block_counter;
         self.block_counter += 1;
@@ -33511,6 +33742,8 @@ mod ownership_check;
 #[path = "mir_lending.rs"]
 mod lending;
 
+#[path = "mir_check_regions.rs"]
+pub(crate) mod check_regions;
 #[path = "mir_checks.rs"]
 pub(crate) mod checks;
 pub use checks::ProvedChecks;

@@ -683,6 +683,10 @@ still take about half of Rust's time. The highest ratio is `sql_engine` at
 3.2x Rust's time. All 34 take 4.4 seconds, against 40.0 for Python and 6.7
 for Rust.
 
+A later program, `gunzip`, runs the
+[proved decompressor](/manual/proved-decompressor#speed) against `zlib-rs` in
+Rust. It takes 1.2 times Rust's time.
+
 ### Per-Call Attribution
 
 Eleven symbol-preserving xctrace recordings on the foundations host attribute

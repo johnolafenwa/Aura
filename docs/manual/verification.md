@@ -375,7 +375,7 @@ trusted body, or fails its function.
 | --- | --- | --- |
 | proved | Every check and contract clause of the function is proved. | `aura build` leaves its proved checks out. |
 | runtime-checked | An implicit check (overflow, division, list index, `dict` key, `min` or `max` of an empty collection) is not proved or depends on a step the verifier does not model, or the body is a [`todo` stub](#stubs). Also a `requires` of a standard library function, an `Array` or `tensor` bounds or shape rule, or a [wait](#waits), that a call does not prove: the library checks it when the call runs. See [Library Contracts](/manual/library-contracts). Also the `requires` of a decorated function where its decorators receive the body, which the body checks when it runs. | Those checks stop a run that breaks them. |
-| trusted | The function is marked [`@trusted("reason")`](#trusted-functions). Its body is not proved. | Its contract is checked on entry and return. |
+| trusted | The function is marked [`@trusted("reason")`](#trusted-functions). Its body is not proved. | Its contract is checked on return, and on entry unless [every call is proved](#trust). |
 | failed | A written check is not proved: an `ensures`, `requires` at a call of your own code, `assert`, loop `invariant`, `decreases`, or class invariant failed, is not modeled, or is undecided. Also a contract that can never hold, a check the solvers of a cross-check disagree about, and a [`@verified`](#functions-that-must-verify) function with any check that is not proved. | The checks stay, and a run that breaks one stops. |
 
 `aura verify --report` prints a table of the statuses before the summary,
@@ -468,7 +468,7 @@ def main():
 
 Write a reason a reader can check, such as the step the verifier does not
 model or the outside system the body relies on. The reason must be a string
-literal that is not empty. `aura build` removes no check of a
+literal that is not empty. `aura build` removes no check inside a
 trusted body, and when a trusted body holds a check that a build would
 remove even unproved, such as a `lemma def` call's `requires`, it keeps
 every check of the program. A `spec def` takes no marker, and a `lemma def`
@@ -1055,8 +1055,12 @@ booleans, with each integer type's range as a check:
   `Result` or of another enum, because a contract may not contain `match`
 - `min(xs)` and `max(xs)` also when the list is a field, as in
   `max(self.items)`
-- `len`, `abs`, `min`, and `max` of integers, list `append`, `pop`, `clear`,
-  element reads and writes, and `copy`
+- `len`, `abs`, `min`, and `max` of integers, list `append`, `extend`, `pop`,
+  `clear`, element reads and writes, `copy`, `xs + ys`, and `[x] * n`
+- module constants whose value is known before the program starts: integers
+  and `bool` in contracts and code, and lists of integers in code. In a
+  contract, a constant is not modeled when any parameter or local in the
+  program has its name
 - integer bit operations and shifts up to 64 bits. `<<` and `>>` are
   exact, with the count and lost-bits checks of the run time; `>>` keeps
   the sign. `&`, `|`, `^`, and `~` are exact, of literals and of values
@@ -1331,28 +1335,48 @@ engine, shows that no input breaks it. `aura verify` itself removes nothing: eve
 and prints how many of each kind it removed:
 
 ```text
-aura: 7 checks proved and removed (1 bounds, 4 arithmetic, 2 assertion)
+aura: 11 checks proved and removed (1 bounds, 4 arithmetic, 6 assertion)
 ```
 
 It removes:
 
-- the list bounds checks of element reads and element borrows
-  (`view x = xs[i]`), when the index is proved to be in range and not
-  negative, since an unchecked read does not count from the end of the list
+- the list bounds checks of element reads, element borrows
+  (`view x = xs[i]`), and writes of a number or `bool` (`xs[i] = v`), when
+  the index is proved to be in range and not negative, since an unchecked
+  access does not count from the end of the list
 - the overflow and zero-divisor checks of integer `+`, `-`, `*`, `//`, `%`,
   `/`, and negation
-- `assert`s, and the `ensures`, loop `invariant`, and `decreases` checks
+- `assert`s, and the `ensures`, loop `invariant`, `decreases` and class
+  invariant checks
+- the `requires` of a function, and the class invariant a public `mut self`
+  method checks on entry, when every use of the function in the program is a
+  direct call that is proved to meet them
 
-Removing an `assert` or a clause removes the stop on failure, not the work of
-its condition. The program still computes a proved `forall`, class invariant,
-`old(...)` copy or `spec def` call unless LLVM finds that the result is unused
-and drops it. A `forall` over a list can cost as much as in a build that keeps
-the check, so avoid one in a function that runs in a hot loop.
+This covers every source module of the program, dependencies included, but
+not the standard library or the body of a `@trusted` function.
 
-A check goes only when it is proved on every path that reaches it. A
-function's `requires` stays checked on entry, since a caller the verifier
-does not see may break it. `aura run`, `aura test` and `aura bench` keep
-every check.
+A check goes only when it is proved on every path that reaches it. `aura
+run`, `aura test` and `aura bench` keep every check.
+
+The whole condition of such a check goes with it, and so does the work only
+it needs: the copy an `old(...)` takes, or a `decreases` measure. A proved
+`forall` or a recursive `spec def` then costs nothing at run time. The
+condition still runs in three cases:
+
+- It does more than read, such as a call of a function that is not a
+  `spec def`.
+- A step inside it is not proved, such as an index that may be out of range.
+- The build keeps the check.
+
+Without the condition, a program also cannot stop inside it. A deep
+recursive `spec def` that would overflow the stack or an integer in a
+checked run does not run at all.
+
+These uses keep a function's checks on entry, since the verifier does not
+prove what they pass:
+
+- a function value, a task, or a call from a `@trusted` body
+- an `export "C"` function, a trait method, `main` and `close`
 
 | Build | Checks removed |
 | --- | --- |
@@ -1368,7 +1392,9 @@ second for each one, and after three checks of a function run out of time,
 only the [built-in engine](#the-built-in-proof-engine) answers for the rest
 of that function. A check with no answer stays in the program. The limit
 counts solver steps, and answers go into the [proof cache](#proof-cache), so
-the next build does not ask again. `--remove-proved-checks` waits as long as
+the next build does not ask again. A check that no run makes, such as a class
+invariant at a function boundary, gets the full limit of `aura verify`, since
+one of these left open keeps every check in the program. `--remove-proved-checks` waits as long as
 `aura verify` does, which can remove more checks and take minutes. It needs a
 solver.
 

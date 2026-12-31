@@ -1,6 +1,6 @@
 # Cross-language programs
 
-Thirty-one complete programs, each written in Aura, Python, and Rust, that do the
+Thirty-five complete programs, each written in Aura, Python, and Rust, that do the
 same work and print the same summary line. They cover the kinds of software
 people write: databases, servers, a web browser, compilers and interpreters,
 text and data processing, graphics, simulations, and concurrent pipelines.
@@ -66,6 +66,7 @@ every sample.
 | `docdb` | A schemaless JSON document database with a primary and a secondary index, saved and reloaded as JSON lines |
 | `file_io` | Writes and reads a line log, a binary record file, and a directory of small files |
 | `graph_paths` | BFS, Dijkstra with a binary heap, and union-find on a random graph |
+| `gunzip` | Decompresses gzip data. The Aura version is the [proved decoder](../../examples/packages/inflate) written in Aura, Rust uses `zlib-rs`, and Python its built-in zlib |
 | `hashing` | FNV-1a, CRC-32, Adler-32, and content-defined chunking over a byte buffer |
 | `http_api` | An HTTP JSON item service and a client, over loopback |
 | `http_stream` | An HTTP client reading a chunked body in line batches, server-sent events one at a time, and small replies, all over one kept connection |
@@ -79,6 +80,7 @@ every sample.
 | `mini_browser` | A text-mode web browser: fetches pages over HTTP, parses HTML and CSS, lays out text, follows links |
 | `nbody` | The n-body simulation of the Jovian planets (Benchmarks Game) |
 | `order_book` | A limit order book with price-time priority matching |
+| `payments_ledger` | Payments between accounts with overdraft limits. The Aura version proves that no payment creates or loses money or takes an account below its limit |
 | `pubsub_broker` | A publish/subscribe broker with topic fan-out and mailboxes, over loopback TCP |
 | `raytracer` | A ray tracer with shadows and reflections |
 | `regex_match` | A regular-expression compiler and Pike VM run over generated log lines |
@@ -100,7 +102,8 @@ every sample.
   directory, which the script creates fresh for each run.
 - The three versions use the same algorithms and data layout, written the way
   each language is usually written. Each uses its own standard library for
-  collections, strings, JSON, files, and sockets.
+  collections, strings, JSON, files, and sockets. `gunzip` is the exception:
+  it compares three decoders of the same format.
 - Integers are 64-bit, and the Rust versions keep overflow checks on, as Aura
   checks every integer operation.
 - The concurrent programs use asyncio in Python, tokio's multi-thread runtime
@@ -168,6 +171,12 @@ All 34 Aura programs take 4.4 seconds, against 40.0 seconds for Python and
 1.19 times Rust's. Every program is faster than Python, `file_io` included.
 Twelve take less time than Rust. The highest ratio is `sql_engine` at 3.2x.
 
+`payments_ledger` came after this run and is not in the table or the totals. On
+another machine its 1,000,000 payments took 725 ms in Python, 17 ms in Rust and
+21 ms in Aura, the median of five runs. Several contracts of the ledger read
+all 1,000 balances. `aura build` proves them and leaves them out, so they cost
+nothing when the program runs.
+
 With 0.18.0 the same programs take 4.9 seconds in the same passes, and
 their median is 1.43 times Rust's time. The difference is speed rounds 28
 to 47 and the checks that a build now proves and removes.
@@ -179,6 +188,12 @@ to 47 and the checks that a build now proves and removes.
   of Rust's time.
 - `graph_paths` reads 16% longer but runs 13% fewer instructions. Its
   medians moved between 256 and 299 ms from one pass to the next.
+
+`gunzip` came after this run and is not in the table or the totals. On 30
+December 2026, on another machine, it took 311 ms in Python, 209 ms in Rust
+and 259 ms in Aura at size 50000, the median of ten runs. Its Aura version runs
+1,577.3 million instructions and Rust's 1,801.5 million. Python and Rust call
+a decoder written for speed, and Aura runs one written in Aura.
 
 ### Instruction counts
 
