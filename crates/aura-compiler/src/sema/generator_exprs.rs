@@ -43,8 +43,11 @@ pub(super) const ITER_ALIAS: &str = "__aura_genexp_iter";
 /// How a generator expression reads its source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum GeneratorSource {
-    /// The consuming builtin can use the scalar comprehension loop directly.
-    Reduction,
+    /// The consuming builtin can use the comprehension loop directly. With
+    /// `clone`, an element that is the bare target is copied.
+    Reduction { clone: bool },
+    /// The consuming builtin reads a list comprehension.
+    List { clone: bool },
     /// The source is an iterator and is consumed as it is.
     Iterator,
     /// The source implements `IntoIterator`.
@@ -52,10 +55,27 @@ pub(super) enum GeneratorSource {
     /// The source is a direct `range(...)` call.
     Range,
     /// The source is a builtin list, set, or span, read through a copy
-    /// `list(source)`.
-    Copied,
+    /// `list(source)`. `copy` items need no `.clone()` to be owned.
+    Copied { copy: bool },
     /// Another builtin source, read through a snapshot comprehension.
     Collection,
+}
+
+impl GeneratorSource {
+    /// Whether the expression becomes a loop instead of iterator adapters.
+    pub(super) fn is_eager(&self) -> bool {
+        matches!(self, Self::Reduction { .. } | Self::List { .. })
+    }
+
+    /// Whether the source is a builtin range or collection.
+    pub(super) fn is_builtin(&self) -> bool {
+        matches!(self, Self::Range | Self::Copied { .. } | Self::Collection)
+    }
+
+    /// Whether a loop over the source must clone an item to own it.
+    pub(super) fn clones_items(&self) -> bool {
+        matches!(self, Self::Copied { copy: false } | Self::Collection)
+    }
 }
 
 impl FunctionChecker<'_> {
@@ -64,6 +84,7 @@ impl FunctionChecker<'_> {
     /// is checked again after the rewrite.
     pub(super) fn discover_generator_expression(
         &self,
+        element: &Expr,
         clauses: &[ComprehensionClause],
         span: Span,
         locals: &mut HashMap<String, LocalBinding>,
@@ -96,11 +117,62 @@ impl FunctionChecker<'_> {
             && matches!(&source_ty, Type::Named(name, args)
                 if matches!(name.as_str(), "list" | "set" | "Span") && args.len() == 1)
         {
-            GeneratorSource::Copied
+            let copy = matches!(&source_ty, Type::Named(_, args) if self.is_copy_type(&args[0]));
+            GeneratorSource::Copied { copy }
         } else {
             GeneratorSource::Collection
         };
+        self.note_foldable(element, clause, &kind, span, locals);
         Ok(self.record_generator(span, kind))
+    }
+
+    /// Records a generator expression over a builtin source that reads only
+    /// locals nothing can change. The loop that consumes it can compute its
+    /// items itself (see `generator_loops.rs`).
+    fn note_foldable(
+        &self,
+        element: &Expr,
+        clause: &ComprehensionClause,
+        kind: &GeneratorSource,
+        span: Span,
+        locals: &HashMap<String, LocalBinding>,
+    ) {
+        if !kind.is_builtin() || !steps_forward(&clause.iterable) {
+            return;
+        }
+        let mut fixed = true;
+        for part in [element, &clause.iterable]
+            .into_iter()
+            .chain(&clause.filters)
+        {
+            super::init::visit_expr(part, &mut |part| {
+                if matches!(
+                    &part.kind,
+                    ExprKind::Lambda {
+                        body: ClosureBody::Function { .. },
+                        ..
+                    }
+                ) {
+                    fixed = false;
+                }
+                if let ExprKind::Name(name) = &part.kind {
+                    fixed = fixed
+                        && locals.get(name).is_none_or(|binding| {
+                            !binding.assignable
+                                && !binding.mutable_place
+                                && binding.view.is_none()
+                                && binding.passing != ReceiverKind::BorrowMut
+                        });
+                }
+            });
+        }
+        if fixed {
+            super::iterator_loops::discover_foldable_generator(
+                self.module_name,
+                span,
+                kind.clones_items(),
+            );
+        }
     }
 
     pub(super) fn record_generator(&self, span: Span, kind: GeneratorSource) -> Diagnostic {
@@ -277,6 +349,36 @@ fn scalar_expression(
     }
 }
 
+/// Whether `source` is not a `range` with a step other than a positive
+/// literal. Such a range stays lazy, because a zero step must fail in
+/// `iter.range_iter`.
+fn steps_forward(source: &Expr) -> bool {
+    let ExprKind::Call { callee, args } = &source.kind else {
+        return true;
+    };
+    !matches!(&callee.kind, ExprKind::Name(name) if name == "range")
+        || match args.as_slice() {
+            [_, _, step] => {
+                matches!(step.value.kind, ExprKind::Int(n) if n > 0 && n <= i64::MAX as u128)
+            }
+            _ => true,
+        }
+}
+
+/// Records that a builtin reads `argument`, a generator expression or a name
+/// that may hold one, at once.
+pub(super) fn note_eager(module: &str, argument: &Expr, form: super::iterator_loops::EagerForm) {
+    match &argument.kind {
+        ExprKind::Comprehension {
+            output: ComprehensionOutput::Generator(_),
+            clauses,
+        } if clauses.iter().all(|clause| steps_forward(&clause.iterable)) => {}
+        ExprKind::Name(_) => {}
+        _ => return,
+    }
+    super::iterator_loops::discover_eager_generator(module, argument, form);
+}
+
 /// Records that the direct generator expression argument of the builtin
 /// `any` or `all` folds into the iterator's own short-circuiting method.
 pub(super) fn note_lazy_reducer(module: &str, argument: &Expr, reducer: &str) {
@@ -303,13 +405,17 @@ fn is_direct_range_call(source: &Expr, ty: &Type, locals: &HashMap<String, Local
 
 /// Builds generated nodes with spans of their own: the written position
 /// plus a multiple of the generated-column stride.
-struct Spans {
+pub(super) struct Spans {
     base: Span,
     next: usize,
 }
 
 impl Spans {
-    fn fresh(&mut self) -> Span {
+    pub(super) fn new(base: Span) -> Self {
+        Self { base, next: 0 }
+    }
+
+    pub(super) fn fresh(&mut self) -> Span {
         self.next += 1;
         Span::new(
             self.base.line,
@@ -436,6 +542,40 @@ fn list_iter(values: Expr, spans: &mut Spans) -> Expr {
     )
 }
 
+/// The filters of one clause joined with `and`.
+pub(super) fn joined_filters(filters: Vec<Expr>) -> Option<Expr> {
+    filters.into_iter().reduce(|left, right| {
+        let span = left.span;
+        expr(
+            ExprKind::Binary {
+                op: crate::ast::BinaryOp::And,
+                left: Box::new(left),
+                right: Box::new(right),
+            },
+            span,
+        )
+    })
+}
+
+/// `element` for a loop that reads the source in place. The bare target
+/// lends the item, so with `clone` it is copied.
+pub(super) fn owned_element(
+    element: Expr,
+    target: &BindingTarget,
+    clone: bool,
+    spans: &mut Spans,
+) -> Expr {
+    match (&element.kind, target) {
+        (ExprKind::Name(name), BindingTarget::Name { name: target, .. })
+            if clone && name == target =>
+        {
+            let call_span = spans.fresh();
+            method(element, "clone", Vec::new(), spans, call_span)
+        }
+        _ => element,
+    }
+}
+
 /// The adapter calls a recorded generator expression stands for.
 /// `reducer` is `any` or `all` for the direct argument of that builtin.
 pub(super) fn lower_generator_expression(
@@ -445,21 +585,19 @@ pub(super) fn lower_generator_expression(
     reducer: Option<&str>,
     span: Span,
 ) -> Expr {
-    let mut spans = Spans {
-        base: span,
-        next: 0,
-    };
+    let mut spans = Spans::new(span);
     let iterable = clause.iterable;
     let iterable_span = iterable.span;
     let mut chain = match source {
-        GeneratorSource::Reduction => {
+        GeneratorSource::Reduction { clone } | GeneratorSource::List { clone } => {
+            let element = owned_element(element, &clause.target, *clone, &mut spans);
             // Only this rewrite reaches legal generator sites. The following
             // check runs the regular comprehension and builtin rules.
             return expr(
                 ExprKind::Comprehension {
                     output: ComprehensionOutput::List(Box::new(element)),
                     clauses: vec![ComprehensionClause {
-                        direct_reduction: true,
+                        direct_reduction: matches!(source, GeneratorSource::Reduction { .. }),
                         iterable,
                         ..clause
                     }],
@@ -497,7 +635,7 @@ pub(super) fn lower_generator_expression(
                 iterable_span,
             )
         }
-        GeneratorSource::Copied => {
+        GeneratorSource::Copied { .. } => {
             let list_span = spans.fresh();
             let copy_span = spans.fresh();
             let copy = call(name_expr("list", list_span), vec![iterable], copy_span);
@@ -527,19 +665,7 @@ pub(super) fn lower_generator_expression(
             list_iter(snapshot, &mut spans)
         }
     };
-    let mut filters = clause.filters.into_iter();
-    if let Some(first) = filters.next() {
-        let condition = filters.fold(first, |left, right| {
-            let span = left.span;
-            expr(
-                ExprKind::Binary {
-                    op: crate::ast::BinaryOp::And,
-                    left: Box::new(left),
-                    right: Box::new(right),
-                },
-                span,
-            )
-        });
+    if let Some(condition) = joined_filters(clause.filters) {
         let keep = lambda(&clause.target, condition, &mut spans);
         let call_span = spans.fresh();
         chain = method(chain, "filter", vec![keep], &mut spans, call_span);

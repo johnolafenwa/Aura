@@ -14571,13 +14571,28 @@ def main():
   `list` read every item.
 - A second `for` clause reports `AU2232`. Write a generator function instead.
 
-For a direct call such as `sum(i * i for i in range(n) if i % 2 == 0)`,
-the compiler can evaluate the filters and the reduction in one loop. This
-also applies to `min`, `max`, `any`, and `all`. The loop can read a named
-list of numbers or booleans in place when the element and filters use only
-scalar expressions and immutable scalar captures. A stored generator keeps
-its snapshot. If a later element traps, that error still takes precedence
-over an overflow in `sum`.
+A generator expression written directly as the argument of `sum`, `min`,
+`max`, `any`, `all`, `list`, `sorted`, or `reversed` usually compiles to a
+plain loop, so it costs about as much as writing that loop. If a later
+element traps, that error still takes precedence over an overflow in `sum`.
+
+Two more forms usually compile to a plain loop, when every local the
+generator expression reads is one that nothing changes:
+
+- a `for` loop over a generator expression, as in `for v in (x * x for x in xs)`
+- a generator expression held in a variable that one `for` loop or one of the
+  builtins above reads, in the same block, as in `squares = (x * x for x in xs)`
+  followed by `sum(squares)`
+
+These forms keep the iterator, which costs more for each item:
+
+- a generator expression that reads a `mut` local the function changes
+- one stored in a variable with more than one use, or passed to another
+  function
+- one that reads an iterator, or a `range` whose step is not a positive
+  literal
+- one whose item cannot be cloned, such as `list(p for p in pairs)` over a
+  list of tuples that hold a `str`
 
 ## F-Strings
 

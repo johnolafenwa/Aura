@@ -3480,9 +3480,7 @@ impl FunctionCompiler<'_> {
         self.builder.switch_to_block(slow_block);
         self.builder.seal_block(slow_block);
         let caller_owned = self.layout_scratch.clone();
-        let value = self.take_lent_place(place)?;
-        self.mark_emptied_store_root(temp);
-        self.store_root(temp, value)?;
+        self.lend_on_runtime_path(place, temp, mutable)?;
         self.release_temporary_owned_since(&caller_owned);
         let zero = self.builder.iconst(types::I64, 0);
         self.builder.def_var(lent, zero);
