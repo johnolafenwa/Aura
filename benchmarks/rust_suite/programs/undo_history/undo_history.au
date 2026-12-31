@@ -1,0 +1,94 @@
+# Edits a document and keeps a copy of it before every change, so that changes can be
+# taken back.
+import sys
+
+KEPT = 50
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Paragraph:
+    text: str
+    style: int64
+    links: list[str]
+
+
+class Document:
+    title: str
+    paragraphs: list[Paragraph]
+
+    def snapshot(self) -> Document:
+        return Document(title=self.title.clone(), paragraphs=self.paragraphs.copy())
+
+
+class Editor:
+    document: Document
+    history: list[Document]
+
+    def save(mut self):
+        if self.history.len() == KEPT:
+            _ = self.history.pop(0)
+        self.history.append(self.document.snapshot())
+
+    def undo(mut self) -> bool:
+        if self.history.len() == 0:
+            return false
+        self.document = self.history.pop()
+        return true
+
+
+def make_document(paragraphs: int64, rng: mut Rng) -> Document:
+    mut out: list[Paragraph] = []
+    for id in range(paragraphs):
+        mut links: list[str] = []
+        for _ in range(rng.next() % 3):
+            links.append(f"https://example.com/{rng.next() % 1000}")
+        out.append(Paragraph(text=f"Paragraph {id} says something short.", style=rng.next() % 4, links=links))
+    return Document(title="Notes", paragraphs=out)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    paragraphs = to_int(sys.args()[0])
+    edits = to_int(sys.args()[1])
+    mut rng = Rng(state=251)
+    mut editor = Editor(document=make_document(paragraphs, rng), history=[])
+    mut undone = 0
+    for edit in range(edits):
+        action = rng.next() % 10
+        if action < 3:
+            if editor.undo():
+                undone += 1
+            continue
+        editor.save()
+        at = rng.next() % editor.document.paragraphs.len()
+        if action < 7:
+            editor.document.paragraphs[at].text += f" Edit {edit}."
+        elif action == 7:
+            editor.document.paragraphs[at].style = edit % 4
+        elif action == 8:
+            editor.document.paragraphs.insert(at, Paragraph(text=f"New {edit}.", style=0, links=[]))
+        else:
+            _ = editor.document.paragraphs.pop(at)
+    mut bytes = editor.document.title.len()
+    mut styles = 0
+    mut links = 0
+    for paragraph in editor.document.paragraphs:
+        bytes += paragraph.text.byte_len()
+        styles += paragraph.style
+        links += paragraph.links.len()
+    print(f"undo_history paragraphs={paragraphs} edits={edits} undone={undone} left={editor.document.paragraphs.len()} bytes={bytes} styles={styles} links={links}")

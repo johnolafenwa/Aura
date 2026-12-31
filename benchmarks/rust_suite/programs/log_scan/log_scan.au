@@ -1,0 +1,73 @@
+# Finds slow and failed requests in a web server's log with a regular expression.
+import regex
+import sys
+
+METHODS = ["GET", "POST", "PUT", "DELETE"]
+PATHS = ["/", "/login", "/api/users", "/api/orders", "/static/app.js", "/search?q=shoes"]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def make_log(lines: int64, rng: mut Rng) -> str:
+    mut out: list[str] = []
+    for i in range(lines):
+        address = f"10.{rng.next() % 4}.{rng.next() % 256}.{rng.next() % 256}"
+        method = METHODS[rng.next() % 4].clone()
+        path = PATHS[rng.next() % 6].clone()
+        status = [200, 200, 200, 304, 404, 500][rng.next() % 6]
+        out.append(f"{address} - [{i // 3600 % 24:02}:{i // 60 % 60:02}:{i % 60:02}] \"{method} {path} HTTP/1.1\" {status} {rng.next() % 90000} {rng.next() % 3000}ms")
+        if rng.next() % 20 == 0:
+            out.append("-- worker restarted --")
+    return "\n".join(out)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    lines = to_int(sys.args()[0])
+    mut rng = Rng(state=149)
+    log = make_log(lines, rng)
+    mut matched = 0
+    mut failed: dict[str, int64] = {}
+    mut slow = 0
+    mut bytes = 0
+    match regex.compile(r"^(\S+) - \[([\d:]+)\] \"(\w+) (\S+) [^\"]+\" (\d{3}) (\d+) (\d+)ms$"):
+        case Result.Ok(pattern):
+            for line in log.lines():
+                found = pattern.captures(line)
+                if found is None:
+                    continue
+                matched += 1
+                path = found.get(4)
+                status = found.get(5)
+                size = found.get(6)
+                time = found.get(7)
+                if path is None or status is None or size is None or time is None:
+                    continue
+                bytes += to_int(size)
+                if to_int(time) > 2500:
+                    slow += 1
+                if status.starts_with("5"):
+                    match mut failed.lookup(path):
+                        case Lookup.Found(count):
+                            count += 1
+                        case Lookup.Missing:
+                            failed[path] = 1
+        case Result.Err(error):
+            print(f"{error}")
+    mut ranking = sorted(sorted(failed.items()), key=lambda entry: entry[1], reverse=true)
+    worst, most = ranking.pop(0)
+    print(f"log_scan lines={lines} matched={matched} bytes={bytes} slow={slow} worst={worst}:{most}")

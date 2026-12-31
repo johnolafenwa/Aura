@@ -1,0 +1,82 @@
+# Groups sales by region and then by product, and finds the middle price of each group.
+import sys
+
+REGIONS = ["north", "south", "east", "west", "centre", "coast", "islands", "abroad"]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Sale:
+    region: str
+    product: str
+    price: int64
+
+
+def make_sales(count: int64, products: int64, rng: mut Rng) -> list[Sale]:
+    mut sales: list[Sale] = []
+    for _ in range(count):
+        sales.append(Sale(
+            region=REGIONS[rng.next() % 8].clone(),
+            product=f"product {rng.next() % products}",
+            price=100 + rng.next() % 100000,
+        ))
+    return sales
+
+
+def group_sales(sales: list[Sale]) -> dict[str, dict[str, list[int64]]]:
+    mut groups: dict[str, dict[str, list[int64]]] = {}
+    for sale in sales:
+        if sale.region not in groups:
+            groups[sale.region.clone()] = {}
+        view mut products = groups[sale.region]
+        match mut products.lookup(sale.product):
+            case Lookup.Found(prices):
+                prices.append(sale.price)
+            case Lookup.Missing:
+                products[sale.product.clone()] = [sale.price]
+    return groups
+
+
+def middle(prices: list[int64]) -> int64:
+    ordered = sorted(prices)
+    half = ordered.len() // 2
+    if ordered.len() % 2 == 1:
+        return ordered[half]
+    return (ordered[half - 1] + ordered[half]) // 2
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=197)
+    sales = make_sales(count, count // 200 + 1, rng)
+    groups = group_sales(sales)
+    mut number = 0
+    mut middles = 0
+    mut best = 0
+    mut best_name = ""
+    for region in sorted(groups.keys()):
+        view products = groups[region]
+        for product in sorted(products.keys()):
+            view prices = products[product]
+            number += 1
+            middles += middle(prices)
+            total = sum(prices)
+            if total > best:
+                best = total
+                best_name = f"{region}/{product}"
+    print(f"sales_groups count={count} groups={number} middles={middles} best={best_name}:{best}")

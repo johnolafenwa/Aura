@@ -1,0 +1,46 @@
+# Works out digits of pi with the Chudnovsky series, splitting the sum in halves.
+import sys
+from numbers import BigInt
+
+
+# The product, the denominator and the sum of the terms from `low` up to `high`.
+def split(low: int64, high: int64) -> (BigInt, BigInt, BigInt):
+    if high - low == 1:
+        if low == 0:
+            return (BigInt.from_int(1), BigInt.from_int(1), BigInt.from_int(13591409))
+        p = BigInt.from_int((6 * low - 5) * (2 * low - 1)) * BigInt.from_int(6 * low - 1)
+        q = BigInt.from_int(low * low) * BigInt.from_int(low * 10939058860032000)
+        t = p * BigInt.from_int(13591409 + 545140134 * low)
+        return (p, q, -t if low % 2 == 1 else t)
+    middle = (low + high) // 2
+    left_p, left_q, left_t = split(low, middle)
+    right_p, right_q, right_t = split(middle, high)
+    t = left_t * right_q + left_p * right_t
+    return (left_p * right_p, left_q * right_q, t)
+
+
+def pi_text(digits: int64) -> str:
+    _, q, t = split(0, digits // 14 + 2)
+    # Ten more digits than asked for take up the rounding.
+    one = BigInt.from_int(10).pow(digits + 10)
+    root = (BigInt.from_int(10005) * one * one).sqrt()
+    return str(q * BigInt.from_int(426880) * root // t)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    digits = to_int(sys.args()[0])
+    text = pi_text(digits)[:digits]
+    # Without its type, `counts[...] += 1` below crashes the 0.19.0 compiler.
+    mut counts: list[int64] = [0] * 10
+    for digit in text.to_bytes():
+        counts[(digit - 48) as int64] += 1
+    print(f"pi_digits digits={digits} last={text[-10:]} counts={','.join([str(count) for count in counts])}")

@@ -1,0 +1,86 @@
+# Suggests a spelling for each mistyped word: the dictionary word the fewest edits away.
+import sys
+
+LETTERS = ["a", "e", "i", "o", "u", "é", "ö", "ş", "n", "r", "s", "t", "l", "d", "m", "k"]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def make_word(rng: mut Rng) -> list[str]:
+    mut letters: list[str] = []
+    for _ in range(5 + rng.next() % 6):
+        letters.append(LETTERS[rng.next() % 16].clone())
+    return letters
+
+
+# Drops, adds or changes a letter, twice.
+def mistype(word: list[str], rng: mut Rng) -> str:
+    mut letters = word.copy()
+    for _ in range(2):
+        at = rng.next() % letters.len()
+        letter = LETTERS[rng.next() % 16].clone()
+        change = rng.next() % 3
+        if change == 0:
+            _ = letters.pop(at)
+        elif change == 1:
+            letters.insert(at, letter)
+        else:
+            letters[at] = letter
+    return "".join(letters)
+
+
+def distance(left: str, right: str) -> int64:
+    a = left.chars()
+    b = right.chars()
+    mut above = list(range(b.len() + 1))
+    for i in range(a.len()):
+        mut row = [i + 1]
+        for j in range(b.len()):
+            cost = 0 if a[i] == b[j] else 1
+            fewest = min(above[j] + cost, above[j + 1] + 1, row[j] + 1)
+            row.append(fewest)
+        above = row
+    return above[b.len()]
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    words = to_int(sys.args()[0])
+    queries = to_int(sys.args()[1])
+    mut rng = Rng(state=137)
+    mut spelled: list[list[str]] = []
+    for _ in range(words):
+        spelled.append(make_word(rng))
+    dictionary = ["".join(letters) for letters in spelled]
+    mut total = 0
+    mut restored = 0
+    mut last = ""
+    for _ in range(queries):
+        right = rng.next() % words
+        typed = mistype(spelled[right], rng)
+        mut best = 0
+        mut fewest = 1000
+        for i in range(words):
+            edits = distance(typed, dictionary[i])
+            if edits < fewest:
+                fewest = edits
+                best = i
+        total += fewest
+        if best == right:
+            restored += 1
+        last = f"{typed}>{dictionary[best]}"
+    print(f"edit_distance words={words} queries={queries} restored={restored} total={total} last={last}")

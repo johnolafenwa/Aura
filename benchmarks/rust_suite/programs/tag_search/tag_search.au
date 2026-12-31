@@ -1,0 +1,62 @@
+# Finds pictures by their tags with sets: all of these, any of those, none of the others.
+import sys
+
+TAGS = ["sea", "city", "snow", "people", "night", "forest", "animal", "food", "sport", "sky"]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def make_index(pictures: int64, rng: mut Rng) -> dict[str, set[int64]]:
+    mut index: dict[str, set[int64]] = {}
+    for tag in TAGS:
+        index[tag.clone()] = set[int64]()
+    for picture in range(pictures):
+        for _ in range(1 + rng.next() % 4):
+            index[TAGS[rng.next() % 10]].add(picture * 7 % 1000003)
+    return index
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    pictures = to_int(sys.args()[0])
+    searches = to_int(sys.args()[1])
+    mut rng = Rng(state=191)
+    mut index = make_index(pictures, rng)
+    mut found = 0
+    mut ids = 0
+    mut subsets = 0
+    for search in range(searches):
+        first = TAGS[rng.next() % 10].clone()
+        second = TAGS[rng.next() % 10].clone()
+        third = TAGS[rng.next() % 10].clone()
+        mut hits = set[int64]()
+        if search % 3 == 0:
+            hits = (index[first] & index[second]) - index[third]
+        elif search % 3 == 1:
+            hits = (index[first] | index[second]) & index[third]
+        else:
+            hits = index[first] ^ index[second]
+        found += hits.len()
+        for id in hits:
+            ids = (ids + id) % 1000000007
+        if hits.is_subset(index[first]):
+            subsets += 1
+        # The picture that matched is given another tag, and loses one.
+        changed = rng.next() % pictures * 7 % 1000003
+        index[third].add(changed)
+        index[second].discard(changed)
+    print(f"tag_search pictures={pictures} searches={searches} found={found} ids={ids} subsets={subsets}")

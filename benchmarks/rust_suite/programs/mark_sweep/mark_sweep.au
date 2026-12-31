@@ -1,0 +1,107 @@
+# A small garbage collector: objects point at each other, and a full heap is cleaned by
+# marking what can be reached and freeing the rest.
+import sys
+
+ROOTS = 1024
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Object:
+    fields: list[int64]
+    value: int64
+    marked: bool
+    alive: bool
+
+
+class Memory:
+    objects: list[Object]
+    free: list[int64]
+    roots: list[int64]
+    collections: int64
+    freed: int64
+
+    def allocate(mut self, value: int64, limit: int64) -> int64:
+        if self.free.len() == 0 and self.objects.len() >= limit:
+            self.collect()
+        if self.free.len() == 0:
+            self.objects.append(Object(fields=[], value=value, marked=false, alive=true))
+            return self.objects.len() - 1
+        slot = self.free.pop()
+        self.objects[slot] = Object(fields=[], value=value, marked=false, alive=true)
+        return slot
+
+    def collect(mut self):
+        self.mark()
+        self.sweep()
+        self.collections += 1
+
+    def mark(mut self):
+        mut open: list[int64] = []
+        for root in self.roots:
+            if root >= 0:
+                open.append(root)
+        while open.len() > 0:
+            slot = open.pop()
+            if self.objects[slot].marked:
+                continue
+            self.objects[slot].marked = true
+            for target in self.objects[slot].fields:
+                if not self.objects[target].marked:
+                    open.append(target)
+
+    def sweep(mut self):
+        for slot in range(self.objects.len()):
+            view mut object = self.objects[slot]
+            if object.marked:
+                object.marked = false
+            elif object.alive:
+                object.alive = false
+                object.fields.clear()
+                self.free.append(slot)
+                self.freed += 1
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    steps = to_int(sys.args()[0])
+    limit = to_int(sys.args()[1])
+    mut rng = Rng(state=239)
+    mut memory = Memory(objects=[], free=[], roots=[], collections=0, freed=0)
+    for _ in range(ROOTS):
+        memory.roots.append(-1)
+    for step in range(steps):
+        root = rng.next() % ROOTS
+        slot = memory.allocate(step, limit)
+        # The new object goes in front of the root's old list, or starts it again.
+        if memory.roots[root] >= 0 and rng.next() % 20 != 0:
+            memory.objects[slot].fields.append(memory.roots[root])
+        other = memory.roots[rng.next() % ROOTS]
+        if other >= 0 and rng.next() % 64 == 0:
+            memory.objects[slot].fields.append(other)
+        memory.roots[root] = slot
+        if step % 1000 == 999:
+            for _ in range(ROOTS // 4):
+                memory.roots[rng.next() % ROOTS] = -1
+    memory.collect()
+    mut sum = 0
+    mut living = 0
+    for object in memory.objects:
+        if object.alive:
+            living += 1
+            sum += object.value * (1 + object.fields.len())
+    print(f"mark_sweep steps={steps} limit={limit} collections={memory.collections} freed={memory.freed} living={living} sum={sum}")

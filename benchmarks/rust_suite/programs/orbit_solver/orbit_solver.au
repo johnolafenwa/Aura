@@ -1,0 +1,64 @@
+# Follows systems that change over time, with one solver that takes the rule of change
+# as a function.
+import math
+import sys
+
+
+# One Runge-Kutta step of the fourth order.
+def step(state: list[float64], dt: float64, slope: def(list[float64]) -> list[float64]) -> list[float64]:
+    k1 = slope(state)
+    k2 = slope(moved(state, k1, dt / 2.0))
+    k3 = slope(moved(state, k2, dt / 2.0))
+    k4 = slope(moved(state, k3, dt))
+    return [
+        state[i] + dt / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i])
+        for i in range(state.len())
+    ]
+
+
+def moved(state: list[float64], slope: list[float64], dt: float64) -> list[float64]:
+    return [state[i] + dt * slope[i] for i in range(state.len())]
+
+
+def solve(start: list[float64], steps: int64, dt: float64, slope: def(list[float64]) -> list[float64]) -> list[float64]:
+    mut state = start.copy()
+    for _ in range(steps):
+        state = step(state, dt, slope)
+    return state
+
+
+# A planet around a sun at the origin: position, then velocity.
+def pull(state: list[float64]) -> list[float64]:
+    distance = math.sqrt(state[0] * state[0] + state[1] * state[1])
+    strength = -1.0 / (distance * distance * distance)
+    return [state[2], state[3], state[0] * strength, state[1] * strength]
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    steps = to_int(sys.args()[0])
+    planet = solve([1.0, 0.0, 0.0, 1.1], steps, 0.001, pull)
+    sigma = 10.0
+    rho = 28.0
+    beta = 8.0 / 3.0
+    weather = solve([1.0, 1.0, 1.0], min(steps, 10000), 0.001, lambda s: [
+        sigma * (s[1] - s[0]),
+        s[0] * (rho - s[2]) - s[1],
+        s[0] * s[1] - beta * s[2],
+    ])
+    eaten = 0.4
+    animals = solve([10.0, 5.0], steps, 0.001, lambda s: [
+        1.1 * s[0] - eaten * s[0] * s[1],
+        0.1 * s[0] * s[1] - 0.4 * s[1],
+    ])
+    print(
+        f"orbit_solver steps={steps} planet={planet[0]:.6f},{planet[1]:.6f} weather={weather[0]:.4f},{weather[2]:.4f} animals={animals[0]:.6f},{animals[1]:.6f}"
+    )

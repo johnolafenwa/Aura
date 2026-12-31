@@ -1,0 +1,60 @@
+# Counts primes, twin primes and the widest gap up to a limit, one block at a time.
+import math
+import sys
+
+BLOCK = 65536
+
+
+def small_primes(limit: int64) -> list[int64]:
+    mut composite = [false] * (limit + 1)
+    mut primes: list[int64] = []
+    for n in range(2, limit + 1):
+        if not composite[n]:
+            primes.append(n)
+            for multiple in range(n * n, limit + 1, n):
+                composite[multiple] = true
+    return primes
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    limit = to_int(sys.args()[0])
+    primes = small_primes(math.isqrt(limit))
+    # Where each prime's next multiple lies.
+    mut marks = [prime * prime for prime in primes]
+    mut count = 0
+    mut twins = 0
+    mut widest = 0
+    mut last = 2
+    mut checksum = 0
+    for low in range(0, limit + 1, BLOCK):
+        high = min(low + BLOCK, limit + 1)
+        mut composite = [false] * (high - low)
+        for i in range(primes.len()):
+            if marks[i] >= high:
+                continue
+            mut multiple = marks[i]
+            while multiple < high:
+                composite[multiple - low] = true
+                multiple += primes[i]
+            marks[i] = multiple
+        for offset in range(high - low):
+            n = low + offset
+            if composite[offset] or n < 2:
+                continue
+            count += 1
+            gap = n - last
+            if gap == 2:
+                twins += 1
+            widest = max(widest, gap)
+            checksum = (checksum * 31 + n) % 1000000007
+            last = n
+    print(f"prime_sieve limit={limit} count={count} twins={twins} widest={widest} last={last} checksum={checksum}")

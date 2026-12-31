@@ -1,0 +1,171 @@
+# Works out the slope of random formulas by rewriting them, as a computer algebra system
+# does: differentiate, simplify, and check the result with numbers.
+import math
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+enum Formula:
+    Number(int64)
+    Variable
+    Sum(Formula, Formula)
+    Product(Formula, Formula)
+    Sine(Formula)
+    Cosine(Formula)
+
+
+def make_formula(depth: int64, rng: mut Rng) -> Formula:
+    kind = rng.next() % 6
+    if depth == 0 or kind == 0:
+        if rng.next() % 3 == 0:
+            return Formula.Number(rng.next() % 5)
+        return Formula.Variable
+    if kind < 3:
+        left = make_formula(depth - 1, rng)
+        return Formula.Sum(left, make_formula(depth - 1, rng))
+    if kind < 5:
+        left = make_formula(depth - 1, rng)
+        return Formula.Product(left, make_formula(depth - 1, rng))
+    return Formula.Sine(make_formula(depth - 1, rng))
+
+
+def copy_of(formula: Formula) -> Formula:
+    match formula:
+        case Formula.Number(value):
+            return Formula.Number(value)
+        case Formula.Variable:
+            return Formula.Variable
+        case Formula.Sum(left, right):
+            return Formula.Sum(copy_of(left), copy_of(right))
+        case Formula.Product(left, right):
+            return Formula.Product(copy_of(left), copy_of(right))
+        case Formula.Sine(inner):
+            return Formula.Sine(copy_of(inner))
+        case Formula.Cosine(inner):
+            return Formula.Cosine(copy_of(inner))
+
+
+def slope(formula: Formula) -> Formula:
+    match formula:
+        case Formula.Number(_):
+            return Formula.Number(0)
+        case Formula.Variable:
+            return Formula.Number(1)
+        case Formula.Sum(left, right):
+            return Formula.Sum(slope(left), slope(right))
+        case Formula.Product(left, right):
+            return Formula.Sum(
+                Formula.Product(slope(left), copy_of(right)),
+                Formula.Product(copy_of(left), slope(right)),
+            )
+        case Formula.Sine(inner):
+            return Formula.Product(Formula.Cosine(copy_of(inner)), slope(inner))
+        case Formula.Cosine(inner):
+            return Formula.Product(
+                Formula.Product(Formula.Number(-1), Formula.Sine(copy_of(inner))), slope(inner)
+            )
+
+
+def number_in(formula: Formula) -> int64 | None:
+    match formula:
+        case Formula.Number(value):
+            return value
+        case _:
+            return None
+
+
+# Drops zeros and ones, and works out what has no variable in it.
+def simplify(formula: own Formula) -> Formula:
+    match own formula:
+        case Formula.Sum(first, second):
+            left = simplify(first)
+            right = simplify(second)
+            a = number_in(left)
+            b = number_in(right)
+            if a is not None and b is not None:
+                return Formula.Number(a + b)
+            if a == 0:
+                return right
+            if b == 0:
+                return left
+            return Formula.Sum(left, right)
+        case Formula.Product(first, second):
+            left = simplify(first)
+            right = simplify(second)
+            a = number_in(left)
+            b = number_in(right)
+            if a == 0 or b == 0:
+                return Formula.Number(0)
+            if a is not None and b is not None:
+                return Formula.Number(a * b)
+            if a == 1:
+                return right
+            if b == 1:
+                return left
+            return Formula.Product(left, right)
+        case Formula.Sine(inner):
+            return Formula.Sine(simplify(inner))
+        case Formula.Cosine(inner):
+            return Formula.Cosine(simplify(inner))
+        case other:
+            return other
+
+
+def value_at(formula: Formula, x: float64) -> float64:
+    match formula:
+        case Formula.Number(value):
+            return value.to_float()
+        case Formula.Variable:
+            return x
+        case Formula.Sum(left, right):
+            return value_at(left, x) + value_at(right, x)
+        case Formula.Product(left, right):
+            return value_at(left, x) * value_at(right, x)
+        case Formula.Sine(inner):
+            return math.sin(value_at(inner, x))
+        case Formula.Cosine(inner):
+            return math.cos(value_at(inner, x))
+
+
+def size_of(formula: Formula) -> int64:
+    match formula:
+        case Formula.Sum(left, right) | Formula.Product(left, right):
+            return 1 + size_of(left) + size_of(right)
+        case Formula.Sine(inner) | Formula.Cosine(inner):
+            return 1 + size_of(inner)
+        case _:
+            return 1
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=241)
+    mut before = 0
+    mut after = 0
+    mut total = 0.0
+    for _ in range(count):
+        formula = make_formula(9, rng)
+        raw = slope(formula)
+        before += size_of(raw)
+        simple = simplify(raw)
+        after += size_of(simple)
+        x = 0.5 + (rng.next() % 100).to_float() / 200.0
+        # Large slopes would drown the small ones.
+        total += math.atan(value_at(simple, x))
+    print(f"formula_slope count={count} before={before} after={after} total={total:.6f}")

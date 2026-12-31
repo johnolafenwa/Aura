@@ -1,0 +1,67 @@
+# Adds up invoices in exact decimals, with a discount and tax rounded on every line.
+import sys
+from numbers import Decimal, Rounding
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Totals:
+    net: Decimal
+    tax: Decimal
+    gross: Decimal
+
+
+def cents(value: int64) -> Decimal:
+    return Decimal.from_int(value) / Decimal.from_int(100)
+
+
+def add_invoice(totals: mut Totals, lines: int64, rate: Decimal, rng: mut Rng):
+    mut net = Decimal.from_int(0)
+    for _ in range(lines):
+        price = cents(99 + rng.next() % 100000)
+        quantity = Decimal.from_int(1 + rng.next() % 12)
+        discount = Decimal.from_int(1) - cents(rng.next() % 30)
+        net = net + (price * quantity * discount).round(2, Rounding.HalfEven)
+    tax = (net * rate).round(2, Rounding.HalfEven)
+    totals.net = totals.net + net
+    totals.tax = totals.tax + tax
+    totals.gross = totals.gross + net + tax
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    invoices = to_int(sys.args()[0])
+    mut rng = Rng(state=107)
+    mut rates: list[Decimal] = []
+    for text in ["0.19", "0.07", "0.0825"]:
+        match own Decimal.parse(text):
+            case Decimal as rate:
+                rates.append(rate)
+            case None:
+                pass
+    mut totals = [
+        Totals(net=Decimal.from_int(0), tax=Decimal.from_int(0), gross=Decimal.from_int(0))
+        for _ in rates
+    ]
+    for invoice in range(invoices):
+        kind = invoice % 3
+        lines = 1 + rng.next() % 9
+        add_invoice(totals[kind], lines, rates[kind], rng)
+    mut parts: list[str] = []
+    for total in totals:
+        parts.append(f"{total.net.to_fixed(2)}/{total.tax.to_fixed(2)}/{total.gross.to_fixed(2)}")
+    print(f"decimal_invoices invoices={invoices} totals={','.join(parts)}")

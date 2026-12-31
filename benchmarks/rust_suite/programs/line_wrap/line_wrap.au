@@ -1,0 +1,78 @@
+# Lays out paragraphs in lines of equal width by spreading the spaces between words.
+import sys
+
+WIDTH = 64
+WORDS = [
+    "a", "the", "of", "and", "river", "mountain", "quiet", "village", "walked", "under",
+    "bright", "morning", "nobody", "remembered", "lantern", "between", "stories", "old",
+    "extraordinary", "is", "we", "crossing", "bridge", "slowly",
+]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def make_paragraph(words: int64, rng: mut Rng) -> str:
+    mut parts: list[str] = []
+    for _ in range(words):
+        parts.append(WORDS[rng.next() % 24].clone())
+    return " ".join(parts) + "."
+
+
+# The gaps on the left get one more space when they cannot all be equal.
+def spread_words(words: list[str], letters: int64) -> str:
+    gaps = words.len() - 1
+    if gaps == 0:
+        return words[0].clone()
+    spaces = WIDTH - letters
+    mut line = words[0].clone()
+    for i in range(1, words.len()):
+        line += " ".repeat(spaces // gaps + (1 if i <= spaces % gaps else 0))
+        line += words[i]
+    return line
+
+
+def wrap(paragraph: str) -> list[str]:
+    mut lines: list[str] = []
+    mut words: list[str] = []
+    mut letters = 0
+    for word in paragraph.split(" "):
+        if letters + words.len() + word.len() > WIDTH:
+            lines.append(spread_words(words, letters))
+            words.clear()
+            letters = 0
+        letters += word.len()
+        words.append(word.clone())
+    lines.append(" ".join(words))
+    return lines
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    paragraphs = to_int(sys.args()[0])
+    mut rng = Rng(state=163)
+    mut lines = 0
+    mut checksum = 0
+    mut last = ""
+    for number in range(paragraphs):
+        words = 40 + rng.next() % 160
+        text = make_paragraph(words, rng)
+        for index, line in enumerate(wrap(text)):
+            quoted = "> " + line if number % 5 == 0 else line.clone()
+            checksum = (checksum * 31 + ord(quoted[quoted.len() // 2]) * (index + 1) + quoted.len()) % 1000000007
+            lines += 1
+            last = quoted
+    print(f"line_wrap paragraphs={paragraphs} lines={lines} checksum={checksum} last={last}")

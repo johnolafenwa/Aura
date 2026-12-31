@@ -1,0 +1,56 @@
+# Learns which customers leave with logistic regression, on whole Arrays at a time.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    rows = to_int(sys.args()[0])
+    features = 16
+    rounds = to_int(sys.args()[1])
+    mut rng = Rng(state=113)
+    truth = [rng.unit() * 2.0 - 1.0 for _ in range(features)]
+    mut inputs: list[float64] = []
+    mut labels: list[float64] = []
+    for _ in range(rows):
+        mut score = rng.unit() - 0.5
+        for weight in truth:
+            value = rng.unit() * 2.0 + 3.0
+            inputs.append(value)
+            score += weight * (value - 4.0)
+        labels.append(1.0 if score > 0.0 else 0.0)
+    raw = Array[float64].from_list(inputs, [rows, features])
+    y = Array[float64].from_list(labels, [rows])
+
+    # Give each feature a mean of zero and a spread of one.
+    centered = raw - raw.mean(0)
+    x = centered / (centered * centered).mean(0).sqrt()
+    turned = x.transpose()
+    mut weights = Array[float64].zeros([features])
+    mut loss = 0.0
+    for _ in range(rounds):
+        guess = 1.0 / ((x.matmul(weights) * -1.0).exp() + 1.0)
+        error = guess - y
+        loss = (error * error).mean()
+        weights = weights - turned.matmul(error) * (0.5 / rows.to_float())
+    guess = 1.0 / ((x.matmul(weights) * -1.0).exp() + 1.0)
+    right = (guess - y).abs().less(0.5).count()
+    print(f"churn_regression rows={rows} rounds={rounds} loss={loss:.9f} right={right} norm={weights.dot(weights):.9f}")

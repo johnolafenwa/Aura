@@ -1,0 +1,72 @@
+# Writes a stock report as fixed-width text: aligned names, prices, percentages and totals.
+import sys
+
+ITEMS = ["bolt", "hex nut", "washer", "wood screw", "hinge", "bracket", "drawer slide", "wall anchor"]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Row:
+    code: str
+    name: str
+    count: int64
+    price: float64
+    change: float64
+
+
+def make_rows(count: int64, rng: mut Rng) -> list[Row]:
+    mut rows: list[Row] = []
+    for i in range(count):
+        rows.append(Row(
+            code=f"{rng.next() % 1000:03}-{i % 100000:05}",
+            name=ITEMS[rng.next() % 8].clone(),
+            count=rng.next() % 5000,
+            price=(rng.next() % 100000).to_float() / 100.0,
+            change=(rng.next() % 2001 - 1000).to_float() / 1000.0,
+        ))
+    return rows
+
+
+def format_page(rows: list[Row], page: int64) -> str:
+    mut lines = [f"{'Code':<10} {'Item':<14}|{'Count':>7} {'Price':>10} {'Change':>8} {'Value':>14}"]
+    lines.append("-".repeat(66))
+    mut total = 0.0
+    for row in rows:
+        value = row.count.to_float() * row.price
+        total += value
+        flag = " low" if row.count < 100 else ""
+        lines.append(f"{row.code:<10} {row.name:<14}|{row.count:>7} {row.price:>10.2f} {row.change:>+8.1%} {value:>14.2f}{flag}")
+    lines.append(f"{'page ' + str(page):^66}")
+    lines.append(f"{'Total':<25}|{total:>40.2f}")
+    return "\n".join(lines)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=151)
+    rows = make_rows(count, rng)
+    mut bytes = 0
+    mut checksum = 0
+    mut last = ""
+    for page in range((count + 49) // 50):
+        text = format_page(rows[page * 50:min(page * 50 + 50, count)], page + 1)
+        bytes += text.byte_len()
+        for byte in text.to_bytes():
+            checksum = (checksum * 31 + (byte as int64)) % 1000000007
+        last = text[-14:]
+    print(f"stock_report rows={count} bytes={bytes} checksum={checksum} last={last.trim()}")

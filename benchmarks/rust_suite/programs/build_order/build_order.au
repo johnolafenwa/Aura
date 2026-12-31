@@ -1,0 +1,107 @@
+# Plans a build: which package to build when, how many steps the longest chain has, and
+# what must be rebuilt after a change.
+import sys
+from collections import Deque
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Plan:
+    needs: dict[str, set[str]]
+    # The packages that need each package.
+    users: dict[str, list[str]]
+
+
+def make_plan(count: int64, rng: mut Rng) -> Plan:
+    mut needs: dict[str, set[str]] = {}
+    mut users: dict[str, list[str]] = {}
+    for id in range(count):
+        name = f"package-{id}"
+        users[name.clone()] = []
+        mut wanted = set[str]()
+        if id > 0:
+            for _ in range(rng.next() % 6):
+                # Mostly recent packages, as in a real tree of layers.
+                other = f"package-{max(id - 1 - rng.next() % 400, 0)}"
+                if other not in wanted:
+                    users[other].append(name.clone())
+                    wanted.add(other)
+        needs[name] = wanted
+    return Plan(needs=needs, users=users)
+
+
+# The build order, or an empty list when the packages need each other in a circle.
+def build_order(plan: Plan) -> list[str]:
+    mut waiting: dict[str, int64] = {}
+    mut ready = Deque[str]()
+    for name, wanted in plan.needs.items():
+        waiting[name.clone()] = wanted.len()
+        if wanted.len() == 0:
+            ready.push_back(name.clone())
+    mut order: list[str] = []
+    while ready.len() > 0:
+        name = ready.pop_front()
+        for user in plan.users[name]:
+            waiting[user] -= 1
+            if waiting[user] == 0:
+                ready.push_back(user.clone())
+        order.append(name)
+    if order.len() < plan.needs.len():
+        return []
+    return order
+
+
+def longest_chain(plan: Plan, order: list[str]) -> int64:
+    mut depth: dict[str, int64] = {}
+    mut longest = 0
+    for name in order:
+        mut deepest = 0
+        for other in plan.needs[name]:
+            deepest = max(deepest, depth[other])
+        depth[name.clone()] = deepest + 1
+        longest = max(longest, deepest + 1)
+    return longest
+
+
+def rebuilt_after(plan: Plan, changed: str) -> int64:
+    mut seen = set[str]()
+    mut stack = [changed.clone()]
+    while stack.len() > 0:
+        name = stack.pop()
+        if name in seen:
+            continue
+        for user in plan.users[name]:
+            if user not in seen:
+                stack.append(user.clone())
+        seen.add(name)
+    return seen.len()
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=223)
+    plan = make_plan(count, rng)
+    order = build_order(plan)
+    longest = longest_chain(plan, order)
+    mut rebuilt = 0
+    for _ in range(5):
+        rebuilt += rebuilt_after(plan, f"package-{count // 2 + rng.next() % (count // 2)}")
+    mut checksum = 0
+    for name in order:
+        checksum = (checksum * 31 + to_int(name[8:])) % 1000000007
+    print(f"build_order count={count} built={order.len()} longest={longest} rebuilt={rebuilt} last={order[-1]} checksum={checksum}")

@@ -1,0 +1,75 @@
+# Tests large numbers for being prime with the Miller-Rabin method, in 128-bit steps.
+import sys
+
+WITNESSES = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def multiply(a: uint64, b: uint64, modulus: uint64) -> uint64:
+    return ((a as uint128) * (b as uint128) % (modulus as uint128)) as uint64
+
+
+def power(base: uint64, exponent: uint64, modulus: uint64) -> uint64:
+    mut result: uint64 = 1
+    mut square = base % modulus
+    mut left = exponent
+    while left > 0:
+        if left & 1 == 1:
+            result = multiply(result, square, modulus)
+        square = multiply(square, square, modulus)
+        left >>= 1
+    return result
+
+
+def is_prime(n: uint64) -> bool:
+    if n < 2:
+        return false
+    for small in WITNESSES:
+        if n % (small as uint64) == 0:
+            return n == small as uint64
+    twos = (n - 1).trailing_zeros()
+    odd = (n - 1) >> (twos as uint64)
+    for witness in WITNESSES:
+        mut x = power(witness as uint64, odd, n)
+        if x == 1 or x == n - 1:
+            continue
+        mut composite = true
+        for _ in range(1, twos):
+            x = multiply(x, x, n)
+            if x == n - 1:
+                composite = false
+                break
+        if composite:
+            return false
+    return true
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=127)
+    mut primes = 0
+    mut largest: uint64 = 0
+    mut digits: uint64 = 0
+    for _ in range(count):
+        n = ((rng.next() << 32 | rng.next() << 1 | 1) as uint64)
+        if is_prime(n):
+            primes += 1
+            largest = max(largest, n)
+            digits += n % 10
+    print(f"miller_rabin count={count} primes={primes} largest={largest} digits={digits}")
