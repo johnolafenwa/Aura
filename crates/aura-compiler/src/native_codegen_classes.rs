@@ -2418,15 +2418,6 @@ impl FunctionCompiler<'_> {
         Ok(true)
     }
 
-    /// Whether the receiver of the runtime operation being compiled is a
-    /// temporary that holds a field's own box, which generated code never
-    /// pops from in place: the runtime takes in what generated code
-    /// appended to a field box, but not what it popped. The operation sees
-    /// no receiver place, since it changes a lent receiver in place.
-    pub(super) fn holds_field_box(&self) -> bool {
-        self.field_box_receiver
-    }
-
     /// The layout of a copy-class record's class and the scalars of the
     /// whole record in its block, so a box of the record can hold the
     /// record's bytes. `None` for a record of any other type, or of a class

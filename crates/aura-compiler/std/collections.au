@@ -5,6 +5,8 @@ from prelude import Ord
 
 # Keep the older half in reverse order and the newer half in forward order.
 # A transfer leaves half the elements at each end, even for alternating pops.
+# Compiled code moves the elements in one step (ADR-0425). This body defines
+# what that step does.
 def refill[T](source: mut list[T], destination: mut list[T]):
     mut keep: list[T] = []
     total = source.len()
@@ -17,32 +19,40 @@ def refill[T](source: mut list[T], destination: mut list[T]):
         source.append(keep.pop())
 
 
+# A clone of an element. Compiled code reads it as `items[index]` does
+# (ADR-0425), without a `Lookup` in between.
+# no-contract: `result` is a clone of an element of the generic type `T`, whose equality a contract cannot name
+@allow("missing-contract")
+@trusted("the verifier does not model the `Lookup` that `list.get` returns; the index is valid, so it holds the element")
+def element[T](items: list[T], index: int64) -> T:
+    requires 0 <= index and index < len(items)
+    match own items.get(index):
+        case Found(value):
+            return value
+        case _:
+            mut empty: list[T] = []
+            return empty.pop()
+
+
+# The front half is in reverse order, so both ends of the queue are ends of a
+# list, where a push or a pop moves no other element.
 public class Deque[T]:
     """A double-ended queue with amortized constant-time pushes and pops."""
     left: list[T]
     right: list[T]
-    store: list[collections.__Store]
 
     public def __init__(self):
         self.left = []
         self.right = []
-        self.store = []
 
     spec def may_hold(self) -> bool:
-        """False only when the queue is certainly empty: no host store and
-        no values in either half."""
-        return len(self.store) > 0 or len(self.left) > 0 or len(self.right) > 0
-
-    spec def on_host(self) -> bool:
-        """Whether a host store holds the values."""
-        return len(self.store) > 0
+        """Whether the queue holds a value."""
+        return len(self.left) > 0 or len(self.right) > 0
 
     public def len(self) -> int64:
         """The number of values in the queue."""
         ensures result >= 0
         ensures self.may_hold() or result == 0
-        if self.store.len() > 0:
-            return collections.__aura_len(self.store[0])
         # Two lists in memory never hold int64-many values, so this never
         # saturates; it lets the sum be proved without a run-time check.
         return self.left.len().saturating_add(self.right.len())
@@ -50,23 +60,11 @@ public class Deque[T]:
     public def push_front(mut self, value: own T):
         """Moves a value to the front of the queue."""
         ensures self.may_hold()
-        if self.store.len() > 0 or (self.len() == 0 and collections.__aura_supported(value)):
-            if self.store.len() == 0:
-                self.store.append(collections.__aura_new(0))
-            state = collections.__aura_deque_push(self.store.pop(), value, true)
-            self.store.append(state)
-            return
         self.left.append(value)
 
     public def push_back(mut self, value: own T):
         """Moves a value to the back of the queue."""
         ensures self.may_hold()
-        if self.store.len() > 0 or (self.len() == 0 and collections.__aura_supported(value)):
-            if self.store.len() == 0:
-                self.store.append(collections.__aura_new(0))
-            state = collections.__aura_deque_push(self.store.pop(), value, false)
-            self.store.append(state)
-            return
         self.right.append(value)
 
     # no-contract: a hot path whose only fact, that a pop which returns found a value, is not worth a run-time check on every call
@@ -74,11 +72,9 @@ public class Deque[T]:
     @trusted("an empty queue traps by design at `list.pop`; otherwise `refill` moves half of the back values to the front first, so the pop finds a value")
     public def pop_front(mut self) -> T:
         """Removes the front value. An empty queue traps."""
-        if self.store.len() > 0:
-            state, value = collections.__aura_deque_pop[T](self.store.pop(), true)
-            self.store.append(state)
-            return value
         if self.left.len() == 0:
+            if self.right.len() == 1:
+                return self.right.pop()
             refill(self.right, self.left)
         return self.left.pop()
 
@@ -87,22 +83,18 @@ public class Deque[T]:
     @trusted("an empty queue traps by design at `list.pop`; otherwise `refill` moves half of the front values to the back first, so the pop finds a value")
     public def pop_back(mut self) -> T:
         """Removes the back value. An empty queue traps."""
-        if self.store.len() > 0:
-            state, value = collections.__aura_deque_pop[T](self.store.pop(), false)
-            self.store.append(state)
-            return value
         if self.right.len() == 0:
+            if self.left.len() == 1:
+                return self.left.pop()
             refill(self.left, self.right)
         return self.right.pop()
 
-    @trusted("the verifier does not model the `Lookup` values built here or returned by `list.get` and the host store; a value is found only at a valid position of a non-empty queue")
+    @trusted("the verifier does not model the `Lookup` that `list.get` returns; a value is found only at a valid position of a non-empty queue")
     public def get(self, index: int64) -> Lookup[T]:
         """Clones the indexed element, or returns Missing for an invalid index."""
         ensures match result:
             case Found(_): self.may_hold()
             case _: true
-        if self.store.len() > 0:
-            return collections.__aura_deque_get[T](self.store[0], index)
         mut position = index
         if position < 0:
             position += self.len()
@@ -112,18 +104,21 @@ public class Deque[T]:
             return self.left.get(self.left.len() - position - 1)
         return self.right.get(position - self.left.len())
 
-    # no-contract: it returns a clone of an element of the generic type `T`, and its only condition, a valid index, reads the length of a host store, which contracts cannot see
+    # no-contract: it returns a clone of an element of the generic type `T`, and its only condition is a valid index, which it checks itself
     @allow("missing-contract")
-    @trusted("an invalid index traps by design with AU4003 through `list.pop` on an empty list; a valid one returns the element `get` found")
+    @trusted("an invalid index traps by design with AU4003 through `list.pop` on an empty list; a valid one is in range of the half it reads")
     public def at(self, index: int64) -> T:
         """Clones the indexed element. An invalid position traps with AU4003."""
-        match own self.get(index):
-            case Found(value):
-                return value
-            case _:
-                # Use the same bounds trap as list.pop on an empty list.
-                mut empty: list[T] = []
-                return empty.pop()
+        mut position = index
+        if position < 0:
+            position += self.len()
+        if position < 0 or position >= self.len():
+            # Use the same bounds trap as list.pop on an empty list.
+            mut empty: list[T] = []
+            return empty.pop()
+        if position < self.left.len():
+            return element(self.left, self.left.len() - position - 1)
+        return element(self.right, position - self.left.len())
 
     public def front(self) -> Lookup[T]:
         ensures match result:
@@ -139,7 +134,6 @@ public class Deque[T]:
 
     public def clear(mut self):
         ensures not self.may_hold()
-        self.store.clear()
         self.left.clear()
         self.right.clear()
 

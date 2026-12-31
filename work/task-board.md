@@ -2,6 +2,14 @@
 
 Last updated: 2026-12-31
 
+## Deque speed (in review)
+
+- Target: a `Deque` costs about what Rust's `VecDeque` costs.
+- Done: ADR-0425. Queues are two lists with no store in the runtime, 25 to 70
+  times faster for numbers and 4 to 13 times for objects and text.
+  [Work note](2026-12-31-deque-speed.md)
+- Remaining: CI on the second combined speed PR, and pops of objects and text.
+
 ## Programs that check but do not build (in review)
 
 - Target: `aura build` accepts every program `aura check` accepts.

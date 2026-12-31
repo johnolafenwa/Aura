@@ -4012,7 +4012,6 @@ impl<'a> NativeCodegen<'a> {
             record_lends: HashMap::new(),
             element_calls: HashMap::new(),
             deferred_element_retain: None,
-            field_box_receiver: false,
             block_loans: element_loans::block_passed_loans(
                 function,
                 &native_loan_uses,
@@ -6019,9 +6018,6 @@ struct FunctionCompiler<'a> {
     /// The followed loan of a box slot whose `Retain` waits for the `mut
     /// self` call the next instruction makes on it.
     deferred_element_retain: Option<String>,
-    /// Whether the runtime operation being compiled has such a lent box as
-    /// its receiver.
-    field_box_receiver: bool,
     /// The element loans generated code may follow to their place, and the
     /// temporaries their lends lend to one runtime operation. See
     /// `element_loans::native_element_loans`.
@@ -13528,6 +13524,12 @@ impl<'a> FunctionCompiler<'a> {
             .function_refs
             .get(name)
             .ok_or(format!("direct backend does not know function `{}`", name))?;
+        if self.compile_refill(name, args)? {
+            return Ok(unit_value(&mut *self.builder));
+        }
+        if let Some(element) = self.compile_collection_element(name, args)? {
+            return Ok(element);
+        }
         let mut lowered_args = Vec::new();
         let expected = self
             .function_param_types
@@ -14546,8 +14548,6 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
         }
-        let field_box_receiver = matches!(callee, MemberCallee::Runtime(_))
-            && matches!(object, Operand::Place(place) if self.field_lends.contains_key(place));
         let object = match (object, callee) {
             (Operand::Place(place), MemberCallee::Method { .. })
                 if self.moves_lent_temp(place, receiver_place)
@@ -14576,10 +14576,7 @@ impl<'a> FunctionCompiler<'a> {
         let receiver_place = receiver_place.filter(|place| {
             !(matches!(callee, MemberCallee::Runtime(_)) && self.lent_temps.contains_key(*place))
         });
-        let outer = std::mem::replace(&mut self.field_box_receiver, field_box_receiver);
-        let result = self.compile_member_callee_on_receiver(object, callee, receiver_place, args);
-        self.field_box_receiver = outer;
-        result
+        self.compile_member_callee_on_receiver(object, callee, receiver_place, args)
     }
 
     /// Whether a call only reads its receiver `place`, a view of a field or
@@ -22504,7 +22501,7 @@ impl<'a> FunctionCompiler<'a> {
             ListOp::Pop => {
                 let index = self.load_word(args[0], int64, true)?;
                 if let Some(kind) = ScalarElement::of(&element_ty)
-                    .filter(|_| self.integer_constant(index) == Some(-1) && !self.holds_field_box())
+                    .filter(|_| self.integer_constant(index) == Some(-1))
                 {
                     // `pop()` of a scalar comes back as raw bits, with no box.
                     let bits = if let Some(stack) = stack {
@@ -22527,7 +22524,7 @@ impl<'a> FunctionCompiler<'a> {
                     self.publish_stack(stack, list);
                     self.clear_stack(stack);
                 }
-                if self.integer_constant(index) == Some(-1) && !self.holds_field_box() {
+                if self.integer_constant(index) == Some(-1) {
                     if let Some(record) = self.plain_record(&element_direct_ty)? {
                         // `pop()` of a record comes back as its words.
                         let value = self.emit_plain_list_pop(&record, list, &element_direct_ty);

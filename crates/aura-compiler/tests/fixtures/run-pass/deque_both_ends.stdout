@@ -1,0 +1,22 @@
+int64: 118 popped, 0 left
+uint8: 118 popped, 0 left
+float64: 118 popped, 0 left
+bool: 118 popped, 0 left
+str: 118 popped, 0 left
+Job: 118 popped, 0 left
+list: 118 popped, 0 left
+tuple: 118 popped, 0 left
+179
+true
+false
+true
+true
+20
+119
+2
+job 0
+job 1
+job 2
+7 3 9 7
+job 99
+0

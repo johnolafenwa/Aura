@@ -281,6 +281,7 @@ runtime_functions! {
     VecInsertInPlace => ("aura_direct_vec_insert_in_place", [I64, I64, I64], Some(I64)),
     VecClearInPlace => ("aura_direct_vec_clear_in_place", [I64], Some(I64)),
     VecReverseInPlace => ("aura_direct_vec_reverse_in_place", [I64], Some(I64)),
+    VecRefill => ("aura_direct_vec_refill", [I64, I64], None),
     CollectionOperation => ("aura_direct_collection_operation", [I64, I64, I64, I64], Some(I64)),
     VecIndex => ("aura_direct_vec_index", [I64, I64, I64, I64], Some(I64)),
     VecLend => ("aura_direct_vec_lend", [I64, I64, I64, I64], Some(I64)),
