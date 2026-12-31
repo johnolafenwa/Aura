@@ -1,0 +1,169 @@
+# Write byte strings as checked base-32 text, damage some, and read them. See ../../SPEC.md.
+import sys
+
+PREFIX = "aura"
+ALPHABET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+MOD = 1000000007
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+enum DecodeError:
+    MixedCase
+    NoSeparator
+    BadCharacter
+    BadChecksum
+    BadPadding
+
+
+class Decoded:
+    prefix: str
+    payload: list[uint8]
+
+
+def polymod(values: list[int64]) -> int64:
+    generator = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]
+    mut check = 1
+    for value in values:
+        top = check >> 25
+        check = (check & 0x1ffffff) << 5 ^ value
+        for i in range(5):
+            if top >> i & 1 == 1:
+                check ^= generator[i]
+    return check
+
+
+def expand_prefix(prefix: str) -> list[int64]:
+    mut values: list[int64] = []
+    for byte in prefix.to_bytes():
+        values.append(byte as int64 >> 5)
+    values.append(0)
+    for byte in prefix.to_bytes():
+        values.append(byte as int64 & 31)
+    return values
+
+
+def make_checksum(prefix: str, data: list[int64]) -> list[int64]:
+    # `expand_prefix(prefix) + data + [0] * 6` stops with AU4001 in a program built by Aura 0.19.0.
+    mut values = expand_prefix(prefix)
+    values.extend(data.copy())
+    values.extend([0] * 6)
+    check = polymod(values) ^ 1
+    return [check >> 5 * (5 - i) & 31 for i in range(6)]
+
+
+def convert_bits(data: list[int64], from_bits: int64, to_bits: int64, pad: bool) -> Result[list[int64], DecodeError]:
+    mut waiting = 0
+    mut bits = 0
+    mut result: list[int64] = []
+    limit = (1 << to_bits) - 1
+    for value in data:
+        waiting = (waiting << from_bits | value) & 0xfff
+        bits += from_bits
+        while bits >= to_bits:
+            bits -= to_bits
+            result.append(waiting >> bits & limit)
+    if pad:
+        if bits > 0:
+            result.append(waiting << to_bits - bits & limit)
+    elif bits >= from_bits or waiting << to_bits - bits & limit != 0:
+        return Result.Err(DecodeError.BadPadding)
+    return Result.Ok(result)
+
+
+def encode(prefix: str, payload: list[uint8]) -> Result[str, DecodeError]:
+    data = try convert_bits([byte as int64 for byte in payload], 8, 5, true)
+    checksum = make_checksum(prefix, data)
+    mut text = prefix + "1"
+    for value in data + checksum:
+        text += ALPHABET[value]
+    return Result.Ok(text)
+
+
+def decode(text: str) -> Result[Decoded, DecodeError]:
+    lower = text.to_lower()
+    if lower != text and text.to_upper() != text:
+        return Result.Err(DecodeError.MixedCase)
+    parts = lower.rsplit_once("1")
+    if parts is None:
+        return Result.Err(DecodeError.NoSeparator)
+    prefix, body = parts
+    if body.len() < 6:
+        return Result.Err(DecodeError.NoSeparator)
+    mut data: list[int64] = []
+    for letter in body.chars():
+        match ALPHABET.find(letter):
+            case int64 as value:
+                data.append(value)
+            case None:
+                return Result.Err(DecodeError.BadCharacter)
+    if polymod(expand_prefix(prefix) + data) != 1:
+        return Result.Err(DecodeError.BadChecksum)
+    values = try convert_bits(data[:-6], 5, 8, false)
+    return Result.Ok(Decoded(prefix=prefix, payload=[value as uint8 for value in values]))
+
+
+def damage(rng: mut Rng, text: str) -> str:
+    place = rng.next() % text.len()
+    replacement = match rng.next() % 3:
+        case 0: ALPHABET[rng.next() % 32]
+        case 1: "Q"
+        case _: "b"
+    return text[:place] + replacement + text[place + 1:]
+
+
+def run(records: int64):
+    mut rng = Rng(state=2273)
+    mut decoded = 0
+    mut mixed_case = 0
+    mut no_separator = 0
+    mut bad_character = 0
+    mut bad_checksum = 0
+    mut bad_padding = 0
+    mut text_bytes = 0
+    mut checksum = 0
+    for _ in range(records):
+        payload = [(rng.next() % 256) as uint8 for _byte in range(10 + rng.next() % 31)]
+        match encode(PREFIX, payload):
+            case Result.Ok(clean):
+                mut text = clean.clone()
+                if rng.next() % 8 == 0:
+                    text = text.to_upper()
+                if rng.next() % 4 == 0:
+                    text = damage(rng, text)
+                text_bytes += text.byte_len()
+                match decode(text):
+                    case Result.Ok(found):
+                        decoded += 1
+                        checksum = (checksum * 31 + found.prefix.byte_len()) % MOD
+                        for byte in found.payload:
+                            checksum = (checksum * 31 + byte as int64) % MOD
+                    case Result.Err(DecodeError.MixedCase):
+                        mixed_case += 1
+                    case Result.Err(DecodeError.NoSeparator):
+                        no_separator += 1
+                    case Result.Err(DecodeError.BadCharacter):
+                        bad_character += 1
+                    case Result.Err(DecodeError.BadChecksum):
+                        bad_checksum += 1
+                    case Result.Err(DecodeError.BadPadding):
+                        bad_padding += 1
+            case Result.Err(_):
+                bad_padding += 1
+    print(
+        f"base32_with_checksum records={records} decoded={decoded} mixed_case={mixed_case} no_separator={no_separator} bad_character={bad_character} bad_checksum={bad_checksum} bad_padding={bad_padding} text_bytes={text_bytes} checksum={checksum}"
+    )
+
+
+def main():
+    match parse_int64(sys.args()[0]):
+        case Result.Ok(records):
+            run(records)
+        case Result.Err(_):
+            print("usage: base32_with_checksum <records>")

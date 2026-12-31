@@ -1,0 +1,12 @@
+{
+  "bank_queue_events": 700000,
+  "base32_with_checksum": 70000,
+  "einsum_contraction_order": 1500,
+  "knowledge_graph_rules": 5000,
+  "pipeline_stage_partition": 5000,
+  "recurring_calendar": 10000,
+  "semantic_response_cache": 120000,
+  "stratified_group_split": 200000,
+  "stream_reassembly": 80000,
+  "type_unification": 8000
+}

@@ -1,0 +1,399 @@
+# Infer types for a small functional language by unification. See ../../SPEC.md.
+import sys
+
+MOD = 1000000007
+DEPTH = 5
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+enum Expr:
+    Number(int64)
+    Boolean(bool)
+    Variable(str)
+    Function(str, Expr)
+    Call(Expr, Expr)
+    Let(str, Expr, Expr)
+    If(Expr, Expr, Expr)
+    Pair(Expr, Expr)
+
+
+enum Type:
+    Variable(int64)
+    Number
+    Boolean
+    Function(Type, Type)
+    Pair(Type, Type)
+
+
+enum TypeError:
+    Mismatch
+    Infinite
+    Unbound(str)
+
+
+class Scheme:
+    variables: list[int64]
+    body: Type
+
+
+class Named:
+    name: str
+    scheme: Scheme
+
+
+class Checker:
+    bindings: dict[int64, Type]
+    environment: list[Named]
+    next_variable: int64
+    unifications: int64
+
+    def fresh(mut self) -> Type:
+        self.next_variable += 1
+        return Type.Variable(self.next_variable)
+
+    def resolve(self, item: Type) -> Type:
+        # The type with every bound variable replaced.
+        match item:
+            case Type.Variable(number):
+                match self.bindings.lookup(number):
+                    case Lookup.Found(bound):
+                        return self.resolve(bound)
+                    case Lookup.Missing:
+                        return Type.Variable(number)
+            case Type.Number:
+                return Type.Number
+            case Type.Boolean:
+                return Type.Boolean
+            case Type.Function(argument, result):
+                return Type.Function(self.resolve(argument), self.resolve(result))
+            case Type.Pair(first, second):
+                return Type.Pair(self.resolve(first), self.resolve(second))
+
+    def unify(mut self, left: Type, right: Type) -> Result[None, TypeError]:
+        self.unifications += 1
+        first_type = self.resolve(left)
+        second_type = self.resolve(right)
+        match (first_type, second_type):
+            case (Type.Variable(first), Type.Variable(second)) if first == second:
+                return Result.Ok(None)
+            case (Type.Variable(number), other) | (other, Type.Variable(number)):
+                if occurs(number, other):
+                    return Result.Err(TypeError.Infinite)
+                self.bindings[number] = copy_type(other)
+                return Result.Ok(None)
+            case (Type.Number, Type.Number) | (Type.Boolean, Type.Boolean):
+                return Result.Ok(None)
+            case (Type.Function(a, b), Type.Function(c, d)) | (Type.Pair(a, b), Type.Pair(c, d)):
+                try self.unify(a, c)
+                return self.unify(b, d)
+            case _:
+                return Result.Err(TypeError.Mismatch)
+
+    def instantiate(mut self, scheme: Scheme) -> Type:
+        mut renamed: dict[int64, Type] = {}
+        for variable in scheme.variables:
+            renamed[variable] = self.fresh()
+        return substitute(scheme.body, renamed)
+
+    def generalise(self, item: Type) -> Scheme:
+        body = self.resolve(item)
+        mut inside: list[int64] = []
+        free_variables(body, inside)
+        mut outside: list[int64] = []
+        for named in self.environment:
+            mut found: list[int64] = []
+            free_variables(self.resolve(named.scheme.body), found)
+            for variable in found:
+                if variable not in named.scheme.variables:
+                    outside.append(variable)
+        return Scheme(variables=[variable for variable in inside if variable not in outside], body=body)
+
+    def infer(mut self, expr: Expr) -> Result[Type, TypeError]:
+        match expr:
+            case Expr.Number(_):
+                return Result.Ok(Type.Number)
+            case Expr.Boolean(_):
+                return Result.Ok(Type.Boolean)
+            case Expr.Variable(name):
+                for position in range(len(self.environment) - 1, -1, -1):
+                    if self.environment[position].name == name:
+                        scheme = copy_scheme(self.environment[position].scheme)
+                        return Result.Ok(self.instantiate(scheme))
+                return Result.Err(TypeError.Unbound(name.clone()))
+            case Expr.Function(name, body):
+                argument = self.fresh()
+                self.environment.append(Named(name=name.clone(), scheme=Scheme(variables=[], body=copy_type(argument))))
+                result = try self.infer(body)
+                self.environment.pop()
+                return Result.Ok(Type.Function(argument, result))
+            case Expr.Call(function, argument):
+                called = try self.infer(function)
+                given = try self.infer(argument)
+                result = self.fresh()
+                try self.unify(called, Type.Function(given, copy_type(result)))
+                return Result.Ok(result)
+            case Expr.Let(name, value, body):
+                bound = try self.infer(value)
+                scheme = self.generalise(bound)
+                self.environment.append(Named(name=name.clone(), scheme=scheme))
+                result = try self.infer(body)
+                self.environment.pop()
+                return Result.Ok(result)
+            case Expr.If(condition, yes, no):
+                tested = try self.infer(condition)
+                try self.unify(tested, Type.Boolean)
+                first = try self.infer(yes)
+                second = try self.infer(no)
+                try self.unify(first, second)
+                return Result.Ok(first)
+            case Expr.Pair(first, second):
+                left = try self.infer(first)
+                right = try self.infer(second)
+                return Result.Ok(Type.Pair(left, right))
+
+
+def copy_type(item: Type) -> Type:
+    match item:
+        case Type.Variable(number):
+            return Type.Variable(number)
+        case Type.Number:
+            return Type.Number
+        case Type.Boolean:
+            return Type.Boolean
+        case Type.Function(argument, result):
+            return Type.Function(copy_type(argument), copy_type(result))
+        case Type.Pair(first, second):
+            return Type.Pair(copy_type(first), copy_type(second))
+
+
+def copy_scheme(scheme: Scheme) -> Scheme:
+    return Scheme(variables=scheme.variables.copy(), body=copy_type(scheme.body))
+
+
+def occurs(number: int64, item: Type) -> bool:
+    return match item:
+        case Type.Variable(other): number == other
+        case Type.Number | Type.Boolean: false
+        case Type.Function(first, second) | Type.Pair(first, second): occurs(number, first) or occurs(number, second)
+
+
+def substitute(item: Type, renamed: dict[int64, Type]) -> Type:
+    match item:
+        case Type.Variable(number):
+            match renamed.lookup(number):
+                case Lookup.Found(replacement):
+                    return copy_type(replacement)
+                case Lookup.Missing:
+                    return Type.Variable(number)
+        case Type.Number:
+            return Type.Number
+        case Type.Boolean:
+            return Type.Boolean
+        case Type.Function(argument, result):
+            return Type.Function(substitute(argument, renamed), substitute(result, renamed))
+        case Type.Pair(first, second):
+            return Type.Pair(substitute(first, renamed), substitute(second, renamed))
+
+
+def free_variables(item: Type, found: mut list[int64]):
+    match item:
+        case Type.Variable(number):
+            if number not in found:
+                found.append(number)
+        case Type.Number | Type.Boolean:
+            pass
+        case Type.Function(first, second) | Type.Pair(first, second):
+            free_variables(first, found)
+            free_variables(second, found)
+
+
+def show(item: Type, names: mut list[int64]) -> str:
+    match item:
+        case Type.Variable(number):
+            if number not in names:
+                names.append(number)
+            return f"t{names.index(number)}"
+        case Type.Number:
+            return "num"
+        case Type.Boolean:
+            return "bool"
+        case Type.Function(argument, result):
+            left = show(argument, names)
+            right = show(result, names)
+            return f"({left} -> {right})"
+        case Type.Pair(first, second):
+            left = show(first, names)
+            right = show(second, names)
+            return f"({left}, {right})"
+
+
+enum Kind:
+    Number
+    Boolean
+    Pair
+    Function
+
+
+class Known:
+    name: str
+    kind: Kind
+
+
+class Writer:
+    rng: Rng
+    scope: list[Known]
+    next_name: int64
+
+    def pick_kind(mut self) -> Kind:
+        return match self.rng.next() % 4:
+            case 0: Kind.Number
+            case 1: Kind.Boolean
+            case 2: Kind.Pair
+            case _: Kind.Function
+
+    def new_name(mut self) -> str:
+        self.next_name += 1
+        return f"v{self.next_name}"
+
+    def leaf(mut self, kind: Kind) -> Expr:
+        if self.rng.next() % 3 > 0:
+            for position in range(len(self.scope) - 1, -1, -1):
+                if self.scope[position].kind == kind:
+                    return Expr.Variable(self.scope[position].name.clone())
+        match kind:
+            case Kind.Number:
+                return Expr.Number(self.rng.next() % 100)
+            case Kind.Boolean:
+                return Expr.Boolean(self.rng.next() % 2 == 0)
+            case Kind.Pair:
+                return Expr.Pair(Expr.Number(1), Expr.Number(2))
+            case Kind.Function:
+                name = self.new_name()
+                return Expr.Function(name.clone(), Expr.Variable(name))
+
+    def bind(mut self, name: str, bound: Kind, kind: Kind, depth: int64) -> Expr:
+        self.scope.append(Known(name=name.clone(), kind=bound))
+        body = self.write(kind, depth)
+        self.scope.pop()
+        return body
+
+    def write(mut self, wanted: Kind, depth: int64) -> Expr:
+        mut kind = wanted
+        if self.rng.next() % 200 == 0:
+            kind = self.pick_kind()
+        if depth == 0:
+            return self.leaf(kind)
+        if self.rng.next() % 300 == 0:
+            name = self.new_name()
+            return Expr.Function(name.clone(), Expr.Call(Expr.Variable(name.clone()), Expr.Variable(name)))
+        match self.rng.next() % 6:
+            case 0:
+                name = self.new_name()
+                bound = self.pick_kind()
+                value = self.write(bound, depth - 1)
+                body = self.bind(name, bound, kind, depth - 1)
+                return Expr.Let(name, value, body)
+            case 1:
+                condition = self.write(Kind.Boolean, depth - 1)
+                yes = self.write(kind, depth - 1)
+                no = self.write(kind, depth - 1)
+                return Expr.If(condition, yes, no)
+            case 2:
+                name = self.new_name()
+                bound = self.pick_kind()
+                body = self.bind(name, bound, kind, depth - 1)
+                argument = self.write(bound, depth - 1)
+                return Expr.Call(Expr.Function(name, body), argument)
+            case _:
+                return self.combine(kind, depth)
+
+    def combine(mut self, kind: Kind, depth: int64) -> Expr:
+        match kind:
+            case Kind.Number:
+                if self.rng.next() % 3 == 0:
+                    return Expr.Call(Expr.Variable("first"), self.write(Kind.Pair, depth - 1))
+                left = self.write(Kind.Number, depth - 1)
+                right = self.write(Kind.Number, depth - 1)
+                return Expr.Call(Expr.Call(Expr.Variable("add"), left), right)
+            case Kind.Boolean:
+                left = self.write(Kind.Number, depth - 1)
+                right = self.write(Kind.Number, depth - 1)
+                return Expr.Call(Expr.Call(Expr.Variable("less"), left), right)
+            case Kind.Pair:
+                left = self.write(Kind.Number, depth - 1)
+                second = self.pick_kind()
+                right = self.write(second, depth - 1)
+                return Expr.Pair(left, right)
+            case Kind.Function:
+                name = self.new_name()
+                bound = self.pick_kind()
+                returned = self.pick_kind()
+                body = self.bind(name, bound, returned, depth - 1)
+                return Expr.Function(name, body)
+
+
+def number_function(result: own Type) -> Scheme:
+    body = Type.Function(Type.Number, Type.Function(Type.Number, result))
+    return Scheme(variables=[], body=body)
+
+
+def make_checker() -> Checker:
+    pair = Type.Pair(Type.Variable(1), Type.Variable(2))
+    first = Scheme(variables=[1, 2], body=Type.Function(pair, Type.Variable(1)))
+    return Checker(
+        bindings={},
+        environment=[
+            Named(name="add", scheme=number_function(Type.Number)),
+            Named(name="less", scheme=number_function(Type.Boolean)),
+            Named(name="first", scheme=first),
+        ],
+        next_variable=2,
+        unifications=0,
+    )
+
+
+def run(programs: int64):
+    mut writer = Writer(rng=Rng(state=4409), scope=[], next_name=0)
+    mut typed = 0
+    mut mismatched = 0
+    mut infinite = 0
+    mut unifications = 0
+    mut text_bytes = 0
+    mut checksum = 0
+    for _ in range(programs):
+        kind = writer.pick_kind()
+        program = writer.write(kind, DEPTH)
+        mut checker = make_checker()
+        match checker.infer(program):
+            case Result.Ok(found):
+                typed += 1
+                mut names: list[int64] = []
+                text = show(checker.resolve(found), names)
+                text_bytes += text.byte_len()
+                for byte in text.to_bytes():
+                    checksum = (checksum * 31 + byte as int64) % MOD
+            case Result.Err(TypeError.Mismatch):
+                mismatched += 1
+            case Result.Err(TypeError.Infinite):
+                infinite += 1
+            case Result.Err(TypeError.Unbound(name)):
+                print(f"unbound name {name}")
+        unifications += checker.unifications
+    print(
+        f"type_unification programs={programs} typed={typed} mismatched={mismatched} infinite={infinite} unifications={unifications} text_bytes={text_bytes} checksum={checksum}"
+    )
+
+
+def main():
+    match parse_int64(sys.args()[0]):
+        case Result.Ok(programs):
+            run(programs)
+        case Result.Err(_):
+            print("usage: type_unification <programs>")

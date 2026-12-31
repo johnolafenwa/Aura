@@ -1,0 +1,160 @@
+# A model server's answer cache that is searched by meaning. See ../../SPEC.md.
+import math
+import sys
+
+WIDTH = 32
+TOPICS = 200
+POPULAR_TOPICS = 20
+TENANTS = 8
+ENTRIES_PER_TENANT = 64
+LIFETIME = 4000
+WORDS = ["model", "weights", "answer", "context", "token", "layer", "sample", "batch", "prompt", "memory"]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    def component(mut self) -> float32:
+        value = self.next() % 2001 - 1000
+        return value as float32 / 1000.0
+
+
+class Entry:
+    vector: list[float32]
+    answer: str
+    expires: int64
+    last_used: int64
+
+
+class Request:
+    tenant: str
+    topic: int64
+    vector: list[float32]
+
+
+class SemanticCache:
+    threshold: float32
+    tenants: dict[str, list[Entry]]
+    hits: int64
+    misses: int64
+    expired: int64
+    evicted: int64
+
+    def lookup(mut self, tenant: str, vector: list[float32], now: int64) -> (int64, float32) | None:
+        mut best = -1
+        mut best_score = self.threshold
+        match mut self.tenants.lookup(tenant):
+            case Lookup.Found(entries):
+                mut i = 0
+                while i < len(entries):
+                    if entries[i].expires <= now:
+                        last = len(entries) - 1
+                        entries.swap(i, last)
+                        entries.pop()
+                        self.expired += 1
+                        continue
+                    score = dot(entries[i].vector, vector)
+                    if score > best_score:
+                        best = i
+                        best_score = score
+                    i += 1
+                if best >= 0:
+                    entries[best].last_used = now
+            case Lookup.Missing:
+                pass
+        if best < 0:
+            self.misses += 1
+            return None
+        self.hits += 1
+        return (best, best_score)
+
+    def store(mut self, tenant: str, entry: own Entry):
+        match mut self.tenants.lookup(tenant):
+            case Lookup.Found(entries):
+                if len(entries) == ENTRIES_PER_TENANT:
+                    mut oldest = 0
+                    for i in range(1, len(entries)):
+                        if entries[i].last_used < entries[oldest].last_used:
+                            oldest = i
+                    entries[oldest] = entry
+                    self.evicted += 1
+                else:
+                    entries.append(entry)
+            case Lookup.Missing:
+                self.tenants[tenant.clone()] = [entry]
+
+
+def dot(left: list[float32], right: list[float32]) -> float32:
+    mut total: float32 = 0.0
+    for a, b in zip(left, right):
+        total += a * b
+    return total
+
+
+def normalise(vector: mut list[float32]):
+    length = math.sqrt(dot(vector, vector) as float64) as float32
+    for value in mut vector:
+        value /= length
+
+
+def make_centres(rng: mut Rng) -> list[list[float32]]:
+    mut centres: list[list[float32]] = []
+    for _topic in range(TOPICS):
+        mut centre = [rng.component() for _ in range(WIDTH)]
+        normalise(centre)
+        centres.append(centre)
+    return centres
+
+
+def make_request(rng: mut Rng, centres: list[list[float32]]) -> Request:
+    tenant = f"tenant-{rng.next() % TENANTS}"
+    mut topic = rng.next() % TOPICS
+    if rng.next() % 2 == 0:
+        topic = topic % POPULAR_TOPICS
+    mut vector = [value + rng.component() * 0.1 for value in centres[topic]]
+    normalise(vector)
+    return Request(tenant=tenant, topic=topic, vector=vector)
+
+
+def write_answer(rng: mut Rng, number: int64, topic: int64) -> str:
+    mut words: list[str] = []
+    for _ in range(6 + rng.next() % 10):
+        words.append(WORDS[rng.next() % len(WORDS)].clone())
+    return f"Answer {number} on topic {topic}: " + " ".join(words)
+
+
+def run(requests: int64):
+    mut rng = Rng(state=1201)
+    centres = make_centres(rng)
+    mut cache = SemanticCache(threshold=0.8, tenants={}, hits=0, misses=0, expired=0, evicted=0)
+    mut answer_bytes = 0
+    mut similarity = 0.0
+    for now in range(requests):
+        request = make_request(rng, centres)
+        found = cache.lookup(request.tenant, request.vector, now)
+        if found is not None:
+            position, score = found
+            answer_bytes += cache.tenants[request.tenant][position].answer.byte_len()
+            similarity += score as float64
+        else:
+            answer = write_answer(rng, now, request.topic)
+            answer_bytes += answer.byte_len()
+            cache.store(
+                request.tenant,
+                Entry(vector=request.vector.copy(), answer=answer, expires=now + LIFETIME, last_used=now),
+            )
+    print(
+        f"semantic_response_cache requests={requests} hits={cache.hits} misses={cache.misses} expired={cache.expired} evicted={cache.evicted} answer_bytes={answer_bytes} similarity={similarity:.3f}"
+    )
+
+
+def main():
+    match parse_int64(sys.args()[0]):
+        case Result.Ok(requests):
+            run(requests)
+        case Result.Err(_):
+            print("usage: semantic_response_cache <requests>")

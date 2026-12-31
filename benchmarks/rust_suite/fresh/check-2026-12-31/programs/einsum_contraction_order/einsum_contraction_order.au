@@ -1,0 +1,215 @@
+# Find the cheapest order to contract a tensor network, then do it. See ../../SPEC.md.
+import sys
+
+TENSORS = 8
+NO_COST = 1000000000000000
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Tensor:
+    indices: list[int64]
+    data: list[float64]
+
+
+class Network:
+    expression: str
+    sizes: dict[str, int64]
+    tensors: list[list[float64]]
+
+
+class Plan:
+    terms: list[list[int64]]
+    output: list[int64]
+    sizes: list[int64]
+    kept: list[int64]
+    cost: list[int64]
+    split: list[int64]
+
+    def product(self, indices: int64) -> int64:
+        mut total = 1
+        for index in range(len(self.sizes)):
+            if indices >> index & 1 == 1:
+                total *= self.sizes[index]
+        return total
+
+    def search(mut self):
+        count = len(self.terms)
+        full = (1 << count) - 1
+        masks = [mask_of(term) for term in self.terms]
+        for group in range(full + 1):
+            mut inside = 0
+            mut outside = mask_of(self.output)
+            for tensor in range(count):
+                if group >> tensor & 1 == 1:
+                    inside |= masks[tensor]
+                else:
+                    outside |= masks[tensor]
+            self.kept.append(inside & outside)
+            self.cost.append(NO_COST)
+            self.split.append(0)
+        for tensor in range(count):
+            self.cost[1 << tensor] = 0
+        for group in range(1, full + 1):
+            mut left = (group - 1) & group
+            while left > 0:
+                right = group ^ left
+                if left > right:
+                    work = self.product(self.kept[left] | self.kept[right])
+                    total = self.cost[left] + self.cost[right] + work
+                    if total < self.cost[group]:
+                        self.cost[group] = total
+                        self.split[group] = left
+                left = (left - 1) & group
+
+    def brackets(self, group: int64) -> str:
+        left = self.split[group]
+        if left == 0:
+            for tensor in range(len(self.terms)):
+                if group == 1 << tensor:
+                    return tensor.to_string()
+        return f"({self.brackets(left)} {self.brackets(group ^ left)})"
+
+    def evaluate(self, group: int64, tensors: list[list[float64]]) -> Tensor:
+        left = self.split[group]
+        if left == 0:
+            for tensor in range(len(self.terms)):
+                if group == 1 << tensor:
+                    return Tensor(indices=self.terms[tensor].copy(), data=tensors[tensor].copy())
+        return self.contract(self.evaluate(left, tensors), self.evaluate(group ^ left, tensors), self.kept[group])
+
+    def strides(self, tensor: Tensor, order: list[int64]) -> list[int64]:
+        mut result = [0] * len(order)
+        mut stride = 1
+        for index in reversed(tensor.indices):
+            for position, wanted in enumerate(order):
+                if wanted == index:
+                    result[position] = stride
+            stride *= self.sizes[index]
+        return result
+
+    def contract(self, left: Tensor, right: Tensor, kept: int64) -> Tensor:
+        joined = mask_of(left.indices) | mask_of(right.indices)
+        result_indices = [index for index in range(len(self.sizes)) if kept >> index & 1 == 1]
+        summed = [index for index in range(len(self.sizes)) if (joined & ~kept) >> index & 1 == 1]
+        order = result_indices + summed
+        left_strides = self.strides(left, order)
+        right_strides = self.strides(right, order)
+        inner = self.product(joined & ~kept)
+        mut data: list[float64] = []
+        mut counter = [0] * len(order)
+        mut left_at = 0
+        mut right_at = 0
+        for _ in range(self.product(kept)):
+            mut total = 0.0
+            for _step in range(inner):
+                total += left.data[left_at] * right.data[right_at]
+                mut place = len(order) - 1
+                while place >= 0:
+                    counter[place] += 1
+                    left_at += left_strides[place]
+                    right_at += right_strides[place]
+                    if counter[place] < self.sizes[order[place]]:
+                        break
+                    left_at -= counter[place] * left_strides[place]
+                    right_at -= counter[place] * right_strides[place]
+                    counter[place] = 0
+                    place -= 1
+            data.append(total)
+        return Tensor(indices=result_indices, data=data)
+
+
+def mask_of(indices: list[int64]) -> int64:
+    mut mask = 0
+    for index in indices:
+        mask |= 1 << index
+    return mask
+
+
+def letter_index(letter: str) -> int64:
+    return ord(letter) - ord("a")
+
+
+def read_plan(network: Network) -> Plan:
+    mut terms: list[list[int64]] = []
+    mut output: list[int64] = []
+    parts = network.expression.split("->")
+    for term in parts[0].split(","):
+        terms.append([letter_index(letter) for letter in term.chars()])
+    for letter in parts[1].chars():
+        output.append(letter_index(letter))
+    mut sizes = [1] * network.sizes.len()
+    for letter, size in network.sizes.items():
+        sizes[letter_index(letter)] = size
+    return Plan(terms=terms, output=output, sizes=sizes, kept=[], cost=[], split=[])
+
+
+def attach(terms: mut list[str], tensor: int64, letter: str):
+    longer = terms[tensor] + letter
+    terms[tensor] = longer
+
+
+def make_network(rng: mut Rng) -> Network:
+    mut terms = [""] * TENSORS
+    mut sizes: dict[str, int64] = {}
+    mut letters = "abcdefghijkl".chars()
+    letters.reverse()
+    # A chain of links that reaches every tensor, three more links, and two free ends.
+    for tensor in range(1, TENSORS):
+        letter = letters.pop()
+        attach(terms, rng.next() % tensor, letter)
+        attach(terms, tensor, letter)
+        sizes[letter] = 2 + rng.next() % 3
+    for _ in range(3):
+        letter = letters.pop()
+        first = rng.next() % TENSORS
+        attach(terms, first, letter)
+        attach(terms, (first + 1 + rng.next() % (TENSORS - 1)) % TENSORS, letter)
+        sizes[letter] = 2 + rng.next() % 3
+    mut output = ""
+    for _ in range(2):
+        letter = letters.pop()
+        attach(terms, rng.next() % TENSORS, letter)
+        output += letter
+        sizes[letter] = 2 + rng.next() % 3
+    mut tensors: list[list[float64]] = []
+    for term in terms:
+        mut length = 1
+        for letter in term.chars():
+            length *= sizes[letter]
+        tensors.append([(rng.next() % 1000) as float64 / 1000.0 for _ in range(length)])
+    return Network(expression=",".join(terms) + "->" + output, sizes=sizes, tensors=tensors)
+
+
+def run(networks: int64):
+    mut rng = Rng(state=9091)
+    everything = (1 << TENSORS) - 1
+    mut cost = 0
+    mut bracket_bytes = 0
+    mut total = 0.0
+    for _ in range(networks):
+        network = make_network(rng)
+        mut plan = read_plan(network)
+        plan.search()
+        cost += plan.cost[everything]
+        bracket_bytes += plan.brackets(everything).byte_len()
+        result = plan.evaluate(everything, network.tensors)
+        for value in result.data:
+            total += value
+    print(
+        f"einsum_contraction_order networks={networks} cost={cost} bracket_bytes={bracket_bytes} total={total:.3f}"
+    )
+
+
+def main():
+    match parse_int64(sys.args()[0]):
+        case Result.Ok(networks):
+            run(networks)
+        case Result.Err(_):
+            print("usage: einsum_contraction_order <networks>")

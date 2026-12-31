@@ -43,3 +43,10 @@ shown to the writer automatically: its medians, and that boosted trees
 quadtree were its slow programs. The names of the suite's programs and feature
 tests were read, to avoid repeats. The pool names jobs, not language features,
 and the draw picks among them, to keep that from steering the choice.
+
+## Before the freeze
+
+The output of every program was compared with Rust's at a small size, with
+programs built by 0.19.0. No time of an Aura program was taken. One program
+changed: `base32_with_checksum` joined three lists with `+`, which stops with
+`AU4001` in 0.19.0, and now uses `extend`, as the Rust version does.

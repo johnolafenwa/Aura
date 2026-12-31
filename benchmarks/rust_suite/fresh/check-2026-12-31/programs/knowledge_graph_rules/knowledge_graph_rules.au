@@ -1,0 +1,154 @@
+# Derive new facts from an agent's memory with joined rules. See ../../SPEC.md.
+import sys
+from collections import Deque
+
+TOOLS = 40
+COMPANIES = 60
+CITIES = 30
+COUNTRIES = 6
+MOD = 1000000007
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Fact:
+    subject: str
+    relation: str
+    target: str
+
+
+class Rule:
+    # first(x, y) and second(y, z) gives result(x, z)
+    first: str
+    second: str
+    result: str
+    derived: int64
+
+
+class KnowledgeGraph:
+    known: set[(str, str, str)]
+    targets: dict[str, dict[str, list[str]]]
+    subjects: dict[str, dict[str, list[str]]]
+    waiting: Deque[Fact]
+    steps: int64
+
+    def add(mut self, subject: str, relation: str, target: str) -> bool:
+        key = (subject.clone(), relation.clone(), target.clone())
+        if key in self.known:
+            return false
+        self.known.add(key)
+        self.waiting.push_back(Fact(subject=subject.clone(), relation=relation.clone(), target=target.clone()))
+        return true
+
+    def find_targets(self, relation: str, subject: str) -> list[str]:
+        match self.targets.lookup(relation):
+            case Lookup.Found(by_subject):
+                match by_subject.lookup(subject):
+                    case Lookup.Found(names):
+                        return names.copy()
+                    case Lookup.Missing:
+                        return []
+            case Lookup.Missing:
+                return []
+
+    def find_subjects(self, relation: str, target: str) -> list[str]:
+        match self.subjects.lookup(relation):
+            case Lookup.Found(by_target):
+                match by_target.lookup(target):
+                    case Lookup.Found(names):
+                        return names.copy()
+                    case Lookup.Missing:
+                        return []
+            case Lookup.Missing:
+                return []
+
+    def derive(mut self, rules: mut list[Rule]):
+        while self.waiting.len() > 0:
+            fact = self.waiting.pop_front()
+            self.steps += 1
+            index(self.targets, fact.relation, fact.subject, fact.target)
+            index(self.subjects, fact.relation, fact.target, fact.subject)
+            for rule in mut rules:
+                if rule.first == fact.relation:
+                    for target in self.find_targets(rule.second, fact.target):
+                        if self.add(fact.subject, rule.result, target):
+                            rule.derived += 1
+                if rule.second == fact.relation:
+                    for subject in self.find_subjects(rule.first, fact.subject):
+                        if self.add(subject, rule.result, fact.target):
+                            rule.derived += 1
+
+
+def index(table: mut dict[str, dict[str, list[str]]], relation: str, key: str, value: str):
+    if relation not in table:
+        table[relation.clone()] = {}
+    view mut names = table[relation]
+    match mut names.lookup(key):
+        case Lookup.Found(values):
+            values.append(value.clone())
+        case Lookup.Missing:
+            names[key.clone()] = [value.clone()]
+
+
+def add_given_facts(graph: mut KnowledgeGraph, rng: mut Rng, people: int64):
+    for city in range(CITIES):
+        graph.add(f"city_{city}", "located_in", f"country_{city % COUNTRIES}")
+    for company in range(COMPANIES):
+        graph.add(f"company_{company}", "located_in", f"city_{rng.next() % CITIES}")
+    for tool in range(TOOLS):
+        graph.add(f"tool_{tool}", "made_by", f"company_{rng.next() % COMPANIES}")
+    for person in range(people):
+        name = f"person_{person}"
+        graph.add(name, "works_at", f"company_{rng.next() % COMPANIES}")
+        for _ in range(1 + rng.next() % 3):
+            graph.add(name, "uses", f"tool_{rng.next() % TOOLS}")
+        if person > 0:
+            graph.add(name, "reports_to", f"person_{person // 6}")
+
+
+def make_rule(first: str, second: str, result: str) -> Rule:
+    return Rule(first=first.clone(), second=second.clone(), result=result.clone(), derived=0)
+
+
+def run(people: int64):
+    mut rng = Rng(state=3319)
+    mut graph = KnowledgeGraph(known=set[(str, str, str)](), targets={}, subjects={}, waiting=Deque[Fact](), steps=0)
+    add_given_facts(graph, rng, people)
+    given = graph.waiting.len()
+    mut rules = [
+        make_rule("located_in", "located_in", "located_in"),
+        make_rule("works_at", "located_in", "based_in"),
+        make_rule("reports_to", "reports_to", "answers_to"),
+        make_rule("answers_to", "reports_to", "answers_to"),
+        make_rule("uses", "made_by", "customer_of"),
+    ]
+    graph.derive(rules)
+
+    mut answers = 0
+    mut checksum = 0
+    for _ in range(people // 10):
+        # Who is a customer of this company and based in this country?
+        company = f"company_{rng.next() % COMPANIES}"
+        country = f"country_{rng.next() % COUNTRIES}"
+        for person in graph.find_subjects("customer_of", company):
+            if (person.clone(), "based_in", country.clone()) in graph.known:
+                answers += 1
+                checksum = (checksum * 31 + person.byte_len() * 7 + ord(person[-1])) % MOD
+    derived = " ".join([f"{rule.first}+{rule.second}={rule.derived}" for rule in rules])
+    print(
+        f"knowledge_graph_rules people={people} given={given} {derived} steps={graph.steps} answers={answers} checksum={checksum}"
+    )
+
+
+def main():
+    match parse_int64(sys.args()[0]):
+        case Result.Ok(people):
+            run(people)
+        case Result.Err(_):
+            print("usage: knowledge_graph_rules <people>")

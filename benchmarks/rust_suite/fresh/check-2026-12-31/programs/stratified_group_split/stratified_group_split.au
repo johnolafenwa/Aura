@@ -1,0 +1,153 @@
+# Split rows into folds that keep groups whole and labels even. See ../../SPEC.md.
+import math
+import sys
+
+FOLDS = 5
+LABELS = 6
+MOD = 1000000007
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Row:
+    identifier: str
+    patient: str
+    label: int64
+
+
+class Group:
+    name: str
+    label_counts: list[int64]
+    unevenness: float64
+
+
+class Fold:
+    label_counts: list[int64]
+    rows: list[int64]
+
+
+def make_rows(rng: mut Rng, count: int64) -> list[Row]:
+    patients = count // 12 + 1
+    mut rows: list[Row] = []
+    for i in range(count):
+        patient = rng.next() % patients
+        mut label = rng.next() % LABELS
+        if rng.next() % 3 == 0:
+            label = 0
+        elif rng.next() % 2 == 0:
+            label = patient % LABELS
+        rows.append(Row(identifier=f"row-{i:06}", patient=f"patient-{patient}", label=label))
+    return rows
+
+
+def deviation(values: list[float64]) -> float64:
+    mut total = 0.0
+    for value in values:
+        total += value
+    mean = total / len(values).to_float()
+    mut squares = 0.0
+    for value in values:
+        squares += (value - mean) * (value - mean)
+    return math.sqrt(squares / len(values).to_float())
+
+
+def group_rows(rows: list[Row]) -> list[Group]:
+    mut positions: dict[str, int64] = {}
+    mut groups: list[Group] = []
+    for row in rows:
+        match positions.get(row.patient):
+            case Lookup.Found(position):
+                groups[position].label_counts[row.label] += 1
+            case Lookup.Missing:
+                positions[row.patient.clone()] = len(groups)
+                mut label_counts = [0] * LABELS
+                label_counts[row.label] = 1
+                groups.append(Group(name=row.patient.clone(), label_counts=label_counts, unevenness=0.0))
+    for group in mut groups:
+        group.unevenness = deviation([count.to_float() for count in group.label_counts])
+    return groups
+
+
+def spread_with(folds: list[Fold], group: Group, chosen: int64, totals: list[int64]) -> float64:
+    mut spread = 0.0
+    for label in range(LABELS):
+        mut shares: list[float64] = []
+        for number, fold in enumerate(folds):
+            mut count = fold.label_counts[label]
+            if number == chosen:
+                count += group.label_counts[label]
+            shares.append(count.to_float() / totals[label].to_float())
+        spread += deviation(shares)
+    return spread / LABELS.to_float()
+
+
+def assign(groups: list[Group], folds: mut list[Fold], totals: list[int64]) -> dict[str, int64]:
+    mut fold_of: dict[str, int64] = {}
+    for group in groups:
+        mut best = 0
+        mut best_spread = math.inf
+        for number in range(FOLDS):
+            spread = spread_with(folds, group, number, totals)
+            if spread < best_spread:
+                best = number
+                best_spread = spread
+        for label, count in enumerate(group.label_counts):
+            folds[best].label_counts[label] += count
+        fold_of[group.name.clone()] = best
+    return fold_of
+
+
+def groups_cross(rows: list[Row], folds: list[Fold]) -> bool:
+    mut seen: list[set[str]] = []
+    for fold in folds:
+        mut names = set[str]()
+        for position in fold.rows:
+            names.add(rows[position].patient.clone())
+        for other in seen:
+            if not names.is_disjoint(other):
+                return true
+        seen.append(names)
+    return false
+
+
+def run(count: int64):
+    mut rng = Rng(state=5521)
+    rows = make_rows(rng, count)
+    mut totals = [0] * LABELS
+    for row in rows:
+        totals[row.label] += 1
+    mut groups = group_rows(rows)
+    groups.sort(key=lambda group: (-group.unevenness, group.name.clone()))
+    mut folds = [Fold(label_counts=[0] * LABELS, rows=[]) for _ in range(FOLDS)]
+    fold_of = assign(groups, folds, totals)
+    for position, row in enumerate(rows):
+        folds[fold_of[row.patient]].rows.append(position)
+
+    mut widest = 0.0
+    mut checksum = 0
+    for fold in folds:
+        for label in range(LABELS):
+            share = fold.label_counts[label].to_float() / len(fold.rows).to_float()
+            overall = totals[label].to_float() / count.to_float()
+            widest = max(widest, abs(share - overall))
+        for position in fold.rows:
+            view row = rows[position]
+            checksum = (checksum * 31 + position + row.identifier.byte_len() + row.label) % MOD
+    sizes = "/".join([len(fold.rows).to_string() for fold in folds])
+    print(
+        f"stratified_group_split rows={count} groups={len(groups)} folds={sizes} widest={widest:.5f} cross={groups_cross(rows, folds)} checksum={checksum}"
+    )
+
+
+def main():
+    match parse_int64(sys.args()[0]):
+        case Result.Ok(count):
+            run(count)
+        case Result.Err(_):
+            print("usage: stratified_group_split <rows>")

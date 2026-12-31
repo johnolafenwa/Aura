@@ -1,0 +1,155 @@
+# Split models into pipeline stages for a row of devices. See ../../SPEC.md.
+import sys
+
+LAYERS = 48
+STAGES = 8
+NO_COST = 1000000000000000
+MOD = 1000000007
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Layer:
+    name: str
+    compute: int64
+    parameters: int64
+    activations: int64
+
+
+class Stage:
+    label: str
+    first: int64
+    last: int64
+    cost: int64
+    parameters: int64
+    received: int64
+
+
+class Partition:
+    stages: list[Stage]
+    slowest: int64
+
+
+class Planner:
+    layers: list[Layer]
+    compute_before: list[int64]
+    parameters_before: list[int64]
+
+    def received(self, first: int64) -> int64:
+        if first == 0:
+            return 0
+        return self.layers[first - 1].activations
+
+    def stage_cost(self, first: int64, end: int64) -> int64:
+        return self.compute_before[end] - self.compute_before[first] + self.received(first) // 64
+
+    def stage_parameters(self, first: int64, end: int64) -> int64:
+        return self.parameters_before[end] - self.parameters_before[first]
+
+    def split(self, memory: int64) -> Partition | None:
+        count = len(self.layers)
+        mut best = [[NO_COST] * (count + 1) for _ in range(STAGES + 1)]
+        mut cut = [[0] * (count + 1) for _ in range(STAGES + 1)]
+        best[0][0] = 0
+        for stage in range(1, STAGES + 1):
+            for end in range(stage, count + 1):
+                for first in range(stage - 1, end):
+                    if best[stage - 1][first] == NO_COST or self.stage_parameters(first, end) > memory:
+                        continue
+                    slowest = max(best[stage - 1][first], self.stage_cost(first, end))
+                    if slowest < best[stage][end]:
+                        best[stage][end] = slowest
+                        cut[stage][end] = first
+        if best[STAGES][count] == NO_COST:
+            return None
+        mut stages: list[Stage] = []
+        mut end = count
+        for stage in range(STAGES, 0, -1):
+            first = cut[stage][end]
+            stages.append(
+                Stage(
+                    label=f"{self.layers[first].name}..{self.layers[end - 1].name}",
+                    first=first,
+                    last=end - 1,
+                    cost=self.stage_cost(first, end),
+                    parameters=self.stage_parameters(first, end),
+                    received=self.received(first),
+                )
+            )
+            end = first
+        stages.reverse()
+        return Partition(stages=stages, slowest=best[STAGES][count])
+
+
+def make_planner(rng: mut Rng) -> Planner:
+    kinds = ["attention", "mlp", "norm"]
+    mut layers: list[Layer] = []
+    for i in range(LAYERS):
+        kind = i % 3
+        mut scale = 40
+        if kind == 2:
+            scale = 3
+        layers.append(
+            Layer(
+                name=f"block.{i // 3}.{kinds[kind]}",
+                compute=scale * (50 + rng.next() % 100),
+                parameters=scale * (1000 + rng.next() % 9000),
+                activations=1000 + rng.next() % 200000,
+            )
+        )
+    mut compute = 0
+    mut parameters = 0
+    mut compute_before = [0]
+    mut parameters_before = [0]
+    for layer in layers:
+        compute += layer.compute
+        parameters += layer.parameters
+        compute_before.append(compute)
+        parameters_before.append(parameters)
+    return Planner(layers=layers, compute_before=compute_before, parameters_before=parameters_before)
+
+
+def fit(planner: Planner) -> (Partition, int64):
+    mut memory = planner.parameters_before[-1] * 21 // (STAGES * 20)
+    mut failed = 0
+    while true:
+        partition = planner.split(memory)
+        if partition is not None:
+            return (partition, failed)
+        failed += 1
+        memory += memory // 4
+
+
+def run(models: int64):
+    mut rng = Rng(state=7703)
+    mut slowest = 0
+    mut retries = 0
+    mut transferred = 0
+    mut label_bytes = 0
+    mut checksum = 0
+    for _ in range(models):
+        planner = make_planner(rng)
+        partition, failed = fit(planner)
+        retries += failed
+        slowest += partition.slowest
+        for stage in partition.stages:
+            transferred += stage.received
+            label_bytes += stage.label.byte_len()
+            checksum = (checksum * 31 + stage.last * 7 + stage.cost + stage.parameters) % MOD
+    print(
+        f"pipeline_stage_partition models={models} slowest={slowest} retries={retries} transferred={transferred} label_bytes={label_bytes} checksum={checksum}"
+    )
+
+
+def main():
+    match parse_int64(sys.args()[0]):
+        case Result.Ok(models):
+            run(models)
+        case Result.Err(_):
+            print("usage: pipeline_stage_partition <models>")

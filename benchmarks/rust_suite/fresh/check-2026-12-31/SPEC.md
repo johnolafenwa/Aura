@@ -55,7 +55,7 @@ Arithmetic is on 64-bit integers and floats unless stated.
    small functional language: numbers, booleans, variables, functions, calls,
    `let` with generalisation, `if` and pairs. Types are variables, constants,
    functions and pairs. Use a substitution, an occurs check, and an environment
-   of named schemes. Print each result type as text with letters for variables.
+   of named schemes. Print each result type as text, with `t0`, `t1` for variables.
    Report well-typed programs, mismatches, infinite types, unifications, and a
    checksum of the texts.
 8. **stream_reassembly** `<packets>`. Packets of 64 connections arrive out of

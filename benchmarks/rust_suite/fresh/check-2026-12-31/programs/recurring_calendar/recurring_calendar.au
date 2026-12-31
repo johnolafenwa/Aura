@@ -1,0 +1,327 @@
+# Expand repeating calendar rules and find clashes in each room. See ../../SPEC.md.
+import sys
+
+DAYS_AHEAD = 730
+ROOMS = 20
+MOD = 1000000007
+WEEKDAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+copy class Date:
+    year: int64
+    month: int64
+    day: int64
+
+
+enum Frequency:
+    Daily
+    Weekly(weekdays: list[int64])
+    MonthlyOnDay(day: int64)
+    MonthlyOnWeekday(nth: int64, weekday: int64)
+    Yearly
+
+
+class Rule:
+    frequency: Frequency
+    interval: int64
+    count: int64 | None
+    until: int64 | None
+
+
+class Series:
+    room: str
+    start: int64
+    minute: int64
+    length: int64
+    rule: Rule
+    excluded: set[int64]
+
+
+class Event:
+    room: str
+    day: int64
+    minute: int64
+    end: int64
+
+
+def days_from_date(date: Date) -> int64:
+    mut year = date.year
+    if date.month <= 2:
+        year -= 1
+    era = year // 400
+    year_of_era = year - era * 400
+    day_of_year = (153 * ((date.month + 9) % 12) + 2) // 5 + date.day - 1
+    day_of_era = year_of_era * 365 + year_of_era // 4 - year_of_era // 100 + day_of_year
+    return era * 146097 + day_of_era - 719468
+
+
+def date_from_days(days: int64) -> Date:
+    shifted = days + 719468
+    era = shifted // 146097
+    day_of_era = shifted - era * 146097
+    year_of_era = (day_of_era - day_of_era // 1460 + day_of_era // 36524 - day_of_era // 146096) // 365
+    day_of_year = day_of_era - (365 * year_of_era + year_of_era // 4 - year_of_era // 100)
+    shifted_month = (5 * day_of_year + 2) // 153
+    day = day_of_year - (153 * shifted_month + 2) // 5 + 1
+    month = (shifted_month + 2) % 12 + 1
+    mut year = year_of_era + era * 400
+    if month <= 2:
+        year += 1
+    return Date(year=year, month=month, day=day)
+
+
+def weekday_of(days: int64) -> int64:
+    # 1 January 1970 was a Thursday.
+    return (days + 3) % 7
+
+
+def days_in_month(year: int64, month: int64) -> int64:
+    if month == 12:
+        return 31
+    return days_from_date(Date(year=year, month=month + 1, day=1)) - days_from_date(Date(year=year, month=month, day=1))
+
+
+def show_date(days: int64) -> str:
+    date = date_from_days(days)
+    return f"{date.year:04}{date.month:02}{date.day:02}"
+
+
+def parse_date(text: str) -> Result[int64, str]:
+    year = try parse_int64(text[0:4])
+    month = try parse_int64(text[4:6])
+    day = try parse_int64(text[6:8])
+    return Result.Ok(days_from_date(Date(year=year, month=month, day=day)))
+
+
+def parse_weekday(text: str) -> Result[int64, str]:
+    for number, name in enumerate(WEEKDAYS):
+        if name == text:
+            return Result.Ok(number)
+    return Result.Err(f"unknown weekday {text}")
+
+
+def parse_rule(text: str) -> Result[Rule, str]:
+    mut frequency = ""
+    mut interval = 1
+    mut count: int64 | None = None
+    mut until: int64 | None = None
+    mut month_day = 1
+    mut nth = 0
+    mut weekdays: list[int64] = []
+    for part in text.split(";"):
+        pair = part.split_once("=")
+        if pair is None:
+            return Result.Err(f"expected NAME=VALUE, found {part}")
+        name, value = pair
+        match name:
+            case "FREQ":
+                frequency = value.clone()
+            case "INTERVAL":
+                interval = try parse_int64(value)
+            case "COUNT":
+                count = try parse_int64(value)
+            case "UNTIL":
+                until = try parse_date(value)
+            case "BYMONTHDAY":
+                month_day = try parse_int64(value)
+            case "BYDAY":
+                for day in value.split(","):
+                    if day.len() == 3:
+                        nth = try parse_int64(day[0:1])
+                        weekdays.append(try parse_weekday(day[1:]))
+                    else:
+                        weekdays.append(try parse_weekday(day))
+            case _:
+                return Result.Err(f"unknown part {name}")
+    mut kind = Frequency.Daily
+    match frequency:
+        case "DAILY":
+            pass
+        case "WEEKLY":
+            kind = Frequency.Weekly(weekdays)
+        case "MONTHLY":
+            if nth > 0:
+                kind = Frequency.MonthlyOnWeekday(nth=nth, weekday=weekdays[0])
+            else:
+                kind = Frequency.MonthlyOnDay(month_day)
+        case "YEARLY":
+            kind = Frequency.Yearly
+        case _:
+            return Result.Err(f"unknown frequency {frequency}")
+    return Result.Ok(Rule(frequency=kind, interval=interval, count=count, until=until))
+
+
+def parse_series(line: str) -> Result[Series, str]:
+    fields = line.split("|")
+    mut excluded = set[int64]()
+    if fields[5].byte_len() > 0:
+        for text in fields[5].split(","):
+            excluded.add(try parse_date(text))
+    return Result.Ok(
+        Series(
+            room=fields[0].clone(),
+            start=try parse_date(fields[1]),
+            minute=try parse_int64(fields[2]),
+            length=try parse_int64(fields[3]),
+            rule=try parse_rule(fields[4]),
+            excluded=excluded,
+        )
+    )
+
+
+def candidates(series: Series, step: int64) -> list[int64]:
+    # The days of one period, in order. A period can have none, such as 30 February.
+    start = date_from_days(series.start)
+    match series.rule.frequency:
+        case Frequency.Daily:
+            return [series.start + step]
+        case Frequency.Weekly(weekdays):
+            monday = series.start - weekday_of(series.start) + step * 7
+            return [monday + weekday for weekday in weekdays]
+        case Frequency.MonthlyOnDay(day):
+            month = start.month - 1 + step
+            year = start.year + month // 12
+            if day > days_in_month(year, month % 12 + 1):
+                return []
+            return [days_from_date(Date(year=year, month=month % 12 + 1, day=day))]
+        case Frequency.MonthlyOnWeekday(nth, weekday):
+            month = start.month - 1 + step
+            first = days_from_date(Date(year=start.year + month // 12, month=month % 12 + 1, day=1))
+            return [first + (weekday - weekday_of(first) + 7) % 7 + (nth - 1) * 7]
+        case Frequency.Yearly:
+            year = start.year + step
+            if start.day > days_in_month(year, start.month):
+                return []
+            return [days_from_date(Date(year=year, month=start.month, day=start.day))]
+
+
+def expand(series: Series, horizon: int64, events: mut list[Event]) -> int64:
+    mut last = horizon
+    match series.rule.until:
+        case int64 as until:
+            last = min(last, until)
+        case None:
+            pass
+    mut left = DAYS_AHEAD * 2
+    match series.rule.count:
+        case int64 as count:
+            left = count
+        case None:
+            pass
+    mut skipped = 0
+    mut step = 0
+    # No period is shorter than a day, so this many steps always pass the horizon.
+    while step <= DAYS_AHEAD:
+        for day in candidates(series, step):
+            if day < series.start:
+                continue
+            if day > last or left == 0:
+                return skipped
+            left -= 1
+            if day in series.excluded:
+                skipped += 1
+            else:
+                events.append(
+                    Event(room=series.room.clone(), day=day, minute=series.minute, end=series.minute + series.length)
+                )
+        step += series.rule.interval
+    return skipped
+
+
+def make_line(rng: mut Rng, first_day: int64) -> str:
+    start = first_day + rng.next() % 365
+    mut rule = ""
+    match rng.next() % 5:
+        case 0:
+            rule = f"FREQ=DAILY;INTERVAL={1 + rng.next() % 10}"
+        case 1:
+            mut names: list[str] = []
+            chosen = 1 + rng.next() % 31
+            for day, name in enumerate(WEEKDAYS[:5]):
+                if chosen >> day & 1 == 1:
+                    names.append(name.clone())
+            rule = f"FREQ=WEEKLY;INTERVAL={1 + rng.next() % 3};BYDAY={",".join(names)}"
+        case 2:
+            rule = f"FREQ=MONTHLY;INTERVAL={1 + rng.next() % 2};BYMONTHDAY={1 + rng.next() % 31}"
+        case 3:
+            rule = f"FREQ=MONTHLY;BYDAY={1 + rng.next() % 4}{WEEKDAYS[rng.next() % 5]}"
+        case _:
+            rule = "FREQ=YEARLY"
+    match rng.next() % 3:
+        case 0:
+            rule += f";COUNT={2 + rng.next() % 40}"
+        case 1:
+            rule += f";UNTIL={show_date(start + 30 + rng.next() % 500)}"
+        case _:
+            pass
+    mut excluded: list[str] = []
+    for _ in range(rng.next() % 4):
+        excluded.append(show_date(start + rng.next() % 60))
+    minute = 480 + rng.next() % 36 * 15
+    length = 15 + rng.next() % 6 * 15
+    return f"room-{rng.next() % ROOMS}|{show_date(start)}|{minute}|{length}|{rule}|{",".join(excluded)}"
+
+
+def count_overlaps(events: list[Event]) -> int64:
+    # Events are in time order. Each room keeps the end of its latest event.
+    mut busy_until: dict[str, (int64, int64)] = {}
+    mut overlaps = 0
+    for event in events:
+        mut end = event.end
+        match busy_until.get(event.room):
+            case Lookup.Found((day, latest)):
+                if day == event.day:
+                    if event.minute < latest:
+                        overlaps += 1
+                    end = max(end, latest)
+            case Lookup.Missing:
+                pass
+        busy_until[event.room.clone()] = (event.day, end)
+    return overlaps
+
+
+def run(rules: int64):
+    mut rng = Rng(state=8123)
+    first_day = days_from_date(Date(year=2026, month=1, day=1))
+    horizon = first_day + DAYS_AHEAD
+    mut events: list[Event] = []
+    mut skipped = 0
+    mut failed = 0
+    for _ in range(rules):
+        line = make_line(rng, first_day)
+        match parse_series(line):
+            case Result.Ok(series):
+                skipped += expand(series, horizon, events)
+            case Result.Err(_):
+                failed += 1
+    events.sort(key=lambda event: (event.day, event.minute))
+    overlaps = count_overlaps(events)
+
+    mut by_day = [0] * (DAYS_AHEAD + 1)
+    mut checksum = 0
+    for event in events:
+        by_day[event.day - first_day] += 1
+        checksum = (checksum * 31 + event.day * 7 + event.minute + event.end + event.room.byte_len()) % MOD
+    mut busiest = 0
+    for day, count in enumerate(by_day):
+        if count > by_day[busiest]:
+            busiest = day
+    print(
+        f"recurring_calendar rules={rules} failed={failed} events={len(events)} excluded={skipped} overlaps={overlaps} busiest={show_date(first_day + busiest)}:{by_day[busiest]} checksum={checksum}"
+    )
+
+
+def main():
+    match parse_int64(sys.args()[0]):
+        case Result.Ok(rules):
+            run(rules)
+        case Result.Err(_):
+            print("usage: recurring_calendar <rules>")

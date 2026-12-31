@@ -1,0 +1,201 @@
+# Put packets of many connections back in order and read their messages. See ../../SPEC.md.
+import sys
+
+CONNECTIONS = 64
+MOD = 1000000007
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Packet:
+    source: str
+    target: str
+    sequence: int64
+    payload: list[uint8]
+    end: bool
+
+    def duplicate(self) -> Packet:
+        return Packet(
+            source=self.source.clone(),
+            target=self.target.clone(),
+            sequence=self.sequence,
+            payload=self.payload.copy(),
+            end=self.end,
+        )
+
+
+class Segment:
+    sequence: int64
+    payload: list[uint8]
+
+
+class Connection:
+    expected: int64
+    early: list[Segment]
+    received: list[uint8]
+
+
+class Totals:
+    messages: int64
+    message_bytes: int64
+    duplicate_bytes: int64
+    early_segments: int64
+    closed: int64
+    held: int64
+    most_held: int64
+    checksum: int64
+
+
+class Receiver:
+    connections: dict[(str, str), Connection]
+    totals: Totals
+
+    def accept(mut self, packet: own Packet):
+        key = (packet.source, packet.target)
+        end = packet.end
+        if key not in self.connections:
+            self.connections[copy_key(key)] = Connection(expected=0, early=[], received=[])
+        view mut connection = self.connections[key]
+        segment = Segment(sequence=packet.sequence, payload=packet.payload)
+        if segment.sequence > connection.expected:
+            hold(connection, segment, self.totals)
+            return
+        append(connection, segment, self.totals)
+        while len(connection.early) > 0 and connection.early[0].sequence <= connection.expected:
+            next_segment = connection.early.pop(0)
+            self.totals.held -= len(next_segment.payload)
+            append(connection, next_segment, self.totals)
+        read_messages(connection, self.totals)
+        if end:
+            self.connections.remove(key)
+            self.totals.closed += 1
+
+
+def copy_key(key: (str, str)) -> (str, str):
+    match key:
+        case (source, target):
+            return (source.clone(), target.clone())
+
+
+def hold(connection: mut Connection, segment: own Segment, totals: mut Totals):
+    totals.early_segments += 1
+    totals.held += len(segment.payload)
+    totals.most_held = max(totals.most_held, totals.held)
+    mut place = len(connection.early)
+    while place > 0 and connection.early[place - 1].sequence > segment.sequence:
+        place -= 1
+    connection.early.insert(place, segment)
+
+
+def append(connection: mut Connection, segment: own Segment, totals: mut Totals):
+    # Keep only the bytes that are new.
+    known = connection.expected - segment.sequence
+    if known >= len(segment.payload):
+        totals.duplicate_bytes += len(segment.payload)
+        return
+    totals.duplicate_bytes += known
+    connection.expected += len(segment.payload) - known
+    connection.received.extend(segment.payload[known:])
+
+
+def read_messages(connection: mut Connection, totals: mut Totals):
+    mut at = 0
+    available = len(connection.received)
+    while available - at >= 2:
+        length = connection.received[at] as int64 * 256 + connection.received[at + 1] as int64
+        if available - at - 2 < length:
+            break
+        message = connection.received[at + 2:at + 2 + length]
+        at += 2 + length
+        totals.messages += 1
+        totals.message_bytes += length
+        mut total = 0
+        for byte in message:
+            total += byte as int64
+        totals.checksum = (totals.checksum * 31 + total + length) % MOD
+    if at > 0:
+        rest = connection.received[at:]
+        connection.received = rest
+
+
+def make_stream(rng: mut Rng) -> list[uint8]:
+    mut stream: list[uint8] = []
+    for _ in range(20 + rng.next() % 30):
+        length = 20 + rng.next() % 600
+        stream.append((length // 256) as uint8)
+        stream.append((length % 256) as uint8)
+        for _place in range(length):
+            stream.append((rng.next() % 256) as uint8)
+    return stream
+
+
+def make_session(rng: mut Rng, number: int64) -> list[Packet]:
+    # The packets of one connection in the order they arrive, last one first.
+    source = f"10.0.{number // 8}.{number % 8}:{40000 + number}"
+    stream = make_stream(rng)
+    mut packets: list[Packet] = []
+    mut start = 0
+    while start < len(stream):
+        end = min(len(stream), start + 100 + rng.next() % 900)
+        # One packet in five repeats some bytes that were already sent.
+        mut first = start
+        if rng.next() % 5 == 0:
+            first = max(0, start - rng.next() % 200)
+        packet = Packet(
+            source=source.clone(),
+            target="10.1.0.1:443",
+            sequence=first,
+            payload=stream[first:end],
+            end=end == len(stream),
+        )
+        if not packet.end and rng.next() % 12 == 0:
+            packets.append(packet.duplicate())
+        packets.append(packet)
+        start = end
+    for i in range(len(packets) - 1):
+        other = min(len(packets) - 2, i + rng.next() % 6)
+        if rng.next() % 3 == 0:
+            packets.swap(i, other)
+    packets.reverse()
+    return packets
+
+
+def run(count: int64):
+    mut rng = Rng(state=6007)
+    mut sessions: list[list[Packet]] = []
+    for number in range(CONNECTIONS):
+        sessions.append(make_session(rng, number))
+    totals = Totals(
+        messages=0,
+        message_bytes=0,
+        duplicate_bytes=0,
+        early_segments=0,
+        closed=0,
+        held=0,
+        most_held=0,
+        checksum=0,
+    )
+    mut receiver = Receiver(connections={}, totals=totals)
+    for _ in range(count):
+        number = rng.next() % CONNECTIONS
+        receiver.accept(sessions[number].pop())
+        if len(sessions[number]) == 0:
+            sessions[number] = make_session(rng, number)
+    view found = receiver.totals
+    print(
+        f"stream_reassembly packets={count} messages={found.messages} message_bytes={found.message_bytes} duplicate_bytes={found.duplicate_bytes} early={found.early_segments} closed={found.closed} most_held={found.most_held} checksum={found.checksum}"
+    )
+
+
+def main():
+    match parse_int64(sys.args()[0]):
+        case Result.Ok(count):
+            run(count)
+        case Result.Err(_):
+            print("usage: stream_reassembly <packets>")

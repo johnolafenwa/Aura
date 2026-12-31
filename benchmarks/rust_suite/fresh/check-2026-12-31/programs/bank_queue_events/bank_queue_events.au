@@ -1,0 +1,225 @@
+# Simulate a day at a bank branch with an event heap. See ../../SPEC.md.
+import math
+import sys
+from collections import Deque, Heap
+
+TELLERS = 6
+KINDS = ["business", "personal", "enquiry"]
+MINUTES_BETWEEN_ARRIVALS = 1.2
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    def wait(mut self, mean: float64) -> float64:
+        return -math.log(self.next().to_float() / 2147483647.0) * mean
+
+
+enum Action:
+    Arrival
+    Finished(teller: int64)
+    BreakStart(teller: int64)
+    BreakEnd(teller: int64)
+    GiveUp(customer: int64)
+
+
+class Event:
+    time: float64
+    number: int64
+    action: Action
+
+
+impl Ord[Event] for Event:
+    def lt(self, other: Event) -> bool:
+        if self.time != other.time:
+            return self.time < other.time
+        return self.number < other.number
+
+    def le(self, other: Event) -> bool:
+        return not other.lt(self)
+
+    def gt(self, other: Event) -> bool:
+        return other.lt(self)
+
+    def ge(self, other: Event) -> bool:
+        return not self.lt(other)
+
+
+enum State:
+    Waiting
+    Served
+    Left
+
+
+class Customer:
+    kind: int64
+    arrived: float64
+    state: State
+
+
+class Teller:
+    speed: float64
+    free: bool
+    break_due: bool
+    busy_minutes: float64
+
+
+class KindReport:
+    served: int64
+    left: int64
+    waited: float64
+    longest: float64
+
+
+class Branch:
+    rng: Rng
+    now: float64
+    events: Heap[Event]
+    next_event: int64
+    customers: list[Customer]
+    queues: list[Deque[int64]]
+    tellers: list[Teller]
+    reports: list[KindReport]
+    settled: int64
+
+    def schedule(mut self, delay: float64, action: Action):
+        self.events.push(Event(time=self.now + delay, number=self.next_event, action=action))
+        self.next_event += 1
+
+    def arrive(mut self, expected: int64):
+        draw = self.rng.next() % 10
+        mut kind = 1
+        if draw < 2:
+            kind = 0
+        elif draw >= 7:
+            kind = 2
+        customer = len(self.customers)
+        self.customers.append(Customer(kind=kind, arrived=self.now, state=State.Waiting))
+        self.queues[kind].push_back(customer)
+        patience = 10.0 + self.rng.wait(20.0)
+        self.schedule(patience, Action.GiveUp(customer))
+        if len(self.customers) < expected:
+            delay = self.rng.wait(MINUTES_BETWEEN_ARRIVALS)
+            self.schedule(delay, Action.Arrival)
+
+    def first_waiting(mut self, kind: int64) -> int64 | None:
+        # Customers who gave up are still in the queue, so skip them.
+        while true:
+            match self.queues[kind].front():
+                case Lookup.Found(customer):
+                    if self.customers[customer].state == State.Waiting:
+                        return customer
+                    self.queues[kind].pop_front()
+                case Lookup.Missing:
+                    return None
+
+    def next_customer(mut self) -> int64 | None:
+        business = self.first_waiting(0)
+        if business is not None:
+            return business
+        personal = self.first_waiting(1)
+        enquiry = self.first_waiting(2)
+        if personal is None:
+            return enquiry
+        if enquiry is None:
+            return personal
+        return min(personal, enquiry)
+
+    def serve(mut self):
+        for number in range(TELLERS):
+            if not self.tellers[number].free:
+                continue
+            customer = self.next_customer()
+            if customer is None:
+                return
+            kind = self.customers[customer].kind
+            waited = self.now - self.customers[customer].arrived
+            self.queues[kind].pop_front()
+            self.customers[customer].state = State.Served
+            view mut report = self.reports[kind]
+            report.served += 1
+            report.waited += waited
+            report.longest = max(report.longest, waited)
+            self.settled += 1
+            minutes = (2.0 + self.rng.wait(5.0)) * self.tellers[number].speed
+            self.tellers[number].free = false
+            self.tellers[number].busy_minutes += minutes
+            self.schedule(minutes, Action.Finished(number))
+
+    def start_break(mut self, number: int64):
+        self.tellers[number].free = false
+        self.tellers[number].break_due = false
+        self.schedule(15.0, Action.BreakEnd(number))
+
+    def handle(mut self, action: Action, expected: int64):
+        match action:
+            case Action.Arrival:
+                self.arrive(expected)
+            case Action.Finished(number):
+                self.tellers[number].free = true
+                if self.tellers[number].break_due:
+                    self.start_break(number)
+            case Action.BreakStart(number):
+                if self.tellers[number].free:
+                    self.start_break(number)
+                else:
+                    self.tellers[number].break_due = true
+            case Action.BreakEnd(number):
+                self.tellers[number].free = true
+                self.schedule(180.0, Action.BreakStart(number))
+            case Action.GiveUp(customer):
+                view mut leaving = self.customers[customer]
+                if leaving.state == State.Waiting:
+                    leaving.state = State.Left
+                    self.reports[leaving.kind].left += 1
+                    self.settled += 1
+
+    def simulate(mut self, expected: int64):
+        for number in range(TELLERS):
+            self.schedule(60.0 + 20.0 * number.to_float(), Action.BreakStart(number))
+        self.schedule(0.0, Action.Arrival)
+        while self.settled < expected:
+            event = self.events.pop()
+            self.now = event.time
+            self.handle(event.action, expected)
+            self.serve()
+
+
+def run(customers: int64):
+    mut tellers: list[Teller] = []
+    for number in range(TELLERS):
+        tellers.append(Teller(speed=0.8 + 0.1 * number.to_float(), free=true, break_due=false, busy_minutes=0.0))
+    mut branch = Branch(
+        rng=Rng(state=1789),
+        now=0.0,
+        events=Heap[Event](),
+        next_event=0,
+        customers=[],
+        queues=[Deque[int64]() for _kind in KINDS],
+        tellers=tellers,
+        reports=[KindReport(served=0, left=0, waited=0.0, longest=0.0) for _kind in KINDS],
+        settled=0,
+    )
+    branch.simulate(customers)
+
+    mut parts: list[str] = []
+    for kind, report in enumerate(branch.reports):
+        mean = report.waited / report.served.to_float()
+        parts.append(
+            f"{KINDS[kind]}={report.served}/{report.left}/{mean:.3f}/{report.longest:.3f}"
+        )
+    for teller in branch.tellers:
+        parts.append(f"{teller.busy_minutes / branch.now:.3f}")
+    print(f"bank_queue_events customers={customers} events={branch.next_event} {" ".join(parts)}")
+
+
+def main():
+    match parse_int64(sys.args()[0]):
+        case Result.Ok(customers):
+            run(customers)
+        case Result.Err(_):
+            print("usage: bank_queue_events <customers>")

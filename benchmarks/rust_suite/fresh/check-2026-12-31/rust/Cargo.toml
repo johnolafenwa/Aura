@@ -1,0 +1,53 @@
+[package]
+name = "aura-fresh-check"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+
+[workspace]
+
+# The same release settings as benchmarks/rust_suite/rust. Overflow checks are off.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+[[bin]]
+name = "bank_queue_events"
+path = "../programs/bank_queue_events/ordinary.rs"
+
+[[bin]]
+name = "base32_with_checksum"
+path = "../programs/base32_with_checksum/ordinary.rs"
+
+[[bin]]
+name = "einsum_contraction_order"
+path = "../programs/einsum_contraction_order/ordinary.rs"
+
+[[bin]]
+name = "knowledge_graph_rules"
+path = "../programs/knowledge_graph_rules/ordinary.rs"
+
+[[bin]]
+name = "pipeline_stage_partition"
+path = "../programs/pipeline_stage_partition/ordinary.rs"
+
+[[bin]]
+name = "recurring_calendar"
+path = "../programs/recurring_calendar/ordinary.rs"
+
+[[bin]]
+name = "semantic_response_cache"
+path = "../programs/semantic_response_cache/ordinary.rs"
+
+[[bin]]
+name = "stratified_group_split"
+path = "../programs/stratified_group_split/ordinary.rs"
+
+[[bin]]
+name = "stream_reassembly"
+path = "../programs/stream_reassembly/ordinary.rs"
+
+[[bin]]
+name = "type_unification"
+path = "../programs/type_unification/ordinary.rs"
