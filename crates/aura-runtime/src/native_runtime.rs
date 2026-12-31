@@ -1234,6 +1234,8 @@ pub(crate) fn refresh_direct_stack_limit() {
 }
 
 fn clear_direct_task_runtime_states() {
+    // A boundary still active would count itself out in freed memory.
+    debug_assert_eq!(current_rust_boundary_depth(), 0);
     let stale = DIRECT_TASK_RUNTIME_STATES.with(|states| states.borrow_mut().take_all());
     for state in stale.into_values() {
         release_direct_task_runtime_state(state);
@@ -7281,8 +7283,10 @@ pub extern "C-unwind" fn aura_direct_runtime_init(
     // allocator would merge all of them first. Set it up while the heap is
     // empty.
     let _ = std::io::stdout();
+    // A runtime boundary counts itself in the task's state, so the states go
+    // before one begins.
+    clear_direct_task_runtime_states();
     task_runtime_boundary(|| {
-        clear_direct_task_runtime_states();
         clear_direct_module_constants();
         let _ = DIRECT_PROGRAM_SOURCE.set(ProgramSourceContext {
             path: decode_bytes(path_ptr, path_len),
