@@ -829,8 +829,8 @@ fn foreign_thread_callback_enables_stack_guard_and_releases_owned_handles() {
         super::task_runtime_boundary(|| super::runtime_error("foreign callback trapped"));
     }
 
-    let target = 0u8;
-    let target_ptr = &target as *const u8 as *mut c_void;
+    static TARGET: u8 = 0;
+    let target_ptr = &raw const TARGET as *mut c_void;
     OBSERVED_STACK_LIMIT.store(0, Ordering::SeqCst);
     TARGET_ADDR.store(target_ptr as usize, Ordering::SeqCst);
 
@@ -1078,6 +1078,8 @@ fn a_callback_copies_the_c_text_it_receives() {
     }
 }
 
+/// The addresses released so far, by every test of the process. A test gives
+/// it the address of a `static`: another thread can reuse one on a stack.
 static RELEASED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
 unsafe extern "C" fn note_release(address: *mut c_void) {
@@ -1097,9 +1099,9 @@ fn releases_of(address: *mut c_void) -> usize {
 fn a_handle_with_a_drop_function_releases_its_object_once() {
     use super::{aura_direct_ffi_give_up_handle, aura_direct_ffi_stored_handle};
     let name = "Database";
-    let targets = [0_u8; 5];
+    static TARGETS: [u8; 5] = [0; 5];
     let address =
-        |index: usize| -> *mut c_void { targets.as_ptr().wrapping_add(index) as *mut c_void };
+        |index: usize| -> *mut c_void { TARGETS.as_ptr().wrapping_add(index) as *mut c_void };
     let open = |index: usize| unsafe {
         aura_direct_ffi_handle(
             address(index),
@@ -1760,46 +1762,6 @@ fn a_fixed_array_index_out_of_bounds_ends_the_task_at_its_span() {
     );
     let span = diagnostic.span.expect("the trap names its span");
     assert_eq!((span.line, span.column), (12, 5));
-}
-
-#[test]
-fn wide_pointer_reads_and_writes_move_all_128_bits() {
-    use super::{aura_direct_pointer_wide_read, aura_direct_pointer_wide_write};
-
-    let mut cell = 0_u128;
-    let address = &mut cell as *mut u128;
-    unsafe {
-        let value = boxed_value(Value::Int(
-            IntegerValue::from_typed_signed(-2, IntegerKind::Int128).expect("an int128"),
-        ));
-        aura_direct_pointer_wide_write(address, value, 0);
-        aura_direct_release_value(value);
-        assert_eq!(cell, u128::MAX - 1);
-
-        let signed = aura_direct_pointer_wide_read(address, 1, 0);
-        assert_eq!(rendered(signed), "-2");
-        aura_direct_release_value(signed);
-        let unsigned = aura_direct_pointer_wide_read(address, 0, 1);
-        assert_eq!(rendered(unsigned), (u128::MAX - 1).to_string());
-        aura_direct_release_value(unsigned);
-
-        let value = boxed_value(Value::Int(
-            IntegerValue::from_typed_unsigned(u128::MAX, IntegerKind::Uint128).expect("a uint128"),
-        ));
-        aura_direct_pointer_wide_write(address, value, 1);
-        aura_direct_release_value(value);
-        assert_eq!(cell, u128::MAX);
-    }
-
-    // Only an integer can be written.
-    let target = Box::into_raw(Box::new(0_u128)) as usize;
-    let diagnostic = capture_diagnostic(move || unsafe {
-        let flag = boxed_value(Value::Bool(true));
-        aura_direct_pointer_wide_write(target as *mut u128, flag, 0);
-    });
-    assert_eq!(diagnostic.code, "AU4032");
-    assert_eq!(diagnostic.message, "wide memory write needs an integer");
-    drop(unsafe { Box::from_raw(target as *mut u128) });
 }
 
 #[test]

@@ -101,6 +101,9 @@ in this file.
 - Fixed: a `for` loop over a `Range` held in a variable, a parameter or a field
   leaves it as it was. Built programs used the range up, so a second loop over
   it ran zero times. `aura run` was right.
+- Fixed list expressions refused after they passed `aura check`: `xs + []`,
+  `bytes + [0] * n`, `reals + [1]`, `xs += []`, and the same with a literal
+  inside a conditional or `match`.
 - `aura build --dev` builds a program for quick rebuilds. It keeps compiled
   code in Aura's cache, so a build after an edit compiles only what changed:
   the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s
