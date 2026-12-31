@@ -1,0 +1,26 @@
+# Text checked out of a byte buffer and appended to a list that is only joined.
+def put(parts: mut list[str], data: list[uint8], at: int64):
+    match own str.from_bytes(data[at:at + 1]):
+        case Result.Ok(text):
+            parts.append(text)
+        case Result.Err(_):
+            parts.append("?")
+
+
+def main():
+    data: list[uint8] = [72, 200, 73]
+    mut parts: list[str] = []
+    for i in range(3):
+        match own str.from_bytes(data[i:i + 1]):
+            case Result.Ok(text):
+                parts.append(text)
+            case Result.Err(_):
+                pass
+    print("".join(parts))
+    mut dashed: list[str] = []
+    for i in range(3):
+        put(dashed, data, i)
+    print("-".join(dashed))
+    mut kept: list[str] = []
+    put(kept, data, 0)
+    print(kept)

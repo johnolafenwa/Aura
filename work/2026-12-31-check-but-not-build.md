@@ -122,6 +122,21 @@ worked. The others, with what they had in common:
   the same name. That stays, and the error for a name the standard module
   lacks now says that the file was not read.
 
+## Two More Random Programs, and Joined Text
+
+- `mix(item.by["b"], item.by["b"].twin())` in a `mut` loop over what holds
+  `item`. The element's loan begins after the other arguments, but not where
+  both were lent through one loan of `item.by`. Now only the loans that nothing
+  else uses begin later. The same call outside a loop already built.
+- `for leaf in mut leaves` while a view of an element is used after the loop.
+  The checker looked at other loops and matches there, not at views, and the
+  build refused the program. The checker now refuses it, as it does any other
+  change to a viewed list.
+- `match own str.from_bytes(data[i:i + 1])` whose text goes to a list that is
+  only joined. One shortcut keeps such a list as the text joined so far. The
+  other appended to it as a list, and the program stopped with AU4001. The
+  second now leaves lists of the first kind alone.
+
 ## The Build That Did Not End
 
 LLVM inlines a function the compiler marked at every call, whatever its size,

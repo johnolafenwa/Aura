@@ -32068,7 +32068,41 @@ impl<'a> Lowerer<'a> {
                 _ => break,
             }
         }
-        let (first_block, first) = *chain.last().expect("the loan begins somewhere");
+        // A loan something already used, as an earlier read of the same place
+        // does, cannot begin later. In `add(z.xs[0], z.xs[0].copy())`, where
+        // `z` is a loan itself, both elements are lent through one loan of
+        // `z.xs`: that one stays, and only the element's begins later.
+        let mut later = 0;
+        for &(begun, position) in &chain {
+            let name = match &self.blocks[begun].instructions[position] {
+                Instruction::BeginElementLoan { loan, .. }
+                | Instruction::ReborrowElement { loan, .. }
+                | Instruction::Reborrow { loan, .. } => loan.as_str(),
+                _ => break,
+            };
+            let used = (begun..self.blocks.len()).any(|block| {
+                let from = if block == begun { position } else { 0 };
+                self.blocks[block].instructions[from..]
+                    .iter()
+                    .enumerate()
+                    .any(|(offset, instruction)| {
+                        let mut places = Vec::new();
+                        instruction_place_mentions(instruction, &mut places);
+                        !chain.contains(&(block, from + offset))
+                            && places
+                                .iter()
+                                .any(|place| place.split('.').next() == Some(name))
+                    })
+            });
+            if used {
+                break;
+            }
+            later += 1;
+        }
+        chain.truncate(later);
+        let Some(&(first_block, first)) = chain.last() else {
+            return;
+        };
         // Nothing else was lent since: the loan stays where it is.
         let lent_since = crossed_block
             || self.blocks[first_block].instructions[first..]
@@ -32086,36 +32120,6 @@ impl<'a> Lowerer<'a> {
                         )
                 });
         if !lent_since {
-            return;
-        }
-        let names = chain
-            .iter()
-            .filter_map(
-                |&(block, position)| match &self.blocks[block].instructions[position] {
-                    Instruction::BeginElementLoan { loan, .. }
-                    | Instruction::ReborrowElement { loan, .. }
-                    | Instruction::Reborrow { loan, .. } => Some(loan.clone()),
-                    _ => None,
-                },
-            )
-            .collect::<BTreeSet<_>>();
-        // A loan something already used, as an earlier read of the same
-        // place does, cannot begin later.
-        let used = (first_block..self.blocks.len()).any(|block| {
-            let from = if block == first_block { first } else { 0 };
-            self.blocks[block].instructions[from..]
-                .iter()
-                .enumerate()
-                .any(|(offset, instruction)| {
-                    let mut places = Vec::new();
-                    instruction_place_mentions(instruction, &mut places);
-                    !chain.contains(&(block, from + offset))
-                        && places
-                            .iter()
-                            .any(|place| names.contains(place.split('.').next().unwrap_or(place)))
-                })
-        });
-        if used {
             return;
         }
         // An element lent only to make an argument, as `a[1]` in
