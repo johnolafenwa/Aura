@@ -32577,6 +32577,16 @@ impl<'a> Lowerer<'a> {
                 self.render_addressable_place_expr_option(object)
                     .map(|object| format!("{object}{narrowed}.{field}"))
             }
+            // An element of a list or dict is no field of it: it is read
+            // through the collection (ADR-0038).
+            ExprKind::Index { object, .. }
+                if matches!(
+                    self.infer_expr_type(object),
+                    Some(Type::Named(name, _)) if matches!(name.as_str(), "list" | "dict")
+                ) =>
+            {
+                None
+            }
             ExprKind::Index { object, index } => {
                 let ExprKind::Int(index) = index.kind else {
                     return None;

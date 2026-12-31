@@ -3961,6 +3961,7 @@ impl<'a> NativeCodegen<'a> {
             scalar_stacks: HashMap::new(),
             private_lists: HashMap::new(),
             private_rows: private_rows::Rows::default(),
+            scalar_tuples: scalar_tuples::ScalarTuples::default(),
             recursive_leaves: None,
             private_joins: HashMap::new(),
             has_map_joins: false,
@@ -4026,6 +4027,7 @@ impl<'a> NativeCodegen<'a> {
             // Local frame slots cannot cross tasks. No loop, safepoint
             // or value shared with another task is changed.
             compiler.plan_private_lists(function);
+            compiler.plan_scalar_tuples(function);
             compiler.plan_joins(function, &self.join_plan);
             if !self.safepoints_enabled {
                 compiler.plan_map_joins(function);
@@ -5636,6 +5638,7 @@ struct FunctionCompiler<'a> {
     /// portion of a record copy's use.
     sorted_walks: HashMap<String, Var>,
     private_rows: private_rows::Rows,
+    scalar_tuples: scalar_tuples::ScalarTuples,
     recursive_leaves: Option<recursive_leaves::Plan>,
     /// Locally destructured optional pairs produced by split_once.
     split_pairs: HashMap<String, split_pairs::Pair>,
@@ -8146,6 +8149,9 @@ impl<'a> FunctionCompiler<'a> {
             return Ok(());
         }
         if !self.private_rows.is_empty() && self.compile_private_row(instruction)? {
+            return Ok(());
+        }
+        if !self.scalar_tuples.is_empty() && self.compile_scalar_tuple(instruction)? {
             return Ok(());
         }
         if self.store_fixed_element_in_place(instruction)? {
@@ -18820,18 +18826,31 @@ impl<'a> FunctionCompiler<'a> {
         tuple_type: Type,
     ) -> std::result::Result<ValueRef, String> {
         debug_assert_eq!(elements.len(), element_types.len());
-        let count = self.builder.iconst(types::I64, elements.len() as i64);
-        let buffer = if elements.is_empty() {
+        self.box_tuple(elements.len(), tuple_type, |compiler, index| {
+            let direct_type =
+                ensure_direct_type(&element_types[index], &compiler.classes, "tuple element")?;
+            let value = compiler.load_operand_for_target(&elements[index], &direct_type)?;
+            compiler.coerce_value(value, &direct_type)
+        })
+    }
+
+    /// Boxes a tuple of `arity` elements, each made by `element` in order.
+    fn box_tuple(
+        &mut self,
+        arity: usize,
+        tuple_type: Type,
+        mut element: impl FnMut(&mut Self, usize) -> std::result::Result<ValueRef, String>,
+    ) -> std::result::Result<ValueRef, String> {
+        let count = self.builder.iconst(types::I64, arity as i64);
+        let buffer = if arity == 0 {
             self.builder.iconst(types::I64, 0)
         } else {
             let buffer_inst = self
                 .builder
                 .call(self.runtime[RuntimeFn::ArgBufferNew], &[count]);
             let buffer = buffer_inst.results[0];
-            for (index, (element, element_type)) in elements.iter().zip(element_types).enumerate() {
-                let direct_type = ensure_direct_type(element_type, &self.classes, "tuple element")?;
-                let value = self.load_operand_for_target(element, &direct_type)?;
-                let value = self.coerce_value(value, &direct_type)?;
+            for index in 0..arity {
+                let value = element(self, index)?;
                 let value = self.ensure_opaque(value)?;
                 let transferred = self.transfer_owned_opaque_value(&value);
                 let index = self.builder.iconst(types::I64, index as i64);
@@ -28122,6 +28141,8 @@ mod modular;
 mod private_lists;
 #[path = "native_codegen_private_rows.rs"]
 mod private_rows;
+#[path = "native_codegen_scalar_tuples.rs"]
+mod scalar_tuples;
 #[path = "native_codegen_reachability.rs"]
 mod reachability;
 #[path = "native_codegen_recursive_leaves.rs"]
