@@ -92,9 +92,8 @@ public class Join:
 
 
 public class Grouping:
-    # Empty for `agg` alone.
+    # Empty for `agg` alone, which makes one group of all rows.
     public keys: list[str]
-    public has_keys: bool
     public values: list[Named]
 
 

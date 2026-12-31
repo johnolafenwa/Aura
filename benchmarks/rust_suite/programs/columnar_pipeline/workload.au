@@ -1,0 +1,149 @@
+# The benchmark of SPEC.md section 9: writes two CSV files, runs a script over
+# them and adds up what it printed and wrote.
+import binary
+import dates
+import fs
+import store
+from faults import Fault
+from session import new_session
+
+HASH_START: uint64 = 14695981039346656037
+HASH_STEP: uint64 = 1099511628211
+
+COUNTRIES: list[str] = ["FR", "DE", "NG", "JP", "PE", "NO", "EG", "EC", "AU", "CA"]
+SEGMENTS: list[str] = ["retail", "wholesale", "online"]
+WORDS: list[str] = ["fast", "late", "gift", "bulk", "fragile", "return", "repeat", "urgent"]
+# As they stand in the CSV file.
+PRODUCTS: list[str] = [
+    "lamp",
+    "desk",
+    "chair",
+    "shelf",
+    "clock",
+    "mirror",
+    "carpet",
+    "stool",
+    "\"table, round\"",
+    "\"sofa \"\"XL\"\"\"",
+]
+
+SCRIPT: list[str] = [
+    "read \"customers.csv\" (id int required, country str required, segment str, joined date, credit dec) as customers;",
+    "read \"events.csv\" (id int required, day date required, customer int required, product str, quantity int required, price dec required, discount dec, express bool, note str) as raw;",
+    "write raw to \"events.acol\";",
+    "write customers to \"customers.acol\" group 5000;",
+    "open \"events.acol\" as events;",
+    "stats events;",
+    "show from events | where day >= @2023-06-01 and day < @2023-07-01 | derive net = quantity * price - coalesce(discount, 0.00) | group product agg orders = count(), units = sum(quantity), revenue = sum(net) | sort revenue desc;",
+    "show from events | join customers on customer == id | group country, segment agg orders = count(), buyers = distinct(customer), average = avg(quantity * price) | sort country, segment;",
+    "let monthly = from events | derive month = month_start(day), amount = quantity * price | group month, product agg revenue = sum(amount), best = max(amount) | window by product order month derive previous = lag(revenue, 1), so_far = running_sum(revenue) | derive growth = float(revenue) / float(previous) - 1.0;",
+    "show from monthly | where growth > 0.05 | sort growth desc, month, product | limit 20;",
+    "save from monthly | sort month, product to \"monthly.csv\";",
+    "show from events | where contains(note, \"urgent\") and express and price between 100.00 and 200.00 | select id, day, upper(product) as product, price | sort price desc, id | limit 15;",
+    "show from events | where discount is null | agg rows = count(), units = sum(quantity), first_day = min(day), last_day = max(day);",
+    "show from customers | join anti events on id == customer | group country agg idle = count() | sort idle desc, country;",
+    "let big = from events | derive amount = quantity * price | group customer agg spent = sum(amount), last = max(day) | sort spent desc, customer | limit 1000;",
+    "show from big | join customers on customer == id | where spent > coalesce(credit, 500.00) | window by country order spent desc derive place = rank() | where place <= 2 | select country, place, customer, spent, last, credit | sort country, place, customer;",
+    "show from events | derive tag = substr(note, 0, 6), weekend = weekday(day) >= 5 | group tag, weekend agg n = count(), mean = avg(price) | sort n desc, tag, weekend | limit 12;",
+    "show from events | where id in (1, 77, 500, 1999, 123456) or note == \"gift gift 7\" | distinct product | select product, id, text(day) + \"/\" + note as label;",
+    "show from events | where day == @2024-02-29 | derive size = if(quantity >= 7, \"large\", if(quantity >= 4, \"medium\", \"small\")) | group size agg n = count(), least_price = min(price), spread = greatest(dec(1), max(price)) | sort size;",
+    "save from events | sort note, id | limit 5000 to \"sorted.csv\";",
+    "counters;",
+]
+
+
+class Generator:
+    """The random numbers of the benchmark."""
+    state: int64
+
+    def next(mut self) -> int64:
+        ensures 0 <= result and result < 2147483647
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+public class Totals:
+    """The result line's numbers."""
+    public rejected: int64
+    public stored: int64
+    public files: uint32
+    public checksum: uint64
+
+
+def customers_csv(random: mut Generator, customers: int64) -> str:
+    mut lines = list[str].with_capacity(customers + 2)
+    lines.append("id,country,segment,joined,limit")
+    first_day = 16436
+    for id in range(1, customers + 1):
+        r = random.next()
+        country = COUNTRIES[r % 10].clone()
+        segment = SEGMENTS[r // 10 % 3].clone()
+        joined = dates.text(first_day + r // 30 % 3000)
+        mut limit = f"{r // 90 % 9000 + 100}.{r % 90 + 10}"
+        if r % 11 == 0:
+            limit = ""
+        lines.append(f"{id},{country},{segment},{joined},{limit}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def events_csv(random: mut Generator, rows: int64, customers: int64) -> str:
+    requires rows >= 1 and customers >= 1
+    mut lines = list[str].with_capacity(rows + 2)
+    lines.append("id,day,customer,product,quantity,price,discount,express,note")
+    first_day = 19358
+    for id in range(1, rows + 1):
+        r = random.next()
+        s = random.next()
+        day = dates.text(first_day + id * 730 // (rows + 1))
+        product = PRODUCTS[r // 1000 % 10].clone()
+        mut quantity = (s % 9 + 1).to_string()
+        if id % 499 == 0:
+            quantity = "many"
+        price = f"{s // 9 % 400 + 5}.{s // 4000 % 90 + 10}"
+        mut discount = ""
+        if s % 3 == 0:
+            discount = f"{s // 7 % 20}.{s // 31 % 10}0"
+        express = r % 5 == 0
+        note = f"{WORDS[s // 11 % 8]} {WORDS[r // 13 % 8]} {r // 17 % 1000}"
+        lines.append(
+            f"{id},{day},{r % customers + 1},{product},{quantity},{price},{discount},{express},{note}"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def hash_of(text: str) -> uint64:
+    """The 64-bit FNV-1a hash of a text's bytes."""
+    mut hash = HASH_START
+    for byte in text.to_bytes():
+        hash = (hash ^ (byte as uint64)).wrapping_mul(HASH_STEP)
+    return hash
+
+
+public def run_workload(rows: int64, directory: str) -> Result[Totals, Fault]:
+    """Runs the whole benchmark in a directory."""
+    requires rows >= 1 and rows <= 100000000
+    customers = rows // 50 + 10
+    mut random = Generator(state=41)
+    first = customers_csv(random, customers)
+    try store.stored(fs.write_string(f"{directory}/customers.csv", first))
+    second = events_csv(random, rows, customers)
+    try store.stored(fs.write_string(f"{directory}/events.csv", second))
+    mut session = new_session(directory)
+    printed = session.run_script("\n".join(SCRIPT))
+    mut files: uint32 = 0
+    mut size = 0
+    for name in ["events.acol", "customers.acol", "monthly.csv", "sorted.csv"]:
+        data = try store.stored(fs.read_bytes(f"{directory}/{name}"))
+        files = binary.crc32(data, files)
+        if name == "events.acol":
+            size = len(data)
+    return Result.Ok(
+        Totals(
+            rejected=session.rejected,
+            stored=size,
+            files=files,
+            checksum=hash_of(printed),
+        )
+    )

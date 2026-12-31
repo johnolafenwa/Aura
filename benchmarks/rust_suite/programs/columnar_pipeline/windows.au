@@ -1,0 +1,159 @@
+# Window functions, SPEC.md section 5. The rows are put in the order of their
+# partitions first, so that each partition is a run of places in that order.
+import aggregates
+import amounts
+import groups
+import sorting
+from arithmetic import is_finite
+from columns import Cells
+from columns import Column
+from columns import Type
+from faults import Fault
+from groups import Groups
+from sorting import SortKey
+from typed import Motion
+
+
+public class Frame:
+    """The rows of a table in partitions."""
+    partitions: Groups
+    # The rows in order, partition after partition.
+    order: list[int64]
+    # The number of the order key of each row, for ties.
+    ties: Groups
+
+    def starts_at(self, place: int64) -> bool:
+        """Whether a partition starts at a place of the order."""
+        if place == 0:
+            return true
+        before = self.order[place - 1]
+        return self.partitions.codes[self.order[place]] != self.partitions.codes[before]
+
+
+public def make_frame(
+    columns: list[Column], by: list[int64], order_keys: list[SortKey], rows: int64
+) -> Frame:
+    requires rows >= 0
+    partitions = groups.group_rows(columns, by, rows)
+    mut order = sorting.sorted_rows(columns, order_keys, rows)
+    codes = partitions.codes.copy()
+    order.sort(key=lambda row: codes[row])
+    positions = [key.position for key in order_keys]
+    ties = groups.group_rows(columns, positions, rows)
+    return Frame(partitions=partitions, order=order, ties=ties)
+
+
+def row_numbers(frame: Frame) -> Column:
+    """From 1 in each partition."""
+    mut found = [0] * len(frame.order)
+    mut number = 0
+    for place in range(len(frame.order)):
+        if frame.starts_at(place):
+            number = 0
+        number += 1
+        found[frame.order[place]] = number
+    return Column(
+        type=Type.Int, present=[true] * len(found), cells=Cells.Whole(found)
+    )
+
+
+def ranks(frame: Frame) -> Column:
+    """Equal order keys share the number of the first of them."""
+    mut found = [0] * len(frame.order)
+    mut number = 0
+    mut rank = 0
+    for place in range(len(frame.order)):
+        row = frame.order[place]
+        if frame.starts_at(place):
+            number = 0
+            rank = 1
+        elif frame.ties.codes[row] != frame.ties.codes[frame.order[place - 1]]:
+            rank = number + 1
+        number += 1
+        found[row] = rank
+    return Column(
+        type=Type.Int, present=[true] * len(found), cells=Cells.Whole(found)
+    )
+
+
+public def place_values(motion: Motion, frame: Frame) -> Column:
+    """The window functions without an operand."""
+    if motion == Motion.Rank:
+        return ranks(frame)
+    return row_numbers(frame)
+
+
+public def move_values(
+    motion: Motion, shift: int64, operand: Column, frame: Frame
+) -> Result[Column, Fault]:
+    """The window functions that have an operand."""
+    match motion:
+        case Motion.RunningSum:
+            return running_sums(operand, frame)
+        case Motion.Shift:
+            return Result.Ok(shifted(operand, shift, frame))
+        case Motion.Total:
+            totals = try aggregates.sums(operand, frame.partitions)
+            return Result.Ok(totals.take(frame.partitions.codes))
+        case Motion.RowNumber | Motion.Rank:
+            return Result.Ok(place_values(motion, frame))
+
+
+def running_sums(operand: Column, frame: Frame) -> Result[Column, Fault]:
+    """The sum up to each row, which must fit at every row."""
+    size = len(frame.order)
+    mut present = [false] * size
+    match operand.cells:
+        case Cells.Whole(values):
+            mut found = [0] * size
+            mut total = 0
+            mut has_value = false
+            for place in range(size):
+                row = frame.order[place]
+                if frame.starts_at(place):
+                    total = 0
+                    has_value = false
+                if operand.present[row]:
+                    total = try amounts.add(total, values[row])
+                    has_value = true
+                found[row] = total
+                present[row] = has_value
+            return Result.Ok(
+                Column(type=operand.type, present=present, cells=Cells.Whole(found))
+            )
+        case Cells.Real(values):
+            mut found = [0.0] * size
+            mut total = 0.0
+            mut has_value = false
+            for place in range(size):
+                row = frame.order[place]
+                if frame.starts_at(place):
+                    total = 0.0
+                    has_value = false
+                if operand.present[row]:
+                    total += values[row]
+                    has_value = true
+                    if not is_finite(total):
+                        return Result.Err(Fault.Overflow)
+                found[row] = total
+                present[row] = has_value
+            return Result.Ok(
+                Column(type=operand.type, present=present, cells=Cells.Real(found))
+            )
+        case _:
+            return Result.Err(Fault.Type)
+
+
+def shifted(operand: Column, shift: int64, frame: Frame) -> Column:
+    """The value `shift` places on in the same partition, or null."""
+    size = len(frame.order)
+    mut sources = [-1] * size
+    for place in range(size):
+        # Written so that no distance can overflow.
+        if shift >= size - place or shift < -place:
+            continue
+        row = frame.order[place]
+        source = frame.order[place + shift]
+        if frame.partitions.codes[row] == frame.partitions.codes[source]:
+            sources[row] = source
+    return operand.take(sources)

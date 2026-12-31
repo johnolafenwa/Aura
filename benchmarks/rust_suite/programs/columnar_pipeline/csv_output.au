@@ -1,0 +1,55 @@
+# Prints tables as CSV, SPEC.md section 3.
+from columns import Column
+from columns import Table
+from columns import Type
+from columns import texts_of
+
+
+def is_plain(text: str) -> bool:
+    """Whether a text can stand without quotes."""
+    if text == "":
+        return false
+    for byte in text.to_bytes():
+        # A comma, a quote and the two line characters.
+        if byte == 44 or byte == 34 or byte == 10 or byte == 13:
+            return false
+    return true
+
+
+public def quoted(text: str) -> str:
+    """A text as a field."""
+    if is_plain(text):
+        return text.clone()
+    doubled = text.replace("\"", "\"\"")
+    return f"\"{doubled}\""
+
+
+def fields_of(column: Column) -> list[str]:
+    """Every row of a column as a field. A null is empty."""
+    texts = texts_of(column)
+    if column.type != Type.Str:
+        return texts
+    mut found = list[str].with_capacity(len(texts))
+    for i in range(len(texts)):
+        if column.present[i]:
+            found.append(quoted(texts[i]))
+        else:
+            found.append("")
+    return found
+
+
+public def to_csv(table: Table) -> str:
+    """The header and the rows, each on its line."""
+    fields = [fields_of(column) for column in table.columns]
+    mut lines = list[str].with_capacity(table.rows + 2)
+    lines.append(",".join(table.names))
+    for row in range(table.rows):
+        mut line = ""
+        for i in range(len(fields)):
+            if i > 0:
+                line += ","
+            line += fields[i][row]
+        lines.append(line)
+    # The last line has an ending too.
+    lines.append("")
+    return "\n".join(lines)

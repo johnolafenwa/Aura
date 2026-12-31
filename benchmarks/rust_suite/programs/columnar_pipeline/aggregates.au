@@ -1,0 +1,189 @@
+# Aggregates over groups of rows, SPEC.md section 5.
+import amounts
+import groups
+from arithmetic import is_finite
+from columns import Cells
+from columns import Column
+from columns import Type
+from faults import Fault
+from groups import Groups
+from typed import Summary
+
+
+public def summarize(
+    summary: Summary, operand: Column, found: Groups
+) -> Result[Column, Fault]:
+    """One value for each group, from the values of its rows."""
+    requires len(operand.present) == len(found.codes)
+    match summary:
+        case Summary.Rows:
+            return Result.Ok(count_rows(found))
+        case Summary.Count:
+            return Result.Ok(whole_column(count_values(operand, found)))
+        case Summary.Distinct:
+            return Result.Ok(whole_column(count_distinct(operand, found)))
+        case Summary.Sum:
+            return sums(operand, found)
+        case Summary.Average:
+            return averages(operand, found)
+        case Summary.Least:
+            return Result.Ok(operand.take(best_rows(operand, found, true)))
+        case Summary.Greatest:
+            return Result.Ok(operand.take(best_rows(operand, found, false)))
+        case Summary.First:
+            return Result.Ok(operand.take(end_rows(operand, found, true)))
+        case Summary.Last:
+            return Result.Ok(operand.take(end_rows(operand, found, false)))
+
+
+def whole_column(values: own list[int64]) -> Column:
+    present = [true] * len(values)
+    return Column(type=Type.Int, present=present, cells=Cells.Whole(values))
+
+
+public def count_rows(found: Groups) -> Column:
+    size = found.count()
+    mut counts = [0] * size
+    for code in found.codes:
+        counts[code] += 1
+    return whole_column(counts)
+
+
+def count_values(operand: Column, found: Groups) -> list[int64]:
+    """How many values that are not null each group has."""
+    requires len(operand.present) == len(found.codes)
+    size = found.count()
+    mut counts = [0] * size
+    for i in range(len(found.codes)):
+        if operand.present[i]:
+            counts[found.codes[i]] += 1
+    return counts
+
+
+def count_distinct(operand: Column, found: Groups) -> list[int64]:
+    """Groups by the value too, and counts those groups."""
+    pairs = groups.combine(found, groups.group_column(operand))
+    size = found.count()
+    mut counts = [0] * size
+    for first in pairs.firsts:
+        if operand.present[first]:
+            counts[found.codes[first]] += 1
+    return counts
+
+
+def whole_totals(values: list[int64], present: list[bool], found: Groups) -> list[int128]:
+    """Exact sums. 128 bits hold the sum of any table of 64-bit values."""
+    requires len(values) == len(found.codes) and len(present) == len(values)
+    size = found.count()
+    mut totals: list[int128] = [0] * size
+    for i in range(len(values)):
+        if present[i]:
+            totals[found.codes[i]] += values[i] as int128
+    return totals
+
+
+def real_totals(values: list[float64], present: list[bool], found: Groups) -> list[float64]:
+    """Sums in row order."""
+    requires len(values) == len(found.codes) and len(present) == len(values)
+    size = found.count()
+    mut totals = [0.0] * size
+    for i in range(len(values)):
+        if present[i]:
+            totals[found.codes[i]] += values[i]
+    return totals
+
+
+public def sums(operand: Column, found: Groups) -> Result[Column, Fault]:
+    """The sum of each group in the type of the operand. Only the final sums
+    must fit it."""
+    requires len(operand.present) == len(found.codes)
+    present = [count > 0 for count in count_values(operand, found)]
+    match operand.cells:
+        case Cells.Whole(values):
+            mut fitted = list[int64].with_capacity(len(present))
+            for total in whole_totals(values, operand.present, found):
+                fitted.append(try amounts.fit(total))
+            return Result.Ok(
+                Column(type=operand.type, present=present, cells=Cells.Whole(fitted))
+            )
+        case Cells.Real(values):
+            totals = real_totals(values, operand.present, found)
+            for total in totals:
+                if not is_finite(total):
+                    return Result.Err(Fault.Overflow)
+            return Result.Ok(
+                Column(type=operand.type, present=present, cells=Cells.Real(totals))
+            )
+        case _:
+            return Result.Err(Fault.Type)
+
+
+def averages(operand: Column, found: Groups) -> Result[Column, Fault]:
+    counts = count_values(operand, found)
+    mut totals: list[float64] = []
+    match operand.cells:
+        case Cells.Whole(values):
+            for total in whole_totals(values, operand.present, found):
+                if operand.type == Type.Dec:
+                    totals.append(total.to_float() / 100.0)
+                else:
+                    totals.append(total.to_float())
+        case Cells.Real(values):
+            totals = real_totals(values, operand.present, found)
+        case _:
+            return Result.Err(Fault.Type)
+    mut results = list[float64].with_capacity(len(counts))
+    for i in range(len(counts)):
+        if counts[i] == 0:
+            results.append(0.0)
+            continue
+        average = totals[i] / counts[i].to_float()
+        if not is_finite(average):
+            return Result.Err(Fault.Overflow)
+        results.append(average)
+    present = [count > 0 for count in counts]
+    return Result.Ok(Column(type=Type.Float, present=present, cells=Cells.Real(results)))
+
+
+def best_rows(operand: Column, found: Groups, smallest: bool) -> list[int64]:
+    """The row with the smallest or the largest value of each group, or -1."""
+    size = found.count()
+    mut best = [-1] * size
+    for i in range(len(found.codes)):
+        if not operand.present[i]:
+            continue
+        code = found.codes[i]
+        if best[code] < 0 or is_better(operand.cells, i, best[code], smallest):
+            best[code] = i
+    return best
+
+
+def is_better(cells: Cells, row: int64, best: int64, smallest: bool) -> bool:
+    """Whether the value of `row` comes before that of `best`, or after it."""
+    if smallest:
+        return is_less(cells, row, best)
+    return is_less(cells, best, row)
+
+
+def is_less(cells: Cells, left: int64, right: int64) -> bool:
+    match cells:
+        case Cells.Whole(values):
+            return values[left] < values[right]
+        case Cells.Real(values):
+            return values[left] < values[right]
+        case Cells.Texts(values):
+            return values[left] < values[right]
+        case Cells.Flags(values):
+            return not values[left] and values[right]
+
+
+def end_rows(operand: Column, found: Groups, wants_first: bool) -> list[int64]:
+    """The first or the last row with a value in each group, or -1."""
+    size = found.count()
+    mut rows = [-1] * size
+    for i in range(len(found.codes)):
+        if operand.present[i]:
+            code = found.codes[i]
+            if not wants_first or rows[code] < 0:
+                rows[code] = i
+    return rows

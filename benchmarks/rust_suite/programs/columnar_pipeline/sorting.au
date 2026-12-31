@@ -1,0 +1,60 @@
+# Orders rows by columns, SPEC.md section 6.
+from columns import Cells
+from columns import Column
+
+
+public copy class SortKey:
+    """The position of a column, and its direction."""
+    public position: int64
+    public descending: bool
+
+
+public def sorted_rows(columns: list[Column], keys: list[SortKey], rows: int64) -> list[int64]:
+    """The row numbers in order. Every sort is stable, so sorting by the last
+    key first leaves the rows ordered by the first."""
+    requires rows >= 0
+    mut order = [row for row in range(rows)]
+    mut i = len(keys)
+    while i > 0:
+        invariant 0 <= i and i <= len(keys)
+        decreases i
+        i -= 1
+        order = sorted_by(order, columns[keys[i].position], keys[i].descending)
+    return order
+
+
+def sorted_by(order: list[int64], column: Column, descending: bool) -> list[int64]:
+    """The rows of `order`, stably sorted by one column. Nulls come first, and
+    last when the sort descends."""
+    mut nulls: list[int64] = []
+    mut rest = list[int64].with_capacity(len(order))
+    for row in order:
+        if column.present[row]:
+            rest.append(row)
+        else:
+            nulls.append(row)
+    match column.cells:
+        case Cells.Whole(values):
+            keys = values.copy()
+            rest.sort(key=lambda row: keys[row], reverse=descending)
+        case Cells.Real(values):
+            keys = values.copy()
+            rest.sort(key=lambda row: keys[row], reverse=descending)
+        case Cells.Flags(values):
+            keys = values.copy()
+            rest.sort(key=lambda row: flag_order(keys[row]), reverse=descending)
+        case Cells.Texts(values):
+            keys = values.copy()
+            rest.sort(key=lambda row: keys[row].clone(), reverse=descending)
+    if descending:
+        rest.extend(nulls)
+        return rest
+    nulls.extend(rest)
+    return nulls
+
+
+def flag_order(value: bool) -> int64:
+    """False comes before true."""
+    if value:
+        return 1
+    return 0

@@ -1,0 +1,289 @@
+# The encodings of a chunk's values, SPEC.md section 4. Only the rows that
+# have a value are encoded.
+import binary
+import dates
+import packing
+from binary import Cursor
+from columns import Cells
+from columns import Type
+from faults import Fault
+
+public PLAIN: int64 = 0
+public RUNS: int64 = 1
+public PACKED: int64 = 2
+public DELTAS: int64 = 3
+public BITS: int64 = 4
+public DICTIONARY: int64 = 5
+public TEXT: int64 = 6
+
+
+public class Encoded:
+    """The bytes of some values and the code of their encoding."""
+    public code: int64
+    public data: list[uint8]
+
+
+public def encode(cells: Cells) -> Result[Encoded, Fault]:
+    """Encodes values without nulls among them."""
+    match cells:
+        case Cells.Whole(values):
+            return Result.Ok(encode_whole(values))
+        case Cells.Flags(values):
+            mut data: list[uint8] = []
+            if values.is_empty():
+                return Result.Ok(Encoded(code=PLAIN, data=data))
+            packing.pack_flags(data, values)
+            return Result.Ok(Encoded(code=BITS, data=data))
+        case Cells.Texts(values):
+            return Result.Ok(encode_texts(values))
+        case Cells.Real(_):
+            # Files hold no floats.
+            return Result.Err(Fault.Type)
+
+
+# Whole numbers.
+
+
+copy class Spread:
+    """What the packed encodings need to know about some numbers."""
+    base: int64
+    width: int64
+
+
+def spread_of(values: list[int64]) -> Spread:
+    """The smallest value, and the width of the others above it."""
+    requires len(values) > 0
+    mut smallest = values[0]
+    mut largest = values[0]
+    for value in values:
+        if value < smallest:
+            smallest = value
+        if value > largest:
+            largest = value
+    reach = binary.bits_of(largest.wrapping_sub(smallest))
+    return Spread(base=smallest, width=packing.width_of(reach))
+
+
+def differences(values: list[int64]) -> list[int64]:
+    """Each value minus the one before it, wrapped to 64 bits."""
+    mut found = list[int64].with_capacity(len(values))
+    for i in range(1, len(values)):
+        found.append(values[i].wrapping_sub(values[i - 1]))
+    return found
+
+
+def above(values: list[int64], base: int64) -> list[uint64]:
+    """How far each value is above the smallest one."""
+    return [binary.bits_of(value.wrapping_sub(base)) for value in values]
+
+
+def runs_size(values: list[int64]) -> int64:
+    """The bytes that the encoding of runs takes."""
+    mut size = 0
+    mut length = 0
+    for i in range(len(values)):
+        length += 1
+        if i + 1 == len(values) or values[i + 1] != values[i]:
+            size += binary.varint_size(length as uint64)
+            size += binary.varint_size(binary.zigzag(values[i]))
+            length = 0
+    return size
+
+
+def encode_whole(values: list[int64]) -> Encoded:
+    """Encodes in the way that takes the fewest bytes, the lowest code on a
+    tie."""
+    mut data: list[uint8] = []
+    count = len(values)
+    if count == 0:
+        return Encoded(code=PLAIN, data=data)
+    mut best = PLAIN
+    mut size = 8 * count
+    runs = runs_size(values)
+    if runs < size:
+        best = RUNS
+        size = runs
+    spread = spread_of(values)
+    packed = 9 + packing.packed_size(count, spread.width)
+    if packed < size:
+        best = PACKED
+        size = packed
+    if count >= 2:
+        steps = differences(values)
+        step_spread = spread_of(steps)
+        if 17 + packing.packed_size(count - 1, step_spread.width) < size:
+            binary.append_i64(data, values[0])
+            binary.append_i64(data, step_spread.base)
+            data.append(step_spread.width as uint8)
+            packing.pack(data, above(steps, step_spread.base), step_spread.width)
+            return Encoded(code=DELTAS, data=data)
+    if best == RUNS:
+        append_runs(data, values)
+    elif best == PACKED:
+        binary.append_i64(data, spread.base)
+        data.append(spread.width as uint8)
+        packing.pack(data, above(values, spread.base), spread.width)
+    else:
+        for value in values:
+            binary.append_i64(data, value)
+    return Encoded(code=best, data=data)
+
+
+def append_runs(data: mut list[uint8], values: list[int64]):
+    mut length = 0
+    for i in range(len(values)):
+        length += 1
+        if i + 1 == len(values) or values[i + 1] != values[i]:
+            binary.append_varint(data, length as uint64)
+            binary.append_varint(data, binary.zigzag(values[i]))
+            length = 0
+
+
+# Texts.
+
+
+def encode_texts(values: list[str]) -> Encoded:
+    """Encodes with a dictionary if that is smaller than the texts."""
+    if values.is_empty():
+        return Encoded(code=PLAIN, data=[])
+    mut known = dict[str, int64]()
+    mut distinct: list[uint8] = []
+    mut places = list[uint64].with_capacity(len(values))
+    mut plain_size = 0
+    for value in values:
+        length = value.byte_len()
+        plain_size += binary.varint_size(length as uint64) + length
+        match known.get(value):
+            case Lookup.Found(place):
+                places.append(place as uint64)
+            case Lookup.Missing:
+                place = len(known)
+                known[value.clone()] = place
+                places.append(place as uint64)
+                append_text(distinct, value)
+    mut data: list[uint8] = []
+    width = packing.width_of((len(known) - 1) as uint64)
+    if 4 + len(distinct) + packing.packed_size(len(values), width) < plain_size:
+        binary.append_u32(data, len(known))
+        data.extend(distinct)
+        packing.pack(data, places, width)
+        return Encoded(code=DICTIONARY, data=data)
+    for value in values:
+        append_text(data, value)
+    return Encoded(code=TEXT, data=data)
+
+
+public def append_text(data: mut list[uint8], value: str):
+    """The length of a text and its bytes."""
+    binary.append_varint(data, value.byte_len() as uint64)
+    data.extend(value.to_bytes())
+
+
+# Decoding.
+
+
+public def decode(
+    cursor: mut Cursor, code: int64, type: Type, count: int64
+) -> Result[Cells, Fault]:
+    """Reads `count` values of a column's type, which end the chunk."""
+    requires count >= 0
+    if count == 0:
+        if code != PLAIN or cursor.left() != 0:
+            return Result.Err(Fault.Corrupt)
+        return Result.Ok(empty_of(type))
+    cells = try decode_values(cursor, code, type, count)
+    if cursor.left() != 0:
+        return Result.Err(Fault.Corrupt)
+    return Result.Ok(cells)
+
+
+def empty_of(type: Type) -> Cells:
+    return match type:
+        case Type.Bool: Cells.Flags([])
+        case Type.Str: Cells.Texts([])
+        case _: Cells.Whole([])
+
+
+def decode_values(
+    cursor: mut Cursor, code: int64, type: Type, count: int64
+) -> Result[Cells, Fault]:
+    requires count > 0
+    match type:
+        case Type.Bool:
+            if code != BITS:
+                return Result.Err(Fault.Corrupt)
+            return Result.Ok(Cells.Flags(try packing.unpack_flags(cursor, count)))
+        case Type.Str:
+            if code == DICTIONARY:
+                return Result.Ok(Cells.Texts(try decode_dictionary(cursor, count)))
+            if code != TEXT:
+                return Result.Err(Fault.Corrupt)
+            mut texts = list[str].with_capacity(count)
+            for _ in range(count):
+                texts.append(try read_text(cursor))
+            return Result.Ok(Cells.Texts(texts))
+        case _:
+            values = try decode_whole(cursor, code, count)
+            if type == Type.Date:
+                for value in values:
+                    if not dates.in_range(value):
+                        return Result.Err(Fault.Corrupt)
+            return Result.Ok(Cells.Whole(values))
+
+
+def decode_whole(cursor: mut Cursor, code: int64, count: int64) -> Result[list[int64], Fault]:
+    requires count > 0
+    mut found = list[int64].with_capacity(count)
+    if code == PLAIN:
+        for _ in range(count):
+            found.append(try cursor.i64())
+    elif code == RUNS:
+        while len(found) < count:
+            length = try cursor.varint()
+            value = binary.from_zigzag(try cursor.varint())
+            if length == 0 or length > ((count - len(found)) as uint64):
+                return Result.Err(Fault.Corrupt)
+            for _ in range(length as int64):
+                found.append(value)
+    elif code == PACKED:
+        base = try cursor.i64()
+        width = try cursor.byte()
+        for bits in try packing.unpack(cursor, count, width):
+            found.append(base.wrapping_add(binary.signed(bits)))
+    elif code == DELTAS and count >= 2:
+        mut value = try cursor.i64()
+        base = try cursor.i64()
+        width = try cursor.byte()
+        found.append(value)
+        for bits in try packing.unpack(cursor, count - 1, width):
+            value = value.wrapping_add(base).wrapping_add(binary.signed(bits))
+            found.append(value)
+    else:
+        return Result.Err(Fault.Corrupt)
+    return Result.Ok(found)
+
+
+public def read_text(cursor: mut Cursor) -> Result[str, Fault]:
+    size = try cursor.size()
+    match own str.from_bytes(try cursor.take(size)):
+        case Result.Ok(text):
+            return Result.Ok(text)
+        case Result.Err(_):
+            return Result.Err(Fault.Corrupt)
+
+
+def decode_dictionary(cursor: mut Cursor, count: int64) -> Result[list[str], Fault]:
+    requires count > 0
+    size = try cursor.u32()
+    if size == 0 or size > count:
+        return Result.Err(Fault.Corrupt)
+    mut distinct = list[str].with_capacity(size)
+    for _ in range(size):
+        distinct.append(try read_text(cursor))
+    width = packing.width_of((size - 1) as uint64)
+    mut found = list[str].with_capacity(count)
+    for place in try packing.unpack(cursor, count, width):
+        if place >= (size as uint64):
+            return Result.Err(Fault.Corrupt)
+        found.append(distinct[place as int64].clone())
+    return Result.Ok(found)

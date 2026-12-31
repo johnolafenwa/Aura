@@ -25,7 +25,8 @@ public def type_name(type: Type) -> str:
 
 public enum Cells:
     """The values of a column. Integers, hundredths and dates are all whole
-    numbers. A row without a value holds 0, false or an empty text."""
+    numbers. A row without a value still has a place here, and what
+    it holds means nothing."""
     Whole(values: list[int64])
     Real(values: list[float64])
     Flags(values: list[bool])
@@ -39,6 +40,15 @@ public enum Cell:
     Real(value: float64)
     Flag(value: bool)
     Text(value: str)
+
+
+public def copied_cell(cell: Cell) -> Cell:
+    return match cell:
+        case Cell.Null: Cell.Null
+        case Cell.Whole(value): Cell.Whole(value)
+        case Cell.Real(value): Cell.Real(value)
+        case Cell.Flag(value): Cell.Flag(value)
+        case Cell.Text(value): Cell.Text(value.clone())
 
 
 public class Column:
@@ -107,6 +117,46 @@ public class Column:
                     case _:
                         pass
 
+    public def append_cell(mut self, cell: own Cell):
+        """Adds a row with a value of this column's type, or a null."""
+        self.present.append(true)
+        match own cell:
+            case Cell.Whole(value):
+                match mut self.cells:
+                    case Cells.Whole(values):
+                        values.append(value)
+                    case _:
+                        pass
+            case Cell.Real(value):
+                match mut self.cells:
+                    case Cells.Real(values):
+                        values.append(value)
+                    case _:
+                        pass
+            case Cell.Flag(value):
+                match mut self.cells:
+                    case Cells.Flags(values):
+                        values.append(value)
+                    case _:
+                        pass
+            case Cell.Text(value):
+                match mut self.cells:
+                    case Cells.Texts(values):
+                        values.append(value)
+                    case _:
+                        pass
+            case Cell.Null:
+                self.present[len(self.present) - 1] = false
+                match mut self.cells:
+                    case Cells.Whole(values):
+                        values.append(0)
+                    case Cells.Real(values):
+                        values.append(0.0)
+                    case Cells.Flags(values):
+                        values.append(false)
+                    case Cells.Texts(values):
+                        values.append("")
+
     public def cell(self, row: int64) -> Cell:
         """One value. Loops over a whole column match its cells once instead."""
         if not self.present[row]:
@@ -170,12 +220,15 @@ public class Table:
         return -1
 
     public def take(self, rows: list[int64]) -> Table:
-        """The given rows of every column."""
-        return Table(
-            names=self.names.copy(),
-            columns=[column.take(rows) for column in self.columns],
-            rows=len(rows),
-        )
+        """The given rows of every column. A column that no stage needs was
+        not read, and stays without rows."""
+        mut columns: list[Column] = []
+        for column in self.columns:
+            if column.size() == 0:
+                columns.append(empty_column(column.type))
+            else:
+                columns.append(column.take(rows))
+        return Table(names=self.names.copy(), columns=columns, rows=len(rows))
 
     public def copied(self) -> Table:
         return Table(
@@ -269,5 +322,9 @@ public def texts_of(column: Column) -> list[str]:
                 else:
                     found.append("")
         case Cells.Texts(values):
-            found = values.copy()
+            for i in range(len(values)):
+                if column.present[i]:
+                    found.append(values[i].clone())
+                else:
+                    found.append("")
     return found

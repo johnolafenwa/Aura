@@ -1,0 +1,194 @@
+# Evaluates expressions a column at a time, for the rows that need a value.
+import arithmetic
+import functions
+from columns import Cells
+from columns import Column
+from columns import Type
+from columns import repeated
+from faults import Fault
+from typed import Choice
+from typed import Form
+from typed import Sides
+from typed import Typed
+
+
+public class Selection:
+    """The rows of a table that an expression is needed for."""
+    public count: int64
+    # Whether it is every row in order. Then `rows` is empty.
+    public is_all: bool
+    public rows: list[int64]
+
+    def narrowed(self, places: list[int64]) -> Selection:
+        """The rows at some places of this selection."""
+        if self.is_all:
+            return Selection(count=len(places), is_all=false, rows=places.copy())
+        return Selection(
+            count=len(places), is_all=false, rows=[self.rows[place] for place in places]
+        )
+
+
+public def all_rows(count: int64) -> Selection:
+    requires count >= 0
+    return Selection(count=count, is_all=true, rows=[])
+
+
+public def flags(column: Column) -> list[bool]:
+    """The rows of a `bool` column that are true. A null is not."""
+    match column.cells:
+        case Cells.Flags(values):
+            return arithmetic.both_present(values, column.present)
+        case _:
+            return []
+
+
+def truths(column: Column) -> list[bool]:
+    """The values of a `bool` column. A null gives false."""
+    match column.cells:
+        case Cells.Flags(values):
+            return values.copy()
+        case _:
+            return []
+
+
+public def places_of(wanted: list[bool]) -> list[int64]:
+    """The positions of the true values."""
+    mut found: list[int64] = []
+    for i in range(len(wanted)):
+        if wanted[i]:
+            found.append(i)
+    return found
+
+
+public def evaluate(
+    value: Typed, columns: list[Column], selection: Selection
+) -> Result[Column, Fault]:
+    """One value for each selected row."""
+    match value.form:
+        case Form.Constant(cell):
+            return Result.Ok(repeated(value.type, cell, selection.count))
+        case Form.Column(position):
+            if selection.is_all:
+                return Result.Ok(columns[position].copied())
+            return Result.Ok(columns[position].take(selection.rows))
+        case Form.Not(operand):
+            column = try evaluate(operand, columns, selection)
+            return Result.Ok(opposite(column))
+        case Form.And(sides):
+            return evaluate_logic(sides, columns, selection, false)
+        case Form.Or(sides):
+            return evaluate_logic(sides, columns, selection, true)
+        case Form.Arithmetic(operator, sides):
+            left = try evaluate(sides.left, columns, selection)
+            right = try evaluate(sides.right, columns, selection)
+            return arithmetic.calculate(operator, value.type, left, right)
+        case Form.Compare(relation, sides):
+            left = try evaluate(sides.left, columns, selection)
+            right = try evaluate(sides.right, columns, selection)
+            return Result.Ok(arithmetic.compare(relation, left, right))
+        case Form.Between(bounds):
+            operand = try evaluate(bounds.operand, columns, selection)
+            low = try evaluate(bounds.low, columns, selection)
+            high = try evaluate(bounds.high, columns, selection)
+            return Result.Ok(arithmetic.between(operand, low, high))
+        case Form.In(test):
+            operand = try evaluate(test.operand, columns, selection)
+            return Result.Ok(arithmetic.member(operand, test.values))
+        case Form.IsNull(operand):
+            column = try evaluate(operand, columns, selection)
+            missing = [not is_present for is_present in column.present]
+            return Result.Ok(certain(missing))
+        case Form.Function(function, arguments):
+            mut found: list[Column] = []
+            for argument in arguments:
+                found.append(try evaluate(argument, columns, selection))
+            return functions.call(function, value.type, found)
+        case Form.If(choice):
+            return evaluate_choice(choice, value.type, columns, selection)
+        case Form.Coalesce(arguments):
+            return evaluate_first(arguments, value.type, columns, selection)
+
+
+def certain(values: own list[bool]) -> Column:
+    """A `bool` column without nulls."""
+    return Column(type=Type.Bool, present=[true] * len(values), cells=Cells.Flags(values))
+
+
+def opposite(column: Column) -> Column:
+    found = [not value for value in truths(column)]
+    return Column(type=Type.Bool, present=column.present.copy(), cells=Cells.Flags(found))
+
+
+def evaluate_logic(
+    sides: Sides, columns: list[Column], selection: Selection, decider: bool
+) -> Result[Column, Fault]:
+    """`and`, which a false side decides, or `or`, which a true one does. The
+    right side is evaluated only where the left does not decide."""
+    left = try evaluate(sides.left, columns, selection)
+    values = truths(left)
+    mut open: list[int64] = []
+    for i in range(len(values)):
+        if not left.present[i] or values[i] != decider:
+            open.append(i)
+    right = try evaluate(sides.right, columns, selection.narrowed(open))
+    mut present = [true] * len(values)
+    mut found = [decider] * len(values)
+    match right.cells:
+        case Cells.Flags(others):
+            for i in range(len(open)):
+                place = open[i]
+                if right.present[i] and others[i] == decider:
+                    continue
+                # Nothing decides here, so a null on either side stays.
+                found[place] = not decider
+                present[place] = left.present[place] and right.present[i]
+        case _:
+            pass
+    return Result.Ok(Column(type=Type.Bool, present=present, cells=Cells.Flags(found)))
+
+
+def evaluate_choice(
+    choice: Choice, type: Type, columns: list[Column], selection: Selection
+) -> Result[Column, Fault]:
+    """`if(c, a, b)`. Each branch is evaluated only for its own rows."""
+    chosen = flags(try evaluate(choice.condition, columns, selection))
+    first_places = places_of(chosen)
+    second_places = places_of([not is_first for is_first in chosen])
+    mut found = try evaluate(choice.first, columns, selection.narrowed(first_places))
+    second = try evaluate(choice.second, columns, selection.narrowed(second_places))
+    if second_places.is_empty():
+        return Result.Ok(found)
+    # The values of the first branch, then those of the second, put in order.
+    found.append(second)
+    mut order = list[int64].with_capacity(len(chosen))
+    mut next_first = 0
+    mut next_second = len(first_places)
+    for is_first in chosen:
+        if is_first:
+            order.append(next_first)
+            next_first += 1
+        else:
+            order.append(next_second)
+            next_second += 1
+    return Result.Ok(found.take(order))
+
+
+def evaluate_first(
+    arguments: list[Typed], type: Type, columns: list[Column], selection: Selection
+) -> Result[Column, Fault]:
+    """`coalesce`. Each argument is evaluated for the rows that are still
+    null after those before it."""
+    requires len(arguments) > 0
+    mut found = try evaluate(arguments[0], columns, selection)
+    for i in range(1, len(arguments)):
+        open = places_of([not is_present for is_present in found.present])
+        if open.is_empty():
+            break
+        more = try evaluate(arguments[i], columns, selection.narrowed(open))
+        size = found.size()
+        mut order = [row for row in range(size)]
+        for k in range(len(open)):
+            order[open[k]] = size + k
+        found.append(more)
+        found = found.take(order)
+    return Result.Ok(found)

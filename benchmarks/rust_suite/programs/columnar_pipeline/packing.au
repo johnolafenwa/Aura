@@ -1,0 +1,88 @@
+# Bit packing, SPEC.md section 4. Values go one after the other from the
+# lowest bit of the first byte.
+from binary import Cursor
+from faults import Fault
+
+
+public def width_of(largest: uint64) -> int64:
+    """The number of bits that `largest` needs."""
+    ensures 0 <= result
+    mut width = 0
+    mut rest = largest
+    while rest > 0:
+        invariant width >= 0
+        rest = rest >> 1
+        width += 1
+    return width
+
+
+public def packed_size(count: int64, width: int64) -> int64:
+    """The bytes that `count` values of `width` bits take."""
+    return (count * width + 7) // 8
+
+
+public def pack(data: mut list[uint8], values: list[uint64], width: int64):
+    """Adds the low `width` bits of each value. No value has more."""
+    requires 0 <= width and width <= 64
+    # Bits that do not fill a byte yet. There are fewer than 8 between values,
+    # so with a value of 64 bits they need more than a uint64.
+    mut open: uint128 = 0
+    mut used: int64 = 0
+    for value in values:
+        open = open | ((value as uint128) << (used as uint128))
+        used += width
+        while used >= 8:
+            data.append((open & 0xFF) as uint8)
+            open = open >> 8
+            used -= 8
+    if used > 0:
+        data.append((open & 0xFF) as uint8)
+
+
+public def unpack(cursor: mut Cursor, count: int64, width: int64) -> Result[list[uint64], Fault]:
+    """Reads `count` values of `width` bits."""
+    requires count >= 0
+    if width < 0 or width > 64:
+        return Result.Err(Fault.Corrupt)
+    if width == 0:
+        return Result.Ok([0] * count)
+    data = try cursor.take(packed_size(count, width))
+    mask = ((1 as uint128) << (width as uint128)) - 1
+    mut found = list[uint64].with_capacity(count)
+    mut open: uint128 = 0
+    mut used: int64 = 0
+    mut next = 0
+    for _ in range(count):
+        while used < width:
+            open = open | ((data[next] as uint128) << (used as uint128))
+            next += 1
+            used += 8
+        found.append((open & mask) as uint64)
+        open = open >> (width as uint128)
+        used -= width
+    return Result.Ok(found)
+
+
+public def pack_flags(data: mut list[uint8], flags: list[bool]):
+    """One bit for each flag."""
+    mut open: int64 = 0
+    mut bit: int64 = 1
+    for flag in flags:
+        if flag:
+            open += bit
+        bit = bit * 2
+        if bit == 256:
+            data.append(open as uint8)
+            open = 0
+            bit = 1
+    if bit > 1:
+        data.append(open as uint8)
+
+
+public def unpack_flags(cursor: mut Cursor, count: int64) -> Result[list[bool], Fault]:
+    requires count >= 0
+    data = try cursor.take((count + 7) // 8)
+    mut found = list[bool].with_capacity(count)
+    for i in range(count):
+        found.append((data[i // 8] >> ((i % 8) as uint8)) & 1 == 1)
+    return Result.Ok(found)

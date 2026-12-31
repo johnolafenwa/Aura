@@ -1,0 +1,226 @@
+# Columnar files on disk, SPEC.md section 4: writes tables, opens files and
+# reads their chunks.
+import binary
+import compression
+import encodings
+import footer
+import fs
+import io
+import packing
+from binary import Cursor
+from columns import Cells
+from columns import Column
+from columns import Table
+from columns import Type
+from faults import Fault
+from footer import Chunk
+from footer import Footer
+from footer import Limits
+from footer import RowGroup
+
+MOST_COLUMNS: int64 = 65535
+
+
+public def stored[T](result: own Result[T, io.Error]) -> Result[T, Fault]:
+    """A file operation's result with this program's error."""
+    match own result:
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err(Fault.Io)
+
+
+# Writing.
+
+
+class Body:
+    """A chunk before it is placed in the file."""
+    data: list[uint8]
+    entry: Chunk
+
+
+public class Written:
+    """The size of a new file."""
+    public bytes: int64
+    public groups: int64
+
+
+public def write_table(table: Table, path: str, group: int64) -> Result[Written, Fault]:
+    """Stores a table with `group` rows in each group but the last."""
+    if group < 1 or len(table.names) > MOST_COLUMNS:
+        return Result.Err(Fault.Type)
+    mut types: list[Type] = []
+    for column in table.columns:
+        if column.type == Type.Float:
+            return Result.Err(Fault.Type)
+        types.append(column.type)
+    mut data = footer.OPENING.to_bytes()
+    mut groups: list[RowGroup] = []
+    mut start = 0
+    while start < table.rows:
+        rows = min(group, table.rows - start)
+        mut chunks: list[Chunk] = []
+        for column in table.columns:
+            body = try make_chunk(column, start, start + rows, len(data))
+            data.extend(body.data)
+            chunks.append(body.entry)
+        groups.append(RowGroup(rows=rows, chunks=chunks))
+        start += rows
+    count = len(groups)
+    tail = footer.encode(Footer(names=table.names.copy(), types=types, groups=groups))
+    data.extend(tail.copy())
+    binary.append_u32(data, len(tail))
+    binary.append_u32(data, binary.crc32(tail, 0) as int64)
+    data.extend(footer.CLOSING.to_bytes())
+    try stored(fs.write_bytes(path, data))
+    return Result.Ok(Written(bytes=len(data), groups=count))
+
+
+def make_chunk(
+    column: Column, start: int64, end: int64, offset: int64
+) -> Result[Body, Fault]:
+    """The stored bytes of the rows from `start` to `end`, and their entry in
+    the footer."""
+    requires 0 <= start and start <= end and end <= len(column.present)
+    mut rows = list[int64].with_capacity(end - start)
+    for row in range(start, end):
+        if column.present[row]:
+            rows.append(row)
+    nulls = end - start - len(rows)
+    mut data: list[uint8] = []
+    if nulls > 0:
+        packing.pack_flags(data, column.present[start:end])
+    values = column.take(rows)
+    encoded = try encodings.encode(values.cells)
+    data.extend(encoded.data)
+    size = len(data)
+    mut is_compressed = false
+    compressed = compression.compress(data)
+    if 8 * len(compressed) <= 7 * size:
+        is_compressed = true
+        data = compressed
+    entry = Chunk(
+        offset=offset,
+        stored=len(data),
+        size=size,
+        encoding=encoded.code,
+        is_compressed=is_compressed,
+        nulls=nulls,
+        checksum=binary.crc32(data, 0) as int64,
+        limits=limits_of(values.cells),
+    )
+    return Result.Ok(Body(data=data, entry=entry))
+
+
+def limits_of(cells: Cells) -> Limits:
+    """The smallest and the largest of some values that are not null."""
+    match cells:
+        case Cells.Whole(values):
+            if values.is_empty():
+                return Limits.None
+            mut low = values[0]
+            mut high = values[0]
+            for value in values:
+                low = min(low, value)
+                high = max(high, value)
+            return Limits.Whole(low, high)
+        case Cells.Texts(values):
+            if values.is_empty():
+                return Limits.None
+            mut low = 0
+            mut high = 0
+            for i in range(len(values)):
+                if values[i] < values[low]:
+                    low = i
+                if values[i] > values[high]:
+                    high = i
+            largest = values[high].to_bytes()
+            return Limits.Text(
+                start_of(values[low].to_bytes()),
+                start_of(largest),
+                len(largest) > footer.TEXT_LIMIT,
+            )
+        case _:
+            return Limits.None
+
+
+def start_of(text: list[uint8]) -> list[uint8]:
+    """The part of a text that a chunk entry holds."""
+    return text[0 : min(len(text), footer.TEXT_LIMIT)]
+
+
+# Reading.
+
+
+public class Stored:
+    """A columnar file that was opened. Its chunks are read when they are
+    needed."""
+    public path: str
+    public footer: Footer
+
+
+public def open_file(path: str) -> Result[Stored, Fault]:
+    """Checks a file's ends and reads its footer."""
+    with file = try stored(fs.open(path)):
+        size = try stored(file.seek_from_end(0))
+        if size < 8 + footer.TAIL:
+            return Result.Err(Fault.Corrupt)
+        opening = try read_part(file, 0, 8)
+        ending = try read_part(file, size - footer.TAIL, footer.TAIL)
+        if opening != footer.OPENING.to_bytes():
+            return Result.Err(Fault.Corrupt)
+        if ending[8:16] != footer.CLOSING.to_bytes():
+            return Result.Err(Fault.Corrupt)
+        length = binary.u32_at(ending, 0)
+        end = size - footer.TAIL - length
+        if end < 8:
+            return Result.Err(Fault.Corrupt)
+        tail = try read_part(file, end, length)
+        if (binary.crc32(tail, 0) as int64) != binary.u32_at(ending, 4):
+            return Result.Err(Fault.Corrupt)
+        return Result.Ok(Stored(path=path.clone(), footer=try footer.decode(tail, end)))
+
+
+public def read_column(
+    file: mut fs.File, chunk: Chunk, type: Type, rows: int64
+) -> Result[Column, Fault]:
+    """The values of one chunk, checked against its checksum."""
+    requires 0 <= chunk.nulls and chunk.nulls <= rows
+    data = try read_part(file, chunk.offset, chunk.stored)
+    if (binary.crc32(data, 0) as int64) != chunk.checksum:
+        return Result.Err(Fault.Corrupt)
+    mut body = data
+    if chunk.is_compressed:
+        body = try compression.decompress(body, chunk.size)
+    elif len(body) != chunk.size:
+        return Result.Err(Fault.Corrupt)
+    mut cursor = Cursor(data=body, at=0)
+    if chunk.nulls == 0:
+        cells = try encodings.decode(cursor, chunk.encoding, type, rows)
+        return Result.Ok(Column(type=type, present=[true] * rows, cells=cells))
+    # The values are without the nulls. Put them where they belong.
+    present = try packing.unpack_flags(cursor, rows)
+    mut order = list[int64].with_capacity(rows)
+    mut next = 0
+    for is_present in present:
+        if is_present:
+            order.append(next)
+            next += 1
+        else:
+            order.append(-1)
+    if next != rows - chunk.nulls:
+        return Result.Err(Fault.Corrupt)
+    cells = try encodings.decode(cursor, chunk.encoding, type, next)
+    dense = Column(type=type, present=[true] * next, cells=cells)
+    return Result.Ok(dense.take(order))
+
+
+def read_part(file: mut fs.File, offset: int64, size: int64) -> Result[list[uint8], Fault]:
+    """`size` bytes of a file from `offset`."""
+    if size == 0:
+        return Result.Ok([])
+    _ = try stored(file.seek(offset))
+    data = try stored(file.read_chunk(size))
+    if data is None or len(data) != size:
+        return Result.Err(Fault.Corrupt)
+    return Result.Ok(data)

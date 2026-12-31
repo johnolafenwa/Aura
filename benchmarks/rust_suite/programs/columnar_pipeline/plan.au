@@ -1,0 +1,219 @@
+# A pipeline with every name and type settled, SPEC.md sections 5 and 6.
+# Making a plan reads no rows.
+import binder
+from binder import Shape
+from catalog import Catalog
+from catalog import shape_of
+from columns import Type
+from faults import Fault
+from sorting import SortKey
+from syntax import Grouping
+from syntax import Join
+from syntax import JoinKind
+from syntax import Named
+from syntax import Pipeline
+from syntax import SortName
+from syntax import Stage
+from syntax import Windowing
+from typed import Aggregate
+from typed import Typed
+from typed import WindowColumn
+
+
+public class Definition:
+    """A new column, and the position that it takes. The position is one past
+    the last column when the name is new."""
+    public name: str
+    public position: int64
+    public value: Typed
+
+
+public class JoinStep:
+    public kind: JoinKind
+    # The place of the right table in the catalog.
+    public source: int64
+    public left_keys: list[int64]
+    public right_keys: list[int64]
+    # The right columns that the result gets, and their names there.
+    public kept: list[int64]
+    public names: list[str]
+
+
+public class GroupStep:
+    public names: list[str]
+    public keys: list[int64]
+    public aggregates: list[Aggregate]
+
+
+public class WindowStep:
+    public by: list[int64]
+    public order: list[SortKey]
+    public columns: list[WindowColumn]
+    # Where each new column goes, as in a `Definition`.
+    public positions: list[int64]
+
+
+public class SelectStep:
+    public names: list[str]
+    public values: list[Typed]
+
+
+public enum Step:
+    Where(condition: Typed)
+    Select(step: SelectStep)
+    Derive(definitions: list[Definition])
+    Join(step: JoinStep)
+    Group(step: GroupStep)
+    Sort(keys: list[SortKey])
+    Limit(count: int64, offset: int64)
+    Distinct(positions: list[int64])
+    Window(step: WindowStep)
+    Union(source: int64)
+
+
+public class Plan:
+    # The place of the first table in the catalog.
+    public source: int64
+    public steps: list[Step]
+    # The columns of the result.
+    public shape: Shape
+
+
+public def make_plan(pipeline: Pipeline, catalog: Catalog) -> Result[Plan, Fault]:
+    source = try catalog.find(pipeline.source)
+    mut shape = shape_of(catalog.sources[source])
+    mut steps: list[Step] = []
+    for stage in pipeline.stages:
+        steps.append(try plan_stage(stage, shape, catalog))
+    return Result.Ok(Plan(source=source, steps=steps, shape=shape))
+
+
+def plan_stage(stage: Stage, shape: mut Shape, catalog: Catalog) -> Result[Step, Fault]:
+    """The step of a stage. `shape` becomes that of the stage's result."""
+    match stage:
+        case Stage.Where(condition):
+            return Result.Ok(Step.Where(try binder.bind_as(condition, Type.Bool, shape)))
+        case Stage.Select(items):
+            return plan_select(items, shape)
+        case Stage.Derive(values):
+            return plan_derive(values, shape)
+        case Stage.Join(join):
+            return plan_join(join, shape, catalog)
+        case Stage.Group(grouping):
+            return plan_group(grouping, shape)
+        case Stage.Sort(keys):
+            return Result.Ok(Step.Sort(try sort_keys(keys, shape)))
+        case Stage.Limit(count, offset):
+            return Result.Ok(Step.Limit(count, offset))
+        case Stage.Distinct(names):
+            if names.is_empty():
+                return Result.Ok(Step.Distinct([i for i in range(len(shape.names))]))
+            return Result.Ok(Step.Distinct(try shape.positions(names)))
+        case Stage.Window(windowing):
+            return plan_window(windowing, shape)
+        case Stage.Union(table):
+            source = try catalog.find(table)
+            other = shape_of(catalog.sources[source])
+            if other.names != shape.names or other.types != shape.types:
+                return Result.Err(Fault.Type)
+            return Result.Ok(Step.Union(source))
+
+
+def sort_keys(keys: list[SortName], shape: Shape) -> Result[list[SortKey], Fault]:
+    mut found: list[SortKey] = []
+    for key in keys:
+        position = try shape.position(key.name)
+        found.append(SortKey(position=position, descending=key.descending))
+    return Result.Ok(found)
+
+
+def plan_select(items: list[Named], shape: mut Shape) -> Result[Step, Fault]:
+    mut result = Shape(names=[], types=[])
+    mut values: list[Typed] = []
+    for item in items:
+        value = try binder.bind(item.value, shape)
+        try result.add(item.name, value.type)
+        values.append(value)
+    shape.names = result.names.copy()
+    shape.types = result.types.copy()
+    return Result.Ok(Step.Select(SelectStep(names=result.names.copy(), values=values)))
+
+
+def plan_derive(values: list[Named], shape: mut Shape) -> Result[Step, Fault]:
+    """Each definition sees the ones before it."""
+    mut definitions: list[Definition] = []
+    for item in values:
+        value = try binder.bind(item.value, shape)
+        position = shape.define(item.name, value.type)
+        definitions.append(
+            Definition(name=item.name.clone(), position=position, value=value)
+        )
+    return Result.Ok(Step.Derive(definitions))
+
+
+def plan_join(join: Join, shape: mut Shape, catalog: Catalog) -> Result[Step, Fault]:
+    source = try catalog.find(join.table)
+    right = shape_of(catalog.sources[source])
+    left_keys = try shape.positions(join.left)
+    right_keys = try right.positions(join.right)
+    for i in range(len(left_keys)):
+        if shape.types[left_keys[i]] != right.types[right_keys[i]]:
+            return Result.Err(Fault.Type)
+    mut kept: list[int64] = []
+    mut names: list[str] = []
+    if join.kind == JoinKind.Inner or join.kind == JoinKind.Left:
+        for i in range(len(right.names)):
+            if right_keys.contains(i):
+                continue
+            mut name = right.names[i].clone()
+            if shape.has(name):
+                name = name + "_right"
+            try shape.add(name, right.types[i])
+            kept.append(i)
+            names.append(name)
+    return Result.Ok(
+        Step.Join(
+            JoinStep(
+                kind=join.kind,
+                source=source,
+                left_keys=left_keys,
+                right_keys=right_keys,
+                kept=kept,
+                names=names,
+            )
+        )
+    )
+
+
+def plan_group(grouping: Grouping, shape: mut Shape) -> Result[Step, Fault]:
+    mut result = Shape(names=[], types=[])
+    keys = try shape.positions(grouping.keys)
+    for key in keys:
+        try result.add(shape.names[key], shape.types[key])
+    mut aggregates: list[Aggregate] = []
+    for item in grouping.values:
+        aggregate = try binder.bind_aggregate(item, shape)
+        try result.add(item.name, aggregate.type)
+        aggregates.append(aggregate)
+    shape.names = result.names.copy()
+    shape.types = result.types.copy()
+    return Result.Ok(
+        Step.Group(
+            GroupStep(names=result.names.copy(), keys=keys, aggregates=aggregates)
+        )
+    )
+
+
+def plan_window(windowing: Windowing, shape: mut Shape) -> Result[Step, Fault]:
+    """Every function sees the columns before the stage only."""
+    by = try shape.positions(windowing.by)
+    order = try sort_keys(windowing.order, shape)
+    mut columns: list[WindowColumn] = []
+    for item in windowing.values:
+        columns.append(try binder.bind_window(item, shape))
+    mut positions: list[int64] = []
+    for column in columns:
+        positions.append(shape.define(column.name, column.type))
+    return Result.Ok(
+        Step.Window(WindowStep(by=by, order=order, columns=columns, positions=positions))
+    )

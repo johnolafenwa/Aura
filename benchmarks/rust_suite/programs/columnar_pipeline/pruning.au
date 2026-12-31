@@ -1,0 +1,336 @@
+# Decides which row groups and which columns of a file a pipeline needs,
+# SPEC.md section 7. It works on the pipeline as it was written.
+from columns import Cell
+from columns import Type
+from columns import copied_cell
+from footer import Footer
+from footer import Limits
+from footer import RowGroup
+from parser import negated_literal
+from syntax import Expr
+from syntax import Literal
+from syntax import Named
+from syntax import Pair
+from syntax import Relation
+from syntax import SortName
+from syntax import Stage
+
+
+# Row groups.
+
+
+enum Test:
+    """A test that one value must pass."""
+    Compare(relation: Relation, value: Cell)
+    Between(low: Cell, high: Cell)
+    In(values: list[Cell])
+
+
+class Condition:
+    """A test on the column at a position."""
+    column: int64
+    test: Test
+
+
+public def wanted_groups(stages: list[Stage], footer: Footer) -> list[bool]:
+    """Whether each group may have rows that pass the first `where` stages."""
+    mut conditions: list[Condition] = []
+    for stage in stages:
+        match stage:
+            case Stage.Where(expression):
+                collect(expression, footer, conditions)
+            case _:
+                break
+    mut wanted: list[bool] = []
+    for group in footer.groups:
+        wanted.append(may_match(group, conditions))
+    return wanted
+
+
+def may_match(group: RowGroup, conditions: list[Condition]) -> bool:
+    for condition in conditions:
+        if rules_out(group.chunks[condition.column].limits, condition.test):
+            return false
+    return true
+
+
+def collect(expression: Expr, footer: Footer, found: mut list[Condition]):
+    """Adds the parts of a condition that can rule out a group."""
+    match expression:
+        case Expr.And(sides):
+            collect(sides.left, footer, found)
+            collect(sides.right, footer, found)
+        case Expr.Compare(relation, sides):
+            collect_comparison(relation, sides, footer, found)
+        case Expr.Between(interval):
+            column = column_of(interval.operand, footer)
+            if column >= 0:
+                low = value_of(interval.low, footer.types[column])
+                high = value_of(interval.high, footer.types[column])
+                if low is not None and high is not None:
+                    found.append(Condition(column=column, test=Test.Between(low, high)))
+        case Expr.In(test):
+            column = column_of(test.operand, footer)
+            if column >= 0:
+                values = values_of(test.choices, footer.types[column])
+                if values is not None:
+                    found.append(Condition(column=column, test=Test.In(values)))
+        case _:
+            pass
+
+
+def collect_comparison(
+    relation: Relation, sides: Pair, footer: Footer, found: mut list[Condition]
+):
+    """`name op literal`, or the same the other way around."""
+    if relation == Relation.Unequal:
+        return
+    mut column = column_of(sides.left, footer)
+    if column >= 0:
+        value = value_of(sides.right, footer.types[column])
+        if value is not None:
+            found.append(Condition(column=column, test=Test.Compare(relation, value)))
+        return
+    column = column_of(sides.right, footer)
+    if column >= 0:
+        value = value_of(sides.left, footer.types[column])
+        if value is not None:
+            test = Test.Compare(mirrored(relation), value)
+            found.append(Condition(column=column, test=test))
+
+
+def mirrored(relation: Relation) -> Relation:
+    """The relation after the two sides change places."""
+    return match relation:
+        case Relation.Less: Relation.Greater
+        case Relation.LessEqual: Relation.GreaterEqual
+        case Relation.Greater: Relation.Less
+        case Relation.GreaterEqual: Relation.LessEqual
+        case _: relation
+
+
+def column_of(expression: Expr, footer: Footer) -> int64:
+    """The position of the column that an expression names, or -1. A `bool`
+    column has no limits, so it does not count."""
+    ensures -1 <= result and result < len(footer.names)
+    match expression:
+        case Expr.Name(name):
+            for i in range(len(footer.names)):
+                if footer.names[i] == name:
+                    if footer.types[i] == Type.Bool:
+                        return -1
+                    return i
+            return -1
+        case _:
+            return -1
+
+
+def value_of(expression: Expr, type: Type) -> Cell | None:
+    """A literal of exactly this type, which may have a `-` in front."""
+    match expression:
+        case Expr.Constant(literal):
+            return cell_of(literal, type)
+        case Expr.Negate(operand):
+            match operand:
+                case Expr.Constant(literal):
+                    match own negated_literal(literal):
+                        case Result.Ok(negated):
+                            return cell_of(negated, type)
+                        case Result.Err(_):
+                            return None
+                case _:
+                    return None
+        case _:
+            return None
+
+
+def cell_of(literal: Literal, type: Type) -> Cell | None:
+    if literal.type != type:
+        return None
+    return copied_cell(literal.cell)
+
+
+def values_of(choices: list[Literal], type: Type) -> list[Cell] | None:
+    """The listed values if all have this type."""
+    mut found: list[Cell] = []
+    for choice in choices:
+        cell = cell_of(choice, type)
+        if cell is None:
+            return None
+        found.append(cell)
+    return found
+
+
+# Limits. These answer true only when no value of the chunk can pass.
+
+
+def rules_out(limits: Limits, test: Test) -> bool:
+    match limits:
+        case Limits.None:
+            # Every value is null, and a null passes no test.
+            return true
+        case _:
+            pass
+    match test:
+        case Test.Compare(relation, value):
+            return none_related(limits, relation, value)
+        case Test.Between(low, high):
+            return none_related(limits, Relation.GreaterEqual, low) or none_related(
+                limits, Relation.LessEqual, high
+            )
+        case Test.In(values):
+            for value in values:
+                if not none_related(limits, Relation.Equal, value):
+                    return false
+            return true
+
+
+def none_related(limits: Limits, relation: Relation, value: Cell) -> bool:
+    """Whether no value within the limits has this relation to `value`."""
+    match limits:
+        case Limits.Whole(low, high):
+            match value:
+                case Cell.Whole(number):
+                    return none_related_whole(low, high, relation, number)
+                case _:
+                    return false
+        case Limits.Text(low, high, is_cut):
+            match value:
+                case Cell.Text(text):
+                    bytes = text.to_bytes()
+                    # The place of the value against the two limits.
+                    mut above = is_before(high, bytes)
+                    mut at_least = not is_before(bytes, high)
+                    if is_cut:
+                        # The largest value is somewhere after its start.
+                        above = above and not starts_with(bytes, high)
+                        at_least = above
+                    below = is_before(bytes, low)
+                    return none_in_order(relation, below, not is_before(low, bytes), above, at_least)
+                case _:
+                    return false
+        case Limits.None:
+            return true
+
+
+def none_related_whole(low: int64, high: int64, relation: Relation, value: int64) -> bool:
+    ensures not result or relation != Relation.Equal or value < low or value > high
+    return none_in_order(relation, value < low, value <= low, value > high, value >= high)
+
+
+def none_in_order(
+    relation: Relation, below: bool, at_most: bool, above: bool, at_least: bool
+) -> bool:
+    """Whether no value can have the relation, from where the other side
+    stands: `below` or `at_most` the low limit, `above` or `at_least` the high
+    one."""
+    ensures relation != Relation.Equal or result == (below or above)
+    return match relation:
+        case Relation.Equal: below or above
+        case Relation.Less: at_most
+        case Relation.LessEqual: below
+        case Relation.Greater: at_least
+        case Relation.GreaterEqual: above
+        case Relation.Unequal: false
+
+
+def is_before(left: list[uint8], right: list[uint8]) -> bool:
+    """Whether one text comes before another, byte by byte."""
+    size = min(len(left), len(right))
+    for i in range(size):
+        if left[i] != right[i]:
+            return left[i] < right[i]
+    return len(left) < len(right)
+
+
+def starts_with(text: list[uint8], start: list[uint8]) -> bool:
+    return len(text) >= len(start) and text[0 : len(start)] == start
+
+
+# Columns.
+
+
+public def needed_columns(stages: list[Stage], footer: Footer) -> list[bool]:
+    """Whether the pipeline needs each column of its source."""
+    mut names: set[str] = set[str]()
+    for stage in stages:
+        match stage:
+            case Stage.Where(condition):
+                add_names(condition, names)
+            case Stage.Select(items):
+                add_named(items, names)
+                return marked(footer, names)
+            case Stage.Derive(values):
+                add_named(values, names)
+            case Stage.Join(join):
+                add_all(join.left, names)
+                add_all(join.right, names)
+            case Stage.Group(grouping):
+                add_all(grouping.keys, names)
+                add_named(grouping.values, names)
+                return marked(footer, names)
+            case Stage.Sort(keys):
+                add_sort_names(keys, names)
+            case Stage.Limit(_, _):
+                pass
+            case Stage.Distinct(listed):
+                if listed.is_empty():
+                    break
+                add_all(listed, names)
+            case Stage.Window(windowing):
+                add_all(windowing.by, names)
+                add_sort_names(windowing.order, names)
+                add_named(windowing.values, names)
+            case Stage.Union(_):
+                break
+    return [true] * len(footer.names)
+
+
+def marked(footer: Footer, names: set[str]) -> list[bool]:
+    return [name in names for name in footer.names]
+
+
+def add_all(listed: list[str], names: mut set[str]):
+    for name in listed:
+        names.add(name.clone())
+
+
+def add_sort_names(keys: list[SortName], names: mut set[str]):
+    for key in keys:
+        names.add(key.name.clone())
+
+
+def add_named(values: list[Named], names: mut set[str]):
+    """The names on both sides of each definition."""
+    for value in values:
+        names.add(value.name.clone())
+        add_names(value.value, names)
+
+
+def add_names(expression: Expr, names: mut set[str]):
+    """Every column name in an expression."""
+    match expression:
+        case Expr.Constant(_):
+            pass
+        case Expr.Name(name):
+            names.add(name.clone())
+        case Expr.Negate(operand) | Expr.Not(operand) | Expr.IsNull(operand):
+            add_names(operand, names)
+        case Expr.And(sides) | Expr.Or(sides):
+            add_names(sides.left, names)
+            add_names(sides.right, names)
+        case Expr.Arithmetic(_, sides):
+            add_names(sides.left, names)
+            add_names(sides.right, names)
+        case Expr.Compare(_, sides):
+            add_names(sides.left, names)
+            add_names(sides.right, names)
+        case Expr.Between(interval):
+            add_names(interval.operand, names)
+            add_names(interval.low, names)
+            add_names(interval.high, names)
+        case Expr.In(test):
+            add_names(test.operand, names)
+        case Expr.Call(call):
+            for argument in call.arguments:
+                add_names(argument, names)

@@ -1,0 +1,91 @@
+# The compressed form of a chunk's body, SPEC.md section 4. It copies earlier
+# bytes with a hash table of positions, always in the same way, so that every
+# version of the program writes the same file.
+import binary
+from binary import Cursor
+from faults import Fault
+
+SLOTS: int64 = 4096
+FARTHEST: int64 = 65535
+SHORTEST: int64 = 4
+
+
+def slot_of(word: int64) -> int64:
+    """The hash of four bytes."""
+    requires 0 <= word and word <= 4294967295
+    ensures 0 <= result and result < 4096
+    return (word.wrapping_mul(2654435761) & 0xFFFFFFFF) >> 20
+
+
+def match_length(data: list[uint8], first: int64, second: int64) -> int64:
+    """How many bytes agree from two positions on."""
+    requires 0 <= first and first < second and second <= len(data)
+    ensures 0 <= result and result <= len(data) - second
+    mut size = 0
+    while second + size < len(data) and data[first + size] == data[second + size]:
+        invariant 0 <= size and size <= len(data) - second
+        decreases len(data) - second - size
+        size += 1
+    return size
+
+
+def append_step(found: mut list[uint8], data: list[uint8], start: int64, end: int64):
+    """The literals from `start` to `end`, without what follows them."""
+    requires 0 <= start and start <= end and end <= len(data)
+    binary.append_varint(found, (end - start) as uint64)
+    found.extend(data[start:end])
+
+
+public def compress(data: list[uint8]) -> list[uint8]:
+    mut found: list[uint8] = []
+    mut table = [-1] * SLOTS
+    mut start = 0
+    mut at = 0
+    while at + SHORTEST <= len(data):
+        invariant 0 <= start and start <= at and at <= len(data)
+        word = binary.u32_at(data, at)
+        slot = slot_of(word)
+        candidate = table[slot]
+        table[slot] = at
+        if (
+            candidate < 0
+            or at - candidate > FARTHEST
+            or binary.u32_at(data, candidate) != word
+        ):
+            at += 1
+            continue
+        size = match_length(data, candidate, at)
+        append_step(found, data, start, at)
+        binary.append_varint(found, (size - 3) as uint64)
+        binary.append_u16(found, at - candidate)
+        at += size
+        start = at
+    append_step(found, data, start, len(data))
+    found.append(0)
+    return found
+
+
+public def decompress(stored: own list[uint8], size: int64) -> Result[list[uint8], Fault]:
+    """The body, which must have `size` bytes."""
+    mut cursor = Cursor(data=stored, at=0)
+    mut found: list[uint8] = []
+    while true:
+        literals = try cursor.size()
+        found.extend(try cursor.take(literals))
+        code = try cursor.varint()
+        if code == 0:
+            break
+        distance = try cursor.u16()
+        if distance == 0 or distance > len(found) or code > (size as uint64):
+            return Result.Err(Fault.Corrupt)
+        length = (code as int64) + 3
+        if len(found) + length > size:
+            return Result.Err(Fault.Corrupt)
+        # The copy may read bytes that it wrote itself.
+        first = len(found) - distance
+        for i in range(length):
+            byte = found[first + i]
+            found.append(byte)
+    if len(found) != size or cursor.left() != 0:
+        return Result.Err(Fault.Corrupt)
+    return Result.Ok(found)

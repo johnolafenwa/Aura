@@ -1,0 +1,57 @@
+# Runs pipelines over CSV files and a compressed columnar format. SPEC.md
+# describes it.
+#
+#     columnar_pipeline <rows> <dir>
+#     columnar_pipeline script <file> <dir>
+import fs
+import io
+import sys
+from faults import code
+from session import new_session
+from workload import run_workload
+
+
+def benchmark(size: str, directory: str) -> int32:
+    """Runs the benchmark and returns the exit status."""
+    match parse_int64(size):
+        case Result.Ok(rows):
+            if rows < 1 or rows > 100000000:
+                return fail("the size must be between 1 and 100000000")
+            match run_workload(rows, directory):
+                case Result.Ok(totals):
+                    counts = f"rows={rows} rejected={totals.rejected} stored={totals.stored}"
+                    sums = f"files={totals.files} checksum={totals.checksum}"
+                    print(f"columnar_pipeline {counts} {sums}")
+                    return 0
+                case Result.Err(fault):
+                    return fail(code(fault))
+        case Result.Err(_):
+            return fail("the size must be a whole number")
+
+
+def run_file(path: str, directory: str) -> int32:
+    """Runs a script. What its statements report does not change the status."""
+    match fs.read_to_string(path):
+        case Result.Ok(text):
+            mut session = new_session(directory)
+            match io.write(session.run_script(text)):
+                case Result.Ok(_):
+                    return 0
+                case Result.Err(_):
+                    return fail("io")
+        case Result.Err(_):
+            return fail("io")
+
+
+def fail(reason: str) -> int32:
+    print(f"error: {reason}")
+    return 1
+
+
+def main() -> int32:
+    arguments = sys.args()
+    if len(arguments) == 2:
+        return benchmark(arguments[0], arguments[1])
+    if len(arguments) == 3 and arguments[0] == "script":
+        return run_file(arguments[1], arguments[2])
+    return fail("usage: columnar_pipeline <rows> <dir> | script <file> <dir>")

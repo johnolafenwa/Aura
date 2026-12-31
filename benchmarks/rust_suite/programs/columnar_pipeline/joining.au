@@ -1,0 +1,110 @@
+# Matches the rows of two tables, SPEC.md section 6.
+import groups
+from columns import Column
+from columns import Table
+from groups import Groups
+from syntax import JoinKind
+
+
+class Buckets:
+    """The right rows of each group, one group after the other."""
+    # Where each group's rows start, and one more for the end.
+    starts: list[int64]
+    rows: list[int64]
+
+
+public class Matches:
+    """Pairs of rows. A right row of -1 stands for no match."""
+    public left: list[int64]
+    public right: list[int64]
+
+
+public def match_rows(
+    kind: JoinKind,
+    left: Table,
+    left_keys: list[int64],
+    right: Table,
+    right_keys: list[int64],
+) -> Matches:
+    """The rows of the result, for keys of equal types."""
+    requires len(left_keys) == len(right_keys) and len(left_keys) > 0
+    # The keys of both tables are numbered as one column, left rows first.
+    mut found = both_keys(left.columns[left_keys[0]], right.columns[right_keys[0]])
+    for i in range(1, len(left_keys)):
+        more = both_keys(left.columns[left_keys[i]], right.columns[right_keys[i]])
+        found = groups.combine(found, more)
+    left_matches = without_nulls(left, left_keys)
+    buckets = fill_buckets(found, left.rows, without_nulls(right, right_keys))
+    return pair_rows(kind, found, left_matches, buckets)
+
+
+def both_keys(left: Column, right: Column) -> Groups:
+    mut both = left.copied()
+    both.append(right)
+    return groups.group_column(both)
+
+
+def without_nulls(table: Table, keys: list[int64]) -> list[bool]:
+    """Whether each row has a value in every key, and so can match."""
+    mut found = [true] * table.rows
+    for key in keys:
+        for i in range(table.rows):
+            if not table.columns[key].present[i]:
+                found[i] = false
+    return found
+
+
+def fill_buckets(found: Groups, left_rows: int64, usable: list[bool]) -> Buckets:
+    """Sorts the usable right rows by group, counting each group first."""
+    requires left_rows >= 0
+    requires len(found.codes) == left_rows + len(usable)
+    size = found.count() + 1
+    mut starts = [0] * size
+    for i in range(len(usable)):
+        if usable[i]:
+            starts[found.codes[left_rows + i] + 1] += 1
+    for i in range(1, len(starts)):
+        before = starts[i - 1]
+        starts[i] += before
+    mut next = starts.copy()
+    mut rows = [0] * starts[len(starts) - 1]
+    for i in range(len(usable)):
+        if usable[i]:
+            code = found.codes[left_rows + i]
+            rows[next[code]] = i
+            next[code] += 1
+    return Buckets(starts=starts, rows=rows)
+
+
+def pair_rows(
+    kind: JoinKind, found: Groups, usable: list[bool], buckets: Buckets
+) -> Matches:
+    """Goes through the left rows in order."""
+    mut left: list[int64] = []
+    mut right: list[int64] = []
+    for i in range(len(usable)):
+        code = found.codes[i]
+        mut start = 0
+        mut end = 0
+        if usable[i]:
+            start = buckets.starts[code]
+            end = buckets.starts[code + 1]
+        match kind:
+            case JoinKind.Inner:
+                for at in range(start, end):
+                    left.append(i)
+                    right.append(buckets.rows[at])
+            case JoinKind.Left:
+                for at in range(start, end):
+                    left.append(i)
+                    right.append(buckets.rows[at])
+                if start == end:
+                    left.append(i)
+                    right.append(-1)
+            case JoinKind.Semi:
+                if start < end:
+                    left.append(i)
+            case JoinKind.Anti:
+                if start == end:
+                    left.append(i)
+    return Matches(left=left, right=right)

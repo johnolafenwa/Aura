@@ -1,0 +1,619 @@
+# Finds the names and the types of expressions, SPEC.md section 5.
+import amounts
+from columns import Cell
+from columns import Type
+from columns import copied_cell
+from faults import Fault
+from syntax import Call
+from syntax import Expr
+from syntax import Interval
+from syntax import Literal
+from syntax import Membership
+from syntax import Named
+from syntax import Operator
+from syntax import Pair
+from typed import Aggregate
+from typed import Bounds
+from typed import Choice
+from typed import Choices
+from typed import Form
+from typed import Function
+from typed import Motion
+from typed import Sides
+from typed import Summary
+from typed import Typed
+from typed import WindowColumn
+
+
+public class Shape:
+    """The names and types of a table's columns."""
+    public names: list[str]
+    public types: list[Type]
+
+    public def position(self, name: str) -> Result[int64, Fault]:
+        for i in range(len(self.names)):
+            if self.names[i] == name:
+                return Result.Ok(i)
+        return Result.Err(Fault.NoColumn)
+
+    public def positions(self, names: list[str]) -> Result[list[int64], Fault]:
+        mut found: list[int64] = []
+        for name in names:
+            found.append(try self.position(name))
+        return Result.Ok(found)
+
+    public def has(self, name: str) -> bool:
+        return self.names.contains(name)
+
+    public def add(mut self, name: str, type: Type) -> Result[None, Fault]:
+        """Adds a column whose name must be new."""
+        if self.has(name):
+            return Result.Err(Fault.Duplicate)
+        self.names.append(name.clone())
+        self.types.append(type)
+        return Result.Ok(None)
+
+    public def define(mut self, name: str, type: Type) -> int64:
+        """Adds a column, or gives the one with its name a new type. The
+        result is its position."""
+        for i in range(len(self.names)):
+            if self.names[i] == name:
+                self.types[i] = type
+                return i
+        self.names.append(name.clone())
+        self.types.append(type)
+        return len(self.names) - 1
+
+
+public def is_number(type: Type) -> bool:
+    return type == Type.Int or type == Type.Dec or type == Type.Float
+
+
+public def common_type(left: Type, right: Type) -> Type | None:
+    """The type that both can take, if there is one."""
+    if left == right:
+        return left
+    if not is_number(left) or not is_number(right):
+        return None
+    if left == Type.Float or right == Type.Float:
+        return Type.Float
+    return Type.Dec
+
+
+def is_null(expression: Expr) -> bool:
+    """Whether it is the word `null`, which has no type of its own."""
+    match expression:
+        case Expr.Constant(literal):
+            return literal.type is None
+        case _:
+            return false
+
+
+def null_of(type: Type) -> Typed:
+    return Typed(type=type, form=Form.Constant(Cell.Null))
+
+
+def apply(type: Type, function: Function, argument: own Typed) -> Typed:
+    return Typed(type=type, form=Form.Function(function, [argument]))
+
+
+def converted(value: own Typed, type: Type) -> Result[Typed, Fault]:
+    """`value` as another type of number, or as it is."""
+    if value.type == type:
+        return Result.Ok(value)
+    if not is_number(value.type):
+        return Result.Err(Fault.Type)
+    match type:
+        case Type.Float:
+            return Result.Ok(apply(type, Function.ToFloat, value))
+        case Type.Dec:
+            if value.type == Type.Float:
+                return Result.Err(Fault.Type)
+            return Result.Ok(apply(type, Function.ToDec, value))
+        case _:
+            return Result.Err(Fault.Type)
+
+
+public def bind(expression: Expr, shape: Shape) -> Result[Typed, Fault]:
+    """The expression with its types. One that is only `null` has none."""
+    match expression:
+        case Expr.Constant(literal):
+            type = literal.type
+            if type is None:
+                return Result.Err(Fault.Type)
+            return Result.Ok(Typed(type=type, form=Form.Constant(copied_cell(literal.cell))))
+        case Expr.Name(name):
+            position = try shape.position(name)
+            return Result.Ok(Typed(type=shape.types[position], form=Form.Column(position)))
+        case Expr.Negate(operand):
+            return bind_negation(operand, shape)
+        case Expr.Not(operand):
+            value = try bind_as(operand, Type.Bool, shape)
+            return Result.Ok(Typed(type=Type.Bool, form=Form.Not(value)))
+        case Expr.And(sides):
+            both = Sides(
+                left=try bind_as(sides.left, Type.Bool, shape),
+                right=try bind_as(sides.right, Type.Bool, shape),
+            )
+            return Result.Ok(Typed(type=Type.Bool, form=Form.And(both)))
+        case Expr.Or(sides):
+            both = Sides(
+                left=try bind_as(sides.left, Type.Bool, shape),
+                right=try bind_as(sides.right, Type.Bool, shape),
+            )
+            return Result.Ok(Typed(type=Type.Bool, form=Form.Or(both)))
+        case Expr.Arithmetic(operator, sides):
+            return bind_arithmetic(operator, sides, shape)
+        case Expr.Compare(relation, sides):
+            both = try bind_sides(sides, shape)
+            return Result.Ok(Typed(type=Type.Bool, form=Form.Compare(relation, both)))
+        case Expr.Between(interval):
+            return bind_between(interval, shape)
+        case Expr.In(test):
+            return bind_membership(test, shape)
+        case Expr.IsNull(operand):
+            value = try bind(operand, shape)
+            return Result.Ok(Typed(type=Type.Bool, form=Form.IsNull(value)))
+        case Expr.Call(call):
+            return bind_call(call, shape)
+
+
+public def bind_as(expression: Expr, type: Type, shape: Shape) -> Result[Typed, Fault]:
+    """The expression where only one type will do."""
+    if is_null(expression):
+        return Result.Ok(null_of(type))
+    value = try bind(expression, shape)
+    if value.type != type:
+        return Result.Err(Fault.Type)
+    return Result.Ok(value)
+
+
+def bind_together(expressions: list[Expr], shape: Shape) -> Result[list[Typed], Fault]:
+    """The expressions, all converted to their common type."""
+    mut common: Type | None = None
+    mut values: list[Typed] = []
+    for expression in expressions:
+        if is_null(expression):
+            # Its type is not known yet. The last loop puts it right.
+            values.append(null_of(Type.Int))
+            continue
+        value = try bind(expression, shape)
+        known = common
+        if known is None:
+            common = value.type
+        else:
+            wider = common_type(known, value.type)
+            if wider is None:
+                return Result.Err(Fault.Type)
+            common = wider
+        values.append(value)
+    type = common
+    if type is None:
+        return Result.Err(Fault.Type)
+    mut found: list[Typed] = []
+    mut i = 0
+    for value in own values:
+        if is_null(expressions[i]):
+            found.append(null_of(type))
+        else:
+            found.append(try converted(value, type))
+        i += 1
+    return Result.Ok(found)
+
+
+def bind_sides(sides: Pair, shape: Shape) -> Result[Sides, Fault]:
+    """Two operands of one common type."""
+    if is_null(sides.left):
+        right = try bind(sides.right, shape)
+        return Result.Ok(Sides(left=null_of(right.type), right=right))
+    left = try bind(sides.left, shape)
+    if is_null(sides.right):
+        nothing = null_of(left.type)
+        return Result.Ok(Sides(left=left, right=nothing))
+    right = try bind(sides.right, shape)
+    type = common_type(left.type, right.type)
+    if type is None:
+        return Result.Err(Fault.Type)
+    return Result.Ok(Sides(left=try converted(left, type), right=try converted(right, type)))
+
+
+def bind_negation(operand: Expr, shape: Shape) -> Result[Typed, Fault]:
+    """`-x` is `0 - x`, except that it keeps the zero of a float negative."""
+    value = try bind(operand, shape)
+    if not is_number(value.type):
+        return Result.Err(Fault.Type)
+    type = value.type
+    return Result.Ok(apply(type, Function.Negate, value))
+
+
+def bind_arithmetic(operator: Operator, sides: Pair, shape: Shape) -> Result[Typed, Fault]:
+    # Dates have their own rules, since the two sides differ.
+    if operator == Operator.Add or operator == Operator.Subtract:
+        if not is_null(sides.left):
+            left = try bind(sides.left, shape)
+            if left.type == Type.Date:
+                return bind_date_arithmetic(operator, left, sides.right, shape)
+    both = try bind_sides(sides, shape)
+    type = both.left.type
+    match operator:
+        case Operator.Divide:
+            if not is_number(type):
+                return Result.Err(Fault.Type)
+            floats = Sides(
+                left=try converted(both.left, Type.Float),
+                right=try converted(both.right, Type.Float),
+            )
+            return Result.Ok(Typed(type=Type.Float, form=Form.Arithmetic(operator, floats)))
+        case Operator.Remainder:
+            if type != Type.Int:
+                return Result.Err(Fault.Type)
+        case Operator.Add:
+            if type != Type.Str and not is_number(type):
+                return Result.Err(Fault.Type)
+        case Operator.Subtract:
+            # Here a date can only stand after a `null`.
+            if type == Type.Date:
+                return Result.Ok(Typed(type=Type.Int, form=Form.Arithmetic(operator, both)))
+            if not is_number(type):
+                return Result.Err(Fault.Type)
+        case Operator.Multiply:
+            if not is_number(type):
+                return Result.Err(Fault.Type)
+    return Result.Ok(Typed(type=type, form=Form.Arithmetic(operator, both)))
+
+
+def bind_date_arithmetic(
+    operator: Operator, left: own Typed, right: Expr, shape: Shape
+) -> Result[Typed, Fault]:
+    """A date with days added or taken away, or the days between two dates."""
+    if is_null(right):
+        mut operand = Type.Int
+        mut type = Type.Date
+        if operator == Operator.Subtract:
+            operand = Type.Date
+            type = Type.Int
+        both = Sides(left=left, right=null_of(operand))
+        return Result.Ok(Typed(type=type, form=Form.Arithmetic(operator, both)))
+    value = try bind(right, shape)
+    mut type = Type.Date
+    if value.type == Type.Date and operator == Operator.Subtract:
+        type = Type.Int
+    elif value.type != Type.Int:
+        return Result.Err(Fault.Type)
+    return Result.Ok(
+        Typed(type=type, form=Form.Arithmetic(operator, Sides(left=left, right=value)))
+    )
+
+
+def bind_between(interval: Interval, shape: Shape) -> Result[Typed, Fault]:
+    mut common: Type | None = None
+    common = try widened(common, interval.operand, shape)
+    common = try widened(common, interval.low, shape)
+    common = try widened(common, interval.high, shape)
+    type = common
+    if type is None:
+        return Result.Err(Fault.Type)
+    bounds = Bounds(
+        operand=try bind_to(interval.operand, type, shape),
+        low=try bind_to(interval.low, type, shape),
+        high=try bind_to(interval.high, type, shape),
+    )
+    return Result.Ok(Typed(type=Type.Bool, form=Form.Between(bounds)))
+
+
+def widened(known: Type | None, expression: Expr, shape: Shape) -> Result[Type | None, Fault]:
+    """The common type of what came before and one more expression."""
+    if is_null(expression):
+        return Result.Ok(known)
+    type = (try bind(expression, shape)).type
+    if known is None:
+        return Result.Ok(type)
+    wider = common_type(known, type)
+    if wider is None:
+        return Result.Err(Fault.Type)
+    return Result.Ok(wider)
+
+
+def bind_to(expression: Expr, type: Type, shape: Shape) -> Result[Typed, Fault]:
+    """The expression converted to a type that is known to fit it."""
+    if is_null(expression):
+        return Result.Ok(null_of(type))
+    return converted(try bind(expression, shape), type)
+
+
+def bind_membership(test: Membership, shape: Shape) -> Result[Typed, Fault]:
+    """`x in (...)`. The values are converted now, once."""
+    mut common: Type | None = None
+    common = try widened(common, test.operand, shape)
+    for choice in test.choices:
+        type = choice.type
+        if type is None:
+            return Result.Err(Fault.Type)
+        known = common
+        if known is None:
+            common = type
+        else:
+            wider = common_type(known, type)
+            if wider is None:
+                return Result.Err(Fault.Type)
+            common = wider
+    type = common
+    if type is None:
+        return Result.Err(Fault.Type)
+    operand = try bind_to(test.operand, type, shape)
+    mut values: list[Cell] = []
+    for choice in test.choices:
+        values.append(try choice_as(choice, type))
+    return Result.Ok(
+        Typed(type=Type.Bool, form=Form.In(Choices(operand=operand, values=values)))
+    )
+
+
+def choice_as(choice: Literal, type: Type) -> Result[Cell, Fault]:
+    """A listed value as a value of `type`."""
+    match choice.cell:
+        case Cell.Whole(value):
+            if choice.type == type:
+                return Result.Ok(Cell.Whole(value))
+            if type == Type.Dec:
+                return Result.Ok(Cell.Whole(try amounts.to_hundredths(value)))
+            if choice.type == Type.Dec:
+                return Result.Ok(Cell.Real(value.to_float() / 100.0))
+            return Result.Ok(Cell.Real(value.to_float()))
+        case _:
+            return Result.Ok(copied_cell(choice.cell))
+
+
+# Calls.
+
+
+def bind_call(call: Call, shape: Shape) -> Result[Typed, Fault]:
+    count = len(call.arguments)
+    match call.name:
+        case "if":
+            if count != 3:
+                return Result.Err(Fault.Type)
+            condition = try bind_as(call.arguments[0], Type.Bool, shape)
+            mut common: Type | None = None
+            common = try widened(common, call.arguments[1], shape)
+            common = try widened(common, call.arguments[2], shape)
+            type = common
+            if type is None:
+                return Result.Err(Fault.Type)
+            choice = Choice(
+                condition=condition,
+                first=try bind_to(call.arguments[1], type, shape),
+                second=try bind_to(call.arguments[2], type, shape),
+            )
+            return Result.Ok(Typed(type=type, form=Form.If(choice)))
+        case "coalesce":
+            if count < 2:
+                return Result.Err(Fault.Type)
+            values = try bind_together(call.arguments, shape)
+            type = values[0].type
+            return Result.Ok(Typed(type=type, form=Form.Coalesce(values)))
+        case "least" | "greatest":
+            if count != 2:
+                return Result.Err(Fault.Type)
+            values = try bind_together(call.arguments, shape)
+            type = values[0].type
+            mut function = Function.Least
+            if call.name == "greatest":
+                function = Function.Greatest
+            return Result.Ok(Typed(type=type, form=Form.Function(function, values)))
+        case "text":
+            if count != 1:
+                return Result.Err(Fault.Type)
+            value = try bind(call.arguments[0], shape)
+            return Result.Ok(apply(Type.Str, Function.ToText, value))
+        case "int" | "dec" | "float" | "abs" | "sqrt":
+            if count != 1:
+                return Result.Err(Fault.Type)
+            return bind_number_call(call.name, try bind(call.arguments[0], shape))
+        case _:
+            return bind_plain_call(call, shape)
+
+
+def bind_number_call(name: str, value: own Typed) -> Result[Typed, Fault]:
+    """The functions of one number, whose type may differ."""
+    if not is_number(value.type):
+        return Result.Err(Fault.Type)
+    type = value.type
+    match name:
+        case "int":
+            if type == Type.Int:
+                return Result.Ok(value)
+            return Result.Ok(apply(Type.Int, Function.ToInt, value))
+        case "dec":
+            return converted(value, Type.Dec)
+        case "float":
+            return converted(value, Type.Float)
+        case "abs":
+            return Result.Ok(apply(type, Function.Abs, value))
+        case _:
+            root = try converted(value, Type.Float)
+            return Result.Ok(apply(Type.Float, Function.Sqrt, root))
+
+
+class Signature:
+    """A function whose arguments have fixed types."""
+    function: Function
+    arguments: list[Type]
+    result: Type
+
+
+def signature(name: str) -> Signature | None:
+    return match name:
+        case "year": of_date(Function.Year, Type.Int)
+        case "month": of_date(Function.Month, Type.Int)
+        case "day": of_date(Function.Day, Type.Int)
+        case "weekday": of_date(Function.Weekday, Type.Int)
+        case "month_start": of_date(Function.MonthStart, Type.Date)
+        case "length": of_texts(Function.Length, 1, Type.Int)
+        case "lower": of_texts(Function.Lower, 1, Type.Str)
+        case "upper": of_texts(Function.Upper, 1, Type.Str)
+        case "contains": of_texts(Function.Contains, 2, Type.Bool)
+        case "starts_with": of_texts(Function.StartsWith, 2, Type.Bool)
+        case "ends_with": of_texts(Function.EndsWith, 2, Type.Bool)
+        case "replace": of_texts(Function.Replace, 3, Type.Str)
+        case "substr": Signature(
+            function=Function.Substr,
+            arguments=[Type.Str, Type.Int, Type.Int],
+            result=Type.Str,
+        )
+        case _: None
+
+
+def of_date(function: Function, result: Type) -> Signature:
+    return Signature(function=function, arguments=[Type.Date], result=result)
+
+
+def of_texts(function: Function, count: int64, result: Type) -> Signature:
+    requires count >= 0
+    return Signature(function=function, arguments=[Type.Str] * count, result=result)
+
+
+def bind_plain_call(call: Call, shape: Shape) -> Result[Typed, Fault]:
+    known = signature(call.name)
+    if known is None:
+        return Result.Err(Fault.NoFunction)
+    if len(call.arguments) != len(known.arguments):
+        return Result.Err(Fault.Type)
+    mut arguments: list[Typed] = []
+    for i in range(len(call.arguments)):
+        arguments.append(try bind_as(call.arguments[i], known.arguments[i], shape))
+    return Result.Ok(
+        Typed(type=known.result, form=Form.Function(known.function, arguments))
+    )
+
+
+# Aggregates and window functions, which stand alone after their `=`.
+
+
+def is_scalar(name: str) -> bool:
+    """Whether a function gives a value for each row by itself."""
+    return match name:
+        case "if" | "coalesce" | "least" | "greatest" | "text": true
+        case "int" | "dec" | "float" | "abs" | "sqrt": true
+        case _: signature(name) is not None
+
+
+public def bind_aggregate(definition: Named, shape: Shape) -> Result[Aggregate, Fault]:
+    match definition.value:
+        case Expr.Call(call):
+            return bind_aggregate_call(definition.name, call, shape)
+        case _:
+            return Result.Err(Fault.Type)
+
+
+def bind_aggregate_call(name: str, call: Call, shape: Shape) -> Result[Aggregate, Fault]:
+    count = len(call.arguments)
+    if call.name == "count" and count == 0:
+        return Result.Ok(
+            Aggregate(name=name.clone(), summary=Summary.Rows, operand=None, type=Type.Int)
+        )
+    known: Summary | None = match call.name:
+        case "count": Summary.Count
+        case "distinct": Summary.Distinct
+        case "sum": Summary.Sum
+        case "avg": Summary.Average
+        case "min": Summary.Least
+        case "max": Summary.Greatest
+        case "first": Summary.First
+        case "last": Summary.Last
+        case _: None
+    if known is None:
+        return Result.Err(misplaced(call.name))
+    if count != 1:
+        return Result.Err(Fault.Type)
+    operand = try bind(call.arguments[0], shape)
+    mut type = operand.type
+    match known:
+        case Summary.Count | Summary.Distinct | Summary.Rows:
+            type = Type.Int
+        case Summary.Sum:
+            if not is_number(type):
+                return Result.Err(Fault.Type)
+        case Summary.Average:
+            if not is_number(type):
+                return Result.Err(Fault.Type)
+            type = Type.Float
+        case Summary.Least | Summary.Greatest:
+            if type == Type.Bool:
+                return Result.Err(Fault.Type)
+        case Summary.First | Summary.Last:
+            pass
+    return Result.Ok(
+        Aggregate(name=name.clone(), summary=known, operand=operand, type=type)
+    )
+
+
+def misplaced(name: str) -> Fault:
+    """The error for a function that is not of the kind its place needs."""
+    if is_scalar(name):
+        return Fault.Type
+    return Fault.NoFunction
+
+
+public def bind_window(definition: Named, shape: Shape) -> Result[WindowColumn, Fault]:
+    match definition.value:
+        case Expr.Call(call):
+            return bind_window_call(definition.name, call, shape)
+        case _:
+            return Result.Err(Fault.Type)
+
+
+def bind_window_call(name: str, call: Call, shape: Shape) -> Result[WindowColumn, Fault]:
+    count = len(call.arguments)
+    known: Motion | None = match call.name:
+        case "row_number": Motion.RowNumber
+        case "rank": Motion.Rank
+        case "running_sum": Motion.RunningSum
+        case "lag" | "lead": Motion.Shift
+        case "total": Motion.Total
+        case _: None
+    if known is None:
+        return Result.Err(misplaced(call.name))
+    if known == Motion.RowNumber or known == Motion.Rank:
+        if count != 0:
+            return Result.Err(Fault.Type)
+        return Result.Ok(
+            WindowColumn(name=name.clone(), motion=known, operand=None, shift=0, type=Type.Int)
+        )
+    mut shift = 0
+    if known == Motion.Shift:
+        if count != 2:
+            return Result.Err(Fault.Type)
+        distance = distance_of(call.arguments[1])
+        if distance is None:
+            return Result.Err(Fault.Type)
+        shift = distance
+        if call.name == "lag":
+            shift = -distance
+    elif count != 1:
+        return Result.Err(Fault.Type)
+    operand = try bind(call.arguments[0], shape)
+    type = operand.type
+    if known != Motion.Shift and not is_number(type):
+        return Result.Err(Fault.Type)
+    return Result.Ok(
+        WindowColumn(name=name.clone(), motion=known, operand=operand, shift=shift, type=type)
+    )
+
+
+def distance_of(expression: Expr) -> int64 | None:
+    """The `n` of `lag` and `lead`, which must be written as a number."""
+    ensures result is None or result >= 0
+    match expression:
+        case Expr.Constant(literal):
+            if literal.type != Type.Int:
+                return None
+            match literal.cell:
+                case Cell.Whole(value):
+                    if value < 0:
+                        return None
+                    return value
+                case _:
+                    return None
+        case _:
+            return None

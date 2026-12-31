@@ -1,0 +1,139 @@
+# Numbers the different values of columns, so that rows are grouped, joined
+# and made distinct by one integer a row, SPEC.md section 6.
+from columns import Cells
+from columns import Column
+
+
+public class Groups:
+    """Each row's group. The groups are numbered from 0 in the order in which
+    their first rows appear."""
+    public codes: list[int64]
+    # The first row of each group.
+    public firsts: list[int64]
+
+    public def count(self) -> int64:
+        ensures result == len(self.firsts)
+        return len(self.firsts)
+
+
+class Numbering:
+    """Gives numbers to values as they appear. Null is a value of its own."""
+    codes: list[int64]
+    firsts: list[int64]
+    # The number of null, or -1 before the first one.
+    missing: int64
+
+    def add_new(mut self):
+        """The next row starts a group."""
+        self.firsts.append(len(self.codes))
+        self.codes.append(len(self.firsts) - 1)
+
+    def add_null(mut self):
+        if self.missing < 0:
+            self.missing = len(self.firsts)
+            self.add_new()
+        else:
+            self.codes.append(self.missing)
+
+
+def numbering(size: int64) -> Numbering:
+    return Numbering(codes=list[int64].with_capacity(size), firsts=[], missing=-1)
+
+
+public def single_group(size: int64) -> Groups:
+    """One group with every row. It is there without rows too."""
+    requires size >= 0
+    return Groups(codes=[0] * size, firsts=[0])
+
+
+public def group_column(column: Column) -> Groups:
+    """Groups the rows by the value of one column."""
+    return match column.cells:
+        case Cells.Whole(values): group_whole(values, column.present)
+        case Cells.Real(values): group_real(values, column.present)
+        case Cells.Flags(values): group_flags(values, column.present)
+        case Cells.Texts(values): group_texts(values, column.present)
+
+
+def group_whole(values: list[int64], present: list[bool]) -> Groups:
+    requires len(values) == len(present)
+    mut found = numbering(len(values))
+    mut known = dict[int64, int64]()
+    for i in range(len(values)):
+        if not present[i]:
+            found.add_null()
+            continue
+        match known.get(values[i]):
+            case Lookup.Found(code):
+                found.codes.append(code)
+            case Lookup.Missing:
+                known[values[i]] = len(found.firsts)
+                found.add_new()
+    return Groups(codes=found.codes, firsts=found.firsts)
+
+
+def group_texts(values: list[str], present: list[bool]) -> Groups:
+    requires len(values) == len(present)
+    mut found = numbering(len(values))
+    mut known = dict[str, int64]()
+    for i in range(len(values)):
+        if not present[i]:
+            found.add_null()
+            continue
+        match known.get(values[i]):
+            case Lookup.Found(code):
+                found.codes.append(code)
+            case Lookup.Missing:
+                known[values[i].clone()] = len(found.firsts)
+                found.add_new()
+    return Groups(codes=found.codes, firsts=found.firsts)
+
+
+def group_flags(values: list[bool], present: list[bool]) -> Groups:
+    requires len(values) == len(present)
+    mut whole = list[int64].with_capacity(len(values))
+    for value in values:
+        if value:
+            whole.append(1)
+        else:
+            whole.append(0)
+    return group_whole(whole, present)
+
+
+def group_real(values: list[float64], present: list[bool]) -> Groups:
+    """Floats are not dictionary keys, so equal ones are found by sorting."""
+    requires len(values) == len(present)
+    keys = values.copy()
+    mut order = [row for row in range(len(values))]
+    order.sort(key=lambda row: keys[row])
+    # Each row's place among the different values, from the smallest up.
+    mut ranks = [0] * len(values)
+    mut rank = 0
+    for i in range(1, len(order)):
+        if values[order[i]] != values[order[i - 1]]:
+            rank += 1
+        ranks[order[i]] = rank
+    return group_whole(ranks, present)
+
+
+public def combine(left: Groups, right: Groups) -> Groups:
+    """Groups the rows that are together in both."""
+    requires len(left.codes) == len(right.codes)
+    # Both counts are at most the number of rows, so the product fits.
+    width = right.count()
+    mut pairs = list[int64].with_capacity(len(left.codes))
+    for i in range(len(left.codes)):
+        pairs.append(left.codes[i] * width + right.codes[i])
+    return group_whole(pairs, [true] * len(pairs))
+
+
+public def group_rows(columns: list[Column], keys: list[int64], rows: int64) -> Groups:
+    """Groups the rows by the columns at the positions `keys`. Without keys
+    all rows are together."""
+    requires rows >= 0
+    if keys.is_empty():
+        return single_group(rows)
+    mut found = group_column(columns[keys[0]])
+    for i in range(1, len(keys)):
+        found = combine(found, group_column(columns[keys[i]]))
+    return found

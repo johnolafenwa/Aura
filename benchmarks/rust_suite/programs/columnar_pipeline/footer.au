@@ -1,0 +1,207 @@
+# What a columnar file says about its columns and chunks, SPEC.md section 4.
+import binary
+from binary import Cursor
+from columns import Type
+from faults import Fault
+
+public OPENING: str = "ACOLFMT1"
+public CLOSING: str = "ACOLEND1"
+# The bytes at the end of a file that are not the footer: its length, its
+# checksum and the closing magic text.
+public TAIL: int64 = 16
+# How much of the smallest and the largest text a chunk entry holds.
+public TEXT_LIMIT: int64 = 16
+
+
+public enum Limits:
+    """What is known about the values of a chunk."""
+    # There are no values, or they are of type `bool`.
+    None
+    Whole(low: int64, high: int64)
+    # The start of each text, and whether the high one was cut.
+    Text(low: list[uint8], high: list[uint8], is_cut: bool)
+
+
+public class Chunk:
+    """Where the values of one column of one group are."""
+    public offset: int64
+    public stored: int64
+    public size: int64
+    public encoding: int64
+    public is_compressed: bool
+    public nulls: int64
+    public checksum: int64
+    public limits: Limits
+
+
+public class RowGroup:
+    public rows: int64
+    # One for each column.
+    public chunks: list[Chunk]
+
+
+public class Footer:
+    public names: list[str]
+    public types: list[Type]
+    public groups: list[RowGroup]
+
+    public def rows(self) -> int64:
+        mut total = 0
+        for group in self.groups:
+            total += group.rows
+        return total
+
+
+def type_code(type: Type) -> int64:
+    ensures 1 <= result and result <= 6
+    return match type:
+        case Type.Int: 1
+        case Type.Dec: 2
+        case Type.Date: 3
+        case Type.Bool: 4
+        case Type.Str: 5
+        # Never written, since a float cannot be stored.
+        case Type.Float: 6
+
+
+def type_of(code: int64) -> Type | None:
+    return match code:
+        case 1: Type.Int
+        case 2: Type.Dec
+        case 3: Type.Date
+        case 4: Type.Bool
+        case 5: Type.Str
+        case _: None
+
+
+# Writing.
+
+
+def append_bytes(data: mut list[uint8], value: list[uint8]):
+    """A length and that many bytes."""
+    binary.append_varint(data, len(value) as uint64)
+    data.extend(value.copy())
+
+
+public def encode(footer: Footer) -> list[uint8]:
+    requires len(footer.names) <= 65535 and len(footer.types) == len(footer.names)
+    mut data: list[uint8] = []
+    binary.append_u16(data, len(footer.names))
+    for i in range(len(footer.names)):
+        append_bytes(data, footer.names[i].to_bytes())
+        data.append(type_code(footer.types[i]) as uint8)
+    binary.append_u32(data, len(footer.groups))
+    # As two `for` loops over the lists, 0.19.0 builds this into wrong code.
+    for i in range(len(footer.groups)):
+        view group = footer.groups[i]
+        binary.append_u32(data, group.rows)
+        for chunk in group.chunks:
+            append_chunk(data, chunk)
+    return data
+
+
+def append_chunk(data: mut list[uint8], chunk: Chunk):
+    binary.append_i64(data, chunk.offset)
+    binary.append_u32(data, chunk.stored)
+    binary.append_u32(data, chunk.size)
+    data.append(chunk.encoding as uint8)
+    if chunk.is_compressed:
+        data.append(1)
+    else:
+        data.append(0)
+    binary.append_u32(data, chunk.nulls)
+    binary.append_u32(data, chunk.checksum)
+    match chunk.limits:
+        case Limits.None:
+            pass
+        case Limits.Whole(low, high):
+            binary.append_i64(data, low)
+            binary.append_i64(data, high)
+        case Limits.Text(low, high, is_cut):
+            append_bytes(data, low)
+            append_bytes(data, high)
+            if is_cut:
+                data.append(1)
+            else:
+                data.append(0)
+
+
+# Reading.
+
+
+public def decode(data: own list[uint8], end: int64) -> Result[Footer, Fault]:
+    """The footer of a file whose chunks end at `end`."""
+    mut cursor = Cursor(data=data, at=0)
+    count = try cursor.u16()
+    mut names: list[str] = []
+    mut types: list[Type] = []
+    for _ in range(count):
+        size = try cursor.size()
+        match own str.from_bytes(try cursor.take(size)):
+            case Result.Ok(name):
+                names.append(name)
+            case Result.Err(_):
+                return Result.Err(Fault.Corrupt)
+        type = type_of(try cursor.byte())
+        if type is None:
+            return Result.Err(Fault.Corrupt)
+        types.append(type)
+    mut groups: list[RowGroup] = []
+    for _ in range(try cursor.u32()):
+        rows = try cursor.u32()
+        mut chunks: list[Chunk] = []
+        for type in types:
+            chunk = try read_chunk(cursor, type, rows)
+            if chunk.offset < 8 or chunk.offset > end or chunk.stored > end - chunk.offset:
+                return Result.Err(Fault.Corrupt)
+            chunks.append(chunk)
+        groups.append(RowGroup(rows=rows, chunks=chunks))
+    if cursor.left() != 0:
+        return Result.Err(Fault.Corrupt)
+    return Result.Ok(Footer(names=names, types=types, groups=groups))
+
+
+def read_flag(cursor: mut Cursor) -> Result[bool, Fault]:
+    code = try cursor.byte()
+    if code > 1:
+        return Result.Err(Fault.Corrupt)
+    return Result.Ok(code == 1)
+
+
+def read_chunk(cursor: mut Cursor, type: Type, rows: int64) -> Result[Chunk, Fault]:
+    offset = try cursor.i64()
+    stored = try cursor.u32()
+    size = try cursor.u32()
+    encoding = try cursor.byte()
+    is_compressed = try read_flag(cursor)
+    nulls = try cursor.u32()
+    checksum = try cursor.u32()
+    if nulls > rows:
+        return Result.Err(Fault.Corrupt)
+    mut limits = Limits.None
+    if nulls < rows:
+        match type:
+            case Type.Int | Type.Dec | Type.Date:
+                low = try cursor.i64()
+                high = try cursor.i64()
+                limits = Limits.Whole(low, high)
+            case Type.Str:
+                low_size = try cursor.size()
+                low = try cursor.take(low_size)
+                high_size = try cursor.size()
+                high = try cursor.take(high_size)
+                limits = Limits.Text(low, high, try read_flag(cursor))
+            case _:
+                pass
+    return Result.Ok(
+        Chunk(
+            offset=offset,
+            stored=stored,
+            size=size,
+            encoding=encoding,
+            is_compressed=is_compressed,
+            nulls=nulls,
+            checksum=checksum,
+            limits=limits,
+        )
+    )

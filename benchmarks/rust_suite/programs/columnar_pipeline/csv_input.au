@@ -1,0 +1,213 @@
+# Reads CSV files into typed columns, SPEC.md section 3.
+import amounts
+import dates
+import fs
+import store
+from columns import Cell
+from columns import Table
+from columns import Type
+from columns import empty_column
+from faults import Fault
+
+COMMA: uint8 = 44
+QUOTE: uint8 = 34
+NEWLINE: uint8 = 10
+RETURN: uint8 = 13
+
+
+public class Schema:
+    """What the columns of a CSV file are."""
+    public names: list[str]
+    public types: list[Type]
+    public required: list[bool]
+
+
+public class Loaded:
+    """The good records of a file, and how many were not good."""
+    public table: Table
+    public rejected: int64
+
+
+copy class Field:
+    """A field of the current record, as a range of the file's bytes. The
+    quotes around it are left out."""
+    start: int64
+    end: int64
+    is_quoted: bool
+    # Whether it holds a quote that is written twice.
+    has_pairs: bool
+
+
+copy class Ending:
+    """Where a record ends, and whether its quotes were right."""
+    next: int64
+    is_good: bool
+
+
+def line_end(data: list[uint8], at: int64) -> int64:
+    """The size of the line ending at a position, or 0. The end of the file
+    is not one."""
+    requires 0 <= at and at < len(data)
+    ensures 0 <= result and result <= 2
+    if data[at] == NEWLINE:
+        return 1
+    if data[at] == RETURN and at + 1 < len(data) and data[at + 1] == NEWLINE:
+        return 2
+    return 0
+
+
+def split_record(data: list[uint8], start: int64, fields: mut list[Field]) -> Ending:
+    """Finds the fields of the record that starts at `start`."""
+    requires 0 <= start and start < len(data)
+    fields.clear()
+    mut at = start
+    mut is_good = true
+    while true:
+        first = at
+        if at < len(data) and data[at] == QUOTE:
+            # Look for a quote that does not have another right after it.
+            at += 1
+            mut has_pairs = false
+            mut is_closed = false
+            while at < len(data) and not is_closed:
+                if data[at] != QUOTE:
+                    at += 1
+                elif at + 1 < len(data) and data[at + 1] == QUOTE:
+                    has_pairs = true
+                    at += 2
+                else:
+                    is_closed = true
+            fields.append(
+                Field(start=first + 1, end=at, is_quoted=true, has_pairs=has_pairs)
+            )
+            if not is_closed:
+                return Ending(next=len(data), is_good=false)
+            at += 1
+            if at < len(data) and data[at] != COMMA and line_end(data, at) == 0:
+                is_good = false
+        # The rest of the field, or all of one without quotes.
+        while at < len(data) and data[at] != COMMA and line_end(data, at) == 0:
+            at += 1
+        if first >= len(data) or data[first] != QUOTE:
+            fields.append(Field(start=first, end=at, is_quoted=false, has_pairs=false))
+        if at >= len(data):
+            return Ending(next=at, is_good=is_good)
+        if data[at] != COMMA:
+            return Ending(next=at + line_end(data, at), is_good=is_good)
+        at += 1
+
+
+def is_blank(fields: list[Field]) -> bool:
+    """Whether the record is an empty line."""
+    if len(fields) != 1:
+        return false
+    only = fields[0]
+    return only.start == only.end and not only.is_quoted
+
+
+def field_text(data: list[uint8], field: Field) -> str | None:
+    """The contents of a field."""
+    mut bytes = data[field.start:field.end]
+    if field.has_pairs:
+        bytes = without_pairs(bytes)
+    match own str.from_bytes(bytes):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            return None
+
+
+def without_pairs(bytes: list[uint8]) -> list[uint8]:
+    """One quote for every two."""
+    mut found = list[uint8].with_capacity(len(bytes))
+    mut skips = false
+    for byte in bytes:
+        if skips:
+            # The second quote of a pair.
+            skips = false
+            continue
+        skips = byte == QUOTE
+        found.append(byte)
+    return found
+
+
+def field_cell(data: list[uint8], field: Field, type: Type, required: bool) -> Cell | None:
+    """The value of a field, or None when it does not fit its column."""
+    requires 0 <= field.start and field.start <= field.end and field.end <= len(data)
+    if field.start == field.end and not field.is_quoted:
+        if required:
+            return None
+        return Cell.Null
+    match type:
+        case Type.Int:
+            return number_cell(amounts.parse_amount(data, field.start, field.end, 0))
+        case Type.Dec:
+            return number_cell(amounts.parse_amount(data, field.start, field.end, 2))
+        case Type.Date:
+            return number_cell(dates.parse(data, field.start, field.end))
+        case Type.Bool:
+            text = field_text(data, field)
+            if text == "true":
+                return Cell.Flag(true)
+            if text == "false":
+                return Cell.Flag(false)
+            return None
+        case Type.Str:
+            text = field_text(data, field)
+            if text is None:
+                return None
+            return Cell.Text(text)
+        case Type.Float:
+            return None
+
+
+def number_cell(number: int64 | None) -> Cell | None:
+    if number is None:
+        return None
+    return Cell.Whole(number)
+
+
+def read_cells(data: list[uint8], fields: list[Field], schema: Schema) -> list[Cell] | None:
+    """The values of a record, or None when it must be rejected."""
+    if len(fields) != len(schema.types):
+        return None
+    mut found = list[Cell].with_capacity(len(fields))
+    for i in range(len(fields)):
+        cell = field_cell(data, fields[i], schema.types[i], schema.required[i])
+        if cell is None:
+            return None
+        found.append(cell)
+    return found
+
+
+public def read_csv(path: str, schema: Schema) -> Result[Loaded, Fault]:
+    """Reads the records after the header."""
+    text = try store.stored(fs.read_to_string(path))
+    data = text.to_bytes()
+    mut columns = [empty_column(type) for type in schema.types]
+    mut fields: list[Field] = []
+    mut rows = 0
+    mut rejected = 0
+    mut has_header = false
+    mut at = 0
+    while at < len(data):
+        ending = split_record(data, at, fields)
+        at = ending.next
+        if is_blank(fields):
+            continue
+        if not has_header:
+            has_header = true
+            continue
+        mut cells: list[Cell] | None = None
+        if ending.is_good:
+            cells = read_cells(data, fields, schema)
+        if cells is None:
+            rejected += 1
+            continue
+        mut i = 0
+        for cell in own cells:
+            columns[i].append_cell(cell)
+            i += 1
+        rows += 1
+    table = Table(names=schema.names.copy(), columns=columns, rows=rows)
+    return Result.Ok(Loaded(table=table, rejected=rejected))

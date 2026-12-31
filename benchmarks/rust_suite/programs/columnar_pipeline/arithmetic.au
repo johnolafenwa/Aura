@@ -1,0 +1,334 @@
+# The operators on whole columns. A row where an operand is null gives null,
+# and its values are never used in a computation that can fail.
+import amounts
+import dates
+from columns import Cell
+from columns import Cells
+from columns import Column
+from columns import Type
+from faults import Fault
+from syntax import Operator
+from syntax import Relation
+
+
+public def both_present(left: list[bool], right: list[bool]) -> list[bool]:
+    requires len(left) == len(right)
+    return [left[i] and right[i] for i in range(len(left))]
+
+
+public def is_finite(value: float64) -> bool:
+    return value - value == 0.0
+
+
+# Arithmetic.
+
+
+public def calculate(
+    operator: Operator, type: Type, left: Column, right: Column
+) -> Result[Column, Fault]:
+    """One of `+ - * / %` with a result of `type`."""
+    mut present = both_present(left.present, right.present)
+    match left.cells:
+        case Cells.Whole(lefts):
+            match right.cells:
+                case Cells.Whole(rights):
+                    values = try calculate_whole(operator, type, lefts, rights, present)
+                    if operator == Operator.Remainder:
+                        present = without_zeros(present, rights)
+                    return Result.Ok(
+                        Column(type=type, present=present, cells=Cells.Whole(values))
+                    )
+                case _:
+                    return Result.Err(Fault.Type)
+        case Cells.Real(lefts):
+            match right.cells:
+                case Cells.Real(rights):
+                    if operator == Operator.Divide:
+                        for i in range(len(rights)):
+                            if rights[i] == 0.0:
+                                present[i] = false
+                    values = try calculate_real(operator, lefts, rights, present)
+                    return Result.Ok(
+                        Column(type=type, present=present, cells=Cells.Real(values))
+                    )
+                case _:
+                    return Result.Err(Fault.Type)
+        case Cells.Texts(lefts):
+            match right.cells:
+                case Cells.Texts(rights):
+                    values = joined(lefts, rights, present)
+                    return Result.Ok(
+                        Column(type=type, present=present, cells=Cells.Texts(values))
+                    )
+                case _:
+                    return Result.Err(Fault.Type)
+        case _:
+            return Result.Err(Fault.Type)
+
+
+def without_zeros(present: list[bool], divisors: list[int64]) -> list[bool]:
+    requires len(present) == len(divisors)
+    return [present[i] and divisors[i] != 0 for i in range(len(present))]
+
+
+def calculate_whole(
+    operator: Operator,
+    type: Type,
+    left: list[int64],
+    right: list[int64],
+    present: list[bool],
+) -> Result[list[int64], Fault]:
+    requires len(left) == len(right) and len(left) == len(present)
+    mut found = list[int64].with_capacity(len(left))
+    for i in range(len(left)):
+        if not present[i]:
+            found.append(0)
+            continue
+        found.append(try whole_step(operator, type, left[i], right[i]))
+    return Result.Ok(found)
+
+
+def whole_step(
+    operator: Operator, type: Type, left: int64, right: int64
+) -> Result[int64, Fault]:
+    """One operation on integers, hundredths or dates."""
+    match operator:
+        case Operator.Add:
+            return in_type(try amounts.add(left, right), type)
+        case Operator.Subtract:
+            return in_type(try amounts.subtract(left, right), type)
+        case Operator.Multiply:
+            if type == Type.Dec:
+                return amounts.multiply_hundredths(left, right)
+            return amounts.multiply(left, right)
+        case Operator.Remainder:
+            if right == 0:
+                return Result.Ok(0)
+            return Result.Ok(amounts.remainder(left, right))
+        case Operator.Divide:
+            # Both sides of a division are floats.
+            return Result.Err(Fault.Type)
+
+
+def in_type(value: int64, type: Type) -> Result[int64, Fault]:
+    """A sum, which must be a day of the calendar when it is a date."""
+    if type == Type.Date and not dates.in_range(value):
+        return Result.Err(Fault.Overflow)
+    return Result.Ok(value)
+
+
+def calculate_real(
+    operator: Operator, left: list[float64], right: list[float64], present: list[bool]
+) -> Result[list[float64], Fault]:
+    requires len(left) == len(right) and len(left) == len(present)
+    mut found = list[float64].with_capacity(len(left))
+    for i in range(len(left)):
+        if not present[i]:
+            found.append(0.0)
+            continue
+        value = match operator:
+            case Operator.Add: left[i] + right[i]
+            case Operator.Subtract: left[i] - right[i]
+            case Operator.Multiply: left[i] * right[i]
+            case Operator.Divide: left[i] / right[i]
+            case Operator.Remainder: 0.0
+        if not is_finite(value):
+            return Result.Err(Fault.Overflow)
+        found.append(value)
+    return Result.Ok(found)
+
+
+def joined(left: list[str], right: list[str], present: list[bool]) -> list[str]:
+    requires len(left) == len(right) and len(left) == len(present)
+    mut found = list[str].with_capacity(len(left))
+    for i in range(len(left)):
+        if present[i]:
+            found.append(left[i] + right[i])
+        else:
+            found.append("")
+    return found
+
+
+# Comparisons.
+
+
+public def compare(relation: Relation, left: Column, right: Column) -> Column:
+    """A relation between columns of one type."""
+    return Column(
+        type=Type.Bool,
+        present=both_present(left.present, right.present),
+        cells=Cells.Flags(compared(relation, left.cells, right.cells)),
+    )
+
+
+def compared(relation: Relation, left: Cells, right: Cells) -> list[bool]:
+    signs = signs_of(left, right)
+    return match relation:
+        case Relation.Equal: [sign == 0 for sign in signs]
+        case Relation.Unequal: [sign != 0 for sign in signs]
+        case Relation.Less: [sign < 0 for sign in signs]
+        case Relation.LessEqual: [sign <= 0 for sign in signs]
+        case Relation.Greater: [sign > 0 for sign in signs]
+        case Relation.GreaterEqual: [sign >= 0 for sign in signs]
+
+
+public def signs_of(left: Cells, right: Cells) -> list[int64]:
+    """For each row, -1 when the left value is smaller, 0 when the two are
+    equal and 1 when the left one is larger. Nulls count as their blanks."""
+    match left:
+        case Cells.Whole(lefts):
+            match right:
+                case Cells.Whole(rights):
+                    return whole_signs(lefts, rights)
+                case _:
+                    return []
+        case Cells.Real(lefts):
+            match right:
+                case Cells.Real(rights):
+                    return real_signs(lefts, rights)
+                case _:
+                    return []
+        case Cells.Texts(lefts):
+            match right:
+                case Cells.Texts(rights):
+                    return text_signs(lefts, rights)
+                case _:
+                    return []
+        case Cells.Flags(lefts):
+            match right:
+                case Cells.Flags(rights):
+                    return whole_signs(ranks(lefts), ranks(rights))
+                case _:
+                    return []
+
+
+def sign(is_less: bool, is_greater: bool) -> int64:
+    ensures -1 <= result and result <= 1
+    if is_less:
+        return -1
+    if is_greater:
+        return 1
+    return 0
+
+
+def whole_signs(left: list[int64], right: list[int64]) -> list[int64]:
+    requires len(left) == len(right)
+    mut found = list[int64].with_capacity(len(left))
+    for i in range(len(left)):
+        found.append(sign(left[i] < right[i], left[i] > right[i]))
+    return found
+
+
+def real_signs(left: list[float64], right: list[float64]) -> list[int64]:
+    requires len(left) == len(right)
+    mut found = list[int64].with_capacity(len(left))
+    for i in range(len(left)):
+        found.append(sign(left[i] < right[i], left[i] > right[i]))
+    return found
+
+
+def text_signs(left: list[str], right: list[str]) -> list[int64]:
+    requires len(left) == len(right)
+    mut found = list[int64].with_capacity(len(left))
+    for i in range(len(left)):
+        found.append(sign(left[i] < right[i], left[i] > right[i]))
+    return found
+
+
+def ranks(flags: list[bool]) -> list[int64]:
+    """0 for false and 1 for true, which gives them their order."""
+    mut found = list[int64].with_capacity(len(flags))
+    for flag in flags:
+        if flag:
+            found.append(1)
+        else:
+            found.append(0)
+    return found
+
+
+public def between(operand: Column, low: Column, high: Column) -> Column:
+    """`operand between low and high`, null when any of them is."""
+    above = compare(Relation.GreaterEqual, operand, low)
+    below = compare(Relation.LessEqual, operand, high)
+    mut values: list[bool] = []
+    match above.cells:
+        case Cells.Flags(lefts):
+            match below.cells:
+                case Cells.Flags(rights):
+                    values = both_present(lefts, rights)
+                case _:
+                    pass
+        case _:
+            pass
+    return Column(
+        type=Type.Bool,
+        present=both_present(above.present, below.present),
+        cells=Cells.Flags(values),
+    )
+
+
+public def member(operand: Column, choices: list[Cell]) -> Column:
+    """`operand in (choices)`."""
+    values = match operand.cells:
+        case Cells.Whole(values): whole_members(values, choices)
+        case Cells.Real(values): real_members(values, choices)
+        case Cells.Flags(values): flag_members(values, choices)
+        case Cells.Texts(values): text_members(values, choices)
+    return Column(
+        type=Type.Bool, present=operand.present.copy(), cells=Cells.Flags(values)
+    )
+
+
+def whole_members(values: list[int64], choices: list[Cell]) -> list[bool]:
+    mut known = set[int64]()
+    for choice in choices:
+        match choice:
+            case Cell.Whole(value):
+                known.add(value)
+            case _:
+                pass
+    return [value in known for value in values]
+
+
+def real_members(values: list[float64], choices: list[Cell]) -> list[bool]:
+    mut known: list[float64] = []
+    for choice in choices:
+        match choice:
+            case Cell.Real(value):
+                known.append(value)
+            case _:
+                pass
+    mut found = list[bool].with_capacity(len(values))
+    for value in values:
+        mut is_listed = false
+        for other in known:
+            if other == value:
+                is_listed = true
+        found.append(is_listed)
+    return found
+
+
+def flag_members(values: list[bool], choices: list[Cell]) -> list[bool]:
+    mut has_true = false
+    mut has_false = false
+    for choice in choices:
+        match choice:
+            case Cell.Flag(value):
+                if value:
+                    has_true = true
+                else:
+                    has_false = true
+            case _:
+                pass
+    return [(value and has_true) or (not value and has_false) for value in values]
+
+
+def text_members(values: list[str], choices: list[Cell]) -> list[bool]:
+    mut known = set[str]()
+    for choice in choices:
+        match choice:
+            case Cell.Text(value):
+                known.add(value.clone())
+            case _:
+                pass
+    return [value in known for value in values]

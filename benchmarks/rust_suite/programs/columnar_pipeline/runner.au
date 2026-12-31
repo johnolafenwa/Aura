@@ -1,0 +1,230 @@
+# Runs a plan: loads the source, then takes the rows through the steps.
+import aggregates
+import evaluate
+import fs
+import groups
+import joining
+import pruning
+import sorting
+import store
+import windows
+from catalog import Catalog
+from catalog import Source
+from columns import Column
+from columns import Table
+from columns import empty_column
+from faults import Fault
+from plan import Definition
+from plan import GroupStep
+from plan import JoinStep
+from plan import Plan
+from plan import SelectStep
+from plan import Step
+from plan import WindowStep
+from store import Stored
+from syntax import JoinKind
+from syntax import Pipeline
+from typed import Aggregate
+
+
+public class Counters:
+    """What pipelines have read from opened files since the program started."""
+    public groups_read: int64
+    public groups_skipped: int64
+    public chunks_read: int64
+
+
+public def run(
+    pipeline: Pipeline, plan: Plan, catalog: Catalog, counters: mut Counters
+) -> Result[Table, Fault]:
+    """The rows that the pipeline gives."""
+    mut table = try load_first(pipeline, catalog.sources[plan.source], counters)
+    for step in plan.steps:
+        table = try run_step(step, table, catalog, counters)
+    return Result.Ok(table)
+
+
+# Loading.
+
+
+def load_first(
+    pipeline: Pipeline, source: Source, counters: mut Counters
+) -> Result[Table, Fault]:
+    """The rows and columns of the source that the pipeline needs."""
+    match source:
+        case Source.Memory(table):
+            return Result.Ok(table.copied())
+        case Source.File(stored):
+            wanted = pruning.wanted_groups(pipeline.stages, stored.footer)
+            needed = pruning.needed_columns(pipeline.stages, stored.footer)
+            return load(stored, wanted, needed, counters)
+
+
+public def load_all(stored: Stored, counters: mut Counters) -> Result[Table, Fault]:
+    wanted = [true] * len(stored.footer.groups)
+    needed = [true] * len(stored.footer.names)
+    return load(stored, wanted, needed, counters)
+
+
+def load(
+    stored: Stored, wanted: list[bool], needed: list[bool], counters: mut Counters
+) -> Result[Table, Fault]:
+    """Reads some groups of some columns. The other columns stay empty."""
+    mut columns = [empty_column(type) for type in stored.footer.types]
+    mut rows = 0
+    with file = try store.stored(fs.open(stored.path)):
+        for i in range(len(wanted)):
+            if not wanted[i]:
+                counters.groups_skipped += 1
+                continue
+            counters.groups_read += 1
+            view group = stored.footer.groups[i]
+            for k in range(len(needed)):
+                if not needed[k]:
+                    continue
+                type = stored.footer.types[k]
+                part = try store.read_column(file, group.chunks[k], type, group.rows)
+                counters.chunks_read += 1
+                columns[k].append(part)
+            rows += group.rows
+    return Result.Ok(Table(names=stored.footer.names.copy(), columns=columns, rows=rows))
+
+
+# Steps.
+
+
+def run_step(
+    step: Step, table: own Table, catalog: Catalog, counters: mut Counters
+) -> Result[Table, Fault]:
+    match step:
+        case Step.Where(condition):
+            all_rows = evaluate.all_rows(table.rows)
+            column = try evaluate.evaluate(condition, table.columns, all_rows)
+            return Result.Ok(table.take(evaluate.places_of(evaluate.flags(column))))
+        case Step.Select(select):
+            return run_select(select, table)
+        case Step.Derive(definitions):
+            return run_derive(definitions, table)
+        case Step.Join(join):
+            return run_join(join, table, catalog.sources[join.source], counters)
+        case Step.Group(group):
+            return run_group(group, table)
+        case Step.Sort(keys):
+            return Result.Ok(table.take(sorting.sorted_rows(table.columns, keys, table.rows)))
+        case Step.Limit(count, offset):
+            start = min(offset, table.rows)
+            end = start + min(count, table.rows - start)
+            return Result.Ok(table.take([row for row in range(start, end)]))
+        case Step.Distinct(positions):
+            found = groups.group_rows(table.columns, positions, table.rows)
+            return Result.Ok(table.take(found.firsts))
+        case Step.Window(window):
+            return run_window(window, table)
+        case Step.Union(source):
+            return run_union(table, catalog.sources[source], counters)
+
+
+def run_select(step: SelectStep, table: Table) -> Result[Table, Fault]:
+    all_rows = evaluate.all_rows(table.rows)
+    mut columns: list[Column] = []
+    for value in step.values:
+        columns.append(try evaluate.evaluate(value, table.columns, all_rows))
+    return Result.Ok(Table(names=step.names.copy(), columns=columns, rows=table.rows))
+
+
+def place_column(table: mut Table, name: str, position: int64, column: own Column):
+    """Puts a column in the place of another, or after the last one."""
+    if position < len(table.columns):
+        table.columns[position] = column
+    else:
+        table.names.append(name.clone())
+        table.columns.append(column)
+
+
+def run_derive(definitions: list[Definition], source: own Table) -> Result[Table, Fault]:
+    mut table = source
+    all_rows = evaluate.all_rows(table.rows)
+    for definition in definitions:
+        column = try evaluate.evaluate(definition.value, table.columns, all_rows)
+        place_column(table, definition.name, definition.position, column)
+    return Result.Ok(table)
+
+
+def run_join(
+    step: JoinStep, left: Table, source: Source, counters: mut Counters
+) -> Result[Table, Fault]:
+    match source:
+        case Source.Memory(right):
+            return Result.Ok(join_tables(step, left, right))
+        case Source.File(stored):
+            right = try load_all(stored, counters)
+            return Result.Ok(join_tables(step, left, right))
+
+
+def join_tables(step: JoinStep, left: Table, right: Table) -> Table:
+    matches = joining.match_rows(step.kind, left, step.left_keys, right, step.right_keys)
+    mut joined = left.take(matches.left)
+    if step.kind == JoinKind.Inner or step.kind == JoinKind.Left:
+        for i in range(len(step.kept)):
+            joined.names.append(step.names[i].clone())
+            joined.columns.append(right.columns[step.kept[i]].take(matches.right))
+    return joined
+
+
+def run_group(step: GroupStep, table: Table) -> Result[Table, Fault]:
+    found = groups.group_rows(table.columns, step.keys, table.rows)
+    mut columns: list[Column] = []
+    for key in step.keys:
+        columns.append(table.columns[key].take(found.firsts))
+    for aggregate in step.aggregates:
+        columns.append(try run_aggregate(aggregate, table, found))
+    return Result.Ok(Table(names=step.names.copy(), columns=columns, rows=found.count()))
+
+
+def run_aggregate(
+    aggregate: Aggregate, table: Table, found: groups.Groups
+) -> Result[Column, Fault]:
+    view operand = aggregate.operand
+    if operand is None:
+        return Result.Ok(aggregates.count_rows(found))
+    values = try evaluate.evaluate(operand, table.columns, evaluate.all_rows(table.rows))
+    return aggregates.summarize(aggregate.summary, values, found)
+
+
+def run_window(step: WindowStep, source: own Table) -> Result[Table, Fault]:
+    mut table = source
+    frame = windows.make_frame(table.columns, step.by, step.order, table.rows)
+    all_rows = evaluate.all_rows(table.rows)
+    mut found: list[Column] = []
+    for column in step.columns:
+        view operand = column.operand
+        if operand is None:
+            found.append(windows.place_values(column.motion, frame))
+        else:
+            values = try evaluate.evaluate(operand, table.columns, all_rows)
+            found.append(try windows.move_values(column.motion, column.shift, values, frame))
+    mut i = 0
+    for column in own found:
+        place_column(table, step.columns[i].name, step.positions[i], column)
+        i += 1
+    return Result.Ok(table)
+
+
+def run_union(
+    top: own Table, source: Source, counters: mut Counters
+) -> Result[Table, Fault]:
+    match source:
+        case Source.Memory(below):
+            return Result.Ok(stacked(top, below))
+        case Source.File(stored):
+            below = try load_all(stored, counters)
+            return Result.Ok(stacked(top, below))
+
+
+def stacked(top: own Table, below: Table) -> Table:
+    """The rows of one table and then those of another."""
+    mut table = top
+    for i in range(len(table.columns)):
+        table.columns[i].append(below.columns[i])
+    table.rows += below.rows
+    return table

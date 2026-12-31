@@ -1,0 +1,300 @@
+# The functions that give a value for each row, SPEC.md section 5.
+import amounts
+import dates
+from arithmetic import both_present
+from arithmetic import signs_of
+from columns import Cells
+from columns import Column
+from columns import Type
+from columns import texts_of
+from faults import Fault
+from typed import Function
+
+# The first float64 above the 64-bit integers.
+BEYOND: float64 = 9223372036854775808.0
+
+
+public def call(
+    function: Function, type: Type, arguments: list[Column]
+) -> Result[Column, Fault]:
+    """A function of columns, with a result of `type`. The binder has checked
+    the number and the types of the arguments."""
+    requires len(arguments) > 0
+    match function:
+        case (
+            Function.Year
+            | Function.Month
+            | Function.Day
+            | Function.Weekday
+            | Function.MonthStart
+        ):
+            return Result.Ok(of_dates(function, type, arguments[0]))
+        case Function.Length | Function.Lower | Function.Upper:
+            return Result.Ok(of_text(function, type, arguments[0]))
+        case Function.Contains | Function.StartsWith | Function.EndsWith:
+            return Result.Ok(text_test(function, arguments[0], arguments[1]))
+        case Function.Substr:
+            return Result.Ok(substrings(arguments[0], arguments[1], arguments[2]))
+        case Function.Replace:
+            return Result.Ok(replacements(arguments[0], arguments[1], arguments[2]))
+        case Function.ToText:
+            value = arguments[0].copied()
+            cells = Cells.Texts(texts_of(value))
+            return Result.Ok(Column(type=type, present=value.present.copy(), cells=cells))
+        case (
+            Function.ToInt
+            | Function.ToDec
+            | Function.ToFloat
+            | Function.Negate
+            | Function.Abs
+        ):
+            return of_number(function, type, arguments[0])
+        case Function.Sqrt:
+            return Result.Ok(square_roots(arguments[0]))
+        case Function.Least:
+            return Result.Ok(extremes(arguments[0], arguments[1], true))
+        case Function.Greatest:
+            return Result.Ok(extremes(arguments[0], arguments[1], false))
+
+
+# Dates.
+
+
+def of_dates(function: Function, type: Type, column: Column) -> Column:
+    mut found = list[int64].with_capacity(column.size())
+    match column.cells:
+        case Cells.Whole(values):
+            for value in values:
+                found.append(date_part(function, value))
+        case _:
+            pass
+    return Column(type=type, present=column.present.copy(), cells=Cells.Whole(found))
+
+
+def date_part(function: Function, days: int64) -> int64:
+    return match function:
+        case Function.Year: dates.civil(days).year
+        case Function.Month: dates.civil(days).month
+        case Function.Day: dates.civil(days).day
+        case Function.Weekday: dates.weekday(days)
+        case _: dates.month_start(days)
+
+
+# Numbers.
+
+
+def of_number(function: Function, type: Type, column: Column) -> Result[Column, Fault]:
+    present = column.present.copy()
+    match column.cells:
+        case Cells.Whole(values):
+            if type == Type.Float:
+                floats = as_floats(values, column.type)
+                return Result.Ok(Column(type=type, present=present, cells=Cells.Real(floats)))
+            mut found = list[int64].with_capacity(len(values))
+            for i in range(len(values)):
+                if present[i]:
+                    found.append(try whole_number(function, values[i]))
+                else:
+                    found.append(0)
+            return Result.Ok(Column(type=type, present=present, cells=Cells.Whole(found)))
+        case Cells.Real(values):
+            if type == Type.Int:
+                found = try cut(values)
+                return Result.Ok(Column(type=type, present=present, cells=Cells.Whole(found)))
+            mut found = list[float64].with_capacity(len(values))
+            for value in values:
+                if function == Function.Negate or value < 0.0:
+                    found.append(-value)
+                elif value == 0.0:
+                    # This takes the sign off a negative zero.
+                    found.append(0.0)
+                else:
+                    found.append(value)
+            return Result.Ok(Column(type=type, present=present, cells=Cells.Real(found)))
+        case _:
+            return Result.Err(Fault.Type)
+
+
+def whole_number(function: Function, value: int64) -> Result[int64, Fault]:
+    """A function of an integer or a count of hundredths."""
+    match function:
+        case Function.ToInt:
+            return Result.Ok(amounts.whole_part(value))
+        case Function.ToDec:
+            return amounts.to_hundredths(value)
+        case Function.Negate:
+            return amounts.negate(value)
+        case _:
+            return amounts.magnitude(value)
+
+
+public def as_floats(values: list[int64], type: Type) -> list[float64]:
+    """Integers, or hundredths divided by 100, as floats."""
+    if type == Type.Dec:
+        return [value.to_float() / 100.0 for value in values]
+    return [value.to_float() for value in values]
+
+
+def cut(values: list[float64]) -> Result[list[int64], Fault]:
+    """Floats cut toward zero."""
+    mut found = list[int64].with_capacity(len(values))
+    for value in values:
+        if value >= BEYOND or value < -BEYOND:
+            return Result.Err(Fault.Overflow)
+        found.append(value as int64)
+    return Result.Ok(found)
+
+
+def square_roots(column: Column) -> Column:
+    mut present = column.present.copy()
+    mut found = list[float64].with_capacity(len(present))
+    match column.cells:
+        case Cells.Real(values):
+            for i in range(len(values)):
+                if values[i] < 0.0:
+                    present[i] = false
+                    found.append(0.0)
+                else:
+                    found.append(values[i].sqrt())
+        case _:
+            pass
+    return Column(type=Type.Float, present=present, cells=Cells.Real(found))
+
+
+def extremes(left: Column, right: Column, smaller: bool) -> Column:
+    """`least` or `greatest` of two columns of one type. The left one is kept
+    when they are equal."""
+    size = left.size()
+    signs = signs_of(left.cells, right.cells)
+    mut order = list[int64].with_capacity(size)
+    for i in range(size):
+        if (smaller and signs[i] > 0) or (not smaller and signs[i] < 0):
+            order.append(size + i)
+        else:
+            order.append(i)
+    mut both = left.copied()
+    both.append(right)
+    mut found = both.take(order)
+    found.present = both_present(left.present, right.present)
+    return found
+
+
+# Texts.
+
+
+def of_text(function: Function, type: Type, column: Column) -> Column:
+    present = column.present.copy()
+    match column.cells:
+        case Cells.Texts(values):
+            if function == Function.Length:
+                lengths = [len(value) for value in values]
+                return Column(type=type, present=present, cells=Cells.Whole(lengths))
+            if function == Function.Lower:
+                lowered = [with_case(value, 65, 32) for value in values]
+                return Column(type=type, present=present, cells=Cells.Texts(lowered))
+            raised = [with_case(value, 97, -32) for value in values]
+            return Column(type=type, present=present, cells=Cells.Texts(raised))
+        case _:
+            return Column(type=type, present=present, cells=Cells.Texts([]))
+
+
+def with_case(value: str, first: int64, shift: int64) -> str:
+    """`value` with the 26 ASCII letters from `first` moved by `shift`."""
+    requires (first == 65 and shift == 32) or (first == 97 and shift == -32)
+    mut bytes = list[uint8].with_capacity(value.byte_len())
+    for byte in value.to_bytes():
+        code = byte as int64
+        if code >= first and code < first + 26:
+            bytes.append((code + shift) as uint8)
+        else:
+            bytes.append(byte)
+    match own str.from_bytes(bytes):
+        case Result.Ok(changed):
+            return changed
+        case Result.Err(_):
+            # An ASCII letter for another leaves the text as good as it was.
+            return value.clone()
+
+
+public def texts(column: Column) -> list[str]:
+    """The values of a text column."""
+    match column.cells:
+        case Cells.Texts(values):
+            return values.copy()
+        case _:
+            return []
+
+
+public def wholes(column: Column) -> list[int64]:
+    """The values of a column of integers, hundredths or dates."""
+    match column.cells:
+        case Cells.Whole(values):
+            return values.copy()
+        case _:
+            return []
+
+
+def text_test(function: Function, texts_column: Column, part_column: Column) -> Column:
+    values = texts(texts_column)
+    parts = texts(part_column)
+    mut found = list[bool].with_capacity(len(values))
+    for i in range(len(values)):
+        match function:
+            case Function.StartsWith:
+                found.append(values[i].starts_with(parts[i]))
+            case Function.EndsWith:
+                found.append(values[i].ends_with(parts[i]))
+            case _:
+                found.append(values[i].contains(parts[i]))
+    return Column(
+        type=Type.Bool,
+        present=both_present(texts_column.present, part_column.present),
+        cells=Cells.Flags(found),
+    )
+
+
+def substrings(column: Column, start_column: Column, count_column: Column) -> Column:
+    values = texts(column)
+    starts = wholes(start_column)
+    counts = wholes(count_column)
+    mut found = list[str].with_capacity(len(values))
+    for i in range(len(values)):
+        found.append(substring(values[i], starts[i], counts[i]))
+    some = both_present(column.present, start_column.present)
+    return Column(
+        type=Type.Str,
+        present=both_present(some, count_column.present),
+        cells=Cells.Texts(found),
+    )
+
+
+def substring(value: str, start: int64, count: int64) -> str:
+    """At most `count` characters from `start`, both cut to the text."""
+    size = len(value)
+    mut first = start
+    if first < 0:
+        first = 0
+    if first >= size or count <= 0:
+        return ""
+    mut last = size
+    if count < size - first:
+        last = first + count
+    return value[first:last]
+
+
+def replacements(column: Column, old_column: Column, new_column: Column) -> Column:
+    values = texts(column)
+    olds = texts(old_column)
+    news = texts(new_column)
+    mut found = list[str].with_capacity(len(values))
+    for i in range(len(values)):
+        if olds[i] == "":
+            found.append(values[i].clone())
+        else:
+            found.append(values[i].replace(olds[i], news[i]))
+    some = both_present(column.present, old_column.present)
+    return Column(
+        type=Type.Str,
+        present=both_present(some, new_column.present),
+        cells=Cells.Texts(found),
+    )

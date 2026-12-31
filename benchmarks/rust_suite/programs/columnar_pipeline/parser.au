@@ -206,12 +206,10 @@ class Parser:
                 keys = try self.input.names()
                 try self.input.expect_word("agg")
                 values = try self.definitions()
-                return Result.Ok(
-                    Stage.Group(Grouping(keys=keys, has_keys=true, values=values))
-                )
+                return Result.Ok(Stage.Group(Grouping(keys=keys, values=values)))
             case "agg":
                 values = try self.definitions()
-                return Result.Ok(Stage.Group(Grouping(keys=[], has_keys=false, values=values)))
+                return Result.Ok(Stage.Group(Grouping(keys=[], values=values)))
             case "sort":
                 return Result.Ok(Stage.Sort(try self.sort_names()))
             case "limit":

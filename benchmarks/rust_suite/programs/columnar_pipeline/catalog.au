@@ -1,0 +1,47 @@
+# The tables that a script has defined.
+from binder import Shape
+from columns import Table
+from faults import Fault
+from store import Stored
+
+
+public enum Source:
+    """Where the rows of a table are."""
+    Memory(table: Table)
+    File(stored: Stored)
+
+
+public class Catalog:
+    places: dict[str, int64]
+    public sources: list[Source]
+
+    public def define(mut self, name: str, source: own Source):
+        """Adds a table, or puts it in the place of one with its name."""
+        match self.places.get(name):
+            case Lookup.Found(place):
+                self.sources[place] = source
+            case Lookup.Missing:
+                self.places[name.clone()] = len(self.sources)
+                self.sources.append(source)
+
+    public def find(self, name: str) -> Result[int64, Fault]:
+        """The place of a table in the catalog."""
+        match self.places.get(name):
+            case Lookup.Found(place):
+                return Result.Ok(place)
+            case Lookup.Missing:
+                return Result.Err(Fault.NoTable)
+
+
+public def new_catalog() -> Catalog:
+    return Catalog(places=dict[str, int64](), sources=[])
+
+
+public def shape_of(source: Source) -> Shape:
+    """The names and types of a table's columns."""
+    match source:
+        case Source.Memory(table):
+            types = [column.type for column in table.columns]
+            return Shape(names=table.names.copy(), types=types)
+        case Source.File(stored):
+            return Shape(names=stored.footer.names.copy(), types=stored.footer.types.copy())

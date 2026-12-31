@@ -1,0 +1,183 @@
+# Runs the statements of a script and gives their output, SPEC.md sections 5
+# and 7.
+import csv_input
+import csv_output
+import fs
+import parser
+import plan
+import runner
+import store
+import words
+from catalog import Catalog
+from catalog import Source
+from catalog import new_catalog
+from columns import Table
+from columns import type_name
+from csv_input import Schema
+from faults import Fault
+from faults import code
+from footer import Footer
+from runner import Counters
+from syntax import Pipeline
+from syntax import Reading
+from syntax import Statement
+from words import Chunk
+
+
+public class Session:
+    """The tables and the counters of one run of the program."""
+    directory: str
+    catalog: Catalog
+    counters: Counters
+    # What the last `read` rejected, for the benchmark's result line.
+    public rejected: int64
+
+    def path(self, file: str) -> str:
+        return f"{self.directory}/{file}"
+
+    public def run_script(mut self, text: str) -> str:
+        """The output of every statement in a row. One that fails prints its
+        error, and the others still run."""
+        mut output: list[str] = []
+        for chunk in own words.split(text):
+            match own self.run_chunk(chunk):
+                case Result.Ok(printed):
+                    output.append(printed)
+                case Result.Err(fault):
+                    output.append(f"error: {code(fault)}\n")
+        return "".join(output)
+
+    def run_chunk(mut self, chunk: own Chunk) -> Result[str, Fault]:
+        fault = chunk.fault
+        if fault is not None:
+            return Result.Err(fault)
+        return self.run_statement(try parser.parse(chunk.tokens))
+
+    def run_statement(mut self, statement: Statement) -> Result[str, Fault]:
+        match statement:
+            case Statement.Read(reading):
+                return self.read(reading)
+            case Statement.Write(table, file, group):
+                return self.write(table, file, group)
+            case Statement.Open(file, table):
+                stored = try store.open_file(self.path(file))
+                rows = stored.footer.rows()
+                self.catalog.define(table, Source.File(stored))
+                return Result.Ok(f"rows={rows}\n")
+            case Statement.Let(name, pipeline):
+                table = try self.run_pipeline(pipeline)
+                rows = table.rows
+                self.catalog.define(name, Source.Memory(table))
+                return Result.Ok(f"rows={rows}\n")
+            case Statement.Show(pipeline):
+                table = try self.run_pipeline(pipeline)
+                return Result.Ok(csv_output.to_csv(table))
+            case Statement.Save(pipeline, file):
+                table = try self.run_pipeline(pipeline)
+                text = csv_output.to_csv(table)
+                try store.stored(fs.write_string(self.path(file), text))
+                return Result.Ok(f"rows={table.rows}\n")
+            case Statement.Stats(table):
+                place = try self.catalog.find(table)
+                return Result.Ok(describe(self.catalog.sources[place]))
+            case Statement.Counters:
+                groups = f"groups_read={self.counters.groups_read}"
+                skipped = f"groups_skipped={self.counters.groups_skipped}"
+                chunks = f"chunks_read={self.counters.chunks_read}"
+                return Result.Ok(f"{groups} {skipped} {chunks}\n")
+
+    def run_pipeline(mut self, pipeline: Pipeline) -> Result[Table, Fault]:
+        made = try plan.make_plan(pipeline, self.catalog)
+        return runner.run(pipeline, made, self.catalog, self.counters)
+
+    def read(mut self, reading: Reading) -> Result[str, Fault]:
+        """Loads a CSV file into a table in memory."""
+        mut schema = Schema(names=[], types=[], required=[])
+        for field in reading.fields:
+            if schema.names.contains(field.name):
+                return Result.Err(Fault.Duplicate)
+            schema.names.append(field.name.clone())
+            schema.types.append(field.type)
+            schema.required.append(field.required)
+        loaded = try csv_input.read_csv(self.path(reading.file), schema)
+        rows = loaded.table.rows
+        self.rejected = loaded.rejected
+        self.catalog.define(reading.table, Source.Memory(loaded.table))
+        return Result.Ok(f"rows={rows} rejected={self.rejected}\n")
+
+    def write(mut self, name: str, file: str, group: int64) -> Result[str, Fault]:
+        """Stores a table. One from an opened file is read first, and its
+        chunks do not count."""
+        place = try self.catalog.find(name)
+        path = self.path(file)
+        written = try write_source(self.catalog.sources[place], path, group)
+        return Result.Ok(f"bytes={written.bytes} groups={written.groups}\n")
+
+
+public def new_session(directory: str) -> Session:
+    return Session(
+        directory=directory.clone(),
+        catalog=new_catalog(),
+        counters=new_counters(),
+        rejected=0,
+    )
+
+
+def new_counters() -> Counters:
+    return Counters(groups_read=0, groups_skipped=0, chunks_read=0)
+
+
+def write_source(source: Source, path: str, group: int64) -> Result[store.Written, Fault]:
+    match source:
+        case Source.Memory(table):
+            return store.write_table(table, path, group)
+        case Source.File(stored):
+            mut ignored = new_counters()
+            table = try runner.load_all(stored, ignored)
+            return store.write_table(table, path, group)
+
+
+# Statistics.
+
+
+def describe(source: Source) -> str:
+    """A line for each column of a table."""
+    match source:
+        case Source.Memory(table):
+            mut lines = ""
+            for i in range(len(table.names)):
+                view column = table.columns[i]
+                nulls = column.null_count()
+                lines += f"{table.names[i]} {type_name(column.type)} nulls={nulls}\n"
+            return lines
+        case Source.File(stored):
+            mut lines = ""
+            for i in range(len(stored.footer.names)):
+                lines += describe_stored(stored.footer, i)
+            return lines
+
+
+def describe_stored(footer: Footer, column: int64) -> str:
+    """The line of a stored column, from what the footer says."""
+    requires 0 <= column and column < len(footer.names)
+    mut nulls = 0
+    mut size = 0
+    mut raw = 0
+    # Whether some chunk has each encoding.
+    mut uses = [false] * 256
+    for group in footer.groups:
+        view chunk = group.chunks[column]
+        nulls += chunk.nulls
+        size += chunk.stored
+        raw += chunk.size
+        uses[chunk.encoding] = true
+    mut codes: list[str] = []
+    for i in range(len(uses)):
+        if uses[i]:
+            codes.append(i.to_string())
+    mut listed = "-"
+    if not codes.is_empty():
+        listed = ",".join(codes)
+    name = footer.names[column].clone()
+    kind = type_name(footer.types[column])
+    return f"{name} {kind} nulls={nulls} stored={size} raw={raw} encodings={listed}\n"
