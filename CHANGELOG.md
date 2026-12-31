@@ -92,6 +92,9 @@ in this file.
 - Fixed: a built program that only read a module constant could stop with
   "a module constant cannot change", or read freed memory, when it looped
   over a list inside the constant.
+- Fixed: a `for` loop over a `Range` held in a variable, a parameter or a field
+  leaves it as it was. Built programs used the range up, so a second loop over
+  it ran zero times. `aura run` was right.
 - `aura build --dev` builds a program for quick rebuilds. It keeps compiled
   code in Aura's cache, so a build after an edit compiles only what changed:
   the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s
