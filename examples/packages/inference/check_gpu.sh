@@ -7,8 +7,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 [ $# -ge 1 ] || { sed -n '2,6s/^# \{0,1\}//p' "$0"; exit 2; }
-LLVM_SYS_221_PREFIX="${LLVM_SYS_221_PREFIX:-$(bash scripts/install-llvm.sh | tail -1)}"
-export LLVM_SYS_221_PREFIX RUST_MIN_STACK=33554432
+[ -n "${LLVM_SYS_221_PREFIX:-}" ] || eval "$(bash scripts/install-llvm.sh | grep '^export ')"
+export RUST_MIN_STACK=33554432
 # Quicker to build than a release, and as fast in the parts that run here:
 # the kernels are compiled by NVRTC.
 export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
