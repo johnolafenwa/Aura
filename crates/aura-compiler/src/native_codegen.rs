@@ -23314,6 +23314,9 @@ impl<'a> FunctionCompiler<'a> {
             None => self.builder.iconst(types::I64, 0),
         };
         words.push(value_operand);
+        if matches!(op, SpanOp::Start | SpanOp::Stop | SpanOp::Index) {
+            return Ok(self.emit_span_position(op, self.runtime[call.function], &words));
+        }
         let results = self.runtime_call_results(self.runtime[call.function], &words);
         if op.mutates_receiver() {
             self.store_receiver_back(receiver_place, &object)?;
@@ -23329,10 +23332,70 @@ impl<'a> FunctionCompiler<'a> {
                 let boxed = self.owned_opaque_result(results, Type::named("bool"));
                 self.coerce_value(boxed, &DirectType::Scalar(ScalarKind::Bool))
             }
-            SpanOp::Start | SpanOp::Stop | SpanOp::Index | SpanOp::Find | SpanOp::Count => {
+            SpanOp::Start | SpanOp::Stop | SpanOp::Index => {
+                unreachable!("a span position is worked out in place")
+            }
+            SpanOp::Find | SpanOp::Count => {
                 let boxed = self.owned_opaque_result(results, Type::named("int64"));
                 self.coerce_value(boxed, &DirectType::Scalar(ScalarKind::Int64))
             }
+        }
+    }
+
+    /// The absolute start or stop of a slice, or the absolute position of a
+    /// span's element, worked out in place as a plain word. `words` are the
+    /// ones `aura_direct_vec_span` takes: the list, the opcode, then the
+    /// operands. The tests here fail for exactly the operands that call
+    /// rejects, so a failing slice or index makes the call only for its
+    /// diagnostic.
+    fn emit_span_position(&mut self, op: SpanOp, helper: FuncRef, words: &[Val]) -> ValueRef {
+        let zero = self.builder.iconst(types::I64, 0);
+        let (outer_start, outer_len) = (words[2], words[3]);
+        // A negative position counts from the end, once.
+        let from_end = |this: &mut Self, position: Val| {
+            let wrapped = this.builder.iadd(outer_len, position);
+            let negative = this.builder.icmp(IntCC::SignedLessThan, position, zero);
+            this.builder.select(negative, wrapped, position)
+        };
+        let (position, fits) = if op == SpanOp::Index {
+            // The list is lent for as long as its span lives, so the range
+            // checked when the slice was made still fits.
+            let index = from_end(self, words[4]);
+            let fits = self.builder.icmp(IntCC::UnsignedLessThan, index, outer_len);
+            (index, fits)
+        } else {
+            let list_len = self.emit_list_len(words[0], false);
+            let start = from_end(self, words[4]);
+            let has_start = self.builder.icmp_imm(IntCC::NotEqual, words[5], 0);
+            let start = self.builder.select(has_start, start, zero);
+            let end = from_end(self, words[6]);
+            let has_end = self.builder.icmp_imm(IntCC::NotEqual, words[7], 0);
+            let end = self.builder.select(has_end, end, outer_len);
+            // Unsigned comparisons also reject anything below zero.
+            let after_outer = self.builder.isub(list_len, outer_start);
+            let mut fits = self
+                .builder
+                .icmp(IntCC::UnsignedLessThanOrEqual, outer_start, list_len);
+            for (low, high) in [(outer_len, after_outer), (end, outer_len), (start, end)] {
+                let ordered = self.builder.icmp(IntCC::UnsignedLessThanOrEqual, low, high);
+                fits = self.builder.band(fits, ordered);
+            }
+            (if op == SpanOp::Stop { end } else { start }, fits)
+        };
+        let ready = self.builder.create_block();
+        let failed = self.builder.create_block();
+        self.builder.set_cold_block(failed);
+        self.builder.brif(fits, ready, &[], failed, &[]);
+        self.builder.switch_to_block(failed);
+        self.builder.seal_block(failed);
+        self.builder.call(helper, words);
+        self.builder.trap(TrapCode::User(2));
+        self.builder.switch_to_block(ready);
+        self.builder.seal_block(ready);
+        let position = self.builder.iadd(outer_start, position);
+        ValueRef {
+            ty: DirectType::Scalar(ScalarKind::Int64),
+            values: vec![position],
         }
     }
 

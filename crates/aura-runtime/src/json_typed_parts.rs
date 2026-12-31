@@ -473,3 +473,7 @@ pub(crate) fn typed_parts_value(value: &Value, shape: &Value) -> Result<Value> {
     };
     Ok(parts_value(parts.unwrap_or_default()))
 }
+
+#[cfg(test)]
+#[path = "json_typed_parts_tests.rs"]
+mod tests;
