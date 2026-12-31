@@ -327,14 +327,14 @@ fn a_loop_variable_read_through_its_bytes_is_an_element_slot() {
     let borrowed = |instruction| {
         crate::mir::ownership::callee_borrowed_operands(instruction, |name| kept.get(name))
     };
-    let slots = element_slots(main, |_| true, borrowed, &views);
+    let slots = element_slots(main, |_| true, borrowed, &views, |_| false);
     // Both `kind` and `shout` can read an element in place. The call
     // of `replace` uses a box and the literal comparison has a loan.
     assert_eq!(views["shout"], [view(0, true)]);
     assert!(!views.contains_key("replace"));
     assert_eq!(slots.lists.len(), 2, "{slots:?}");
     assert!(slots.lists.values().all(|list| list == "words"));
-    assert!(element_slots(main, |_| false, borrowed, &views)
+    assert!(element_slots(main, |_| false, borrowed, &views, |_| false)
         .lists
         .is_empty());
 }

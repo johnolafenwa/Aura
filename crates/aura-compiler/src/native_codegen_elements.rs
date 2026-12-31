@@ -537,12 +537,19 @@ fn shares_list(instruction: &Instruction, list: &str) -> bool {
 }
 
 /// The lent element reads of `function`. `lendable` says which locals hold
-/// a handle whose element a list may lend and the MIR releases.
+/// a handle whose element a list may lend and the MIR releases. `lent_part`
+/// says which locals already known to hold a lent element or payload the
+/// function reads besides the ones found here.
+///
+/// A lend of a part of such a local fills its temporary with a copy that
+/// its `EndLend` frees, so an element of that copy never outlives the
+/// `EndLend`, as an element of a field lent where it lies does.
 pub(super) fn lent_element_reads<'f>(
     function: &'f MirFunction,
     lendable: impl Fn(&str) -> bool,
     copies: impl Fn(&str) -> bool,
     borrowed: impl Fn(&'f Instruction) -> Vec<&'f Operand>,
+    lent_part: impl Fn(&str) -> bool,
 ) -> LentElements {
     let instructions = || function.blocks.iter().flat_map(|block| &block.instructions);
     let assigned = assignments(function);
@@ -688,6 +695,8 @@ pub(super) fn lent_element_reads<'f>(
         lends[temp] == 1
             && assigned.get(temp) == Some(&1)
             && !loans.contains_key(root(place))
+            && !lists.contains_key(root(place))
+            && !lent_part(root(place))
             && instructions().all(|instruction| {
                 !captures(instruction, root(place))
                     && (!mentioned_roots(instruction).contains(temp)
@@ -711,34 +720,49 @@ pub(super) fn lent_element_reads<'f>(
             .collect(),
         ..LentElements::default()
     };
-    let blocks = function
-        .blocks
-        .iter()
-        .map(|block| (block.label.as_str(), block))
-        .collect::<HashMap<_, _>>();
     let mut temps = lists.iter().collect::<Vec<_>>();
     temps.sort();
     for (&temp, &list) in temps {
         let lent_place = lent_places.get(list).copied();
-        let live_in = live_blocks(function, &blocks, temp);
-        for block in &function.blocks {
-            let mut live = live_at_end(block, &live_in, temp);
-            for (index, instruction) in block.instructions.iter().enumerate().rev() {
-                live = live_before(instruction, temp, live);
-                if live && ends_element_loan(instruction, list, lent_place, &lent.loans) {
-                    lent.promotions
-                        .entry((block.label.clone(), index))
-                        .or_default()
-                        .push(temp.to_string());
-                }
-            }
-        }
+        lent.promotions_of_element(function, temp, list, lent_place);
         lent.lists.insert(temp.to_string(), list.to_string());
     }
     for temps in lent.promotions.values_mut() {
         temps.sort();
     }
     lent
+}
+
+impl LentElements {
+    /// Adds the promotions of `temp`, which lends an element of `list`: the
+    /// places where it is still to be read and an instruction ends its loan
+    /// (see [`ends_element_loan`]).
+    fn promotions_of_element(
+        &mut self,
+        function: &MirFunction,
+        temp: &str,
+        list: &str,
+        lent_place: Option<&str>,
+    ) {
+        let blocks = function
+            .blocks
+            .iter()
+            .map(|block| (block.label.as_str(), block))
+            .collect::<HashMap<_, _>>();
+        let live_in = live_blocks(function, &blocks, temp);
+        for block in &function.blocks {
+            let mut live = live_at_end(block, &live_in, temp);
+            for (index, instruction) in block.instructions.iter().enumerate().rev() {
+                live = live_before(instruction, temp, live);
+                if live && ends_element_loan(instruction, list, lent_place, &self.loans) {
+                    self.promotions
+                        .entry((block.label.clone(), index))
+                        .or_default()
+                        .push(temp.to_string());
+                }
+            }
+        }
+    }
 }
 
 /// How many times each root of `function` is assigned.
@@ -915,6 +939,7 @@ pub(super) fn lent_payload_reads<'f>(
         .iter()
         .map(|block| (block.label.as_str(), block))
         .collect::<HashMap<_, _>>();
+    let lent_places = std::mem::take(&mut lent.lent_places);
     // The keys that would have to take a reference of their own while
     // their loan lives, which copy their payload instead.
     let mut denied = HashSet::<&str>::new();
@@ -987,6 +1012,13 @@ pub(super) fn lent_payload_reads<'f>(
             }
         }
         sources.retain(|temp, _| !rejected.contains(temp));
+        // A lend of a part of a lent payload fills its temporary with a
+        // copy, which goes back to no place.
+        lent.lent_places = lent_places
+            .iter()
+            .filter(|(_, place)| !sources.contains_key(root(place)))
+            .map(|(list, place)| (list.clone(), place.clone()))
+            .collect();
 
         let mut promotions = Vec::new();
         let mut moved = Vec::new();
@@ -1020,6 +1052,18 @@ pub(super) fn lent_payload_reads<'f>(
     };
     for (at, temp) in promotions {
         lent.promotions.entry(at).or_default().push(temp);
+    }
+    // An element of such a copy ends its loan where the copy is freed.
+    let copied = lent
+        .lists
+        .iter()
+        .filter(|(_, list)| {
+            lent_places.contains_key(*list) && !lent.lent_places.contains_key(*list)
+        })
+        .map(|(temp, list)| (temp.clone(), list.clone()))
+        .collect::<Vec<_>>();
+    for (temp, list) in copied {
+        lent.promotions_of_element(function, &temp, &list, None);
     }
     lent.payloads.extend(
         sources
