@@ -4,6 +4,8 @@
 from utf8 import append_point, is_utf8
 
 public MAX_DEPTH: int64 = 64
+# What an integer of more than 18 digits is read as.
+public LARGE_INTEGER: int64 = 1000000000000000000
 
 
 public enum Json:
@@ -174,7 +176,10 @@ public class Reader:
         if negative:
             digits_start += 1
         if end_of_integer - digits_start > 18:
-            return Result.Ok(Json.Number)
+            # Too long to read. No id is this large, and it is still an integer.
+            if negative:
+                return Result.Ok(Json.Integer(-LARGE_INTEGER))
+            return Result.Ok(Json.Integer(LARGE_INTEGER))
         mut value = 0
         for i in range(digits_start, end_of_integer):
             value = value * 10 + (self.data[i] as int64) - 48

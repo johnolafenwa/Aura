@@ -44,7 +44,7 @@ byte XOR it in, then multiply by 1099511628211 modulo 2^64. It is printed as 16
 lowercase hexadecimal digits.
 
 **Decimals.** "With 3 decimals" means the exact value of the float64, rounded
-to the nearest, with exactly 3 digits after the point.
+to the nearest, ties to the even digit, with exactly 3 digits after the point.
 
 **JSON output** has no spaces between tokens and has object keys sorted by
 their bytes. In strings, `"` and `\` get a backslash, and backspace, tab, line
@@ -53,7 +53,8 @@ below U+0020 are `\u00xx` in lowercase. Everything else stands as it is.
 
 **JSON input** follows RFC 8259 strictly. Of two equal keys in an object the
 last one counts. A number is an integer when its exact value is one that fits in
-a signed 64-bit integer, so `2.0` is one.
+a signed 64-bit integer, so `2.0` is one. A number that is too large for a finite
+float64, such as `1e400`, is a fault. `-0` is 0.
 
 **Errors.** An error is printed as `error: CODE` or `error: CODE: DETAIL`. The
 codes stand in this file as `code` or `code: DETAIL`. A file that cannot be
@@ -216,7 +217,7 @@ shards, index.
 2. `vocabulary.json` must have exactly the field `characters`, an array of strings of
    one character, strictly ascending, one fewer than `vocabulary`. Otherwise: `vocabulary`.
 3. Each shard, in the order of the index, is read whole and must pass these tests, or
-   the error is `shard: FILE: REASON`:
+   the error is `shard: FILE: REASON`, where FILE is the last part of its path:
 
 | Reason | Test |
 | --- | --- |
@@ -373,7 +374,8 @@ The lines of the log are JSON output, with these fields:
 | `diverged` | `event`, `step` |
 
 A `start` line is written when a run is made. A step that diverges writes a
-`diverged` line and closes the run without a checkpoint. A step on a finished run gives `finished`.
+`diverged` line and closes the run without a checkpoint. A step on a finished run gives `finished`,
+and so does one after the last step if that ended in an error.
 
 ## 11. Checkpoints
 
@@ -408,19 +410,19 @@ checkpoints are removed: the `keep` newest and that of `best_checkpoint` stay.
 | Reason | Test, in this order |
 | --- | --- |
 | `missing` | `state.json` can be read |
-| `state` | it is JSON with exactly these fields and types, `version` 1, the step of its directory, integers of at least 0, `dropout` from 1 to 2147483646 |
+| `state` | it is JSON with exactly these fields and types, `version` 1, the step of its directory, integers of at least 0, `dropout` from 1 to 2147483646, `bad` at most `evaluations`, `best_step` at most `step`, and `best_loss` `null` exactly when `evaluations` is 0 |
 | `missing`, `hash` | `model.safetensors` can be read and has its hash, then `optimizer.safetensors` |
-| `tensors` | `model.safetensors`, then `optimizer.safetensors`, is a safetensors file with exactly the names and shapes of the configuration, dtype F32, the layout above, and finite numbers |
+| `tensors` | `model.safetensors`, then `optimizer.safetensors`, is a safetensors file with exactly the names and shapes of the configuration, dtype F32, the layout above, `__metadata__`, and finite numbers |
 
 **Opening** a run directory:
 
 1. If it has no `config.toml`, it is made, with its parents, `config.toml`, an empty `checkpoints` and a
-   log with the `start` line. A log that was there is replaced. The run is new.
+   log with the `start` line. A log and checkpoints that were there are replaced. The run is new.
 2. Otherwise the text of `config.toml` must be the canonical text of the given
    configuration, or the error is `changed`.
-3. Directories `tmp-...` in `checkpoints` are removed.
+3. What is named `tmp-...` in `checkpoints` is removed, a file or a directory.
 4. The newest checkpoint that can be read is loaded, if its `position` is at most the length of its
-   epoch. The newer ones, which failed one of these tests, are counted and removed. Without a good checkpoint the run begins again: the log
+   epoch. The newer ones, which failed one of these tests, are counted and removed, also where one is a file. Without a good checkpoint the run begins again: the log
    is replaced by its `start` line.
 5. The log is cut to `log_bytes`. If it is shorter or not there, the error is `log: short`.
 
@@ -469,7 +471,7 @@ digits. An error ends its command, and the script goes on.
 | `patch FILE AT HEX` | replaces bytes from the place AT, `patched`. HEX is 1 or more pairs of digits. If they do not fit in the file, `usage` |
 | `truncate FILE SIZE` | keeps the first SIZE bytes, fewer than there are, else `usage`: `truncated` |
 | `remove PATH` | removes a file, or a directory with all in it: `removed` |
-| `copy FROM TO` | copies a directory to a new one: `copied`. If TO exists, `io` with the name of TO, else for a failure that of FROM |
+| `copy FROM TO` | copies a directory to a new one: `copied`. If TO exists, `io` with the name of TO, else for a failure that of FROM. A copy into the directory itself is a failure |
 | `prepare CORPUS DIR shard_tokens=N validation=K` | section 5 (N from 1, K from 0): prints the dataset as below |
 | `dataset DIR` | opens a dataset and prints it |
 | `encode DIR TEXT` | the tokens of a text, with `,` between them, or `-` |

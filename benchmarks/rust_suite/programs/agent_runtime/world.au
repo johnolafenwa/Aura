@@ -1,0 +1,59 @@
+# What all runs of a script share: the definitions, the workspace, the built-in
+# tools and the tables for checksums.
+from checksums import Checksums
+from checksums import new_checksums
+from definitions import Catalog
+from definitions import new_catalog
+from faults import Problem
+from faults import problem
+from schemas import Schema
+from schemas import check
+from toolbox import Builtin
+from values import Value
+from workspace import Workspace
+
+
+public class World:
+    public catalog: Catalog
+    public workspace: Workspace
+    public tools: list[Builtin]
+    public checksums: Checksums
+
+    public def check_arguments(
+        self,
+        tool: str,
+        arguments: Value,
+    ) -> Result[Value, Problem]:
+        """The arguments of a call with their defaults."""
+        for builtin in self.tools:
+            if builtin.name == tool:
+                return checked(builtin.schema, arguments)
+        at = self.catalog.find_tool(tool)
+        if at is None:
+            return Result.Err(problem("denied", f"tool {tool}"))
+        return checked(self.catalog.tools[at].schema, arguments)
+
+    public def schema_text(self, tool: str) -> str | None:
+        """The schema of a tool, or None if there is no such tool."""
+        for builtin in self.tools:
+            if builtin.name == tool:
+                return builtin.shown.clone()
+        at = self.catalog.find_tool(tool)
+        if at is None:
+            return None
+        return self.catalog.tools[at].shown.clone()
+
+
+def checked(schema: Schema, arguments: Value) -> Result[Value, Problem]:
+    return match own check(schema, arguments, "$"):
+        case Result.Ok(value): Result.Ok(value)
+        case Result.Err(detail): Result.Err(problem("arguments", detail))
+
+
+public def new_world(workspace: own Workspace, tools: own list[Builtin]) -> World:
+    return World(
+        catalog=new_catalog(),
+        workspace=workspace,
+        tools=tools,
+        checksums=new_checksums(),
+    )

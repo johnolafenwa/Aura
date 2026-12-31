@@ -1,0 +1,318 @@
+# Schemas of arguments: reads them and checks values, SPEC.md section 7.
+from canonical import canonical
+from values import Entry
+from values import Value
+from values import contains
+from values import copied
+from values import find
+from values import has
+from values import less
+from values import put
+
+MOST_DEPTH = 16
+
+
+public enum Shape:
+    Object
+    Array
+    String
+    Integer
+    Number
+    Boolean
+    Any
+
+
+public class Property:
+    public name: str
+    public schema: Schema
+
+
+public class Schema:
+    """Bounds are None when they are not given. `least` and `most` are for the
+    number itself, the characters of a text, or the items of an array."""
+    public shape: Shape
+    public least: Value | None
+    public most: Value | None
+    public choices: list[Value] | None
+    public default: Value | None
+    # The schema of the items of an array.
+    public items: indirect Schema | None
+    # In ascending order of their names.
+    public properties: indirect list[Property]
+    public required: list[str]
+    public is_open: bool
+
+
+def shape_of(name: str, path: str) -> Result[Shape, str]:
+    return match name:
+        case "object": Result.Ok(Shape.Object)
+        case "array": Result.Ok(Shape.Array)
+        case "string": Result.Ok(Shape.String)
+        case "integer": Result.Ok(Shape.Integer)
+        case "number": Result.Ok(Shape.Number)
+        case "boolean": Result.Ok(Shape.Boolean)
+        case "any": Result.Ok(Shape.Any)
+        case _: Result.Err(path.clone())
+
+
+def shape_name(shape: Shape) -> str:
+    return match shape:
+        case Shape.Object: "object"
+        case Shape.Array: "array"
+        case Shape.String: "string"
+        case Shape.Integer: "integer"
+        case Shape.Number: "number"
+        case Shape.Boolean: "boolean"
+        case Shape.Any: "any"
+
+
+# Reading. An error is the path of the fault.
+
+
+public def read_schema(value: Value, path: str, depth: int64) -> Result[Schema, str]:
+    match value:
+        case Value.Object(entries):
+            if depth >= MOST_DEPTH:
+                return Result.Err(path.clone())
+            shape = try read_shape(entries, path)
+            mut schema = Schema(
+                shape=shape,
+                least=None,
+                most=None,
+                choices=None,
+                default=None,
+                items=None,
+                properties=[],
+                required=[],
+                is_open=true,
+            )
+            for entry in entries:
+                place = f"{path}.{entry.name}"
+                try read_keyword(schema, entry, place, depth)
+            return Result.Ok(schema)
+        case _:
+            return Result.Err(path.clone())
+
+
+def read_shape(entries: list[Entry], path: str) -> Result[Shape, str]:
+    at = find(entries, "type")
+    if at is None:
+        return Result.Err(path.clone())
+    return match entries[at].value:
+        case Value.Text(name): shape_of(name, path)
+        case _: Result.Err(path.clone())
+
+
+def read_keyword(
+    schema: mut Schema,
+    entry: Entry,
+    path: str,
+    depth: int64,
+) -> Result[None, str]:
+    """Takes one entry of a schema into its parsed form."""
+    is_number = schema.shape == Shape.Integer or schema.shape == Shape.Number
+    match entry.name:
+        case "type":
+            pass
+        case "description":
+            match entry.value:
+                case Value.Text(_):
+                    pass
+                case _:
+                    return Result.Err(path.clone())
+        case "default":
+            schema.default = copied(entry.value)
+        case "enum":
+            schema.choices = try list_at(entry.value, path)
+        case "minimum":
+            schema.least = try number_at(entry.value, is_number, path)
+        case "maximum":
+            schema.most = try number_at(entry.value, is_number, path)
+        case "minLength":
+            schema.least = try count_at(entry.value, schema.shape == Shape.String, path)
+        case "maxLength":
+            schema.most = try count_at(entry.value, schema.shape == Shape.String, path)
+        case "minItems":
+            schema.least = try count_at(entry.value, schema.shape == Shape.Array, path)
+        case "maxItems":
+            schema.most = try count_at(entry.value, schema.shape == Shape.Array, path)
+        case "items":
+            if schema.shape != Shape.Array:
+                return Result.Err(path.clone())
+            schema.items = try read_schema(entry.value, path, depth + 1)
+        case _:
+            return read_object_keyword(schema, entry, path, depth)
+    return Result.Ok(None)
+
+
+def read_object_keyword(
+    schema: mut Schema,
+    entry: Entry,
+    path: str,
+    depth: int64,
+) -> Result[None, str]:
+    if schema.shape != Shape.Object:
+        return Result.Err(path.clone())
+    match entry.name:
+        case "properties":
+            match entry.value:
+                case Value.Object(entries):
+                    for item in entries:
+                        place = f"{path}.{item.name}"
+                        inner = try read_schema(item.value, place, depth + 1)
+                        schema.properties.append(
+                            Property(name=item.name.clone(), schema=inner)
+                        )
+                case _:
+                    return Result.Err(path.clone())
+        case "required":
+            for item in try list_at(entry.value, path):
+                match item:
+                    case Value.Text(name):
+                        schema.required.append(name.clone())
+                    case _:
+                        return Result.Err(path.clone())
+        case "additionalProperties":
+            match entry.value:
+                case Value.Bool(flag):
+                    schema.is_open = flag
+                case _:
+                    return Result.Err(path.clone())
+        case _:
+            return Result.Err(path.clone())
+    return Result.Ok(None)
+
+
+def list_at(value: Value, path: str) -> Result[list[Value], str]:
+    match value:
+        case Value.List(items):
+            return Result.Ok(items.copy())
+        case _:
+            return Result.Err(path.clone())
+
+
+def number_at(value: Value, is_known: bool, path: str) -> Result[Value, str]:
+    """The value of a keyword that is a number, if the type has it."""
+    is_number = match value:
+        case Value.Int(_) | Value.Float(_): true
+        case _: false
+    if is_known and is_number:
+        return Result.Ok(copied(value))
+    return Result.Err(path.clone())
+
+
+def count_at(value: Value, is_known: bool, path: str) -> Result[Value, str]:
+    match value:
+        case Value.Int(number):
+            if is_known and number >= 0:
+                return Result.Ok(Value.Int(number))
+            return Result.Err(path.clone())
+        case _:
+            return Result.Err(path.clone())
+
+
+# Checking. An error is the whole text of the problem.
+
+
+public def check(schema: Schema, value: Value, path: str) -> Result[Value, str]:
+    """The value with the defaults filled in, or its first problem."""
+    if not has_shape(schema.shape, value):
+        return Result.Err(f"{path}: expected {shape_name(schema.shape)}")
+    view choices = schema.choices
+    if choices is not None:
+        if not contains(choices, value):
+            return Result.Err(f"{path}: not a choice")
+    match value:
+        case Value.Int(_) | Value.Float(_):
+            try check_bounds(schema, value, path, "less than", "more than", "")
+            return Result.Ok(copied(value))
+        case Value.Text(text):
+            size = Value.Int(text.len())
+            try check_bounds(schema, size, path, "shorter than", "longer than", "")
+            return Result.Ok(copied(value))
+        case Value.List(items):
+            size = Value.Int(len(items))
+            try check_bounds(schema, size, path, "fewer than", "more than", " items")
+            return check_items(schema, items, path)
+        case Value.Object(entries):
+            return check_object(schema, entries, path)
+        case _:
+            return Result.Ok(copied(value))
+
+
+def has_shape(shape: Shape, value: Value) -> bool:
+    if shape == Shape.Any:
+        return true
+    return match value:
+        case Value.Null: false
+        case Value.Bool(_): shape == Shape.Boolean
+        case Value.Int(_): shape == Shape.Integer or shape == Shape.Number
+        case Value.Float(_): shape == Shape.Number
+        case Value.Text(_): shape == Shape.String
+        case Value.List(_): shape == Shape.Array
+        case Value.Object(_): shape == Shape.Object
+
+
+def check_bounds(
+    schema: Schema,
+    size: Value,
+    path: str,
+    below: str,
+    above: str,
+    unit: str,
+) -> Result[None, str]:
+    view least = schema.least
+    if least is not None:
+        is_below = less(size, least)
+        if is_below is not None and is_below:
+            return Result.Err(f"{path}: {below} {canonical(least)}{unit}")
+    view most = schema.most
+    if most is not None:
+        is_above = less(most, size)
+        if is_above is not None and is_above:
+            return Result.Err(f"{path}: {above} {canonical(most)}{unit}")
+    return Result.Ok(None)
+
+
+def check_items(schema: Schema, items: list[Value], path: str) -> Result[Value, str]:
+    view inner = schema.items
+    if inner is None:
+        return Result.Ok(Value.List(items.copy()))
+    mut checked: list[Value] = []
+    for i in range(len(items)):
+        checked.append(try check(inner, items[i], f"{path}[{i}]"))
+    return Result.Ok(Value.List(checked))
+
+
+def check_object(
+    schema: Schema,
+    entries: list[Entry],
+    path: str,
+) -> Result[Value, str]:
+    for name in schema.required:
+        if not has(entries, name):
+            return Result.Err(f"{path}.{name}: missing")
+    mut checked: list[Entry] = []
+    for entry in entries:
+        at = find_property(schema.properties, entry.name)
+        if at is not None:
+            place = f"{path}.{entry.name}"
+            value = try check(schema.properties[at].schema, entry.value, place)
+            checked.append(Entry(name=entry.name.clone(), value=value))
+        elif schema.is_open:
+            checked.append(Entry(name=entry.name.clone(), value=copied(entry.value)))
+        else:
+            return Result.Err(f"{path}.{entry.name}: unknown")
+    for property in schema.properties:
+        view default = property.schema.default
+        if default is not None and not has(checked, property.name):
+            put(checked, property.name, copied(default))
+    return Result.Ok(Value.Object(checked))
+
+
+def find_property(properties: list[Property], name: str) -> int64 | None:
+    ensures result is None or (0 <= result and result < len(properties))
+    for i in range(len(properties)):
+        if properties[i].name == name:
+            return i
+    return None

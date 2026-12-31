@@ -1,0 +1,457 @@
+o1 done time=500 steps=4 tokens=0 records=11 state=f2ded70e603b8b5f
+  result [{"calls":1},{"value":1.0},{"value":2.0},{"value":3.0}]
+{"agent":"w","answers":[],"args":{},"e":"start","n":0,"plan":"order","r":"0","seed":1,"t":0}
+{"args":{},"attempt":1,"cost":500,"e":"tool","n":1,"ok":true,"out":{"calls":1},"r":"0","step":"a","t":0,"tool":"slow"}
+{"args":{"expression":"1","vars":{}},"attempt":1,"cost":1,"e":"tool","n":2,"ok":true,"out":{"value":1.0},"r":"0","step":"b","t":0,"tool":"calc"}
+{"crc":"23db727c","e":"step","n":3,"r":"0","status":"done","step":"b","t":1}
+{"args":{"expression":"2","vars":{}},"attempt":1,"cost":1,"e":"tool","n":4,"ok":true,"out":{"value":2.0},"r":"0","step":"c","t":1,"tool":"calc"}
+{"crc":"316edd92","e":"step","n":5,"r":"0","status":"done","step":"c","t":2}
+{"args":{"expression":"3.0","vars":{}},"attempt":1,"cost":1,"e":"tool","n":6,"ok":true,"out":{"value":3.0},"r":"0","step":"d","t":2,"tool":"calc"}
+{"crc":"89d2baf7","e":"step","n":7,"r":"0","status":"done","step":"d","t":3}
+{"crc":"c2ffd49d","e":"step","n":8,"r":"0","status":"done","step":"a","t":500}
+{"crc":"8cac35c3","e":"step","n":9,"r":"0","status":"done","step":"last","t":500}
+{"e":"end","n":10,"r":"0","result":[{"calls":1},{"value":1.0},{"value":2.0},{"value":3.0}],"status":"done","t":500}
+clock 500 records 11 chunks 0 approvals 0 generator 2
+run 0 order done steps 4 tokens 0
+step last done [{"calls":1},{"value":1.0},{"value":2.0},{"value":3.0}]
+step a done {"calls":1}
+step b done {"value":1.0}
+step c done {"value":2.0}
+step d done {"value":3.0}
+tool slow 1
+n1 done time=1500 steps=10 tokens=0 records=16 state=a7bd6e5965c48698
+  result [[{"calls":1},{"calls":2},{"calls":3},{"calls":4},{"calls":5}],[{"value":0.0},{"value":2.0},{"value":4.0},{"value":6.0},{"value":8.0}],[[0,0,5],[1,1,5],[2,2,5]],[]]
+n2 done time=1000 steps=6 tokens=0 records=12 state=65a669aeecf9c691
+  result [[{"calls":1},{"calls":2},{"calls":3}],[{"value":0.0},{"value":2.0},{"value":4.0}],[[0,0,3],[1,1,3],[2,2,3]],[]]
+n3 done time=0 steps=0 tokens=0 records=6 state=7517f41192c9c640
+  result [[],[],[[0,0,0],[1,1,0],[2,2,0]],[]]
+{"args":{"i":0},"attempt":1,"cost":500,"e":"tool","n":1,"ok":true,"out":{"calls":1},"r":"0","step":"x","t":0,"tool":"slow"}
+{"args":{"i":1},"attempt":1,"cost":500,"e":"tool","n":2,"ok":true,"out":{"calls":2},"r":"0","step":"x","t":0,"tool":"slow"}
+{"args":{"expression":"0 + 0","vars":{}},"attempt":1,"cost":1,"e":"tool","n":3,"ok":true,"out":{"value":0.0},"r":"0","step":"y","t":0,"tool":"calc"}
+{"args":{"expression":"1 + 1","vars":{}},"attempt":1,"cost":1,"e":"tool","n":5,"ok":true,"out":{"value":2.0},"r":"0","step":"y","t":1,"tool":"calc"}
+{"args":{"expression":"2 + 2","vars":{}},"attempt":1,"cost":1,"e":"tool","n":6,"ok":true,"out":{"value":4.0},"r":"0","step":"y","t":2,"tool":"calc"}
+{"args":{"i":2},"attempt":1,"cost":500,"e":"tool","n":8,"ok":true,"out":{"calls":3},"r":"0","step":"x","t":500,"tool":"slow"}
+i1 done time=0 steps=0 tokens=0 records=5 state=1febde0e8548497b
+  result {"t":1,"u":[1,2],"v":null}
+i2 done time=0 steps=0 tokens=0 records=5 state=3803cbe8efbfa4cf
+  result {"t":null,"u":[null,2],"v":3}
+i3 failed time=0 steps=0 tokens=0 records=2 state=0533ad87247cb80c
+  error expression t: type
+i4 failed time=0 steps=0 tokens=0 records=2 state=0533ad87247cb80c
+  error expression t: type
+clock 0 records 5 chunks 0 approvals 0 generator 2
+run 0 conditions done steps 0 tokens 0
+step t skipped null
+step u done [null,2]
+step v done 3
+t1 done time=915 steps=4 tokens=0 records=10 state=6488bccb07d5b120
+  result {"after":4,"args":{"q":1}}
+t2 failed time=421 steps=3 tokens=0 records=7 state=872857927169ff5e
+  error timeout s: call 3
+t3 done time=932 steps=4 tokens=0 records=10 state=c7787c2e570ab69d
+  result {"after":4,"args":{"q":1}}
+t4 done time=120 steps=4 tokens=0 records=10 state=3a77e43806d87268
+  result {"after":4,"args":{"q":1}}
+t5 done time=1102 steps=6 tokens=0 records=14 state=625f44664a61be03
+  result [["timeout","499 ms"],{"calls":2},{"detail":"call 1","kind":"broken"},{"detail":"type","kind":"expression"},3]
+{"agent":"w","answers":[],"args":{},"e":"start","n":0,"plan":"retries","r":"0","seed":1,"t":0}
+{"args":{"q":1},"attempt":1,"cost":30,"detail":"call 1","e":"tool","error":"timeout","n":1,"ok":false,"r":"0","step":"s","t":0,"tool":"flaky"}
+{"attempt":1,"e":"retry","n":2,"r":"0","step":"s","t":30,"wait":104}
+{"args":{"q":1},"attempt":2,"cost":30,"detail":"call 2","e":"tool","error":"timeout","n":3,"ok":false,"r":"0","step":"s","t":134,"tool":"flaky"}
+{"attempt":2,"e":"retry","n":4,"r":"0","step":"s","t":164,"wait":227}
+{"args":{"q":1},"attempt":3,"cost":30,"detail":"call 3","e":"tool","error":"timeout","n":5,"ok":false,"r":"0","step":"s","t":391,"tool":"flaky"}
+{"attempt":3,"e":"retry","n":6,"r":"0","step":"s","t":421,"wait":464}
+{"args":{"q":1},"attempt":4,"cost":30,"e":"tool","n":7,"ok":true,"out":{"after":4,"args":{"q":1}},"r":"0","step":"s","t":885,"tool":"flaky"}
+{"crc":"1382d905","e":"step","n":8,"r":"0","status":"done","step":"s","t":915}
+{"e":"end","n":9,"r":"0","result":{"after":4,"args":{"q":1}},"status":"done","t":915}
+{"attempt":1,"e":"retry","n":2,"r":"0","step":"s","t":30,"wait":100}
+{"attempt":2,"e":"retry","n":4,"r":"0","step":"s","t":160,"wait":352}
+{"attempt":3,"e":"retry","n":6,"r":"0","step":"s","t":542,"wait":360}
+clock 932 records 10 chunks 0 approvals 0 generator 1944553346
+run 0 retries3 done steps 4 tokens 0
+step s done {"after":4,"args":{"q":1}}
+tool flaky 4
+{"agent":"w","answers":[],"args":{},"e":"start","n":0,"plan":"times","r":"0","seed":1,"t":0}
+{"args":{},"attempt":1,"cost":499,"detail":"499 ms","e":"tool","error":"timeout","n":1,"ok":false,"r":"0","step":"s","t":0,"tool":"slow"}
+{"args":{},"attempt":1,"cost":500,"e":"tool","n":2,"ok":true,"out":{"calls":2},"r":"0","step":"q","t":0,"tool":"slow"}
+{"args":{},"attempt":1,"cost":7,"detail":"call 1","e":"tool","error":"broken","n":3,"ok":false,"r":"0","step":"h","t":0,"tool":"hard"}
+{"args":{"a":"x"},"attempt":1,"cost":5,"detail":"type","e":"tool","error":"expression","n":4,"ok":false,"r":"0","step":"b","t":0,"tool":"bug"}
+{"crc":"6e5ecc15","e":"step","n":5,"r":"0","status":"recovered","step":"b","t":5}
+{"args":{"a":2},"attempt":1,"cost":5,"e":"tool","n":6,"ok":true,"out":3,"r":"0","step":"b2","t":5,"tool":"bug"}
+{"crc":"e3484d31","e":"step","n":7,"r":"0","status":"recovered","step":"h","t":7}
+{"crc":"6dd28e9b","e":"step","n":8,"r":"0","status":"done","step":"b2","t":10}
+{"attempt":1,"e":"retry","n":9,"r":"0","step":"s","t":499,"wait":104}
+{"crc":"e9d2875e","e":"step","n":10,"r":"0","status":"done","step":"q","t":500}
+{"args":{},"attempt":2,"cost":499,"detail":"499 ms","e":"tool","error":"timeout","n":11,"ok":false,"r":"0","step":"s","t":603,"tool":"slow"}
+{"crc":"a59bb87f","e":"step","n":12,"r":"0","status":"recovered","step":"s","t":1102}
+{"e":"end","n":13,"r":"0","result":[["timeout","499 ms"],{"calls":2},{"detail":"call 1","kind":"broken"},{"detail":"type","kind":"expression"},3],"status":"done","t":1102}
+error: line 69: unknown name missing
+f0 failed time=7 steps=2 tokens=0 records=7 state=a7286c0b9489f8ff
+  error broken b: call 1
+f1 failed time=0 steps=1 tokens=0 records=4 state=e85780b28b51a4aa
+  error expression c: divide
+f2 failed time=0 steps=1 tokens=0 records=5 state=d815a2ae14d564b6
+  error expression d: type
+f3 failed time=0 steps=1 tokens=0 records=6 state=05bff91816dd28cd
+  error expression e: type
+f4 failed time=500 steps=1 tokens=0 records=8 state=08abd8ac1dfd1a7b
+  error expression return: divide
+f5 done time=500 steps=1 tokens=0 records=8 state=be57849581cf571e
+  result 1
+{"agent":"w","answers":[],"args":{"k":0},"e":"start","n":0,"plan":"fails","r":"0","seed":1,"t":0}
+{"args":{},"attempt":1,"cost":500,"e":"tool","n":1,"ok":true,"out":{"calls":1},"r":"0","step":"a","t":0,"tool":"slow"}
+{"args":{},"attempt":1,"cost":7,"detail":"call 1","e":"tool","error":"broken","n":2,"ok":false,"r":"0","step":"b","t":0,"tool":"hard"}
+{"crc":"302d482a","e":"step","n":3,"r":"0","status":"done","step":"c","t":0}
+{"crc":"302d482a","e":"step","n":4,"r":"0","status":"done","step":"d","t":0}
+{"crc":"4c2f32b8","e":"step","n":5,"r":"0","status":"done","step":"e","t":0}
+{"detail":"call 1","e":"end","error":"broken","n":6,"r":"0","status":"failed","step":"b","t":7}
+clock 7 records 7 chunks 0 approvals 0 generator 2
+run 0 fails failed steps 2 tokens 0
+step a open null
+step b failed null
+step c done -1
+step d done -1
+step e done [1]
+tool hard 1
+tool slow 1
+{"agent":"w","answers":[],"args":{"k":3},"e":"start","n":0,"plan":"fails","r":"0","seed":1,"t":0}
+{"args":{},"attempt":1,"cost":500,"e":"tool","n":1,"ok":true,"out":{"calls":1},"r":"0","step":"a","t":0,"tool":"slow"}
+{"crc":"25cbfc4f","e":"step","n":2,"r":"0","status":"skipped","step":"b","t":0}
+{"crc":"f4dbdf21","e":"step","n":3,"r":"0","status":"done","step":"c","t":0}
+{"crc":"83dcefb7","e":"step","n":4,"r":"0","status":"done","step":"d","t":0}
+{"detail":"type","e":"end","error":"expression","n":5,"r":"0","status":"failed","step":"e","t":0}
+f6 failed time=0 steps=0 tokens=0 records=2 state=88e9f8e5712835ee
+  error expression a: type
+q1 done time=434 steps=5 tokens=532 records=10 state=b48eadb1552dfcc6
+  result {"calls":5,"text":"Last: tool write_file false {\"detail\":\"write docs/a.md\",\"e...[+23 bytes]","turns":2}
+[system] "Be brief."
+[user] "tools"
+[assistant] "Lét me look.   \n<call name=\"read_file\" id=\"1\">{\"path\": \"docs/a.md\"}</call> and\n<call name=\"calc\">{\"expression\": \"1 + ]\"}</call>\n<call name=\"table_set\">  {\"key\": \"}\\\"]\", \"value\": [1, {\"a\": \"</call>\"}]}  </call>\n<call name=\"nothing\">{}</call><call name=\"write_file\">{\"path\": \"docs/a.md\", \"text\": \"x\"}</call>\n"
+[tool read_file] "{\"lines\":4,\"path\":\"docs/a.md\",\"text\":\"al...[+92 bytes]"
+[tool calc error] "{\"detail\":\"syntax at 4\",\"error\":\"calc\"}"
+[tool table_set] "{\"old\":null}"
+[tool nothing error] "{\"detail\":\"tool nothing\",\"error\":\"denied...[+2 bytes]"
+[tool write_file error] "{\"detail\":\"write docs/a.md\",\"error\":\"den...[+5 bytes]"
+[assistant] "Last: tool write_file false {\"detail\":\"write docs/a.md\",\"e...[+23 bytes]"
+}"] [1,{"a":"</call>"}]
+{"agent":"w","answers":[],"args":{"p":"tools"},"e":"start","n":0,"plan":"ask","r":"0","seed":1,"t":0}
+{"attempt":1,"completion":160,"cost":340,"e":"model","n":1,"ok":true,"prompt":14,"r":"0","reply":"Lét me look.   \n<call name=\"read_file\" id=\"1\">{\"path\": \"docs/a.md\"}</call> and\n<call name=\"calc\">{\"expression\": \"1 + ]\"}</call>\n<call name=\"table_set\">  {\"key\": \"}\\\"]\", \"value\": [1, {\"a\": \"</call>\"}]}  </call>\n<call name=\"nothing\">{}</call><call name=\"write_file\">{\"path\": \"docs/a.md\", \"text\": \"x\"}</call>\n","step":"q","t":0,"turn":1}
+{"args":{"lines":2000,"path":"docs/a.md","start":1},"attempt":1,"cost":2,"e":"tool","n":2,"ok":true,"out":{"lines":4,"path":"docs/a.md","text":"alpha beta. gamma delta! alpha again? yes\nsecond line of alpha\n\n  third one  \n","total":4},"r":"0","step":"q","t":340,"tool":"read_file"}
+{"args":{"expression":"1 + ]","vars":{}},"attempt":1,"cost":1,"detail":"syntax at 4","e":"tool","error":"calc","n":3,"ok":false,"r":"0","step":"q","t":342,"tool":"calc"}
+{"args":{"key":"}\"]","value":[1,{"a":"</call>"}]},"attempt":1,"cost":1,"e":"tool","n":4,"ok":true,"out":{"old":null},"r":"0","step":"q","t":343,"tool":"table_set"}
+{"detail":"tool nothing","e":"refuse","error":"denied","n":5,"r":"0","step":"q","t":344,"tool":"nothing"}
+{"detail":"write docs/a.md","e":"refuse","error":"denied","n":6,"r":"0","step":"q","t":344,"tool":"write_file"}
+{"attempt":1,"completion":35,"cost":90,"e":"model","n":7,"ok":true,"prompt":323,"r":"0","reply":"Last: tool write_file false {\"detail\":\"write docs/a.md\",\"e...[+23 bytes]","step":"q","t":344,"turn":2}
+{"crc":"9aa423ff","e":"step","n":8,"r":"0","status":"done","step":"q","t":434}
+{"e":"end","n":9,"r":"0","result":{"calls":5,"text":"Last: tool write_file false {\"detail\":\"write docs/a.md\",\"e...[+23 bytes]","turns":2},"status":"done","t":434}
+clock 434 records 10 chunks 134 approvals 0 generator 2
+run 0 ask done steps 5 tokens 532
+step q done {"calls":5,"text":"Last: tool write_file false {\"detail\":\"write docs/a.md\",\"e...[+23 bytes]","turns":2}
+messages q 0 9 362 14033d9f5807a673
+model scripted 2
+table "}\"]" [1,{"a":"</call>"}]
+q2 done time=618 steps=4 tokens=915 records=18 state=79e01fe666455dcb
+  result {"calls":13,"text":"Last: tool ? false {\"detail\":\"unclosed\",\"error\":\"...[+23 bytes]","turns":2}
+[system] "Be brief."
+[user] "bad"
+[assistant] "<call >{}</call><call name=\"\">{}</call><call name=\"calc\"id=\"a\">{}</call><call name=\"calc\" id=\"\">{}</call><call name=\"a<b\">{}</call>\n<call name=\"calc\">[1]</call><call name=\"calc\">{\"expression\": \"1\"}}</call><call name=\"calc\">{\"expression\": 1,}</call>\n<call name=\"calc\">{]</call> <call name=\"calc\" id=\"x y\">{\"expression\": \"2\"}</call> < call <callname=\"x\"> <call name=\"calc\">x {\"a\": 1}</call>\n<call name=\"calc\">{\"expression\": \"\\\"</call>\"} </call> end <call name=\"calc\">{\"expression\": \"3\"\n"
+[tool ? error] "{\"detail\":\"head\",\"error\":\"malformed\"}"
+[tool ? error] "{\"detail\":\"head\",\"error\":\"malformed\"}"
+[tool ? error] "{\"detail\":\"head\",\"error\":\"malformed\"}"
+[tool ? error] "{\"detail\":\"head\",\"error\":\"malformed\"}"
+[tool ? error] "{\"detail\":\"head\",\"error\":\"malformed\"}"
+[tool ? error] "{\"detail\":\"body\",\"error\":\"malformed\"}"
+[tool ? error] "{\"detail\":\"tail\",\"error\":\"malformed\"}"
+[tool ? error] "{\"detail\":\"json at 17\",\"error\":\"malforme...[+3 bytes]"
+[tool ? error] "{\"detail\":\"json at 1\",\"error\":\"malformed...[+2 bytes]"
+[tool calc] "{\"value\":2.0}"
+[tool ? error] "{\"detail\":\"body\",\"error\":\"malformed\"}"
+[tool calc error] "{\"detail\":\"syntax at 0\",\"error\":\"calc\"}"
+[tool ? error] "{\"detail\":\"unclosed\",\"error\":\"malformed\"...[+1 bytes]"
+[assistant] "Last: tool ? false {\"detail\":\"unclosed\",\"error\":\"...[+23 bytes]"
+{"detail":"head","e":"refuse","error":"malformed","n":2,"r":"0","step":"q","t":532,"tool":"?"}
+{"detail":"head","e":"refuse","error":"malformed","n":3,"r":"0","step":"q","t":532,"tool":"?"}
+{"detail":"head","e":"refuse","error":"malformed","n":4,"r":"0","step":"q","t":532,"tool":"?"}
+{"detail":"head","e":"refuse","error":"malformed","n":5,"r":"0","step":"q","t":532,"tool":"?"}
+{"detail":"head","e":"refuse","error":"malformed","n":6,"r":"0","step":"q","t":532,"tool":"?"}
+{"detail":"body","e":"refuse","error":"malformed","n":7,"r":"0","step":"q","t":532,"tool":"?"}
+{"detail":"tail","e":"refuse","error":"malformed","n":8,"r":"0","step":"q","t":532,"tool":"?"}
+{"detail":"json at 17","e":"refuse","error":"malformed","n":9,"r":"0","step":"q","t":532,"tool":"?"}
+{"detail":"json at 1","e":"refuse","error":"malformed","n":10,"r":"0","step":"q","t":532,"tool":"?"}
+{"detail":"body","e":"refuse","error":"malformed","n":12,"r":"0","step":"q","t":533,"tool":"?"}
+{"detail":"unclosed","e":"refuse","error":"malformed","n":14,"r":"0","step":"q","t":534,"tool":"?"}
+q3 done time=118 steps=2 tokens=112 records=6 state=a784d4e323472c38
+  result {"calls":1,"text":"Last: tool ? false {\"detail\":\"unclosed\",\"error\":\"...[+23 bytes]","turns":2}
+q4 done time=124 steps=2 tokens=109 records=6 state=cba1acfcd8d973f0
+  result {"calls":1,"text":"Last: tool ? false {\"detail\":\"head\",\"error\":\"malf...[+7 bytes]","turns":2}
+[system] "Be brief."
+[user] "headless"
+[assistant] "x <call name=\"calc"
+[tool ? error] "{\"detail\":\"unclosed\",\"error\":\"malformed\"...[+1 bytes]"
+[assistant] "Last: tool ? false {\"detail\":\"unclosed\",\"error\":\"...[+23 bytes]"
+[system] "Be brief."
+[user] "unended"
+[assistant] "x <call name=calc> and no end"
+[tool ? error] "{\"detail\":\"head\",\"error\":\"malformed\"}"
+[assistant] "Last: tool ? false {\"detail\":\"head\",\"error\":\"malf...[+7 bytes]"
+q5 done time=26 steps=1 tokens=17 records=4 state=5576a4d4c6531bc0
+  result {"calls":0,"text":"text <cal","turns":1}
+q6 failed time=213 steps=6 tokens=246 records=8 state=9d6d55d5c7103474
+  error turns q: 3
+q7 failed time=20 steps=1 tokens=14 records=3 state=de087583eaa47c41
+  error expression q: divide
+q8 done time=34 steps=1 tokens=21 records=4 state=2abaa51442002e97
+  result {"calls":0,"text":"{\"n\":1}","turns":1}
+q9 failed time=20 steps=1 tokens=14 records=3 state=2ea4a7c43200efdb
+  error expression q: type
+q10 done time=20 steps=1 tokens=14 records=4 state=66475d6e9e44f722
+  result {"calls":0,"text":"","turns":1}
+q11 done time=32 steps=1 tokens=20 records=4 state=5742295129074fea
+  result {"calls":0,"text":"Last: user  true plain","turns":1}
+{"agent":"w","answers":[],"args":{"p":"forever"},"e":"start","n":0,"plan":"ask","r":"0","seed":1,"t":0}
+{"attempt":1,"completion":25,"cost":70,"e":"model","n":1,"ok":true,"prompt":14,"r":"0","reply":"again <call name=\"calc\">{\"expression\": \"1\"}</call>","step":"q","t":0,"turn":1}
+{"args":{"expression":"1","vars":{}},"attempt":1,"cost":1,"e":"tool","n":2,"ok":true,"out":{"value":1.0},"r":"0","step":"q","t":70,"tool":"calc"}
+{"attempt":1,"completion":25,"cost":70,"e":"model","n":3,"ok":true,"prompt":57,"r":"0","reply":"again <call name=\"calc\">{\"expression\": \"2\"}</call>","step":"q","t":71,"turn":2}
+{"args":{"expression":"2","vars":{}},"attempt":1,"cost":1,"e":"tool","n":4,"ok":true,"out":{"value":2.0},"r":"0","step":"q","t":141,"tool":"calc"}
+{"attempt":1,"completion":25,"cost":70,"e":"model","n":5,"ok":true,"prompt":100,"r":"0","reply":"again <call name=\"calc\">{\"expression\": \"3\"}</call>","step":"q","t":142,"turn":3}
+{"args":{"expression":"3","vars":{}},"attempt":1,"cost":1,"e":"tool","n":6,"ok":true,"out":{"value":3.0},"r":"0","step":"q","t":212,"tool":"calc"}
+{"detail":"3","e":"end","error":"turns","n":7,"r":"0","status":"failed","step":"q","t":213}
+{"agent":"w","answers":[],"args":{"p":"broken"},"e":"start","n":0,"plan":"ask","r":"0","seed":1,"t":0}
+{"attempt":1,"completion":0,"cost":20,"detail":"divide","e":"model","error":"expression","n":1,"ok":false,"prompt":14,"r":"0","step":"q","t":0,"turn":1}
+{"detail":"divide","e":"end","error":"expression","n":2,"r":"0","status":"failed","step":"q","t":20}
+[system] "Be brief."
+[user] "silent"
+[assistant] ""
+error: line 84: unknown step q
+error: line 84: unknown step nope
+v1 done time=707 steps=4 tokens=179 records=9 state=410e43e28603c1ad
+  result {"calls":2,"text":"Last: tool slow true {\"calls\":1}","turns":2}
+error: line 85: syntax
+v2 done time=664 steps=3 tokens=189 records=8 state=d34bc0913f4db9b7
+  result {"calls":2,"text":"Last: tool slow true {\"calls\":1}","turns":2}
+v3 waiting time=118 steps=1 tokens=63 records=3 state=6c836e97de676cc2
+  approve 1 write_file {"mode":"replace","path":"out/x.txt","text":"hi"}
+[system] "Be brief."
+[user] "approve"
+[assistant] "<call name=\"write_file\">{\"path\": \"out/x.txt\", \"text\": \"hi\"}</call><call name=\"slow\">{}</call>"
+[tool write_file error] "{\"detail\":\"write_file\",\"error\":\"refused\"...[+1 bytes]"
+[tool slow] "{\"calls\":1}"
+[assistant] "Last: tool slow true {\"calls\":1}"
+{"agent":"w","answers":[["write_file",true,40]],"args":{"p":"approve"},"e":"start","n":0,"plan":"ask","r":"0","seed":1,"t":0}
+{"attempt":1,"completion":49,"cost":118,"e":"model","n":1,"ok":true,"prompt":14,"r":"0","reply":"<call name=\"write_file\">{\"path\": \"out/x.txt\", \"text\": \"hi\"}</call><call name=\"slow\">{}</call>","step":"q","t":0,"turn":1}
+{"args":{"mode":"replace","path":"out/x.txt","text":"hi"},"e":"ask","id":1,"n":2,"r":"0","step":"q","t":118,"tool":"write_file"}
+{"by":"rule","e":"answer","id":1,"n":3,"r":"0","t":158,"yes":true}
+{"args":{"mode":"replace","path":"out/x.txt","text":"hi"},"attempt":1,"cost":3,"e":"tool","n":4,"ok":true,"out":{"bytes":2,"path":"out/x.txt"},"r":"0","step":"q","t":158,"tool":"write_file"}
+{"args":{},"attempt":1,"cost":500,"e":"tool","n":5,"ok":true,"out":{"calls":1},"r":"0","step":"q","t":161,"tool":"slow"}
+{"attempt":1,"completion":13,"cost":46,"e":"model","n":6,"ok":true,"prompt":103,"r":"0","reply":"Last: tool slow true {\"calls\":1}","step":"q","t":661,"turn":2}
+{"crc":"5846348a","e":"step","n":7,"r":"0","status":"done","step":"q","t":707}
+{"e":"end","n":8,"r":"0","result":{"calls":2,"text":"Last: tool slow true {\"calls\":1}","turns":2},"status":"done","t":707}
+log v3 records=3 dropped=0
+v3 waiting time=118 steps=1 tokens=63 records=3 state=6c836e97de676cc2
+  approve 1 write_file {"mode":"replace","path":"out/x.txt","text":"hi"}
+log v3 records=3 dropped=0
+v3 done time=664 steps=3 tokens=189 records=8 state=d34bc0913f4db9b7
+  result {"calls":2,"text":"Last: tool slow true {\"calls\":1}","turns":2}
+{"by":"person","e":"answer","id":1,"n":3,"r":"0","t":118,"yes":false}
+s1 failed time=100 steps=1 tokens=5 records=3 state=65eb46a25636fa66
+  error expression q: type
+k1 done time=61 steps=4 tokens=100 records=11 state=2edd8f190a8bcbe3
+  result [{"calls":0,"text":"first question","turns":1},"{\"a\":1}",{"calls":0,"text":"Last: user  true 3","turns":1},"4"]
+[user] "first question"
+[assistant] "first question"
+[user] "{\"a\":1}"
+[assistant] "{\"a\":1}"
+[user] "3"
+[assistant] "Last: user  true 3"
+[user] "4"
+[assistant] "4"
+error: line 89: unknown step skip
+k2 done time=24 steps=2 tokens=16 records=5 state=7c0b907d466ef1e4
+  result [{"calls":0,"text":"say a0","turns":1},{"calls":0,"text":"say bb1","turns":1}]
+[user] "say a0"
+[assistant] "say a0"
+[user] "say bb1"
+[assistant] "say bb1"
+error: line 90: unknown step q
+k3 done time=134 steps=3 tokens=34 records=8 state=e610a157c9d49ca1
+  result [{"detail":"15 ms","kind":"timeout"},{"calls":0,"text":"a b c d e","turns":1}]
+{"attempt":1,"completion":0,"cost":15,"detail":"15 ms","e":"model","error":"timeout","n":1,"ok":false,"prompt":10,"r":"0","step":"q","t":0,"turn":1}
+{"attempt":1,"completion":5,"cost":15,"e":"model","n":2,"ok":true,"prompt":9,"r":"0","reply":"a b c d e","step":"r","t":0,"turn":1}
+{"attempt":2,"completion":0,"cost":15,"detail":"15 ms","e":"model","error":"timeout","n":5,"ok":false,"prompt":10,"r":"0","step":"q","t":119,"turn":1}
+r1 done time=0 steps=0 tokens=0 records=12 state=542a8f78b93bc644
+  result ["depth","3",3]
+clock 0 records 12 chunks 0 approvals 0 generator 2
+run 0 nested done steps 0 tokens 0
+step a done ["depth","3",3]
+run 0.1 nested done steps 0 tokens 0
+step a done ["depth","3",3]
+run 0.1.1 nested done steps 0 tokens 0
+step a done ["depth","3",3]
+run 0.1.1.1 nested done steps 0 tokens 0
+step a recovered ["depth","3",3]
+r2 done time=194 steps=8 tokens=0 records=37 state=fc5265b0ae74fd3d
+  result [[2.0,4.0,6.0],{"after":4,"args":{}},{"detail":"missing x","kind":"arguments"},{"detail":"call 1","kind":"broken"}]
+{"agent":"w","answers":[],"args":{},"e":"start","n":0,"plan":"many","r":"0","seed":1,"t":0}
+{"agent":"w","args":{"x":1},"e":"start","n":1,"plan":"small","r":"0.1","t":0}
+{"args":{"expression":"1 * 2","vars":{}},"attempt":1,"cost":1,"e":"tool","n":2,"ok":true,"out":{"value":2.0},"r":"0.1","step":"a","t":0,"tool":"calc"}
+{"agent":"w","args":{"x":2},"e":"start","n":3,"plan":"small","r":"0.2","t":0}
+{"args":{"expression":"2 * 2","vars":{}},"attempt":1,"cost":1,"e":"tool","n":4,"ok":true,"out":{"value":4.0},"r":"0.2","step":"a","t":0,"tool":"calc"}
+{"crc":"316edd92","e":"step","n":5,"r":"0.1","status":"done","step":"a","t":1}
+{"e":"end","n":6,"r":"0.1","result":2.0,"status":"done","t":1}
+{"agent":"w","args":{"x":3},"e":"start","n":7,"plan":"small","r":"0.3","t":1}
+{"args":{"expression":"3 * 2","vars":{}},"attempt":1,"cost":1,"e":"tool","n":8,"ok":true,"out":{"value":6.0},"r":"0.3","step":"a","t":1,"tool":"calc"}
+{"crc":"1405824e","e":"step","n":9,"r":"0.2","status":"done","step":"a","t":1}
+{"e":"end","n":10,"r":"0.2","result":4.0,"status":"done","t":1}
+{"agent":"w","args":{},"e":"start","n":11,"plan":"stuck","r":"0.4","t":1}
+{"args":{},"attempt":1,"cost":30,"detail":"call 1","e":"tool","error":"timeout","n":12,"ok":false,"r":"0.4","step":"a","t":1,"tool":"flaky"}
+{"crc":"be0c4ac5","e":"step","n":13,"r":"0.3","status":"done","step":"a","t":2}
+{"e":"end","n":14,"r":"0.3","result":6.0,"status":"done","t":2}
+{"crc":"72b83c56","e":"step","n":15,"r":"0","status":"done","step":"a","t":2}
+{"crc":"cc419442","e":"step","n":16,"r":"0","status":"recovered","step":"c","t":2}
+{"agent":"w","args":{},"e":"start","n":17,"plan":"breaks","r":"0.5","t":2}
+{"args":{},"attempt":1,"cost":7,"detail":"call 1","e":"tool","error":"broken","n":18,"ok":false,"r":"0.5","step":"a","t":2,"tool":"hard"}
+{"detail":"call 1","e":"end","error":"broken","n":19,"r":"0.5","status":"failed","step":"a","t":9}
+{"crc":"e3484d31","e":"step","n":20,"r":"0","status":"recovered","step":"d","t":9}
+{"detail":"call 1","e":"end","error":"timeout","n":21,"r":"0.4","status":"failed","step":"a","t":31}
+{"attempt":1,"e":"retry","n":22,"r":"0","step":"b","t":31,"wait":12}
+{"agent":"w","args":{},"e":"start","n":23,"plan":"stuck","r":"0.6","t":43}
+{"args":{},"attempt":1,"cost":30,"detail":"call 2","e":"tool","error":"timeout","n":24,"ok":false,"r":"0.6","step":"a","t":43,"tool":"flaky"}
+{"detail":"call 2","e":"end","error":"timeout","n":25,"r":"0.6","status":"failed","step":"a","t":73}
+{"attempt":2,"e":"retry","n":26,"r":"0","step":"b","t":73,"wait":20}
+{"agent":"w","args":{},"e":"start","n":27,"plan":"stuck","r":"0.7","t":93}
+{"args":{},"attempt":1,"cost":30,"detail":"call 3","e":"tool","error":"timeout","n":28,"ok":false,"r":"0.7","step":"a","t":93,"tool":"flaky"}
+{"detail":"call 3","e":"end","error":"timeout","n":29,"r":"0.7","status":"failed","step":"a","t":123}
+{"attempt":3,"e":"retry","n":30,"r":"0","step":"b","t":123,"wait":41}
+{"agent":"w","args":{},"e":"start","n":31,"plan":"stuck","r":"0.8","t":164}
+{"args":{},"attempt":1,"cost":30,"e":"tool","n":32,"ok":true,"out":{"after":4,"args":{}},"r":"0.8","step":"a","t":164,"tool":"flaky"}
+{"crc":"2741bd23","e":"step","n":33,"r":"0.8","status":"done","step":"a","t":194}
+{"e":"end","n":34,"r":"0.8","result":{"after":4,"args":{}},"status":"done","t":194}
+{"crc":"2741bd23","e":"step","n":35,"r":"0","status":"done","step":"b","t":194}
+{"e":"end","n":36,"r":"0","result":[[2.0,4.0,6.0],{"after":4,"args":{}},{"detail":"missing x","kind":"arguments"},{"detail":"call 1","kind":"broken"}],"status":"done","t":194}
+clock 194 records 37 chunks 0 approvals 0 generator 435306125
+run 0 many done steps 8 tokens 0
+step a done [2.0,4.0,6.0]
+step b done {"after":4,"args":{}}
+step c recovered {"detail":"missing x","kind":"arguments"}
+step d recovered {"detail":"call 1","kind":"broken"}
+run 0.1 small done steps 1 tokens 0
+step a done {"value":2.0}
+run 0.2 small done steps 1 tokens 0
+step a done {"value":4.0}
+run 0.3 small done steps 1 tokens 0
+step a done {"value":6.0}
+run 0.4 stuck failed steps 1 tokens 0
+step a failed null
+run 0.5 breaks failed steps 1 tokens 0
+step a failed null
+run 0.6 stuck failed steps 1 tokens 0
+step a failed null
+run 0.7 stuck failed steps 1 tokens 0
+step a failed null
+run 0.8 stuck done steps 1 tokens 0
+step a done {"after":4,"args":{}}
+tool flaky 4
+tool hard 1
+r3 done time=348 steps=4 tokens=367 records=13 state=729e6414155b9c00
+  result {"calls":4,"text":"Last: tool delegate false {\"detail\":\"call 1\",\"error\":\"br...[+6 bytes]","turns":2}
+[user] "delegate"
+[assistant] "<call name=\"delegate\">{\"plan\": \"small\", \"args\": {\"x\": 5}}</call><call name=\"delegate\">{\"plan\": \"small\", \"args\": {\"y\": 5}}</call><call name=\"delegate\">{\"plan\": \"other\"}</call><call name=\"delegate\">{\"plan\": \"breaks\"}</call>"
+[tool delegate] "10.0"
+[tool delegate error] "{\"detail\":\"missing x\",\"error\":\"arguments\"}"
+[tool delegate error] "{\"detail\":\"plan other\",\"error\":\"denied\"}"
+[tool delegate error] "{\"detail\":\"call 1\",\"error\":\"broken\"}"
+[assistant] "Last: tool delegate false {\"detail\":\"call 1\",\"error\":\"br...[+6 bytes]"
+{"agent":"boss","answers":[],"args":{},"e":"start","n":0,"plan":"chief","r":"0","seed":1,"t":0}
+{"attempt":1,"completion":116,"cost":252,"e":"model","n":1,"ok":true,"prompt":6,"r":"0","reply":"<call name=\"delegate\">{\"plan\": \"small\", \"args\": {\"x\": 5}}</call><call name=\"delegate\">{\"plan\": \"small\", \"args\": {\"y\": 5}}</call><call name=\"delegate\">{\"plan\": \"other\"}</call><call name=\"delegate\">{\"plan\": \"breaks\"}</call>","step":"q","t":0,"turn":1}
+{"agent":"w","args":{"x":5},"e":"start","n":2,"plan":"small","r":"0.1","t":252}
+{"args":{"expression":"5 * 2","vars":{}},"attempt":1,"cost":1,"e":"tool","n":3,"ok":true,"out":{"value":10.0},"r":"0.1","step":"a","t":252,"tool":"calc"}
+{"crc":"468f9bf7","e":"step","n":4,"r":"0.1","status":"done","step":"a","t":253}
+{"e":"end","n":5,"r":"0.1","result":10.0,"status":"done","t":253}
+{"detail":"plan other","e":"refuse","error":"denied","n":6,"r":"0","step":"q","t":253,"tool":"delegate"}
+{"agent":"w","args":{},"e":"start","n":7,"plan":"breaks","r":"0.2","t":253}
+{"args":{},"attempt":1,"cost":7,"detail":"call 1","e":"tool","error":"broken","n":8,"ok":false,"r":"0.2","step":"a","t":253,"tool":"hard"}
+{"detail":"call 1","e":"end","error":"broken","n":9,"r":"0.2","status":"failed","step":"a","t":260}
+{"attempt":1,"completion":34,"cost":88,"e":"model","n":10,"ok":true,"prompt":211,"r":"0","reply":"Last: tool delegate false {\"detail\":\"call 1\",\"error\":\"br...[+6 bytes]","step":"q","t":260,"turn":2}
+{"crc":"db3ac3a0","e":"step","n":11,"r":"0","status":"done","step":"q","t":348}
+{"e":"end","n":12,"r":"0","result":{"calls":4,"text":"Last: tool delegate false {\"detail\":\"call 1\",\"error\":\"br...[+6 bytes]","turns":2},"status":"done","t":348}
+p1 done time=4 steps=8 tokens=0 records=28 state=d6796750400df9b0
+  result [[{"count":1,"files":["docs/a.md"]},{"detail":"read out/x.txt","kind":"denied"},{"detail":"table b","kind":"denied"},{"old":null},{"count":1,"entries":[["ab",1]]}],[{"count":2,"files":["docs/a.md","out/x.txt"]},{"lines":1,"path":"out/x.txt","text":"hi","total":1},{"old":null},{"old":1},{"count":2,"entries":[["ab",1],["b",1]]}]]
+p2 done time=2 steps=5 tokens=0 records=12 state=7a7634789bed1f3e
+  result [{"count":2,"files":["docs/a.md","out/x.txt"]},{"lines":1,"path":"out/x.txt","text":"hi","total":1},{"old":null},{"old":null},{"count":2,"entries":[["ab",1],["b",1]]}]
+error: line 107: unknown plan unlimited
+b1 failed time=0 steps=3 tokens=0 records=5 state=46d05b0ddd6b30a7
+  error budget a: steps
+b2 failed time=1000 steps=2 tokens=0 records=6 state=7639a2512979a9ae
+  error budget c: time
+b3 done time=64 steps=2 tokens=40 records=6 state=5404321d22697a3a
+  result {"calls":0,"text":"Last: user  true plain","turns":1}
+b4 failed time=1 steps=4 tokens=0 records=8 state=2380e20242a675b7
+  error budget b: steps
+b5 done time=0 steps=3 tokens=0 records=8 state=f6c409161603f2b5
+  result {"detail":"steps","kind":"budget"}
+clock 0 records 5 chunks 0 approvals 0 generator 2
+run 0 steps failed steps 3 tokens 0
+step a failed null
+clock 1 records 8 chunks 0 approvals 0 generator 2
+run 0 shared failed steps 4 tokens 0
+step a done {"value":1.0}
+step b failed null
+step c waiting null
+run 0.1 unlimited cancelled steps 3 tokens 0
+step a open null
+{"agent":"w","answers":[],"args":{},"e":"start","n":0,"plan":"shared","r":"0","seed":1,"t":0}
+{"args":{"expression":"1","vars":{}},"attempt":1,"cost":1,"e":"tool","n":1,"ok":true,"out":{"value":1.0},"r":"0","step":"a","t":0,"tool":"calc"}
+{"crc":"23db727c","e":"step","n":2,"r":"0","status":"done","step":"a","t":1}
+{"agent":"w","args":{},"e":"start","n":3,"plan":"unlimited","r":"0.1","t":1}
+{"args":{"expression":"0","vars":{}},"attempt":1,"cost":1,"e":"tool","n":4,"ok":true,"out":{"value":0.0},"r":"0.1","step":"a","t":1,"tool":"calc"}
+{"args":{"expression":"1","vars":{}},"attempt":1,"cost":1,"e":"tool","n":5,"ok":true,"out":{"value":1.0},"r":"0.1","step":"a","t":1,"tool":"calc"}
+{"args":{"expression":"2","vars":{}},"attempt":1,"cost":1,"e":"tool","n":6,"ok":true,"out":{"value":2.0},"r":"0.1","step":"a","t":1,"tool":"calc"}
+{"detail":"steps","e":"end","error":"budget","n":7,"r":"0","status":"failed","step":"b","t":1}
+{"agent":"w","answers":[],"args":{},"e":"start","n":0,"plan":"talks","r":"0","seed":1,"t":0}
+{"attempt":1,"completion":6,"cost":32,"e":"model","n":1,"ok":true,"prompt":14,"r":"0","reply":"Last: user  true plain","step":"a","t":0,"turn":1}
+{"crc":"ad5f4f30","e":"step","n":2,"r":"0","status":"done","step":"a","t":32}
+{"attempt":1,"completion":6,"cost":32,"e":"model","n":3,"ok":true,"prompt":14,"r":"0","reply":"Last: user  true plain","step":"b","t":32,"turn":1}
+{"crc":"ad5f4f30","e":"step","n":4,"r":"0","status":"done","step":"b","t":64}
+{"e":"end","n":5,"r":"0","result":{"calls":0,"text":"Last: user  true plain","turns":1},"status":"done","t":64}
+m1 failed time=806 steps=9 tokens=1612 records=22 state=c7f29578eff0459c
+  error overloaded c: call 5
+{"after":173,"before":414,"dropped":7,"e":"compact","n":9,"r":"0","step":"b","t":377}
+{"after":178,"before":208,"dropped":3,"e":"compact","n":12,"r":"0","step":"c","t":443}
+{"after":482,"before":517,"dropped":3,"e":"compact","n":19,"r":"0","step":"c","t":786}
+[system] "S."
+[user] "tools. First of all, alpha is good! Then beta follows alpha? 3.5 is a number. Say alpha beta gamma."
+[assistant] "Lét me look.   \n<call name=\"read_file\" id=\"1\">{\"path\": \"docs/a.md\"}</call> and\n<call name=\"calc\">{\"expression\": \"1 + ]\"}</call>\n<call name=\"table_set\">  {\"key\": \"}\\\"]\", \"value\": [1, {\"a\": \"</call>\"}]}  </call>\n<call name=\"nothing\">{}</call><call name=\"write_file\">{\"path\": \"docs/a.md\", \"text\": \"x\"}</call>\n"
+[tool read_file] "{\"lines\":4,\"path\":\"docs/a.md\",\"text\":\"alpha beta. gamma delta! alpha again? yes\\nsecond line of alpha\\n\\n  third one  \\n\",\"total\":4}"
+[tool calc error] "{\"detail\":\"syntax at 4\",\"error\":\"calc\"}"
+[tool table_set error] "{\"detail\":\"tool table_set\",\"error\":\"denied\"}"
+[tool nothing error] "{\"detail\":\"tool nothing\",\"error\":\"denied\"}"
+[tool write_file error] "{\"detail\":\"tool write_file\",\"error\":\"denied\"}"
+[assistant] "{\"n\":2}"
+[system] "S."
+[summary] "Summary of 7 messages:\n- <call name=\"calc\">{\"expression\": \"1 + ]\"}</call>\n- <call name=\"table_set\">  {\"key\": \"}\\\"]\", \"value\": [1, {\"a\": \"</call>\"}]}  </call>\n- <call name=\"nothing\">{}</call><call name=\"write_file\">{\"path\": \"docs/a.md\", \"text\": \"x\"}</call>"
+[assistant] "{\"n\":2}"
+[user] "And alpha. More beta words, alpha again. ok"
+[assistant] "Last: user  true And alpha. More beta words, al...[+13 bytes]"
+[system] "S."
+[summary] "Summary of 11 messages:\n- <call name=\"calc\">{\"expression\": \"1 + ]\"}</call>\n- <call name=\"table_set\">  {\"key\": \"}\\\"]\", \"value\": [1, {\"a\": \"</call>\"}]}  </call>\n- <call name=\"nothing\">{}</call><call name=\"write_file\">{\"path\": \"docs/a.md\", \"text\": \"x\"}</call>"
+[assistant] "Lét me look.   \n<call name=\"read_file\" id=\"1\">{\"path\": \"docs/a.md\"}</call> and\n<call name=\"calc\">{\"expression\": \"1 + ]\"}</call>\n<call name=\"table_set\">  {\"key\": \"}\\\"]\", \"value\": [1, {\"a\": \"</call>\"}]}  </call>\n<call name=\"nothing\">{}</call><call name=\"write_file\">{\"path\": \"docs/a.md\", \"text\": \"x\"}</call>\n"
+[tool read_file] "{\"lines\":4,\"path\":\"docs/a.md\",\"text\":\"alpha beta. gamma delta! alpha again? yes\\nsecond line of alpha\\n\\n  third one  \\n\",\"total\":4}"
+[tool calc error] "{\"detail\":\"syntax at 4\",\"error\":\"calc\"}"
+[tool table_set error] "{\"detail\":\"tool table_set\",\"error\":\"denied\"}"
+[tool nothing error] "{\"detail\":\"tool nothing\",\"error\":\"denied\"}"
+[tool write_file error] "{\"detail\":\"tool write_file\",\"error\":\"denied\"}"
+m2 done time=427 steps=4 tokens=543 records=10 state=ee5a3066d598410b
+  result {"calls":5,"text":"Last: tool write_file false {\"detail\":\"tool write_file\",\"e...[+15 bytes]","turns":2}
+[user] "tools"
+[assistant] "Lét me look.   \n<call name=\"read_file\" id=\"1\">{\"path\": \"docs/a.md\"}</call> and\n<call name=\"calc\">{\"expression\": \"1 + ]\"}</call>\n<call name=\"table_set\">  {\"key\": \"}\\\"]\", \"value\": [1, {\"a\": \"</call>\"}]}  </call>\n<call name=\"nothing\">{}</call><call name=\"write_file\">{\"path\": \"docs/a.md\", \"text\": \"x\"}</call>\n"
+[tool read_file] "{\"lines\":4,\"path\":\"docs/a.md\",\"text\":\"alpha beta. gamma delta! alpha again? yes\\nsecond line of alpha\\n\\n  third one  \\n\",\"total\":4}"
+[tool calc error] "{\"detail\":\"syntax at 4\",\"error\":\"calc\"}"
+[tool table_set error] "{\"detail\":\"tool table_set\",\"error\":\"denied\"}"
+[tool nothing error] "{\"detail\":\"tool nothing\",\"error\":\"denied\"}"
+[tool write_file error] "{\"detail\":\"tool write_file\",\"error\":\"denied\"}"
+[assistant] "Last: tool write_file false {\"detail\":\"tool write_file\",\"e...[+15 bytes]"
+error: line 117: unknown run m2
+error: line 117: unknown run m2
+error: line 117: unknown run m2
+error: line 117: unknown run m2
+runs=52 records=445 tools=101 models=44 chunks=1127 tokens=5414

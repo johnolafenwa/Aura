@@ -135,6 +135,9 @@ FILES = {
                               v['model']['vocab'].update({'[CLS]': v['model']['vocab'].pop('</s>')}))),
     'added_id': changed(setter(['added_tokens', 1, 'id'], 0)),
     'added_no_id': changed(setter(['added_tokens', 1, 'id'], DELETE)),
+    # An integer that fits no machine word is still an integer.
+    'added_huge_id': changed(setter(['added_tokens', 1, 'id'], 10 ** 30)),
+    'added_huge_id_lstrip': changed(lambda v: v['added_tokens'][1].update({'id': 10 ** 30, 'lstrip': True})),
     'added_twice': changed(lambda v: v['added_tokens'].append(copy.deepcopy(v['added_tokens'][1]))),
     'missing_byte': changed(drop_byte),
     'strange_key': changed(strange_key),

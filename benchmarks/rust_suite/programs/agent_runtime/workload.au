@@ -1,0 +1,299 @@
+# The benchmark: writes notes and sources, makes a script of many jobs, and
+# runs it, SPEC.md section 14.
+from faults import Problem
+from random_numbers import Generator
+from random_numbers import new_generator
+from checksums import hash_of
+from checksums import new_checksums
+from session import new_session
+from session import Session
+
+WORDS: list[str] = [
+    "amber",
+    "basin",
+    "cedar",
+    "delta",
+    "ember",
+    "fjord",
+    "grove",
+    "harbor",
+    "island",
+    "jungle",
+    "kernel",
+    "lagoon",
+    "meadow",
+    "nectar",
+    "orchid",
+    "pepper",
+    "quartz",
+    "river",
+    "saddle",
+    "timber",
+    "umbra",
+    "valley",
+    "willow",
+    "yarrow",
+    "zephyr",
+    "anchor",
+    "beacon",
+    "copper",
+    "dune",
+    "engine",
+    "falcon",
+    "garnet",
+    "hollow",
+    "indigo",
+]
+
+# A generator with this seed starts with the state 29.
+FIRST_SEED = 28
+NOTES = 24
+SOURCES = 12
+SOURCE_LINES = 60
+
+# A research agent, a coding agent and one that hands work to helpers.
+DEFINITIONS = """model reader {
+  latency 300ms; rate 3ms; chunk 24; seed 11; overload 13;
+  when turn == 1 reply <<R
+I will look for "{{last(words(prompt))}}" in the notes first.
+<call name="search" id="s{{calls}}">{"pattern": {{json(last(words(prompt)))}}, "path": "docs", "limit": 6}</call>
+R;
+  when turn == 2 and parse(last.text) != null reply <<R
+There are {{parse(last.text).count}} lines. The first two notes should do. Let me read them.
+<call name="read_file" id="a">{"path": {{json(str(parse(last.text).files[0]))}}, "lines": 40}</call>
+<call name="read_file" id="b">{"path": {{json(str(parse(last.text).files[1]))}}, "start": 11, "lines": 40}</call>
+<call name="calc">{"expression": "sqrt(n) * 2.5 + n / 7 - n % 3", "vars": {"n": {{json(parse(last.text).count)}} }}</call>
+R;
+  when turn == 3 reply <<R
+The weight is {{last.text}}. I keep it with the topic.
+<call name="table_set">{"key": {{json("weight/" + last(words(prompt)))}}, "value": {{json(last.text)}} }</call>
+<call name="table_add">{"key": "asked"}</call>
+<call name="read_file">{"path": "docs/plan.md"}</call>
+R;
+  when turn == 4 reply <<R
+One more look at the whole table, and a call that the rules refuse.
+<call name="table_scan">{"prefix": "weight/"}</call>
+<call name="write_file">{"path": "docs/plan.md", "text": "mine now"}</call>
+<call name="calc" {"expression": "1"}</call>
+R;
+  otherwise reply "Here is what I found about {{last(words(prompt))}} after {{turn}} turns. The last answer was {{clip(last.text, 60)}}";
+};
+model planner {
+  latency 450ms; rate 4ms; chunk 40; seed 5;
+  when turn == 1 reply <<R
+Two helpers can share this.
+{{join(split(prompt, ","), " and ")}} are the topics.
+<call name="delegate" id="one">{"plan": "find", "args": {"topic": {{json(trim(split(prompt, ",")[0]))}} }}</call>
+<call name="delegate" id="two">{"plan": "survey", "args": {"topics": {{json(split(prompt, ","))}}, "limit": 4}}</call>
+<call name="delegate" id="three">{"plan": "secret", "args": {}}</call>
+R;
+  when turn == 2 reply "<call name=\\"table_get\\">{\\"key\\": \\"asked\\"}</call>";
+  otherwise reply "The helpers are done. They asked {{str(parse(last.text).value)}} times.";
+};
+tool weather {
+  about "A service that fails at first"; latency 80ms; fail 2; error unavailable;
+  schema {type: "object", properties: {city: {type: "string", minLength: 2}, days: {type: "integer", minimum: 1, maximum: 14, default: 3}}, required: ["city"], additionalProperties: false};
+  result {city: args.city, high: range(args.days), text: "Day {{calls}} in {{upper(args.city)}}", mean: (len(args.city) * 7 + calls) / 4.0};
+};
+tool slow_index { latency 900ms; result {rows: calls * 100}; };
+agent librarian {
+  model reader; system "You answer from the notes in docs. Quote little. Keep what you learn in the table.";
+  tools search, read_file, list_files, calc, table_set, table_add, table_get, table_scan, write_file, weather, slow_index;
+  deny read "docs/private*"; allow read "docs/**"; allow read "out/*.md"; allow write "out/**"; allow table "**";
+  memory 1100; keep 5; summary 6; clip 1800; turns 7;
+};
+agent coder {
+  model reader; tools read_file, write_file, apply_patch, search, calc, table_add; approve apply_patch;
+  allow read "src/**"; allow write "src/*"; allow write "out/*.log"; allow table "edits";
+};
+plan find(topic: str) agent librarian budget tokens 30000, time 5m {
+  step answer: ask "Tell me what the notes say about {{topic}}" retry 2 backoff 150ms;
+  step weight: call table_get {key: "weight/" + topic} after answer;
+  return {topic: topic, answer: answer.text, turns: answer.turns, weight: weight.value};
+};
+plan survey(topics: list, limit: int = 3) agent librarian parallel 3 budget steps 90 {
+  step scan each topic in topics lanes 2: call search {pattern: str(topic), path: "docs", ignore_case: true, limit: limit} retry 1 timeout 100ms;
+  step first_files each found in scan: set found.files[(index * 7 + limit) % max(len(found.files), 1)];
+  step read each file in sort(unique(first_files)): call read_file {path: file, start: 1 + index * 3, lines: 25} error {text: "", lines: 0, total: 0};
+  step score each part in read: call calc {expression: "(lines * 1.5 + words) / max(total, 1) ^ 2", vars: {lines: part.lines, total: part.total, words: len(words(part.text))}};
+  step city: call weather {city: "Lagos", days: limit} retry 3 backoff 90ms factor 3 max 200ms;
+  step index: call slow_index {} timeout 700ms retry 1 error {rows: 0 - 1, why: error.kind};
+  step report: call write_file {path: "out/survey.md", text: <<T
+# Survey of {{join(topics, ", ")}}
+
+{{join(split(json(score), "},"), "\\n")}}
+{{city.text}} with {{index.rows}} rows.
+{{clip(join(read, "\\n"), 700)}}
+T
+  } when len(score) > 0 after index;
+  step back: call list_files {path: "out", match: "**.md"} after report error {count: 0};
+  return {files: len(read), scores: score, city: city.mean, bytes: report.bytes, listed: back.count, hits: sum([0, scan[0].count])};
+};
+plan edit(file: str, line: int, slip: int = 0) agent coder {
+  step old: call read_file {path: "src/{{file}}", start: line, lines: 3};
+  step patch: call apply_patch {patch: <<P
+--- a/src/{{file}}
++++ b/src/{{file}}
+@@ -{{line + slip}},3 +{{line + slip}},4 @@ near
+ {{lines(old.text)[0]}}
+-{{lines(old.text)[1]}}
++{{lines(old.text)[1]}} + {{line}}
++# touched at {{line}}
+ {{lines(old.text)[2]}}
+P
+  } error {moved: 0 - 1, files: [], why: error.kind + " " + error.detail};
+  step again: call search {pattern: "touched at", path: "src"} after patch;
+  step log: call write_file {path: "out/edits.log", mode: "append", text: "{{file}} {{line}} {{json(patch)}}\\n"};
+  step count: call table_add {key: "edits", by: len(patch.files)};
+  return {patch: patch, touched: again.count, log: log.bytes, edits: count.value};
+};
+agent chief {
+  model planner; system "You split work between helpers.";
+  tools delegate, table_get, table_scan; plans find, survey;
+  allow read "docs/**"; allow write "out/survey.md"; allow table "**";
+  clip 700; turns 4;
+};
+plan team(topics: list, file: str) agent chief parallel 2 budget steps 160, tokens 60000 {
+  step found each topic in topics lanes 2: run find {topic: topic} error {topic: topic, weight: null};
+  step wide: run survey {topics: topics} retry 1 backoff 50ms;
+  step talk: ask join(topics, ",") after found;
+  step denied: run edit {file: file, line: 4} error "{{error.kind}}: {{error.detail}}" when wide.files > 1;
+  return {found: len(found), wide: wide, talk: talk.text, denied: denied};
+};
+"""
+
+
+public class Outcome:
+    """The numbers of the result line."""
+    public records: int64
+    public tools: int64
+    public models: int64
+    public tokens: int64
+    # The CRC-32 of all logs, and the hash of what was printed.
+    public logs: str
+    public output: str
+
+
+public def run_workload(jobs: int64, directory: str) -> Result[Outcome, Problem]:
+    mut session = try new_session(directory)
+    mut writer = Writer(numbers=new_generator(FIRST_SEED))
+    try writer.write_files(session)
+    mut script = DEFINITIONS.clone()
+    for job in range(1, jobs + 1):
+        invariant writer.is_ready()
+        script += writer.job(job)
+    script += "show file \"out/survey.md\";\nshow file \"out/edits.log\";\ntotals;\n"
+    output = try session.run_script(script)
+    checksums = new_checksums()
+    mut logs: uint32 = 0
+    for job in range(1, jobs + 1):
+        logs = checksums.crc(try session.log_bytes(f"j{job}"), logs)
+    return Result.Ok(
+        Outcome(
+            records=session.totals.records,
+            tools=session.totals.tools,
+            models=session.totals.models,
+            tokens=session.totals.tokens,
+            logs=f"{logs:08x}",
+            output=hash_of(output.to_bytes()),
+        )
+    )
+
+
+class Writer:
+    """Makes up files and jobs."""
+    numbers: Generator
+
+    public spec def is_ready(self) -> bool:
+        return self.numbers.is_ready()
+
+    public def word(mut self) -> str:
+        return WORDS[self.numbers.next() % len(WORDS)].clone()
+
+    public def words(mut self, count: int64) -> list[str]:
+        mut words: list[str] = []
+        for _ in range(count):
+            invariant self.numbers.is_ready()
+            words.append(self.word())
+        return words
+
+    public def write_files(mut self, session: Session) -> Result[None, Problem]:
+        for note in range(NOTES):
+            invariant self.numbers.is_ready()
+            text = self.note()
+            try session.add_file(f"docs/note-{note:02d}.md", text)
+        try session.add_file("docs/private.md", "nobody reads the amber file\n")
+        plan = self.travel_plan()
+        try session.add_file("docs/plan.md", plan)
+        for part in range(SOURCES):
+            invariant self.numbers.is_ready()
+            text = self.source()
+            try session.add_file(f"src/part-{part}.txt", text)
+        return Result.Ok(None)
+
+    public def note(mut self) -> str:
+        mut text = ""
+        for _ in range(20 + self.numbers.up_to(30)):
+            invariant self.numbers.is_ready()
+            count = 5 + self.numbers.up_to(8)
+            text += " ".join(self.words(count))
+            if self.numbers.state % 2 == 0:
+                text += ".\n"
+            else:
+                text += f" total {self.numbers.up_to(1000)}\n"
+        return text
+
+    public def travel_plan(mut self) -> str:
+        mut text = ""
+        for number in range(1, 13):
+            invariant self.numbers.is_ready()
+            words = self.words(2)
+            text += f"{number}. visit the {words[0]} {words[1]}\n"
+        return text
+
+    public def source(mut self) -> str:
+        mut text = ""
+        for line in range(1, SOURCE_LINES + 1):
+            invariant self.numbers.is_ready()
+            word = self.word()
+            text += f"let {word}_{line} = {self.numbers.up_to(10000)}\n"
+        return text
+
+    public def job(mut self, number: int64) -> str:
+        """The statements of a job."""
+        kind = self.numbers.next() % 8
+        name = f"j{number}"
+        mut text = ""
+        if kind < 2:
+            text = f"run find {{topic: \"{self.word()}\"}} as {name}"
+        elif kind < 4:
+            topics = "\", \"".join(self.words(4))
+            limit = 2 + self.numbers.up_to(4)
+            text = f"run survey {{topics: [\"{topics}\"], limit: {limit}}} as {name}"
+        elif kind < 7:
+            file = self.numbers.up_to(SOURCES)
+            line = 1 + self.numbers.up_to(57)
+            slip = self.numbers.up_to(3)
+            place = f"file: \"part-{file}.txt\", line: {line}, slip: {slip}"
+            text = f"run edit {{{place}}} as {name}"
+        else:
+            topics = "\", \"".join(self.words(3))
+            file = self.numbers.up_to(SOURCES)
+            text = f"run team {{topics: [\"{topics}\"], file: \"part-{file}.txt\"}} as {name}"
+        text += f" seed {self.numbers.up_to(1000)}"
+        mut answer = ""
+        if kind == 4 or kind == 5:
+            word = "no" if self.numbers.up_to(5) == 0 else "yes"
+            answer = f" answer {word} to apply_patch after 700"
+        is_cut = number % 5 == 2
+        if is_cut:
+            text += f" stop {4 + self.numbers.up_to(24)}"
+        text += f"{answer};\n"
+        if is_cut:
+            text += f"resume {name};\n"
+        if kind == 6:
+            text += f"resume {name} answer 1 yes;\n"
+        if number % 4 == 1:
+            text += f"replay {name};\n"
+        text += f"show log {name} end;\nforget {name};\n"
+        return text

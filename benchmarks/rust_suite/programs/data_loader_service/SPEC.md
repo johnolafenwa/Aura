@@ -113,7 +113,7 @@ end or at a space or zero byte. When bytes 257 to 261 are `ustar` and byte 262 i
 and the prefix is not empty, the name is `<prefix>/<name>`. Types `0` and zero
 are files. Type `L` holds the name of the next entry as its data, up to the first
 zero byte. Type `x` holds records `<length> <key>=<value>\n`, where the length in
-decimal counts the whole record, and the value of the last record with key `path` is the
+decimal, which may have leading zeros, counts the whole record, and the value of the last record with key `path` is the
 name of the next entry. `x` goes before `L`, and both before the
 header. Entries of other types are skipped and use up such a name.
 
@@ -324,7 +324,7 @@ a sample its place in the shard, both from 0. In `sources`:
 
 | Field | Meaning |
 | --- | --- |
-| `bad` | list of `<shard>.<fault>` of the shards dropped, each once, in the order they were met |
+| `bad` | list of `<shard>.<fault>` of the shards dropped, each shard once with its first fault, in the order they were met |
 | `buffer` | string of samples in the buffer, `<shard>.<sample>` with a space between them |
 | `ended` | whether the dataset has ended |
 | `epoch` | the epoch, or the last one once the dataset has ended |
@@ -347,11 +347,12 @@ digits. `position fingerprint`: it is of this configuration. `position rank`.
 are from 1 to 2147483646, datasets, and the shards in `bad`, `buffer` and rows exist,
 `sample` is at least -1 and is -1 if `opened` is 0, `opened` is at most the number of shards of the lane, the
 buffer holds at most `buffer` samples, there is at most 1 open row (`split`) or `open_rows`, and
-every row has at least one piece and pieces of length 1 or more with at most
-`sequence` tokens. Other wrong positions are not specified.
+every row has pieces of length 1 or more with at most `sequence` tokens. An empty string is no row, so it is
+`position form`. Other wrong positions are not specified.
 
 A lane that goes on from a position reads the shards that its buffer and rows need
-again. If one is damaged now, the lane stops with the shard's fault, whatever `damaged` is, and
+again, dataset by dataset the opened shard with samples left and then the buffer's, then those of the done rows
+and of the open ones. If one is damaged now, the lane stops with the shard's fault, whatever `damaged` is, and
 with `position state` if a sample or a piece is not there.
 
 ## 10. Frames
@@ -385,8 +386,8 @@ a payload:
 | 136 | server | `error` | JSON |
 
 A `batch` frame's payload: its number (8 bytes), rows (4), sequence (4), worker (2), zero
-(2), then for all rows one after the other the tokens (2 bytes each), the segments (2 bytes each), and
-the mask bits, 8 to a byte from the lowest bit, the last byte filled with zeros.
+(2), then the tokens of all rows (2 bytes each), then the segments of all rows (2 bytes each), then the mask
+bits of all rows without gaps, 8 to a byte from the lowest bit, the last byte filled with zeros.
 
 An `error` is `{"code":"flow","detail":"window","fatal":false}`. After a fatal
 one the server sends nothing more, ends its half of the connection, and closes it once the client has or
@@ -466,7 +467,7 @@ A script has a command on each line. Empty lines and lines that start with `#`
 are skipped. For every other line the program prints `> ` and the line, then
 what the command prints. Words are separated by single spaces. A command that fails prints
 `error: ` and the fault. A command with an unknown name, a wrong number of words or a number that isn't one
-gives `usage <command>`. A `<rest>` is all that follows the space, possibly nothing, with
+gives `usage <command>`. A number has 1 to 15 decimal digits and is at most 2^40. A `<rest>` is all that follows the space, possibly nothing, with
 the escapes `\n`, `\t`, `\\`, `\xHH` for a byte, and `\z<count>;` for this many zero bytes, with 1 to 6 digits. Another escape is `usage`. Files that commands can't
 read or write are `io <file>`.
 
@@ -485,8 +486,8 @@ read or write are `io <file>`.
 
 `<layout>` is `jsonl`, `tar` or `tok`. `make` and `shard` print
 `<shards> <samples> <checksum of the manifest file>`. The vocabulary is needed for `tok` and
-not allowed otherwise. The numbers of shards and samples in `make`, and the samples in
-`shard`, are at least 1. A `name` is not empty and has only letters, digits,
+not allowed otherwise. The numbers of shards and samples in `make` are from 1 to 100,000 and
+from 1 to 1,000,000, and the samples in `shard` are at least 1. A `name` is not empty and has only letters, digits,
 `-` and `_`.
 
 ### Looking At Files
@@ -494,12 +495,12 @@ not allowed otherwise. The numbers of shards and samples in `make`, and the samp
 | Command | What it prints |
 | --- | --- |
 | `encode <vocab> <rest>` | the tokens with spaces between them, for a text in UTF-8, otherwise `usage encode` |
-| `decode <vocab> <token>...` | the text as a JSON string |
+| `decode <vocab> <token>...` | the text as a JSON string, `""` without tokens |
 | `entries <file>` | for each file in a tar file `<size> <checksum> <name>`, or `shard <file>: <fault>` as an error |
 | `samples <kind> <file> <vocab>` | for each sample `<key> <prompt tokens> <tokens>`, or the same error |
 | `manifest <file>` | `<name> <kind> <shards> <samples>`, then `<file> <bytes> <crc32> <samples>` for each shard |
 | `verify <file> <vocab>` | for each shard `<file> ok` or `<file> <fault>`, then `<good> good, <bad> bad` |
-| `config <file>` | loads a configuration for the commands below; prints `<fingerprint> <datasets> <lanes> <vocabulary>`, with the number of tokens with the two special ones |
+| `config <file>` | loads a configuration for the commands below; prints `<fingerprint> <datasets> <lanes> <vocabulary>`, with the number of tokens with the two special ones. After a fault the one loaded before stays |
 | `order <dataset> <epoch>` | for each lane `<lane>:` and its shards, each after a space |
 | `show <rank> <first> <count>` | makes the batches of a rank from the start and prints those from `first`, up to `count` or the end |
 
@@ -521,8 +522,8 @@ last batch it prints `end <batches>`, and for a fault its error, if the count go
 | `serve` | starts a service with the configuration on a free port of 127.0.0.1 |
 | `stop` | closes all clients and stops it. The end of the script does the same |
 | `route <rank>` | connects to the front, sends `route` and then `bye`, and prints both answers |
-| `join <client> <rank> <start>` | connects to a rank's address and sends `hello` with the name; `<start>` is `begin`, `committed` or a file with a position. Prints the answer |
-| `next <client> <count> <received>` | sends `next` and prints `count` answers, or up to an `end` or an `error` |
+| `join <client> <rank> <start>` | connects to a rank's address and sends `hello` with the name; `<start>` is `begin`, `committed` or a file whose text is sent as it is, `io <file>` if it is not UTF-8. Prints the answer |
+| `next <client> <count> <received>` | sends `next`, with a count below 2^32, and prints `count` answers but at least one, or up to an `end` or an `error` |
 | `position <client> <batch> <file>` | asks for a position, writes the payload to the file, and prints its checksum as `position <checksum>` |
 | `stats <client>` | prints the answer |
 | `bye <client> <received>` | prints the answer. After a `bye` answer the client is gone |
@@ -533,7 +534,7 @@ last batch it prints `end <batches>`, and for a fault its error, if the count go
 | `read <client>` | prints the next frame, or `closed` if the server has ended the connection |
 
 While a service runs, `config` and `serve` are `usage`, and without one so are the commands
-of this table but `serve`. So are a client that isn't there, a second one with its
+of this table but `serve`. So are a client that isn't there, an empty name, a second client with a
 name, and a rank that isn't there in `join` and `open`. An answer is printed by its type: `batch` as the batch line of `show`,
 `error` as `error: <code> <detail>` with ` (fatal)` after a fatal one, `position` as above, and others as
 `<name> <payload>`, where the port of an `address` is printed as `<port>`. After a fatal error a client stays until `leave`. If a connection

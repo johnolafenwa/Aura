@@ -1,0 +1,165 @@
+# Parses the statements of a script, SPEC.md section 4.
+from definition_parser import read_agent
+from definition_parser import read_model
+from definition_parser import read_number
+from definition_parser import read_plan
+from definition_parser import read_tool
+from expressions import Parser
+from statements import AnswerRule
+from statements import Decision
+from statements import ResumeSource
+from statements import RunSource
+from statements import Show
+from statements import Statement
+from tokens import Kind
+
+
+public def read_statement(parser: mut Parser) -> Result[Statement, int64]:
+    """The statement at the parser's position, with its semicolon."""
+    line = parser.line()
+    word = try parser.read_name()
+    statement = try read_body(parser, word, line)
+    try parser.expect(";")
+    return Result.Ok(statement)
+
+
+def read_body(
+    parser: mut Parser,
+    word: str,
+    line: int64,
+) -> Result[Statement, int64]:
+    match word:
+        case "model":
+            return Result.Ok(Statement.Model(try read_model(parser)))
+        case "tool":
+            return Result.Ok(Statement.Tool(try read_tool(parser)))
+        case "agent":
+            return Result.Ok(Statement.Agent(try read_agent(parser)))
+        case "plan":
+            return Result.Ok(Statement.Plan(try read_plan(parser)))
+        case "file":
+            path = try parser.read_text()
+            return Result.Ok(Statement.File(path, try parser.read_text()))
+        case "remove":
+            return Result.Ok(Statement.Remove(try parser.read_text()))
+        case "eval":
+            return Result.Ok(Statement.Eval(try parser.read_expression()))
+        case "run":
+            return Result.Ok(Statement.Run(try read_run(parser)))
+        case "resume":
+            return Result.Ok(Statement.Resume(try read_resume(parser)))
+        case "replay":
+            return Result.Ok(Statement.Replay(try parser.read_name()))
+        case "tear":
+            name = try parser.read_name()
+            return Result.Ok(Statement.Tear(name, try parser.read_whole()))
+        case "alter":
+            name = try parser.read_name()
+            record = try parser.read_whole()
+            old = try parser.read_text()
+            new = try parser.read_text()
+            return Result.Ok(Statement.Alter(name, record, old, new))
+        case "show":
+            return Result.Ok(Statement.Show(try read_show(parser)))
+        case "forget":
+            return Result.Ok(Statement.Forget(try parser.read_name()))
+        case "totals":
+            return Result.Ok(Statement.Totals)
+        case _:
+            return Result.Err(line)
+
+
+def read_yes(parser: mut Parser) -> Result[bool, int64]:
+    if parser.accept_word("yes"):
+        return Result.Ok(true)
+    try parser.expect_word("no")
+    return Result.Ok(false)
+
+
+def read_run(parser: mut Parser) -> Result[RunSource, int64]:
+    plan = try parser.read_name()
+    arguments = try parser.read_expression()
+    try parser.expect_word("as")
+    name = try parser.read_name()
+    mut run = RunSource(
+        plan=plan,
+        arguments=arguments,
+        name=name,
+        seed=1,
+        stop=None,
+        answers=[],
+        numbers=[],
+    )
+    if parser.accept_word("seed"):
+        run.seed = try read_number(parser, "seed", 0, run.numbers)
+    if parser.accept_word("stop"):
+        run.stop = try read_number(parser, "stop", 1, run.numbers)
+    while parser.accept_word("answer"):
+        invariant parser.is_inside()
+        is_yes = try read_yes(parser)
+        try parser.expect_word("to")
+        tool = try parser.read_name()
+        mut after = 0
+        if parser.accept_word("after"):
+            after = try read_number(parser, "after", 0, run.numbers)
+        run.answers.append(AnswerRule(tool=tool, is_yes=is_yes, after=after))
+    return Result.Ok(run)
+
+
+def read_resume(parser: mut Parser) -> Result[ResumeSource, int64]:
+    name = try parser.read_name()
+    mut resume = ResumeSource(name=name, stop=None, answers=[], numbers=[])
+    if parser.accept_word("stop"):
+        resume.stop = try read_number(parser, "stop", 1, resume.numbers)
+    while parser.accept_word("answer"):
+        invariant parser.is_inside()
+        id = try read_number(parser, "answer", 0, resume.numbers)
+        is_yes = try read_yes(parser)
+        resume.answers.append(Decision(id=id, is_yes=is_yes))
+    return Result.Ok(resume)
+
+
+def read_show(parser: mut Parser) -> Result[Show, int64]:
+    line = parser.line()
+    match try parser.read_name():
+        case "log":
+            name = try parser.read_name()
+            if parser.is_kind(Kind.Name):
+                kind = try parser.read_name()
+                return Result.Ok(Show.Log(name, kind))
+            return Result.Ok(Show.Log(name, None))
+        case "table":
+            return Result.Ok(Show.Table(try parser.read_name()))
+        case "messages":
+            name = try parser.read_name()
+            step = try parser.read_name()
+            mut item = 0
+            if parser.is_kind(Kind.Whole):
+                item = try parser.read_whole()
+            return Result.Ok(Show.Messages(name, step, item))
+        case "state":
+            return Result.Ok(Show.State(try parser.read_name()))
+        case "file":
+            return Result.Ok(Show.File(try parser.read_text()))
+        case "tool":
+            return Result.Ok(Show.Tool(try parser.read_name()))
+        case _:
+            return Result.Err(line)
+
+
+public def skip_statement(parser: mut Parser, start: int64):
+    """Goes on after the next semicolon outside all brackets, counted from the
+    token at `start`."""
+    parser.move_to(start)
+    mut depth = 0
+    while not parser.is_done():
+        invariant parser.is_inside()
+        invariant depth >= 0
+        if parser.is_symbol(";") and depth == 0:
+            parser.advance()
+            return
+        if parser.is_symbol("{") or parser.is_symbol("[") or parser.is_symbol("("):
+            depth += 1
+        elif parser.is_symbol("}") or parser.is_symbol("]") or parser.is_symbol(")"):
+            depth = max(depth - 1, 0)
+        parser.advance()

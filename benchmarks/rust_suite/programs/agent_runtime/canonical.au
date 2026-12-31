@@ -1,0 +1,102 @@
+# The canonical text of values: JSON without white space, SPEC.md section 2.
+from letters import text_of
+from values import Entry
+from values import Value
+from values import float_text
+
+QUOTE: uint8 = 34
+BACKSLASH: uint8 = 92
+HEX: list[uint8] = b"0123456789abcdef"
+
+
+def needs_escape(byte: uint8) -> bool:
+    return byte < 32 or byte == QUOTE or byte == BACKSLASH
+
+
+public def quoted(text: str) -> str:
+    """A text as JSON."""
+    data = text.to_bytes()
+    mut is_plain = true
+    for byte in data:
+        if needs_escape(byte):
+            is_plain = false
+            break
+    if is_plain:
+        return f"\"{text}\""
+    mut shown: list[uint8] = [QUOTE]
+    for byte in data:
+        if needs_escape(byte):
+            append_escape(shown, byte)
+        else:
+            shown.append(byte)
+    shown.append(QUOTE)
+    return text_of(shown)
+
+
+def append_escape(shown: mut list[uint8], byte: uint8):
+    shown.append(BACKSLASH)
+    match own byte:
+        case 34 | 92:
+            shown.append(byte)
+        case 10:
+            shown.append(110)
+        case 13:
+            shown.append(114)
+        case 9:
+            shown.append(116)
+        case _:
+            shown.extend(b"u00".copy())
+            shown.append(HEX[(byte >> 4) as int64])
+            shown.append(HEX[(byte & 15) as int64])
+
+
+public def canonical(value: Value) -> str:
+    """The canonical text of a value."""
+    mut shown = ""
+    append_value(shown, value)
+    return shown
+
+
+def append_value(shown: mut str, value: Value):
+    match value:
+        case Value.Null:
+            shown += "null"
+        case Value.Bool(flag):
+            shown += "true" if flag else "false"
+        case Value.Int(number):
+            shown += number.to_string()
+        case Value.Float(number):
+            shown += float_text(number)
+        case Value.Text(text):
+            shown += quoted(text)
+        case Value.List(items):
+            append_list(shown, items)
+        case Value.Object(entries):
+            append_object(shown, entries)
+
+
+def append_list(shown: mut str, items: list[Value]):
+    shown += "["
+    for i in range(len(items)):
+        if i > 0:
+            shown += ","
+        append_value(shown, items[i])
+    shown += "]"
+
+
+def append_object(shown: mut str, entries: list[Entry]):
+    shown += "{"
+    for i in range(len(entries)):
+        if i > 0:
+            shown += ","
+        shown += quoted(entries[i].name)
+        shown += ":"
+        append_value(shown, entries[i].value)
+    shown += "}"
+
+
+public def shown_text(value: Value) -> str:
+    """`str`: a text as it is, and the canonical text of others."""
+    return match value:
+        case Value.Text(text): text.clone()
+        case _: canonical(value)

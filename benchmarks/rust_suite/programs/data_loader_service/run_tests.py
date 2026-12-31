@@ -146,6 +146,9 @@ def talk(front):
         addresses = [client.expect(ADDRESS).decode() for _ in range(2)]
         client.error('rank', '2', False)
         assert client.expect(GOODBYE) == b'{"received":0}'
+    with Client(front) as client:
+        client.send(frame(BYE, number(2 ** 64 - 1)))
+        assert client.expect(GOODBYE) == b'{"received":18446744073709551615}', 'the front checks a number'
     first = addresses[0]
     with Client(front) as client:
         client.send(frame(STATS))

@@ -1,4 +1,5 @@
 # The errors that commands and files can give, SPEC.md section 2.
+import fs
 import io
 
 
@@ -36,5 +37,16 @@ public def stored[T](result: own Result[T, io.Error], path: str) -> Result[T, Fa
     match own result:
         case Result.Ok(value):
             return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err(fault("io", last_part(path)))
+
+
+public def remove_path(path: str) -> Result[None, Fault]:
+    """Removes a file, or a directory with all in it."""
+    match fs.metadata(path):
+        case Result.Ok(data):
+            if data.is_dir:
+                return stored(fs.remove_dir_all(path), path)
+            return stored(fs.remove_file(path), path)
         case Result.Err(_):
             return Result.Err(fault("io", last_part(path)))

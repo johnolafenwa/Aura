@@ -1,0 +1,102 @@
+documents=30 bytes=4356 hash=94252e900608db46
+vocabulary=43 train=24/3021 validation=6/837
+train-00000.tok documents=5 tokens=614 hash=0e10c6266b59910a
+train-00001.tok documents=4 tokens=546 hash=d391c1ea5eda27de
+train-00002.tok documents=6 tokens=657 hash=5c0c209baed1f3f8
+train-00003.tok documents=5 tokens=598 hash=83c574d6feb78b73
+train-00004.tok documents=4 tokens=606 hash=af8c4e560363867d
+validation-00000.tok documents=4 tokens=557 hash=0b3d330c316cdc61
+validation-00001.tok documents=2 tokens=280 hash=403bc51c4d0b3e24
+bytes=176
+new
+{"epoch":0,"event":"step","loss":3.768,"norm":1.03,"rate":0.00939711,"step":1,"tokens":32}
+{"epoch":0,"event":"step","loss":3.738,"norm":0.97,"rate":0.00775000,"step":2,"tokens":64}
+{"event":"checkpoint","kept":[2],"step":2}
+{"epoch":0,"event":"step","loss":3.618,"norm":0.82,"rate":0.00325000,"step":4,"tokens":128}
+{"event":"checkpoint","kept":[2,4],"step":4}
+{"epoch":0,"event":"step","loss":3.703,"norm":0.69,"rate":0.00100000,"step":6,"tokens":192}
+{"event":"stop","reason":"steps","step":6}
+{"event":"checkpoint","kept":[2,4,6],"step":6}
+new
+{"epoch":0,"event":"step","loss":3.768,"norm":1.03,"rate":0.00939711,"step":1,"tokens":32}
+{"epoch":0,"event":"step","loss":3.738,"norm":0.97,"rate":0.00775000,"step":2,"tokens":64}
+{"event":"checkpoint","kept":[2],"step":2}
+{"epoch":0,"event":"step","loss":3.618,"norm":0.82,"rate":0.00325000,"step":4,"tokens":128}
+{"event":"checkpoint","kept":[2,4],"step":4}
+closed
+removed
+new
+-
+step=0 epoch=0 position=0 dropout=1804328958 tokens=0 clipped=0 evaluations=0 best=- best_step=0 best_checkpoint=0 bad=0 finished=false
+{"event":"checkpoint","kept":[0],"step":0}
+closed
+opened step=0 skipped=0
+{"epoch":0,"event":"step","loss":3.768,"norm":1.03,"rate":0.00939711,"step":1,"tokens":32}
+{"epoch":0,"event":"step","loss":3.738,"norm":0.97,"rate":0.00775000,"step":2,"tokens":64}
+{"event":"checkpoint","kept":[0,2],"step":2}
+{"epoch":0,"event":"step","loss":3.618,"norm":0.82,"rate":0.00325000,"step":4,"tokens":128}
+{"event":"checkpoint","kept":[0,2,4],"step":4}
+{"epoch":0,"event":"step","loss":3.703,"norm":0.69,"rate":0.00100000,"step":6,"tokens":192}
+{"event":"stop","reason":"steps","step":6}
+{"event":"checkpoint","kept":[0,2,4,6],"step":6}
+different: log line 2
+new
+{"epoch":0,"event":"step","loss":3.768,"norm":1.03,"rate":0.00939711,"step":1,"tokens":32}
+{"epoch":0,"event":"step","loss":3.738,"norm":0.97,"rate":0.00775000,"step":2,"tokens":64}
+{"event":"checkpoint","kept":[2],"step":2}
+closed
+bytes=1
+bytes=1
+bytes=1
+bytes=1
+step=2 good
+step=5 missing
+opened step=2 skipped=1
+step-00000002 step-00000006x tmp
+bytes=1
+bytes=1
+{"epoch":0,"event":"step","loss":3.618,"norm":0.82,"rate":0.00325000,"step":4,"tokens":128}
+{"event":"checkpoint","kept":[2,4],"step":4}
+{"epoch":0,"event":"step","loss":3.703,"norm":0.69,"rate":0.00100000,"step":6,"tokens":192}
+{"event":"stop","reason":"steps","step":6}
+{"event":"checkpoint","kept":[2,4,6],"step":6}
+step-00000002 step-00000004 step-00000006 step-00000006x tmp
+same step=6
+new
+{"epoch":0,"event":"step","loss":3.768,"norm":1.03,"rate":0.00939711,"step":1,"tokens":32}
+{"epoch":0,"event":"step","loss":3.738,"norm":0.97,"rate":0.00775000,"step":2,"tokens":64}
+{"event":"checkpoint","kept":[2],"step":2}
+{"epoch":0,"event":"step","loss":3.618,"norm":0.82,"rate":0.00325000,"step":4,"tokens":128}
+{"event":"checkpoint","kept":[2,4],"step":4}
+removed
+error: io: log.jsonl
+error: finished
+error: finished
+step=6 epoch=0 position=24 dropout=1804328958 tokens=192 clipped=2 evaluations=0 best=- best_step=0 best_checkpoint=0 bad=0 finished=false
+error: io: checkpoints
+closed
+error: closed
+bytes=67
+vocabulary=2 train=1/2 validation=0/0
+train-00000.tok documents=1 tokens=2 hash=e6ba20443df5eade
+bytes=22
+error: corpus: line 1
+bytes=104
+vocabulary=2 train=1/2 validation=0/0
+../t/train-00000.tok documents=1 tokens=2 hash=e6ba20443df5eade
+bytes=100
+error: shard: train-00000.tok: counts
+bytes=30
+error: index
+bytes=119
+events=3 partial=0 step=3
+step first=1:0.000 last=3:-0.000 lowest=3:-0.000
+new
+{"event":"checkpoint","kept":[0],"step":0}
+closed
+patched
+step=0 hash
+bytes=290
+step=0 tensors
+opened step=0 skipped=1
+closed

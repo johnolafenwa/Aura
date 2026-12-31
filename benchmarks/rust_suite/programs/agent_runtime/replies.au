@@ -1,0 +1,312 @@
+# The stand-in for a language model: rules that give a reply, the pieces it
+# arrives in, and the calls that are read out of them, SPEC.md section 10.
+from conversation import Message
+from definitions import Model
+from evaluate import evaluate
+from evaluate import flag
+from faults import Problem
+from faults import problem
+from json_reader import read_json
+from canonical import shown_text
+from letters import is_space
+from letters import text_of
+from letters import token_count
+from letters import trimmed
+from random_numbers import new_generator
+from values import Value
+from values import text_value
+
+CALL_START: list[uint8] = b"<call "
+CALL_END: list[uint8] = b"</call>"
+NAME_START: list[uint8] = b"name=\""
+ID_START: list[uint8] = b" id=\""
+MOST_NAME = 64
+# What a new reply starts its generator with, for each step of the seed.
+SEED_STEP = 7919
+
+QUOTE: uint8 = 34
+BACKSLASH: uint8 = 92
+LESS: uint8 = 60
+GREATER: uint8 = 62
+SPACE: uint8 = 32
+OPEN_BRACE: uint8 = 123
+
+
+# Replies.
+
+
+public class Reply:
+    public text: Result[str, Problem]
+    public completion: int64
+    public cost: int64
+
+
+public def reply_to(
+    model: Model,
+    last: Message,
+    prompt: str,
+    turn: int64,
+    calls: int64,
+) -> Reply:
+    """What the model says after a message, when it is called for the
+    `calls`-th time."""
+    if model.overload > 0 and calls % model.overload == 0:
+        return failure(model, problem("overloaded", f"call {calls}"))
+    locals = [last.shown(), text_value(prompt), Value.Int(turn), Value.Int(calls)]
+    match own say(model, locals):
+        case Result.Err(fault):
+            return failure(model, fault)
+        case Result.Ok(text):
+            completion = token_count(text)
+            cost = model.latency + completion * model.rate
+            return Reply(text=Result.Ok(text), completion=completion, cost=cost)
+
+
+def failure(model: Model, fault: own Problem) -> Reply:
+    return Reply(text=Result.Err(fault), completion=0, cost=model.latency)
+
+
+def say(model: Model, locals: list[Value]) -> Result[str, Problem]:
+    """The reply of the first rule whose condition is true."""
+    for rule in model.rules:
+        if try flag(rule.condition, [], locals):
+            return Result.Ok(shown_text(try evaluate(rule.reply, [], locals)))
+    return Result.Ok("")
+
+
+# The stream.
+
+
+public enum Call:
+    """What a reply asks for."""
+    Tool(name: str, arguments: Value)
+    Malformed(detail: str)
+
+
+public class Answer:
+    """A reply that has arrived as a whole."""
+    public text: str
+    public calls: list[Call]
+    # In how many pieces it came.
+    public pieces: int64
+
+
+public def receive(model: Model, calls: int64, reply: str) -> Answer:
+    """Reads a reply piece by piece."""
+    mut generator = new_generator(model.seed * SEED_STEP + calls)
+    chunk = max(model.chunk, 1)
+    mut reader = new_reader()
+    data = reply.to_bytes()
+    mut at = 0
+    mut pieces = 0
+    while at < len(data):
+        invariant 0 <= at and at <= len(data)
+        invariant generator.is_ready()
+        size = generator.up_to(chunk) + 1
+        end = min(at + size, len(data))
+        reader.read(data[at:end])
+        at = end
+        pieces += 1
+    reader.finish()
+    return Answer(
+        text=trimmed(text_of(reader.text)),
+        calls=reader.calls.copy(),
+        pieces=pieces,
+    )
+
+
+enum Phase:
+    """Where in a reply the reader is."""
+    # Outside of calls.
+    Text
+    # In `name="`, and in the name.
+    NameStart
+    Name
+    # Behind the name.
+    NameEnd
+    # In ` id="`, in the id and behind it.
+    IdStart
+    Id
+    IdEnd
+    # Before the body, in it, in a text of it, and behind a `\` in a text.
+    BodyStart
+    Body
+    Quoted
+    Escaped
+    # Behind the body, and in `</call>`.
+    BodyEnd
+    CallEnd
+    # In a malformed call.
+    Skipped
+
+
+class CallReader:
+    """Reads a reply byte by byte. A piece can end anywhere."""
+    phase: Phase
+    # How many bytes of the word that is looked for were there.
+    matched: int64
+    # The bytes outside of calls.
+    text: list[uint8]
+    name: list[uint8]
+    body: list[uint8]
+    # The size of the name or id so far.
+    size: int64
+    # How many brackets of the body are open.
+    depth: int64
+    calls: list[Call]
+
+    public def read(mut self, piece: list[uint8]):
+        for byte in piece:
+            self.take(byte)
+
+    public def finish(mut self):
+        """Ends the reply. A call that is still open is malformed."""
+        if self.phase != Phase.Text and self.phase != Phase.Skipped:
+            self.calls.append(Call.Malformed("unclosed"))
+
+    def look_for(mut self, word: list[uint8], byte: uint8) -> bool:
+        """Whether a byte ends a word. Its first byte is nowhere else in it."""
+        if self.matched < len(word) and word[self.matched] == byte:
+            self.matched += 1
+        else:
+            self.matched = 1 if word[0] == byte else 0
+        if self.matched < len(word):
+            return false
+        self.matched = 0
+        return true
+
+    def follow(mut self, word: list[uint8], byte: uint8, next: Phase, detail: str):
+        """Takes a byte that has to be the next one of a word."""
+        if word[self.matched] != byte:
+            self.fail(detail, byte)
+            return
+        self.matched += 1
+        if self.matched == len(word):
+            self.matched = 0
+            self.size = 0
+            self.phase = next
+
+    def fail(mut self, detail: str, byte: uint8):
+        """Skips the call from the byte that did not fit."""
+        self.calls.append(Call.Malformed(detail.clone()))
+        self.phase = Phase.Skipped
+        self.matched = 0
+        self.skip(byte)
+
+    def skip(mut self, byte: uint8):
+        if self.look_for(CALL_END, byte):
+            self.phase = Phase.Text
+
+    def take(mut self, byte: uint8):
+        phase = self.phase
+        match own phase:
+            case Phase.Text:
+                self.take_text(byte)
+            case Phase.NameStart:
+                self.follow(NAME_START, byte, Phase.Name, "head")
+            case Phase.Name:
+                if self.take_name(byte, Phase.NameEnd):
+                    self.name.append(byte)
+            case Phase.NameEnd:
+                if byte == SPACE:
+                    self.matched = 1
+                    self.phase = Phase.IdStart
+                else:
+                    self.end_head(byte)
+            case Phase.IdStart:
+                self.follow(ID_START, byte, Phase.Id, "head")
+            case Phase.Id:
+                _ = self.take_name(byte, Phase.IdEnd)
+            case Phase.IdEnd:
+                self.end_head(byte)
+            case Phase.BodyStart:
+                if byte == OPEN_BRACE:
+                    self.phase = Phase.Body
+                    self.take_body(byte)
+                elif not is_space(byte):
+                    self.fail("body", byte)
+            case Phase.Body:
+                self.take_body(byte)
+            case Phase.Quoted:
+                self.body.append(byte)
+                if byte == BACKSLASH:
+                    self.phase = Phase.Escaped
+                elif byte == QUOTE:
+                    self.phase = Phase.Body
+            case Phase.Escaped:
+                self.body.append(byte)
+                self.phase = Phase.Quoted
+            case Phase.BodyEnd:
+                if not is_space(byte):
+                    self.phase = Phase.CallEnd
+                    self.end_call(byte)
+            case Phase.CallEnd:
+                self.end_call(byte)
+            case Phase.Skipped:
+                self.skip(byte)
+
+    def take_text(mut self, byte: uint8):
+        self.text.append(byte)
+        if self.look_for(CALL_START, byte):
+            self.text = self.text[:len(self.text) - len(CALL_START)]
+            self.name.clear()
+            self.body.clear()
+            self.depth = 0
+            self.phase = Phase.NameStart
+
+    def take_name(mut self, byte: uint8, next: Phase) -> bool:
+        """Takes a byte of a name or id. False when it was not part of it."""
+        if byte == QUOTE and self.size > 0:
+            self.phase = next
+            return false
+        is_mark = byte == QUOTE or byte == LESS or byte == GREATER or byte == 10
+        if is_mark or self.size >= MOST_NAME:
+            self.fail("head", byte)
+            return false
+        self.size += 1
+        return true
+
+    def end_head(mut self, byte: uint8):
+        if byte == GREATER:
+            self.phase = Phase.BodyStart
+        else:
+            self.fail("head", byte)
+
+    def take_body(mut self, byte: uint8):
+        self.body.append(byte)
+        match own byte:
+            case 34:
+                self.phase = Phase.Quoted
+            case 123 | 91:
+                self.depth += 1
+            case 125 | 93:
+                self.depth -= 1
+                if self.depth == 0:
+                    self.phase = Phase.BodyEnd
+            case _:
+                pass
+
+    def end_call(mut self, byte: uint8):
+        self.follow(CALL_END, byte, Phase.Text, "tail")
+        if self.phase != Phase.Text:
+            return
+        # A fault in the last byte would have gone on with skipping.
+        match own read_json(text_of(self.body)):
+            case Result.Ok(arguments):
+                name = text_of(self.name)
+                self.calls.append(Call.Tool(name, arguments))
+            case Result.Err(at):
+                self.calls.append(Call.Malformed(f"json at {at}"))
+
+
+def new_reader() -> CallReader:
+    return CallReader(
+        phase=Phase.Text,
+        matched=0,
+        text=[],
+        name=[],
+        body=[],
+        size=0,
+        depth=0,
+        calls=[],
+    )

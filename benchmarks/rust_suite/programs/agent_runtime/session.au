@@ -1,0 +1,516 @@
+# Runs the statements of a script, SPEC.md sections 9 and 12.
+import fs
+import io
+from binder import bind_agent
+from binder import bind_model
+from binder import bind_plan
+from binder import bind_tool
+from binder import constant
+from canonical import canonical
+from canonical import quoted
+from checksums import hash_of
+from conversation import role_name
+from engine import Engine
+from engine import Status
+from engine import new_engine
+from expressions import new_parser
+from faults import Problem
+from faults import io_problem
+from journal import Journal
+from journal import Log
+from journal import Record
+from journal import continue_log
+from journal import create_log
+from journal import new_journal
+from journal import read_log
+from journal import write_log
+from letters import split_lines
+from definitions import range_fault
+from paths import normalized
+from runs import Activity
+from runs import Run
+from runs import fill_parameters
+from state_text import state_text
+from statement_parser import read_statement
+from statement_parser import skip_statement
+from statements import AnswerRule
+from statements import Decision
+from statements import ResumeSource
+from statements import RunSource
+from statements import Show
+from statements import Statement
+from tokens import split_script
+from toolbox import builtins
+from values import Entry
+from values import Value
+from workspace import empty_folder
+from workspace import new_workspace
+from world import World
+from world import new_world
+
+# The largest seed or time that a script can give.
+MOST_NUMBER = 1000000
+
+
+enum Fault:
+    """Why a statement did nothing more."""
+    # What the script did wrong. The next statement goes on.
+    Message(text: str)
+    # A file could not be used, and the program ends.
+    Io
+
+
+impl From[Problem] for Fault:
+    def from(value: own Problem) -> Fault:
+        return Fault.Io if value.is_io() else Fault.Message(value.text())
+
+
+impl From[str] for Fault:
+    def from(value: own str) -> Fault:
+        return Fault.Message(value)
+
+
+impl From[io.Error] for Fault:
+    def from(value: own io.Error) -> Fault:
+        return Fault.Io
+
+
+def refuse[T](text: str) -> Result[T, Fault]:
+    return Result.Err(Fault.Message(text.clone()))
+
+
+public class Totals:
+    """Sums over the statements that ran something."""
+    public runs: int64
+    public records: int64
+    public tools: int64
+    public models: int64
+    public chunks: int64
+    public tokens: int64
+
+
+class Start:
+    """How a run began, as the first record of its log says."""
+    plan: int64
+    arguments: list[Value]
+    seed: int64
+    rules: list[AnswerRule]
+
+
+class Finished:
+    """What `show` needs of a run."""
+    name: str
+    state: str
+    table: list[Entry]
+    # The first run, and what went on in all of them.
+    run: Run
+    activities: list[Activity]
+
+
+public class Session:
+    world: World
+    # The folder of the logs.
+    logs: str
+    # The names of all runs that there ever were.
+    names: list[str]
+    # The runs that `show` can look into.
+    finished: list[Finished]
+    output: list[str]
+    public totals: Totals
+
+    public def run_script(mut self, text: str) -> Result[str, Problem]:
+        """Runs a script and gives what it printed. An error is a failure of
+        the machine."""
+        self.output = []
+        match own split_script(text):
+            case Result.Err(line):
+                self.show(f"error: line {line}: syntax")
+            case Result.Ok(tokens):
+                mut parser = new_parser(tokens)
+                while not parser.is_done():
+                    invariant parser.is_inside()
+                    start = parser.position()
+                    line = parser.line()
+                    match own read_statement(parser):
+                        case Result.Err(at):
+                            self.show(f"error: line {at}: syntax")
+                            skip_statement(parser, start)
+                        case Result.Ok(statement):
+                            match own self.run(statement):
+                                case Result.Ok(_):
+                                    pass
+                                case Result.Err(Fault.Message(message)):
+                                    self.show(f"error: line {line}: {message}")
+                                case Result.Err(Fault.Io):
+                                    return Result.Err(io_problem())
+        return Result.Ok("".join(self.output))
+
+    public def add_file(self, path: str, text: str) -> Result[None, Problem]:
+        """Writes a file of the workspace."""
+        return self.world.workspace.write(try normalized(path), text)
+
+    public def log_bytes(self, name: str) -> Result[list[uint8], Problem]:
+        return Result.Ok(try fs.read_bytes(self.log_path(name)))
+
+    public def log_path(self, name: str) -> str:
+        return f"{self.logs}/{name}.log"
+
+    public def show(mut self, line: str):
+        self.output.append(f"{line}\n")
+
+    public def run(mut self, statement: own Statement) -> Result[None, Fault]:
+        match own statement:
+            case Statement.Model(source):
+                model = try bind_model(source, self.world.catalog)
+                self.world.catalog.models.append(model)
+            case Statement.Tool(source):
+                tool = try bind_tool(source, self.world.catalog)
+                self.world.catalog.tools.append(tool)
+            case Statement.Agent(source):
+                agent = try bind_agent(source, self.world.catalog)
+                self.world.catalog.agents.append(agent)
+            case Statement.Plan(source):
+                plan = try bind_plan(source, self.world.catalog)
+                self.world.catalog.plans.append(plan)
+            case Statement.File(path, text):
+                try self.add_file(path, text)
+                return Result.Ok(None)
+            case Statement.Remove(path):
+                place = try normalized(path)
+                try self.world.workspace.remove(place)
+                return Result.Ok(None)
+            case Statement.Eval(expr):
+                value = try constant(expr)
+                self.show(canonical(value))
+            case Statement.Run(source):
+                return self.start(source)
+            case Statement.Resume(source):
+                return self.resume(source)
+            case Statement.Replay(name):
+                log = try self.log_of(name)
+                start = try self.first_record(name, log)
+                self.show_log(name, log)
+                journal = new_journal(log.records, None)
+                return self.go(name, start, journal, [])
+            case Statement.Tear(name, size):
+                return self.tear(name, size)
+            case Statement.Alter(name, record, old, new):
+                return self.alter(name, record, old, new)
+            case Statement.Show(what):
+                return self.show_what(what)
+            case Statement.Forget(name):
+                place = try self.finished_place(name)
+                _ = self.finished.pop(place)
+            case Statement.Totals:
+                self.show_totals()
+        return Result.Ok(None)
+
+    # Runs.
+
+    public def start(mut self, source: own RunSource) -> Result[None, Fault]:
+        plan = self.world.catalog.find_plan(source.plan)
+        if plan is None:
+            return refuse(f"unknown plan {source.plan}")
+        value = try constant(source.arguments)
+        given = entries_of(value)
+        if given is None:
+            return refuse("expression type")
+        if self.names.contains(source.name):
+            return refuse(f"duplicate run {source.name}")
+        fault = range_fault(source.numbers)
+        if fault is not None:
+            return refuse(fault)
+        arguments = try fill_parameters(self.world.catalog.plans[plan], given)
+        self.names.append(source.name.clone())
+        file = try create_log(self.log_path(source.name))
+        journal = new_journal([], file, source.stop)
+        start = Start(
+            plan=plan,
+            arguments=arguments,
+            seed=source.seed,
+            rules=source.answers,
+        )
+        return self.go(source.name, start, journal, [])
+
+    public def resume(mut self, source: own ResumeSource) -> Result[None, Fault]:
+        fault = range_fault(source.numbers)
+        if fault is not None:
+            return refuse(fault)
+        log = try self.log_of(source.name)
+        start = try self.first_record(source.name, log)
+        self.show_log(source.name, log)
+        path = self.log_path(source.name)
+        file = try continue_log(path, log.size)
+        journal = new_journal(log.records, file, source.stop)
+        return self.go(source.name, start, journal, source.answers)
+
+    public def go(
+        mut self,
+        name: str,
+        start: own Start,
+        journal: own Journal,
+        answers: own list[Decision],
+    ) -> Result[None, Fault]:
+        """Runs a plan and shows how it went."""
+        mut engine = new_engine(name, self.world, journal, start.seed, start.rules)
+        match own engine.go(self.world, start.plan, start.arguments, answers):
+            case Result.Err(_):
+                return Result.Err(Fault.Io)
+            case Result.Ok(status):
+                engine.journal.close()
+                state = state_text(engine, self.world)
+                self.report(engine, status, hash_of(state.to_bytes()))
+                self.keep(
+                    Finished(
+                        name=name.clone(),
+                        state=state,
+                        table=engine.table.all().copy(),
+                        run=engine.runs.pop(0),
+                        activities=engine.activities,
+                    )
+                )
+        return Result.Ok(None)
+
+    public def keep(mut self, run: own Finished):
+        """Lets `show` look into a run, in place of an earlier one of its name."""
+        for i in range(len(self.finished)):
+            if self.finished[i].name == run.name:
+                _ = self.finished.pop(i)
+                break
+        self.finished.append(run)
+
+    public def report(mut self, engine: Engine, status: Status, state: str):
+        """The lines after a run, and what it adds to the totals."""
+        view first = engine.runs[0]
+        shown = match status:
+            case Status.Done: "done"
+            case Status.Failed: "failed"
+            case Status.Stopped: "stopped"
+            case Status.Waiting: "waiting"
+            case Status.Diverged(_): "diverged"
+        used = f"steps={first.steps_used} tokens={first.tokens_used}"
+        count = engine.journal.count
+        self.show(
+            f"{engine.name} {shown} time={engine.clock} {used} records={count} state={state}"
+        )
+        match status:
+            case Status.Done | Status.Failed:
+                match first.result:
+                    case Result.Ok(value):
+                        self.show(f"  result {canonical(value)}")
+                    case Result.Err(fault):
+                        self.show(
+                            f"  error {fault.kind} {first.failed_step}: {fault.detail}"
+                        )
+            case Status.Waiting:
+                for approval in engine.waiting():
+                    arguments = canonical(approval.arguments)
+                    self.show(f"  approve {approval.id} {approval.tool} {arguments}")
+            case Status.Diverged(record):
+                self.show(f"  record {record}")
+            case Status.Stopped:
+                pass
+        self.totals.runs += 1
+        self.totals.records += count
+        self.totals.tools += engine.tools_done
+        self.totals.models += engine.models_done
+        self.totals.chunks += engine.pieces
+        self.totals.tokens += first.tokens_used
+
+    # Logs.
+
+    public def log_of(self, name: str) -> Result[Log, Fault]:
+        if not self.names.contains(name):
+            return refuse(f"unknown run {name}")
+        return Result.Ok(try read_log(self.log_path(name), self.world.checksums))
+
+    public def show_log(mut self, name: str, log: Log):
+        dropped = len(log.rest)
+        self.show(f"log {name} records={len(log.records)} dropped={dropped}")
+
+    public def first_record(self, name: str, log: Log) -> Result[Start, Fault]:
+        """How the run of a log began."""
+        if len(log.records) > 0 and log.records[0].is_kind("start"):
+            match own self.read_start(log.records[0]):
+                case Result.Ok(start):
+                    return Result.Ok(start)
+                case Result.Err(_):
+                    pass
+        return refuse(f"empty log {name}")
+
+    public def read_start(self, record: Record) -> Result[Start, None]:
+        seed = record.number("seed")
+        if seed is None or seed < 0 or seed > MOST_NUMBER:
+            return Result.Err(None)
+        plan = match record.entry("plan"):
+            case Value.Text(name): self.world.catalog.find_plan(name)
+            case _: None
+        given = entries_of(record.entry("args"))
+        rules = read_rules(record.entry("answers"))
+        if plan is None or given is None or rules is None:
+            return Result.Err(None)
+        match own fill_parameters(self.world.catalog.plans[plan], given):
+            case Result.Err(_):
+                return Result.Err(None)
+            case Result.Ok(arguments):
+                return Result.Ok(
+                    Start(plan=plan, arguments=arguments, seed=seed, rules=rules)
+                )
+
+    public def tear(mut self, name: str, size: int64) -> Result[None, Fault]:
+        """Takes bytes off the end of a log, as a cut in the power would."""
+        if not self.names.contains(name):
+            return refuse(f"unknown run {name}")
+        path = self.log_path(name)
+        entry = try fs.metadata(path)
+        try fs.truncate(path, max(entry.size - size, 0))
+        return Result.Ok(None)
+
+    public def alter(
+        mut self,
+        name: str,
+        place: int64,
+        old: str,
+        new: str,
+    ) -> Result[None, Fault]:
+        """Changes a record and its checksum."""
+        log = try self.log_of(name)
+        mut records = [record.text.clone() for record in log.records]
+        if old == "" or place >= len(records) or not records[place].contains(old):
+            return refuse(f"record {place}")
+        # Only the first place is changed.
+        parts = records[place].split(old)
+        rest = old.join(parts[1:])
+        records[place] = f"{parts[0]}{new}{rest}"
+        path = self.log_path(name)
+        written = write_log(path, records, log.rest, self.world.checksums)
+        try written
+        return Result.Ok(None)
+
+    # Showing.
+
+    public def finished_place(self, name: str) -> Result[int64, Fault]:
+        """Where a run in memory is."""
+        for i in range(len(self.finished)):
+            if self.finished[i].name == name:
+                return Result.Ok(i)
+        return refuse(f"unknown run {name}")
+
+    public def show_what(mut self, what: own Show) -> Result[None, Fault]:
+        match own what:
+            case Show.Log(name, kind):
+                for record in (try self.log_of(name)).records:
+                    if kind is None or record.is_kind(kind):
+                        self.show(record.text)
+            case Show.Table(name):
+                place = try self.finished_place(name)
+                entries = self.finished[place].table.copy()
+                for entry in entries:
+                    self.show(f"{entry.name} {canonical(entry.value)}")
+            case Show.State(name):
+                place = try self.finished_place(name)
+                self.output.append(self.finished[place].state.clone())
+            case Show.Messages(name, step, item):
+                place = try self.finished_place(name)
+                lines = message_lines(self.finished[place], self.world, step, item)
+                if len(lines) == 0:
+                    return refuse(f"unknown step {step}")
+                for line in lines:
+                    self.show(line)
+            case Show.File(path):
+                return self.show_file(path)
+            case Show.Tool(name):
+                text = self.world.schema_text(name)
+                if text is None:
+                    return refuse(f"unknown tool {name}")
+                self.show(text)
+        return Result.Ok(None)
+
+    public def show_file(mut self, path: str) -> Result[None, Fault]:
+        place = try normalized(path)
+        text = try self.world.workspace.read(place)
+        sum = self.world.checksums.crc_text(text)
+        self.show(f"file {place} bytes={text.byte_len()} crc={sum}")
+        for line in split_lines(text):
+            self.show(f"  {line}")
+        return Result.Ok(None)
+
+    public def show_totals(mut self):
+        view totals = self.totals
+        runs = f"runs={totals.runs} records={totals.records}"
+        done = f"tools={totals.tools} models={totals.models}"
+        read = f"chunks={totals.chunks} tokens={totals.tokens}"
+        self.show(f"{runs} {done} {read}")
+
+
+def message_lines(
+    finished: Finished,
+    world: World,
+    step: str,
+    item: int64,
+) -> list[str]:
+    """The messages of an item of a step of the first run."""
+    mut lines: list[str] = []
+    view run = finished.run
+    view steps = world.catalog.plans[run.plan].steps
+    for i in range(len(steps)):
+        if steps[i].name != step or item >= len(run.steps[i].activities):
+            continue
+        for message in finished.activities[run.steps[i].activities[item]].messages:
+            mut head = role_name(message.role)
+            if message.name != "":
+                head += f" {message.name}"
+            if not message.is_ok:
+                head += " error"
+            lines.append(f"[{head}] {quoted(message.text)}")
+    return lines
+
+
+def entries_of(value: Value) -> list[Entry] | None:
+    return match value:
+        case Value.Object(entries): entries.copy()
+        case _: None
+
+
+def read_rules(value: Value) -> list[AnswerRule] | None:
+    """The answers given ahead, from the first record of a log."""
+    match value:
+        case Value.List(items):
+            mut rules: list[AnswerRule] = []
+            for item in items:
+                match own read_rule(item):
+                    case Result.Ok(rule):
+                        rules.append(rule)
+                    case Result.Err(_):
+                        return None
+            return rules
+        case _:
+            return None
+
+
+def read_rule(value: Value) -> Result[AnswerRule, None]:
+    match value:
+        case Value.List([Value.Text(tool), Value.Bool(is_yes), Value.Int(after)]):
+            if after < 0 or after > MOST_NUMBER:
+                return Result.Err(None)
+            return Result.Ok(AnswerRule(tool=tool.clone(), is_yes=is_yes, after=after))
+        case _:
+            return Result.Err(None)
+
+
+public def new_session(directory: str) -> Result[Session, Problem]:
+    """A session with an empty workspace and no logs."""
+    workspace = try new_workspace(f"{directory}/workspace")
+    world = new_world(workspace, try builtins())
+    logs = f"{directory}/logs"
+    try empty_folder(logs)
+    return Result.Ok(
+        Session(
+            world=world,
+            logs=logs,
+            names=[],
+            finished=[],
+            output=[],
+            totals=Totals(runs=0, records=0, tools=0, models=0, chunks=0, tokens=0),
+        )
+    )

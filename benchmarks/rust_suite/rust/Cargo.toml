@@ -54,6 +54,7 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.158"
 serde_path_to_error = "=0.1.20"
 simd-json = "=0.19.0"
+simdutf8 = "=0.1.5"
 sqlparser = "=0.64.0"
 tantivy = "=0.27.0"
 tar = "=0.4.47"
@@ -1400,3 +1401,27 @@ path = "../programs/vector_database/ordinary/main.rs"
 [[bin]]
 name = "vector_database_expert"
 path = "../programs/vector_database/expert/main.rs"
+
+[[bin]]
+name = "data_loader_service_ordinary"
+path = "../programs/data_loader_service/ordinary/main.rs"
+
+[[bin]]
+name = "data_loader_service_expert"
+path = "../programs/data_loader_service/expert/main.rs"
+
+[[bin]]
+name = "tokenizer_trainer_ordinary"
+path = "../programs/tokenizer_trainer/ordinary/main.rs"
+
+[[bin]]
+name = "tokenizer_trainer_expert"
+path = "../programs/tokenizer_trainer/expert/main.rs"
+
+[[bin]]
+name = "training_run_ordinary"
+path = "../programs/training_run/ordinary/main.rs"
+
+[[bin]]
+name = "training_run_expert"
+path = "../programs/training_run/expert/main.rs"

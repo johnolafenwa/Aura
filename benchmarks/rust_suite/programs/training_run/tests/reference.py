@@ -82,10 +82,17 @@ def no_constant(_):
     raise ValueError
 
 
+def finite(text):
+    value = float(text)
+    if math.isinf(value):
+        raise ValueError
+    return value + 0.0
+
+
 def loads(text):
     if isinstance(text, bytes):
         text = text.decode()
-    return json.loads(text, parse_constant=no_constant)
+    return json.loads(text, parse_constant=no_constant, parse_float=finite)
 
 
 def whole(value):
@@ -109,6 +116,14 @@ def read(path):
 def write(path, data):
     try:
         pathlib.Path(path).write_bytes(data)
+    except OSError:
+        raise Fault('io', str(path).rsplit('/', 1)[-1])
+
+
+def remove(path):
+    """Removes a file, or a directory with all in it."""
+    try:
+        shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
     except OSError:
         raise Fault('io', str(path).rsplit('/', 1)[-1])
 
@@ -665,6 +680,7 @@ def read_tensors(data, expected):
     size = struct.unpack('<Q', data[:8])[0]
     header = loads(data[8:8 + size])
     assert size <= len(data) - 8 and isinstance(header, dict) and len(header) == len(expected) + 1
+    assert '__metadata__' in header
     found, at = {}, 0
     for name in sorted(expected):
         shape = list(expected[name].shape)
@@ -699,7 +715,9 @@ class Run:
         self.path, self.skipped = f'{root}/{name}', 0
         self.is_new = not os.path.exists(f'{self.path}/config.toml')
         if self.is_new:
-            os.makedirs(f'{self.path}/checkpoints', exist_ok=True)
+            if os.path.exists(f'{self.path}/checkpoints'):
+                remove(f'{self.path}/checkpoints')
+            os.makedirs(f'{self.path}/checkpoints')
             self.begin()
             write(f'{self.path}/config.toml', config.text.encode())
             return
@@ -707,13 +725,13 @@ class Run:
             raise Fault('changed')
         for entry in os.listdir(f'{self.path}/checkpoints'):
             if entry.startswith('tmp-'):
-                shutil.rmtree(f'{self.path}/checkpoints/{entry}')
+                remove(f'{self.path}/checkpoints/{entry}')
         for step in reversed(self.steps()):
             try:
                 state, w, m, v = self.read_checkpoint(step)
                 assert self.loader.move(state['epoch'], state['position'])
             except (Fault, AssertionError):
-                shutil.rmtree(self.directory(step))
+                remove(self.directory(step))
                 self.skipped += 1
                 continue
             self.model.w, self.m, self.v = w, m, v
@@ -738,8 +756,11 @@ class Run:
     def log(self, fields):
         """Texts that start with `=` are numbers that are printed as they are."""
         line = re.sub(r'"=([^"]*)"', r'\1', dumps(fields))
-        with open(f'{self.path}/log.jsonl', 'ab') as file:
-            file.write(line.encode() + b'\n')
+        try:
+            with open(f'{self.path}/log.jsonl', 'ab') as file:
+                file.write(line.encode() + b'\n')
+        except OSError:
+            raise Fault('io', 'log.jsonl')
         self.log_bytes += len(line.encode()) + 1
         self.lines.append(line)
 
@@ -760,7 +781,7 @@ class Run:
     @np.errstate(all='ignore')
     def step(self):
         c, state = self.config, self.state
-        if state['finished']:
+        if state['finished'] or state['step'] >= c['schedule.steps']:
             raise Fault('finished')
         s, n = state['step'] + 1, c['data.accumulate']
         losses, total = [], None
@@ -843,15 +864,17 @@ class Run:
                     hashes={'model.safetensors': hashed(model), 'optimizer.safetensors': hashed(optimizer)})
         target = self.directory(step)
         half = f'{self.path}/checkpoints/tmp-step-{step:08d}'
-        shutil.rmtree(half, ignore_errors=True)
+        if os.path.exists(half):
+            remove(half)
         os.mkdir(half)
         for name, data in zip(FILES, [model, optimizer, (dumps(full) + '\n').encode()]):
             write(f'{half}/{name}', data)
-        shutil.rmtree(target, ignore_errors=True)
+        if os.path.exists(target):
+            remove(target)
         os.rename(half, target)
         for old in self.steps():
             if old not in kept:
-                shutil.rmtree(self.directory(old))
+                remove(self.directory(old))
 
     def read_checkpoint(self, step):
         return read_checkpoint(self.path, step, self.model.w)
@@ -1105,11 +1128,7 @@ class Script:
         return ['truncated']
 
     def do_remove(self, name):
-        path = self.at(name)
-        try:
-            shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
-        except OSError:
-            raise Fault('io', name.rsplit('/', 1)[-1])
+        remove(self.at(name))
         return ['removed']
 
     def do_copy(self, left, right):

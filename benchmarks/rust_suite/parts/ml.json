@@ -4248,6 +4248,128 @@
           "licence": "MIT; MIT OR Apache-2.0; MIT OR Apache-2.0; MIT OR Apache-2.0; MIT"
         }
       }
+    },
+    "data_loader_service": {
+      "tier": "application",
+      "category": "data_loading",
+      "field": "ml",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "10",
+          "{workdir}"
+        ],
+        "small": [
+          "60",
+          "{workdir}"
+        ],
+        "medium": [
+          "1600",
+          "{workdir}"
+        ],
+        "large": [
+          "6400",
+          "{workdir}"
+        ]
+      },
+      "expected": "data_loader_service batches=26 rows=184 samples=773 tokens=54779 padding=1674 fill=0.9686 files=5e8eeac354f0c2d0 checksum=84f740ec3e007d58",
+      "rust": {
+        "ordinary": {
+          "bin": "data_loader_service_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version; crc32fast 1.5.6",
+          "licence": "MIT; MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "data_loader_service_expert",
+          "source": "Written here from SPEC.md; crc32fast 1.5.6, mimalloc 3.7.3",
+          "licence": "MIT; MIT OR Apache-2.0; MIT"
+        }
+      }
+    },
+    "tokenizer_trainer": {
+      "tier": "application",
+      "category": "tokenizers",
+      "field": "ml",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "300",
+          "400",
+          "{workdir}"
+        ],
+        "small": [
+          "4000",
+          "2000",
+          "{workdir}"
+        ],
+        "medium": [
+          "40000",
+          "8000",
+          "{workdir}"
+        ],
+        "large": [
+          "200000",
+          "16000",
+          "{workdir}"
+        ]
+      },
+      "expected": "tokenizer_trainer documents=300 kept=242 vocab=400 merges=142 tokens=25377 heldout=24 compression=1.807 coverage=57.3 entropy=7.204 roundtrips=218 files=a30bf3906c7a915d checksum=566a1e0899a5b7ef",
+      "rust": {
+        "ordinary": {
+          "bin": "tokenizer_trainer_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version; crc32fast 1.5.6",
+          "licence": "MIT; MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "tokenizer_trainer_expert",
+          "source": "Written here from SPEC.md; crc32fast 1.5.6, hashbrown 0.17.2, memchr 2.8.4, mimalloc 3.7.3, multiversion 0.9.2, itoa 1.0.19, simdutf8 0.1.5",
+          "licence": "MIT; MIT OR Apache-2.0; MIT OR Apache-2.0; Unlicense OR MIT; MIT; MIT OR Apache-2.0; MIT OR Apache-2.0; MIT OR Apache-2.0"
+        }
+      }
+    },
+    "training_run": {
+      "tier": "application",
+      "category": "training",
+      "field": "ml",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "6",
+          "16",
+          "{workdir}"
+        ],
+        "small": [
+          "12",
+          "32",
+          "{workdir}"
+        ],
+        "medium": [
+          "24",
+          "48",
+          "{workdir}"
+        ],
+        "large": [
+          "60",
+          "64",
+          "{workdir}"
+        ]
+      },
+      "expected": "training_run steps=6 width=16 parameters=8304 tokens=6144 epoch=0 clipped=0 first=3.77 last=3.66 best=3.66 best_step=6 written=192 checksum=4473986ede0be216",
+      "rust": {
+        "ordinary": {
+          "bin": "training_run_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version; ndarray 0.17.2",
+          "licence": "MIT; MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "training_run_expert",
+          "source": "Written here from SPEC.md, with its own kernels for AVX-512, AVX2 and plain x86-64; no crates",
+          "licence": "MIT"
+        }
+      }
     }
   }
 }

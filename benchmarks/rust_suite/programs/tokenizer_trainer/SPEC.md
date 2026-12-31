@@ -385,7 +385,8 @@ UTF-8 bytes of a code point, which may not be a surrogate or above U+10FFFF.
 Any other `\` is a syntax error. A **bare word** is any other run of
 characters that are not spaces; it may not hold `"`. A bare word that holds
 `=` after its first character is an **option**, `key=value`, cut at the first
-`=`. All other words are **arguments**. The first word is the command's name.
+`=`. All other words are **arguments**. The first word
+is the command's name, and it must be a bare word.
 
 Each command prints its output or one line `error <code>`, and the script
 goes on. The codes are checked in this order: `syntax`, `option`, `state`,
@@ -396,7 +397,8 @@ means that a task of section 10 stopped before it finished; a correct version
 never prints it.
 
 - `syntax`: a word cannot be read, the name is not a command, the number of
-  arguments is wrong, or an argument that must be an id is not 1 to 10
+  arguments is wrong, a word is not UTF-8 (only the text of `write` and
+  `encode` may be), or an argument that must be an id is not 1 to 10
   decimal digits.
 - `option`: an option the command does not take, one given twice, or a bad
   value. Numbers are 1 to 10 decimal digits; `yes` and `no` are the only
@@ -546,7 +548,7 @@ Then for each of the `D` lines, with `texts` the texts made so far:
 | 70 to 77 | `messy()` |
 | 78 to 83 | `texts[below(len(texts))]` (an exact copy), or `prose()` while `texts` is empty |
 | 84 to 88 | `texts[below(len(texts))] + " " + pick()`, or `prose()` while `texts` is empty |
-| 89 to 92 | `pick()`, repeated `1 + below(3)` times (that count drawn first), joined by spaces |
+| 89 to 92 | `1 + below(3)` words, each from its own `pick()` (the count is drawn first), joined by spaces |
 | 93 to 95 | `junk()` |
 | 96, 97 | `sentence() + "<|endoftext|>" + sentence()` |
 | 98 | `"\u0007\ufeff" + sentence() + "\u200b" + sentence()` |

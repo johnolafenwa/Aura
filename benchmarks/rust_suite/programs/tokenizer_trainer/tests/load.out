@@ -48,6 +48,8 @@ error format
 error unsupported
 error format
 error unsupported
+error format
+error unsupported
 error io
 ids 259
 pieces "abc"

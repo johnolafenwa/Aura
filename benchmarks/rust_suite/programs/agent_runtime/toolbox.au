@@ -1,0 +1,497 @@
+# The built-in tools: their schemas, what they need permission for, and the
+# work itself, SPEC.md section 8.
+from arithmetic import sum_of
+from calculator import calculate_text
+from canonical import canonical
+from definitions import Access
+from definitions import Catalog
+from faults import Problem
+from faults import problem
+from json_reader import read_json
+from letters import clip
+from letters import lower
+from letters import split_lines
+from patches import apply_patch
+from patches import read_patch
+from paths import matches
+from paths import may
+from paths import normalized
+from schemas import Schema
+from schemas import read_schema
+from values import Entry
+from values import Value
+from values import copied
+from values import entry_of
+from values import find
+from values import has
+from values import put
+from values import text_value
+from workspace import Workspace
+
+# The longest line that `search` shows whole.
+MOST_LINE = 160
+
+TOOLS: list[str] = [
+    "read_file",
+    "write_file",
+    "list_files",
+    "search",
+    "apply_patch",
+    "calc",
+    "table_get",
+    "table_set",
+    "table_add",
+    "table_delete",
+    "table_scan",
+    "delegate",
+]
+
+
+def properties_of(name: str) -> str:
+    """The arguments of a built-in tool with their schemas."""
+    limit = """ "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 100} """
+    folder = """ "path": {"type": "string", "default": "."},
+        "match": {"type": "string", "default": "**"} """
+    return match name:
+        case "read_file": """ "path": {"type": "string"},
+            "start": {"type": "integer", "minimum": 1, "default": 1},
+            "lines": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 2000} """
+        case "write_file": """ "path": {"type": "string"},
+            "text": {"type": "string"},
+            "mode": {"type": "string", "enum": ["create", "replace", "append"],
+                "default": "replace"} """
+        case "list_files": folder
+        case "search": """ "pattern": {"type": "string", "minLength": 1},
+            "ignore_case": {"type": "boolean", "default": false}, """ + folder + "," + limit
+        case "apply_patch": """ "patch": {"type": "string"} """
+        case "calc": """ "expression": {"type": "string"},
+            "vars": {"type": "object", "default": {}} """
+        case "table_set": """ "key": {"type": "string"}, "value": {"type": "any"} """
+        case "table_add": """ "key": {"type": "string"},
+            "by": {"type": "integer", "default": 1} """
+        case "table_scan": """ "prefix": {"type": "string", "default": ""}, """ + limit
+        case "delegate": """ "plan": {"type": "string"},
+            "args": {"type": "object", "default": {}} """
+        case _: """ "key": {"type": "string"} """
+
+
+def required_by(name: str) -> str:
+    return match name:
+        case "read_file": "\"path\""
+        case "write_file": "\"path\", \"text\""
+        case "list_files" | "table_scan": ""
+        case "search": "\"pattern\""
+        case "apply_patch": "\"patch\""
+        case "calc": "\"expression\""
+        case "table_set": "\"key\", \"value\""
+        case "delegate": "\"plan\""
+        case _: "\"key\""
+
+
+public def is_builtin(name: str) -> bool:
+    return TOOLS.contains(name)
+
+
+public class Builtin:
+    """A built-in tool as agents see it."""
+    public name: str
+    public schema: Schema
+    # The schema as canonical text.
+    public shown: str
+
+
+public def builtins() -> Result[list[Builtin], Problem]:
+    mut tools: list[Builtin] = []
+    for name in TOOLS:
+        text = "".join(
+            [
+                "{\"type\": \"object\", \"additionalProperties\": false, \"properties\": {",
+                properties_of(name),
+                "}, \"required\": [",
+                required_by(name),
+                "]}",
+            ]
+        )
+        value = read_json(text).unwrap_or(Value.Null)
+        match own read_schema(value, "$", 0):
+            case Result.Ok(schema):
+                shown = canonical(value)
+                tools.append(Builtin(name=name.clone(), schema=schema, shown=shown))
+            case Result.Err(place):
+                return Result.Err(problem("schema", f"{name} {place}"))
+    return Result.Ok(tools)
+
+
+# Arguments that a schema has checked.
+
+
+public def text_in(arguments: list[Entry], name: str) -> str:
+    return match entry_of(arguments, name):
+        case Value.Text(text): text.clone()
+        case _: ""
+
+
+def int_in(arguments: list[Entry], name: str) -> int64:
+    return match entry_of(arguments, name):
+        case Value.Int(number): number
+        case _: 0
+
+
+def flag_in(arguments: list[Entry], name: str) -> bool:
+    return match entry_of(arguments, name):
+        case Value.Bool(flag): flag
+        case _: false
+
+
+public def entries_in(arguments: list[Entry], name: str) -> list[Entry]:
+    return match entry_of(arguments, name):
+        case Value.Object(entries): entries.copy()
+        case _: []
+
+
+# Permissions.
+
+
+public class Demand:
+    """Something that a call may only do with permission."""
+    public access: Access
+    # As it was given, before it is normalized.
+    public path: str
+
+
+public def demands(tool: str, arguments: list[Entry]) -> Result[list[Demand], Problem]:
+    match tool:
+        case "read_file":
+            path = text_in(arguments, "path")
+            return Result.Ok([Demand(access=Access.Read, path=path)])
+        case "write_file":
+            path = text_in(arguments, "path")
+            return Result.Ok([Demand(access=Access.Write, path=path)])
+        case "table_get" | "table_set" | "table_add" | "table_delete":
+            key = text_in(arguments, "key")
+            return Result.Ok([Demand(access=Access.Table, path=key)])
+        case "apply_patch":
+            files = try read_patch(text_in(arguments, "patch"))
+            return Result.Ok(
+                [Demand(access=Access.Write, path=file.path.clone()) for file in files]
+            )
+        case _:
+            return Result.Ok([])
+
+
+# The table that the tools of a run share.
+
+
+public class KeyTable:
+    # In ascending order of the keys.
+    entries: list[Entry]
+
+    public def contains(self, key: str) -> bool:
+        return has(self.entries, key)
+
+    public def get(self, key: str) -> Value:
+        """The value of a key, and null when it is not there."""
+        return entry_of(self.entries, key)
+
+    public def set(mut self, key: str, value: own Value):
+        put(self.entries, key, value)
+
+    public def remove(mut self, key: str):
+        at = find(self.entries, key)
+        if at is not None:
+            _ = self.entries.pop(at)
+
+    public def all(self) -> view list[Entry] from self:
+        return view self.entries
+
+
+public def new_table() -> KeyTable:
+    return KeyTable(entries=[])
+
+
+# The work.
+
+
+public class Done:
+    """A call that has been made."""
+    public result: Result[Value, Problem]
+    public cost: int64
+
+
+public class Caller:
+    """Who calls a tool: an agent and those that it works for."""
+    public agents: list[int64]
+
+    public def may(self, catalog: Catalog, access: Access, path: str) -> bool:
+        return may(catalog, self.agents, access, path)
+
+
+public def perform(
+    tool: str,
+    arguments: list[Entry],
+    caller: Caller,
+    catalog: Catalog,
+    workspace: Workspace,
+    table: mut KeyTable,
+) -> Done:
+    """Does a call that has been allowed."""
+    outcome = match tool:
+        case "read_file": read_file(arguments, workspace)
+        case "write_file": write_file(arguments, workspace)
+        case "list_files": list_files(arguments, caller, catalog, workspace)
+        case "search": search(arguments, caller, catalog, workspace)
+        case "apply_patch": patch(arguments, workspace)
+        case "calc": calculate(arguments)
+        case "table_scan": scan(arguments, caller, catalog, table)
+        case _: use_table(tool, text_in(arguments, "key"), arguments, table)
+    match own outcome:
+        case Result.Ok(done):
+            return done
+        case Result.Err(problem):
+            return Done(result=Result.Err(problem), cost=least_cost(tool))
+
+
+def least_cost(tool: str) -> int64:
+    """What a call costs before it depends on its work."""
+    return match tool:
+        case "read_file" | "list_files": 2
+        case "write_file": 3
+        case "search": 5
+        case "apply_patch": 4
+        case _: 1
+
+
+def success(
+    tool: str,
+    entries: own list[Entry],
+    more: int64,
+) -> Result[Done, Problem]:
+    value = Value.Object(entries)
+    return Result.Ok(Done(result=Result.Ok(value), cost=least_cost(tool) + more))
+
+
+def read_file(
+    arguments: list[Entry],
+    workspace: Workspace,
+) -> Result[Done, Problem]:
+    path = try normalized(text_in(arguments, "path"))
+    text = try workspace.read(path)
+    lines = split_lines(text)
+    first = min(int_in(arguments, "start") - 1, len(lines))
+    last = min(first + int_in(arguments, "lines"), len(lines))
+    mut part = "\n".join(lines[first:last])
+    if last > first and (last < len(lines) or text.ends_with("\n")):
+        part += "\n"
+    return success(
+        "read_file",
+        [
+            Entry(name="lines", value=Value.Int(last - first)),
+            Entry(name="path", value=Value.Text(path)),
+            Entry(name="text", value=Value.Text(part)),
+            Entry(name="total", value=Value.Int(len(lines))),
+        ],
+        text.byte_len() // 1024,
+    )
+
+
+def write_file(
+    arguments: list[Entry],
+    workspace: Workspace,
+) -> Result[Done, Problem]:
+    path = try normalized(text_in(arguments, "path"))
+    text = text_in(arguments, "text")
+    match text_in(arguments, "mode"):
+        case "append":
+            try workspace.append(path, text)
+        case mode:
+            if mode == "create" and workspace.exists(path):
+                return Result.Err(problem("exists", path))
+            try workspace.write(path, text)
+    return success(
+        "write_file",
+        [
+            Entry(name="bytes", value=Value.Int(text.byte_len())),
+            Entry(name="path", value=Value.Text(path)),
+        ],
+        text.byte_len() // 1024,
+    )
+
+
+def readable_files(
+    arguments: list[Entry],
+    caller: Caller,
+    catalog: Catalog,
+    workspace: Workspace,
+) -> Result[list[str], Problem]:
+    """The files that fit `path` and `match` and that the caller may read."""
+    folder = try normalized(text_in(arguments, "path"))
+    pattern = text_in(arguments, "match")
+    mut found: list[str] = []
+    for path in own try workspace.files(folder):
+        if matches(pattern, path) and caller.may(catalog, Access.Read, path):
+            found.append(path)
+    return Result.Ok(found)
+
+
+def list_files(
+    arguments: list[Entry],
+    caller: Caller,
+    catalog: Catalog,
+    workspace: Workspace,
+) -> Result[Done, Problem]:
+    files = try readable_files(arguments, caller, catalog, workspace)
+    return success(
+        "list_files",
+        [
+            Entry(name="count", value=Value.Int(len(files))),
+            Entry(name="files", value=texts(files)),
+        ],
+        len(files) // 16,
+    )
+
+
+def texts(parts: list[str]) -> Value:
+    return Value.List([text_value(part) for part in parts])
+
+
+def search(
+    arguments: list[Entry],
+    caller: Caller,
+    catalog: Catalog,
+    workspace: Workspace,
+) -> Result[Done, Problem]:
+    any_case = flag_in(arguments, "ignore_case")
+    limit = int_in(arguments, "limit")
+    given = text_in(arguments, "pattern")
+    pattern = lower(given) if any_case else given
+    mut size = 0
+    mut count = 0
+    mut files: list[str] = []
+    mut hits: list[Value] = []
+    for path in try readable_files(arguments, caller, catalog, workspace):
+        mut text = ""
+        match own workspace.read(path):
+            case Result.Ok(whole):
+                text = whole
+            case Result.Err(fault):
+                if fault.is_io():
+                    return Result.Err(fault)
+                continue
+        size += text.byte_len()
+        before = count
+        lines = split_lines(text)
+        for i in range(len(lines)):
+            is_hit = match any_case:
+                case true: lower(lines[i]).contains(pattern)
+                case false: lines[i].contains(pattern)
+            if is_hit:
+                count += 1
+                if len(hits) < limit:
+                    hits.append(hit(path, i + 1, lines[i]))
+        if count > before:
+            files.append(path.clone())
+    return success(
+        "search",
+        [
+            Entry(name="count", value=Value.Int(count)),
+            Entry(name="files", value=texts(files)),
+            Entry(name="hits", value=Value.List(hits)),
+        ],
+        size // 4096,
+    )
+
+
+def hit(path: str, line: int64, text: str) -> Value:
+    return Value.Object(
+        [
+            Entry(name="line", value=Value.Int(line)),
+            Entry(name="path", value=text_value(path)),
+            Entry(name="text", value=Value.Text(clip(text, MOST_LINE))),
+        ]
+    )
+
+
+def patch(arguments: list[Entry], workspace: Workspace) -> Result[Done, Problem]:
+    files = try read_patch(text_in(arguments, "patch"))
+    mut hunks = 0
+    for file in files:
+        hunks += len(file.hunks)
+    value = try apply_patch(files, workspace)
+    cost = least_cost("apply_patch") + 2 * hunks
+    return Result.Ok(Done(result=Result.Ok(value), cost=cost))
+
+
+def calculate(arguments: list[Entry]) -> Result[Done, Problem]:
+    text = text_in(arguments, "expression")
+    value = try calculate_text(text, entries_in(arguments, "vars"))
+    return success("calc", [Entry(name="value", value=value)], 0)
+
+
+def scan(
+    arguments: list[Entry],
+    caller: Caller,
+    catalog: Catalog,
+    table: KeyTable,
+) -> Result[Done, Problem]:
+    prefix = text_in(arguments, "prefix")
+    limit = int_in(arguments, "limit")
+    mut count = 0
+    mut found: list[Value] = []
+    for entry in table.all():
+        if entry.name.starts_with(prefix) and caller.may(
+            catalog,
+            Access.Table,
+            entry.name,
+        ):
+            count += 1
+            if len(found) < limit:
+                found.append(Value.List([text_value(entry.name), copied(entry.value)]))
+    return success(
+        "table_scan",
+        [
+            Entry(name="count", value=Value.Int(count)),
+            Entry(name="entries", value=Value.List(found)),
+        ],
+        0,
+    )
+
+
+def use_table(
+    tool: str,
+    key: str,
+    arguments: list[Entry],
+    table: mut KeyTable,
+) -> Result[Done, Problem]:
+    """The tools that work on one key."""
+    old = table.get(key)
+    is_found = table.contains(key)
+    match tool:
+        case "table_get":
+            return success(
+                tool,
+                [
+                    Entry(name="found", value=Value.Bool(is_found)),
+                    Entry(name="value", value=old),
+                ],
+                0,
+            )
+        case "table_set":
+            table.set(key, entry_of(arguments, "value"))
+            return success(tool, [Entry(name="old", value=old)], 0)
+        case "table_delete":
+            table.remove(key)
+            return success(tool, [Entry(name="found", value=Value.Bool(is_found))], 0)
+        case _:
+            match old if is_found else Value.Int(0):
+                case Value.Int(number):
+                    total = sum_of(number, int_in(arguments, "by"))
+                    if total is None:
+                        return Result.Err(problem("overflow", key))
+                    table.set(key, Value.Int(total))
+                    return success(
+                        tool,
+                        [Entry(name="value", value=Value.Int(total))],
+                        0,
+                    )
+                case _:
+                    return Result.Err(problem("type", key))

@@ -5,6 +5,7 @@ import json
 from binary import hash_of
 from faults import Fault
 from faults import fault
+from faults import remove_path
 from faults import stored
 from jsontext import parse_object
 from model import Model
@@ -66,8 +67,7 @@ public def list_steps(run: str) -> Result[list[int64], Fault]:
 
 
 public def remove_step(run: str, step: int64) -> Result[None, Fault]:
-    path = step_directory(run, step)
-    return stored(fs.remove_dir_all(path), path)
+    return remove_path(step_directory(run, step))
 
 
 public def remove_unfinished(run: str) -> Result[None, Fault]:
@@ -75,8 +75,7 @@ public def remove_unfinished(run: str) -> Result[None, Fault]:
     directory = f"{run}/checkpoints"
     for name in try stored(fs.read_dir(directory), directory):
         if name.starts_with(UNFINISHED):
-            path = f"{directory}/{name}"
-            try stored(fs.remove_dir_all(path), path)
+            try remove_path(f"{directory}/{name}")
     return Result.Ok(None)
 
 
@@ -129,7 +128,7 @@ public def write_checkpoint(
     step = state.progress.step
     directory = f"{run}/checkpoints/{UNFINISHED}{step_name(step)}"
     if fs.exists(directory):
-        try stored(fs.remove_dir_all(directory), directory)
+        try remove_path(directory)
     try stored(fs.create_dir(directory), directory)
     model_data = tensor_bytes(model.tensors(model.weights, ""), step)
     optimizer_data = tensor_bytes(optimizer_tensors(model, optimizer), step)
@@ -141,7 +140,7 @@ public def write_checkpoint(
     try write_synced(f"{directory}/{STATE_FILE}", state_text(full).to_bytes())
     target = step_directory(run, step)
     if fs.exists(target):
-        try stored(fs.remove_dir_all(target), target)
+        try remove_path(target)
     try stored(fs.rename(directory, target), target)
     for old in try list_steps(run):
         if old not in kept:

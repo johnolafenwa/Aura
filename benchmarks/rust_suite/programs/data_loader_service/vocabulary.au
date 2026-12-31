@@ -133,7 +133,9 @@ public def read_vocabulary(data: list[uint8]) -> Result[Vocabulary, None]:
             if not text.ends_with("\n"):
                 return Result.Err(None)
             mut vocabulary = Vocabulary(tokens=[], children={}, ids=[-1])
-            for line in text.lines():
+            mut lines = text.split("\n")
+            _ = lines.pop()
+            for line in lines:
                 token = try read_token(line)
                 if not vocabulary.add(token):
                     return Result.Err(None)

@@ -10,6 +10,7 @@ from dataset import open_dataset
 from dataset import prepare
 from faults import Fault
 from faults import fault
+from faults import remove_path
 from faults import stored
 from inspect import compare
 from jsontext import quoted
@@ -96,7 +97,7 @@ def remove_old(root: str) -> Result[None, Fault]:
     for name in ["whole", "parts"]:
         path = f"{root}/{name}"
         if fs.exists(path):
-            try stored(fs.remove_dir_all(path), path)
+            try remove_path(path)
     return Result.Ok(None)
 
 

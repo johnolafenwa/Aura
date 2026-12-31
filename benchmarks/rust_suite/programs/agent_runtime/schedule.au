@@ -1,0 +1,52 @@
+# What a run waits for, in the order of the virtual clock, SPEC.md section 11.
+from faults import Problem
+from values import Value
+
+
+public enum Wake:
+    """How an activity goes on when its time has come."""
+    # With the result of a tool.
+    Settle(result: Result[Value, Problem])
+    # With the reply of a model, which was called for the `calls`-th time.
+    Hear(reply: Result[str, Problem], calls: int64)
+    # With an answer that was given ahead.
+    Decide(id: int64, is_yes: bool)
+    # With another attempt.
+    Execute
+    Speak
+    Start(plan: int64)
+
+
+public class Event:
+    public time: int64
+    # Its place among the activities.
+    public activity: int64
+    public wake: Wake
+
+
+public class Schedule:
+    # The latest first. Of events at the same time the first put in is last.
+    events: list[Event]
+
+    public def add(mut self, event: own Event):
+        """Puts an event behind those of its time and before later ones."""
+        time = event.time
+        mut place = 0
+        while place < len(self.events) and self.events[place].time > time:
+            invariant 0 <= place and place <= len(self.events)
+            decreases len(self.events) - place
+            place += 1
+        self.events.insert(place, event)
+
+    public def is_empty(self) -> bool:
+        ensures result == (len(self.events) == 0)
+        return len(self.events) == 0
+
+    public def next(mut self) -> Event:
+        """Takes out the earliest event."""
+        requires len(self.events) > 0
+        return self.events.pop()
+
+
+public def new_schedule() -> Schedule:
+    return Schedule(events=[])

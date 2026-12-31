@@ -1,0 +1,178 @@
+# Evaluates expressions whose names have been looked up, SPEC.md section 5.
+from arithmetic import add
+from arithmetic import calculate
+from arithmetic import negate
+from canonical import shown_text
+from faults import Problem
+from faults import type_problem
+from functions import call
+from functions import is_less
+from syntax import Expr
+from syntax import Operator
+from syntax import Pair
+from syntax import Place
+from syntax import Relation
+from values import Entry
+from values import Value
+from values import copied
+from values import entry_of
+from values import equal
+from values import object
+
+
+public def evaluate(
+    expr: Expr,
+    shared: list[Value],
+    locals: list[Value],
+) -> Result[Value, Problem]:
+    """The value of an expression. `shared` holds the parameters and steps of a
+    run, `locals` what only this expression sees."""
+    match expr:
+        case Expr.Constant(value):
+            return Result.Ok(copied(value))
+        case Expr.Name(_, place):
+            return Result.Ok(value_at(place, shared, locals))
+        case Expr.Template(parts):
+            mut text = ""
+            for part in parts:
+                text += shown_text(try evaluate(part, shared, locals))
+            return Result.Ok(Value.Text(text))
+        case Expr.List(items):
+            return Result.Ok(Value.List(try evaluate_all(items, shared, locals)))
+        case Expr.Object(names, values):
+            mut entries: list[Entry] = []
+            for i in range(len(values)):
+                value = try evaluate(values[i], shared, locals)
+                entries.append(Entry(name=names[i].clone(), value=value))
+            return Result.Ok(object(entries))
+        case Expr.Pick(sides):
+            return evaluate_pick(sides, shared, locals)
+        case Expr.Negate(operand):
+            return negate(try evaluate(operand, shared, locals))
+        case Expr.Not(operand):
+            return Result.Ok(Value.Bool(not (try flag(operand, shared, locals))))
+        case Expr.And(sides):
+            if not (try flag(sides.left, shared, locals)):
+                return Result.Ok(Value.Bool(false))
+            return Result.Ok(Value.Bool(try flag(sides.right, shared, locals)))
+        case Expr.Or(sides):
+            if try flag(sides.left, shared, locals):
+                return Result.Ok(Value.Bool(true))
+            return Result.Ok(Value.Bool(try flag(sides.right, shared, locals)))
+        case Expr.Arithmetic(operator, sides):
+            left = try evaluate(sides.left, shared, locals)
+            right = try evaluate(sides.right, shared, locals)
+            if operator == Operator.Add:
+                return add(left, right)
+            return calculate(operator, left, right)
+        case Expr.Compare(relation, sides):
+            left = try evaluate(sides.left, shared, locals)
+            right = try evaluate(sides.right, shared, locals)
+            return Result.Ok(Value.Bool(try compare(relation, left, right)))
+        case Expr.Call(name, arguments):
+            return evaluate_call(name, arguments, shared, locals)
+
+
+def value_at(place: Place, shared: list[Value], locals: list[Value]) -> Value:
+    return match place:
+        case Place.Unbound: Value.Null
+        case Place.Shared(slot): copied(shared[slot])
+        case Place.Local(slot): copied(locals[slot])
+
+
+public def flag(
+    expr: Expr,
+    shared: list[Value],
+    locals: list[Value],
+) -> Result[bool, Problem]:
+    """The value of a condition, which has to be a bool."""
+    return match try evaluate(expr, shared, locals):
+        case Value.Bool(found): Result.Ok(found)
+        case _: Result.Err(type_problem())
+
+
+def evaluate_all(
+    items: list[Expr],
+    shared: list[Value],
+    locals: list[Value],
+) -> Result[list[Value], Problem]:
+    mut values: list[Value] = []
+    for item in items:
+        values.append(try evaluate(item, shared, locals))
+    return Result.Ok(values)
+
+
+def evaluate_call(
+    name: str,
+    arguments: list[Expr],
+    shared: list[Value],
+    locals: list[Value],
+) -> Result[Value, Problem]:
+    if name == "if" and len(arguments) == 3:
+        is_first = try flag(arguments[0], shared, locals)
+        return evaluate(arguments[1] if is_first else arguments[2], shared, locals)
+    values = try evaluate_all(arguments, shared, locals)
+    if len(values) == 0:
+        return Result.Err(type_problem())
+    return call(name, values)
+
+
+# Entries and items.
+
+
+def evaluate_pick(
+    sides: Pair,
+    shared: list[Value],
+    locals: list[Value],
+) -> Result[Value, Problem]:
+    """`target.name` or `target[key]`. What a name stands for is read in place,
+    since a step's value can be long."""
+    match sides.left:
+        case Expr.Name(_, place):
+            key = try evaluate(sides.right, shared, locals)
+            match place:
+                case Place.Shared(slot):
+                    return pick(shared[slot], key)
+                case Place.Local(slot):
+                    return pick(locals[slot], key)
+                case Place.Unbound:
+                    return Result.Ok(Value.Null)
+        case _:
+            target = try evaluate(sides.left, shared, locals)
+            return pick(target, try evaluate(sides.right, shared, locals))
+
+
+def pick(target: Value, key: Value) -> Result[Value, Problem]:
+    match target:
+        case Value.Null:
+            return Result.Ok(Value.Null)
+        case Value.Object(entries):
+            return match key:
+                case Value.Text(name): Result.Ok(entry_of(entries, name))
+                case _: Result.Err(type_problem())
+        case Value.List(items):
+            match key:
+                case Value.Int(at):
+                    if at < 0 or at >= len(items):
+                        return Result.Ok(Value.Null)
+                    return Result.Ok(copied(items[at]))
+                case _:
+                    return Result.Err(type_problem())
+        case _:
+            return Result.Err(type_problem())
+
+
+def compare(relation: Relation, left: Value, right: Value) -> Result[bool, Problem]:
+    match relation:
+        case Relation.Equal:
+            return Result.Ok(equal(left, right))
+        case Relation.Unequal:
+            return Result.Ok(not equal(left, right))
+        case Relation.Less:
+            return is_less(left, right)
+        case Relation.Greater:
+            return is_less(right, left)
+        case Relation.LessEqual:
+            return Result.Ok(not (try is_less(right, left)))
+        case Relation.GreaterEqual:
+            return Result.Ok(not (try is_less(left, right)))

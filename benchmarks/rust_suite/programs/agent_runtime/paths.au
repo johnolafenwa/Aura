@@ -1,0 +1,101 @@
+# Paths in the workspace, patterns, and what an agent may do with them,
+# SPEC.md section 6.
+from definitions import Access
+from definitions import Catalog
+from definitions import Permission
+from faults import Problem
+from faults import problem
+
+SLASH: uint8 = 47
+BACKSLASH: uint8 = 92
+STAR: uint8 = 42
+QUESTION: uint8 = 63
+
+
+public def normalized(path: str) -> Result[str, Problem]:
+    """The path without empty names, `.` and `..`."""
+    if path == "" or path.starts_with("/"):
+        return Result.Err(problem("path", path))
+    for byte in path.to_bytes():
+        if byte < 32 or byte == BACKSLASH:
+            return Result.Err(problem("path", path))
+    mut names: list[str] = []
+    for name in path.split("/"):
+        if name == "..":
+            if len(names) == 0:
+                return Result.Err(problem("path", path))
+            _ = names.pop()
+        elif name != "" and name != ".":
+            names.append(name.clone())
+    return Result.Ok("." if len(names) == 0 else "/".join(names))
+
+
+public def matches(pattern: str, path: str) -> bool:
+    """Whether a pattern stands for a whole path. `**` stands for any bytes,
+    `*` and `?` for any but a slash."""
+    return stands_for(pattern.to_bytes(), path.to_bytes())
+
+
+def stands_for(signs: list[uint8], bytes: list[uint8]) -> bool:
+    # ends[i]: the pattern so far can stand for the first i bytes.
+    mut ends = [false] * (len(bytes) + 1)
+    ends[0] = true
+    mut at = 0
+    while at < len(signs):
+        invariant 0 <= at and at <= len(signs)
+        invariant len(ends) == len(bytes) + 1
+        decreases len(signs) - at
+        sign = signs[at]
+        if sign == STAR and at + 1 < len(signs) and signs[at + 1] == STAR:
+            spread(ends, bytes, true)
+            at += 2
+        elif sign == STAR:
+            spread(ends, bytes, false)
+            at += 1
+        else:
+            advance(ends, bytes, sign)
+            at += 1
+    return ends[len(bytes)]
+
+
+def spread(ends: mut list[bool], bytes: list[uint8], over_slashes: bool):
+    """Lets each end go on over any number of bytes."""
+    requires len(ends) == len(bytes) + 1
+    ensures len(ends) == len(bytes) + 1
+    for i in range(len(bytes)):
+        invariant len(ends) == len(bytes) + 1
+        if ends[i] and (over_slashes or bytes[i] != SLASH):
+            ends[i + 1] = true
+
+
+def advance(ends: mut list[bool], bytes: list[uint8], sign: uint8):
+    """Moves each end over the one byte that a sign stands for."""
+    requires len(ends) == len(bytes) + 1
+    ensures len(ends) == len(bytes) + 1
+    for i in range(len(bytes) - 1, -1, -1):
+        invariant len(ends) == len(bytes) + 1
+        fits = bytes[i] != SLASH if sign == QUESTION else bytes[i] == sign
+        is_end = ends[i] and fits
+        ends[i + 1] = is_end
+    ends[0] = false
+
+
+def is_allowed(rules: list[Permission], access: Access, path: str) -> bool:
+    """What the first rule that fits says."""
+    for rule in rules:
+        if rule.access == access and matches(rule.pattern, path):
+            return rule.is_allowed
+    return false
+
+
+public def may(
+    catalog: Catalog,
+    agents: list[int64],
+    access: Access,
+    path: str,
+) -> bool:
+    """Whether all of some agents may use a path or a key."""
+    for agent in agents:
+        if not is_allowed(catalog.agents[agent].permissions, access, path):
+            return false
+    return true

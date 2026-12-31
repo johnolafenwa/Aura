@@ -203,3 +203,9 @@ error: shard t.tar: header
 0 00000000
 > samples tar t.tar v.txt
 error: shard t.tar: truncated
+> write t.tar ././@PaxHeader\z86;0000644\x000000000\x000000000\x0000000000030\x0000000000000\x00010224\x00 x\z100;ustar\x0000\z247;000000000024 path=b.txt\n\z488;a.txt\z95;0000644\x000000000\x000000000\x0000000000003\x0000000000000\x00006717\x00 0\z100;ustar\x0000\z247;wai\z1533;
+3072 2795d46c
+> entries t.tar
+3 e67724dd b.txt
+> samples tar t.tar v.txt
+b 0 1

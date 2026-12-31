@@ -16,6 +16,7 @@ from evaluation import evaluate
 from evaluation import loss_and_gradients
 from faults import Fault
 from faults import fault
+from faults import remove_path
 from faults import stored
 from loader import Loader
 from loader import ValidationSet
@@ -133,7 +134,8 @@ public class Run:
 
     public def step(mut self) -> Result[None, Fault]:
         """One step with all that belongs to it."""
-        if self.progress.finished:
+        # A last step that ended in a fault can't be followed by another one.
+        if self.progress.finished or self.progress.step >= self.config.schedule.steps:
             return Result.Err(fault("finished", ""))
         step = self.progress.step + 1
         mut learned = self.learn()
@@ -358,6 +360,9 @@ public def open_run(root: str, config: own Config, name: str) -> Result[Opened, 
     is_new = not fs.exists(path)
     if is_new:
         checkpoints = f"{directory}/checkpoints"
+        # What an earlier run left there does not belong to this one.
+        if fs.exists(checkpoints):
+            try remove_path(checkpoints)
         try stored(fs.create_dir_all(checkpoints), checkpoints)
     elif try stored(fs.read_bytes(path), path) != config.text.to_bytes():
         return Result.Err(fault("changed", ""))

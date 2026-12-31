@@ -1,0 +1,211 @@
+# What a script defines: models, tools, agents and plans, SPEC.md section 4.
+from schemas import Schema
+from syntax import Expr
+from values import Value
+
+
+public class Ranged:
+    """A number of the source with the word before it and its least value."""
+    public word: str
+    public number: int64
+    public least: int64
+
+
+public MOST_NUMBER: int64 = 1000000
+
+
+public def range_fault(numbers: list[Ranged]) -> str | None:
+    """The first number that is out of its range."""
+    for item in numbers:
+        if item.number < item.least or item.number > MOST_NUMBER:
+            return f"range {item.word}"
+    return None
+
+
+public class Rule:
+    """`when condition reply reply`. `otherwise` has the condition true."""
+    public condition: Expr
+    public reply: Expr
+
+
+public class Model:
+    public name: str
+    public latency: int64
+    public rate: int64
+    public chunk: int64
+    public seed: int64
+    public overload: int64
+    public rules: list[Rule]
+
+
+public class ScriptedTool:
+    """A tool whose results come from an expression."""
+    public name: str
+    public latency: int64
+    # How many calls fail at first, and with which error.
+    public fail: int64
+    public error: str
+    public schema: Schema
+    # The schema as canonical text.
+    public shown: str
+    public result: Expr
+
+
+public enum Access:
+    Read
+    Write
+    Table
+
+
+public def access_name(access: Access) -> str:
+    return match access:
+        case Access.Read: "read"
+        case Access.Write: "write"
+        case Access.Table: "table"
+
+
+public class Permission:
+    """An `allow` or `deny` line."""
+    public is_allowed: bool
+    public access: Access
+    public pattern: str
+
+
+public class Agent:
+    public name: str
+    # Its place among the models.
+    public model: int64
+    public system: str
+    public tools: list[str]
+    public plans: list[str]
+    public approve: list[str]
+    public permissions: list[Permission]
+    public memory: int64
+    public keep: int64
+    public summary: int64
+    public clip: int64
+    public turns: int64
+
+
+public enum Type:
+    """The types of parameters."""
+    Int
+    Float
+    Str
+    Bool
+    List
+    Object
+    Any
+
+
+public def fits(type: Type, value: Value) -> bool:
+    if type == Type.Any:
+        return true
+    return match value:
+        case Value.Null: false
+        case Value.Bool(_): type == Type.Bool
+        case Value.Int(_): type == Type.Int or type == Type.Float
+        case Value.Float(_): type == Type.Float
+        case Value.Text(_): type == Type.Str
+        case Value.List(_): type == Type.List
+        case Value.Object(_): type == Type.Object
+
+
+public class Parameter:
+    public name: str
+    public type: Type
+    # None when it has to be given.
+    public default: Value | None
+
+
+public class Limits:
+    """What a run may use. None is no limit."""
+    public steps: int64 | None
+    public tokens: int64 | None
+    public time: int64 | None
+
+
+public class Retry:
+    """How often to try again, and how long to wait before."""
+    public count: int64
+    public backoff: int64
+    public factor: int64
+    public most: int64
+
+
+public enum Action:
+    Set
+    Call(tool: str)
+    # The step whose conversation goes on, or -1.
+    Ask(before: int64)
+    # The place of the plan.
+    Run(plan: int64)
+
+
+public class Step:
+    public name: str
+    public action: Action
+    # The value of `set`, the arguments of `call` and `run`, the text of `ask`.
+    public operand: Expr
+    # The list of a step with `each`.
+    public each: Expr | None
+    public lanes: int64
+    public condition: Expr | None
+    public recovery: Expr | None
+    public retry: Retry
+    public timeout: int64 | None
+    # Its place among the agents.
+    public agent: int64
+    # The steps it waits for.
+    public waits: list[int64]
+
+
+public class Plan:
+    public name: str
+    public parameters: list[Parameter]
+    public agent: int64
+    public parallel: int64
+    public limits: Limits
+    public steps: list[Step]
+    public result: Expr
+
+
+public class Catalog:
+    """All that is defined so far."""
+    public models: list[Model]
+    public tools: list[ScriptedTool]
+    public agents: list[Agent]
+    public plans: list[Plan]
+
+    public def find_model(self, name: str) -> int64 | None:
+        ensures result is None or (0 <= result and result < len(self.models))
+        for i in range(len(self.models)):
+            if self.models[i].name == name:
+                return i
+        return None
+
+    public def find_tool(self, name: str) -> int64 | None:
+        ensures result is None or (0 <= result and result < len(self.tools))
+        for i in range(len(self.tools)):
+            if self.tools[i].name == name:
+                return i
+        return None
+
+    public def find_agent(self, name: str) -> int64 | None:
+        ensures result is None or (0 <= result and result < len(self.agents))
+        for i in range(len(self.agents)):
+            if self.agents[i].name == name:
+                return i
+        return None
+
+    public def find_plan(self, name: str) -> int64 | None:
+        ensures result is None or (0 <= result and result < len(self.plans))
+        for i in range(len(self.plans)):
+            if self.plans[i].name == name:
+                return i
+        return None
+
+
+public def new_catalog() -> Catalog:
+    ensures len(result.plans) == 0
+    return Catalog(models=[], tools=[], agents=[], plans=[])

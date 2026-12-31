@@ -1,0 +1,122 @@
+# Looks up the names in expressions, SPEC.md section 4: each name becomes the
+# place of its value, and a name that is not known is an error.
+from syntax import Expr
+from syntax import Pair
+from syntax import Place
+
+# Functions with their number of arguments.
+FUNCTIONS: dict[str, int64] = {
+    "str": 1,
+    "json": 1,
+    "parse": 1,
+    "len": 1,
+    "int": 1,
+    "lower": 1,
+    "upper": 1,
+    "trim": 1,
+    "contains": 2,
+    "starts": 2,
+    "replace": 3,
+    "split": 2,
+    "lines": 1,
+    "words": 1,
+    "join": 2,
+    "slice": 3,
+    "first": 1,
+    "last": 1,
+    "sum": 1,
+    "min": 2,
+    "max": 2,
+    "sort": 1,
+    "unique": 1,
+    "keys": 1,
+    "get": 3,
+    "range": 1,
+    "tokens": 1,
+    "if": 3,
+    "clip": 2,
+}
+
+
+public class Scope:
+    """The names that an expression may use. Local ones hide shared ones, and
+    of two equal ones the last counts."""
+    public shared: list[str]
+    public locals: list[str]
+
+    public def place(self, name: str) -> Place:
+        for i in range(len(self.locals) - 1, -1, -1):
+            if self.locals[i] == name:
+                return Place.Local(i)
+        for i in range(len(self.shared)):
+            if self.shared[i] == name:
+                return Place.Shared(i)
+        return Place.Unbound
+
+
+public def empty_scope() -> Scope:
+    return Scope(shared=[], locals=[])
+
+
+public def local_scope(names: own list[str]) -> Scope:
+    return Scope(shared=[], locals=names)
+
+
+public def bind(
+    expr: mut Expr,
+    scope: Scope,
+    used: mut list[int64],
+) -> Result[None, str]:
+    """Finds the places of all names. `used` gets those of the shared ones."""
+    match mut expr:
+        case Expr.Constant(_):
+            pass
+        case Expr.Name(name, place):
+            place = scope.place(name)
+            match place:
+                case Place.Unbound:
+                    return Result.Err(f"unknown name {name}")
+                case Place.Shared(slot):
+                    used.append(slot)
+                case Place.Local(_):
+                    pass
+        case Expr.Template(parts):
+            return bind_all(parts, scope, used)
+        case Expr.List(items):
+            return bind_all(items, scope, used)
+        case Expr.Object(_, values):
+            return bind_all(values, scope, used)
+        case Expr.Negate(operand) | Expr.Not(operand):
+            return bind(operand, scope, used)
+        case Expr.Pick(sides) | Expr.And(sides) | Expr.Or(sides):
+            return bind_pair(sides, scope, used)
+        case Expr.Arithmetic(_, sides) | Expr.Compare(_, sides):
+            return bind_pair(sides, scope, used)
+        case Expr.Call(name, arguments):
+            match FUNCTIONS.get(name):
+                case Lookup.Found(count):
+                    if len(arguments) != count:
+                        return Result.Err(f"arguments of {name}")
+                case Lookup.Missing:
+                    return Result.Err(f"unknown function {name}")
+            return bind_all(arguments, scope, used)
+    return Result.Ok(None)
+
+
+def bind_pair(
+    sides: mut Pair,
+    scope: Scope,
+    used: mut list[int64],
+) -> Result[None, str]:
+    try bind(sides.left, scope, used)
+    return bind(sides.right, scope, used)
+
+
+def bind_all(
+    items: mut list[Expr],
+    scope: Scope,
+    used: mut list[int64],
+) -> Result[None, str]:
+    for i in range(len(items)):
+        try bind(items[i], scope, used)
+    return Result.Ok(None)

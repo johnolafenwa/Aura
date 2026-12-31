@@ -183,7 +183,7 @@ def pax_name(data):
     name = None
     while data:
         head, space, _ = data.partition(b' ')
-        if not space or not head.isdigit() or len(head) > 9:
+        if not space or not head.isdigit():
             raise Damage('header')
         size = int(head)
         if size > len(data) or size < len(head) + 3 or data[size - 1:size] != b'\n':

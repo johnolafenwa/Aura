@@ -1,0 +1,436 @@
+# Parses the definitions of models, tools, agents and plans, SPEC.md section 4.
+from definitions import Access
+from definitions import Agent
+from definitions import Limits
+from definitions import Model
+from definitions import Permission
+from definitions import Ranged
+from definitions import Retry
+from definitions import Rule
+from definitions import Type
+from expressions import Parser
+from statements import AgentSource
+from statements import Loop
+from statements import ModelSource
+from statements import Option
+from statements import ParameterSource
+from statements import PlanSource
+from statements import StepSource
+from statements import ToolSource
+from statements import Verb
+from syntax import Expr
+from syntax import null_expression
+from values import Value
+
+
+public def read_number(
+    parser: mut Parser,
+    word: str,
+    least: int64,
+    numbers: mut list[Ranged],
+) -> Result[int64, int64]:
+    """The number after a word, noted for the check of its range."""
+    number = try parser.read_whole()
+    numbers.append(Ranged(word=word.clone(), number=number, least=least))
+    return Result.Ok(number)
+
+
+def read_setting(parser: mut Parser, seen: mut list[str]) -> Result[str, int64]:
+    """The word of a setting that has not been before."""
+    line = parser.line()
+    word = try parser.read_name()
+    if seen.contains(word):
+        return Result.Err(line)
+    seen.append(word.clone())
+    return Result.Ok(word)
+
+
+public def read_names(parser: mut Parser) -> Result[list[str], int64]:
+    """Names with commas between."""
+    mut names = [try parser.read_name()]
+    while parser.accept(","):
+        invariant parser.is_inside()
+        names.append(try parser.read_name())
+    return Result.Ok(names)
+
+
+# Models.
+
+
+MODEL_SETTINGS: list[str] = ["latency", "rate", "chunk", "seed", "overload"]
+
+
+def is_any_word(parser: Parser, words: list[str]) -> bool:
+    for word in words:
+        invariant parser.is_inside()
+        if parser.is_word(word):
+            return true
+    return false
+
+
+public def read_model(parser: mut Parser) -> Result[ModelSource, int64]:
+    """A model from after its first word."""
+    mut model = Model(
+        name=try parser.read_name(),
+        latency=100,
+        rate=2,
+        chunk=16,
+        seed=1,
+        overload=0,
+        rules=[],
+    )
+    mut numbers: list[Ranged] = []
+    mut seen: list[str] = []
+    try parser.expect("{")
+    while is_any_word(parser, MODEL_SETTINGS):
+        invariant parser.is_inside()
+        word = try read_setting(parser, seen)
+        least = 1 if word == "chunk" else 0
+        number = try read_number(parser, word, least, numbers)
+        match word:
+            case "latency":
+                model.latency = number
+            case "rate":
+                model.rate = number
+            case "chunk":
+                model.chunk = number
+            case "seed":
+                model.seed = number
+            case _:
+                model.overload = number
+        try parser.expect(";")
+    while parser.accept_word("when"):
+        invariant parser.is_inside()
+        condition = try parser.read_expression()
+        try parser.expect_word("reply")
+        reply = try parser.read_expression()
+        model.rules.append(Rule(condition=condition, reply=reply))
+        try parser.expect(";")
+    if parser.accept_word("otherwise"):
+        try parser.expect_word("reply")
+        reply = try parser.read_expression()
+        always = Expr.Constant(Value.Bool(true))
+        model.rules.append(Rule(condition=always, reply=reply))
+        try parser.expect(";")
+    try parser.expect("}")
+    return Result.Ok(ModelSource(model=model, numbers=numbers))
+
+
+# Tools.
+
+
+public def read_tool(parser: mut Parser) -> Result[ToolSource, int64]:
+    mut tool = ToolSource(
+        name=try parser.read_name(),
+        latency=5,
+        fail=0,
+        error="unavailable",
+        schema=None,
+        result=null_expression(),
+        numbers=[],
+    )
+    mut seen: list[str] = []
+    try parser.expect("{")
+    while not parser.accept("}"):
+        invariant parser.is_inside()
+        line = parser.line()
+        match try read_setting(parser, seen):
+            case "about":
+                _ = try parser.read_text()
+            case "schema":
+                tool.schema = try parser.read_expression()
+            case "latency":
+                tool.latency = try read_number(parser, "latency", 0, tool.numbers)
+            case "fail":
+                tool.fail = try read_number(parser, "fail", 0, tool.numbers)
+            case "error":
+                tool.error = try parser.read_name()
+            case "result":
+                tool.result = try parser.read_expression()
+            case _:
+                return Result.Err(line)
+        try parser.expect(";")
+    return Result.Ok(tool)
+
+
+# Agents.
+
+
+def new_agent(name: own str) -> Agent:
+    return Agent(
+        name=name,
+        model=-1,
+        system="",
+        tools=[],
+        plans=[],
+        approve=[],
+        permissions=[],
+        memory=2000,
+        keep=4,
+        summary=5,
+        clip=2000,
+        turns=8,
+    )
+
+
+public def read_agent(parser: mut Parser) -> Result[AgentSource, int64]:
+    mut agent = new_agent(try parser.read_name())
+    mut model: str | None = None
+    mut numbers: list[Ranged] = []
+    mut seen: list[str] = []
+    try parser.expect("{")
+    while not parser.accept("}"):
+        invariant parser.is_inside()
+        line = parser.line()
+        if parser.is_word("allow") or parser.is_word("deny"):
+            agent.permissions.append(try read_permission(parser))
+        else:
+            match try read_setting(parser, seen):
+                case "model":
+                    model = try parser.read_name()
+                case "system":
+                    agent.system = try parser.read_text()
+                case "tools":
+                    agent.tools = try read_names(parser)
+                case "plans":
+                    agent.plans = try read_names(parser)
+                case "approve":
+                    agent.approve = try read_names(parser)
+                case "memory":
+                    agent.memory = try read_number(parser, "memory", 1, numbers)
+                case "keep":
+                    agent.keep = try read_number(parser, "keep", 1, numbers)
+                case "summary":
+                    agent.summary = try read_number(parser, "summary", 0, numbers)
+                case "clip":
+                    agent.clip = try read_number(parser, "clip", 16, numbers)
+                case "turns":
+                    agent.turns = try read_number(parser, "turns", 1, numbers)
+                case _:
+                    return Result.Err(line)
+        try parser.expect(";")
+    return Result.Ok(AgentSource(agent=agent, model=model, numbers=numbers))
+
+
+def read_permission(parser: mut Parser) -> Result[Permission, int64]:
+    """An `allow` or `deny` line up to its semicolon."""
+    is_allowed = parser.is_word("allow")
+    parser.advance()
+    mut access = Access.Read
+    if parser.is_word("write"):
+        access = Access.Write
+    elif parser.is_word("table"):
+        access = Access.Table
+    elif not parser.is_word("read"):
+        return parser.fail()
+    parser.advance()
+    pattern = try parser.read_text()
+    return Result.Ok(Permission(is_allowed=is_allowed, access=access, pattern=pattern))
+
+
+# Plans.
+
+
+public def read_plan(parser: mut Parser) -> Result[PlanSource, int64]:
+    name = try parser.read_name()
+    parameters = try read_parameters(parser)
+    try parser.expect_word("agent")
+    agent = try parser.read_name()
+    mut numbers: list[Ranged] = []
+    mut parallel = 4
+    if parser.accept_word("parallel"):
+        parallel = try read_number(parser, "parallel", 1, numbers)
+    limits = try read_limits(parser, numbers)
+    try parser.expect("{")
+    mut steps: list[StepSource] = []
+    while parser.accept_word("step"):
+        invariant parser.is_inside()
+        steps.append(try read_step(parser, numbers))
+        try parser.expect(";")
+    try parser.expect_word("return")
+    result = try parser.read_expression()
+    try parser.expect(";")
+    try parser.expect("}")
+    return Result.Ok(
+        PlanSource(
+            name=name,
+            parameters=parameters,
+            agent=agent,
+            parallel=parallel,
+            limits=limits,
+            steps=steps,
+            result=result,
+            numbers=numbers,
+        )
+    )
+
+
+def type_of(word: str) -> Type | None:
+    return match word:
+        case "int": Type.Int
+        case "float": Type.Float
+        case "str": Type.Str
+        case "bool": Type.Bool
+        case "list": Type.List
+        case "object": Type.Object
+        case "any": Type.Any
+        case _: None
+
+
+def read_parameters(parser: mut Parser) -> Result[list[ParameterSource], int64]:
+    mut parameters: list[ParameterSource] = []
+    try parser.expect("(")
+    if parser.accept(")"):
+        return Result.Ok(parameters)
+    while true:
+        invariant parser.is_inside()
+        name = try parser.read_name()
+        try parser.expect(":")
+        line = parser.line()
+        type = type_of(try parser.read_name())
+        if type is None:
+            return Result.Err(line)
+        mut default: Expr | None = None
+        if parser.accept("="):
+            default = try parser.read_expression()
+        parameters.append(ParameterSource(name=name, type=type, default=default))
+        if not parser.accept(","):
+            try parser.expect(")")
+            return Result.Ok(parameters)
+
+
+def read_limits(
+    parser: mut Parser,
+    numbers: mut list[Ranged],
+) -> Result[Limits, int64]:
+    mut limits = Limits(steps=None, tokens=None, time=None)
+    if not parser.accept_word("budget"):
+        return Result.Ok(limits)
+    mut seen: list[str] = []
+    while true:
+        invariant parser.is_inside()
+        line = parser.line()
+        word = try read_setting(parser, seen)
+        number = try read_number(parser, word, 1, numbers)
+        match word:
+            case "steps":
+                limits.steps = number
+            case "tokens":
+                limits.tokens = number
+            case "time":
+                limits.time = number
+            case _:
+                return Result.Err(line)
+        if not parser.accept(","):
+            return Result.Ok(limits)
+
+
+# Steps.
+
+
+def read_step(
+    parser: mut Parser,
+    numbers: mut list[Ranged],
+) -> Result[StepSource, int64]:
+    """A step from after its first word up to its semicolon."""
+    name = try parser.read_name()
+    mut loop: Loop | None = None
+    if parser.accept_word("each"):
+        loop = try read_loop(parser, numbers)
+    try parser.expect(":")
+    line = parser.line()
+    verb = verb_of(try parser.read_name())
+    if verb is None:
+        return Result.Err(line)
+    mut target = ""
+    if verb == Verb.Call or verb == Verb.Run:
+        target = try parser.read_name()
+    operand = try parser.read_expression()
+    if verb == Verb.Ask and parser.accept_word("continue"):
+        target = try parser.read_name()
+    options = try read_options(parser, verb, numbers)
+    return Result.Ok(
+        StepSource(
+            name=name,
+            loop=loop,
+            verb=verb,
+            target=target,
+            operand=operand,
+            options=options,
+        )
+    )
+
+
+def read_loop(
+    parser: mut Parser,
+    numbers: mut list[Ranged],
+) -> Result[Loop, int64]:
+    item = try parser.read_name()
+    try parser.expect_word("in")
+    values = try parser.read_expression()
+    mut lanes = 1000000
+    if parser.accept_word("lanes"):
+        lanes = try read_number(parser, "lanes", 1, numbers)
+    return Result.Ok(Loop(item=item, values=values, lanes=lanes))
+
+
+def verb_of(word: str) -> Verb | None:
+    return match word:
+        case "set": Verb.Set
+        case "call": Verb.Call
+        case "ask": Verb.Ask
+        case "run": Verb.Run
+        case _: None
+
+
+def read_options(
+    parser: mut Parser,
+    verb: Verb,
+    numbers: mut list[Ranged],
+) -> Result[list[Option], int64]:
+    mut options: list[Option] = []
+    mut seen: list[str] = []
+    while not parser.is_symbol(";"):
+        invariant parser.is_inside()
+        line = parser.line()
+        word = try read_setting(parser, seen)
+        if word == "timeout" and (verb == Verb.Set or verb == Verb.Run):
+            return Result.Err(line)
+        if verb == Verb.Set and (word == "retry" or word == "agent"):
+            return Result.Err(line)
+        match word:
+            case "after":
+                options.append(Option.After(try read_names(parser)))
+            case "when":
+                options.append(Option.When(try parser.read_expression()))
+            case "retry":
+                options.append(Option.Retry(try read_retry(parser, numbers)))
+            case "timeout":
+                limit = try read_number(parser, "timeout", 1, numbers)
+                options.append(Option.Timeout(limit))
+            case "error":
+                options.append(Option.Recover(try parser.read_expression()))
+            case "agent":
+                options.append(Option.Agent(try parser.read_name()))
+            case _:
+                return Result.Err(line)
+    return Result.Ok(options)
+
+
+def read_retry(
+    parser: mut Parser,
+    numbers: mut list[Ranged],
+) -> Result[Retry, int64]:
+    mut retry = no_retry()
+    retry.count = try read_number(parser, "retry", 0, numbers)
+    if parser.accept_word("backoff"):
+        retry.backoff = try read_number(parser, "backoff", 0, numbers)
+    if parser.accept_word("factor"):
+        retry.factor = try read_number(parser, "factor", 1, numbers)
+    if parser.accept_word("max"):
+        retry.most = try read_number(parser, "max", 0, numbers)
+    return Result.Ok(retry)
+
+
+public def no_retry() -> Retry:
+    return Retry(count=0, backoff=100, factor=2, most=10000)

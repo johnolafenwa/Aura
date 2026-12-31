@@ -13,8 +13,7 @@ from frames import ROUTE
 from link import Arrival
 from link import Link
 from link import new_link
-from requests import count_text
-from requests import read_batch_number
+from requests import received_text
 
 PAUSE = 20ms
 
@@ -29,8 +28,8 @@ def answer(link: mut Link, frame: Frame, ranks: list[str]) -> Result[bool, Fault
             return Result.Ok(link.refuse(new_fault("rank", f"{rank}"), false))
         return Result.Ok(link.send(ADDRESS, ranks[rank].to_bytes()))
     if frame.kind == BYE:
-        received = try read_batch_number(frame.payload)
-        _ = link.send(BYE_ANSWER, count_text("received", received).to_bytes())
+        text = try received_text(frame.payload)
+        _ = link.send(BYE_ANSWER, text.to_bytes())
         return Result.Ok(false)
     return Result.Err(new_fault("state", "type"))
 

@@ -1,0 +1,68 @@
+# Runs plans of tool calls, model questions and helper agents, and keeps a log
+# of each run that can be replayed and resumed. SPEC.md describes it.
+#
+#     agent_runtime <jobs> <dir>
+#     agent_runtime script <file> <dir>
+import fs
+import io
+import sys
+from session import new_session
+from workload import run_workload
+
+MOST_JOBS = 1000000
+
+
+def benchmark(size: str, directory: str) -> int32:
+    """Runs the benchmark and returns the exit status."""
+    match parse_int64(size):
+        case Result.Ok(jobs):
+            if jobs < 1 or jobs > MOST_JOBS:
+                return fail("the number of jobs must be between 1 and 1000000")
+            match run_workload(jobs, directory):
+                case Result.Ok(outcome):
+                    work = f"records={outcome.records} tools={outcome.tools}"
+                    talk = f"models={outcome.models} tokens={outcome.tokens}"
+                    sums = f"logs={outcome.logs} checksum={outcome.output}"
+                    print(f"agent_runtime jobs={jobs} {work} {talk} {sums}")
+                    return 0
+                case Result.Err(_):
+                    return fail("io")
+        case Result.Err(_):
+            return fail("the number of jobs must be a whole number")
+
+
+def run_file(path: str, directory: str) -> int32:
+    """Runs a script. The errors it prints do not change the status."""
+    match fs.read_to_string(path):
+        case Result.Ok(text):
+            match own new_session(directory):
+                case Result.Ok(session):
+                    mut open_session = session
+                    match open_session.run_script(text):
+                        case Result.Ok(output):
+                            match io.write(output):
+                                case Result.Ok(_):
+                                    return 0
+                                case Result.Err(_):
+                                    return fail("io")
+                        case Result.Err(_):
+                            return fail("io")
+                case Result.Err(_):
+                    return fail("io")
+        case Result.Err(_):
+            return fail("io")
+
+
+def fail(reason: str) -> int32:
+    print(f"error: {reason}")
+    return 1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main() -> int32:
+    arguments = sys.args()
+    if len(arguments) == 2:
+        return benchmark(arguments[0], arguments[1])
+    if len(arguments) == 3 and arguments[0] == "script":
+        return run_file(arguments[1], arguments[2])
+    return fail("usage: agent_runtime <jobs> <dir> | script <file> <dir>")

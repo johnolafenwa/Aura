@@ -1,0 +1,254 @@
+w0 done time=151 steps=10 tokens=291 records=22 state=c94def5a7baca685
+  result ["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"lines":1,"path":"out.txt","text":"1\n","total":1}]
+file out.txt bytes=2 crc=6751fc53
+  1
+{"agent":"a","answers":[["write_file",true,3]],"args":{"k":1},"e":"start","n":0,"plan":"work","r":"0","seed":1,"t":0}
+{"attempt":1,"completion":95,"cost":105,"e":"model","n":1,"ok":true,"prompt":5,"r":"0","reply":"Look. <call name=\"write_file\">{\"path\": \"out.txt\", \"text\": \"1\\n\", \"mode\": \"append\"}</call> <call name=\"table_add\">{\"key\": \"n\", \"by\": 1}</call><call name=\"calc\">{\"expression\": \"</call>","step":"one","t":0,"turn":1}
+{"args":{"k":1},"attempt":1,"cost":20,"detail":"call 1","e":"tool","error":"unavailable","n":2,"ok":false,"r":"0","step":"two","t":0,"tool":"flaky"}
+{"attempt":1,"e":"retry","n":3,"r":"0","step":"two","t":20,"wait":5}
+{"args":{"k":1},"attempt":2,"cost":20,"detail":"call 2","e":"tool","error":"unavailable","n":4,"ok":false,"r":"0","step":"two","t":25,"tool":"flaky"}
+{"attempt":2,"e":"retry","n":5,"r":"0","step":"two","t":45,"wait":10}
+{"args":{"k":1},"attempt":3,"cost":20,"e":"tool","n":6,"ok":true,"out":{"n":3},"r":"0","step":"two","t":55,"tool":"flaky"}
+{"crc":"e67d59fc","e":"step","n":7,"r":"0","status":"done","step":"two","t":75}
+{"args":{"key":"k","value":1},"attempt":1,"cost":1,"e":"tool","n":8,"ok":true,"out":{"old":null},"r":"0","step":"three","t":75,"tool":"table_set"}
+{"crc":"1ff6d81d","e":"step","n":9,"r":"0","status":"done","step":"three","t":76}
+{"args":{"mode":"append","path":"out.txt","text":"1\n"},"e":"ask","id":1,"n":10,"r":"0","step":"one","t":105,"tool":"write_file"}
+{"by":"rule","e":"answer","id":1,"n":11,"r":"0","t":108,"yes":true}
+{"args":{"mode":"append","path":"out.txt","text":"1\n"},"attempt":1,"cost":3,"e":"tool","n":12,"ok":true,"out":{"bytes":2,"path":"out.txt"},"r":"0","step":"one","t":108,"tool":"write_file"}
+{"args":{"by":1,"key":"n"},"attempt":1,"cost":1,"e":"tool","n":13,"ok":true,"out":{"value":1},"r":"0","step":"one","t":111,"tool":"table_add"}
+{"detail":"unclosed","e":"refuse","error":"malformed","n":14,"r":"0","step":"one","t":112,"tool":"?"}
+{"attempt":1,"completion":27,"cost":37,"e":"model","n":15,"ok":true,"prompt":164,"r":"0","reply":"Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}","step":"one","t":112,"turn":2}
+{"crc":"d39daefb","e":"step","n":16,"r":"0","status":"done","step":"one","t":149}
+{"args":{"by":10,"key":"n"},"attempt":1,"cost":1,"e":"tool","n":17,"ok":true,"out":{"value":11},"r":"0","step":"four","t":149,"tool":"table_add"}
+{"args":{"lines":2000,"path":"out.txt","start":1},"attempt":1,"cost":2,"e":"tool","n":18,"ok":true,"out":{"lines":1,"path":"out.txt","text":"1\n","total":1},"r":"0","step":"file","t":149,"tool":"read_file"}
+{"crc":"c848801f","e":"step","n":19,"r":"0","status":"done","step":"four","t":150}
+{"crc":"cf1987ce","e":"step","n":20,"r":"0","status":"done","step":"file","t":151}
+{"e":"end","n":21,"r":"0","result":["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"lines":1,"path":"out.txt","text":"1\n","total":1}],"status":"done","t":151}
+clock 151 records 22 chunks 62 approvals 1 generator 365211588
+run 0 work done steps 10 tokens 291
+step one done {"calls":3,"text":"Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}","turns":2}
+messages one 0 6 195 d360878782103e2c
+step two done {"n":3}
+step three done {"old":null}
+step four done {"value":11}
+step file done {"lines":1,"path":"out.txt","text":"1\n","total":1}
+tool flaky 3
+model m 2
+table "k" 1
+table "n" 11
+log w0 records=22 dropped=0
+w0 done time=151 steps=10 tokens=291 records=22 state=c94def5a7baca685
+  result ["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"lines":1,"path":"out.txt","text":"1\n","total":1}]
+log w0 records=22 dropped=0
+w0 done time=151 steps=10 tokens=291 records=22 state=c94def5a7baca685
+  result ["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"lines":1,"path":"out.txt","text":"1\n","total":1}]
+file out.txt bytes=2 crc=6751fc53
+  1
+w1 stopped time=0 steps=1 tokens=0 records=1 state=dd71c76e85d5e4f9
+log w1 records=1 dropped=0
+w1 stopped time=0 steps=1 tokens=0 records=1 state=dd71c76e85d5e4f9
+log w1 records=1 dropped=0
+w1 stopped time=0 steps=2 tokens=100 records=2 state=79c583c3726840b0
+log w1 records=2 dropped=0
+w1 stopped time=0 steps=2 tokens=100 records=2 state=79c583c3726840b0
+log w1 records=2 dropped=0
+w1 stopped time=0 steps=1 tokens=0 records=1 state=dd71c76e85d5e4f9
+log w1 records=2 dropped=0
+w1 stopped time=45 steps=3 tokens=100 records=5 state=14090531854d0e6f
+clock 45 records 5 chunks 0 approvals 0 generator 365211588
+run 0 work running steps 3 tokens 100
+step one open null
+messages one 0 1 5 e9bccff97b6eab9a
+step two open null
+step three waiting null
+step four waiting null
+step file waiting null
+tool flaky 2
+model m 1
+log w1 records=5 dropped=0
+w1 stopped time=76 steps=5 tokens=100 records=9 state=2a3e8792b8bb10e4
+log w1 records=9 dropped=0
+w1 stopped time=76 steps=5 tokens=100 records=9 state=2a3e8792b8bb10e4
+log w1 records=9 dropped=0
+w1 done time=151 steps=10 tokens=291 records=22 state=c94def5a7baca685
+  result ["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"lines":1,"path":"out.txt","text":"1\n","total":1}]
+file out.txt bytes=2 crc=6751fc53
+  1
+{"e":"end","n":21,"r":"0","result":["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"lines":1,"path":"out.txt","text":"1\n","total":1}],"status":"done","t":151}
+w2 waiting time=105 steps=5 tokens=100 records=11 state=94298ffb91fec40f
+  approve 1 write_file {"mode":"append","path":"out.txt","text":"1\n"}
+log w2 records=11 dropped=0
+w2 waiting time=105 steps=5 tokens=100 records=11 state=94298ffb91fec40f
+  approve 1 write_file {"mode":"append","path":"out.txt","text":"1\n"}
+clock 105 records 11 chunks 50 approvals 1 generator 365211588
+run 0 work running steps 5 tokens 100
+step one open null
+messages one 0 2 104 713ef73c2dea0af9
+step two done {"n":3}
+step three done {"old":null}
+step four waiting null
+step file waiting null
+tool flaky 3
+model m 1
+table "k" 2
+log w2 records=11 dropped=0
+w2 waiting time=105 steps=5 tokens=100 records=11 state=94298ffb91fec40f
+  approve 1 write_file {"mode":"append","path":"out.txt","text":"1\n"}
+log w2 records=11 dropped=0
+w2 stopped time=76 steps=5 tokens=100 records=9 state=2a3b2192b8b82dbb
+log w2 records=11 dropped=0
+w2 waiting time=105 steps=5 tokens=100 records=11 state=94298ffb91fec40f
+  approve 1 write_file {"mode":"append","path":"out.txt","text":"1\n"}
+log w2 records=11 dropped=0
+w2 done time=145 steps=9 tokens=295 records=21 state=53df2dc327db2b7a
+  result ["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"detail":"out.txt","kind":"not_found"}]
+{"by":"person","e":"answer","id":1,"n":11,"r":"0","t":105,"yes":false}
+error: line 18: not_found out.txt
+w3 waiting time=105 steps=5 tokens=100 records=11 state=94298ffb91fec40f
+  approve 1 write_file {"mode":"append","path":"out.txt","text":"1\n"}
+log w3 records=11 dropped=0
+w3 done time=145 steps=9 tokens=295 records=21 state=53df2dc327db2b7a
+  result ["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"detail":"out.txt","kind":"not_found"}]
+log w3 records=21 dropped=0
+w3 done time=145 steps=9 tokens=295 records=21 state=53df2dc327db2b7a
+  result ["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"detail":"out.txt","kind":"not_found"}]
+log w0 records=21 dropped=213
+w0 stopped time=151 steps=10 tokens=291 records=21 state=56324b7951cf9e7c
+log w0 records=21 dropped=153
+w0 stopped time=151 steps=10 tokens=291 records=21 state=56324b7951cf9e7c
+log w0 records=21 dropped=153
+w0 done time=151 steps=10 tokens=291 records=22 state=c94def5a7baca685
+  result ["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"lines":1,"path":"out.txt","text":"1\n","total":1}]
+{"e":"end","n":21,"r":"0","result":["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"lines":1,"path":"out.txt","text":"1\n","total":1}],"status":"done","t":151}
+error: line 20: empty log w0
+error: line 20: empty log w0
+error: line 20: unknown run w9
+error: line 20: unknown run w9
+error: line 20: unknown run w9
+error: line 20: unknown run w9
+error: line 20: unknown run w9
+error: line 20: unknown run w9
+x1 done time=148 steps=10 tokens=291 records=22 state=1117e80ad3cd44dd
+  result ["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"lines":1,"path":"out.txt","text":"1\n","total":1}]
+log x1 records=22 dropped=0
+x1 diverged time=0 steps=2 tokens=100 records=2 state=3d10df4d9dae6654
+  record 2
+clock 0 records 2 chunks 0 approvals 0 generator 2
+run 0 work running steps 2 tokens 100
+step one open null
+messages one 0 1 5 e9bccff97b6eab9a
+step two open null
+step three waiting null
+step four waiting null
+step file waiting null
+tool flaky 1
+model m 1
+log x1 records=22 dropped=0
+x1 diverged time=0 steps=2 tokens=100 records=2 state=3d10df4d9dae6654
+  record 2
+log x1 records=22 dropped=0
+x1 done time=148 steps=10 tokens=291 records=22 state=1117e80ad3cd44dd
+  result ["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"lines":1,"path":"out.txt","text":"1\n","total":1}]
+error: line 22: empty log x1
+error: line 22: empty log x1
+error: line 22: empty log x1
+log x1 records=22 dropped=0
+x1 diverged time=20 steps=2 tokens=100 records=3 state=2289b15e8afc3abc
+  record 3
+log x1 records=22 dropped=0
+x1 done time=148 steps=10 tokens=291 records=22 state=1117e80ad3cd44dd
+  result ["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"lines":1,"path":"out.txt","text":"1\n","total":1}]
+error: line 23: record 99
+error: line 23: record 0
+error: line 23: record 0
+error: line 23: empty log x1
+x2 done time=148 steps=10 tokens=291 records=22 state=70edf7e42eee5df8
+  result ["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"lines":2,"path":"out.txt","text":"1\n1\n","total":2}]
+{"attempt":1,"completion":95,"cost":105,"e":"model","n":1,"ok":true,"prompt":5,"r":"0","reply":"Look. <call name=\"write_file\">{\"path\": \"out.txt\", \"text\": \"1\\n\", \"mode\": \"append\"}</call> <call name=\"table_add\">{\"key\": \"n\", \"by\": 1}</call><call name=\"calc\">{\"expression\": \"</call>","step":"one","t":0,"turn":1}
+{"attempt":1,"completion":27,"cost":37,"e":"model","n":15,"ok":true,"prompt":164,"r":"0","reply":"Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}","step":"one","t":109,"turn":2}
+log x2 records=22 dropped=0
+x2 done time=148 steps=10 tokens=291 records=22 state=40c7033c73a839b4
+  result ["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"lines":2,"path":"out.txt","text":"1\n1\n","total":2}]
+log x2 records=22 dropped=0
+x2 diverged time=0 steps=1 tokens=0 records=1 state=dd71c76e85d5e4f9
+  record 1
+log x2 records=22 dropped=0
+x2 diverged time=1105 steps=5 tokens=100 records=10 state=5e1118e8116d4540
+  record 10
+x3 done time=148 steps=10 tokens=291 records=22 state=2a85d56d43867458
+  result ["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"lines":3,"path":"out.txt","text":"1\n1\n1\n","total":3}]
+log x3 records=22 dropped=0
+x3 diverged time=105 steps=2 tokens=100 records=3 state=fce49ce084f6c1b7
+  record 3
+clock 105 records 3 chunks 50 approvals 1 generator 2
+run 0 work running steps 2 tokens 100
+step one open null
+messages one 0 2 104 713ef73c2dea0af9
+step two open null
+step three waiting null
+step four waiting null
+step file waiting null
+tool flaky 1
+model m 1
+log x3 records=22 dropped=0
+x3 diverged time=105 steps=2 tokens=100 records=3 state=fce49ce084f6c1b7
+  record 3
+log x3 records=22 dropped=0
+x3 diverged time=0 steps=2 tokens=100 records=2 state=79c583c3726840b0
+  record 2
+log x3 records=22 dropped=0
+x3 diverged time=0 steps=2 tokens=100 records=2 state=79c583c3726840b0
+  record 2
+log x3 records=2 dropped=2700
+x3 stopped time=0 steps=2 tokens=100 records=2 state=79c583c3726840b0
+{"agent":"a","answers":[["all",true,0]],"args":{"k":6},"e":"start","n":0,"plan":"work","r":"0","seed":1,"t":0}
+{"attempt":1,"completion":95,"cost":105,"e":"model","n":1,"ok":true,"prompt":5,"r":"0","reply":"Look. <call name=\"write_file\">{\"path\": \"out.txt\", \"text\": \"1\\n\", \"mode\": \"append\"}</call> <call name=\"table_add\">{\"key\": \"n\", \"by\": 1}</call><call name=\"calc\">{\"expression\": \"</call>","step":"one","t":0,"turn":1}
+log x3 records=2 dropped=2700
+x3 done time=148 steps=10 tokens=291 records=22 state=cc42fd0ac3913eff
+  result ["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"lines":4,"path":"out.txt","text":"1\n1\n1\n1\n","total":4}]
+{"agent":"a","answers":[["all",true,0]],"args":{"k":6},"e":"start","n":0,"plan":"work","r":"0","seed":1,"t":0}
+{"attempt":1,"completion":95,"cost":105,"e":"model","n":1,"ok":true,"prompt":5,"r":"0","reply":"Look. <call name=\"write_file\">{\"path\": \"out.txt\", \"text\": \"1\\n\", \"mode\": \"append\"}</call> <call name=\"table_add\">{\"key\": \"n\", \"by\": 1}</call><call name=\"calc\">{\"expression\": \"</call>","step":"one","t":0,"turn":1}
+{"args":{"k":6},"attempt":1,"cost":20,"detail":"call 1","e":"tool","error":"unavailable","n":2,"ok":false,"r":"0","step":"two","t":0,"tool":"flaky"}
+{"attempt":1,"e":"retry","n":3,"r":"0","step":"two","t":20,"wait":5}
+{"args":{"k":6},"attempt":2,"cost":20,"detail":"call 2","e":"tool","error":"unavailable","n":4,"ok":false,"r":"0","step":"two","t":25,"tool":"flaky"}
+{"attempt":2,"e":"retry","n":5,"r":"0","step":"two","t":45,"wait":10}
+{"args":{"k":6},"attempt":3,"cost":20,"e":"tool","n":6,"ok":true,"out":{"n":3},"r":"0","step":"two","t":55,"tool":"flaky"}
+{"crc":"e67d59fc","e":"step","n":7,"r":"0","status":"done","step":"two","t":75}
+{"args":{"key":"k","value":6},"attempt":1,"cost":1,"e":"tool","n":8,"ok":true,"out":{"old":null},"r":"0","step":"three","t":75,"tool":"table_set"}
+{"crc":"1ff6d81d","e":"step","n":9,"r":"0","status":"done","step":"three","t":76}
+{"args":{"mode":"append","path":"out.txt","text":"1\n"},"e":"ask","id":1,"n":10,"r":"0","step":"one","t":105,"tool":"write_file"}
+{"by":"rule","e":"answer","id":1,"n":11,"r":"0","t":105,"yes":true}
+{"args":{"mode":"append","path":"out.txt","text":"1\n"},"attempt":1,"cost":3,"e":"tool","n":12,"ok":true,"out":{"bytes":2,"path":"out.txt"},"r":"0","step":"one","t":105,"tool":"write_file"}
+{"args":{"by":1,"key":"n"},"attempt":1,"cost":1,"e":"tool","n":13,"ok":true,"out":{"value":1},"r":"0","step":"one","t":108,"tool":"table_add"}
+{"detail":"unclosed","e":"refuse","error":"malformed","n":14,"r":"0","step":"one","t":109,"tool":"?"}
+{"attempt":1,"completion":27,"cost":37,"e":"model","n":15,"ok":true,"prompt":164,"r":"0","reply":"Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}","step":"one","t":109,"turn":2}
+{"crc":"d39daefb","e":"step","n":16,"r":"0","status":"done","step":"one","t":146}
+{"args":{"by":10,"key":"n"},"attempt":1,"cost":1,"e":"tool","n":17,"ok":true,"out":{"value":11},"r":"0","step":"four","t":146,"tool":"table_add"}
+{"args":{"lines":2000,"path":"out.txt","start":1},"attempt":1,"cost":2,"e":"tool","n":18,"ok":true,"out":{"lines":4,"path":"out.txt","text":"1\n1\n1\n1\n","total":4},"r":"0","step":"file","t":146,"tool":"read_file"}
+{"crc":"c848801f","e":"step","n":19,"r":"0","status":"done","step":"four","t":147}
+{"crc":"4dde7ac5","e":"step","n":20,"r":"0","status":"done","step":"file","t":148}
+{"e":"end","n":21,"r":"0","result":["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"lines":4,"path":"out.txt","text":"1\n1\n1\n1\n","total":4}],"status":"done","t":148}
+x4 waiting time=105 steps=5 tokens=100 records=11 state=9418a5fb91f0763e
+  approve 1 write_file {"mode":"append","path":"out.txt","text":"1\n"}
+log x4 records=11 dropped=0
+x4 diverged time=0 steps=1 tokens=0 records=1 state=dd71c76e85d5e4f9
+  record 1
+x5 waiting time=105 steps=5 tokens=100 records=11 state=944b8ffb921baa75
+  approve 1 write_file {"mode":"append","path":"out.txt","text":"1\n"}
+log x5 records=11 dropped=0
+x5 done time=148 steps=10 tokens=291 records=22 state=2961d28211ebe870
+  result ["Done after 2 with {\"detail\":\"unclosed\",\"error\":\"malformed\"}",{"n":3},{"value":11},{"lines":5,"path":"out.txt","text":"1\n1\n1\n1\n1\n","total":5}]
+{"by":"rule","e":"answer","id":1,"n":11,"r":"0","t":105,"yes":true}
+log x5 records=22 dropped=0
+x5 diverged time=105 steps=5 tokens=100 records=11 state=944b8ffb921baa75
+  record 11
+log x5 records=22 dropped=0
+x5 diverged time=105 steps=5 tokens=100 records=11 state=944b8ffb921baa75
+  record 11
+k 8
+error: line 28: unknown run x5
+error: line 28: range answer
+error: line 28: range stop
+error: line 28: duplicate run x5
+x6 stopped time=20 steps=2 tokens=100 records=3 state=371b857e853f7567
+runs=48 records=563 tools=114 models=19 chunks=1716 tokens=7750

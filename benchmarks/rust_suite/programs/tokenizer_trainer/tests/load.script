@@ -47,5 +47,7 @@ load load_root_list.json
 load load_deep.json
 load load_deeper.json
 load load_duplicate_key.json
+load load_added_huge_id.json
+load load_added_huge_id_lstrip.json
 load load_missing.json
 encode "abc"

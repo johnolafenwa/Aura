@@ -77,7 +77,7 @@ public def read_tensors(data: list[uint8], expected: list[Tensor]) -> list[Tenso
     if data[7] != 0 or size < 0 or size > len(data) - 8:
         return []
     header = read_header(data[8:8 + size])
-    if len(header) != len(expected) + 1:
+    if len(header) != len(expected) + 1 or "__metadata__" not in header:
         return []
     names = sorted([tensor.name.clone() for tensor in expected])
     powers = powers_of_two()

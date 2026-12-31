@@ -1,0 +1,49 @@
+# The CRC-32 of log records and the FNV hash of states, SPEC.md section 2.
+
+HASH_START: uint64 = 14695981039346656037
+HASH_STEP: uint64 = 1099511628211
+
+
+def make_table() -> list[uint32]:
+    ensures len(result) == 256
+    mut table: list[uint32] = []
+    for n in range(256):
+        invariant len(table) == n
+        mut value = n as uint32
+        for _ in range(8):
+            if value & 1 == 1:
+                value = (value >> 1) ^ 0xEDB88320
+            else:
+                value = value >> 1
+        table.append(value)
+    return table
+
+
+public class Checksums:
+    """The table for CRC-32, made once."""
+    table: list[uint32]
+
+    public def crc(self, data: list[uint8], before: uint32) -> uint32:
+        """The CRC-32 of the bytes behind those that gave `before`."""
+        view table = self.table
+        mut value = ~before
+        for byte in data:
+            index = ((value ^ (byte as uint32)) & 255) as int64
+            value = table[index] ^ (value >> 8)
+        return ~value
+
+    public def crc_text(self, text: str) -> str:
+        """The CRC-32 of a text as 8 hexadecimal digits."""
+        return f"{self.crc(text.to_bytes(), 0):08x}"
+
+
+public def new_checksums() -> Checksums:
+    return Checksums(table=make_table())
+
+
+public def hash_of(data: list[uint8]) -> str:
+    """The 64-bit FNV-1a hash of bytes as 16 hexadecimal digits."""
+    mut value = HASH_START
+    for byte in data:
+        value = (value ^ (byte as uint64)).wrapping_mul(HASH_STEP)
+    return f"{value:016x}"

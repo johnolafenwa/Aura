@@ -12,6 +12,7 @@ from dataset import prepare
 from faults import Fault
 from faults import fault
 from faults import last_part
+from faults import remove_path
 from faults import stored
 from faults import usage
 from jsontext import join_numbers
@@ -60,7 +61,8 @@ public def file_command(root: str, command: Command) -> Result[list[str], Fault]
             return truncate(root, try command.fixed(2))
         case "remove":
             words = try command.fixed(1)
-            return remove(f"{root}/{words[0]}")
+            try remove_path(f"{root}/{words[0]}")
+            return Result.Ok(["removed"])
         case "copy":
             words = try command.fixed(2)
             source = f"{root}/{words[0]}"
@@ -145,16 +147,3 @@ def truncate(root: str, words: list[str]) -> Result[list[str], Fault]:
         return Result.Err(usage())
     try stored(fs.write_bytes(path, data[:size]), path)
     return Result.Ok(["truncated"])
-
-
-def remove(path: str) -> Result[list[str], Fault]:
-    """Removes a file, or a directory with all in it."""
-    match fs.metadata(path):
-        case Result.Ok(data):
-            if data.is_dir:
-                try stored(fs.remove_dir_all(path), path)
-            else:
-                try stored(fs.remove_file(path), path)
-            return Result.Ok(["removed"])
-        case Result.Err(_):
-            return Result.Err(fault("io", last_part(path)))

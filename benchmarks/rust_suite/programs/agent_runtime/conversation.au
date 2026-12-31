@@ -1,0 +1,219 @@
+# Conversations with the model, and how old messages become a summary,
+# SPEC.md section 10.
+from letters import cut
+from letters import is_digit
+from letters import lower_byte
+from letters import text_of
+from letters import token_count
+from letters import trimmed
+from values import Entry
+from values import Value
+from values import text_value
+
+# What a message costs beside its text.
+MESSAGE_COST = 4
+MOST_SENTENCE = 120
+SHORTEST_WORD = 3
+SUMMARY_START = "Summary of "
+
+
+public enum Role:
+    System
+    User
+    Assistant
+    Tool
+    Summary
+
+
+public def role_name(role: Role) -> str:
+    return match role:
+        case Role.System: "system"
+        case Role.User: "user"
+        case Role.Assistant: "assistant"
+        case Role.Tool: "tool"
+        case Role.Summary: "summary"
+
+
+public class Message:
+    public role: Role
+    # The tool's name, or empty.
+    public name: str
+    public text: str
+    public is_ok: bool
+    public cost: int64
+
+    public def shown(self) -> Value:
+        """The message as the rules of a model see it."""
+        return Value.Object(
+            [
+                Entry(name="name", value=text_value(self.name)),
+                Entry(name="ok", value=Value.Bool(self.is_ok)),
+                Entry(name="role", value=text_value(role_name(self.role))),
+                Entry(name="text", value=text_value(self.text)),
+            ]
+        )
+
+
+public def new_message(role: Role, text: own str) -> Message:
+    cost = MESSAGE_COST + token_count(text)
+    return Message(role=role, name="", text=text, is_ok=true, cost=cost)
+
+
+public def tool_message(name: str, text: own str, is_ok: bool) -> Message:
+    cost = MESSAGE_COST + token_count(text)
+    return Message(
+        role=Role.Tool,
+        name=name.clone(),
+        text=text,
+        is_ok=is_ok,
+        cost=cost,
+    )
+
+
+public def total_cost(messages: list[Message]) -> int64:
+    mut total = 0
+    for message in messages:
+        total += message.cost
+    return total
+
+
+# Compaction.
+
+
+public def compact(
+    messages: mut list[Message],
+    keep: int64,
+    best: int64,
+) -> int64:
+    """Puts a summary in place of the messages between the system message and
+    the last `keep`. Gives how many it replaced, 0 when there are too few."""
+    ensures result >= 0
+    if len(messages) == 0:
+        return 0
+    first = 1 if messages[0].role == Role.System else 0
+    mut end = len(messages) - max(keep, 0)
+    # The result of a tool stays with the call before it.
+    while end > first and end < len(messages) and messages[end].role == Role.Tool:
+        invariant end <= len(messages)
+        decreases end
+        end -= 1
+    if end - first < 2:
+        return 0
+    mut kept: list[Message] = messages[:first]
+    kept.append(new_message(Role.Summary, summarize(messages[first:end], best)))
+    kept.extend(messages[end:])
+    messages = kept
+    return end - first
+
+
+class Sentence:
+    text: str
+    place: int64
+    words: list[str]
+    score: int64
+
+
+def summarize(messages: list[Message], best: int64) -> str:
+    """The sentences whose words come up most."""
+    mut count = 0
+    mut sentences: list[Sentence] = []
+    mut seen: set[str] = {}
+    for message in messages:
+        for part in parts_of(message):
+            text = cut(trimmed(part), MOST_SENTENCE)
+            if text == "" or text in seen:
+                continue
+            seen.add(text.clone())
+            place = len(sentences)
+            words = words_of(text)
+            sentences.append(Sentence(text=text, place=place, words=words, score=0))
+        count += summarized(message)
+    score(sentences)
+    sentences.sort(compare=by_score)
+    mut chosen = sentences[:min(best, len(sentences))]
+    chosen.sort(compare=by_place)
+    mut summary = f"{SUMMARY_START}{count} messages:"
+    for sentence in chosen:
+        summary += "\n- "
+        summary += sentence.text
+    return summary
+
+
+def summarized(message: Message) -> int64:
+    """How many messages this one stands for."""
+    if message.role != Role.Summary:
+        return 1
+    digits = message.text[SUMMARY_START.len():].split(" ")
+    return parse_int64(digits[0]).unwrap_or(0)
+
+
+def parts_of(message: Message) -> list[str]:
+    """The sentences of a message, or the lines of a summary."""
+    mut parts: list[str] = []
+    lines = message.text.split("\n")
+    if message.role == Role.Summary:
+        for line in lines[1:]:
+            parts.append(line[2:])
+        return parts
+    for line in lines:
+        data = trimmed(line).to_bytes()
+        mut start = 0
+        for i in range(1, len(data)):
+            invariant 0 <= start and start <= i
+            if data[i] == 32 and ends_sentence(data[i - 1]):
+                parts.append(text_of(data[start:i]))
+                start = i
+        parts.append(text_of(data[start:]))
+    return parts
+
+
+def ends_sentence(byte: uint8) -> bool:
+    return byte == 46 or byte == 33 or byte == 63
+
+
+def words_of(text: str) -> list[str]:
+    """The runs of letters and digits that are long enough, in lower case."""
+    mut words: list[str] = []
+    mut word: list[uint8] = []
+    for byte in text.to_bytes():
+        letter = lower_byte(byte)
+        if is_digit(letter) or (letter >= 97 and letter <= 122):
+            word.append(letter)
+        else:
+            if len(word) >= SHORTEST_WORD:
+                words.append(text_of(word))
+            word.clear()
+    if len(word) >= SHORTEST_WORD:
+        words.append(text_of(word))
+    return words
+
+
+def score(sentences: mut list[Sentence]):
+    """Rates each sentence by how often its words are in all of them."""
+    mut counts: dict[str, int64] = {}
+    for sentence in sentences:
+        for word in sentence.words:
+            count = count_of(counts, word)
+            counts[word.clone()] = count + 1
+    for i in range(len(sentences)):
+        mut sum = 0
+        for word in sentences[i].words:
+            sum += count_of(counts, word)
+        size = len(sentences[i].words)
+        sentences[i].score = 1000 * sum // (size + 3)
+
+
+def count_of(counts: dict[str, int64], word: str) -> int64:
+    return match counts.get(word):
+        case Lookup.Found(count): count
+        case Lookup.Missing: 0
+
+
+def by_score(left: Sentence, right: Sentence) -> int64:
+    if left.score == right.score:
+        return 0
+    return -1 if left.score > right.score else 1
+
+
+def by_place(left: Sentence, right: Sentence) -> int64:
+    return left.place - right.place

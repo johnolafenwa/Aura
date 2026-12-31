@@ -10,6 +10,9 @@ from tar_header import padding_after
 from tar_header import read_header
 from tar_header import text_until_zero
 
+# No record is as long as this, so larger lengths count as this one.
+MOST_BYTES = 1000000000000000
+
 
 public class TarFile:
     """A file and where its data is in the archive."""
@@ -89,10 +92,10 @@ def path_of(records: list[uint8]) -> Result[list[uint8] | None, str]:
         invariant 0 <= at and at <= len(records)
         mut next = at
         mut size = 0
-        while next < len(records) and is_digit(records[next]) and next < at + 9:
+        while next < len(records) and is_digit(records[next]):
             invariant at <= next and next <= len(records)
-            invariant size >= 0
-            size = size * 10 + (records[next] as int64 - 48)
+            invariant 0 <= size and size <= MOST_BYTES
+            size = min(size * 10 + (records[next] as int64 - 48), MOST_BYTES)
             next += 1
         if next == at or next == len(records) or records[next] != 32:
             return Result.Err("header")
