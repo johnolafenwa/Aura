@@ -1,7 +1,8 @@
 # Rust Comparison Suite
 
 Started `benchmarks/rust_suite`: the pass bar, `scripts/bench-rust-suite.py`,
-and 34 well-known programs. The bar was committed before anything was timed.
+34 well-known programs and 34
+wide-coverage programs. The bar was committed before anything was timed.
 
 ## Defects Found
 
@@ -73,6 +74,27 @@ this was changed in a copy of the whole program.
   million reads, against 4 ms for a local list. This probably hits
   `image_resize`.
 
+The 34 wide-coverage programs show these:
+
+- Changing a `Deque`, a `SortedMap` or a list of classes inside an object takes
+  time in proportion to its size. A push and pop takes 9 us with 100 elements
+  and 43 us with 1,600. `mark_sweep` and `room_bookings` did not finish in 30
+  minutes, and `request_window` takes 80 s.
+- Reading a tree of `indirect Node | None` copies the subtree at each level.
+  `score_tree` did not finish in 30 minutes.
+- A `mut` loop over a list in a class field takes up to 330 ns an element. In the
+  program, `photo_turn` falls from 27 to 0.3 s with an index.
+- `[value] * n` takes 60 to 70 ns an element. In the program, `prime_sieve`
+  falls from 15.6 to 0.8 s without it.
+- uint128 arithmetic takes 230 ns or more an operation (`miller_rabin`).
+- `math.sqrt`, `sin`, `cos`, `exp` and `log` take about 115 ns a call
+  (`option_prices`).
+- A trait call takes about 300 ns when a list holds two classes, and tuples of
+  floats in a list take 190 ns to read (`shape_scene`).
+- Sorting classes takes 500 ns an element with `key=` (`order_sort`).
+- Smaller: a generator that yields a class, a call to a `def` kept in a class,
+  and returning a tuple.
+
 Fixing these is speed work, done elsewhere.
 
 ## Methods Compared
@@ -113,3 +135,11 @@ Each passes or gets past `aura check` and then fails or stalls in
 - `lines[0] != "" and lines[0].starts_with("- ")` fails with AU2999, "ends
   inactive loan".
 - An enum called `Node` fails with AU2999, "declares both class and enum".
+- `[value] * n` without a written type gets the wrong type. An index write
+  crashes the compiler, a field read fails with AU2999, and a comprehension
+  over it fails at run time with AU4001.
+- A list of a class with a `def` field that starts with an element and then
+  grows fails with AU2999.
+- `.abs()` on the `Complex` of a `mut` loop leaks about 32 bytes a call.
+- Three nested loops over a `list[list[float64]]` take 5 s to build, mostly in
+  the proof step.
