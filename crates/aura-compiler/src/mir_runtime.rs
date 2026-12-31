@@ -2418,6 +2418,10 @@ fn take_nested_place(value: &mut Value, segments: &[String], full_place: &str) -
     }
 }
 
+/// An edit of one value in place, named so that [`edit_nested_place`] can
+/// pass it on to itself.
+type PlaceEdit<'a, R> = Box<dyn FnOnce(&mut Value) -> Result<R> + 'a>;
+
 /// Runs `edit` on the value `segments` leads to inside `value`.
 fn edit_nested_place<R>(
     value: &mut Value,
@@ -2442,7 +2446,7 @@ fn edit_nested_place<R>(
                     ))
                 })?;
                 // The slot shows the change to its box when it is dropped.
-                let edit: Box<dyn FnOnce(&mut Value) -> Result<R> + '_> = Box::new(edit);
+                let edit: PlaceEdit<'_, R> = Box::new(edit);
                 return edit_nested_place(&mut slot, rest, full_place, edit);
             }
             Value::Map(map) => {

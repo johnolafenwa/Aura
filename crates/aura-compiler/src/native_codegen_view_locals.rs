@@ -196,11 +196,47 @@ fn hold_views_in(function: &mut MirFunction) {
     }
 }
 
+/// The loans that lead to one `function` returns. The caller gets the path
+/// from the parameter to the returned place, so each step of it stays a loan.
+fn returned_paths(function: &MirFunction) -> HashSet<String> {
+    let mut returned = HashSet::new();
+    let mut parents: HashMap<&str, Vec<&str>> = HashMap::new();
+    for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
+        match instruction {
+            Instruction::ReturnLoan { loan, .. } => {
+                returned.insert(loan.clone());
+            }
+            Instruction::BeginLoan { loan, source, .. }
+            | Instruction::BeginElementLoan { loan, source, .. }
+            | Instruction::Reborrow {
+                loan,
+                parent: source,
+                ..
+            }
+            | Instruction::ReborrowElement {
+                loan,
+                parent: source,
+                ..
+            } => parents.entry(loan).or_default().push(root(source)),
+            _ => {}
+        }
+    }
+    let mut work = returned.iter().cloned().collect::<Vec<_>>();
+    while let Some(loan) = work.pop() {
+        for parent in parents.get(loan.as_str()).into_iter().flatten() {
+            if returned.insert((*parent).to_string()) {
+                work.push((*parent).to_string());
+            }
+        }
+    }
+    returned
+}
+
 /// The loans of `function` that read one collection, begin at one place, and
 /// end on every way out.
 fn shared_views(function: &MirFunction) -> HashMap<String, View> {
     let mut views = HashMap::new();
-    let mut rejected = HashSet::new();
+    let mut rejected = returned_paths(function);
     for (at, block) in function.blocks.iter().enumerate() {
         for instruction in &block.instructions {
             let (loan, mutable) = match instruction {
@@ -209,7 +245,6 @@ fn shared_views(function: &MirFunction) -> HashMap<String, View> {
                 | Instruction::Reborrow { loan, mutable, .. }
                 | Instruction::ReborrowElement { loan, mutable, .. } => (loan, *mutable),
                 Instruction::BeginReturnedLoan { loan, .. }
-                | Instruction::ReturnLoan { loan, .. }
                 | Instruction::WriteLoan { loan, .. } => {
                     rejected.insert(loan.clone());
                     continue;
@@ -472,7 +507,7 @@ impl FunctionCompiler<'_> {
             types::I64,
             fields,
             block,
-            slot.offset as i32,
+            slot.offset,
         )))
     }
 
