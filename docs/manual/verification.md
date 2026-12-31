@@ -1381,7 +1381,7 @@ prove what they pass:
 
 | Build | Checks removed |
 | --- | --- |
-| `aura build`, also with `--lib` or `--target` | Those proved within a short limit. |
+| `aura build`, also with `--lib` or `--target` | Those the level asks about, and others proved within a short limit. |
 | `aura build --keep-proved-checks` | None. |
 | `aura build --dev` or `aura build --debug` | None. |
 | `aura build --no-verify`, or level `off` | None, since nothing was verified. |
@@ -1391,7 +1391,10 @@ prove what they pass:
 A plain build spends little time on a hard check. The solver gets about a
 second for each one, and after three checks of a function run out of time,
 only the [built-in engine](#the-built-in-proof-engine) answers for the rest
-of that function. A check with no answer stays in the program. The limit
+of that function. A check with no answer stays in the program. A check that
+the package's level asks about was proved before the build, so it gets the
+full limit of `aura verify`: at level `contracts` the written clauses, and at
+level `strict` every check. The limit
 counts solver steps, and answers go into the [proof cache](#proof-cache), so
 the next build does not ask again. A check that no run makes, such as a class
 invariant at a function boundary, gets the full limit of `aura verify`, since

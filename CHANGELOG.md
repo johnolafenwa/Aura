@@ -27,6 +27,10 @@ in this file.
   `@trusted` function that passes objects with class invariants, a lemma that
   divides by a constant, or a generic function that calls a trait method on a
   class with invariants.
+- `aura build` leaves out the proved checks of a function that calls a lemma,
+  and those that follow a `ghost` statement. Before, they stayed.
+- `aura build` gives a check that the package's level has proved the full
+  limit of `aura verify`. Before, a slow proof left its check in the program.
 - `examples/packages/inference` has a tokenizer for Qwen3 and Llama 3 models:
   encoding, decoding, streamed decoding and chat formats. `aura verify
   --strict` proves that every token it gives is inside the vocabulary. See

@@ -1,4 +1,4 @@
-# ADR-0365: A loop keeps an object that its calls only read
+# ADR-0365: A loop keeps an object that its calls only read, and the invariant of one they change
 
 Status: Accepted.
 

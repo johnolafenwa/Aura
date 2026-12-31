@@ -42,8 +42,16 @@ sees one `forall` at a time. Three rules came out of it:
   object argument is opened anyway.
 - After `reveal name`, add `ghost holds = name(...)` for the values on entry.
   The reveal alone does not open a fact that was assumed before it.
-- A loop that changes an object forgets its class invariant. Give it a
-  `spec def` of the same facts and state that in the loop.
+- A loop that changes an object through calls keeps its class invariant and
+  forgets the rest. State the rest in the loop with a `spec def`.
+
+## Text and Tokens
+
+One task owns the tokenizer. A request sends it a prompt through a queue and
+waits for the ids. The bytes of each token go into one table behind a mutex at
+the start, so streaming an answer needs no trip to that task. A `Mutex` holds
+plain lists here, because the verifier knows no class invariant of an object
+it takes out of one.
 
 ## Where It Is Checked
 

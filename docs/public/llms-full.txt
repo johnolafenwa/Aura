@@ -8220,8 +8220,9 @@ provisional.
   payload.
 - Types that pass: Copy types, `str`, recursively transferable collections,
   tuples, classes, and enums, and `Queue` and `Task` handles.
-- Types that fail: capability views, `random.Rng`, `TaskGroup`, and live host
-  resources.
+  `net.HttpExchange` and `http.Stream` pass too: one task at a time owns them.
+- Types that fail: capability views, `random.Rng`, `TaskGroup`, and the other
+  live host resources, such as sockets and listeners.
 - A trait object passes only when its trait has `Transfer` as a supertrait.
   `trait Job: Transfer:` admits only Transfer types, so `dyn Job` may cross
   the boundary. See
@@ -21661,6 +21662,120 @@ links none of it.
 Design record: [ADR-0114: The `image` module](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0114-image-module.md)
 and [ADR-0194: GIF, WebP, and BMP support](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0194-image-gif-webp-bmp.md).
 
+## Source: docs/manual/inference-server.md
+
+# An Inference Server
+
+[`examples/packages/inference`](https://github.com/johnolafenwa/Aura/tree/main/examples/packages/inference)
+serves Qwen3 and Llama 3 models over HTTP, in the format of the OpenAI API.
+Tokenizer, scheduler, cache, model code and server are all written in Aura.
+
+## Start It
+
+```bash
+aura build -o inference examples/packages/inference/src/main.au
+./inference serve --model Qwen3-8B --port 8000 --max-requests 64
+```
+
+The folder holds a model as Hugging Face publishes it: `config.json`,
+`tokenizer.json` and the `safetensors` files. Without a GPU or a model, try
+the server with a model that answers random letters:
+
+```bash
+./inference serve --stand-in
+```
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--model <folder>` | The model to serve | none |
+| `--name <text>` | The model's name in answers | the folder |
+| `--device <name>` | `gpu` or `cpu` | `gpu` |
+| `--host <address>` | Where to listen | `127.0.0.1` |
+| `--port <number>` | The port. 0 takes a free one | 8000 |
+| `--max-requests <n>` | Requests that run at once, at most 256 | 64 |
+| `--pages <n>` | Cache pages of 16 tokens each | 4096 |
+| `--context <n>` | The most tokens of a prompt and its answer, at most 65,536 | 4096 |
+| `--guess <n>` | Guess this many tokens ahead while one or two requests run | 0 |
+| `--no-share` | Do not share the pages of equal prompt openings | shared |
+| `--stand-in` | Use a model of random letters | off |
+| `--step-ms <n>` | How long a step of the stand-in takes | 5 |
+
+The server has no TLS and no access control. Keep it on the local address, or
+put a proxy in front of it.
+
+## Ask It
+
+| Address | Answer |
+| --- | --- |
+| `POST /v1/chat/completions` | The next message of a conversation |
+| `POST /v1/completions` | The continuation of a text, or of a list of token ids |
+| `GET /v1/models` | The name of the model |
+| `GET /health` | 200 when the model is loaded, 503 before that and after it failed |
+| `GET /metrics` | Counters in the format of Prometheus |
+
+```bash
+curl http://127.0.0.1:8000/v1/chat/completions -d '{
+  "messages": [{"role": "user", "content": "Name three rivers."}],
+  "max_tokens": 100, "stream": true}'
+```
+
+| Field | Meaning |
+| --- | --- |
+| `max_tokens`, `max_completion_tokens` | The most tokens of the answer. 16 for a completion, as many as fit for a chat |
+| `temperature` | 0 to 2, 1 by default. 0 always takes the best token |
+| `top_p`, `top_k` | Pick only from the best tokens |
+| `seed` | The same seed and prompt give the same picks |
+| `stop` | A text, or up to 16, that ends the answer. It is not part of the answer |
+| `stream` | Send each token as a server-sent event |
+| `stream_options.include_usage` | Send the token counts at the end of a stream |
+| `ignore_eos` | Go on after the token that ends an answer |
+| `chat_template_kwargs.enable_thinking` | `false` asks a Qwen3 model not to reason first |
+
+The server ignores the field `model`. It refuses a field that would change
+the answer and is not supported: `tools`, `logprobs`, `n` above 1,
+`response_format` other than text, penalties and `logit_bias`.
+
+## How It Works
+
+All requests share each step of the model. A step holds the next token of
+every running request and pieces of the prompts that are still being read.
+The server plans the next step while the model runs this one, so the GPU does
+not wait between them.
+
+Requests that open with the same text share the cache pages of that text. A
+second question about the same document does not read the document again.
+
+When the cache is full, the request that started last gives its pages back
+and starts again later. Its client sees a pause and no change in the answer.
+
+## What Is Proved
+
+`aura verify --strict examples/packages/inference` proves for every request:
+
+- A cache page is free, held by one request, or shared and only read.
+- Two tokens of a step never write to the same place in the cache.
+- A step fits the sizes the model was made for.
+- Every token id a prompt gives is inside the vocabulary.
+- No list is read or written out of bounds, and no integer overflows.
+
+It does not prove that the answers are right. Tests compare the answers of
+random mixed requests with the answer each gives alone. The kernels on the
+GPU are trusted. So is the loading of a model and the step from text to
+tokens at the server. Each such function carries `@trusted` with the reason.
+
+## Limits
+
+- One prompt for each request.
+- A client that goes away is noticed at the next write. An answer that is not
+  streamed runs to its end.
+- `accept` reads one whole request before the next. A client that sends
+  slowly holds up the others for at most 30 seconds.
+- One model, on one GPU.
+
+Design records: [ADR-0367](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0367-proved-paged-cache.md),
+[ADR-0368](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0368-http-exchanges-move-to-tasks.md),
+[ADR-0369](https://github.com/johnolafenwa/Aura/blob/main/architecture_docs/decisions/0369-inference-engine-loop.md).
+
 ## Source: docs/manual/io.md
 
 # I/O Module
@@ -24542,6 +24657,20 @@ HTTP/2 connection. Respond to each exchange once.
 | `write_chunk` | `write_chunk(bytes: list[uint8]) -> Result[None, io.Error]` | Writes response bytes. An empty list sends nothing. |
 | `finish_response` | `finish_response() -> Result[None, io.Error]` | Ends the streamed response. |
 
+### Answering Requests at the Same Time
+
+Move the exchange into a task to answer a slow request without holding up the
+next one. The task owns the exchange from then on.
+
+```aura fragment
+with TaskGroup() as group:
+    while True:
+        exchange = try listener.accept()
+        group.start_soon(answer, exchange)
+```
+
+`examples/io/http_tasks.au` is a whole program.
+
 ### Streaming Responses
 
 Use a mutable exchange. Call `start_response`, write zero or more pieces,
@@ -26170,8 +26299,8 @@ A separate `Transfer` check applies to task captures, task results, Queue constr
 
 | Category | Types |
 | --- | --- |
-| Qualifies | Copy values, `str`, and aggregates made entirely from transferable components. `process.Completed` and `net.UdpDatagram`, which are owned snapshot data rather than live resources. |
-| Does not qualify | `random.Rng`, `TaskGroup`, and live host resources, including `process.Child`, `net.HttpExchange`, and `net.UdpSocket`. |
+| Qualifies | Copy values, `str`, and aggregates made entirely from transferable components. `process.Completed` and `net.UdpDatagram`, which are owned snapshot data rather than live resources. `net.HttpExchange` and `http.Stream`, which one task at a time owns. |
+| Does not qualify | `random.Rng`, `TaskGroup`, and live host resources, including `process.Child`, `net.HttpListener`, and `net.UdpSocket`. |
 
 A Copy value read through shared or mutable access is a narrow exception. Task capture materializes an independent owned snapshot, so no capability crosses. A non-copy access cannot be captured this way, because the child would need ownership of the value.
 
@@ -32528,7 +32657,7 @@ there.
 
 ## Dtypes
 
-`T` is `float32`, `float16`, `int32`, `int64`, or `bool` on every
+`T` is `float32`, `float16`, `bfloat16`, `int32`, `int64`, or `bool` on every
 device, and also `float64` on the CPU and CUDA devices. A mask, the
 result of a comparison, is a `Tensor[bool]`.
 
@@ -32581,6 +32710,19 @@ enough to run a trained transformer in half precision.
 On the CUDA device a `float16` tensor is stored as halves and its
 products are cuBLAS half products. On the Metal device it is kept in
 host memory for now, and its operations run on the CPU.
+
+### bfloat16
+
+`tensor.bfloat16` names the other 16-bit float. It has the range of
+`float32` and about two decimal digits, so it does not overflow where a
+half does. Most language models are published in it. A
+`Tensor[bfloat16]` follows the rules above for a `Tensor[float16]`: it
+takes and gives `float32` numbers and arrays, rounds each result to the
+nearest `bfloat16`, and adds in `float32` inside a sum or a product.
+
+`to_bfloat16()` converts a tensor, and `load_bfloat16` reads one from a
+file. The two 16-bit floats do not mix with each other or with `float32`
+in one operation.
 
 Metal has no `float64`. Making a `Tensor[float64]` on the Metal device, or
 converting one to `float64` there, is error `AU4007`. A tensor never
@@ -32695,7 +32837,7 @@ one.
 | `index_add(indices, size, dim=0)` | The reverse of `index_select`: a tensor with `size` entries along `dim`, where entry `k` is the sum of this tensor's entries whose index is `k`. |
 | `cat(tensors, dim=0)` | A module function: the tensors of a list, one after another along `dim`. |
 | `expand(shape)` | This tensor repeated to a shape that its own broadcasts to. |
-| `to_int32()`, `to_int64()`, `to_float16()`, `to_float32()`, `to_float64()` | Each element converted. A float that does not fit the integer type is an error. A value that no half holds is rounded to the nearest one. |
+| `to_int32()`, `to_int64()`, `to_float16()`, `to_bfloat16()`, `to_float32()`, `to_float64()` | Each element converted. A float that does not fit the integer type is an error. A value that a 16-bit float does not hold is rounded to the nearest one. |
 | `to(device)` | This tensor on another device. |
 | `shape()`, `len()`, `device()` | The shape as `list[int64]`, the element count, and the device. |
 | `clone()` | Another handle to the same memory. Nothing is copied. |
@@ -33043,11 +33185,13 @@ Hugging Face libraries read and write.
 | `weight_names(path) -> Result[list[str], str]` | The names of the tensors in a file, in the file's order. |
 | `load_float32(path, name, device) -> Result[Tensor[float32], str]` | One float tensor of a file. A tensor stored as `float16`, `bfloat16`, or `float64` is converted. |
 | `load_float16(path, name, device) -> Result[Tensor[float16], str]` | One float tensor of a file as halves. A tensor stored at another width is rounded. |
+| `load_bfloat16(path, name, device) -> Result[Tensor[bfloat16], str]` | One float tensor of a file as `bfloat16` floats. A tensor stored at another width is rounded. |
 | `load_int64(path, name, device) -> Result[Tensor[int64], str]` | One integer tensor of a file. |
 
 The error is a message that names the file and what is wrong with it. A
 tensor the file stores with no axes loads with shape `[1]`. `save`
-writes a `Tensor[float16]` as the format's `F16`, two bytes an element.
+writes a `Tensor[float16]` as the format's `F16` and a
+`Tensor[bfloat16]` as its `BF16`, two bytes an element.
 
 ## When the Work Runs
 
@@ -33100,8 +33244,9 @@ On a GPU device these run on the GPU:
 - conversions from an integer dtype to a float dtype, and from `int32` to
   `int64`
 
-A float tensor is `float32` on Metal and `float16`, `float32` or
-`float64` on CUDA. `index_add` on a `float16` tensor runs on the CPU.
+A float tensor is `float32` on Metal and `float16`, `bfloat16`, `float32`
+or `float64` on CUDA. `index_add` on a 16-bit float tensor runs on the
+CPU.
 
 An attention splits `[batch, length, width]` rows into heads with a
 `reshape` and a `permute`. On CUDA the products of the attention read
@@ -33141,9 +33286,9 @@ The directory can be deleted at any time.
 | `sum`, `mean`, `matmul` | Within a few units in the last place. The GPU adds in a different order. |
 | `exp`, `log`, `sin`, `cos`, `pow`, `tanh`, `sigmoid`, `erf`, `randn` | Within a few units in the last place. |
 | `slice`, `index_select`, `cat`, `expand`, `argmax`, `argmin`, `rand` | Equal. |
-| `+`, `-`, `*`, `/`, `sqrt` and the conversions on `float16` | Equal. |
-| `sum`, `mean` and the functions on `float16` | Within a few half-precision steps. |
-| `matmul` on `float16` | Close. Both devices add the terms of a product in `float32` and round the sum once. |
+| `+`, `-`, `*`, `/`, `sqrt` and the conversions on `float16` and `bfloat16` | Equal. |
+| `sum`, `mean` and the functions on `float16` and `bfloat16` | Within a few steps of the dtype. |
+| `matmul` on `float16` and `bfloat16` | Close. Both devices add the terms of a product in `float32` and round the sum once. |
 | `index_add` | Within a few units in the last place. The GPU adds in a different order, and the order can differ from one run to the next. |
 
 The test suite checks these on a machine with a GPU. The hosted CI
@@ -33166,9 +33311,8 @@ CI run.
 - Convolution and pooling take square kernels over two dimensions, with
   one stride and one padding for both. There is no dilation, no groups,
   and no one- or three-dimensional form.
-- No `float16` number, array, layer or optimizer: `float16` is a
-  tensor dtype for inference. No `bfloat16` tensors: a `bfloat16` file
-  loads as `float32` or `float16`.
+- No `float16` or `bfloat16` number, array, layer or optimizer: both are
+  tensor dtypes for inference.
 - One GPU. A tensor does not span devices or machines.
 - No way yet to write your own GPU operation. That is the planned kernel
   layer, which will work on these same tensors without copying them.
@@ -33859,7 +34003,7 @@ nothing about its result.
 
 ### Library Functions Written in Aura
 
-122 library functions in 16 modules.
+123 library functions in 16 modules.
 
 ::: details collections: 23
 
@@ -34019,7 +34163,7 @@ nothing about its result.
 
 :::
 
-::: details tensor: 42
+::: details tensor: 43
 
 | Function | Why it is trusted |
 | --- | --- |
@@ -34039,6 +34183,7 @@ nothing about its result.
 | `weight_names` | the host reads the file; each error it gives is a formatted message naming the file or tensor, never empty |
 | `load_float32` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
 | `load_float16` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
+| `load_bfloat16` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
 | `load_int64` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
 | `Linear.__init__` | `in_features as float64` is exact only up to 2^53 (and at some larger values), which the verifier cannot bound; that conversion check stays at run time, and the division is by `sqrt(in_features) >= 1` |
 | `Linear.forward` | `weight` is the `[in_features, out_features]` matrix `__init__` makes, and a parameter keeps its shape; only a `weight` field replaced by hand with a tensor of fewer axes fails the index check, which stays at run time. The result is reshaped to the shape of `x` with a new last axis |
@@ -35615,9 +35760,10 @@ def main():
 Write a reason a reader can check, such as the step the verifier does not
 model or the outside system the body relies on. The reason must be a string
 literal that is not empty. `aura build` removes no check inside a
-trusted body, and when a trusted body holds a check that a build would
-remove even unproved, such as a `lemma def` call's `requires`, it keeps
-every check of the program. A `spec def` takes no marker, and a `lemma def`
+trusted body. A few rules are checked by no run, such as a `lemma def` call's
+`requires` or the class invariant of an object passed to a function. The build
+proves those in a trusted body too, and when one stays open it keeps every
+check of the program. A `spec def` takes no marker, and a `lemma def`
 cannot be trusted, since that would make it an axiom.
 
 ### Stubs
@@ -36525,7 +36671,7 @@ prove what they pass:
 
 | Build | Checks removed |
 | --- | --- |
-| `aura build`, also with `--lib` or `--target` | Those proved within a short limit. |
+| `aura build`, also with `--lib` or `--target` | Those the level asks about, and others proved within a short limit. |
 | `aura build --keep-proved-checks` | None. |
 | `aura build --dev` or `aura build --debug` | None. |
 | `aura build --no-verify`, or level `off` | None, since nothing was verified. |
@@ -36535,13 +36681,23 @@ prove what they pass:
 A plain build spends little time on a hard check. The solver gets about a
 second for each one, and after three checks of a function run out of time,
 only the [built-in engine](#the-built-in-proof-engine) answers for the rest
-of that function. A check with no answer stays in the program. The limit
+of that function. A check with no answer stays in the program. A check that
+the package's level asks about was proved before the build, so it gets the
+full limit of `aura verify`: at level `contracts` the written clauses, and at
+level `strict` every check. The limit
 counts solver steps, and answers go into the [proof cache](#proof-cache), so
 the next build does not ask again. A check that no run makes, such as a class
 invariant at a function boundary, gets the full limit of `aura verify`, since
-one of these left open keeps every check in the program. `--remove-proved-checks` waits as long as
-`aura verify` does, which can remove more checks and take minutes. It needs a
-solver.
+one of these left open keeps every check in the program. The build then names
+the functions that hold them:
+
+```text
+aura: every run-time check is kept, because no run checks these rules and they are not proved:
+  module `cache`, `cache::load`, line 12: class invariant holds for `pages` passed to `cache::fill`: `0 < self.count`
+```
+
+`--remove-proved-checks` waits as long as `aura verify` does, which can remove
+more checks and take minutes. It needs a solver.
 
 Removing a check moves the verifier and the solver into what the program
 trusts: a wrong proof would turn a trap into an out-of-bounds read, a

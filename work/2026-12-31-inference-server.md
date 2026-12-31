@@ -17,12 +17,29 @@ with streaming.
 - Modules share what they import instead of copying it.
 - The verifier keeps the class invariant of an object that a loop changes only
   through calls. ADR-0365.
+- A build asks about a check that its level has proved with the full limit, so
+  a slow proof no longer leaves its condition in the program. ADR-0306.
+- A `lemma def` call and `ghost` code no longer hide the checks after them from
+  a build. The verifier numbers their code apart from the program's.
 - [Checkpoint 112](../architecture_docs/112-inference-scheduler-design-checkpoint.md),
   ADR-0367, ADR-0369 and the manual page.
 
 ## Verification
 
-VERIFICATION_PLACEHOLDER
+- `aura verify --strict` proves every check of the package. A build of
+  `src/main.au` reports 5,138 of 5,138.
+- That build leaves out 2,027 checks. It takes 90 s when the proof cache holds
+  every answer and about 8 minutes from an empty one, with 2.1 GB of memory.
+- 300 random requests with guesses, pauses and few pages give the same answers
+  as the stand-in model asked directly.
+- With Qwen3-0.6B on the CPU, the server completes "The capital of France is"
+  with " Paris. The capital of France is also the capital of the". The CPU path
+  is for checks only: it takes seconds a step. No GPU run yet.
+- With the stand-in model, 64 places and 4,096 pages, one request takes 0.14 ms
+  a step and 64 at once take 0.3 ms, HTTP and the test client included. 256
+  requests from 128 connections all get whole answers, 35,000 tokens a second.
+  Measured on 4 shared cloud cores, with the change to nested objects of
+  ADR-0395. Without that change a step of this size takes over 30 s.
 
 ## Findings for Proofs of This Size
 
