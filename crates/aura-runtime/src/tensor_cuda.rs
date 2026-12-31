@@ -35,6 +35,15 @@ struct Api {
     cuMemcpyDtoD_v2: unsafe extern "C" fn(DevicePointer, DevicePointer, usize) -> Status,
     cuMemsetD8_v2: unsafe extern "C" fn(DevicePointer, u8, usize) -> Status,
     cuMemcpyDtoH_v2: unsafe extern "C" fn(*mut c_void, DevicePointer, usize) -> Status,
+    cuMemHostAlloc: unsafe extern "C" fn(*mut *mut c_void, usize, c_uint) -> Status,
+    cuMemcpyHtoDAsync_v2:
+        unsafe extern "C" fn(DevicePointer, *const c_void, usize, *mut c_void) -> Status,
+    cuMemcpyDtoHAsync_v2:
+        unsafe extern "C" fn(*mut c_void, DevicePointer, usize, *mut c_void) -> Status,
+    cuEventCreate: unsafe extern "C" fn(*mut *mut c_void, c_uint) -> Status,
+    cuEventRecord: unsafe extern "C" fn(*mut c_void, *mut c_void) -> Status,
+    cuEventQuery: unsafe extern "C" fn(*mut c_void) -> Status,
+    cuEventSynchronize: unsafe extern "C" fn(*mut c_void) -> Status,
     cuModuleLoadData: unsafe extern "C" fn(*mut *mut c_void, *const c_void) -> Status,
     cuModuleUnload: unsafe extern "C" fn(*mut c_void) -> Status,
     cuModuleGetFunction:
@@ -188,6 +197,10 @@ struct Api {
 }
 
 /// An opened shared library closed automatically if loading fails partway.
+#[path = "tensor_cuda_host.rs"]
+mod tensor_cuda_host;
+pub(crate) use tensor_cuda_host::start_reading;
+
 struct Library(*mut c_void);
 
 impl Drop for Library {
@@ -457,6 +470,13 @@ impl Api {
             cuMemcpyDtoD_v2: load!(driver, cuMemcpyDtoD_v2),
             cuMemsetD8_v2: load!(driver, cuMemsetD8_v2),
             cuMemcpyDtoH_v2: load!(driver, cuMemcpyDtoH_v2),
+            cuMemHostAlloc: load!(driver, cuMemHostAlloc),
+            cuMemcpyHtoDAsync_v2: load!(driver, cuMemcpyHtoDAsync_v2),
+            cuMemcpyDtoHAsync_v2: load!(driver, cuMemcpyDtoHAsync_v2),
+            cuEventCreate: load!(driver, cuEventCreate),
+            cuEventRecord: load!(driver, cuEventRecord),
+            cuEventQuery: load!(driver, cuEventQuery),
+            cuEventSynchronize: load!(driver, cuEventSynchronize),
             cuModuleLoadData: load!(driver, cuModuleLoadData),
             cuModuleUnload: load!(driver, cuModuleUnload),
             cuModuleGetFunction: load!(driver, cuModuleGetFunction),
@@ -621,6 +641,8 @@ struct Runtime {
     constants: Mutex<HashMap<Vec<u8>, Arc<Buffer>>>,
     /// The most bytes the pool keeps between runs.
     pooled: usize,
+    /// Host memory for copies the program does not wait for.
+    blocks: tensor_cuda_host::Blocks,
 }
 
 // SAFETY: the driver API and the context may be used from any thread, and
@@ -680,6 +702,7 @@ impl Runtime {
             pool: Mutex::default(),
             compiled: Mutex::default(),
             constants: Mutex::default(),
+            blocks: tensor_cuda_host::Blocks::default(),
         })
     }
 
@@ -941,6 +964,8 @@ pub(crate) struct Buffer {
     bytes: usize,
     /// The buffer this one is a part of, which owns the memory.
     part_of: Option<Arc<Buffer>>,
+    /// A copy of the elements on its way to host memory.
+    leaving: Mutex<Option<tensor_cuda_host::Leaving>>,
 }
 
 impl Drop for Buffer {
@@ -952,6 +977,9 @@ impl Drop for Buffer {
         let Some(runtime) = RUNTIME.get().and_then(Option::as_ref) else {
             return;
         };
+        if let Some(leaving) = self.leaving().take() {
+            tensor_cuda_host::forget(runtime, leaving);
+        }
         if self.part_of.is_some() {
             return;
         }
@@ -965,6 +993,12 @@ impl Drop for Buffer {
 }
 
 impl Buffer {
+    fn leaving(&self) -> std::sync::MutexGuard<'_, Option<tensor_cuda_host::Leaving>> {
+        self.leaving
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// A buffer of `bytes` bytes whose contents are not set.
     fn new(bytes: usize) -> Result<Self> {
         let runtime = started()?;
@@ -981,6 +1015,7 @@ impl Buffer {
                 pointer,
                 bytes,
                 part_of: None,
+                leaving: Mutex::default(),
             });
         }
         runtime.enter()?;
@@ -1003,6 +1038,7 @@ impl Buffer {
             pointer,
             bytes,
             part_of: None,
+            leaving: Mutex::default(),
         })
     }
 
@@ -1031,10 +1067,7 @@ impl Buffer {
         runtime.enter()?;
         let mut bytes = vec![0_u8; self.bytes];
         // SAFETY: `bytes` has room for the buffer's bytes.
-        let status = unsafe {
-            (runtime.api.cuMemcpyDtoH_v2)(bytes.as_mut_ptr().cast(), self.pointer, self.bytes)
-        };
-        check(status, "copy elements from the device")?;
+        unsafe { tensor_cuda_host::receive(runtime, self, bytes.as_mut_ptr().cast()) }?;
         super::tensor_kernels::from_narrow_bytes(shape, &bytes, narrow)
     }
 
@@ -1043,6 +1076,10 @@ impl Buffer {
         let runtime = started()?;
         let buffer = Self::new(bytes.len())?;
         runtime.enter()?;
+        if bytes.len() <= tensor_cuda_host::MOST_BYTES {
+            tensor_cuda_host::send(runtime, &buffer, bytes)?;
+            return Ok(buffer);
+        }
         // SAFETY: the buffer holds `bytes.len()` bytes.
         let status = unsafe {
             (runtime.api.cuMemcpyHtoD_v2)(buffer.pointer, bytes.as_ptr().cast(), bytes.len())
@@ -1057,6 +1094,7 @@ impl Buffer {
             pointer: whole.pointer + offset as DevicePointer,
             bytes,
             part_of: Some(Arc::clone(whole)),
+            leaving: Mutex::default(),
         }
     }
 
@@ -1074,37 +1112,21 @@ impl Buffer {
             runtime: &Runtime,
             buffer: &Buffer,
             len: usize,
-            expected_bytes: usize,
         ) -> Result<Box<[T]>> {
             let mut values = try_array_buffer(len, "CUDA tensor read")?;
             values.resize(len, T::default());
-            // SAFETY: the buffer holds `expected_bytes` bytes for `len` elements
+            // SAFETY: the buffer's bytes are `len` elements
             // of `T`, and `values` has room for them.
-            let status = unsafe {
-                (runtime.api.cuMemcpyDtoH_v2)(
-                    values.as_mut_ptr().cast(),
-                    buffer.pointer,
-                    expected_bytes,
-                )
-            };
-            check(status, "copy elements from the device")?;
+            unsafe { tensor_cuda_host::receive(runtime, buffer, values.as_mut_ptr().cast()) }?;
             Ok(values.into_boxed_slice())
         }
         let storage = match dtype {
-            ArrayDType::Int32 => {
-                ArrayStorage::Int32(read::<i32>(runtime, self, len, expected_bytes)?.into())
-            }
-            ArrayDType::Int64 => {
-                ArrayStorage::Int64(read::<i64>(runtime, self, len, expected_bytes)?.into())
-            }
-            ArrayDType::Float32 => {
-                ArrayStorage::Float32(read::<f32>(runtime, self, len, expected_bytes)?.into())
-            }
-            ArrayDType::Float64 => {
-                ArrayStorage::Float64(read::<f64>(runtime, self, len, expected_bytes)?.into())
-            }
+            ArrayDType::Int32 => ArrayStorage::Int32(read::<i32>(runtime, self, len)?.into()),
+            ArrayDType::Int64 => ArrayStorage::Int64(read::<i64>(runtime, self, len)?.into()),
+            ArrayDType::Float32 => ArrayStorage::Float32(read::<f32>(runtime, self, len)?.into()),
+            ArrayDType::Float64 => ArrayStorage::Float64(read::<f64>(runtime, self, len)?.into()),
             ArrayDType::Bool => {
-                let flags: Box<[bool]> = read::<u8>(runtime, self, len, expected_bytes)?
+                let flags: Box<[bool]> = read::<u8>(runtime, self, len)?
                     .iter()
                     .map(|&byte| byte != 0)
                     .collect();
@@ -1624,6 +1646,10 @@ fn start_output(
         .as_ref()
         .expect("an action reads buffers made before it");
     if onto.taken && owned[onto.buffer] {
+        // A copy made for a reader holds the elements before this write.
+        if let Some(leaving) = from.leaving().take() {
+            tensor_cuda_host::forget(runtime, leaving);
+        }
         return Ok(Arc::clone(from));
     }
     let made = Buffer::new(bytes)?;

@@ -385,3 +385,188 @@ fn cut_wave(seed: usize) -> Value {
     let whole = wave(3 * 2 * 64, &[3, 2, 64], TensorDevice::Cpu);
     slice(&whole, 0, seed as i64, seed as i64 + 2, 1).unwrap()
 }
+
+#[test]
+fn started_work_is_read_as_if_the_program_had_waited() {
+    let devices: Vec<TensorDevice> = std::iter::once(TensorDevice::Cpu).chain(gpus()).collect();
+    for device in devices {
+        // Steps that each read the one before, several under way at once.
+        let mut steps = vec![tensor(float32(&[1.0, 2.0, 3.0], &[3]), device)];
+        for _ in 0..6 {
+            let last = steps.last().unwrap();
+            let next = binary(last, last, 0).unwrap();
+            let other = binary(&next, last, 0).unwrap();
+            node_op(&other, 8, &[]).unwrap();
+            node_op(&next, 19, &[]).unwrap();
+            assert!(node(&next).is_ready() && node(&other).is_ready());
+            steps.push(next);
+        }
+        for (at, step) in steps.iter().enumerate() {
+            let scale = (1 << at) as f32;
+            assert_eq!(elements(step), [scale, 2.0 * scale, 3.0 * scale]);
+            // A second read gives the same.
+            assert_eq!(elements(step)[0], scale);
+        }
+    }
+}
+
+/// The tokens picked for rows of `scores`, each with its temperature,
+/// top-p, top-k, seed and place.
+fn picked(scores: &Value, rows: &[(f32, f32, i64, i64, i64)], device: TensorDevice) -> Value {
+    let floats: Vec<f32> = rows.iter().flat_map(|row| [row.0, row.1]).collect();
+    let integers: Vec<i64> = rows.iter().flat_map(|row| [row.2, row.3, row.4]).collect();
+    let floats = tensor(float32(&floats, &[rows.len(), 2]), device);
+    let integers = tensor(int64(&integers, &[rows.len(), 3]), device);
+    node_op(scores, 16, &[]).unwrap();
+    node_op(&floats, 16, &[]).unwrap();
+    node_op(&integers, 20, &[]).unwrap()
+}
+
+fn integers_of(value: &Value) -> Vec<i64> {
+    let elements = array(value);
+    let elements = elements.elements().unwrap();
+    let ArrayStorage::Int64(values) = &*elements else {
+        panic!("tokens are int64")
+    };
+    values.to_vec()
+}
+
+/// Rows of scores with ties, a not-a-number, and one far ahead.
+fn many_scores(rows: usize, width: usize, device: TensorDevice) -> Value {
+    let values: Vec<f32> = (0..rows * width)
+        .map(|at| match at {
+            17 => f32::NAN,
+            at if at / width == 1 && at % width == 41 => 90.0,
+            at => ((at * 7919 % 1009) as f32 - 500.0) / 60.0,
+        })
+        .collect();
+    tensor(float32(&values, &[rows, width]), device)
+}
+
+const LIMITS: [(f32, f32, i64, i64, i64); 8] = [
+    (0.0, 1.0, 0, 1, 0),
+    (1.0, 1.0, 0, 2, 3),
+    (0.7, 0.9, 0, 3, 5),
+    (1.3, 1.0, 5, 4, 7),
+    (0.9, 0.5, 40, -5, 9),
+    (1.0, 0.0, 0, 6, 11),
+    (1.0, 0.99, 1, 7, 13),
+    (0.01, 0.95, 20, 8, 15),
+];
+
+#[test]
+fn a_pick_follows_the_odds_inside_its_limits() {
+    let cpu = TensorDevice::Cpu;
+    // The best four tokens have odds 8, 4, 2 and 1, and two are far off.
+    let step = 2.0_f32.ln();
+    let row = [0.0, 3.0 * step, -40.0, step, 2.0 * step, -50.0];
+    let scores = tensor(float32(&row, &[1, 6]), cpu);
+    let counts = |temperature: f32, top_p: f32, top_k: i64| {
+        let mut counts = [0; 6];
+        for place in 0..4000 {
+            let token = picked(&scores, &[(temperature, top_p, top_k, 11, place)], cpu);
+            counts[integers_of(&token)[0] as usize] += 1;
+        }
+        counts
+    };
+    let shares = |counts: [i32; 6], wanted: [f64; 6]| {
+        let whole: f64 = wanted.iter().sum();
+        for (count, wanted) in counts.iter().zip(wanted) {
+            let share = f64::from(*count) / 4000.0;
+            assert!((share - wanted / whole).abs() < 0.03, "{counts:?}");
+        }
+    };
+    shares(counts(1.0, 1.0, 0), [1.0, 8.0, 0.0, 2.0, 4.0, 0.0]);
+    // Half the temperature squares the odds.
+    shares(counts(0.5, 1.0, 0), [1.0, 64.0, 0.0, 4.0, 16.0, 0.0]);
+    shares(counts(1.0, 1.0, 2), [0.0, 8.0, 0.0, 0.0, 4.0, 0.0]);
+    // 8 of 15 is 0.53, and 12 of 15 is 0.8.
+    shares(counts(1.0, 0.5, 0), [0.0, 8.0, 0.0, 0.0, 0.0, 0.0]);
+    shares(counts(1.0, 0.7, 0), [0.0, 8.0, 0.0, 0.0, 4.0, 0.0]);
+    // Of the two that top-k keeps, the first has 0.67 of the odds.
+    shares(counts(1.0, 0.6, 2), [0.0, 8.0, 0.0, 0.0, 0.0, 0.0]);
+    // A pick is the same every time, and another seed gives others.
+    let line = |seed: i64| -> Vec<i64> {
+        (0..40)
+            .map(|place| integers_of(&picked(&scores, &[(1.0, 1.0, 0, seed, place)], cpu))[0])
+            .collect()
+    };
+    assert_eq!(line(3), line(3));
+    assert_ne!(line(3), line(4));
+    // The first of two equal best scores, and a row of no numbers.
+    let ties = tensor(
+        float32(&[1.0, 5.0, 5.0, f32::NAN, f32::NAN, f32::NAN], &[2, 3]),
+        cpu,
+    );
+    let greedy = (0.0, 1.0, 0, 0, 0);
+    assert_eq!(
+        integers_of(&picked(&ties, &[greedy, (1.0, 0.9, 2, 1, 1)], cpu)),
+        [1, 0]
+    );
+}
+
+#[test]
+fn a_pick_does_not_depend_on_its_batch() {
+    let cpu = TensorDevice::Cpu;
+    let scores = many_scores(8, 3000, cpu);
+    let together = integers_of(&picked(&scores, &LIMITS, cpu));
+    for (row, limits) in LIMITS.iter().enumerate() {
+        let alone = slice(&scores, 0, row as i64, row as i64 + 1, 1).unwrap();
+        assert_eq!(
+            integers_of(&picked(&alone, &[*limits], cpu)),
+            [together[row]]
+        );
+    }
+}
+
+#[test]
+fn the_generated_sampling_kernel_picks_what_the_cpu_device_picks() {
+    for (at, width) in [5, 256, 3000].into_iter().enumerate() {
+        for (kind, narrow) in [None, Some(Narrow::Brain)].into_iter().enumerate() {
+            let scores = |device| {
+                let made = many_scores(8, width, device);
+                narrow.map_or(made.clone(), |narrow| narrowed(&made, narrow))
+            };
+            let cpu = TensorDevice::Cpu;
+            let eager = integers_of(&picked(&scores(cpu), &LIMITS, cpu));
+            deferred(|| {
+                let waiting = picked(&scores(cpu), &LIMITS, cpu);
+                let (plan, storage) = Plan::collect(node(&waiting));
+                if let Some(generated) =
+                    generated_kernels::run(&plan, &storage, 9500 + at * 10 + kind)
+                {
+                    let made = Value::Tensor(TensorValue::host(cpu, generated));
+                    assert_eq!(integers_of(&made), eager, "width {width} {narrow:?}");
+                }
+            });
+            for device in gpus() {
+                assert_eq!(
+                    integers_of(&picked(&scores(device), &LIMITS, device)),
+                    eager
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pick_rejects_operands_that_do_not_fit() {
+    let cpu = TensorDevice::Cpu;
+    let scores = many_scores(2, 5, cpu);
+    let line = tensor(float32(&[1.0, 2.0], &[2]), cpu);
+    let floats = tensor(float32(&[1.0; 4], &[2, 2]), cpu);
+    let integers = tensor(int64(&[0; 6], &[2, 3]), cpu);
+    for operands in [
+        vec![&scores, &integers],
+        vec![&line, &floats, &integers],
+        vec![&scores, &integers, &integers],
+        vec![&scores, &floats, &floats],
+        vec![&integers, &floats, &integers],
+    ] {
+        let (last, first) = operands.split_last().unwrap();
+        for operand in first {
+            node_op(operand, 16, &[]).unwrap();
+        }
+        assert!(node_op(last, 20, &[]).is_err());
+    }
+}

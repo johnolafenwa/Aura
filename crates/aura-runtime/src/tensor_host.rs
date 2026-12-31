@@ -46,6 +46,9 @@ mod tensor_grad;
 #[path = "tensor_weights.rs"]
 mod tensor_weights;
 
+#[path = "tensor_sample.rs"]
+pub(crate) mod tensor_sample;
+
 #[path = "tensor_paged.rs"]
 pub(crate) mod tensor_paged;
 
@@ -176,6 +179,8 @@ pub(crate) enum Operation {
     },
     /// An operation on a key-value cache in pages.
     Paged(tensor_paged::Paged),
+    /// The next token of each row of scores.
+    Sample,
 }
 
 /// The dtype code of a `float16` tensor, in [`Operation::Cast`], in
@@ -1320,6 +1325,13 @@ fn planned_result_candidate(
         }),
         Operation::ArgReduce { axis, .. } => (indexed && number)
             .then(|| (Int64, tensor_kernels::lane_shape(inputs[0].shape(), *axis))),
+        Operation::Sample => (!metal && dtype == Float32)
+            .then(|| {
+                let shapes: Vec<&[usize]> = inputs.iter().map(|input| input.shape()).collect();
+                tensor_sample::result_shape(&shapes)
+            })
+            .transpose()?
+            .map(|shape| (Int64, shape.into())),
         Operation::Paged(paged) => {
             let floats = &inputs[..inputs.len() - 1];
             // The kernels hold one tile of a page for each lane of 32.
@@ -1570,6 +1582,7 @@ fn apply(operation: &Operation, inputs: &[&ArrayValue]) -> Result<ArrayValue> {
             tensor_kernels::arg_reduce(first, *axis, *largest)
         }
         Operation::Paged(paged) => paged.apply(inputs),
+        Operation::Sample => tensor_sample::sample(inputs),
         Operation::Random { fill, dtype, shape } => {
             let Value::Int(seed) = first.value_at_flat(0) else {
                 return Err(unknown());
@@ -1660,10 +1673,30 @@ fn start_operands(inputs: &[&TensorValue], depth: usize) -> Result<()> {
         .filter(|input| !input.is_ready())
         .map(|input| read_in_place(input))
         .collect();
+    evaluate_early(&roots)
+}
+
+/// Runs the work `roots` wait on without waiting for the device.
+fn evaluate_early(roots: &[TensorValue]) -> Result<()> {
     EARLY.with(|early| early.set(true));
-    let outcome = evaluate_together(&roots);
+    let outcome = evaluate_together(roots);
     EARLY.with(|early| early.set(false));
     outcome
+}
+
+/// Starts the work of `nodes` and the copy of their elements to host
+/// memory. The CPU and Metal devices finish the work here. The CUDA
+/// device goes on by itself, and a later read of one of `nodes` waits
+/// for that one only, not for work started after it.
+fn start(nodes: &[TensorValue]) -> Result<()> {
+    evaluate_early(nodes)?;
+    #[cfg(target_os = "linux")]
+    for node in nodes {
+        if let Storage::Cuda(buffer) = node.storage()? {
+            tensor_cuda::start_reading(&buffer)?;
+        }
+    }
+    Ok(())
 }
 
 /// The tensor `operation` gives over `inputs`, which are on one device. A
@@ -1759,7 +1792,7 @@ fn narrow_result(operation: &Operation, inputs: &[&TensorValue]) -> Result<Optio
     Ok(match operation {
         Operation::Cast(target) => Narrow::from_code(*target),
         Operation::Random { dtype, .. } => Narrow::from_code(*dtype),
-        Operation::Compare(_) | Operation::ArgReduce { .. } => None,
+        Operation::Compare(_) | Operation::ArgReduce { .. } | Operation::Sample => None,
         _ => together[0].narrow(),
     })
 }
@@ -2474,6 +2507,14 @@ pub fn host_tensor_node_op(args: Vec<Value>, _: Option<&[String]>) -> Result<Val
                 Ok(Value::Tensor(operand.clone()))
             }
         }
+        19 => {
+            // Starts the work of the tensors set aside, and of this one,
+            // and the copy of each to host memory. The program goes on.
+            let mut nodes = TOGETHER.with(|together| std::mem::take(&mut *together.borrow_mut()));
+            nodes.push(operand.clone());
+            start(&nodes)?;
+            Ok(Value::Tensor(operand.clone()))
+        }
         16 => {
             tensor_paged::set_aside(operand);
             Ok(Value::Tensor(operand.clone()))
@@ -2482,6 +2523,7 @@ pub fn host_tensor_node_op(args: Vec<Value>, _: Option<&[String]>) -> Result<Val
             let sizes = parameters(&args, 2, "tensor::paged_attention")?;
             tensor_paged::operate_paged(code - 17, operand, sizes)
         }
+        20 => tensor_paged::operate_sample(operand),
         12 => {
             operand.set_grad(None);
             Ok(Value::Tensor(operand.clone()))

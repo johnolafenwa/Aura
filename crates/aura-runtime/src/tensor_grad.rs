@@ -360,7 +360,10 @@ fn pull(
                 "cannot take the gradient of a paged cache or its attention",
             ))
         }
-        Operation::Compare(_) | Operation::ArgReduce { .. } | Operation::Random { .. } => {}
+        Operation::Compare(_)
+        | Operation::Sample
+        | Operation::ArgReduce { .. }
+        | Operation::Random { .. } => {}
     }
     Ok(pulled)
 }

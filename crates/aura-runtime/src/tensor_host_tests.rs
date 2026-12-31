@@ -833,6 +833,14 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
         std::fs::create_dir_all(&directory).unwrap();
         let (input, output) = (directory.join("plan.cpp"), directory.join("plan.so"));
         std::fs::write(&input, format!("{HARNESS}{source}")).unwrap();
+        // `scripts/check_cuda_kernels.py` gives these to NVIDIA's compiler.
+        if let Some(kept) = std::env::var_os("AURA_TEST_KERNEL_SOURCES") {
+            std::fs::write(
+                std::path::Path::new(&kept).join(format!("{tag}.cu")),
+                source,
+            )
+            .unwrap();
+        }
         let status = std::process::Command::new("c++")
             .args([
                 "-std=c++14",

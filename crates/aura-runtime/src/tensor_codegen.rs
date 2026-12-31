@@ -619,6 +619,7 @@ fn fuses(operation: &Operation) -> bool {
             | Operation::IndexAdd { .. }
             | Operation::ArgReduce { .. }
             | Operation::Paged(_)
+            | Operation::Sample
     )
 }
 
@@ -843,7 +844,7 @@ impl<'a> Generator<'a> {
                 // The queries and the entries of a paged operation are
                 // read once, by one kernel, which can compute them.
                 let whole = |place: usize| match operation {
-                    Operation::Matmul => true,
+                    Operation::Matmul | Operation::Sample => true,
                     Operation::Paged(Paged::Write(_)) => place != 1,
                     Operation::Paged(Paged::Attend(_)) => place != 0,
                     _ => false,
@@ -1454,7 +1455,8 @@ impl<'a> Generator<'a> {
             | Operation::Matmul
             | Operation::IndexAdd { .. }
             | Operation::ArgReduce { .. }
-            | Operation::Paged(_) => {
+            | Operation::Paged(_)
+            | Operation::Sample => {
                 unreachable!("a reduction, a product and an indexed sum are never fused")
             }
         };
@@ -2493,6 +2495,7 @@ impl<'a> Generator<'a> {
                 Operation::ArgReduce { largest, axis } => {
                     self.arg_reduce(slot, *largest, *axis, inputs[0])?;
                 }
+                Operation::Sample => self.sample(slot, inputs)?,
                 Operation::Paged(paged) => self.paged(slot, *paged, inputs)?,
                 Operation::Reshape(_) if self.materialized[inputs[0]] => {
                     self.actions.push(Action::Alias {

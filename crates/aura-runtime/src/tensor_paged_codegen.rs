@@ -75,15 +75,78 @@ AURA_INLINE void aura_pair(unsigned int bits, float* to) {
     to[0] = low.value;
     to[1] = high.value;
 }
-template <> AURA_INLINE void aura_read<2, aura_b>(const aura_b* from, float* to) {
+template <> __device__ __forceinline__ void aura_read<2, aura_b>(const aura_b* from, float* to) {
     aura_pair(*(const unsigned int*)from, to);
 }
-template <> AURA_INLINE void aura_read<4, aura_b>(const aura_b* from, float* to) {
+template <> __device__ __forceinline__ void aura_read<4, aura_b>(const aura_b* from, float* to) {
     const uint2 bits = *(const uint2*)from;
     aura_pair(bits.x, to);
     aura_pair(bits.y, to + 2);
 }
 #endif
+"#;
+
+/// What the kernel that picks tokens calls. Thread zero of a block runs
+/// the functions that take the whole of the block's memory.
+pub(crate) const SAMPLE_PREAMBLE: &str = r#"struct AuraPick {
+    float height;
+    int token, step, cut;
+    unsigned long long total;
+    unsigned int counts[1024];
+    unsigned long long odds[1024];
+};
+AURA_INLINE void aura_best(AuraPick* pick, const float* heights, const int* tokens) {
+    int at = -1;
+    for (int t = 0; t < 256; t++) {
+        if (tokens[t] < 0) continue;
+        if (at < 0 || heights[t] > heights[at] || (heights[t] == heights[at] && tokens[t] < tokens[at])) at = t;
+    }
+    pick->height = at < 0 ? 0.0f / 1.0f : heights[at];
+    pick->token = at < 0 ? 0 : tokens[at];
+    pick->cut = 1048575;
+}
+AURA_INLINE int aura_far(float best, float score, float temperature) {
+    const float steps = (best - score) / temperature * 32768.0f;
+    return steps < 1048575.0f ? (int)steps : 1048575;
+}
+AURA_INLINE unsigned long long aura_odds(float best, float score, float temperature) {
+    const float odds = expf(-((best - score) / temperature)) * 1099511627776.0f;
+    return odds == odds ? (unsigned long long)odds : 0ULL;
+}
+AURA_INLINE void aura_by_count(AuraPick* pick, const unsigned int* counts, const unsigned long long* odds, unsigned long long most) {
+    unsigned long long sum = 0;
+    int step = 0;
+    while (step < 1023 && sum + counts[step] < most) sum += counts[step++];
+    pick->step = step;
+    pick->total = sum;
+}
+AURA_INLINE void aura_cut_count(AuraPick* pick, unsigned long long* odds, unsigned long long most) {
+    unsigned long long sum = pick->total;
+    int part = 0;
+    while (part < 1023 && sum + pick->counts[part] < most) sum += pick->counts[part++];
+    pick->cut = pick->step * 1024 + part;
+    unsigned long long kept = 0;
+    for (int b = 0; b <= part; b++) kept += pick->odds[b];
+    odds[pick->step] = kept;
+    for (int b = pick->step + 1; b < 1024; b++) odds[b] = 0;
+}
+AURA_INLINE void aura_by_odds(AuraPick* pick, const unsigned long long* odds, double share) {
+    unsigned long long total = 0, sum = 0;
+    for (int b = 0; b < 1024; b++) total += odds[b];
+    const unsigned long long wanted = (unsigned long long)((double)total * share);
+    int step = 0;
+    while (step < 1023 && sum + odds[step] < wanted) sum += odds[step++];
+    pick->step = step;
+    pick->total = wanted - (sum < wanted ? sum : wanted);
+}
+AURA_INLINE void aura_cut_odds(AuraPick* pick) {
+    unsigned long long sum = 0;
+    int part = 0;
+    while (part < 1023 && (sum += pick->odds[part]) < pick->total) part++;
+    if (sum == 0 && pick->total == 0) part = 0;
+    const int cut = pick->step * 1024 + part;
+    if (cut < pick->cut) pick->cut = cut;
+}
 "#;
 
 impl Generator<'_> {
@@ -214,7 +277,7 @@ impl Generator<'_> {
              AURA_LANES(float, query, {shared} * {each});\n    \
              AURA_LANES(float, mixed, {shared} * {each});\n    \
              float best[{shared}], mass[{shared}];\n    \
-             AURA_UNROLL for (int r = 0; r < {shared}; r++) {{ best[r] = -INFINITY; mass[r] = 0.0f; }}\n    \
+             AURA_UNROLL for (int r = 0; r < {shared}; r++) {{ best[r] = -3.4028234e38f; mass[r] = 0.0f; }}\n    \
              AURA_EACH {{\n        \
              const int lane = t * {each};\n        \
              AURA_UNROLL for (int r = 0; r < {shared}; r++) AURA_UNROLL for (int c = 0; c < {each}; c++) {{\n            \
@@ -234,7 +297,7 @@ impl Generator<'_> {
              {read_key}\n                \
              AURA_UNROLL for (int r = 0; r < {shared}; r++) {{\n                    \
              float sum = 0.0f;\n                    \
-             AURA_UNROLL for (int c = 0; c < {each}; c++) sum += AURA_OWN(query)[r * {each} + c] * held[c];\n                    \
+             AURA_UNROLL for (int c = 0; c < {each}; c++) sum = fmaf(AURA_OWN(query)[r * {each} + c], held[c], sum);\n                    \
              AURA_OWN(scores)[j * {shared} + r] = sum;\n                \
              }}\n            \
              }}\n        \
@@ -261,7 +324,7 @@ impl Generator<'_> {
              float held[{each}];\n                \
              {read_value}\n                \
              AURA_UNROLL for (int c = 0; c < {each}; c++) held[c] = j < held_tokens ? held[c] : 0.0f;\n                \
-             AURA_UNROLL for (int r = 0; r < {shared}; r++) AURA_UNROLL for (int c = 0; c < {each}; c++) AURA_OWN(mixed)[r * {each} + c] += weights[j * {shared} + r] * held[c];\n            \
+             AURA_UNROLL for (int r = 0; r < {shared}; r++) AURA_UNROLL for (int c = 0; c < {each}; c++) AURA_OWN(mixed)[r * {each} + c] = fmaf(weights[j * {shared} + r], held[c], AURA_OWN(mixed)[r * {each} + c]);\n            \
              }}\n        \
              }}\n    \
              }}\n    \
@@ -337,6 +400,93 @@ impl Generator<'_> {
         Ok(())
     }
 
+    /// The kernel that picks a token for each row of scores: one block of
+    /// threads for a row. It reads the row once for the best score, and
+    /// again to count the tokens at each distance from it when the row
+    /// limits its choice: first by 1024 wide steps of distance, then
+    /// inside the step a limit falls in.
+    pub(super) fn sample(&mut self, slot: usize, inputs: &[usize]) -> Result<()> {
+        let &[scores, floats, integers] = inputs else {
+            unreachable!("a pick has three operands")
+        };
+        let leaves = self.emit_operands(slot, inputs)?;
+        let (parameters, arguments) = self.signature(&leaves);
+        let &[rows, width] = self.shape(scores) else {
+            unreachable!("scores have two axes")
+        };
+        let score = self
+            .element(slot, scores, "(row * WIDTH + i)", &arguments)
+            .replace("WIDTH", &format!("{width}LL"));
+        writeln!(
+            self.source,
+            "AURA_INLINE float s{slot}(long long row, int i{parameters}) {{ return (float){score}; }}\n\
+             #define AURA_SCORE(I) s{slot}(row, I{arguments})\n\
+             extern \"C\" __global__ void k{slot}(long long* out{parameters}) {{\n    \
+             AURA_LANE\n    \
+             const long long row = blockIdx.x;\n    \
+             if (row >= {rows}) return;\n    \
+             const int width = {width};\n    \
+             const float temperature = p{floats}[row * 2], top_p = p{floats}[row * 2 + 1];\n    \
+             const long long top_k = p{integers}[row * 3];\n    \
+             const long long seed = p{integers}[row * 3 + 1], place = p{integers}[row * 3 + 2];\n    \
+             AURA_SHARED float heights[256];\n    \
+             AURA_SHARED int tokens[256];\n    \
+             AURA_SHARED unsigned int counts[1024];\n    \
+             AURA_SHARED unsigned long long odds[1024];\n    \
+             AURA_SHARED AuraPick pick;\n    \
+             AURA_PHASE({{ int token = -1; float most = 0.0f;\n        \
+             for (int i = t; i < width; i += 256) {{ const float x = AURA_SCORE(i); if (x == x && (token < 0 || x > most)) {{ most = x; token = i; }} }}\n        \
+             heights[t] = most; tokens[t] = token; }})\n    \
+             AURA_PHASE(if (t == 0) aura_best(&pick, heights, tokens))\n    \
+             const float best = pick.height;\n    \
+             if (!(temperature > 0.0f) || !(best - best == 0.0f)) {{ AURA_LAST(if (t == 0) out[row] = pick.token) return; }}\n    \
+             const bool by_count = top_k > 0 && top_k < width, by_odds = top_p < 1.0f;\n    \
+             if (by_count || by_odds) {{\n        \
+             AURA_PHASE(for (int b = t; b < 1024; b += 256) {{ counts[b] = 0; odds[b] = 0; }})\n        \
+             AURA_PHASE(for (int i = t; i < width; i += 256) {{ const float x = AURA_SCORE(i); const int b = aura_far(best, x, temperature) >> 10;\n            \
+             atomicAdd(&counts[b], 1u); atomicAdd(&odds[b], aura_odds(best, x, temperature)); }})\n        \
+             if (by_count) {{\n            \
+             AURA_PHASE(if (t == 0) aura_by_count(&pick, counts, odds, (unsigned long long)top_k))\n            \
+             AURA_PHASE(if (t < 256) for (int b = t; b < 1024; b += 256) {{ pick.counts[b] = 0; pick.odds[b] = 0; }})\n            \
+             AURA_PHASE(for (int i = t; i < width; i += 256) {{ const float x = AURA_SCORE(i); const int far = aura_far(best, x, temperature);\n                \
+             if (far >> 10 == pick.step) {{ atomicAdd(&pick.counts[far & 1023], 1u); atomicAdd(&pick.odds[far & 1023], aura_odds(best, x, temperature)); }} }})\n            \
+             AURA_PHASE(if (t == 0) aura_cut_count(&pick, odds, (unsigned long long)top_k))\n        \
+             }}\n        \
+             if (by_odds) {{\n            \
+             AURA_PHASE(if (t == 0) aura_by_odds(&pick, odds, (double)fmaxf(top_p, 0.0f)))\n            \
+             AURA_PHASE(for (int b = t; b < 1024; b += 256) pick.odds[b] = 0;)\n            \
+             AURA_PHASE(for (int i = t; i < width; i += 256) {{ const float x = AURA_SCORE(i); const int far = aura_far(best, x, temperature);\n                \
+             if (far >> 10 == pick.step && far <= pick.cut) atomicAdd(&pick.odds[far & 1023], aura_odds(best, x, temperature)); }})\n            \
+             AURA_PHASE(if (t == 0) aura_cut_odds(&pick))\n        \
+             }}\n    \
+             }}\n    \
+             const int cut = pick.cut;\n    \
+             const long long mixed = (long long)aura_bits(seed, (unsigned long long)place);\n    \
+             AURA_PHASE({{ int token = -1; float most = 0.0f;\n        \
+             for (int i = t; i < width; i += 256) {{ const float x = AURA_SCORE(i);\n            \
+             if (aura_far(best, x, temperature) > cut) continue;\n            \
+             const double part = ((double)(aura_bits(mixed, (unsigned long long)i) >> 11) + 0.5) * 1.1102230246251565e-16;\n            \
+             const float height = (x - best) / temperature - logf(-log1pf(-(float)part));\n            \
+             if (height == height && (token < 0 || height > most)) {{ most = height; token = i; }} }}\n        \
+             heights[t] = most; tokens[t] = token; }})\n    \
+             AURA_PHASE(if (t == 0) aura_best(&pick, heights, tokens))\n    \
+             AURA_LAST(if (t == 0) out[row] = pick.token)\n}}\n\
+             #undef AURA_SCORE"
+        )
+        .expect("writing to a string cannot fail");
+        self.actions.push(Action::Kernel {
+            name: format!("k{slot}"),
+            output: slot,
+            bytes: checked_byte_len(rows, 8, "buffer size")?,
+            threads: checked_mul(rows, BLOCK_THREADS, "sampling threads")?,
+            inputs: leaves,
+            clear: false,
+            more: Vec::new(),
+            onto: None,
+        });
+        Ok(())
+    }
+
     /// How many operands of the plan's steps `slot` is.
     fn uses(&self, slot: usize) -> usize {
         self.plan
@@ -350,8 +500,19 @@ impl Generator<'_> {
     }
 }
 
-/// The helpers a plan with paged operations needs beside the others.
+/// The helpers a plan with paged operations or picks of tokens needs
+/// beside the others.
 pub(crate) fn preamble(slots: &[Slot]) -> String {
+    let sampled = slots.iter().any(|slot| {
+        matches!(
+            slot,
+            Slot::Step {
+                operation: super::Operation::Sample,
+                ..
+            }
+        )
+    });
+    let sampling = if sampled { SAMPLE_PREAMBLE } else { "" };
     let paged = slots.iter().any(|slot| {
         matches!(
             slot,
@@ -362,10 +523,13 @@ pub(crate) fn preamble(slots: &[Slot]) -> String {
         )
     });
     if !paged {
-        return String::new();
+        return sampling.to_string();
     }
     let brain = slots.iter().any(|slot| match slot {
         Slot::Leaf { dtype, .. } | Slot::Step { dtype, .. } => dtype_of(*dtype) == Kind::Bfloat16,
     });
-    format!("{PREAMBLE}{}", if brain { BRAIN_PREAMBLE } else { "" })
+    format!(
+        "{sampling}{PREAMBLE}{}",
+        if brain { BRAIN_PREAMBLE } else { "" }
+    )
 }

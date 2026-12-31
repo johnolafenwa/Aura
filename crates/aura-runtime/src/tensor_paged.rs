@@ -282,3 +282,31 @@ pub(super) fn operate_paged(code: i64, last: &TensorValue, sizes: [i64; 4]) -> R
         &operands.iter().collect::<Vec<_>>(),
     )
 }
+
+/// Picks a token for each row of the scores set aside, by the `float32`
+/// parameters set aside after them and `integers`.
+pub(super) fn operate_sample(integers: &TensorValue) -> Result<Value> {
+    let mut operands = OPERANDS.with(|operands| std::mem::take(&mut *operands.borrow_mut()));
+    operands.push(integers.clone());
+    let [scores, floats, _] = &operands[..] else {
+        return Err(tensor_error(
+            "tensor::sample",
+            "was given the wrong operands",
+        ));
+    };
+    if scores.dtype() != ArrayDType::Float32
+        || floats.code() != ArrayDType::Float32 as i64
+        || integers.dtype() != ArrayDType::Int64
+        || operands
+            .iter()
+            .any(|operand| operand.device() != integers.device())
+    {
+        return Err(tensor_error(
+            "tensor::sample",
+            "expects float32 or 16-bit float scores, float32 and int64 parameters, all on one device",
+        ));
+    }
+    let shapes: Vec<&[usize]> = operands.iter().map(TensorValue::shape).collect();
+    tensor_sample::result_shape(&shapes)?;
+    operate(Operation::Sample, &operands.iter().collect::<Vec<_>>())
+}

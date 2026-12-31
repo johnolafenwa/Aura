@@ -442,8 +442,10 @@ impl Graph {
                             vec![*axis as i64, shape_of(inputs[0])[*axis] as i64],
                         ),
                         Operation::Random { fill, .. } => (16, *fill, Vec::new()),
-                        Operation::Paged(_) => {
-                            unreachable!("paged caches run in host memory on Metal")
+                        Operation::Paged(_) | Operation::Sample => {
+                            unreachable!(
+                                "paged caches and picks of tokens run in host memory on Metal"
+                            )
                         }
                     };
                     let mut operands = [-1_i32; 3];
