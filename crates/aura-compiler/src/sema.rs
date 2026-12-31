@@ -81,6 +81,7 @@ pub(crate) use init::visit_expr;
 pub(crate) mod delegation;
 mod json_derive;
 pub(crate) use json_derive::GENERATED_LINE_OFFSET;
+pub(crate) use std_derive::wrote_line as derived_std_line;
 mod module_state;
 #[cfg(test)]
 mod module_state_tests;

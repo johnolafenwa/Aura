@@ -16606,6 +16606,126 @@ def main():
     assert_eq!(output.stdout, "[b, a] [2.0, 1.0] true\n");
 }
 
+/// The `fields` each `__field_order` call of `main` is passed.
+fn field_orders(source: &str) -> Vec<String> {
+    let module = crate::lower_source_to_mir(source).expect("the sort should lower");
+    let main = module
+        .functions
+        .iter()
+        .find(|function| function.name == "main")
+        .expect("main should lower");
+    main.blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match instruction {
+            Instruction::Assign {
+                value:
+                    Rvalue::Call {
+                        callee:
+                            CallTarget::Runtime {
+                                op:
+                                    crate::runtime_ops::RuntimeOp::List(
+                                        crate::runtime_ops::ListOp::FieldOrder,
+                                    ),
+                                ..
+                            },
+                        args,
+                        ..
+                    },
+                ..
+            } => match &args[0].value {
+                Operand::String(fields) => Some(fields.clone()),
+                other => panic!("the fields should be a literal, found {other:?}"),
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn sorts_by_a_derived_order_read_the_fields_it_compares() {
+    let program = |fields: &str| {
+        format!(
+            r#"
+class Inner:
+    name: str
+    on: bool
+
+
+impl Ord for Inner
+
+
+enum Kind:
+    A
+    B
+
+
+impl Ord for Kind
+
+
+class Pair[T]:
+    left: T
+
+
+impl[T] Ord for Pair[T]
+
+
+class Own:
+    value: int64
+
+
+impl Ord[Own] for Own:
+    def lt(self, rhs: Own) -> bool:
+        return self.value > rhs.value
+
+    def le(self, rhs: Own) -> bool:
+        return self.value >= rhs.value
+
+    def gt(self, rhs: Own) -> bool:
+        return self.value < rhs.value
+
+    def ge(self, rhs: Own) -> bool:
+        return self.value <= rhs.value
+
+
+class Row:
+{fields}
+
+
+impl Ord for Row
+
+
+def main():
+    mut rows: list[Row] = []
+    rows.sort()
+"#
+        )
+    };
+    assert_eq!(
+        field_orders(&program(
+            "    rank: int32\n    size: uint64\n    inner: Inner\n    score: float32"
+        )),
+        ["i:rank,u:size,s:inner.name,b:inner.on,f:score"]
+    );
+    // An order the fields' bytes do not settle still calls `lt`.
+    for field in [
+        "Kind",
+        "Own",
+        "Pair[int64]",
+        "list[int64]",
+        "int128",
+        "(int64, int64)",
+    ] {
+        let fields = format!("    rank: int64\n    other: {field}");
+        assert!(field_orders(&program(&fields)).is_empty(), "{field}");
+    }
+    let many = (0..17)
+        .map(|index| format!("    f{index}: int64"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(field_orders(&program(&many)).is_empty());
+}
+
 #[test]
 fn sorts_through_user_ord_merge_positions_before_one_permute() {
     let module = crate::lower_source_to_mir(

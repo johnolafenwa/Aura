@@ -38,6 +38,7 @@ mod package;
 pub mod parser;
 pub use parser::parse_recovering;
 mod proof_markers;
+pub(crate) use aura_runtime::list_field_sort;
 pub(crate) use aura_runtime::list_sort;
 use aura_runtime::randomness;
 pub(crate) use aura_runtime::runtime_config;

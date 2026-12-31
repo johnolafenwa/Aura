@@ -13213,17 +13213,8 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
                     0,
                 );
             },
-            "cleanup-negative-arg-count" => {
-                super::aura_direct_register_cleanup(1, std::ptr::null_mut(), -1);
-            }
             "cleanup-null-thunk" => {
-                super::aura_direct_register_cleanup(0, std::ptr::null_mut(), 0);
-            }
-            "cleanup-refresh-negative-arg-count" => {
-                super::aura_direct_refresh_cleanup(1, 0, 1, std::ptr::null_mut(), -1);
-            }
-            "cleanup-refresh-null-thunk" => {
-                super::aura_direct_refresh_cleanup(1, 0, 0, std::ptr::null_mut(), 0);
+                super::aura_direct_hold_cleanup_value(0, 0, std::ptr::null_mut());
             }
             "queue-capacity-zero" => {
                 super::aura_direct_channel_new(int_value(0));
@@ -14897,16 +14888,7 @@ fn direct_runtime_helper_errors_surface_expected_diagnostics() {
             "task-start-negative-arg-count",
             "invalid task-start arg count",
         ),
-        ("cleanup-negative-arg-count", "invalid cleanup arg count"),
         ("cleanup-null-thunk", "invalid cleanup thunk pointer"),
-        (
-            "cleanup-refresh-negative-arg-count",
-            "invalid cleanup arg count",
-        ),
-        (
-            "cleanup-refresh-null-thunk",
-            "invalid cleanup thunk pointer",
-        ),
         (
             "queue-capacity-zero",
             "`Queue(capacity=...)` expects a positive `int32`",
@@ -17026,18 +17008,13 @@ fn native_runtime_thread_local_and_pointer_helpers_cover_remaining_paths() {
     super::aura_direct_unregister_cleanup(cleanup_id);
     super::aura_direct_unregister_cleanup(cleanup_id);
 
-    let inactive_cleanup_id = super::aura_direct_register_cleanup(1, std::ptr::null_mut(), 0);
-    assert_eq!(
-        super::aura_direct_refresh_cleanup(0, inactive_cleanup_id, 1, std::ptr::null_mut(), 0),
-        0
-    );
-
     // A refreshed registration keeps its id and its place below a later one,
     // so the exits still drain in reverse registration order.
-    let replaced_cleanup_id = super::aura_direct_register_cleanup(1, std::ptr::null_mut(), 0);
+    let (first, second) = (int_value(1), int_value(2));
+    let replaced_cleanup_id = super::aura_direct_hold_cleanup_value(0, 1, first);
     let later_cleanup_id = super::aura_direct_register_cleanup(2, std::ptr::null_mut(), 0);
     let refreshed_cleanup_id =
-        super::aura_direct_refresh_cleanup(1, replaced_cleanup_id, 3, std::ptr::null_mut(), 0);
+        super::aura_direct_hold_cleanup_value(replaced_cleanup_id, 3, second);
     assert_eq!(refreshed_cleanup_id, replaced_cleanup_id);
     super::with_direct_task_runtime_state(|state| {
         let order = state
@@ -17047,12 +17024,19 @@ fn native_runtime_thread_local_and_pointer_helpers_cover_remaining_paths() {
             .collect::<Vec<_>>();
         assert_eq!(order, vec![(replaced_cleanup_id, 3), (later_cleanup_id, 2)]);
     });
+    // The registration holds the value it was given last, and only that.
+    let references = |value: *mut OpaqueValue| unsafe {
+        (*value)
+            .ref_count
+            .load(std::sync::atomic::Ordering::Acquire)
+    };
+    assert_eq!((references(first), references(second)), (1, 2));
     super::aura_direct_unregister_cleanup(later_cleanup_id);
     super::aura_direct_unregister_cleanup(refreshed_cleanup_id);
-
-    let new_cleanup_id = super::aura_direct_refresh_cleanup(1, 0, 1, std::ptr::null_mut(), 0);
-    assert!(new_cleanup_id > 0);
-    super::aura_direct_unregister_cleanup(new_cleanup_id);
+    assert_eq!((references(first), references(second)), (1, 1));
+    for value in [first, second] {
+        unsafe { super::aura_direct_release_value(value) };
+    }
 
     let primary = super::DirectPrimaryDiagnosticGuard::install(Diagnostic::new("primary"));
     let nested = super::DirectPrimaryDiagnosticGuard::install(Diagnostic::new("nested"));
