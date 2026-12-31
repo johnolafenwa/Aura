@@ -52,9 +52,12 @@ pub(crate) mod tensor_sample;
 #[path = "tensor_paged.rs"]
 pub(crate) mod tensor_paged;
 
+#[path = "tensor_replay.rs"]
+mod tensor_replay;
+
 /// Where a tensor's memory lives. The codes are the ones `std/tensor.au`
 /// passes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TensorDevice {
     Cpu = 0,
     Metal = 1,
@@ -198,7 +201,7 @@ pub(crate) const BRAIN_DTYPE: i64 = 6;
 
 /// A 16-bit float dtype that only tensors have. The tensor's dtype on
 /// the host is `float32`, and every result is rounded to the narrow one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Narrow {
     /// IEEE half precision: 5 bits of exponent and 10 of fraction.
     Half,
@@ -314,6 +317,9 @@ struct TensorNode {
     variable: Option<Mutex<TensorValue>>,
     /// The sum of the gradients `backward` left on this watched tensor.
     grad: Mutex<Option<TensorValue>>,
+    /// The steps a `tensor.Replay` keeps. Only the node behind one has
+    /// them.
+    recorder: Option<Box<Mutex<tensor_replay::Recorder>>>,
 }
 
 /// The tensors `node` holds, moved out of it into `into`.
@@ -420,6 +426,7 @@ impl TensorValue {
             gradients: Mutex::new(None),
             variable: None,
             grad: Mutex::new(None),
+            recorder: None,
         }))
     }
 
@@ -636,6 +643,7 @@ impl TensorValue {
             // The run's own line then reports the time to collect the plan.
             eprintln!("aura tensor: program={:.2}ms", trace_gap());
         }
+        tensor_replay::interrupted();
         let deferred = Self::deferred(self.device(), &[self]);
         let mut roots = vec![self];
         roots.extend(&deferred);
@@ -652,6 +660,9 @@ impl TensorValue {
 
     /// The tensor's elements in host memory.
     fn elements(&self) -> Result<ArrayValue> {
+        if self.device().is_gpu() {
+            tensor_replay::interrupted();
+        }
         let storage = self.storage()?;
         if trace_level() > 0 && self.device().is_gpu() {
             let host = trace_gap();
@@ -717,15 +728,48 @@ impl std::hash::BuildHasher for PointerHasher {
 /// from it. The last slot is the tensor. A plan names no memory, so two
 /// runs of one expression over tensors of the same shapes have equal
 /// plans, and a device compiles the plan once.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Plan {
-    pub(crate) slots: Vec<Slot>,
+    /// Shared, so that a plan that runs again and again is found among the
+    /// compiled ones without comparing its steps.
+    pub(crate) slots: Arc<Vec<Slot>>,
     /// The slots whose values the run gives back, in the order they were
     /// asked for. The plan of one tensor has its last slot here.
     pub(crate) outputs: Vec<usize>,
+    /// The hash of the slots, once it was asked for.
+    hash: std::sync::OnceLock<u64>,
+}
+
+impl PartialEq for Plan {
+    fn eq(&self, other: &Self) -> bool {
+        self.outputs == other.outputs
+            && (Arc::ptr_eq(&self.slots, &other.slots) || self.slots == other.slots)
+    }
+}
+
+impl Eq for Plan {}
+
+impl std::hash::Hash for Plan {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let slots = self.hash.get_or_init(|| {
+            let mut hasher = std::hash::DefaultHasher::new();
+            self.slots.hash(&mut hasher);
+            std::hash::Hasher::finish(&hasher)
+        });
+        state.write_u64(*slots);
+        self.outputs.hash(state);
+    }
 }
 
 impl Plan {
+    pub(crate) fn new(slots: Vec<Slot>, outputs: Vec<usize>) -> Self {
+        Self {
+            slots: Arc::new(slots),
+            outputs,
+            hash: std::sync::OnceLock::new(),
+        }
+    }
+
     /// The plan for `root` and the memory of its leaves, in slot order.
     #[cfg(test)]
     fn collect(root: &TensorValue) -> (Self, Vec<Storage>) {
@@ -751,12 +795,28 @@ impl Plan {
         (plan, leaves, held)
     }
 
-    /// The same, and for each leaf whether only the waiting work holds
-    /// it: nothing reads such a tensor after the run, so a step may write
-    /// over its memory.
+    /// The plan, the memory of its leaves, the tensors the program holds,
+    /// and which leaves are spent.
     fn collect_with_spent(
         roots: &[&TensorValue],
     ) -> (Self, Vec<Storage>, Vec<TensorValue>, Vec<bool>) {
+        let (plan, leaves, held, spent, _) = Self::collect_with_leaves(roots);
+        (plan, leaves, held, spent)
+    }
+
+    /// The same, and for each leaf whether only the waiting work holds
+    /// it: nothing reads such a tensor after the run, so a step may write
+    /// over its memory. The last list is the tensor of each leaf.
+    #[allow(clippy::type_complexity)]
+    fn collect_with_leaves(
+        roots: &[&TensorValue],
+    ) -> (
+        Self,
+        Vec<Storage>,
+        Vec<TensorValue>,
+        Vec<bool>,
+        Vec<TensorValue>,
+    ) {
         let (mut plan, leaves, nodes) = Self::collect_nodes(roots);
         // The holders of each node that are part of the waiting work
         // itself: an operand list, a gradient record, or kept gradients.
@@ -795,7 +855,10 @@ impl Plan {
                 held.push(node.clone());
             }
         }
-        (plan, leaves, held, spent)
+        let mut slots = plan.slots.iter();
+        let mut nodes = nodes;
+        nodes.retain(|_| matches!(slots.next(), Some(Slot::Leaf { .. })));
+        (plan, leaves, held, spent, nodes)
     }
 
     /// The plan for `roots`, the memory of its leaves, and the tensor of
@@ -857,7 +920,7 @@ impl Plan {
             }
             outputs.push(seen[&Arc::as_ptr(&root.0)]);
         }
-        (Self { slots, outputs }, leaves, nodes)
+        (Self::new(slots, outputs), leaves, nodes)
     }
 
     /// The memory of each output, in order. `spent` says which leaves
@@ -889,7 +952,7 @@ impl Plan {
     pub(crate) fn run_on_host(&self, leaves: &[Storage]) -> Result<Vec<ArrayValue>> {
         let mut leaves = leaves.iter();
         let mut values: Vec<ArrayValue> = Vec::with_capacity(self.slots.len());
-        for slot in &self.slots {
+        for slot in self.slots.iter() {
             let value = match slot {
                 Slot::Leaf { dtype, shape } => leaves
                     .next()
@@ -939,6 +1002,7 @@ fn evaluate_together(nodes: &[TensorValue]) -> Result<()> {
             .iter()
             .try_for_each(|node| node.storage().map(|_| ()));
     }
+    tensor_replay::interrupted();
     let deferred = TensorValue::deferred(device, &waiting);
     let waiting: Vec<&TensorValue> = waiting.into_iter().chain(&deferred).collect();
     let (plan, leaves, held, spent) = Plan::collect_with_spent(&waiting);
@@ -1663,6 +1727,7 @@ fn start_operands(inputs: &[&TensorValue], depth: usize) -> Result<()> {
     // Work with gradients stays one plan: its backward pass shares
     // most of the forward one.
     if depth == 0
+        || tensor_replay::stays_whole()
         || TRACKED_WAITS.with(std::cell::Cell::get)
         || inputs.iter().all(|input| input.depth() < depth)
     {
@@ -1678,10 +1743,27 @@ fn start_operands(inputs: &[&TensorValue], depth: usize) -> Result<()> {
 
 /// Runs the work `roots` wait on without waiting for the device.
 fn evaluate_early(roots: &[TensorValue]) -> Result<()> {
+    early(|| evaluate_together(roots))
+}
+
+/// Runs `body`, whose plans the device goes on with by itself.
+fn early<T>(body: impl FnOnce() -> T) -> T {
     EARLY.with(|early| early.set(true));
-    let outcome = evaluate_together(roots);
+    let outcome = body();
     EARLY.with(|early| early.set(false));
     outcome
+}
+
+/// Starts the copy of a tensor's elements to host memory, after the work
+/// started so far.
+fn read_ahead(node: &TensorValue) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Storage::Cuda(buffer) = node.storage()? {
+        tensor_cuda::start_reading(&buffer)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = node;
+    Ok(())
 }
 
 /// Starts the work of `nodes` and the copy of their elements to host
@@ -1690,13 +1772,7 @@ fn evaluate_early(roots: &[TensorValue]) -> Result<()> {
 /// for that one only, not for work started after it.
 fn start(nodes: &[TensorValue]) -> Result<()> {
     evaluate_early(nodes)?;
-    #[cfg(target_os = "linux")]
-    for node in nodes {
-        if let Storage::Cuda(buffer) = node.storage()? {
-            tensor_cuda::start_reading(&buffer)?;
-        }
-    }
-    Ok(())
+    nodes.iter().try_for_each(read_ahead)
 }
 
 /// The tensor `operation` gives over `inputs`, which are on one device. A
@@ -2533,6 +2609,52 @@ pub fn host_tensor_node_op(args: Vec<Value>, _: Option<&[String]>) -> Result<Val
                 operand.device(),
                 ArrayValue::new(Box::new([1]), ArrayStorage::Int64(vec![count].into()))?,
             )
+        }
+        22 => {
+            // A new recorder of steps.
+            let mut recorder = TensorValue::ready(
+                operand.device(),
+                operand.dtype(),
+                operand.shape().into(),
+                operand.storage()?,
+            );
+            Arc::get_mut(&mut recorder.0)
+                .expect("a new tensor has one holder")
+                .recorder = Some(Box::default());
+            Ok(Value::Tensor(recorder))
+        }
+        23 => {
+            tensor_replay::give(operand);
+            Ok(Value::Tensor(operand.clone()))
+        }
+        code @ 24..=26 => {
+            let name = "tensor::Replay";
+            let mut recorder = operand
+                .0
+                .recorder
+                .as_ref()
+                .ok_or_else(|| tensor_error(name, "expects a recorder"))?
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match code {
+                24 => {
+                    let [key] = parameters(&args, 2, name)?;
+                    let known = recorder.run(key)?;
+                    place(
+                        TensorDevice::Cpu,
+                        ArrayValue::new(Box::new([1]), ArrayStorage::Bool(vec![known].into()))?,
+                    )
+                }
+                25 => {
+                    let [key, reads] = parameters(&args, 2, name)?;
+                    recorder.record(key, usize::try_from(reads).unwrap_or(0))?;
+                    Ok(Value::Tensor(operand.clone()))
+                }
+                _ => {
+                    let [dtype] = parameters(&args, 2, name)?;
+                    recorder.take(dtype).map(Value::Tensor)
+                }
+            }
         }
         12 => {
             operand.set_grad(None);

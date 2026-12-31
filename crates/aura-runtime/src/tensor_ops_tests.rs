@@ -2588,8 +2588,8 @@ fn overflowing_tensor_shape_and_byte_size_are_rejected_before_planning() {
     );
 
     // Direct codegen validation rejects overflowing plans as well.
-    let overflow_plan = Plan {
-        slots: vec![
+    let overflow_plan = Plan::new(
+        vec![
             Slot::Leaf {
                 dtype: ArrayDType::Float32 as i64,
                 shape: vec![1],
@@ -2601,8 +2601,8 @@ fn overflowing_tensor_shape_and_byte_size_are_rejected_before_planning() {
                 shape: vec![2, (1_usize << 61) + 1],
             },
         ],
-        outputs: vec![1],
-    };
+        vec![1],
+    );
     let error = tensor_codegen::generate(&overflow_plan).unwrap_err();
     assert_eq!(error.code, "AU4005");
 }
@@ -2737,8 +2737,8 @@ fn empty_outputs_skip_gpu_planning_and_window_indices_check_overflow() {
     });
 
     // Direct codegen rejects empty and rank-0 plans instead of emitting `/ 0LL`.
-    let empty_slice_plan = Plan {
-        slots: vec![
+    let empty_slice_plan = Plan::new(
+        vec![
             Slot::Leaf {
                 dtype: ArrayDType::Float32 as i64,
                 shape: vec![4],
@@ -2758,8 +2758,8 @@ fn empty_outputs_skip_gpu_planning_and_window_indices_check_overflow() {
                 shape: vec![0],
             },
         ],
-        outputs: vec![2],
-    };
+        vec![2],
+    );
     let codegen_err = tensor_codegen::generate(&empty_slice_plan).unwrap_err();
     assert_eq!(codegen_err.code, "AU4007");
 
@@ -2781,13 +2781,13 @@ fn empty_outputs_skip_gpu_planning_and_window_indices_check_overflow() {
     }
 
     // Rank-0 plans are rejected directly by codegen too.
-    let rank_zero_plan = Plan {
-        slots: vec![Slot::Leaf {
+    let rank_zero_plan = Plan::new(
+        vec![Slot::Leaf {
             dtype: ArrayDType::Float32 as i64,
             shape: vec![],
         }],
-        outputs: vec![0],
-    };
+        vec![0],
+    );
     assert_eq!(
         tensor_codegen::generate(&rank_zero_plan).unwrap_err().code,
         "AU4007"

@@ -1662,6 +1662,56 @@ def main() -> None:
 }
 
 #[test]
+fn a_replay_gives_the_results_of_the_step_it_describes() {
+    // The CPU device runs each operation at once, so every step is
+    // described. The runtime tests cover the steps that are not.
+    let source = r#"from tensor import Device, PageTable, Replay, Tensor, bfloat16, float16, page_table
+
+def run() -> Result[None, str]:
+    device = Device.cpu()
+    table = try page_table([0], [0], [0], 1, 1, 1, device)
+    mut replay = Replay()
+    mut total = Tensor[float32].zeros([2], device)
+    for at in range(4):
+        replay.give(total)
+        replay.give(Tensor[int64].full([2], at, device))
+        replay.give(Tensor[float16].full([1], 0.5, device))
+        replay.give(Tensor[bfloat16].full([1], 0.25, device))
+        replay.give_table(table)
+        if not replay.run(3):
+            before = replay.take_float32()
+            step = replay.take_int64()
+            half = replay.take_float16()
+            quarter = replay.take_bfloat16()
+            replay.give(before + step.to_float32() + half.to_float32() + quarter.to_float32())
+            replay.record(3, 1)
+        total = replay.take_float32()
+        print(total.to_array())
+    return Ok(None)
+
+def main() -> None:
+    match run():
+        case Ok(_):
+            pass
+        case Err(message):
+            print(message)
+"#;
+    let output = crate::run_source(source).expect("a replay should run");
+    assert_eq!(
+        output.stdout,
+        "Array[float32](shape=[2], values=[0.75, 0.75])\n\
+         Array[float32](shape=[2], values=[2.5, 2.5])\n\
+         Array[float32](shape=[2], values=[5.25, 5.25])\n\
+         Array[float32](shape=[2], values=[9.0, 9.0])\n"
+    );
+    let error = crate::run_source(
+        "import tensor\n\ndef main() -> None:\n    mut replay = tensor.Replay()\n    print(replay.take_int64().len())\n",
+    )
+    .expect_err("an empty replay has nothing to give");
+    assert_eq!(error.code, "AU4007");
+}
+
+#[test]
 fn bfloat16_tensors_take_and_give_float32_numbers() {
     let directory = std::env::temp_dir().join(format!("aura-bfloat16-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();

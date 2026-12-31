@@ -15,7 +15,9 @@ in this file.
   `page_table`, `write_pages` and `paged_attention` keep the keys and values
   of every text in one cache of small pages. `sample` picks the next tokens
   on the GPU, and `start` runs a step without waiting for it, so the next
-  one can be prepared meanwhile. `rms_norm`, `rotary_rates` and
+  one can be prepared meanwhile. A `Replay` runs a step again over new
+  tensors without describing it again, which takes the program's own time
+  for a step from 10 ms to about 1 ms. `rms_norm`, `rotary_rates` and
   `rotary_table` are the other parts of Qwen3 and Llama models.
 - `examples/packages/inference` runs Qwen3 and Llama models from their
   Hugging Face files.

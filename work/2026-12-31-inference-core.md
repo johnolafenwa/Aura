@@ -30,6 +30,21 @@ for two texts that share every step, one with an accepted guess. The
 published draft model for Qwen3-8B has not run yet, so nothing is known about
 its speed or how often it is right.
 
+## Time Before Each Step
+
+The program's own time for a step of Qwen3-0.6B
+with 4-bit weights was 10 ms: 2,721 operations
+were described, collected and hashed again each time. The engine now keeps a
+step in a `tensor.Replay` and `prepare` runs each shape twice, so that no
+later step is described. With stand-ins for the CUDA libraries that do
+nothing, a step went from 10.4 ms to 1.2 ms, with 623 kernel launches and no
+copy of the cache. A real driver adds its own time for each launch, which was
+not measured.
+
+The replayed steps were checked by making the CPU device wait like a GPU: the
+three parts of a step (guesses, ids, draft rows) ran by replay 59 times in the
+tiny-model tests, and the tokens and guesses still equal the reference.
+
 ## Proofs
 
 `aura verify --std tensor --strict` proves 406 of 406 checks. The package is

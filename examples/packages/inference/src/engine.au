@@ -5,7 +5,12 @@ import tensor
 from model import Cache, Model
 from draft import Helper
 from step import Draft, Limits, Runner, Sampling, Step, filled, get, put, within
-from tensor import Device, PageTable, Tensor, bfloat16
+from tensor import Device, PageTable, Replay, Tensor, bfloat16
+
+# The parts of a step, by their keys in a `Replay`.
+GUESSES = 0
+IDS = 1
+DRAFT_ROWS = 2
 
 
 public class Settings:
@@ -273,6 +278,9 @@ public class Engine:
     running: list[Tensor[int64]]
     wanted: list[int64]
     guessed: list[int64]
+    # The work of the steps by their shapes, so that a step does not
+    # describe the whole model again.
+    replay: Replay
     # The kernels that were compiled before the first step.
     prepared: int64
 
@@ -297,34 +305,85 @@ public class Engine:
         """Starts the guesses of a step. Each table is for one more token
         after the drafts' positions."""
         device = self.device
-        view helper = self.helpers[0]
         count = len(step.drafts)
         each = self.sizes.guesses
-        mut hidden = self.kept.index_select(
-            0,
-            ids([text.place for text in step.drafts], device),
-        )
-        mut newest = draft.guess(helper, hidden)
-        mut found = [newest.reshape([count, 1])]
-        mut ahead = 1
+        rows = ids([text.place for text in step.drafts], device)
+        places = ids(spread(count * each, self.most_guesses), device)
+        mut positions = list[Tensor[int64]]()
+        layers = model.give_cache(self.replay, self.helper_cache)
+        self.replay.give(self.kept.clone())
+        self.replay.give(rows.clone())
+        self.replay.give(places.clone())
         for table in tables:
-            hidden = draft.rows_after(
+            ahead = ids(positions_after(step, len(positions) + 1), device)
+            self.replay.give(ahead.clone())
+            positions.append(ahead)
+            self.replay.give_table(table)
+        if not self.replay.run(GUESSES):
+            model.take_cache(self.replay, self.helper_cache, layers)
+            view helper = self.helpers[0]
+            mut hidden = self.kept.index_select(0, rows)
+            mut newest = draft.guess(helper, hidden)
+            mut found = [newest.reshape([count, 1])]
+            for (at, table) in enumerate(tables):
+                view ahead = positions[at]
+                hidden = draft.rows_after(
+                    helper,
+                    self.helper_cache,
+                    hidden,
+                    newest,
+                    ahead,
+                    table,
+                )
+                newest = draft.guess(helper, hidden)
+                found.append(newest.reshape([count, 1]))
+            self.replay.give(
+                tensor.cat(found, 1).reshape([count * each]).index_select(0, places)
+            )
+            model.give_cache(self.replay, self.helper_cache)
+            self.replay.record(GUESSES, 1)
+        guesses = self.replay.take_int64()
+        model.take_cache(self.replay, self.helper_cache, layers)
+        return guesses
+
+    @trusted(
+        "the runtime checks the shape of every tensor. The verifier does not model `index_select`, or what the parts of a model hold"
+    )
+    def draft_rows(
+        mut self,
+        tokens: Tensor[int64],
+        tapped: list[Tensor[bfloat16]],
+        nexts: Tensor[int64],
+        positions: Tensor[int64],
+        wanted: Tensor[int64],
+        table: PageTable,
+    ) -> Tensor[bfloat16]:
+        """Starts the draft model on the tokens of a step. The result is its
+        hidden row at each wanted token. The token after each one is at its
+        place of `nexts` in the picks of this step and then its tokens."""
+        layers = model.give_cache(self.replay, self.helper_cache)
+        for one in [self.last.clone(), tokens.clone(), nexts.clone(), positions.clone(), wanted.clone()]:
+            self.replay.give(one.clone())
+        for rows in tapped:
+            self.replay.give(rows.clone())
+        self.replay.give_table(table)
+        if not self.replay.run(DRAFT_ROWS):
+            model.take_cache(self.replay, self.helper_cache, layers)
+            view helper = self.helpers[0]
+            rows = draft.rows_after(
                 helper,
                 self.helper_cache,
-                hidden,
-                newest,
-                ids(positions_after(step, ahead), device),
+                draft.joined(helper, tapped),
+                tensor.cat([self.last.clone(), tokens.clone()]).index_select(0, nexts),
+                positions,
                 table,
             )
-            newest = draft.guess(helper, hidden)
-            found.append(newest.reshape([count, 1]))
-            ahead += 1
-        guesses = tensor.cat(found, 1).reshape([count * each]).index_select(
-            0,
-            ids(spread(count * each, self.most_guesses), device),
-        )
-        tensor.start([guesses.clone()])
-        return guesses
+            self.replay.give(rows.index_select(0, wanted))
+            model.give_cache(self.replay, self.helper_cache)
+            self.replay.record(DRAFT_ROWS, 0)
+        kept = self.replay.take_bfloat16()
+        model.take_cache(self.replay, self.helper_cache, layers)
+        return kept
 
     # The last `ensures` are class invariants. They are written out for
     # `begin`, which does not get the invariants from this call.
@@ -354,71 +413,84 @@ public class Engine:
         ensures forall(count in self.wanted, 1 <= count and count <= self.most_wanted)
         device = self.device
         count = len(step.wanted)
-        mut earlier = [self.last.clone()]
+        guessing = len(self.helpers) > 0
         mut taps = list[int64]()
         mut guesses = self.no_guesses.clone()
-        guessing = len(self.helpers) > 0
         if guessing:
+            taps = self.helpers[0].taps.copy()
             if len(step.drafts) > 0:
                 guesses = self.guess(step, tables)
-            earlier.append(guesses.clone())
-            taps = self.helpers[0].taps.copy()
-        earlier.append(ids(inputs.known, device))
-        tokens = tensor.cat(earlier).index_select(0, ids(inputs.places, device))
+        known = ids(inputs.known, device)
+        sources = ids(inputs.places, device)
         positions = ids(step.positions, device)
-        mut tapped = list[Tensor[bfloat16]]()
-        hidden = model.hidden_rows(
-            self.model,
-            self.cache,
-            tokens,
-            positions,
-            table,
-            taps,
-            tapped,
+        wanted = ids(step.wanted, device)
+        limits = Tensor[float32].from_array(
+            Array[float32].from_list(inputs.limits, [count, 2]),
+            device,
         )
-        picked = tensor.sample(
-            model.scores_of(
-                self.model,
-                hidden.index_select(0, ids(step.wanted, device)),
-            ),
-            Tensor[float32].from_array(
-                Array[float32].from_list(inputs.limits, [count, 2]),
-                device,
-            ),
-            Tensor[int64].from_array(
-                Array[int64].from_list(inputs.choices, [count, 3]),
-                device,
-            ),
+        choices = Tensor[int64].from_array(
+            Array[int64].from_list(inputs.choices, [count, 3]),
+            device,
         )
         places = spread(count, self.most_wanted)
-        self.last = picked.index_select(0, ids(places, device))
-        if not guessing:
-            tensor.start([self.last.clone()])
-            self.running.append(self.last.clone())
-        else:
-            answer = tensor.cat([self.last.clone(), guesses])
-            # The ids go out first, so that `finish` does not wait for the
-            # draft model.
-            tensor.start([answer.clone()])
-            self.running.append(answer)
-            nexts = tensor.cat([self.last.clone(), tokens]).index_select(
-                0,
-                ids(nexts_of(step, self.most_wanted), device),
-            )
-            view helper = self.helpers[0]
-            rows = draft.rows_after(
-                helper,
-                self.helper_cache,
-                draft.joined(helper, tapped),
-                nexts,
+        spread_out = ids(places, device)
+        layers = model.give_cache(self.replay, self.cache)
+        for one in [self.last.clone(), guesses.clone(), known.clone(), sources.clone(), positions.clone(), wanted.clone(), choices.clone(), spread_out.clone()]:
+            self.replay.give(one.clone())
+        self.replay.give(limits.clone())
+        self.replay.give_table(table)
+        if not self.replay.run(IDS):
+            model.take_cache(self.replay, self.cache, layers)
+            mut earlier = [self.last.clone()]
+            if guessing:
+                earlier.append(guesses.clone())
+            earlier.append(known.clone())
+            tokens = tensor.cat(earlier).index_select(0, sources)
+            mut tapped = list[Tensor[bfloat16]]()
+            hidden = model.hidden_rows(
+                self.model,
+                self.cache,
+                tokens,
                 positions,
                 table,
+                taps,
+                tapped,
             )
-            self.kept = rows.index_select(
-                0,
+            scores = model.scores_of(self.model, hidden.index_select(0, wanted))
+            last = tensor.sample(scores, limits, choices).index_select(0, spread_out)
+            if guessing:
+                self.replay.give(tensor.cat([last.clone(), guesses.clone()]))
+                self.replay.give(last)
+                self.replay.give(tokens)
+                while len(tapped) > 0:
+                    self.replay.give(tapped.pop(0))
+            else:
+                self.replay.give(last)
+            model.give_cache(self.replay, self.cache)
+            # The ids go out first, so that `finish` does not wait for the
+            # draft model.
+            self.replay.record(IDS, 1)
+        answer = self.replay.take_int64()
+        self.running.append(answer.clone())
+        if guessing:
+            self.last = self.replay.take_int64()
+            tokens = self.replay.take_int64()
+            mut tapped = list[Tensor[bfloat16]]()
+            for _ in taps:
+                tapped.append(self.replay.take_bfloat16())
+            model.take_cache(self.replay, self.cache, layers)
+            nexts = ids(nexts_of(step, self.most_wanted), device)
+            self.kept = self.draft_rows(
+                tokens,
+                tapped,
+                nexts,
+                positions,
                 ids([step.wanted[place] for place in places], device),
+                table,
             )
-            tensor.start([self.kept.clone()])
+        else:
+            self.last = answer
+            model.take_cache(self.replay, self.cache, layers)
         self.wanted.append(count)
         self.guessed.append(step.guessed)
 
@@ -460,8 +532,9 @@ public class Engine:
         "it runs `begin` and `finish` on steps whose sizes come from `self.sizes`; the verifier does not follow the parts of the engine through the two loops"
     )
     def prepare(mut self) -> Result[None, str]:
-        """Runs one step of each shape, of filler tokens alone, so that no
-        later step waits for a kernel."""
+        """Runs two steps of each shape, of filler tokens alone, so that no
+        later step waits for a kernel, or is described again: a `Replay`
+        runs a step by itself once it has seen it twice."""
         ensures match result:
             case Ok(_): true
             case Err(message): message != ""
@@ -469,8 +542,9 @@ public class Engine:
             for wanted in self.sizes.wanted_sizes.copy():
                 if 1 <= wanted and wanted <= count and count <= 65536:
                     blank = filler(count, wanted, 0, self.sizes)
-                    try self.begin(blank)
-                    try self.finish()
+                    for _ in range(2):
+                        try self.begin(blank)
+                        try self.finish()
         # The guesses are work of their own, so one shape of step is enough.
         if len(self.sizes.token_sizes) > 0 and len(self.sizes.wanted_sizes) > 0:
             count = self.sizes.token_sizes[0]
@@ -478,8 +552,9 @@ public class Engine:
             for drafts in self.sizes.draft_sizes.copy():
                 if 1 <= wanted and wanted <= count and count <= 65536 and 1 <= drafts and drafts <= 4096:
                     blank = filler(count, wanted, drafts, self.sizes)
-                    try self.begin(blank)
-                    try self.finish()
+                    for _ in range(2):
+                        try self.begin(blank)
+                        try self.finish()
         self.prepared = tensor.compiled_plans()
         return Result.Ok(None)
 
@@ -638,6 +713,7 @@ public def make_engine(
         running=list[Tensor[int64]](),
         wanted=list[int64](),
         guessed=list[int64](),
+        replay=Replay(),
         prepared=0,
     )
     try engine.prepare()
