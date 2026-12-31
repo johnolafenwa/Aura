@@ -39,8 +39,8 @@ in the iterator.
 
 The pass checks a module again when it moves a chain, and asks a check of the
 module as written for the types it needs. Ordinary programs take about the
-same time. A program made almost only of generators, about 250 lines with 30
-of them, took 0.25 s to check before.
+same time. A generated program of 254 lines, with 40 `yield` statements and a
+chain in most of its loops, takes 1.35 s to check, and took 0.34 s before.
 
 ## How it was tested
 
@@ -50,4 +50,5 @@ of them, took 0.25 s to check before.
 - 150 random generator programs ran on both compilers with 6 inputs each. No
   result differed. The generator covers chains, held chains, partial reads,
   tuples, lists, texts, traps and early exits.
+- 39 more were compiled and compared with the interpreter of the old compiler.
 - 12 programs with errors in generators give the same errors as before.
