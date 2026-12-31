@@ -15,8 +15,15 @@ python3 benchmarks/inference/compare.py report                  # Markdown table
 disk and a GPU with 48 GB of memory. A run that stops can start again and goes
 on from the rows it has.
 
-There are no results in this page yet. Aura's row needs a built engine. Give
-its command in `AURA_SERVER` and add `--engines vllm,llama,aura`.
+There are no results in this page yet.
+
+To add Aura, build its server and name the command that starts it. Z3 must be
+on `PATH` for the build. Without it, `aura build` keeps the checks that it could
+have proved, and each step becomes thousands of times slower.
+
+```sh
+AURA_SERVER="/path/to/inference serve" python3 benchmarks/inference/compare.py run --engines aura
+```
 
 ## What Is Compared
 
@@ -56,7 +63,7 @@ otherwise:
   and with larger batches, fewer CPU threads and sampling on the GPU. The report
   shows the better one for each measure and names it.
 - **No reuse.** Prompts do not repeat within a server, and prefix caches are
-  off in vLLM and llama.cpp.
+  off in every engine.
 - **Repeats.** Each server starts twice, and each cell runs twice in each
   start. The report shows the median, the lowest and the highest.
 - **Checked answers.** The report shows how far each engine's text agrees with

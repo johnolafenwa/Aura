@@ -24,6 +24,9 @@ then run Aura through the same workloads.
   with Qwen3-0.6B at 4 bits.
 - The EAGLE-3 draft model converts for llama.cpp, and that build answers with
   Qwen3-8B at 4 bits and the draft model.
+- All six cells of `compare.py` against Aura's server with its stand-in model.
+  At 128 requests the load generator took 21,800 tokens per second, far above
+  what the engines can give on this GPU.
 - Not run yet, because each needs the GPU: `setup_pod.sh`, vLLM, the CUDA
   build of llama.cpp, and the Nsight Systems recording.
 

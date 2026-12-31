@@ -74,8 +74,11 @@ def llama(root, model, bits, tuning, guess, slots):
 def aura(root, model, bits, slots):
     """Aura's server. AURA_SERVER replaces the program and its first arguments."""
     program = shlex.split(os.environ.get('AURA_SERVER', f'{root}/aura/inference serve'))
-    weights = f'{root}/models/{model}-hf' if bits == 16 else f'{root}/models/{model}-4bit.gguf'
-    return [*program, '--model', weights, '--port', str(PORT), '--max-requests', str(slots)]
+    weights = f'{root}/models/{model}-hf' if bits == 16 else f'{root}/models/{model}-{bits}bit.gguf'
+    # A page holds 16 tokens. These hold every request at its measured length.
+    pages = max(2048, slots * 1024 // 16)
+    return [*program, '--model', weights, '--name', 'bench', '--host', HOST, '--port', str(PORT),
+            '--max-requests', str(slots), '--context', '4096', '--pages', str(pages), '--no-share']
 
 
 def plan(root, engines):
@@ -160,7 +163,7 @@ def server(command, log, gpu=True, prefix=()):
             if time.perf_counter() - begin > START_TIMEOUT:
                 raise RunError(f'the server was not ready after {START_TIMEOUT} s, see {log}')
             time.sleep(0.02)
-        load.stream(ADDRESS, [9707, 11, 1879, 0], 1)
+        load.stream(ADDRESS, [40, 41, 42, 43], 1)
         yield time.perf_counter() - begin
     finally:
         stop(process)
