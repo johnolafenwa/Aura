@@ -28,7 +28,11 @@
 //! - one that is returned or leads to one that is, stored whole, captured,
 //!   or alive at a `try`, which leaves without an `EndLoan`;
 //! - one in a generator's body, which can stop for good at any `yield`;
-//! - a shared loan, since two of them may be of one entry.
+//! - a shared loan, unless its entry is a list of objects, whose elements
+//!   each read of a copy would copy again, and nothing the function names
+//!   while the loan lives may lead to the dict (see [`alone_in_scope`]): two
+//!   shared loans may be of one entry, and a second name of the dict would
+//!   find the entry empty.
 //!
 //! It runs on validated MIR: the emitter alone reads these lends.
 
@@ -36,6 +40,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::element_loans::{field_entry_loans, push_entry_loans};
 use super::inline_lends::Program;
+use super::nested_reads::{leaves_alone, names_of, only_reads, operation};
 use super::try_loans::loans_at_tries;
 use super::view_locals::returned_paths;
 use super::*;
@@ -94,12 +99,7 @@ fn rewrite(program: &Program<'_>, function: &MirFunction) -> Option<MirFunction>
             .blocks
             .iter()
             .flat_map(|block| &block.instructions)
-            .any(|instruction| {
-                matches!(
-                    instruction,
-                    Instruction::BeginElementLoan { mutable: true, .. }
-                )
-            })
+            .any(|instruction| matches!(instruction, Instruction::BeginElementLoan { .. }))
     };
     if !begins(function) || yields(function) {
         return None;
@@ -126,9 +126,87 @@ fn rewrite(program: &Program<'_>, function: &MirFunction) -> Option<MirFunction>
         }
     }
     let mut held = current?;
+    read_in_place(&mut held);
     held.local_types
         .sort_by(|left, right| left.name.cmp(&right.name));
     Some(held)
+}
+
+/// Gives each operation that reads a held collection the local itself. A
+/// read of the loan became a copy of the local, which counts a second holder
+/// of the collection and hides from the emitter which list an element is of,
+/// so `entries[i].expires` copied the whole object.
+fn read_in_place(function: &mut MirFunction) {
+    let mut mentions = HashMap::new();
+    for block in &function.blocks {
+        for name in block
+            .instructions
+            .iter()
+            .flat_map(names_of)
+            .chain(terminator_place_mentions(&block.terminator))
+        {
+            *mentions.entry(root(name).to_string()).or_insert(0) += 1;
+        }
+    }
+    for block in &mut function.blocks {
+        let instructions = &mut block.instructions;
+        let mut index = 0;
+        while index < instructions.len() {
+            if let Some((read, copy, place)) = read_copy(&instructions[index..], &mentions) {
+                let names = HashMap::from([(copy, place)]);
+                rename_instruction(&mut instructions[index + read], &names);
+                instructions.remove(index + read + 1);
+                instructions.drain(index..index + 2);
+            } else {
+                index += 1;
+            }
+        }
+    }
+}
+
+/// The copy of a held collection that `instructions` start with: where the
+/// one operation that reads it stands, the copy, and the held local. The
+/// copy is released right after, and nothing in between names the local.
+fn read_copy(
+    instructions: &[Instruction],
+    mentions: &HashMap<String, usize>,
+) -> Option<(usize, String, String)> {
+    let [Instruction::Retain { place }, Instruction::Assign {
+        target,
+        value: Rvalue::Use(Operand::Place(source)),
+    }, rest @ ..] = instructions
+    else {
+        return None;
+    };
+    if source != place || !is_entry_local(place) || place.contains('.') || target.contains('.') {
+        return None;
+    }
+    let at = rest.iter().position(|instruction| {
+        names_of(instruction)
+            .iter()
+            .any(|name| root(name) == target)
+    })?;
+    let read = operation(&rest[at])?;
+    // The assignment, the read, which names its receiver twice, and the
+    // release.
+    let named = names_of(&rest[at])
+        .iter()
+        .filter(|name| root(name) == target)
+        .count();
+    let released = matches!(
+        rest.get(at + 1),
+        Some(Instruction::Release { place }) if place == target
+    );
+    (read.receiver == target
+        && only_reads(read.op)
+        && read.stays_away_from(target)
+        && read.stays_away_from(place)
+        && released
+        && mentions.get(target.as_str()) == Some(&(named + 2))
+        && rest[..at]
+            .iter()
+            .all(|between| leaves_alone(between, place)))
+    .then(|| (at + 2, target.clone(), place.clone()))
 }
 
 /// Whether `function` is a generator's body.
@@ -157,6 +235,8 @@ struct Entry {
     loan: String,
     value: Type,
     projection: String,
+    /// Whether the loan may change the entry.
+    mutable: bool,
 }
 
 fn root(place: &str) -> &str {
@@ -167,7 +247,7 @@ fn is_collection(ty: &Type) -> bool {
     matches!(ty, Type::Named(name, _) if matches!(name.as_str(), "list" | "dict" | "set"))
 }
 
-/// The first mutable loan of a dict's entry in `function` worth holding.
+/// The first loan of a dict's entry in `function` worth holding.
 fn next_entry(
     program: &Program<'_>,
     function: &MirFunction,
@@ -193,7 +273,7 @@ fn next_entry(
             loan,
             source,
             projection,
-            mutable: true,
+            mutable,
             ..
         } = instruction
         else {
@@ -223,6 +303,13 @@ fn next_entry(
                     .field_type(value, projection)
                     .is_some_and(|ty| is_collection(&ty))
         };
+        if !(*mutable
+            || projection.is_empty()
+                && lists_objects(value)
+                && alone_in_scope(program, function, loan, source))
+        {
+            return None;
+        }
         // Scalar fields of an object are read and written where they lie.
         let only_scalars = fields.get(loan).is_some_and(|places| {
             places.iter().all(|place| {
@@ -239,8 +326,76 @@ fn next_entry(
             loan: loan.clone(),
             value: value.clone(),
             projection: projection.clone(),
+            mutable: *mutable,
         })
     })
+}
+
+/// Whether `ty` is a list whose elements a read of one copies.
+fn lists_objects(ty: &Type) -> bool {
+    matches!(ty, Type::Named(name, args) if name == "list"
+        && args.iter().all(|element| !is_scalar(element) && *element != Type::named("str")))
+}
+
+/// Whether nothing `function` names while the shared loan `loan` of an entry
+/// of the dict at `source` lives may lead to that dict: another parameter
+/// may name the same one, and so may what a call takes.
+fn alone_in_scope(program: &Program<'_>, function: &MirFunction, loan: &str, source: &str) -> bool {
+    let Some(dict) = program.place_type(function, source) else {
+        return false;
+    };
+    let apart = |name: &str| {
+        root(name) == loan
+            || (!name.contains('[')
+                && program
+                    .place_type(function, name)
+                    .is_some_and(|ty| !program.may_reach(&ty, &dict)))
+    };
+    let begins = function.blocks.iter().enumerate().find_map(|(at, block)| {
+        block
+            .instructions
+            .iter()
+            .position(|instruction| begun_loan(instruction) == Some(loan))
+            .map(|index| (at, index + 1))
+    });
+    let labels = function
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(at, block)| (block.label.as_str(), at))
+        .collect::<HashMap<_, _>>();
+    let mut work = begins.into_iter().collect::<Vec<_>>();
+    let mut seen = HashSet::new();
+    while let Some((at, start)) = work.pop() {
+        let block = &function.blocks[at];
+        let mut ended = false;
+        for instruction in &block.instructions[start..] {
+            if matches!(instruction, Instruction::EndLoan { loan: ended } if ended == loan) {
+                ended = true;
+                break;
+            }
+            if !names_of(instruction).into_iter().all(apart) {
+                return false;
+            }
+        }
+        if ended {
+            continue;
+        }
+        if !terminator_place_mentions(&block.terminator)
+            .into_iter()
+            .all(apart)
+        {
+            return false;
+        }
+        for next in direct_terminator_successors(&block.terminator) {
+            if let Some(&next) = labels.get(next) {
+                if seen.insert(next) {
+                    work.push((next, 0));
+                }
+            }
+        }
+    }
+    true
 }
 
 fn begun_loan(instruction: &Instruction) -> Option<&str> {
@@ -261,6 +416,7 @@ fn hold(function: &MirFunction, entry: Entry, local: &str) -> Option<MirFunction
         loan,
         value,
         projection,
+        mutable: changes,
     } = entry;
     let held = if projection.is_empty() {
         local.to_string()
@@ -294,14 +450,17 @@ fn hold(function: &MirFunction, entry: Entry, local: &str) -> Option<MirFunction
                 Instruction::BeginElementLoan {
                     loan: begun,
                     projection,
+                    mutable,
                     ..
                 } if *begun == loan => {
                     projection.clear();
+                    // The value moves out of its entry and back.
+                    *mutable = true;
                     block.instructions.push(instruction);
                     block.instructions.push(Instruction::Lend {
                         place: loan.clone(),
                         temp: local.to_string(),
-                        mutable: true,
+                        mutable: changes,
                     });
                     continue;
                 }
@@ -309,7 +468,7 @@ fn hold(function: &MirFunction, entry: Entry, local: &str) -> Option<MirFunction
                     block.instructions.push(Instruction::EndLend {
                         place: loan.clone(),
                         temp: local.to_string(),
-                        mutable: true,
+                        mutable: changes,
                     });
                     block.instructions.push(instruction);
                     continue;
@@ -594,11 +753,14 @@ fn rename_terminator(terminator: &mut Terminator, names: &HashMap<String, String
 impl FunctionCompiler<'_> {
     /// Lowers the `Lend` that moves an entry's value into a local of
     /// [`hold_entries`]: from the slot the loan's probe found, or, when it
-    /// found none it could follow, from the one the runtime walks to.
+    /// found none it could follow, from the one the runtime walks to. A
+    /// loan that only reads gets a copy there instead: another thread may
+    /// read the entry too.
     pub(super) fn open_entry(
         &mut self,
         loan: &str,
         local: &str,
+        mutable: bool,
     ) -> std::result::Result<(), String> {
         let ty = self.local_type(local)?;
         let local_var = self.local_vars(local)?[0];
@@ -630,7 +792,15 @@ impl FunctionCompiler<'_> {
             ));
         }
         let caller_owned = self.layout_scratch.clone();
-        let held = self.walk_to_entry(loan)?;
+        let held = if mutable {
+            self.walk_to_entry(loan)?
+        } else {
+            let copy = self.load_view_place(loan)?;
+            let copy = self.transfer_owned_opaque_value(&copy);
+            self.builder
+                .call(self.runtime[RuntimeFn::EntryHoldCopy], &[copy])
+                .results[0]
+        };
         self.builder.def_var(local_var, held);
         self.release_temporary_owned_since(&caller_owned);
         self.layout_scratch = caller_owned;

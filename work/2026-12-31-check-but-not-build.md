@@ -51,6 +51,77 @@ the generator in
 - Statements after a `match` or `if` whose arms all leave. The checker gives
   them no types, so the build no longer lowers them.
 
+## Found While Fixing Those
+
+- `cells[0] = value` and `counts["a"] += 1` on an optional collection proved
+  not `None`. The checker dropped the proof before it looked at the write. The
+  write is inside the payload, so the proof now stays, as the manual says.
+- `push(cells)` with such a list and a `mut` parameter. `aura run` ran it, and
+  the build refused it.
+- `names[1].starts_with("b") and longer(names) == 4`, and the same with a
+  conditional or `match` expression. The first operand's loan ends before the
+  branch when a call in it changes the list.
+- `shelf.items.len()` in `for box in mut shelf.boxes`, where `shelf` is itself
+  the element of a `mut` loop or a mutable view, and a second `mut` loop over
+  `shelf.items` there. The loan rules compared the collection the element came
+  from, so two fields of one element looked the same. They now compare paths
+  through the element.
+
+## Facts That Outlived a Call
+
+The checker kept a proof that a value is not `None` after a call in the same
+statement or loop had set it to `None`. `aura run` stopped at the use. A build
+mostly refused it, but after a method call, such as `h.p.n = h.clear()`, it
+built, and the program read or wrote the old value or crashed. The checker now
+ends the proof
+
+- for the target of an assignment whose value ends it,
+- for what follows an operand of `and` or `or` that ends it,
+- for every pass of a comprehension or a `while` condition that ends it, and of
+  a loop body that ends with a different proof about the same place.
+
+A test of a list element, such as `hs[0].p is not None`, was taken for a tuple
+position and proved the element. The manual says that an index proves nothing.
+
+## Reads Beside a Shared Loan
+
+`entries[i].name.len() + len(entries)`, where `match mut` holds `entries`. The
+loan of the element that the statement took itself kept its mutable parent from
+being read. In MIR a shared loan now lets its parent be read, and still stops a
+write.
+
+A view the program writes is another matter. ADR-0038 suspends a mutable view
+whole while a view taken from it is live, so `shelf.items.len()` through the
+mutable view `shelf` is refused beside `box`, a view of `shelf.boxes[1]`. The
+message advised the view the program already used. It now names `box` and says
+to take a view of each part.
+
+## The First Large Machine Learning Applications
+
+Eight reports. One, a narrowed field passed to a `mut` parameter, already
+worked. The others, with what they had in common:
+
+- **Names in an imported module.** Four faults, all from lowering an imported
+  module with something of the entry file. The type of a narrowed local kept
+  its short name. The prelude's `Result` methods were missing unless the entry
+  file used them too. A function passed to `group.start` was looked up in the
+  entry file first. A function of the entry file named `enumerate` or `zip`
+  hid the builtin one from every module, which nobody had reported.
+- **`value = change.value` inside `for change in edits`.** The build moved the
+  field out of an element the list keeps. It failed for every field that is
+  not a copy, and with `enumerate`, `zip` and unpacked pairs. The local now
+  shares the field, as it does for a parameter.
+- **A proved value used in a loop with a `match`.** Lowering emits an edge for
+  "no arm matched" even when the arms cover every variant. The ownership pass
+  leaves that edge out and the loan validator followed it, to a loop where the
+  value had been released. Both now leave it out.
+- **`total(sources[0].map[0:4])`.** The mapping's handle was read at the place
+  `sources.0.map`, which names a tuple position. The element is now lent for
+  the read, also from a dictionary.
+- **A local `metrics.au`.** The standard library wins over a local file with
+  the same name. That stays, and the error for a name the standard module
+  lacks now says that the file was not read.
+
 ## The Build That Did Not End
 
 LLVM inlines a function the compiler marked at every call, whatever its size,
@@ -68,13 +139,22 @@ in 14 seconds with a debug compiler.
   The build still holds all of `whole` there.
 - `take(parts[0].copy(), parts)` with two owned parameters is refused by the
   checker, which reserves `parts` for the whole call. Name the copy first.
-- `n[1].starts_with("b") and longer(n) == 4`, and the same with a conditional
-  expression on the right: the loan the first operand took is held until both
-  paths meet.
-- `NAMES[kind].len()` with an upper-case constant and a plain name as index is
-  read as a type (AU2001). `NAMES[kind + 0]` works.
-- `cells[0] = value` on an optional list proved not `None` is refused (AU2999).
-- `clone()` on a `Result` passes the checker and does not build.
+- `view mut s = shelf`, `view mut box = s.boxes[1]`, and then
+  `print(shelf.items)` once `s` is no longer used. The checker ends `s` at its
+  last use. The build keeps it for as long as `box`, which was taken from it.
+- `x = 1 if c else p`, where `p` is `int64 | None`. The checker gives `x` the
+  union type, and the build takes the type of the first arm. It works with the
+  type written on `x`.
+
+## Refused by a Rule of the Language
+
+- `NAMES[kind].len()` with an upper-case constant is AU2001. Brackets before a
+  `.` are type arguments when the name before them starts with an upper-case
+  letter (Grammar, "Explicit Specialization"). `NAMES[kind + 0]`, or naming the
+  element first, works.
+- `clone()` on a `Result` or any other enum is refused by the checker. Enums
+  have no `clone`. An earlier version of this note said that the checker
+  accepted it, which was wrong.
 
 ## Slow Builds of Nested Loops
 

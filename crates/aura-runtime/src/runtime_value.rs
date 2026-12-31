@@ -5199,8 +5199,9 @@ pub fn try_clone_array_containing_value(value: &Value) -> Result<Value> {
             ));
         }
         value if is_flat_clone(value) => return Ok(value.clone()),
-        // A function value shares its record and its environment.
-        Value::Function(_) => return Ok(value.clone()),
+        // A function value shares its record and its environment, and a
+        // `sync` handle the state it names.
+        Value::Function(_) | Value::Sync(_) => return Ok(value.clone()),
         // A variant that carries only leaves and shared collections, such
         // as `json.Value.Object(fields)`, copies its payload list and shares
         // the collections' storage.

@@ -350,6 +350,13 @@ fn an_open_entry_gets_its_value_back() {
             edit(held, 30);
             close_open_entries();
             assert_eq!(entry(map, 2), "30");
+            // A copy for a loan that only reads goes to no entry.
+            let copy = aura_direct_entry_hold_copy(boxed_value(int(7)));
+            aura_direct_entry_close(copy);
+            let copy = aura_direct_entry_hold_copy(boxed_value(int(8)));
+            close_open_entries();
+            aura_direct_release_value(copy);
+            assert_eq!(entry(map, 2), "30");
             aura_direct_release_value(held);
             aura_direct_release_value(map);
         }

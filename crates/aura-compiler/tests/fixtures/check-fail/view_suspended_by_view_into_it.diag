@@ -1,0 +1,8 @@
+error[AU3002]: cannot use view `whole` while `box`, taken from it, remains live
+ --> crates/aura-compiler/tests/fixtures/check-fail/view_suspended_by_view_into_it.au:14:17
+   |
+14 |     print(whole.items.len())
+   |                 ^
+  = related crates/aura-compiler/tests/fixtures/check-fail/view_suspended_by_view_into_it.au:13:5: `box` starts here
+  = related crates/aura-compiler/tests/fixtures/check-fail/view_suspended_by_view_into_it.au:15:5: last use of `box` keeps `whole` suspended
+  = help: use `whole` before `box` starts, or take a view of each part you need from `whole` and use those

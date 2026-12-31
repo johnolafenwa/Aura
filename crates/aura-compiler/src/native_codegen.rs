@@ -184,6 +184,7 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
         nested_reads::borrow_nested_reads(&mut module);
         inline_lends::lend_inline_objects(&mut module);
     }
+    lane_checks::check_lanes_once(&mut module);
     Ok(module)
 }
 
@@ -196,6 +197,8 @@ mod index_choices;
 
 #[path = "native_codegen_constant_reads.rs"]
 mod constant_reads;
+#[path = "native_codegen_lane_checks.rs"]
+mod lane_checks;
 #[path = "native_codegen_opened_elements.rs"]
 mod opened_elements;
 #[path = "native_codegen_peeled_loops.rs"]
@@ -1006,6 +1009,11 @@ fn bind_member_call_args(
     op: RuntimeOp,
     args: &[MirArg],
 ) -> std::result::Result<std::borrow::Cow<'_, [MirArg]>, String> {
+    // The marks of a lane test and of the accesses it covers name no
+    // parameter.
+    if lane_checks::is_marked(args) {
+        return Ok(std::borrow::Cow::Borrowed(args));
+    }
     match crate::mir::bind_runtime_op_args(op, args) {
         Ok(None) => Ok(std::borrow::Cow::Borrowed(args)),
         Ok(Some(bound)) => Ok(std::borrow::Cow::Owned(bound)),
@@ -3744,6 +3752,18 @@ impl<'a> NativeCodegen<'a> {
                             .is_none_or(|param| param.passing == MirReceiverKind::BorrowMut),
                     }
             },
+            |root| {
+                let passing = match root {
+                    "self" => function.receiver,
+                    _ => function
+                        .params
+                        .iter()
+                        .find(|param| param.name == root)
+                        .map(|param| param.passing),
+                };
+                !dev && !explicit_locals.loans.contains(root)
+                    && passing == Some(MirReceiverKind::Borrow)
+            },
             &list_snapshots::FieldListRules {
                 lend_temps: &field_lend_temps,
                 candidate: &|place, temp| {
@@ -4028,6 +4048,7 @@ impl<'a> NativeCodegen<'a> {
             element_field_reads: elements::field_lends_only_read(function, &field_lend_temps),
             element_field_copies: HashMap::new(),
             view_local_copies: HashMap::new(),
+            viewed_loan_copies: HashMap::new(),
             entry_field_loans: HashMap::new(),
             field_lend_temps,
             field_lends: HashMap::new(),
@@ -6042,6 +6063,8 @@ struct FunctionCompiler<'a> {
     /// The copy each view local holds, or null where it holds the viewed
     /// place's own box. See `view_locals`.
     view_local_copies: HashMap<String, Var>,
+    /// The same copies by the loan whose view local holds them.
+    viewed_loan_copies: HashMap<String, Var>,
     /// The place in a followed loan of a dict entry's instance each reborrow
     /// of a field in a box names. See `element_loans::entry_field`.
     entry_field_loans: HashMap<String, String>,
@@ -8521,8 +8544,12 @@ impl<'a> FunctionCompiler<'a> {
                     self.release_root(place)?;
                 }
             }
-            Instruction::Lend { place, temp, .. } if entry_boxes::is_entry_local(temp) => {
-                self.open_entry(place, temp)?;
+            Instruction::Lend {
+                place,
+                temp,
+                mutable,
+            } if entry_boxes::is_entry_local(temp) => {
+                self.open_entry(place, temp, *mutable)?;
             }
             Instruction::EndLend { temp, .. } if entry_boxes::is_entry_local(temp) => {
                 self.close_entry(temp)?;
@@ -8890,6 +8917,10 @@ impl<'a> FunctionCompiler<'a> {
                     let key = self.builder.use_var(variable);
                     self.release_opaque_handle(key);
                 }
+            }
+            Instruction::Assign { target, value } if lane_checks::tested_lane(value).is_some() => {
+                let access = lane_checks::tested_lane(value).expect("checked above");
+                self.compile_tested_lane(target, &access)?;
             }
             Instruction::Assign { target, value }
                 if row_loops::is_row_local(target) && row_loops::row_find(value).is_some() =>
@@ -11869,6 +11900,9 @@ impl<'a> FunctionCompiler<'a> {
             {
                 return self.compile_str_box_equality(op, left.values[0], Ok(right.values[0]));
             }
+            if is_comparison_op(op) && left.ty == str_ty && right.ty == str_ty {
+                return Ok(self.compile_str_box_order(op, left.values[0], right.values[0]));
+            }
             if is_comparison_op(op) {
                 // The result is a machine `bool`, so no box is built for it.
                 let (line, column) = self.span_values(span);
@@ -14669,7 +14703,10 @@ impl<'a> FunctionCompiler<'a> {
             {
                 self.take_lent_place(place)?
             }
-            (Operand::Place(place), callee) if self.reads_viewed_receiver(place, callee, args) => {
+            (Operand::Place(place), callee)
+                if self.reads_viewed_receiver(place, callee, args)
+                    || self.reads_field_receiver(place, callee, args) =>
+            {
                 let ty = self.type_of_place(place)?;
                 self.load_borrowed_field_argument(object, &ty)?
             }
@@ -14726,6 +14763,31 @@ impl<'a> FunctionCompiler<'a> {
             }
             _ => false,
         }
+    }
+
+    /// Whether a call of one known method only borrows its receiver `place`,
+    /// a field of a local's instance, and is passed nothing it could change
+    /// the instance through, so the field's box may be read where the
+    /// instance keeps it, as `slot.used` in `slot.used.add(1)`.
+    fn reads_field_receiver(&self, place: &str, callee: MemberCallee<'_>, args: &[MirArg]) -> bool {
+        let MemberCallee::Method {
+            dispatch: MethodDispatch::Static { function },
+            ..
+        } = callee
+        else {
+            return false;
+        };
+        let Some(kept) = self.borrowing.get(function) else {
+            return false;
+        };
+        let Some(expected) = self.function_param_types.get(function) else {
+            return false;
+        };
+        kept.receiver == Some(MirReceiverKind::Borrow)
+            && place.contains('.')
+            && matches!(self.type_of_place(place), Ok(DirectType::Opaque(_)))
+            && expected.len() == args.len() + 1
+            && self.leaves_field_arguments(args, &kept.params, &expected[1..])
     }
 
     /// Compiles a method call whose receiver is a followed loan of a box
@@ -17982,6 +18044,23 @@ impl<'a> FunctionCompiler<'a> {
 
         self.builder.switch_to_block(slow_block);
         self.builder.seal_block(slow_block);
+        let bits = self.emit_scalar_list_read_call(list, index, kind, line, column)?;
+        self.builder.jump(join_block, &[bits]);
+
+        self.builder.switch_to_block(join_block);
+        self.builder.seal_block(join_block);
+        Ok(self.builder.block_params(join_block)[0])
+    }
+
+    /// [`Self::emit_scalar_list_read`] by the runtime call alone.
+    fn emit_scalar_list_read_call(
+        &mut self,
+        list: Val,
+        index: Val,
+        kind: ScalarElement,
+        line: Val,
+        column: Val,
+    ) -> std::result::Result<Val, String> {
         let normalized = self.emit_vec_index_failure_guard(list, index, line, column)?;
         let kind = self
             .builder
@@ -17990,12 +18069,7 @@ impl<'a> FunctionCompiler<'a> {
             self.runtime[RuntimeFn::VecIndexScalar],
             &[list, normalized, kind],
         );
-        let bits = inst.results[0];
-        self.builder.jump(join_block, &[bits]);
-
-        self.builder.switch_to_block(join_block);
-        self.builder.seal_block(join_block);
-        Ok(self.builder.block_params(join_block)[0])
+        Ok(inst.results[0])
     }
 
     /// Lends element `index` of `list`, a list of handles: the element's
@@ -20623,15 +20697,31 @@ impl<'a> FunctionCompiler<'a> {
                 format!("direct backend has no cleanup registration for mutable place `{place}`")
             })?;
         let registration_id = self.builder.use_var(registration_variable);
+        // Outside its `with` block the place has no registration for a sink
+        // to publish to.
+        let sink = self.declare_word_var();
+        self.builder.def_var(sink, registration_id);
+        let make = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder.brif(registration_id, make, &[], done, &[]);
+        self.builder.switch_to_block(make);
+        self.builder.seal_block(make);
+        let caller_owned = self.layout_scratch.clone();
         let root = self.load_static_place(&cleanup_place)?;
         let root = self.ensure_opaque(root)?;
         let root = self.transfer_owned_opaque_value(&root);
         let (projection_ptr, projection_len) = self.string_constant(projection.as_bytes())?;
-        let sink = self.builder.call(
+        let made = self.builder.call(
             self.runtime[RuntimeFn::MutableSinkNew],
             &[registration_id, root, projection_ptr, projection_len],
         );
-        Ok(sink.results[0])
+        self.builder.def_var(sink, made.results[0]);
+        self.release_temporary_owned_since(&caller_owned);
+        self.layout_scratch = caller_owned;
+        self.builder.jump(done, &[]);
+        self.builder.switch_to_block(done);
+        self.builder.seal_block(done);
+        Ok(self.builder.use_var(sink))
     }
 
     fn mutable_sink_for_resolved_place(
@@ -20950,30 +21040,8 @@ impl<'a> FunctionCompiler<'a> {
             ));
         };
 
-        let loaded = self.load_place(place)?;
-        let boxed = self.ensure_opaque(loaded)?;
-        let count = self.builder.iconst(types::I64, 1);
-        let buffer = self
-            .builder
-            .call(self.runtime[RuntimeFn::ArgBufferNew], &[count]);
-        let buffer = buffer.results[0];
-        let zero = self.builder.iconst(types::I64, 0);
-        self.builder.call(
-            self.runtime[RuntimeFn::ArgBufferStore],
-            &[buffer, zero, boxed.values[0]],
-        );
-        if self.temporary_owns_opaque(&boxed) {
-            self.clear_temporary_opaque_owned(&boxed);
-            self.release_opaque_handle(boxed.values[0]);
-        }
-        let thunk_ptr = self.builder.func_addr(types::I64, thunk_ref);
-        let registration = self.builder.call(
-            self.runtime[RuntimeFn::RegisterCleanup],
-            &[thunk_ptr, buffer, count],
-        );
-        let registration_id = registration.results[0];
-        self.builder.def_var(registration_variable, registration_id);
-        Ok(())
+        let none = self.builder.iconst(types::I64, 0);
+        self.hold_cleanup_value(place, none, thunk_ref, registration_variable)
     }
 
     fn unregister_cleanup_for_place(&mut self, place: &str) -> std::result::Result<(), String> {
@@ -21016,31 +21084,43 @@ impl<'a> FunctionCompiler<'a> {
             ));
         };
 
+        // A place outside its `with` block has no registration to keep up
+        // to date.
+        let active = self.builder.use_var(active_variable);
+        let refresh_block = self.builder.create_block();
+        let done_block = self.builder.create_block();
+        self.builder
+            .brif(active, refresh_block, &[], done_block, &[]);
+        self.builder.switch_to_block(refresh_block);
+        self.builder.seal_block(refresh_block);
+        let registration_id = self.builder.use_var(registration_variable);
+        self.hold_cleanup_value(place, registration_id, thunk_ref, registration_variable)?;
+        self.builder.jump(done_block, &[]);
+        self.builder.switch_to_block(done_block);
+        self.builder.seal_block(done_block);
+        Ok(())
+    }
+
+    /// Makes the cleanup registration `id`, or a new one for 0, hold the
+    /// value `place` has now, and keeps its id in `registration`.
+    fn hold_cleanup_value(
+        &mut self,
+        place: &str,
+        id: Val,
+        thunk: FuncRef,
+        registration: Var,
+    ) -> std::result::Result<(), String> {
+        let caller_owned = self.layout_scratch.clone();
         let loaded = self.load_place(place)?;
         let boxed = self.ensure_opaque(loaded)?;
-        let count = self.builder.iconst(types::I64, 1);
-        let buffer = self
-            .builder
-            .call(self.runtime[RuntimeFn::ArgBufferNew], &[count]);
-        let buffer = buffer.results[0];
-        let zero = self.builder.iconst(types::I64, 0);
-        self.builder.call(
-            self.runtime[RuntimeFn::ArgBufferStore],
-            &[buffer, zero, boxed.values[0]],
+        let thunk_ptr = self.builder.func_addr(types::I64, thunk);
+        let held = self.builder.call(
+            self.runtime[RuntimeFn::HoldCleanupValue],
+            &[id, thunk_ptr, boxed.values[0]],
         );
-        if self.temporary_owns_opaque(&boxed) {
-            self.clear_temporary_opaque_owned(&boxed);
-            self.release_opaque_handle(boxed.values[0]);
-        }
-        let active = self.builder.use_var(active_variable);
-        let registration_id = self.builder.use_var(registration_variable);
-        let thunk_ptr = self.builder.func_addr(types::I64, thunk_ref);
-        let refreshed = self.builder.call(
-            self.runtime[RuntimeFn::RefreshCleanup],
-            &[active, registration_id, thunk_ptr, buffer, count],
-        );
-        let refreshed_id = refreshed.results[0];
-        self.builder.def_var(registration_variable, refreshed_id);
+        self.builder.def_var(registration, held.results[0]);
+        self.release_temporary_owned_since(&caller_owned);
+        self.layout_scratch = caller_owned;
         Ok(())
     }
 
@@ -22249,6 +22329,11 @@ impl<'a> FunctionCompiler<'a> {
                         });
                     }
                 }
+                if wide_numbers::signed(&object.ty).is_some() {
+                    let right = self.load_operand_for_target(&argument.value, &target)?;
+                    let right = self.coerce_value(right, &target)?;
+                    return self.wide_width_method(op, &object, &right);
+                }
                 let left = self.ensure_opaque(object)?;
                 let right = self.load_operand_as_opaque_direct(&argument.value, &target)?;
                 let mut words = vec![left.values[0], right.values[0]];
@@ -22505,7 +22590,7 @@ impl<'a> FunctionCompiler<'a> {
                         ty: DirectType::Scalar(int64),
                     });
                 }
-                ListOp::IndexScalar(_) | ListOp::IndexScalarUnchecked(_) => {
+                ListOp::Index | ListOp::IndexScalar(_) | ListOp::IndexScalarUnchecked(_) => {
                     self.publish_stack(stack, list)
                 }
                 _ => {}
@@ -22695,6 +22780,17 @@ impl<'a> FunctionCompiler<'a> {
             | ListOp::IndexScalar(_)
             | ListOp::IndexUnchecked
             | ListOp::IndexScalarUnchecked(_) => {
+                if let Some(test) = lane_checks::lane_test(mir_args) {
+                    let kind = ScalarElement::of(&element_ty)
+                        .ok_or_else(|| format!("a lane test of a list of `{element_ty}`"))?;
+                    let sink = receiver_place
+                        .and_then(|place| self.mutable_param_indices.get(place))
+                        .copied();
+                    let holds = self.emit_lane_test(list, &test, kind, sink)?;
+                    let zero = self.builder.iconst(types::I64, 0);
+                    let word = self.builder.uextend(types::I64, holds);
+                    return Ok(self.boolean_from_icmp(IntCC::NotEqual, word, zero));
+                }
                 let index = self.load_word(args[0], int64, false)?;
                 let line = self.load_word(args[1], int32, false)?;
                 let column = self.load_word(args[2], int32, false)?;
@@ -22718,8 +22814,11 @@ impl<'a> FunctionCompiler<'a> {
                     };
                 if let ListOp::IndexScalar(kind) | ListOp::IndexScalarUnchecked(kind) = op {
                     // A scalar element comes back as raw bits, with no box.
-                    let bits =
-                        self.emit_scalar_list_read(list, index, kind, proven, line, column)?;
+                    let bits = if lane_checks::is_missed(mir_args) {
+                        self.emit_scalar_list_read_call(list, index, kind, line, column)?
+                    } else {
+                        self.emit_scalar_list_read(list, index, kind, proven, line, column)?
+                    };
                     let value = if kind.is_float() {
                         self.builder.bitcast(types::F64, bits)
                     } else {
@@ -22811,7 +22910,11 @@ impl<'a> FunctionCompiler<'a> {
                 let mut words = vec![list, index, bits, line, column];
                 self.push_runtime_call_words(call, &mut words);
                 let proven = crate::mir::checks::is_proved_store(mir_args);
-                self.emit_scalar_list_write(list, index, bits, kind, proven, function, &words);
+                if lane_checks::is_missed(mir_args) {
+                    self.builder.call(function, &words);
+                } else {
+                    self.emit_scalar_list_write(list, index, bits, kind, proven, function, &words);
+                }
                 self.store_receiver_back(receiver_place, &object)?;
                 Ok(unit_value(&mut *self.builder))
             }
@@ -22917,6 +23020,14 @@ impl<'a> FunctionCompiler<'a> {
                 }
                 self.store_receiver_back(receiver_place, &object)?;
                 Ok(unit_value(&mut *self.builder))
+            }
+            ListOp::FieldOrder => {
+                let fields = self.load_operand(&args[0].value)?;
+                let fields = self.ensure_opaque(fields)?.values[0];
+                let reverse = self.load_word(args[1], ScalarKind::Bool, false)?;
+                let results = self.runtime_call_results(function, &[list, fields, reverse]);
+                let order = Type::Named("list".to_string(), vec![Type::named("int64")]);
+                Ok(self.owned_opaque_result(results, order))
             }
             ListOp::Reserve => {
                 self.compile_collection_reserve(call, &object, receiver_place, args[0])

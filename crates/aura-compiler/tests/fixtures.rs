@@ -4,9 +4,9 @@ use std::thread;
 
 use aura_compiler::mir::Instruction;
 use aura_compiler::{
-    check_path, check_source, emit_host_native_debug_objects_with_metadata, lower_path_to_mir,
-    lower_path_to_mir_with_source_locations, lower_path_with_source_to_mir_with_source_locations,
-    parse_source, run_path, MirModule,
+    check_path, check_path_for_errors, check_source, emit_host_native_debug_objects_with_metadata,
+    lower_path_to_mir, lower_path_to_mir_with_source_locations,
+    lower_path_with_source_to_mir_with_source_locations, parse_source, run_path, MirModule,
 };
 
 #[test]
@@ -69,6 +69,25 @@ fn check_fail_fixtures_match_expected_diagnostics() {
             "unexpected diagnostic for {}",
             fixture.display()
         );
+    }
+}
+
+/// `aura check` leaves out the loop forms a build needs. What it accepts and
+/// the first error it reports are those of a build.
+#[test]
+fn a_check_for_errors_agrees_with_a_check_for_a_build() {
+    for category in ["check-path-pass", "run-pass"] {
+        for fixture in fixture_files(category) {
+            check_path_for_errors(&fixture, None)
+                .unwrap_or_else(|error| panic!("{} should check: {error}", fixture.display()));
+        }
+    }
+    for category in ["check-fail", "check-path-fail"] {
+        for fixture in fixture_files(category) {
+            let built = check_path(&fixture).map(|_| ());
+            let checked = check_path_for_errors(&fixture, None);
+            assert_eq!(built, checked, "{}", fixture.display());
+        }
     }
 }
 

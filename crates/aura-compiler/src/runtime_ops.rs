@@ -916,6 +916,10 @@ pub const SORT_BY_KEYS_MEMBER: &str = "__sort_by_keys";
 /// implementation.
 pub const PERMUTE_MEMBER: &str = "__permute";
 
+/// The private read that finds the order of class instances by their
+/// fields, when the compiler wrote the class's `Ord` implementation.
+pub const FIELD_ORDER_MEMBER: &str = "__field_order";
+
 /// Whether `field` is one of the private sort members, which reorder the
 /// list they are called on.
 pub(crate) fn is_list_sort_member(field: &str) -> bool {
@@ -1150,6 +1154,10 @@ const SORT_BY_KEYS_PARAMS: &[CallableParam<'static>] = &[
     CallableParam::required("keys"),
     CallableParam::required("reverse"),
 ];
+const FIELD_ORDER_PARAMS: &[CallableParam<'static>] = &[
+    CallableParam::required("fields"),
+    CallableParam::required("reverse"),
+];
 const PERMUTE_PARAMS: &[CallableParam<'static>] = &[CallableParam::required("order")];
 
 /// A call to `function` with no immediate or span words.
@@ -1238,6 +1246,10 @@ pub enum ListOp {
     SortByKeys,
     /// `__permute(order)`: moves the element at `order[k]` to position `k`.
     Permute,
+    /// `__field_order(fields, reverse)`: the positions of class instances
+    /// in the stable order of the fields the `str` lists, or an empty list
+    /// when the runtime cannot read them.
+    FieldOrder,
 }
 
 impl ListOp {
@@ -1312,6 +1324,7 @@ impl ListOp {
         ListOp::Sort,
         ListOp::SortByKeys,
         ListOp::Permute,
+        ListOp::FieldOrder,
     ];
 
     const fn builtin_member(self) -> Option<BuiltinMember> {
@@ -1345,7 +1358,8 @@ impl ListOp {
             | ListOp::TakeIndexOption
             | ListOp::Sort
             | ListOp::SortByKeys
-            | ListOp::Permute => return None,
+            | ListOp::Permute
+            | ListOp::FieldOrder => return None,
         })
     }
 
@@ -1386,6 +1400,7 @@ impl ListOp {
             ListOp::Sort => SORT_MEMBER,
             ListOp::SortByKeys => SORT_BY_KEYS_MEMBER,
             ListOp::Permute => PERMUTE_MEMBER,
+            ListOp::FieldOrder => FIELD_ORDER_MEMBER,
             _ => return None,
         })
     }
@@ -1401,6 +1416,7 @@ impl ListOp {
             SORT_MEMBER => ListOp::Sort,
             SORT_BY_KEYS_MEMBER => ListOp::SortByKeys,
             PERMUTE_MEMBER => ListOp::Permute,
+            FIELD_ORDER_MEMBER => ListOp::FieldOrder,
             _ => return None,
         })
     }
@@ -1418,6 +1434,7 @@ impl ListOp {
             ListOp::Sort => SORT_PARAMS,
             ListOp::SortByKeys => SORT_BY_KEYS_PARAMS,
             ListOp::Permute => PERMUTE_PARAMS,
+            ListOp::FieldOrder => FIELD_ORDER_PARAMS,
             _ => return None,
         })
     }
@@ -1505,6 +1522,7 @@ impl ListOp {
             ListOp::Sort => helper(RuntimeFn::VecSortInPlace),
             ListOp::SortByKeys => helper(RuntimeFn::VecSortByKeysInPlace),
             ListOp::Permute => helper(RuntimeFn::VecPermuteInPlace),
+            ListOp::FieldOrder => helper(RuntimeFn::VecFieldOrder),
         }
     }
 
@@ -1538,6 +1556,7 @@ impl ListOp {
                 lookup_type(element.unwrap_or_else(|| Type::named("Unknown")))
             }
             ListOp::Slice | ListOp::SliceStep => receiver?.clone(),
+            ListOp::FieldOrder => Type::Named("list".to_string(), vec![Type::named("int64")]),
         })
     }
 }
@@ -3500,7 +3519,8 @@ impl RuntimeOp {
                 | ListOp::TakeIndexOption
                 | ListOp::Sort
                 | ListOp::SortByKeys
-                | ListOp::Permute,
+                | ListOp::Permute
+                | ListOp::FieldOrder,
             ) => private(&[]),
             RuntimeOp::List(_) => member(),
             RuntimeOp::Dict(DictOp::SetIndex) => private(&[0, 1]),

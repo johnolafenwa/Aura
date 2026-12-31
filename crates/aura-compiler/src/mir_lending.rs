@@ -204,6 +204,7 @@ fn only_reads(op: &RuntimeOp) -> bool {
                 | ListOp::IndexOption
                 | ListOp::Slice
                 | ListOp::SliceStep
+                | ListOp::FieldOrder
         ) | RuntimeOp::Set(SetOp::IndexOption)
     )
 }

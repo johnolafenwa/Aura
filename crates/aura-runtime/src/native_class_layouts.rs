@@ -332,6 +332,44 @@ impl ClassLayout {
         }))
     }
 
+    /// Where the field `path` reaches lies, through classes held inline.
+    /// `None` when a step of the path lies in a box of its own.
+    pub fn order_field(&self, path: &[&str]) -> Option<OrderField> {
+        self.path(path)
+            .map(|(offset, layout)| OrderField(Place { offset, layout }))
+    }
+
+    /// The value in the box that `field` holds in the block at `ptr`, or
+    /// `None` when the field holds no box or is moved out.
+    ///
+    /// # Safety
+    ///
+    /// `field` is a field of this layout, and `ptr` holds the bytes of a
+    /// live block, which stay as they are while the result is used.
+    pub unsafe fn order_box<'a>(&self, ptr: *const u8, field: OrderField) -> Option<&'a Value> {
+        let OrderField(place) = field;
+        if !self.is_box(place.layout) {
+            return None;
+        }
+        // SAFETY: the caller's contract; the slot holds a box pointer.
+        unsafe { field_box_ref(ptr.add(place.offset)) }
+            .as_ref()
+            .map(ElementBox::value)
+    }
+
+    /// The scalar that `field` holds in the block at `ptr`, or `None` when
+    /// it holds another kind of value.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::order_box`].
+    pub unsafe fn order_scalar(&self, ptr: *const u8, field: OrderField) -> Option<Value> {
+        let OrderField(place) = field;
+        matches!(self.table().get(place.layout).kind, LayoutKind::Scalar(_))
+            // SAFETY: the caller's contract; the place holds a scalar.
+            .then(|| unsafe { self.read_inline(place.layout, ptr.add(place.offset)) })
+    }
+
     /// A copy of the value of `id` at `src`. An instance of a class held
     /// inline comes in its own layout when the class has one.
     ///
@@ -700,6 +738,11 @@ pub struct TypedFields {
 // instance's access (see the module documentation).
 unsafe impl Send for TypedFields {}
 unsafe impl Sync for TypedFields {}
+
+/// Where a field that takes part in an order lies (see
+/// [`ClassLayout::order_field`]).
+#[derive(Clone, Copy)]
+pub struct OrderField(Place);
 
 /// A place in the block: a field, or a field of a class or tuple held
 /// inline in one, at its offset.

@@ -252,7 +252,12 @@ pub(crate) fn collect(
     if poisoned.is_empty() {
         // Use the normal checker for valid modules, including optimized
         // iterator forms. Revisit only modules that need recovery.
-        match super::check_with_profile(module.clone(), context.clone(), freestanding) {
+        match super::check_with_profile(
+            module.clone(),
+            context.clone(),
+            freestanding,
+            super::CheckedFor::Errors,
+        ) {
             Ok(program) => return Ok(program),
             Err(error)
                 if module.asm_span.is_some()
@@ -274,8 +279,12 @@ pub(crate) fn collect(
             failed_locals: failed_locals.clone(),
             ..Default::default()
         });
-        let result =
-            super::program::check_pipeline(module.clone(), context.clone(), Some(&recovery));
+        let result = super::program::check_pipeline(
+            module.clone(),
+            context.clone(),
+            Some(&recovery),
+            super::CheckedFor::Errors,
+        );
         let mut found = recovery.errors.take();
         found.retain(|diagnostic| !rejected_impls.contains(&diagnostic.message));
         poisoned = recovery.poisoned.clone();

@@ -2,7 +2,7 @@ use crate::mir::Instruction;
 
 /// The instructions of `name` in `source`, as the emitter gets them.
 pub(in super::super) fn emitted(source: &str, name: &str) -> Vec<Instruction> {
-    let module = crate::lower_source_to_mir(source).expect("the program should lower");
+    let module = crate::mir::lower_source_keeping_calls(source).expect("the program should lower");
     let module = super::super::validated_for_emission(&module).expect("the module should validate");
     module
         .functions
@@ -238,4 +238,25 @@ fn a_row_of_an_array_is_written_where_the_array_lies() {
         run("all: mut list[Array[float64]]", "all[1][7, :] += row").len(),
         1
     );
+}
+
+#[test]
+fn a_view_of_a_field_that_may_change_it_reads_it_where_it_lies() {
+    let source = format!(
+        "{CLASSES}
+def total(contact: mut Contact) -> int64:
+    view mut rows = contact.rows
+    mut total = 0
+    for i in range(len(rows)):
+        total += len(rows[i].marks)
+    rows.pop()
+    return total
+
+def main():
+    pass
+"
+    );
+    let lends = lends(&source, "total");
+    assert_eq!(copies(&source, "total"), 0, "{lends:?}");
+    assert!(lends.contains(&"contact.rows".to_string()), "{lends:?}");
 }

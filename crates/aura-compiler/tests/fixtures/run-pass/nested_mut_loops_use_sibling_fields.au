@@ -1,0 +1,81 @@
+# A `mut` loop over one field of an element leaves the element's other fields
+# free, however the element itself is held.
+
+
+class Cell:
+    n: int64
+
+
+class Row:
+    cells: list[Cell]
+    widths: list[int64]
+
+
+class Table:
+    rows: list[Row]
+    names: list[str]
+    limits: dict[str, int64]
+    count: int64
+
+
+def move_from(into: mut Cell, source: mut int64):
+    into.n += source
+    source = 0
+
+
+def read_beside(tables: mut list[Table]):
+    for table in mut tables:
+        for row in mut table.rows:
+            for cell in mut row.cells:
+                cell.n += table.names.len() + row.widths.len() + table.limits["a"]
+
+
+def write_beside(tables: mut list[Table]):
+    for table in mut tables:
+        for row in mut table.rows:
+            for cell in mut row.cells:
+                table.count += cell.n
+                table.names.append(f"n{cell.n}")
+                table.limits["a"] += 1
+                row.widths.append(cell.n)
+
+
+def loop_beside(tables: mut list[Table]):
+    for table in mut tables:
+        for row in mut table.rows:
+            for cell in mut row.cells:
+                for width in row.widths:
+                    cell.n += width
+                for width in mut row.widths:
+                    move_from(cell, width)
+                    width += 1
+
+
+def loop_in_entry(tables: mut dict[str, Table]):
+    view mut table = tables["t"]
+    for row in mut table.rows:
+        for cell in mut row.cells:
+            cell.n += table.names.len()
+            table.names.append("e")
+
+
+def table() -> Table:
+    return Table(
+        rows=[Row(cells=[Cell(n=1), Cell(n=2)], widths=[3]), Row(cells=[Cell(n=4)], widths=[])],
+        names=["a"],
+        limits={"a": 10},
+        count=0,
+    )
+
+
+def main():
+    mut tables = [table(), table()]
+    read_beside(tables)
+    print(tables[0].rows)
+    write_beside(tables)
+    print(tables[1])
+    loop_beside(tables)
+    print(tables[1].rows)
+    mut named = {"t": table()}
+    loop_in_entry(named)
+    print(named["t"])

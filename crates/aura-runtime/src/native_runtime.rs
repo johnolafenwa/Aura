@@ -167,8 +167,8 @@ pub use typed_layout::{
 
 use class_layouts::{celled_class_layout, registered_class_layout};
 pub use class_layouts::{
-    register_class_layout, ClassLayout, ClassLayoutCell, TypedFields, FIRST_CLASS_ACCESS,
-    FIRST_INSTANCE_LIST_ACCESS,
+    register_class_layout, ClassLayout, ClassLayoutCell, OrderField, TypedFields,
+    FIRST_CLASS_ACCESS, FIRST_INSTANCE_LIST_ACCESS,
 };
 pub use element_boxes::{ElementBox, ElementMut};
 use enum_layouts::{celled_enum_layout, registered_enum_layout};
@@ -14003,6 +14003,34 @@ pub extern "C-unwind" fn aura_direct_vec_key_order(
     })
 }
 
+/// The positions of the class instances in `vec` in the stable order of the
+/// fields the `str` in `spec` lists (see [`crate::list_field_sort`]). The
+/// list is empty when the caller has to sort the instances another way.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_field_order(
+    vec: *mut OpaqueValue,
+    spec: *mut OpaqueValue,
+    reverse: i64,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        // The `str` is a box of its own, so reading it first cannot block
+        // the read of the list.
+        // SAFETY: generated code passes a live box of its thread.
+        let spec = unsafe { value_ref(spec) };
+        let Value::String(spec) = &spec else {
+            runtime_error("the fields of a sort must be a `str`");
+        };
+        let order = with_vector(vec, |list| {
+            crate::list_field_sort::field_order(&list.elements, spec, reverse != 0)
+        });
+        boxed_value(Value::Vec(VecValue {
+            element_type: SharedType::named("int64"),
+            elements: ListElements::Int64(order.unwrap_or_default().into()),
+            str_view: Default::default(),
+        }))
+    })
+}
+
 /// Ends a sort through a user `Ord` implementation: moves the element at
 /// `order[k]` to position `k`.
 #[cfg_attr(not(coverage), no_mangle)]
@@ -19633,12 +19661,18 @@ fn promote_element_path(
 /// misses for another reason, such as one of a list of strings, costs no
 /// edit.
 /// Whether an element a missed loan reads gains from a box of its own:
-/// a collection, an instance, or an enum value, which a read copies whole.
+/// a collection, an array, an instance, or an enum value, which a read copies
+/// whole.
 /// A string keeps its copying read, which its list view makes cheap.
 fn lends_element(value: &Value) -> bool {
     matches!(
         value,
-        Value::Vec(_) | Value::Instance(_) | Value::EnumVariant(_) | Value::Map(_) | Value::Set(_)
+        Value::Vec(_)
+            | Value::Instance(_)
+            | Value::EnumVariant(_)
+            | Value::Map(_)
+            | Value::Set(_)
+            | Value::Array(_)
     )
 }
 
@@ -20123,6 +20157,30 @@ unsafe fn open_entry(slot: *mut Value) -> *mut OpaqueValue {
     held
 }
 
+/// Takes `copy`, a copy of an entry's value, for a loan that reads an entry
+/// [`aura_direct_entry_open`] must leave in place, since another thread may
+/// read it too. [`aura_direct_entry_close`] frees it.
+///
+/// # Safety
+///
+/// `copy` is a box the caller gives its one reference to.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_entry_hold_copy(
+    copy: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        if let Some(stack) = current_direct_frame_stack() {
+            // SAFETY: the stack belongs to the running task.
+            unsafe {
+                (*stack.as_ptr())
+                    .owned_values
+                    .open_entry(copy, std::ptr::null_mut())
+            };
+        }
+        copy
+    })
+}
+
 /// Moves the value of the box `held`, which [`aura_direct_entry_open`]
 /// made, back into its entry, and frees the box.
 ///
@@ -20142,7 +20200,10 @@ pub unsafe extern "C-unwind" fn aura_direct_entry_close(held: *mut OpaqueValue) 
         };
         // SAFETY: the caller's contract. The entry holds `Unit`, so the
         // write drops nothing.
-        unsafe { slot.write(consume_owned_value(held)) };
+        let value = unsafe { consume_owned_value(held) };
+        if !slot.is_null() {
+            unsafe { slot.write(value) };
+        }
     })
 }
 
@@ -20159,7 +20220,9 @@ fn close_open_entries() {
     // loan, which the failure skipped, lets the dict change.
     unsafe {
         while let Some((held, slot)) = (*stack.as_ptr()).owned_values.close_last_entry() {
-            slot.write(take_owned_contents(held));
+            if !slot.is_null() {
+                slot.write(take_owned_contents(held));
+            }
         }
     }
 }
@@ -25963,25 +26026,14 @@ pub extern "C-unwind" fn aura_direct_mutable_sink_release(sink_id: i64) {
     })
 }
 
-#[cfg_attr(not(coverage), no_mangle)]
-pub extern "C-unwind" fn aura_direct_register_cleanup(
-    thunk_ptr: i64,
-    args: *mut i64,
-    arg_count: i64,
-) -> i64 {
-    task_runtime_boundary(|| {
-        let arg_count = match usize::try_from(arg_count) {
-            Ok(arg_count) => arg_count,
-            Err(_) => runtime_error("invalid cleanup arg count"),
-        };
-        if thunk_ptr == 0 {
-            unsafe {
-                release_direct_cleanup_args(args, arg_count);
-            }
-            runtime_error("invalid cleanup thunk pointer");
-        }
-        push_direct_cleanup_registration(thunk_ptr, args, arg_count)
-    })
+/// Registers `thunk_ptr` to run on `args` when the task ends early.
+#[cfg(test)]
+fn aura_direct_register_cleanup(thunk_ptr: i64, args: *mut i64, arg_count: i64) -> i64 {
+    push_direct_cleanup_registration(
+        thunk_ptr,
+        args,
+        usize::try_from(arg_count).expect("an argument count"),
+    )
 }
 
 #[cfg_attr(not(coverage), no_mangle)]
@@ -25991,41 +26043,31 @@ pub extern "C-unwind" fn aura_direct_unregister_cleanup(id: i64) {
     })
 }
 
+/// Makes the cleanup registration `id` hold `value`, the value its `with`
+/// place has now, or registers `thunk_ptr` with `value` when no
+/// registration has that id, as for 0. Returns the registration's id. The
+/// registration takes a reference of its own.
 #[cfg_attr(not(coverage), no_mangle)]
-pub extern "C-unwind" fn aura_direct_refresh_cleanup(
-    active: i64,
+pub extern "C-unwind" fn aura_direct_hold_cleanup_value(
     id: i64,
     thunk_ptr: i64,
-    args: *mut i64,
-    arg_count: i64,
+    value: *mut OpaqueValue,
 ) -> i64 {
     task_runtime_boundary(|| {
-        let arg_count = match usize::try_from(arg_count) {
-            Ok(arg_count) => arg_count,
-            Err(_) => runtime_error("invalid cleanup arg count"),
-        };
-        if active == 0 {
-            drop(take_direct_cleanup_registration(id));
-            unsafe {
-                release_direct_cleanup_args(args, arg_count);
-            }
-            return 0;
-        }
         if thunk_ptr == 0 {
-            unsafe {
-                release_direct_cleanup_args(args, arg_count);
-            }
-            drop(take_direct_cleanup_registration(id));
             runtime_error("invalid cleanup thunk pointer");
         }
-        match replace_direct_cleanup_registration_args(id, thunk_ptr, args, arg_count) {
+        // SAFETY: generated code passes a live box, whose reference count
+        // covers the registration from here on.
+        unsafe { retain_untracked_value(value) };
+        let args = Box::leak(Box::new([value as i64])).as_mut_ptr();
+        match replace_direct_cleanup_registration_args(id, thunk_ptr, args, 1) {
             Some((previous_args, previous_count)) => {
-                unsafe {
-                    release_direct_cleanup_args(previous_args, previous_count);
-                }
+                // SAFETY: the registration gave these arguments up.
+                unsafe { release_direct_cleanup_args(previous_args, previous_count) };
                 id
             }
-            None => push_direct_cleanup_registration(thunk_ptr, args, arg_count),
+            None => push_direct_cleanup_registration(thunk_ptr, args, 1),
         }
     })
 }

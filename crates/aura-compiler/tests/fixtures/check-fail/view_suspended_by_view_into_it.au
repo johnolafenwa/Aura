@@ -1,0 +1,15 @@
+class Box:
+    weight: int64
+
+
+class Shelf:
+    boxes: list[Box]
+    items: list[int64]
+
+
+def main():
+    mut shelf = Shelf(boxes=[Box(weight=1)], items=[4])
+    view mut whole = shelf
+    view mut box = whole.boxes[0]
+    print(whole.items.len())
+    box.weight = 2
