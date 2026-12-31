@@ -1711,16 +1711,17 @@ impl<'a> FunctionChecker<'a> {
         let mut capture_uses = Vec::new();
         self.collect_closure_body_uses(locals, body, &bound, &mut seen, &mut capture_uses);
 
-        // An imported module is a namespace, not a value: a lambda names it
-        // without capturing it.
-        let is_module = |name: &str| {
-            locals
-                .get(name)
-                .is_some_and(|binding| matches!(binding.ty, Type::Module(_)))
+        // An imported module is a namespace, not a value, and a module's
+        // constants belong to the module: a lambda names either without
+        // capturing it, as a function does.
+        let is_module_item = |name: &str| {
+            locals.get(name).is_some_and(|binding| {
+                matches!(binding.ty, Type::Module(_)) || binding.is_module_binding(name)
+            })
         };
         let used_outer = capture_uses
             .iter()
-            .filter(|(name, _)| locals.contains_key(name) && !is_module(name))
+            .filter(|(name, _)| locals.contains_key(name) && !is_module_item(name))
             .map(|(name, _)| name.clone())
             .collect::<BTreeSet<_>>();
         let explicit_modes = explicit_captures.map(|listed| {
@@ -1764,7 +1765,7 @@ impl<'a> FunctionChecker<'a> {
         let mut mutable_capture_places = Vec::new();
         let mut lambda_locals = HashMap::new();
         for (name, _) in &capture_uses {
-            if is_module(name) {
+            if is_module_item(name) {
                 lambda_locals.insert(name.clone(), locals[name].clone());
             }
         }
@@ -1777,7 +1778,7 @@ impl<'a> FunctionChecker<'a> {
             })
             .unwrap_or(capture_uses);
         for (name, capture_span) in capture_sequence {
-            let Some(binding) = locals.get(&name).filter(|_| !is_module(&name)) else {
+            let Some(binding) = locals.get(&name).filter(|_| !is_module_item(&name)) else {
                 continue;
             };
             if binding.local_function == Some(super::LocalFunctionBinding::RecursiveCall) {
