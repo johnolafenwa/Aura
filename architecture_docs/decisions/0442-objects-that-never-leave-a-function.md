@@ -31,7 +31,35 @@ need the releases the object's drop makes, at the same points.
 - **The cost is high.** The pass is an estimated 600 to 900 lines, changes who
   owns what, and needs every fixture and the memory checks.
 - Making and freeing an object more cheaply would help every program that makes
-  many, so that is looked at first.
+  many. That was measured first, and is set aside as well (below).
+
+## What one object costs
+
+One object with an `int64`, a `float64` and a third field, made, read and freed,
+against a boxed Rust struct. Times are the best of three runs of 3 million
+objects on a 4-CPU cloud machine; instructions were counted with callgrind.
+
+| Third field | Rust | Aura | Time |
+| --- | --- | --- | --- |
+| none that needs memory | 9.5 ns, 172 instructions | 0.4 ns, 8 instructions | not allocated at all |
+| `str` from a literal | 19 ns, 334 | 31 ns, 598 | 1.6x |
+| `list[int64]` of two | 18 ns, 340 | 32 ns, 860 | 1.8x |
+
+Of the 598 for text, `aura_direct_instance_new_typed_boxes` takes 189, the
+generated code 70 and the release 53. Freeing the fields and the block takes
+about 175, and setting up the field list and the text about 80. The list adds
+about 260: 102 to make it, and most of the rest to enter it in the task's list
+of owned values and take it out again.
+
+Three cuts were seen, and none was built:
+
+- build the object in its block, not through copies;
+- free the fields directly when all are numbers or text;
+- put a new list straight into its field, without entering it as an owned value.
+
+Together they might bring 598 to about 400 and 860 to about 600, or 5 to 10 ns
+an object. That is an estimate. It is little for a change to the code that decides
+when memory is freed, so count the programs that spend real time here first.
 
 ## Consequences
 
