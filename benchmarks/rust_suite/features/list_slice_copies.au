@@ -1,0 +1,29 @@
+# Passes short slices of a list to a function.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+def score(window: list[int64]) -> int64:
+    mut best = 0
+    mut run = 0
+    for value in window:
+        run = max(run + value, 0)
+        best = max(best, run)
+    return best
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 23
+    mut values: list[int64] = []
+    for _ in range(n + 16):
+        seed = step(seed)
+        values.append(seed % 201 - 100)
+    mut total = 0
+    for i in range(n):
+        total += score(values[i:i + 16])
+    print(f"list_slice_copies n={n} total={total}")

@@ -1,0 +1,51 @@
+# Finds the middle of a moving window with an ordered set.
+import sys
+from collections import SortedSet
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+copy class Entry:
+    value: int64
+    at: int64
+
+
+impl Ord[Entry] for Entry:
+    def lt(self, other: Entry) -> bool:
+        return self.value < other.value or self.value == other.value and self.at < other.at
+
+    def le(self, other: Entry) -> bool:
+        return self.value < other.value or self.value == other.value and self.at <= other.at
+
+    def gt(self, other: Entry) -> bool:
+        return self.value > other.value or self.value == other.value and self.at > other.at
+
+    def ge(self, other: Entry) -> bool:
+        return self.value > other.value or self.value == other.value and self.at >= other.at
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 19
+    values: list[int64] = [i * 7919 % 10007 for i in range(n)]
+    mut window = SortedSet[Entry]()
+    mut total = 0
+    for i in range(n):
+        window.add(Entry(value=values[i], at=i))
+        if i >= 40:
+            _ = window.remove(Entry(value=values[i - 40], at=i - 40))
+        match window.ceiling(Entry(value=5000, at=0)):
+            case Lookup.Found(entry):
+                total += entry.value + entry.at % 3
+            case Lookup.Missing:
+                total += 1
+        match window.last():
+            case Lookup.Found(entry):
+                total += entry.value
+            case Lookup.Missing:
+                total += 1
+        seed = step(seed)
+    print(f"sorted_set_window n={n} total={total} seed={seed} left={window.len()}")

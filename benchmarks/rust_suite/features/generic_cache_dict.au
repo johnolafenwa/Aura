@@ -1,0 +1,41 @@
+# Keeps recent results in a generic cache with a limit.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Cache[K, V]:
+    values: dict[K, V]
+    limit: int64
+    hits: int64
+
+    def put(mut self, key: own K, value: own V):
+        if len(self.values) >= self.limit:
+            self.values.clear()
+        self.values[key] = value
+
+    def has(mut self, key: K) -> bool:
+        if key in self.values:
+            self.hits += 1
+            return true
+        return false
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut squares = Cache[int64, int64](values={}, limit=5000, hits=0)
+    mut names = Cache[int64, str](values={}, limit=1000, hits=0)
+    mut seed = 19
+    for _ in range(n):
+        seed = step(seed)
+        key = seed % 10000
+        if not squares.has(key):
+            squares.put(key, key * key)
+        if key < 2000 and not names.has(key):
+            names.put(key, f"k{key}")
+    print(
+        f"generic_cache_dict n={n} hits={squares.hits},{names.hits} left={len(squares.values)},{len(names.values)}"
+    )

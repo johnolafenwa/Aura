@@ -1,0 +1,25 @@
+# Reads numbers from text where some text is not a number.
+import sys
+
+
+def total_of(line: str) -> Result[int64, str]:
+    mut total = 0
+    for part in line.split(","):
+        total += try parse_int64(part)
+    return Result.Ok(total)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    lines = [f"{i},{i % 91},{'x' if i % 11 == 0 else '7'}" for i in range(n)]
+    mut total = 0
+    mut bad = 0
+    for line in lines:
+        match total_of(line):
+            case Result.Ok(value):
+                total += value
+            case Result.Err(_):
+                bad += 1
+        total += parse_int64(line).unwrap_or(1)
+    print(f"result_parse_numbers n={n} total={total} bad={bad}")

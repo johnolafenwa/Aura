@@ -1,0 +1,33 @@
+# Averages a list of measurements in which some are missing.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 11
+    mut values: list[float64 | None] = []
+    for _ in range(n):
+        seed = step(seed)
+        if seed % 6 == 0:
+            values.append(None)
+        else:
+            values.append((seed % 500).to_float() / 10.0)
+    mut total = 0.0
+    mut count = 0
+    mut gaps = 0
+    mut run = 0
+    for _ in range(4):
+        for value in values:
+            if value is None:
+                run += 1
+                gaps = max(gaps, run)
+            else:
+                run = 0
+                total += value
+                count += 1
+    print(f"optional_list n={n} mean={total / count.to_float():.6f} gaps={gaps}")

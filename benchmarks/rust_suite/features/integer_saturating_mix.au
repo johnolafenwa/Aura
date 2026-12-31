@@ -1,0 +1,29 @@
+# Mixes sound samples that must not overflow.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 29
+    mut left: list[int16] = []
+    mut right: list[int16] = []
+    for _ in range(n):
+        seed = step(seed)
+        left.append((seed % 65000 - 32500) as int16)
+        right.append((seed // 7 % 65000 - 32500) as int16)
+    mut mixed: list[int16] = [0] * n
+    for round in range(4):
+        for i in range(n):
+            mixed[i] = left[i].saturating_add(right[i]).saturating_sub(round as int16)
+    mut clipped = 0
+    mut total = 0
+    for sample in mixed:
+        if sample == 32767 or sample <= -32765:
+            clipped += 1
+        total += sample as int64
+    print(f"integer_saturating_mix n={n} clipped={clipped} total={total}")

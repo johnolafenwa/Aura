@@ -1,0 +1,45 @@
+# A register keeps people, each with a name and a list of visits.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Person:
+    name: str
+    visits: list[int64]
+
+
+class Register:
+    people: list[Person]
+
+    def join(mut self, name: own str):
+        self.people.append(Person(name=name, visits=[]))
+
+    def visit(mut self, who: int64, day: int64):
+        self.people[who].visits.append(day)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut register = Register(people=[])
+    mut seed = 13
+    for i in range(n):
+        if i % 4 == 0:
+            register.join(f"person{i}")
+        seed = step(seed)
+        count = len(register.people)
+        register.visit(seed % count, i)
+    mut busiest = 0
+    mut letters = 0
+    mut last_days = 0
+    for person in register.people:
+        busiest = max(busiest, len(person.visits))
+        letters += person.name.byte_len()
+        if len(person.visits) > 0:
+            last_days += person.visits[-1] % 7
+    print(
+        f"object_with_text_list n={n} people={len(register.people)} busiest={busiest} letters={letters} days={last_days}"
+    )

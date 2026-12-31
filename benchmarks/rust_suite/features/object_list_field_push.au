@@ -1,0 +1,45 @@
+# An object appends to its own lists of objects and numbers.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Event:
+    kind: int64
+    size: int64
+
+
+class Log:
+    events: list[Event]
+    sizes: list[int64]
+    total: int64
+
+    def record(mut self, kind: int64, size: int64):
+        self.events.append(Event(kind=kind, size=size))
+        self.sizes.append(size)
+        self.total += size
+
+    def of_kind(self, kind: int64) -> int64:
+        mut total = 0
+        for event in self.events:
+            if event.kind == kind:
+                total += event.size
+        return total
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 11
+    mut log = Log(events=[], sizes=[], total=0)
+    for _ in range(n):
+        seed = step(seed)
+        log.record(seed % 8, seed % 1000)
+    mut weighted = 0
+    for kind in range(8):
+        weighted += kind * log.of_kind(kind)
+    print(
+        f"object_list_field_push n={n} total={log.total} most={max(log.sizes)} weighted={weighted}"
+    )

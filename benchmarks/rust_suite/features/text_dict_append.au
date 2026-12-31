@@ -1,0 +1,35 @@
+# Collects text for each key of a dictionary inside an object.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Notes:
+    pages: dict[int64, str]
+
+    def add(mut self, page: int64, text: str):
+        if page in self.pages:
+            view mut old = self.pages[page]
+            old += text
+        else:
+            self.pages[page] = text.clone()
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut notes = Notes(pages={})
+    mut seed = 7
+    for _ in range(n):
+        seed = step(seed)
+        notes.add(seed % 64, "note,")
+    mut most = 0
+    mut total = 0
+    for page in range(64):
+        if page in notes.pages:
+            size = notes.pages[page].byte_len()
+            most = max(most, size)
+            total += size
+    print(f"text_dict_append n={n} pages={len(notes.pages)} most={most} total={total}")

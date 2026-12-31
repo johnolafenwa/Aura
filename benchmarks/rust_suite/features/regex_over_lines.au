@@ -1,0 +1,41 @@
+# Pulls fields out of many short lines with a compiled pattern.
+import regex
+import sys
+
+
+class Finder:
+    pattern: regex.Regex
+    hits: int64
+
+    def look(mut self, line: str) -> int64:
+        mut total = 0
+        for found in self.pattern.matches(line):
+            self.hits += 1
+            total += found.text.byte_len()
+        return total
+
+
+def search(pattern: own regex.Regex, slow_pattern: own regex.Regex, n: int64):
+    mut finder = Finder(pattern=pattern, hits=0)
+    lines = [f"job{i} took={i % 300} ms retry={i % 4} state=ok" for i in range(n)]
+    mut letters = 0
+    mut slow = 0
+    for line in lines:
+        letters += finder.look(line)
+        if slow_pattern.is_match(line):
+            slow += 1
+    print(f"regex_over_lines n={n} hits={finder.hits} letters={letters} slow={slow}")
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    match own regex.compile("[a-z]+=[0-9]+"):
+        case Result.Ok(pattern):
+            match own regex.compile("took=2[0-9][0-9]"):
+                case Result.Ok(slow_pattern):
+                    search(pattern, slow_pattern, n)
+                case Result.Err(_):
+                    print("bad pattern")
+        case Result.Err(_):
+            print("bad pattern")

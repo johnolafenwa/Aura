@@ -1,0 +1,43 @@
+# Walks a graph with a set of visited nodes kept in an object.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Walker:
+    edges: list[list[int64]]
+    visited: set[int64]
+    order: list[int64]
+
+    def walk(mut self, start: int64):
+        mut waiting = [start]
+        while len(waiting) > 0:
+            node = waiting.pop()
+            if node in self.visited:
+                continue
+            self.visited.add(node)
+            self.order.append(node)
+            for other in self.edges[node]:
+                if other not in self.visited:
+                    waiting.append(other)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 109
+    mut edges: list[list[int64]] = []
+    for node in range(n):
+        mut out: list[int64] = []
+        for _ in range(3):
+            seed = step(seed)
+            out.append(seed % n)
+        edges.append(out)
+    mut walker = Walker(edges=edges, visited={}, order=[])
+    walker.walk(0)
+    mut check = 0
+    for node in walker.order:
+        check = (check * 31 + node) % 1000000007
+    print(f"set_graph_walk n={n} reached={len(walker.visited)} check={check}")

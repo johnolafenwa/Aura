@@ -1,0 +1,29 @@
+# Loops over an object that makes the next number itself.
+import sys
+from iter import Iterator, Step
+
+
+class Fibonacci:
+    a: int64
+    b: int64
+    left: int64
+
+
+impl Iterator[int64] for Fibonacci:
+    def next(mut self) -> Step[int64]:
+        if self.left == 0:
+            return Step.End
+        self.left -= 1
+        value = self.a
+        self.a = self.b
+        self.b = (value + self.b) % 1000000007
+        return Step.Item(value)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut total = 0
+    for value in Fibonacci(a=0, b=1, left=n):
+        total += value % 10
+    print(f"iterator_class_loop n={n} total={total}")

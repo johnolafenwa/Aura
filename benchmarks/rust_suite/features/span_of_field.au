@@ -1,0 +1,37 @@
+# Reads rows of a matrix object as spans of its field.
+import sys
+
+
+class Matrix:
+    data: list[float32]
+    columns: int64
+
+
+def dot(a: Span[float32], b: Span[float32]) -> float32:
+    mut total: float32 = 0.0
+    for i in range(len(a)):
+        total += a[i] * b[i]
+    return total
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    columns = 64
+    mut data: list[float32] = []
+    for i in range(n * columns):
+        data.append((i * 7 % 13) as float32 / 8.0)
+    matrix = Matrix(data=data, columns=columns)
+    query: list[float32] = [(k % 5) as float32 / 4.0 for k in range(columns)]
+    mut best = 0
+    mut top: float32 = -1.0
+    mut total = 0.0
+    for round in range(4):
+        for row in range(n):
+            start = row * matrix.columns
+            score = dot(matrix.data[start:start + columns], query)
+            total += score as float64
+            if score > top:
+                top = score
+                best = row
+    print(f"span_of_field n={n} best={best} top={top:.4f} total={total:.3f}")

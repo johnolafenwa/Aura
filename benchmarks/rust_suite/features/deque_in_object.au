@@ -1,0 +1,25 @@
+# Keeps a moving average with a deque inside an object.
+import sys
+from collections import Deque
+
+
+class Average:
+    recent: Deque[float64]
+    total: float64
+
+    def add(mut self, value: float64) -> float64:
+        self.recent.push_back(value)
+        self.total += value
+        if self.recent.len() > 50:
+            self.total -= self.recent.pop_front()
+        return self.total / self.recent.len().to_float()
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut average = Average(recent=Deque[float64](), total=0.0)
+    mut check = 0.0
+    for i in range(n):
+        check += average.add((i * 31 % 1009).to_float())
+    print(f"deque_in_object n={n} check={check:.4f}")

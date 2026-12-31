@@ -1,0 +1,28 @@
+# Calls a function through a decorator that wraps it.
+import sys
+
+
+type Rule = Callable[def(value: int64) -> int64]
+
+
+def limited(rule: own Rule) -> Rule:
+    return Rule(lambda [own rule] value: min(rule(value), 500))
+
+
+def shifted(rule: own Rule) -> Rule:
+    return Rule(lambda [own rule] value: rule(value + 3))
+
+
+@limited
+@shifted
+def rule(value: int64) -> int64:
+    return value * value % 1009
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut total = 0
+    for i in range(n):
+        total += rule(i)
+    print(f"decorated_function_calls n={n} total={total}")

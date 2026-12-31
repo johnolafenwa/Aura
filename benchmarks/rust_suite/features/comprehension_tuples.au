@@ -1,0 +1,14 @@
+# Unpacks and makes tuples inside comprehensions.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    marks = [(i % 100, i // 100) for i in range(n)]
+    swapped = [(b, a) for a, b in marks if a > 10]
+    sums = {(a, b % 7): a + b for a, b in marks}
+    total = sum([a * 2 + b for a, b in swapped])
+    print(
+        f"comprehension_tuples n={n} kept={len(swapped)} total={total} different={len(sums)}"
+    )

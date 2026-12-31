@@ -1,0 +1,22 @@
+# Uses a list as a stack of ranges still to be split.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut stack = [n]
+    mut pieces = 0
+    mut total = 0
+    mut deepest = 0
+    while len(stack) > 0:
+        size = stack.pop()
+        if size <= 2:
+            pieces += 1
+            total += size * (pieces % 5)
+        else:
+            third = size // 3
+            stack.append(third)
+            stack.append(size - third)
+        deepest = max(deepest, len(stack))
+    print(f"list_pop_stack n={n} pieces={pieces} total={total} deepest={deepest}")

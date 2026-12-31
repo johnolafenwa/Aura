@@ -1,0 +1,23 @@
+# Filters and changes texts with closures that hold texts.
+import sys
+
+
+def starting(prefix: own str) -> def(str) -> bool:
+    return lambda [own prefix] text: text.starts_with(prefix)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    names = [f"{'ab' if i % 3 == 0 else 'cd'}{i}" for i in range(n)]
+    ending = "7"
+    kept = names.filter(starting("ab"))
+    marked = kept.filter(lambda [ending] name: name.ends_with(ending)).map(
+        lambda name: name + "!"
+    )
+    mut letters = 0
+    for name in marked:
+        letters += name.byte_len()
+    print(
+        f"closure_text_capture n={n} kept={len(kept)} marked={len(marked)} letters={letters}"
+    )

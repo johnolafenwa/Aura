@@ -1,0 +1,28 @@
+# Stores numbers or nothing in a dictionary and reads them back.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut table: dict[int64, int64 | None] = {}
+    mut seed = 97
+    for i in range(n):
+        seed = step(seed)
+        if seed % 4 == 0:
+            table[i] = None
+        else:
+            table[i] = seed % 1000
+    mut total = 0
+    mut empty = 0
+    for i in range(n):
+        value = table[i]
+        if value is None:
+            empty += 1
+        else:
+            total += value
+    print(f"dict_optional_values n={n} total={total} empty={empty}")

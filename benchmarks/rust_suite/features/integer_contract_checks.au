@@ -1,0 +1,32 @@
+# Runs functions with proved promises about their results.
+import sys
+
+
+def share(total: int64, parts: int64) -> int64:
+    requires 0 <= total and total <= 1_000_000_000
+    requires 1 <= parts and parts <= 1000
+    ensures 0 <= result and result <= total
+    return total // parts
+
+
+def largest(values: list[int64]) -> int64:
+    requires len(values) > 0
+    ensures forall(value in values, value <= result)
+    mut best = values[0]
+    for i in range(len(values)):
+        invariant forall(j in range(i), values[j] <= best)
+        if values[i] > best:
+            best = values[i]
+    return best
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    values = [i * 7919 % 1000 for i in range(64)]
+    mut total = 0
+    for i in range(n):
+        total += share(i % 100000, i % 9 + 1)
+        if i % 16 == 0:
+            total += largest(values)
+    print(f"integer_contract_checks n={n} total={total}")

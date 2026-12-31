@@ -1,0 +1,34 @@
+# Reads text parts that may be missing.
+import sys
+
+
+def value_of(line: str) -> str | None:
+    rest = line.strip_prefix("key")
+    if rest is None:
+        return None
+    at = rest.find("=")
+    if at is None:
+        return None
+    return rest[at + 1:]
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut lines: list[str] = []
+    for i in range(n):
+        if i % 4 == 0:
+            lines.append(f"other{i}")
+        elif i % 4 == 1:
+            lines.append(f"key{i}")
+        else:
+            lines.append(f"key{i}=v{i * 3}")
+    mut letters = 0
+    mut missing = 0
+    for line in lines:
+        value = value_of(line)
+        if value is None:
+            missing += 1
+        else:
+            letters += value.byte_len()
+    print(f"optional_text_search n={n} letters={letters} missing={missing}")

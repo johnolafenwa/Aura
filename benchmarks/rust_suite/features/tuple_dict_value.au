@@ -1,0 +1,27 @@
+# Keeps a (count, total) pair for each key of a dictionary.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 11
+    mut table: dict[int64, (int64, int64)] = {}
+    for _ in range(n):
+        seed = step(seed)
+        key = seed % (n // 8 + 1)
+        if key in table:
+            count, total = table[key]
+            table[key] = (count + 1, total + seed % 1000)
+        else:
+            table[key] = (1, seed % 1000)
+    mut most = 0
+    mut sum_all = 0
+    for key, pair in table.items():
+        most = max(most, pair[0])
+        sum_all += pair[1] * (key % 7 + 1)
+    print(f"tuple_dict_value n={n} keys={len(table)} most={most} sum={sum_all}")

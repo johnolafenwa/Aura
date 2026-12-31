@@ -1,0 +1,55 @@
+# A store object adds and changes objects in its own dictionary.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Item:
+    name: str
+    stock: int64
+
+
+class Store:
+    items: dict[int64, Item]
+    sold: int64
+
+    def receive(mut self, code: int64, amount: int64):
+        if code in self.items:
+            self.items[code].stock += amount
+        else:
+            self.items[code] = Item(name=f"item{code}", stock=amount)
+
+    def sell(mut self, code: int64) -> bool:
+        if code not in self.items:
+            return false
+        if self.items[code].stock == 0:
+            return false
+        self.items[code].stock -= 1
+        self.sold += 1
+        return true
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    codes = n // 5 + 1
+    mut seed = 61
+    mut store = Store(items={}, sold=0)
+    mut refused = 0
+    for _ in range(n):
+        seed = step(seed)
+        store.receive(seed % codes, seed % 3)
+        seed = step(seed)
+        if not store.sell(seed % codes):
+            refused += 1
+    mut left = 0
+    mut letters = 0
+    for code in range(codes):
+        if code in store.items:
+            left += store.items[code].stock
+            letters += store.items[code].name.byte_len()
+    print(
+        f"dict_of_objects_in_object n={n} sold={store.sold} refused={refused} left={left} letters={letters}"
+    )

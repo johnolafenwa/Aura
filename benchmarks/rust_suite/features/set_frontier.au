@@ -1,0 +1,22 @@
+# Grows a set of numbers in rounds, replacing the newest part each time.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    limit = n * 4
+    mut seen: set[int64] = {1}
+    mut newest: set[int64] = {1}
+    mut rounds = 0
+    while len(newest) > 0:
+        mut found: set[int64] = {}
+        for value in newest:
+            for other in [value * 2, value + 3, value * 5 % limit]:
+                if other < limit and other not in seen:
+                    found.add(other)
+        for value in found:
+            seen.add(value)
+        newest = found
+        rounds += 1
+    print(f"set_frontier n={n} seen={len(seen)} rounds={rounds} total={sum(seen)}")

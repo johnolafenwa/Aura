@@ -1,0 +1,52 @@
+# Works out a tree in which each node is a trait object.
+import sys
+
+
+trait Node:
+    def value(self, x: int64) -> int64
+
+
+class Constant:
+    number: int64
+
+
+class Input:
+    scale: int64
+
+
+class Sum:
+    parts: list[dyn Node]
+
+
+impl Node for Constant:
+    def value(self, x: int64) -> int64:
+        return self.number
+
+
+impl Node for Input:
+    def value(self, x: int64) -> int64:
+        return x * self.scale
+
+
+impl Node for Sum:
+    def value(self, x: int64) -> int64:
+        mut total = 0
+        for part in self.parts:
+            total += part.value(x)
+        return total % 100003
+
+
+def build(depth: int64) -> dyn Node:
+    if depth == 0:
+        return Input(scale=3)
+    return Sum(parts=[build(depth - 1), Constant(number=depth), build(depth - 1)])
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    tree = build(5)
+    mut total = 0
+    for x in range(n // 32 + 1):
+        total += tree.value(x)
+    print(f"trait_object_nested n={n} total={total}")

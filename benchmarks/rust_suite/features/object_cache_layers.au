@@ -1,0 +1,48 @@
+# Grows a key and value cache per layer, as text generation does.
+import sys
+
+
+class LayerCache:
+    keys: list[float32]
+    values: list[float32]
+    width: int64
+
+    def add(mut self, key: list[float32], value: list[float32]):
+        self.keys.extend(key.copy())
+        self.values.extend(value.copy())
+
+    def read(self, query: list[float32]) -> float32:
+        mut best: float32 = -1.0
+        mut answer: float32 = 0.0
+        for row in range(len(self.keys) // self.width):
+            mut score: float32 = 0.0
+            for k in range(self.width):
+                score += self.keys[row * self.width + k] * query[k]
+            if score > best:
+                best = score
+                answer = self.values[row * self.width]
+        return answer
+
+
+class Cache:
+    layers: list[LayerCache]
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    width = 32
+    mut cache = Cache(
+        layers=[LayerCache(keys=[], values=[], width=width) for _ in range(4)]
+    )
+    mut check = 0.0
+    for token in range(n):
+        for depth in range(4):
+            row: list[float32] = [
+                ((token * 7 + k * depth) % 11) as float32 / 11.0 for k in range(width)
+            ]
+            cache.layers[depth].add(row, row)
+            check += cache.layers[depth].read(row) as float64
+    print(
+        f"object_cache_layers n={n} check={check:.4f} kept={len(cache.layers[3].keys)}"
+    )

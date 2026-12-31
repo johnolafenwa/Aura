@@ -1,0 +1,37 @@
+# Passes iterators of numbers and objects to generic functions.
+import sys
+from iter import Iterator, Step
+
+
+copy class Point:
+    x: int64
+    y: int64
+
+
+class Spiral:
+    at: Point
+    left: int64
+
+
+impl Iterator[Point] for Spiral:
+    def next(mut self) -> Step[Point]:
+        if self.left == 0:
+            return Step.End
+        self.left -= 1
+        self.at = Point(x=(self.at.x + 3) % 101, y=(self.at.y + self.at.x) % 97)
+        return Step.Item(self.at)
+
+
+def furthest[I: Iterator[Point]](points: own I) -> int64:
+    mut best = 0
+    for point in points:
+        best = max(best, point.x * point.x + point.y * point.y)
+    return best
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    walk = furthest(Spiral(at=Point(x=1, y=1), left=n))
+    kept = furthest([Point(x=i % 50, y=i % 60) for i in range(n)].into_iter())
+    print(f"iterator_generic_sum n={n} walk={walk} kept={kept}")

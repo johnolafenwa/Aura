@@ -1,0 +1,45 @@
+# Moves texts out of enum values into lists.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+enum Command:
+    Say(text: str)
+    Move(steps: int64)
+    Stop
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut commands: list[Command] = []
+    mut seed = 13
+    for _ in range(n):
+        seed = step(seed)
+        kind = seed // 32 % 3
+        if kind == 0:
+            commands.append(Command.Say(text=f"line {seed % 1000}"))
+        elif kind == 1:
+            commands.append(Command.Move(steps=seed % 100))
+        else:
+            commands.append(Command.Stop)
+    mut said: list[str] = []
+    mut steps = 0
+    mut stops = 0
+    for command in own commands:
+        match own command:
+            case Command.Say(text):
+                said.append(text)
+            case Command.Move(count):
+                steps += count
+            case Command.Stop:
+                stops += 1
+    mut letters = 0
+    for text in said:
+        letters += text.byte_len()
+    print(
+        f"enum_text_payload n={n} said={len(said)} letters={letters} steps={steps} stops={stops}"
+    )

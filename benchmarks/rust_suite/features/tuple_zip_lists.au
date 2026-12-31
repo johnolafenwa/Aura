@@ -1,0 +1,28 @@
+# Walks two lists side by side, with and without positions.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 29
+    mut left: list[int64] = []
+    mut right: list[int64] = []
+    for _ in range(n):
+        seed = step(seed)
+        left.append(seed % 1000)
+        right.append(seed // 1000 % 1000)
+    mut dot = 0
+    mut ahead = 0
+    for a, b in zip(left, right):
+        dot += a * b
+        if a > b:
+            ahead += 1
+    mut moment = 0
+    for i, a in enumerate(left):
+        moment += i % 64 * a
+    print(f"tuple_zip_lists n={n} dot={dot} ahead={ahead} moment={moment}")

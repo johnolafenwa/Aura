@@ -1,0 +1,25 @@
+# Splits a sum over four tasks and joins the parts.
+import sys
+
+
+def part_sum(start: int64, end: int64) -> int64:
+    mut total = 0
+    for i in range(start, end):
+        total += i * i % 1009 ^ i % 17
+    return total
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut total = 0
+    with group = TaskGroup():
+        mut tasks: list[Task[int64]] = []
+        for part in range(4):
+            tasks.append(group.start(part_sum, n * part // 4, n * (part + 1) // 4))
+        match wait_all(tasks):
+            case WaitAll.Ready(parts):
+                total = sum(parts)
+            case _:
+                total = -1
+    print(f"task_split_sum n={n} total={total}")

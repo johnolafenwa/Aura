@@ -1,0 +1,29 @@
+# Adds up a list whose elements are numbers or texts.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut cells: list[int64 | str] = []
+    mut seed = 17
+    for _ in range(n):
+        seed = step(seed)
+        if seed % 3 == 0:
+            cells.append(f"cell {seed % 100}")
+        else:
+            cells.append(seed % 1000)
+    mut total = 0
+    mut letters = 0
+    for _ in range(5):
+        for cell in cells:
+            match cell:
+                case int64 as number:
+                    total += number
+                case str as text:
+                    letters += text.byte_len()
+    print(f"union_number_or_text n={n} total={total} letters={letters}")

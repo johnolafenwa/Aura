@@ -1,0 +1,26 @@
+# Creates many short-lived objects that use default field values.
+import sys
+
+
+class Options:
+    width: int64 = 80
+    height: int64 = 24
+    title: str = "untitled"
+    scale: float64 = 1.0
+
+
+def area(options: Options) -> float64:
+    return (options.width * options.height).to_float() * options.scale
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut total = 0.0
+    mut letters = 0
+    for i in range(n):
+        plain = Options()
+        wide = Options(width=100 + i % 50, scale=0.5)
+        total += area(plain) + area(wide)
+        letters += plain.title.byte_len() + wide.title.byte_len()
+    print(f"object_default_fields n={n} total={total:.1f} letters={letters}")

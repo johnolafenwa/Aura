@@ -1,0 +1,40 @@
+# Appends to a list held inside an enum value.
+import sys
+
+
+enum Column:
+    Whole(list[int64])
+    Text(list[str])
+
+
+def add(column: mut Column, number: int64):
+    match mut column:
+        case Column.Whole(values):
+            values.append(number)
+        case Column.Text(values):
+            values.append(f"{number}")
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut whole = Column.Whole([])
+    mut text = Column.Text([])
+    for i in range(n):
+        add(whole, i * 3 % 1000)
+        if i % 4 == 0:
+            add(text, i)
+    mut total = 0
+    mut letters = 0
+    match whole:
+        case Column.Whole(values):
+            total = sum(values)
+        case _:
+            pass
+    match text:
+        case Column.Text(values):
+            for value in values:
+                letters += value.byte_len()
+        case _:
+            pass
+    print(f"enum_list_payload_write n={n} total={total} letters={letters}")

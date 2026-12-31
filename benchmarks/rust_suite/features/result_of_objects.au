@@ -1,0 +1,32 @@
+# Returns objects or text errors from a function.
+import sys
+
+
+class Order:
+    item: str
+    count: int64
+
+
+def make_order(number: int64) -> Result[Order, str]:
+    if number % 10 == 3:
+        return Result.Err(f"order {number} has no item")
+    return Result.Ok(Order(item=f"item{number % 50}", count=number % 7))
+
+
+def price(number: int64) -> Result[int64, str]:
+    order = try make_order(number)
+    return Result.Ok(order.count * 5 + order.item.byte_len())
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut total = 0
+    mut errors = 0
+    for i in range(n):
+        match price(i):
+            case Result.Ok(value):
+                total += value
+            case Result.Err(message):
+                errors += message.byte_len()
+    print(f"result_of_objects n={n} total={total} errors={errors}")

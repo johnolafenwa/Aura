@@ -1,0 +1,25 @@
+# Mixes 64-bit numbers with wrapping multiplies and rotations.
+import sys
+
+
+FIRST: uint64 = 0xFF51AFD7ED558CCD
+SECOND: uint64 = 0xC4CEB9FE1A85EC53
+
+
+def mix(value: uint64) -> uint64:
+    mut x = value ^ (value >> 33)
+    x = x.wrapping_mul(FIRST)
+    x = x ^ (x >> 33)
+    x = x.wrapping_mul(SECOND)
+    return x ^ (x >> 33)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut state: uint64 = 7
+    mut ones = 0
+    for i in range(n):
+        state = mix(state.wrapping_add(i as uint64)).rotate_left(5)
+        ones += state.count_ones()
+    print(f"integer_hash_mix n={n} state={state} ones={ones}")

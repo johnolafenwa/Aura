@@ -1,0 +1,15 @@
+# Flattens rows of small floats and scales them.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    rows: list[list[float32]] = [
+        [((i + k) % 16) as float32 / 4.0 for k in range(40)] for i in range(n)
+    ]
+    flat = [value * 0.5 for row in rows for value in row if value > 0.5]
+    mut total = 0.0
+    for value in flat:
+        total += value as float64
+    print(f"comprehension_flatten n={n} kept={len(flat)} total={total:.3f}")

@@ -1,0 +1,51 @@
+# Reads a JSON-like tree of enum values with dictionaries inside.
+import sys
+
+
+enum Data:
+    Whole(int64)
+    Text(str)
+    Many(list[Data])
+    Named(dict[str, Data])
+
+
+def size(data: Data) -> int64:
+    match data:
+        case Data.Whole(value):
+            return value % 10
+        case Data.Text(text):
+            return text.byte_len()
+        case Data.Many(items):
+            mut total = 0
+            for item in items:
+                total += size(item)
+            return total
+        case Data.Named(fields):
+            mut total = 0
+            for key in ["id", "name", "tags"]:
+                match fields.lookup(key):
+                    case Lookup.Found(value):
+                        total += size(value)
+                    case Lookup.Missing:
+                        total += 1
+            return total
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut rows: list[Data] = []
+    for i in range(n):
+        mut fields: dict[str, Data] = {}
+        fields["id"] = Data.Whole(i)
+        fields["name"] = Data.Text(f"row {i}")
+        if i % 3 != 0:
+            fields["tags"] = Data.Many(
+                [Data.Whole(i % 4), Data.Text("tag"), Data.Whole(7)]
+            )
+        rows.append(Data.Named(fields))
+    tree = Data.Many(rows)
+    mut total = 0
+    for _ in range(10):
+        total += size(tree)
+    print(f"enum_dict_payload n={n} total={total}")

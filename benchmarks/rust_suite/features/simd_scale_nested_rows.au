@@ -1,0 +1,25 @@
+# Scales and limits rows of a nested list with vector lanes.
+import sys
+from simd import F64x4
+
+
+def limit(row: mut list[float64], gain: float64):
+    scale = F64x4.splat(gain)
+    low = F64x4.splat(-2.0)
+    high = F64x4.splat(2.0)
+    for i in range(0, len(row) - 3, 4):
+        (F64x4.load(row, i) * scale + F64x4.splat(0.125)).max(low).min(high).store(
+            row,
+            i,
+        )
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut rows = [[((i * k) % 9).to_float() / 4.0 for k in range(256)] for i in range(32)]
+    for round in range(n):
+        gain = 0.75 + (round % 3).to_float() / 4.0
+        for row in mut rows:
+            limit(row, gain)
+    print(f"simd_scale_nested_rows n={n} total={sum([sum(row) for row in rows]):.6f}")

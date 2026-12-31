@@ -1,0 +1,37 @@
+# Functions change lists of small integers passed to them.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+def brighten(pixels: mut list[uint8], amount: uint8):
+    for i in range(len(pixels)):
+        old = pixels[i]
+        pixels[i] = old.saturating_add(amount)
+
+
+def mix(samples: mut list[int32], pixels: list[uint8]):
+    for i in range(len(samples)):
+        old = samples[i]
+        samples[i] = old // 2 + pixels[i] as int32
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 19
+    mut pixels: list[uint8] = []
+    mut samples: list[int32] = []
+    for _ in range(n):
+        seed = step(seed)
+        pixels.append((seed % 256) as uint8)
+        samples.append((seed % 5000) as int32)
+    for _ in range(6):
+        brighten(pixels, 9)
+        mix(samples, pixels)
+    mut total = 0
+    for i in range(n):
+        total += samples[i] as int64 * (i % 3) + pixels[i] as int64
+    print(f"list_mut_parameter n={n} total={total}")

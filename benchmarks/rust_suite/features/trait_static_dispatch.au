@@ -1,0 +1,45 @@
+# Calls trait methods through a generic function.
+import sys
+
+
+trait Meter:
+    def read(self, at: int64) -> int64
+
+    def twice(self, at: int64) -> int64:
+        return self.read(at) * 2
+
+
+class Linear:
+    slope: int64
+
+
+class Wave:
+    size: int64
+
+
+impl Meter for Linear:
+    def read(self, at: int64) -> int64:
+        return self.slope * at % 1000
+
+
+impl Meter for Wave:
+    def read(self, at: int64) -> int64:
+        return at * at % self.size
+
+    def twice(self, at: int64) -> int64:
+        return self.read(at) + self.read(at + 1)
+
+
+def run[M: Meter](meter: M, n: int64) -> int64:
+    mut total = 0
+    for i in range(n):
+        total += meter.read(i) + meter.twice(i)
+    return total
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    linear = run(Linear(slope=7), n)
+    wave = run(Wave(size=97), n)
+    print(f"trait_static_dispatch n={n} linear={linear} wave={wave}")

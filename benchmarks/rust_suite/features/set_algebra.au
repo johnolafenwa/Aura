@@ -1,0 +1,16 @@
+# Combines sets with the union, intersection and difference operators.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    twos = {i * 2 for i in range(n)}
+    threes = {i * 3 for i in range(n)}
+    both = twos & threes
+    either = twos | threes
+    only = twos - threes
+    one = twos ^ threes
+    print(
+        f"set_algebra n={n} both={len(both)}/{sum(both)} either={len(either)}/{sum(either)} only={len(only)}/{sum(only)} one={len(one)}/{sum(one)}"
+    )

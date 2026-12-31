@@ -1,0 +1,14 @@
+# Builds lists with two loops inside one comprehension.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    pairs = [
+        a * b for a in range(n) if a % 2 == 1 for b in range(100) if (a + b) % 3 == 0
+    ]
+    table = [[row * column % 10 for column in range(50)] for row in range(n)]
+    print(
+        f"comprehension_nested n={n} pairs={len(pairs)} total={sum(pairs)} table={sum([sum(row) for row in table])}"
+    )

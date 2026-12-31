@@ -1,0 +1,20 @@
+# Counts the characters of a text, some outside ASCII.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    text = "naïve café, 12 apples; ".repeat(n // 23 + 1)
+    mut counts: dict[str, int64] = {}
+    for letter in text.chars():
+        if letter in counts:
+            counts[letter] += 1
+        else:
+            counts[letter.clone()] = 1
+    mut check = 0
+    for letter, count in counts.items():
+        check += ord(letter) * count % 1009
+    print(
+        f"text_chars_loop n={n} letters={len(text)} different={len(counts)} check={check}"
+    )

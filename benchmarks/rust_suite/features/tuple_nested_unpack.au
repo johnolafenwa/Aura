@@ -1,0 +1,25 @@
+# Reads boxes kept as pairs of corner pairs.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 23
+    mut boxes: list[((int64, int64), (int64, int64))] = []
+    for _ in range(n):
+        seed = step(seed)
+        x = seed % 100
+        y = seed // 128 % 100
+        boxes.append(((x, y), (x + seed % 9, y + seed % 5)))
+    mut area = 0
+    mut inside = 0
+    for (left, top), (right, bottom) in boxes:
+        area += (right - left) * (bottom - top)
+        if left <= 50 and right >= 50 and top <= 50 and bottom >= 50:
+            inside += 1
+    print(f"tuple_nested_unpack n={n} area={area} inside={inside}")

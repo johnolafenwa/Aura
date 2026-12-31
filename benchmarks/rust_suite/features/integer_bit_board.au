@@ -1,0 +1,36 @@
+# Counts moves on a board kept as bits.
+import sys
+
+
+GOLDEN: uint64 = 0x9E3779B97F4A7C15
+
+
+def knight_moves(at: int64) -> uint64:
+    bit = (1 as uint64) << at as uint64
+    right = (bit >> 1) & 0x7F7F7F7F7F7F7F7F
+    left = bit.wrapping_mul(2) & 0xFEFEFEFEFEFEFEFE
+    far_right = (bit >> 2) & 0x3F3F3F3F3F3F3F3F
+    far_left = bit.wrapping_mul(4) & 0xFCFCFCFCFCFCFCFC
+    near = left | right
+    far = far_left | far_right
+    return near.wrapping_mul(65536) | (near >> 16) | far.wrapping_mul(256) | (far >> 8)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    table = [knight_moves(at) for at in range(64)]
+    mut board: uint64 = 1
+    mut total = 0
+    for i in range(n):
+        mut left = board
+        mut next_board: uint64 = 0
+        while left != 0:
+            at = left.trailing_zeros()
+            next_board = next_board | table[at]
+            left = left & (left - 1)
+        total += next_board.count_ones()
+        board = next_board & ((i as uint64).wrapping_mul(GOLDEN) | 1)
+        if board == 0:
+            board = 1
+    print(f"integer_bit_board n={n} total={total} board={board}")
