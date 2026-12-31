@@ -1574,6 +1574,7 @@ impl FunctionCompiler<'_> {
                 projects: false,
                 keeps: true,
                 mutable: true,
+                settles: false,
                 parent: None,
             }
         } else {
