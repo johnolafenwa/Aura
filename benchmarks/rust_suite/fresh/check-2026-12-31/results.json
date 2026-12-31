@@ -1,0 +1,666 @@
+{
+  "bank_queue_events": {
+    "size": 700000,
+    "rust": {
+      "ms": [
+        163.5,
+        157.6,
+        161.4,
+        151.4,
+        169.4,
+        152.9,
+        146.3
+      ],
+      "median_ms": 157.6,
+      "correct": true,
+      "output": [
+        "bank_queue_events customers=700000 events=2083655 business=140397/2/1.277/14.184 personal=308293/41671/9.072/43.022 enquiry=184535/25102/9.072/44.308 0.904 0.901 0.898 0.894 0.890 0.883\n"
+      ]
+    },
+    "v019": {
+      "ms": [
+        1800000
+      ],
+      "median_ms": 1800000,
+      "correct": false,
+      "output": [
+        "timeout"
+      ],
+      "ratio": 11421.32
+    },
+    "round1": {
+      "ms": [
+        10165.0
+      ],
+      "median_ms": 10165.0,
+      "correct": true,
+      "output": [
+        "bank_queue_events customers=700000 events=2083655 business=140397/2/1.277/14.184 personal=308293/41671/9.072/43.022 enquiry=184535/25102/9.072/44.308 0.904 0.901 0.898 0.894 0.890 0.883\n"
+      ],
+      "ratio": 64.5
+    },
+    "round2": {
+      "ms": [
+        7409.5,
+        10758.9,
+        6772.0,
+        9056.6,
+        9653.1,
+        10338.2,
+        9656.5
+      ],
+      "median_ms": 9653.1,
+      "correct": true,
+      "output": [
+        "bank_queue_events customers=700000 events=2083655 business=140397/2/1.277/14.184 personal=308293/41671/9.072/43.022 enquiry=184535/25102/9.072/44.308 0.904 0.901 0.898 0.894 0.890 0.883\n"
+      ],
+      "ratio": 61.25
+    }
+  },
+  "base32_with_checksum": {
+    "size": 70000,
+    "rust": {
+      "ms": [
+        222.6,
+        212.1,
+        172.7,
+        204.3,
+        170.0,
+        250.5,
+        244.5
+      ],
+      "median_ms": 212.1,
+      "correct": true,
+      "output": [
+        "base32_with_checksum records=70000 decoded=52763 mixed_case=6214 no_separator=249 bad_character=4553 bad_checksum=6221 bad_padding=0 text_bytes=3592533 checksum=369936787\n"
+      ]
+    },
+    "v019": {
+      "ms": [
+        1152.0,
+        1185.4,
+        902.6,
+        1078.9,
+        1002.5,
+        1298.2,
+        1068.8
+      ],
+      "median_ms": 1078.9,
+      "correct": true,
+      "output": [
+        "base32_with_checksum records=70000 decoded=52763 mixed_case=6214 no_separator=249 bad_character=4553 bad_checksum=6221 bad_padding=0 text_bytes=3592533 checksum=369936787\n"
+      ],
+      "ratio": 5.09
+    },
+    "round1": {
+      "ms": [
+        855.9,
+        1049.2,
+        1125.7,
+        1161.0,
+        812.4,
+        1205.7,
+        923.0
+      ],
+      "median_ms": 1049.2,
+      "correct": true,
+      "output": [
+        "base32_with_checksum records=70000 decoded=52763 mixed_case=6214 no_separator=249 bad_character=4553 bad_checksum=6221 bad_padding=0 text_bytes=3592533 checksum=369936787\n"
+      ],
+      "ratio": 4.95
+    },
+    "round2": {
+      "ms": [
+        867.6,
+        825.0,
+        1004.1,
+        792.9,
+        995.8,
+        806.8,
+        792.0
+      ],
+      "median_ms": 825.0,
+      "correct": true,
+      "output": [
+        "base32_with_checksum records=70000 decoded=52763 mixed_case=6214 no_separator=249 bad_character=4553 bad_checksum=6221 bad_padding=0 text_bytes=3592533 checksum=369936787\n"
+      ],
+      "ratio": 3.89
+    }
+  },
+  "einsum_contraction_order": {
+    "size": 1500,
+    "rust": {
+      "ms": [
+        184.1,
+        218.2,
+        186.4,
+        241.2,
+        222.8,
+        181.6,
+        207.9
+      ],
+      "median_ms": 207.9,
+      "correct": true,
+      "output": [
+        "einsum_contraction_order networks=1500 cost=1758947 bracket_bytes=43500 total=3148878.582\n"
+      ]
+    },
+    "v019": {
+      "ms": [
+        412.1,
+        551.3,
+        474.4,
+        516.8,
+        514.5,
+        437.0,
+        527.8
+      ],
+      "median_ms": 514.5,
+      "correct": true,
+      "output": [
+        "einsum_contraction_order networks=1500 cost=1758947 bracket_bytes=43500 total=3148878.582\n"
+      ],
+      "ratio": 2.47
+    },
+    "round1": {
+      "ms": [
+        346.1,
+        392.4,
+        294.1,
+        374.2,
+        363.0,
+        348.1,
+        389.9
+      ],
+      "median_ms": 363.0,
+      "correct": true,
+      "output": [
+        "einsum_contraction_order networks=1500 cost=1758947 bracket_bytes=43500 total=3148878.582\n"
+      ],
+      "ratio": 1.75
+    },
+    "round2": {
+      "ms": [
+        336.6,
+        304.6,
+        346.8,
+        379.2,
+        396.7,
+        354.0,
+        389.4
+      ],
+      "median_ms": 354.0,
+      "correct": true,
+      "output": [
+        "einsum_contraction_order networks=1500 cost=1758947 bracket_bytes=43500 total=3148878.582\n"
+      ],
+      "ratio": 1.7
+    }
+  },
+  "knowledge_graph_rules": {
+    "size": 5000,
+    "rust": {
+      "ms": [
+        134.7,
+        113.0,
+        139.7,
+        122.3,
+        99.9,
+        109.4,
+        101.0
+      ],
+      "median_ms": 113.0,
+      "correct": true,
+      "output": [
+        "knowledge_graph_rules people=5000 given=19888 located_in+located_in=60 works_at+located_in=10000 reports_to+reports_to=4994 answers_to+reports_to=13452 uses+made_by=9651 steps=58045 answers=13761 checksum=109995709\n"
+      ]
+    },
+    "v019": {
+      "ms": [
+        908101.8
+      ],
+      "median_ms": 908101.8,
+      "correct": true,
+      "output": [
+        "knowledge_graph_rules people=5000 given=19888 located_in+located_in=60 works_at+located_in=10000 reports_to+reports_to=4994 answers_to+reports_to=13452 uses+made_by=9651 steps=58045 answers=13761 checksum=109995709\n"
+      ],
+      "ratio": 8036.3
+    },
+    "round1": {
+      "ms": [
+        506.7,
+        451.7,
+        413.5,
+        368.9,
+        358.1,
+        409.2,
+        348.5
+      ],
+      "median_ms": 409.2,
+      "correct": true,
+      "output": [
+        "knowledge_graph_rules people=5000 given=19888 located_in+located_in=60 works_at+located_in=10000 reports_to+reports_to=4994 answers_to+reports_to=13452 uses+made_by=9651 steps=58045 answers=13761 checksum=109995709\n"
+      ],
+      "ratio": 3.62
+    },
+    "round2": {
+      "ms": [
+        299.5,
+        291.4,
+        277.0,
+        376.8,
+        287.8,
+        330.5,
+        268.8
+      ],
+      "median_ms": 291.4,
+      "correct": true,
+      "output": [
+        "knowledge_graph_rules people=5000 given=19888 located_in+located_in=60 works_at+located_in=10000 reports_to+reports_to=4994 answers_to+reports_to=13452 uses+made_by=9651 steps=58045 answers=13761 checksum=109995709\n"
+      ],
+      "ratio": 2.58
+    }
+  },
+  "pipeline_stage_partition": {
+    "size": 5000,
+    "rust": {
+      "ms": [
+        162.4,
+        190.4,
+        151.9,
+        144.7,
+        176.0,
+        145.2,
+        163.7
+      ],
+      "median_ms": 162.4,
+      "correct": true,
+      "output": [
+        "pipeline_stage_partition models=5000 slowest=101582413 retries=4969 transferred=3027820259 label_bytes=1160379 checksum=682164475\n"
+      ]
+    },
+    "v019": {
+      "ms": [
+        1598.6,
+        1283.9,
+        1000.0,
+        1079.7,
+        1163.1,
+        1236.8,
+        1225.9
+      ],
+      "median_ms": 1225.9,
+      "correct": true,
+      "output": [
+        "pipeline_stage_partition models=5000 slowest=101582413 retries=4969 transferred=3027820259 label_bytes=1160379 checksum=682164475\n"
+      ],
+      "ratio": 7.55
+    },
+    "round1": {
+      "ms": [
+        393.9,
+        475.2,
+        486.6,
+        416.1,
+        407.5,
+        494.8,
+        487.6
+      ],
+      "median_ms": 475.2,
+      "correct": true,
+      "output": [
+        "pipeline_stage_partition models=5000 slowest=101582413 retries=4969 transferred=3027820259 label_bytes=1160379 checksum=682164475\n"
+      ],
+      "ratio": 2.93
+    },
+    "round2": {
+      "ms": [
+        387.0,
+        352.3,
+        530.2,
+        382.7,
+        450.9,
+        413.4,
+        554.3
+      ],
+      "median_ms": 413.4,
+      "correct": true,
+      "output": [
+        "pipeline_stage_partition models=5000 slowest=101582413 retries=4969 transferred=3027820259 label_bytes=1160379 checksum=682164475\n"
+      ],
+      "ratio": 2.55
+    }
+  },
+  "recurring_calendar": {
+    "size": 10000,
+    "rust": {
+      "ms": [
+        130.5,
+        133.7,
+        105.9,
+        116.0,
+        107.7,
+        142.3,
+        145.0
+      ],
+      "median_ms": 130.5,
+      "correct": true,
+      "output": [
+        "recurring_calendar rules=10000 failed=0 events=354007 excluded=1647 overlaps=303238 busiest=20270107:905 checksum=515787261\n"
+      ]
+    },
+    "v019": {
+      "ms": [
+        1822.7,
+        1503.5,
+        1373.3,
+        2051.5,
+        1438.1,
+        1551.0,
+        1587.7
+      ],
+      "median_ms": 1551.0,
+      "correct": true,
+      "output": [
+        "recurring_calendar rules=10000 failed=0 events=354007 excluded=1647 overlaps=303238 busiest=20270107:905 checksum=515787261\n"
+      ],
+      "ratio": 11.89
+    },
+    "round1": {
+      "ms": [
+        824.2,
+        800.1,
+        773.5,
+        743.2,
+        811.9,
+        1087.2,
+        930.9
+      ],
+      "median_ms": 811.9,
+      "correct": true,
+      "output": [
+        "recurring_calendar rules=10000 failed=0 events=354007 excluded=1647 overlaps=303238 busiest=20270107:905 checksum=515787261\n"
+      ],
+      "ratio": 6.22
+    },
+    "round2": {
+      "ms": [
+        511.3,
+        425.3,
+        642.0,
+        454.7,
+        436.4,
+        495.9,
+        405.4
+      ],
+      "median_ms": 454.7,
+      "correct": true,
+      "output": [
+        "recurring_calendar rules=10000 failed=0 events=354007 excluded=1647 overlaps=303238 busiest=20270107:905 checksum=515787261\n"
+      ],
+      "ratio": 3.48
+    }
+  },
+  "semantic_response_cache": {
+    "size": 120000,
+    "rust": {
+      "ms": [
+        119.0,
+        170.4,
+        137.4,
+        162.9,
+        185.8,
+        180.2,
+        125.9
+      ],
+      "median_ms": 162.9,
+      "correct": true,
+      "output": [
+        "semantic_response_cache requests=120000 hits=73989 misses=46011 expired=3062 evicted=42437 answer_bytes=11577358 similarity=66997.456\n"
+      ]
+    },
+    "v019": {
+      "ms": [
+        393275.0
+      ],
+      "median_ms": 393275.0,
+      "correct": true,
+      "output": [
+        "semantic_response_cache requests=120000 hits=73989 misses=46011 expired=3062 evicted=42437 answer_bytes=11577358 similarity=66997.456\n"
+      ],
+      "ratio": 2414.21
+    },
+    "round1": {
+      "ms": [
+        10518.0
+      ],
+      "median_ms": 10518.0,
+      "correct": true,
+      "output": [
+        "semantic_response_cache requests=120000 hits=73989 misses=46011 expired=3062 evicted=42437 answer_bytes=11577358 similarity=66997.456\n"
+      ],
+      "ratio": 64.57
+    },
+    "round2": {
+      "ms": [
+        13900.5
+      ],
+      "median_ms": 13900.5,
+      "correct": true,
+      "output": [
+        "semantic_response_cache requests=120000 hits=73989 misses=46011 expired=3062 evicted=42437 answer_bytes=11577358 similarity=66997.456\n"
+      ],
+      "ratio": 85.33
+    }
+  },
+  "stratified_group_split": {
+    "size": 200000,
+    "rust": {
+      "ms": [
+        122.5,
+        179.4,
+        113.6,
+        122.7,
+        103.8,
+        105.4,
+        106.2
+      ],
+      "median_ms": 113.6,
+      "correct": true,
+      "output": [
+        "stratified_group_split rows=200000 groups=16667 folds=40000/40002/39996/39997/40005 widest=0.00005 cross=false checksum=277876130\n"
+      ]
+    },
+    "v019": {
+      "ms": [
+        3386.3,
+        3408.4,
+        2947.4,
+        2888.5,
+        3303.0,
+        3340.6,
+        2972.5
+      ],
+      "median_ms": 3303.0,
+      "correct": true,
+      "output": [
+        "stratified_group_split rows=200000 groups=16667 folds=40000/40002/39996/39997/40005 widest=0.00005 cross=false checksum=277876130\n"
+      ],
+      "ratio": 29.08
+    },
+    "round1": {
+      "ms": [
+        711.9,
+        716.1,
+        761.8,
+        679.3,
+        846.6,
+        771.2,
+        643.7
+      ],
+      "median_ms": 716.1,
+      "correct": true,
+      "output": [
+        "stratified_group_split rows=200000 groups=16667 folds=40000/40002/39996/39997/40005 widest=0.00005 cross=false checksum=277876130\n"
+      ],
+      "ratio": 6.3
+    },
+    "round2": {
+      "ms": [
+        434.7,
+        429.3,
+        386.0,
+        307.2,
+        396.4,
+        329.8,
+        367.6
+      ],
+      "median_ms": 386.0,
+      "correct": true,
+      "output": [
+        "stratified_group_split rows=200000 groups=16667 folds=40000/40002/39996/39997/40005 widest=0.00005 cross=false checksum=277876130\n"
+      ],
+      "ratio": 3.4
+    }
+  },
+  "stream_reassembly": {
+    "size": 80000,
+    "rust": {
+      "ms": [
+        213.1,
+        189.1,
+        188.1,
+        196.4,
+        192.6,
+        202.5,
+        187.5
+      ],
+      "median_ms": 192.6,
+      "correct": true,
+      "output": [
+        "stream_reassembly packets=80000 messages=123266 message_bytes=39271547 duplicate_bytes=4734873 early=33880 closed=3547 most_held=93850 checksum=122568442\n"
+      ]
+    },
+    "v019": {
+      "ms": [
+        893.4,
+        697.8,
+        719.2,
+        707.9,
+        717.2,
+        993.0,
+        1017.9
+      ],
+      "median_ms": 719.2,
+      "correct": true,
+      "output": [
+        "stream_reassembly packets=80000 messages=123266 message_bytes=39271547 duplicate_bytes=4734873 early=33880 closed=3547 most_held=93850 checksum=122568442\n"
+      ],
+      "ratio": 3.73
+    },
+    "round1": {
+      "ms": [
+        511.4,
+        523.7,
+        517.6,
+        614.2,
+        532.9,
+        523.4,
+        581.4
+      ],
+      "median_ms": 523.7,
+      "correct": true,
+      "output": [
+        "stream_reassembly packets=80000 messages=123266 message_bytes=39271547 duplicate_bytes=4734873 early=33880 closed=3547 most_held=93850 checksum=122568442\n"
+      ],
+      "ratio": 2.72
+    },
+    "round2": {
+      "ms": [
+        507.2,
+        484.1,
+        584.7,
+        623.9,
+        573.1,
+        519.7,
+        494.2
+      ],
+      "median_ms": 519.7,
+      "correct": true,
+      "output": [
+        "stream_reassembly packets=80000 messages=123266 message_bytes=39271547 duplicate_bytes=4734873 early=33880 closed=3547 most_held=93850 checksum=122568442\n"
+      ],
+      "ratio": 2.7
+    }
+  },
+  "type_unification": {
+    "size": 8000,
+    "rust": {
+      "ms": [
+        148.1,
+        173.7,
+        146.6,
+        172.8,
+        178.7,
+        154.8,
+        220.3
+      ],
+      "median_ms": 172.8,
+      "correct": true,
+      "output": [
+        "type_unification programs=8000 typed=4306 mismatched=2953 infinite=741 unifications=597631 text_bytes=42965 checksum=468035403\n"
+      ]
+    },
+    "v019": {
+      "ms": [
+        2208.4,
+        2532.7,
+        2494.9,
+        2612.8,
+        2079.7,
+        2501.6,
+        2544.3
+      ],
+      "median_ms": 2501.6,
+      "correct": true,
+      "output": [
+        "type_unification programs=8000 typed=4306 mismatched=2953 infinite=741 unifications=597631 text_bytes=42965 checksum=468035403\n"
+      ],
+      "ratio": 14.48
+    },
+    "round1": {
+      "ms": [
+        2182.0,
+        1693.0,
+        2015.3,
+        2362.2,
+        2174.5,
+        1661.8,
+        1737.1
+      ],
+      "median_ms": 2015.3,
+      "correct": true,
+      "output": [
+        "type_unification programs=8000 typed=4306 mismatched=2953 infinite=741 unifications=597631 text_bytes=42965 checksum=468035403\n"
+      ],
+      "ratio": 11.66
+    },
+    "round2": {
+      "ms": [
+        1804.1,
+        1774.9,
+        1935.7,
+        1733.2,
+        1757.8,
+        1607.6,
+        1687.7
+      ],
+      "median_ms": 1757.8,
+      "correct": true,
+      "output": [
+        "type_unification programs=8000 typed=4306 mismatched=2953 infinite=741 unifications=597631 text_bytes=42965 checksum=468035403\n"
+      ],
+      "ratio": 10.17
+    }
+  }
+}
