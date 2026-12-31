@@ -2,6 +2,8 @@
 # Sets the machine up and runs every baseline, without anyone watching. Start
 # it with `setsid nohup bash run_pod.sh >run.log 2>&1 &` and read run.log. It
 # can start again after a stop, and goes on from the rows it already has.
+# AFTER_CHECK names a script to run between the quick check and the long runs,
+# for other GPU work that must not overlap with the measurements.
 set -uo pipefail
 
 ROOT="${1:-/root/inference-bench}"
@@ -15,6 +17,11 @@ NSYS="$(command -v nsys || find /usr/local /opt/nvidia -name nsys -type f 2>/dev
 echo "== $(date -u +%H:%M) quick check on the small model"
 compare run --only 0.6b --cells c1,c32 --rounds 1 --repeats 1 --results "$ROOT/quick.jsonl"
 [ -z "$NSYS" ] || compare profile --nsys "$NSYS" --only 0.6b --cells c32 --results "$ROOT/quick.jsonl"
+
+if [ -n "${AFTER_CHECK:-}" ]; then
+  echo "== $(date -u +%H:%M) $AFTER_CHECK"
+  bash "$AFTER_CHECK" || echo "FAILED: $AFTER_CHECK"
+fi
 
 echo "== $(date -u +%H:%M) every row, one start of each server"
 compare run --rounds 1
