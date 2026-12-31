@@ -1,0 +1,129 @@
+# What an arm of a match on a list element may do with the list.
+enum Kind:
+    Text(str)
+    Num(int64)
+    Empty
+
+
+class Leaf:
+    n: int64
+    name: str
+    opt: int64 | None
+
+
+class Node:
+    leaf: Leaf
+    kind: Kind
+
+
+def size(kind: Kind) -> int64:
+    match kind:
+        case Kind.Text(text):
+            return len(text)
+        case Kind.Num(n):
+            return n
+        case Kind.Empty:
+            return 0
+
+
+def show(nodes: list[Node]):
+    for node in nodes:
+        print((size(node.kind), node.leaf.n, node.leaf.name.clone(), node.leaf.opt))
+
+
+# The payload is lent for the arm, and the other fields of any element can
+# be read and written.
+def sibling_fields(nodes: mut list[Node], k: int64) -> int64:
+    mut total = 0
+    match mut nodes[k].kind:
+        case Kind.Num(n):
+            n += nodes[0].leaf.n
+            nodes[0].leaf.n += n
+            nodes[k].leaf.name += "!"
+            n += len(nodes[k].leaf.name)
+            match mut nodes[k].leaf.opt:
+                case int64 as opt:
+                    opt += n
+                case None:
+                    total += nodes[k].leaf.n
+        case Kind.Text(text):
+            text += nodes[0].leaf.name
+        case Kind.Empty:
+            total = 1
+    return total
+
+
+# An arm that binds nothing holds nothing.
+def without_a_binding(nodes: mut list[Node], k: int64) -> int64:
+    match mut nodes[k].kind:
+        case Kind.Empty:
+            nodes[k].kind = Kind.Num(len(nodes))
+        case _:
+            return size(nodes[k].kind) + size(nodes[0].kind)
+    return -1
+
+
+# A shared match reads the payload, so the arm may replace the element.
+def replaced(nodes: mut list[Node], k: int64) -> int64:
+    match nodes[k].kind:
+        case Kind.Num(n):
+            nodes[k].kind = Kind.Text(str(n))
+            return n
+        case Kind.Text(text):
+            nodes[k] = Node(leaf=Leaf(n=0, name=text.clone(), opt=None), kind=Kind.Empty)
+            return len(text)
+        case _:
+            nodes.append(Node(leaf=Leaf(n=7, name="new", opt=1), kind=Kind.Empty))
+    return 0
+
+
+# A member viewed in place is free after its last use.
+def member_cleared(nodes: mut list[Node], node: mut Node, k: int64) -> int64:
+    mut total = 0
+    match mut node.leaf.opt:
+        case int64 as opt:
+            opt += 1
+            total += opt
+            node.leaf.opt = None
+            view leaf = node.leaf
+            total += leaf.n
+        case None:
+            pass
+    match mut nodes[k].leaf.opt:
+        case int64 as opt:
+            total += opt
+            nodes[0].leaf.opt = None
+            total += len(nodes)
+        case None:
+            node.leaf.opt = nodes[0].leaf.opt
+    return total
+
+
+def matched_value(nodes: mut list[Node], k: int64) -> int64:
+    return (match mut nodes[k].kind:
+        case Kind.Num(n): n + nodes[0].leaf.n
+        case _: len(nodes[1].leaf.name))
+
+
+def main():
+    mut nodes = [
+        Node(leaf=Leaf(n=2, name="bb", opt=4), kind=Kind.Num(6)),
+        Node(leaf=Leaf(n=3, name="ccc", opt=None), kind=Kind.Text("hey")),
+        Node(leaf=Leaf(n=5, name="d", opt=9), kind=Kind.Empty),
+    ]
+    mut one = Node(leaf=Leaf(n=1, name="a", opt=4), kind=Kind.Num(5))
+    for k in range(3):
+        print(sibling_fields(nodes, k))
+    show(nodes)
+    for k in range(3):
+        print(without_a_binding(nodes, k))
+    for k in range(3):
+        print(matched_value(nodes, k))
+        print(member_cleared(nodes, one, k))
+    show(nodes)
+    for k in range(3):
+        print(replaced(nodes, k))
+        print(replaced(nodes, k))
+        print(replaced(nodes, k))
+    show(nodes)
+    print(one.leaf.opt)

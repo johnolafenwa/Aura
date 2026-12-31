@@ -1,0 +1,115 @@
+# Views that begin and end inside branches, some borrowed from a view of
+# the enclosing block that is not read again.
+class Slot:
+    at: int64
+    text: str
+
+
+class Bound:
+    last_slot: Slot | None
+    names: list[str]
+
+
+enum Plan:
+    Scan(bound: Bound)
+    Pair(first: Bound, second: indirect Plan)
+    Empty
+
+
+def pick(plan: Plan) -> int64:
+    match plan:
+        case Plan.Scan(bound):
+            view last = bound.last_slot
+            if last is not None:
+                return last.at
+            return 0
+        case Plan.Pair(first, second):
+            view last = first.last_slot
+            if last is not None:
+                view inner = last.text
+                return len(inner) + pick(second)
+            return pick(second)
+        case Plan.Empty:
+            return -1
+
+
+class Table:
+    name: str
+    kinds: list[int64]
+    limit: int64 | None
+
+
+class Catalog:
+    tables: dict[str, Table]
+
+
+enum Expr:
+    Column(name: str)
+    Number(value: int64)
+
+
+def find(catalog: Catalog, name: str) -> Result[int64, str]:
+    if name in catalog.tables:
+        return Result.Ok(1)
+    return Result.Err("no table")
+
+
+def eval(catalog: Catalog, expr: Expr) -> Result[int64, str]:
+    view source = catalog.tables["a"]
+    mut total = 0
+    match expr:
+        case Expr.Column(name):
+            view kinds = source.kinds
+            total += try find(catalog, name)
+            match source.limit:
+                case int64 as limit:
+                    total += limit
+                case None:
+                    total += kinds[0]
+        case Expr.Number(value):
+            view label = source.name
+            if value > 2:
+                total += try find(catalog, label)
+            total += value
+    return Result.Ok(total + len(source.kinds))
+
+
+def show(r: Result[int64, str]):
+    match r:
+        case Result.Ok(v):
+            print(v)
+        case Result.Err(e):
+            print(e)
+
+
+class Step:
+    tests: list[int64]
+    k: int64
+
+
+class Holder:
+    step: Step
+
+
+def twice(xs: list[Holder], c: bool) -> int64:
+    view holder = xs[0]
+    view all = holder.step
+    if c:
+        return all.k + holder.step.k
+    return 1
+
+
+def main():
+    a = Plan.Scan(Bound(last_slot=Slot(at=4, text="abc"), names=["x"]))
+    print(pick(a))
+    b = Plan.Pair(Bound(last_slot=Slot(at=4, text="abc"), names=["x"]), a)
+    print(pick(b))
+    print(pick(Plan.Empty))
+    c = Catalog(tables={"a": Table(name="a", kinds=[1, 2], limit=None)})
+    show(eval(c, Expr.Column("a")))
+    show(eval(c, Expr.Column("b")))
+    show(eval(c, Expr.Number(1)))
+    show(eval(c, Expr.Number(5)))
+    xs = [Holder(step=Step(tests=[1], k=2))]
+    print(twice(xs, true))
+    print(twice(xs, false))

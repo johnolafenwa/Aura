@@ -1,0 +1,23 @@
+enum Kind:
+    Text(str)
+    Num(int64)
+
+
+class Node:
+    kind: Kind
+    n: int64
+
+
+def read_element(nodes: mut list[Node]):
+    match mut nodes[0].kind:
+        case Kind.Num(n):
+            print(nodes[0].n)
+            print(nodes[0].kind)
+            n += 1
+        case _:
+            print(nodes[0].kind)
+
+
+def main():
+    mut nodes = [Node(kind=Kind.Num(1), n=1), Node(kind=Kind.Num(1), n=1)]
+    read_element(nodes)

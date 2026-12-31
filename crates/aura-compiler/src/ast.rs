@@ -1177,6 +1177,22 @@ pub enum Pattern {
 }
 
 impl Pattern {
+    /// Whether the pattern gives the value or a part of it a name.
+    pub(crate) fn binds(&self) -> bool {
+        match self {
+            Pattern::Type(_) | Pattern::Binding(_) => true,
+            Pattern::Or(pattern) => pattern.alternatives.iter().any(Pattern::binds),
+            Pattern::Variant(pattern) => pattern.subpatterns.iter().any(Pattern::binds),
+            Pattern::Tuple(pattern) => pattern.elements.iter().any(Pattern::binds),
+            Pattern::Sequence(pattern) => pattern.elements.iter().any(Pattern::binds),
+            Pattern::Class(pattern) => pattern.fields.iter().any(|field| field.pattern.binds()),
+            Pattern::Rest(pattern) => pattern.name.is_some(),
+            Pattern::Wildcard(_) | Pattern::Literal(_) => false,
+        }
+    }
+}
+
+impl Pattern {
     pub fn span(&self) -> Span {
         match self {
             Pattern::Type(pattern) => pattern.span,
