@@ -742,28 +742,19 @@ pub(super) fn lent_element_reads<'f>(
         let lent_place = lent_places.get(list).copied();
         // A view of a part of the element reads the element while it lives.
         let viewed = views.get(temp);
-        let promotions = element_promotions(
-            function,
-            temp,
-            list,
-            lent_place,
-            &lent.loans,
-            viewed.unwrap_or(&no_views),
-        );
-        // A view holds the address of a part, which a copy made later would
-        // leave behind.
-        if viewed.is_some() && !promotions.is_empty() {
-            continue;
-        }
-        for at in promotions {
-            lent.promotions
-                .entry(at)
-                .or_default()
-                .push(temp.to_string());
-        }
+        let readers = viewed.unwrap_or(&no_views);
+        let ends = lent.ends_while_read(function, temp, list, lent_place, readers);
         if viewed.is_some() {
+            // A view holds the address of a part, which a copy made later
+            // would leave behind. The lent place may turn out to be a copy
+            // that its lend frees (see `lent_payload_reads`).
+            let copied = || lent.ends_while_read(function, temp, list, None, readers);
+            if !ends.is_empty() || (lent_place.is_some() && !copied().is_empty()) {
+                continue;
+            }
             lent.viewed.insert(temp.to_string());
         }
+        lent.promote(temp, ends);
         lent.lists.insert(temp.to_string(), list.to_string());
     }
     for temps in lent.promotions.values_mut() {
@@ -868,34 +859,46 @@ fn shared_views<'f>(
     views
 }
 
-/// The places where `temp`, which lends an element of `list`, is still to be
-/// read, by itself or through one of the loans in `readers`, and an
-/// instruction ends its loan (see [`ends_element_loan`]).
-fn element_promotions(
-    function: &MirFunction,
-    temp: &str,
-    list: &str,
-    lent_place: Option<&str>,
-    loans: &HashMap<String, String>,
-    readers: &HashSet<&str>,
-) -> Vec<(String, usize)> {
-    let blocks = function
-        .blocks
-        .iter()
-        .map(|block| (block.label.as_str(), block))
-        .collect::<HashMap<_, _>>();
-    let live_in = live_blocks_with(function, &blocks, temp, readers);
-    let mut promotions = Vec::new();
-    for block in &function.blocks {
-        let mut live = live_at_end_with(block, &live_in, temp, readers);
-        for (index, instruction) in block.instructions.iter().enumerate().rev() {
-            live = live_before_with(instruction, temp, readers, live);
-            if live && ends_element_loan(instruction, list, lent_place, loans) {
-                promotions.push((block.label.clone(), index));
+impl LentElements {
+    /// The places where `temp`, which lends an element of `list`, or one of
+    /// `readers` is still to be read and an instruction ends its loan (see
+    /// [`ends_element_loan`]).
+    fn ends_while_read<'f>(
+        &self,
+        function: &'f MirFunction,
+        temp: &'f str,
+        list: &str,
+        lent_place: Option<&str>,
+        readers: &HashSet<&'f str>,
+    ) -> Vec<(String, usize)> {
+        let blocks = function
+            .blocks
+            .iter()
+            .map(|block| (block.label.as_str(), block))
+            .collect::<HashMap<_, _>>();
+        let live_in = live_blocks_with(function, &blocks, temp, readers);
+        let mut ends = Vec::new();
+        for block in &function.blocks {
+            let mut live = live_at_end_with(block, &live_in, temp, readers);
+            for (index, instruction) in block.instructions.iter().enumerate().rev() {
+                live = live_before_with(instruction, temp, readers, live);
+                if live && ends_element_loan(instruction, list, lent_place, &self.loans) {
+                    ends.push((block.label.clone(), index));
+                }
             }
         }
+        ends
     }
-    promotions
+
+    /// Copies the element `temp` lends before each of `ends`.
+    fn promote(&mut self, temp: &str, ends: Vec<(String, usize)>) {
+        for at in ends {
+            self.promotions
+                .entry(at)
+                .or_default()
+                .push(temp.to_string());
+        }
+    }
 }
 
 /// How many times each root of `function` is assigned.
@@ -1195,31 +1198,10 @@ pub(super) fn lent_payload_reads<'f>(
         })
         .map(|(temp, list)| (temp.clone(), list.clone()))
         .collect::<Vec<_>>();
-    let named = copied
-        .iter()
-        .map(|(temp, list)| (temp.as_str(), list.as_str()))
-        .collect::<HashMap<_, _>>();
-    let views = shared_views(function, &named);
-    for (temp, list) in &copied {
-        let viewed = views.get(temp.as_str());
-        let promotions = element_promotions(
-            function,
-            temp,
-            list,
-            None,
-            &lent.loans,
-            viewed.unwrap_or(&no_readers),
-        );
-        // A view cannot follow its element into a copy, so the element
-        // takes a reference where it is read instead.
-        if viewed.is_some() && !promotions.is_empty() {
-            lent.lists.remove(temp);
-            lent.viewed.remove(temp);
-            continue;
-        }
-        for at in promotions {
-            lent.promotions.entry(at).or_default().push(temp.clone());
-        }
+    for (temp, list) in copied {
+        // An element a view reads is lent only when no copy frees it early.
+        let ends = lent.ends_while_read(function, &temp, &list, None, &HashSet::new());
+        lent.promote(&temp, ends);
     }
     lent.payloads.extend(
         sources
