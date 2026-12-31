@@ -2,11 +2,15 @@
 import sys
 
 
+FIRST: uint64 = 0xFF51AFD7ED558CCD
+SECOND: uint64 = 0xC4CEB9FE1A85EC53
+
+
 def mix(value: uint64) -> uint64:
     mut x = value ^ (value >> 33)
-    x = x.wrapping_mul(0xFF51AFD7ED558CCD)
+    x = x.wrapping_mul(FIRST)
     x = x ^ (x >> 33)
-    x = x.wrapping_mul(0xC4CEB9FE1A85EC53)
+    x = x.wrapping_mul(SECOND)
     return x ^ (x >> 33)
 
 

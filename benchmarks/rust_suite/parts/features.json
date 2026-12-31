@@ -1,3 +1,6643 @@
 {
-  "programs": {}
+  "programs": {
+    "array_field_in_object": {
+      "tier": "feature",
+      "category": "numeric arrays",
+      "features": [
+        "Array fields",
+        "methods",
+        "float32"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "56"
+        ],
+        "small": [
+          "5600"
+        ],
+        "medium": [
+          "22400"
+        ],
+        "large": [
+          "89600"
+        ]
+      },
+      "expected": "array_field_in_object n=56 loss=5510.819",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "array_from_function": {
+      "tier": "feature",
+      "category": "numeric arrays",
+      "features": [
+        "functions that take and return Arrays",
+        "map"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "33"
+        ],
+        "small": [
+          "3300"
+        ],
+        "medium": [
+          "13200"
+        ],
+        "large": [
+          "52800"
+        ]
+      },
+      "expected": "array_from_function n=33 check=1425.49936",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "array_grid_loops": {
+      "tier": "feature",
+      "category": "numeric arrays",
+      "features": [
+        "Array elements by row and column",
+        "nested loops"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "20"
+        ],
+        "small": [
+          "1500"
+        ],
+        "medium": [
+          "6000"
+        ],
+        "large": [
+          "24000"
+        ]
+      },
+      "expected": "array_grid_loops n=20 total=1500.000000 middle=40.439169",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "array_matmul_layers": {
+      "tier": "feature",
+      "category": "numeric arrays",
+      "features": [
+        "matmul",
+        "lists of Arrays",
+        "classes"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "20"
+        ],
+        "small": [
+          "240"
+        ],
+        "medium": [
+          "960"
+        ],
+        "large": [
+          "3840"
+        ]
+      },
+      "expected": "array_matmul_layers n=20 total=97200.0000",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "array_row_slices": {
+      "tier": "feature",
+      "category": "numeric arrays",
+      "features": [
+        "Array slices",
+        "row assignment",
+        "reductions"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "20"
+        ],
+        "small": [
+          "1300"
+        ],
+        "medium": [
+          "5200"
+        ],
+        "large": [
+          "20800"
+        ]
+      },
+      "expected": "array_row_slices n=20 total=155771.01",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "array_whole_arithmetic": {
+      "tier": "feature",
+      "category": "numeric arrays",
+      "features": [
+        "Array arithmetic",
+        "reductions",
+        "masks"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "20"
+        ],
+        "small": [
+          "1600"
+        ],
+        "medium": [
+          "6400"
+        ],
+        "large": [
+          "25600"
+        ]
+      },
+      "expected": "array_whole_arithmetic n=20 total=1064700.0 above=17980",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "big_integer_fibonacci": {
+      "tier": "feature",
+      "category": "numbers",
+      "features": [
+        "BigInt",
+        "tuples",
+        "operators"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "450"
+        ],
+        "small": [
+          "45000"
+        ],
+        "medium": [
+          "90000"
+        ],
+        "large": [
+          "180000"
+        ]
+      },
+      "expected": "big_integer_fibonacci n=450 bits=312 tail=835416745 product=121545789",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, num-bigint 0.4.8",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "bytes_checksum_object": {
+      "tier": "feature",
+      "category": "bytes and text",
+      "features": [
+        "uint32",
+        "bit operations",
+        "tables",
+        "classes"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "11000"
+        ],
+        "small": [
+          "1100000"
+        ],
+        "medium": [
+          "4400000"
+        ],
+        "large": [
+          "17600000"
+        ]
+      },
+      "expected": "bytes_checksum_object n=11000 known=cbf43926 crc=b84c05df",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "bytes_round_trip": {
+      "tier": "feature",
+      "category": "bytes and text",
+      "features": [
+        "bytes",
+        "base64",
+        "hex",
+        "Result"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "8400"
+        ],
+        "small": [
+          "840000"
+        ],
+        "medium": [
+          "3360000"
+        ],
+        "large": [
+          "13440000"
+        ]
+      },
+      "expected": "bytes_round_trip n=8400 same=2 total=1063926 sizes=16800,11200",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "closure_capture_loop": {
+      "tier": "feature",
+      "category": "closures",
+      "features": [
+        "lambdas",
+        "captured values",
+        "function parameters"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "7100"
+        ],
+        "small": [
+          "710000"
+        ],
+        "medium": [
+          "2840000"
+        ],
+        "large": [
+          "11360000"
+        ]
+      },
+      "expected": "closure_capture_loop n=7100 total=51783",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "closure_in_object": {
+      "tier": "feature",
+      "category": "closures",
+      "features": [
+        "functions in class fields",
+        "lists",
+        "lambdas"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "4200"
+        ],
+        "small": [
+          "420000"
+        ],
+        "medium": [
+          "1680000"
+        ],
+        "large": [
+          "6720000"
+        ]
+      },
+      "expected": "closure_in_object n=4200 score=65499 letters=110602",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "closure_list_pipeline": {
+      "tier": "feature",
+      "category": "closures",
+      "features": [
+        "lists of functions",
+        "named functions",
+        "lambdas"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "16000"
+        ],
+        "small": [
+          "1600000"
+        ],
+        "medium": [
+          "6400000"
+        ],
+        "large": [
+          "25600000"
+        ]
+      },
+      "expected": "closure_list_pipeline n=16000 total=79428880",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "closure_mutable_state": {
+      "tier": "feature",
+      "category": "closures",
+      "features": [
+        "mutable closures",
+        "owned captures",
+        "nested functions"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "18000"
+        ],
+        "small": [
+          "1800000"
+        ],
+        "medium": [
+          "7200000"
+        ],
+        "large": [
+          "28800000"
+        ]
+      },
+      "expected": "closure_mutable_state n=18000 check=9007734 last=501",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "closure_sort_key": {
+      "tier": "feature",
+      "category": "closures",
+      "features": [
+        "sorting with key functions",
+        "captured dicts"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1200"
+        ],
+        "small": [
+          "120000"
+        ],
+        "medium": [
+          "480000"
+        ],
+        "large": [
+          "1920000"
+        ]
+      },
+      "expected": "closure_sort_key n=1200 first=418 check=143262961",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "closure_text_capture": {
+      "tier": "feature",
+      "category": "closures",
+      "features": [
+        "closures with captured strings",
+        "map",
+        "filter"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1200"
+        ],
+        "small": [
+          "120000"
+        ],
+        "medium": [
+          "480000"
+        ],
+        "large": [
+          "1920000"
+        ]
+      },
+      "expected": "closure_text_capture n=1200 kept=400 marked=40 letters=244",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "complex_numbers_list": {
+      "tier": "feature",
+      "category": "numbers",
+      "features": [
+        "Complex",
+        "lists",
+        "operators",
+        "loops"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "210"
+        ],
+        "small": [
+          "21000"
+        ],
+        "medium": [
+          "84000"
+        ],
+        "large": [
+          "336000"
+        ]
+      },
+      "expected": "complex_numbers_list n=210 power=31396568.000",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, num-complex 0.4.6",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "comprehension_calls": {
+      "tier": "feature",
+      "category": "comprehensions",
+      "features": [
+        "comprehensions",
+        "conditional expressions",
+        "function calls"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "20000"
+        ],
+        "small": [
+          "2000000"
+        ],
+        "medium": [
+          "8000000"
+        ],
+        "large": [
+          "32000000"
+        ]
+      },
+      "expected": "comprehension_calls n=20000 total=4994000 balance=2080000",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "comprehension_flatten": {
+      "tier": "feature",
+      "category": "comprehensions",
+      "features": [
+        "comprehensions",
+        "nested lists",
+        "float32"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "570"
+        ],
+        "small": [
+          "57000"
+        ],
+        "medium": [
+          "228000"
+        ],
+        "large": [
+          "912000"
+        ]
+      },
+      "expected": "comprehension_flatten n=570 kept=18533 total=20844.500",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "comprehension_in_method": {
+      "tier": "feature",
+      "category": "comprehensions",
+      "features": [
+        "comprehensions over fields",
+        "methods",
+        "classes"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "13000"
+        ],
+        "small": [
+          "1300000"
+        ],
+        "medium": [
+          "5200000"
+        ],
+        "large": [
+          "20800000"
+        ]
+      },
+      "expected": "comprehension_in_method n=13000 total=2.857795",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "comprehension_nested": {
+      "tier": "feature",
+      "category": "comprehensions",
+      "features": [
+        "nested comprehensions",
+        "filters",
+        "sum"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "290"
+        ],
+        "small": [
+          "29000"
+        ],
+        "medium": [
+          "116000"
+        ],
+        "large": [
+          "464000"
+        ]
+      },
+      "expected": "comprehension_nested n=290 pairs=4833 total=34688082 table=52925",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "comprehension_of_objects": {
+      "tier": "feature",
+      "category": "comprehensions",
+      "features": [
+        "list comprehensions",
+        "classes",
+        "strings"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "800"
+        ],
+        "small": [
+          "80000"
+        ],
+        "medium": [
+          "320000"
+        ],
+        "large": [
+          "1280000"
+        ]
+      },
+      "expected": "comprehension_of_objects n=800 adults=638 letters=4380 ages=35530 round=3220",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "comprehension_tuples": {
+      "tier": "feature",
+      "category": "comprehensions",
+      "features": [
+        "comprehensions",
+        "tuples",
+        "dict items"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "3100"
+        ],
+        "small": [
+          "310000"
+        ],
+        "medium": [
+          "1240000"
+        ],
+        "large": [
+          "4960000"
+        ]
+      },
+      "expected": "comprehension_tuples n=3100 kept=2759 total=234515 different=700",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "copy_in_mut_loop": {
+      "tier": "feature",
+      "category": "copy classes",
+      "features": [
+        "copy classes",
+        "mutable loops",
+        "fields of objects"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "14000"
+        ],
+        "small": [
+          "1400000"
+        ],
+        "medium": [
+          "5600000"
+        ],
+        "large": [
+          "22400000"
+        ]
+      },
+      "expected": "copy_in_mut_loop n=14000 red=1224842 green=1789330 blue=1224569",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "copy_mixed_widths": {
+      "tier": "feature",
+      "category": "copy classes",
+      "features": [
+        "copy classes",
+        "narrow integers",
+        "floats",
+        "lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "3000"
+        ],
+        "small": [
+          "300000"
+        ],
+        "medium": [
+          "1200000"
+        ],
+        "large": [
+          "4800000"
+        ]
+      },
+      "expected": "copy_mixed_widths n=3000 counts=7372908 levels=23365.50 times=36141",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "copy_nested_in_tuple": {
+      "tier": "feature",
+      "category": "copy classes",
+      "features": [
+        "copy classes",
+        "tuples",
+        "lists",
+        "functions"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "7900"
+        ],
+        "small": [
+          "790000"
+        ],
+        "medium": [
+          "3160000"
+        ],
+        "large": [
+          "12640000"
+        ]
+      },
+      "expected": "copy_nested_in_tuple n=7900 meets=1681 best=7989-8488 at=0",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "copy_vector_maths": {
+      "tier": "feature",
+      "category": "copy classes",
+      "features": [
+        "copy classes",
+        "operator traits",
+        "floats"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "6500"
+        ],
+        "small": [
+          "650000"
+        ],
+        "medium": [
+          "2600000"
+        ],
+        "large": [
+          "10400000"
+        ]
+      },
+      "expected": "copy_vector_maths n=6500 x=36795.00 y=24180.00 z=8056.25 spin=4007071.484",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "csv_rows_to_objects": {
+      "tier": "feature",
+      "category": "data formats",
+      "features": [
+        "csv",
+        "classes",
+        "number parsing",
+        "dicts"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "150"
+        ],
+        "small": [
+          "15000"
+        ],
+        "medium": [
+          "60000"
+        ],
+        "large": [
+          "240000"
+        ]
+      },
+      "expected": "csv_rows_to_objects n=150 rows=150 cities=20 first=205.00",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, csv 1.4.0",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "decorated_function_calls": {
+      "tier": "feature",
+      "category": "classes and functions",
+      "features": [
+        "decorators",
+        "callables",
+        "closures"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "39000"
+        ],
+        "small": [
+          "3900000"
+        ],
+        "medium": [
+          "15600000"
+        ],
+        "large": [
+          "62400000"
+        ]
+      },
+      "expected": "decorated_function_calls n=39000 total=14514521",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "deque_grid_search": {
+      "tier": "feature",
+      "category": "collections",
+      "features": [
+        "Deque",
+        "tuples",
+        "nested lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "20"
+        ],
+        "small": [
+          "600"
+        ],
+        "medium": [
+          "1200"
+        ],
+        "large": [
+          "2400"
+        ]
+      },
+      "expected": "deque_grid_search n=20 total=6320 corner=-1",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "deque_in_object": {
+      "tier": "feature",
+      "category": "collections",
+      "features": [
+        "Deque",
+        "class fields",
+        "methods"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "42000"
+        ],
+        "small": [
+          "4200000"
+        ],
+        "medium": [
+          "16800000"
+        ],
+        "large": [
+          "67200000"
+        ]
+      },
+      "expected": "deque_in_object n=42000 check=21159180.0256",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "deque_of_objects": {
+      "tier": "feature",
+      "category": "collections",
+      "features": [
+        "Deque",
+        "classes",
+        "strings"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2600"
+        ],
+        "small": [
+          "260000"
+        ],
+        "medium": [
+          "1040000"
+        ],
+        "large": [
+          "4160000"
+        ]
+      },
+      "expected": "deque_of_objects n=2600 turns=6480 done=2592 letters=11850",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "dict_class_key": {
+      "tier": "feature",
+      "category": "dictionaries",
+      "features": [
+        "dicts",
+        "copy classes",
+        "structural equality"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2100"
+        ],
+        "small": [
+          "210000"
+        ],
+        "medium": [
+          "840000"
+        ],
+        "large": [
+          "3360000"
+        ]
+      },
+      "expected": "dict_class_key n=2100 cells=477 total=170",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "dict_comprehension_merge": {
+      "tier": "feature",
+      "category": "dictionaries",
+      "features": [
+        "dict comprehensions",
+        "update",
+        "sum"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "600"
+        ],
+        "small": [
+          "60000"
+        ],
+        "medium": [
+          "240000"
+        ],
+        "large": [
+          "960000"
+        ]
+      },
+      "expected": "dict_comprehension_merge n=600 keys=800 total=192395 big=172 last=52171",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "dict_counter_object": {
+      "tier": "feature",
+      "category": "dictionaries",
+      "features": [
+        "dicts",
+        "classes",
+        "methods"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "4100"
+        ],
+        "small": [
+          "410000"
+        ],
+        "medium": [
+          "1640000"
+        ],
+        "large": [
+          "6560000"
+        ]
+      },
+      "expected": "dict_counter_object n=4100 keys=682 most=14 total=4100",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "dict_in_list_of_objects": {
+      "tier": "feature",
+      "category": "dictionaries",
+      "features": [
+        "dicts",
+        "classes",
+        "lists",
+        "indexing"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1600"
+        ],
+        "small": [
+          "160000"
+        ],
+        "medium": [
+          "640000"
+        ],
+        "large": [
+          "2560000"
+        ]
+      },
+      "expected": "dict_in_list_of_objects n=1600 keys=1506 total=194365",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "dict_items_sorted": {
+      "tier": "feature",
+      "category": "dictionaries",
+      "features": [
+        "dicts",
+        "sorting",
+        "lambdas",
+        "tuples"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1900"
+        ],
+        "small": [
+          "190000"
+        ],
+        "medium": [
+          "760000"
+        ],
+        "large": [
+          "3040000"
+        ]
+      },
+      "expected": "dict_items_sorted n=1900 keys=832 best=929 check=844184377",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "dict_of_dicts": {
+      "tier": "feature",
+      "category": "dictionaries",
+      "features": [
+        "nested dicts",
+        "reassignment"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1700"
+        ],
+        "small": [
+          "170000"
+        ],
+        "medium": [
+          "680000"
+        ],
+        "large": [
+          "2720000"
+        ]
+      },
+      "expected": "dict_of_dicts n=1700 rows=18 pairs=880 most=6",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "dict_of_enums": {
+      "tier": "feature",
+      "category": "dictionaries",
+      "features": [
+        "dicts",
+        "enums",
+        "match",
+        "strings"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1400"
+        ],
+        "small": [
+          "140000"
+        ],
+        "medium": [
+          "560000"
+        ],
+        "large": [
+          "2240000"
+        ]
+      },
+      "expected": "dict_of_enums n=1400 total=22808 letters=3424 on=160",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "dict_of_lists": {
+      "tier": "feature",
+      "category": "dictionaries",
+      "features": [
+        "dicts",
+        "nested lists",
+        "lookup"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1900"
+        ],
+        "small": [
+          "190000"
+        ],
+        "medium": [
+          "760000"
+        ],
+        "large": [
+          "3040000"
+        ]
+      },
+      "expected": "dict_of_lists n=1900 groups=119 longest=25 total=1921693",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "dict_of_lists_in_object": {
+      "tier": "feature",
+      "category": "dictionaries",
+      "features": [
+        "dicts",
+        "nested lists",
+        "classes",
+        "strings"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "600"
+        ],
+        "small": [
+          "60000"
+        ],
+        "medium": [
+          "240000"
+        ],
+        "large": [
+          "960000"
+        ]
+      },
+      "expected": "dict_of_lists_in_object n=600 words=31 total=17784",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "dict_of_objects": {
+      "tier": "feature",
+      "category": "dictionaries",
+      "features": [
+        "dicts",
+        "classes",
+        "field updates"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2000"
+        ],
+        "small": [
+          "200000"
+        ],
+        "medium": [
+          "800000"
+        ],
+        "large": [
+          "3200000"
+        ]
+      },
+      "expected": "dict_of_objects n=2000 richest=166 total=39950 letters=1498",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "dict_of_objects_in_object": {
+      "tier": "feature",
+      "category": "dictionaries",
+      "features": [
+        "dicts",
+        "classes",
+        "nested classes",
+        "methods"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1400"
+        ],
+        "small": [
+          "140000"
+        ],
+        "medium": [
+          "560000"
+        ],
+        "large": [
+          "2240000"
+        ]
+      },
+      "expected": "dict_of_objects_in_object n=1400 sold=721 refused=679 left=649 letters=1843",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "dict_optional_values": {
+      "tier": "feature",
+      "category": "dictionaries",
+      "features": [
+        "dicts",
+        "optional values",
+        "narrowing"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "800"
+        ],
+        "small": [
+          "80000"
+        ],
+        "medium": [
+          "320000"
+        ],
+        "large": [
+          "1280000"
+        ]
+      },
+      "expected": "dict_optional_values n=800 total=295555 empty=211",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "dict_sliding_window": {
+      "tier": "feature",
+      "category": "dictionaries",
+      "features": [
+        "dicts",
+        "removal",
+        "match"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2300"
+        ],
+        "small": [
+          "230000"
+        ],
+        "medium": [
+          "920000"
+        ],
+        "large": [
+          "3680000"
+        ]
+      },
+      "expected": "dict_sliding_window n=2300 removed=1040187 left=112383 peak=231",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "dict_text_keys": {
+      "tier": "feature",
+      "category": "dictionaries",
+      "features": [
+        "dicts",
+        "f-strings",
+        "string hashing"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "700"
+        ],
+        "small": [
+          "70000"
+        ],
+        "medium": [
+          "280000"
+        ],
+        "large": [
+          "1120000"
+        ]
+      },
+      "expected": "dict_text_keys n=700 users=100 total=64950 missing=1300",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "dict_text_values": {
+      "tier": "feature",
+      "category": "dictionaries",
+      "features": [
+        "dicts",
+        "strings",
+        "get",
+        "match"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "3500"
+        ],
+        "small": [
+          "350000"
+        ],
+        "medium": [
+          "1400000"
+        ],
+        "large": [
+          "5600000"
+        ]
+      },
+      "expected": "dict_text_values n=3500 letters=41365 missing=684",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "enum_bytecode_loop": {
+      "tier": "feature",
+      "category": "enums",
+      "features": [
+        "enums",
+        "lists",
+        "while loops",
+        "interpreters"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "6200"
+        ],
+        "small": [
+          "620000"
+        ],
+        "medium": [
+          "2480000"
+        ],
+        "large": [
+          "9920000"
+        ]
+      },
+      "expected": "enum_bytecode_loop n=6200 total=19216900 steps=80605",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "enum_dict_payload": {
+      "tier": "feature",
+      "category": "enums",
+      "features": [
+        "enums",
+        "dict payloads",
+        "recursive values"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "120"
+        ],
+        "small": [
+          "12000"
+        ],
+        "medium": [
+          "48000"
+        ],
+        "large": [
+          "192000"
+        ]
+      },
+      "expected": "enum_dict_payload n=120 total=22300",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "enum_expression_tree": {
+      "tier": "feature",
+      "category": "enums",
+      "features": [
+        "recursive enums",
+        "match",
+        "recursion"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1500"
+        ],
+        "small": [
+          "150000"
+        ],
+        "medium": [
+          "600000"
+        ],
+        "large": [
+          "2400000"
+        ]
+      },
+      "expected": "enum_expression_tree n=1500 total=1175730",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "enum_generic_tree": {
+      "tier": "feature",
+      "category": "enums",
+      "features": [
+        "generic enums",
+        "recursion",
+        "traits"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1600"
+        ],
+        "small": [
+          "160000"
+        ],
+        "medium": [
+          "640000"
+        ],
+        "large": [
+          "2560000"
+        ]
+      },
+      "expected": "enum_generic_tree n=1600 total=102400",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "enum_guards_ranges": {
+      "tier": "feature",
+      "category": "enums",
+      "features": [
+        "match",
+        "guards",
+        "literal patterns",
+        "or-patterns"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "9500"
+        ],
+        "small": [
+          "950000"
+        ],
+        "medium": [
+          "3800000"
+        ],
+        "large": [
+          "15200000"
+        ]
+      },
+      "expected": "enum_guards_ranges n=9500 weight=19714 names=248020",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "enum_list_payload_read": {
+      "tier": "feature",
+      "category": "enums",
+      "features": [
+        "enums",
+        "list payloads",
+        "match",
+        "indexing"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "460"
+        ],
+        "small": [
+          "46000"
+        ],
+        "medium": [
+          "184000"
+        ],
+        "large": [
+          "736000"
+        ]
+      },
+      "expected": "enum_list_payload_read n=460 total=2843239",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "enum_list_payload_write": {
+      "tier": "feature",
+      "category": "enums",
+      "features": [
+        "enums",
+        "list payloads",
+        "match mut",
+        "append"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "7100"
+        ],
+        "small": [
+          "710000"
+        ],
+        "medium": [
+          "2840000"
+        ],
+        "large": [
+          "11360000"
+        ]
+      },
+      "expected": "enum_list_payload_write n=7100 total=3511350 letters=6822",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "enum_object_payload": {
+      "tier": "feature",
+      "category": "enums",
+      "features": [
+        "enums",
+        "class payloads",
+        "nested match"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "100000"
+        ],
+        "medium": [
+          "400000"
+        ],
+        "large": [
+          "1600000"
+        ]
+      },
+      "expected": "enum_object_payload n=1000 total=30928 letters=6408",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "enum_shapes_area": {
+      "tier": "feature",
+      "category": "enums",
+      "features": [
+        "enums",
+        "match",
+        "floats",
+        "lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2000"
+        ],
+        "small": [
+          "200000"
+        ],
+        "medium": [
+          "800000"
+        ],
+        "large": [
+          "3200000"
+        ]
+      },
+      "expected": "enum_shapes_area n=2000 total=1662952.70",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "enum_state_machine": {
+      "tier": "feature",
+      "category": "enums",
+      "features": [
+        "enums in classes",
+        "match",
+        "reassignment",
+        "strings"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "25000"
+        ],
+        "small": [
+          "2500000"
+        ],
+        "medium": [
+          "10000000"
+        ],
+        "large": [
+          "40000000"
+        ]
+      },
+      "expected": "enum_state_machine n=25000 words=14288 letters=53580 total=1157328",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "enum_text_payload": {
+      "tier": "feature",
+      "category": "enums",
+      "features": [
+        "enums",
+        "string payloads",
+        "own match",
+        "moves"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2700"
+        ],
+        "small": [
+          "270000"
+        ],
+        "medium": [
+          "1080000"
+        ],
+        "large": [
+          "4320000"
+        ]
+      },
+      "expected": "enum_text_payload n=2700 said=909 letters=7184 steps=45039 stops=888",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "error_in_methods": {
+      "tier": "feature",
+      "category": "errors",
+      "features": [
+        "Result",
+        "methods",
+        "dicts",
+        "classes"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "3400"
+        ],
+        "small": [
+          "340000"
+        ],
+        "medium": [
+          "1360000"
+        ],
+        "large": [
+          "5440000"
+        ]
+      },
+      "expected": "error_in_methods n=3400 moves=3072 failed=5103 total=200000",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "fixed_array_window": {
+      "tier": "feature",
+      "category": "views and spans",
+      "features": [
+        "fixed arrays",
+        "loops",
+        "mutable parameters"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "16000"
+        ],
+        "small": [
+          "1600000"
+        ],
+        "medium": [
+          "6400000"
+        ],
+        "large": [
+          "25600000"
+        ]
+      },
+      "expected": "fixed_array_window n=16000 total=12457495",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "float_layer_objects": {
+      "tier": "feature",
+      "category": "floats",
+      "features": [
+        "classes in lists",
+        "nested lists",
+        "float32",
+        "methods"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "20"
+        ],
+        "small": [
+          "490"
+        ],
+        "medium": [
+          "1960"
+        ],
+        "large": [
+          "7840"
+        ]
+      },
+      "expected": "float_layer_objects n=20 check=272.40",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "float_softmax": {
+      "tier": "feature",
+      "category": "floats",
+      "features": [
+        "float32",
+        "exp",
+        "lists",
+        "loops"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "220"
+        ],
+        "small": [
+          "22000"
+        ],
+        "medium": [
+          "88000"
+        ],
+        "large": [
+          "352000"
+        ]
+      },
+      "expected": "float_softmax n=220 check=3.4114",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "float_vector_class": {
+      "tier": "feature",
+      "category": "floats",
+      "features": [
+        "copy classes with operators",
+        "methods",
+        "sqrt"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "7500"
+        ],
+        "small": [
+          "750000"
+        ],
+        "medium": [
+          "3000000"
+        ],
+        "large": [
+          "12000000"
+        ]
+      },
+      "expected": "float_vector_class n=7500 path=1538.363063 x=-0.496478",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "float_waves_in_object": {
+      "tier": "feature",
+      "category": "floats",
+      "features": [
+        "sin",
+        "cos",
+        "class fields",
+        "methods"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "8500"
+        ],
+        "small": [
+          "850000"
+        ],
+        "medium": [
+          "3400000"
+        ],
+        "large": [
+          "13600000"
+        ]
+      },
+      "expected": "float_waves_in_object n=8500 energy=1355.99043 low=0.800053",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "generator_adapters": {
+      "tier": "feature",
+      "category": "generators",
+      "features": [
+        "lazy map",
+        "filter and take",
+        "lambdas"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "44000"
+        ],
+        "small": [
+          "4400000"
+        ],
+        "medium": [
+          "17600000"
+        ],
+        "large": [
+          "70400000"
+        ]
+      },
+      "expected": "generator_adapters n=44000 total=22834548",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "generator_batches": {
+      "tier": "feature",
+      "category": "generators",
+      "features": [
+        "generators that yield lists",
+        "slices"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "26000"
+        ],
+        "small": [
+          "2600000"
+        ],
+        "medium": [
+          "10400000"
+        ],
+        "large": [
+          "41600000"
+        ]
+      },
+      "expected": "generator_batches n=26000 batches=813 best=16880",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "generator_chain_stages": {
+      "tier": "feature",
+      "category": "generators",
+      "features": [
+        "generators that read generators",
+        "own parameters"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "36000"
+        ],
+        "small": [
+          "3600000"
+        ],
+        "medium": [
+          "14400000"
+        ],
+        "large": [
+          "57600000"
+        ]
+      },
+      "expected": "generator_chain_stages n=36000 check=119729",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "generator_expressions": {
+      "tier": "feature",
+      "category": "generators",
+      "features": [
+        "generator expressions",
+        "sum",
+        "any",
+        "max"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "7800"
+        ],
+        "small": [
+          "780000"
+        ],
+        "medium": [
+          "3120000"
+        ],
+        "large": [
+          "12480000"
+        ]
+      },
+      "expected": "generator_expressions n=7800 squares=256284216368 top=996 has=false small=3916",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "generator_of_objects": {
+      "tier": "feature",
+      "category": "generators",
+      "features": [
+        "generators",
+        "classes",
+        "strings"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "4400"
+        ],
+        "small": [
+          "440000"
+        ],
+        "medium": [
+          "1760000"
+        ],
+        "large": [
+          "7040000"
+        ]
+      },
+      "expected": "generator_of_objects n=4400 total=13194 letters=21560",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "generator_of_tuples": {
+      "tier": "feature",
+      "category": "generators",
+      "features": [
+        "generators",
+        "tuples",
+        "unpacking"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "20000"
+        ],
+        "small": [
+          "2000000"
+        ],
+        "medium": [
+          "8000000"
+        ],
+        "large": [
+          "32000000"
+        ]
+      },
+      "expected": "generator_of_tuples n=20000 total=4421238.0 heavy=17671080",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "generator_simple_loop": {
+      "tier": "feature",
+      "category": "generators",
+      "features": [
+        "generators",
+        "loops",
+        "arithmetic"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "66000"
+        ],
+        "small": [
+          "6600000"
+        ],
+        "medium": [
+          "26400000"
+        ],
+        "large": [
+          "105600000"
+        ]
+      },
+      "expected": "generator_simple_loop n=66000 steps=36379 total=10167847",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "generator_text_pieces": {
+      "tier": "feature",
+      "category": "generators",
+      "features": [
+        "generators",
+        "strings",
+        "owned lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "3000"
+        ],
+        "small": [
+          "300000"
+        ],
+        "medium": [
+          "1200000"
+        ],
+        "large": [
+          "4800000"
+        ]
+      },
+      "expected": "generator_text_pieces n=3000 words=3004 letters=11135",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "generic_cache_dict": {
+      "tier": "feature",
+      "category": "generics",
+      "features": [
+        "generic classes",
+        "dicts",
+        "two type parameters"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2700"
+        ],
+        "small": [
+          "270000"
+        ],
+        "medium": [
+          "1080000"
+        ],
+        "large": [
+          "4320000"
+        ]
+      },
+      "expected": "generic_cache_dict n=2700 hits=319,65 left=2381,481",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "generic_largest": {
+      "tier": "feature",
+      "category": "generics",
+      "features": [
+        "generic functions",
+        "Ord bound",
+        "lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "5800"
+        ],
+        "small": [
+          "580000"
+        ],
+        "medium": [
+          "2320000"
+        ],
+        "large": [
+          "9280000"
+        ]
+      },
+      "expected": "generic_largest n=5800 places=26140",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "generic_pair": {
+      "tier": "feature",
+      "category": "generics",
+      "features": [
+        "generic classes",
+        "functions",
+        "lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "9200"
+        ],
+        "small": [
+          "920000"
+        ],
+        "medium": [
+          "3680000"
+        ],
+        "large": [
+          "14720000"
+        ]
+      },
+      "expected": "generic_pair n=9200 low=3002866 high=6079511 widths=36930.0",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "generic_result_wrapper": {
+      "tier": "feature",
+      "category": "generics",
+      "features": [
+        "generic enums",
+        "generic functions",
+        "match"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "15000"
+        ],
+        "small": [
+          "1500000"
+        ],
+        "medium": [
+          "6000000"
+        ],
+        "large": [
+          "24000000"
+        ]
+      },
+      "expected": "generic_result_wrapper n=15000 total=5099409",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "generic_stack_mixed": {
+      "tier": "feature",
+      "category": "generics",
+      "features": [
+        "generic classes",
+        "lists",
+        "optional values"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "10000"
+        ],
+        "small": [
+          "1000000"
+        ],
+        "medium": [
+          "4000000"
+        ],
+        "large": [
+          "16000000"
+        ]
+      },
+      "expected": "generic_stack_mixed n=10000 total=16668333 letters=3054 left=6666,625",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "generic_tree_map": {
+      "tier": "feature",
+      "category": "generics",
+      "features": [
+        "generic classes",
+        "recursion by index",
+        "optional fields"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "400"
+        ],
+        "small": [
+          "40000"
+        ],
+        "medium": [
+          "160000"
+        ],
+        "large": [
+          "640000"
+        ]
+      },
+      "expected": "generic_tree_map n=400 fresh=318 check=102899051",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "heap_of_copies": {
+      "tier": "feature",
+      "category": "collections",
+      "features": [
+        "Heap",
+        "copy classes with Ord",
+        "tuples",
+        "lists of lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "300"
+        ],
+        "small": [
+          "30000"
+        ],
+        "medium": [
+          "120000"
+        ],
+        "large": [
+          "480000"
+        ]
+      },
+      "expected": "heap_of_copies n=300 reached=291 total=37180",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "heap_of_objects": {
+      "tier": "feature",
+      "category": "collections",
+      "features": [
+        "Heap",
+        "classes with Ord",
+        "class fields"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2500"
+        ],
+        "small": [
+          "250000"
+        ],
+        "medium": [
+          "1000000"
+        ],
+        "large": [
+          "4000000"
+        ]
+      },
+      "expected": "heap_of_objects n=2500 clock=117710 served=2500",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "heap_top_scores": {
+      "tier": "feature",
+      "category": "collections",
+      "features": [
+        "Heap",
+        "floats",
+        "copy classes with Ord",
+        "nested loops"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "30"
+        ],
+        "small": [
+          "3000"
+        ],
+        "medium": [
+          "12000"
+        ],
+        "large": [
+          "48000"
+        ]
+      },
+      "expected": "heap_top_scores n=30 total=3562788.375 check=54101",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "integer_bit_board": {
+      "tier": "feature",
+      "category": "integers",
+      "features": [
+        "uint64 bit operations",
+        "lists",
+        "functions"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "7700"
+        ],
+        "small": [
+          "770000"
+        ],
+        "medium": [
+          "3080000"
+        ],
+        "large": [
+          "12320000"
+        ]
+      },
+      "expected": "integer_bit_board n=7700 total=230751 board=1450235676543943050",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "integer_contract_checks": {
+      "tier": "feature",
+      "category": "integers",
+      "features": [
+        "contracts",
+        "loop invariants",
+        "functions",
+        "lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "20000"
+        ],
+        "small": [
+          "2000000"
+        ],
+        "medium": [
+          "8000000"
+        ],
+        "large": [
+          "32000000"
+        ]
+      },
+      "expected": "integer_contract_checks n=20000 total=64082356",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "integer_hash_mix": {
+      "tier": "feature",
+      "category": "integers",
+      "features": [
+        "uint64",
+        "wrapping arithmetic",
+        "shifts",
+        "rotation"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "25000"
+        ],
+        "small": [
+          "2500000"
+        ],
+        "medium": [
+          "10000000"
+        ],
+        "large": [
+          "40000000"
+        ]
+      },
+      "expected": "integer_hash_mix n=25000 state=14407381390469851173 ones=801318",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "integer_quantized_dot": {
+      "tier": "feature",
+      "category": "integers",
+      "features": [
+        "int8 lists",
+        "int32 sums",
+        "conversions"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1300"
+        ],
+        "small": [
+          "130000"
+        ],
+        "medium": [
+          "520000"
+        ],
+        "large": [
+          "2080000"
+        ]
+      },
+      "expected": "integer_quantized_dot n=1300 total=7531842",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "integer_recursion": {
+      "tier": "feature",
+      "category": "integers",
+      "features": [
+        "recursion",
+        "conditionals",
+        "functions"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "290"
+        ],
+        "small": [
+          "29000"
+        ],
+        "medium": [
+          "116000"
+        ],
+        "large": [
+          "464000"
+        ]
+      },
+      "expected": "integer_recursion n=290 total=81018 even=145",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "integer_saturating_mix": {
+      "tier": "feature",
+      "category": "integers",
+      "features": [
+        "int16",
+        "saturating arithmetic",
+        "lists",
+        "loops"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "12000"
+        ],
+        "small": [
+          "1200000"
+        ],
+        "medium": [
+          "4800000"
+        ],
+        "large": [
+          "19200000"
+        ]
+      },
+      "expected": "integer_saturating_mix n=12000 clipped=1672 total=304618",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "integer_wide_products": {
+      "tier": "feature",
+      "category": "integers",
+      "features": [
+        "int128",
+        "uint128",
+        "conversions",
+        "functions"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "12000"
+        ],
+        "small": [
+          "1200000"
+        ],
+        "medium": [
+          "4800000"
+        ],
+        "large": [
+          "19200000"
+        ]
+      },
+      "expected": "integer_wide_products n=12000 value=447323324289623074 big=277337160242555153298300982858041701762",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "integer_words_in_object": {
+      "tier": "feature",
+      "category": "integers",
+      "features": [
+        "uint32",
+        "wrapping arithmetic",
+        "lists in objects"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "61000"
+        ],
+        "small": [
+          "6100000"
+        ],
+        "medium": [
+          "24400000"
+        ],
+        "large": [
+          "97600000"
+        ]
+      },
+      "expected": "integer_words_in_object n=61000 total=30504917 odd=30693",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "iterator_class_loop": {
+      "tier": "feature",
+      "category": "iterators",
+      "features": [
+        "Iterator trait",
+        "classes",
+        "loops"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "30000"
+        ],
+        "small": [
+          "3000000"
+        ],
+        "medium": [
+          "12000000"
+        ],
+        "large": [
+          "48000000"
+        ]
+      },
+      "expected": "iterator_class_loop n=30000 total=135618",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "iterator_generic_sum": {
+      "tier": "feature",
+      "category": "iterators",
+      "features": [
+        "Iterator trait",
+        "generic bounds",
+        "classes that yield objects"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "9800"
+        ],
+        "small": [
+          "980000"
+        ],
+        "medium": [
+          "3920000"
+        ],
+        "large": [
+          "15680000"
+        ]
+      },
+      "expected": "iterator_generic_sum n=9800 walk=19216 kept=5882",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "iterator_partial_use": {
+      "tier": "feature",
+      "category": "iterators",
+      "features": [
+        "iterators used in parts",
+        "break",
+        "mutable loops"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "20000"
+        ],
+        "small": [
+          "2000000"
+        ],
+        "medium": [
+          "8000000"
+        ],
+        "large": [
+          "32000000"
+        ]
+      },
+      "expected": "iterator_partial_use n=20000 groups=746 best=7934",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "iterator_zip_generators": {
+      "tier": "feature",
+      "category": "iterators",
+      "features": [
+        "zip",
+        "enumerate",
+        "generators"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "29000"
+        ],
+        "small": [
+          "2900000"
+        ],
+        "medium": [
+          "11600000"
+        ],
+        "large": [
+          "46400000"
+        ]
+      },
+      "expected": "iterator_zip_generators n=29000 dot=61268987 moment=6263718",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "json_into_objects": {
+      "tier": "feature",
+      "category": "data formats",
+      "features": [
+        "json into classes",
+        "enums",
+        "nested lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "700"
+        ],
+        "small": [
+          "70000"
+        ],
+        "medium": [
+          "280000"
+        ],
+        "large": [
+          "1120000"
+        ]
+      },
+      "expected": "json_into_objects n=700 messages=352 tokens=18037 size=21780",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, serde_json 1.0.158 and serde 1.0.230",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "json_tree_walk": {
+      "tier": "feature",
+      "category": "data formats",
+      "features": [
+        "json values",
+        "enums",
+        "recursion"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "120"
+        ],
+        "small": [
+          "12000"
+        ],
+        "medium": [
+          "48000"
+        ],
+        "large": [
+          "192000"
+        ]
+      },
+      "expected": "json_tree_walk n=120 bytes=30391 total=133310.000",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, serde_json 1.0.158",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "list_equality": {
+      "tier": "feature",
+      "category": "lists",
+      "features": [
+        "nested lists",
+        "structural equality"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "210"
+        ],
+        "small": [
+          "21000"
+        ],
+        "medium": [
+          "84000"
+        ],
+        "large": [
+          "336000"
+        ]
+      },
+      "expected": "list_equality n=210 same=741 alike=195",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "list_filter_map": {
+      "tier": "feature",
+      "category": "lists",
+      "features": [
+        "list methods",
+        "named functions",
+        "lambdas"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "6300"
+        ],
+        "small": [
+          "630000"
+        ],
+        "medium": [
+          "2520000"
+        ],
+        "large": [
+          "10080000"
+        ]
+      },
+      "expected": "list_filter_map n=6300 kept=2491 total=1261487 most=1008",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "list_membership": {
+      "tier": "feature",
+      "category": "lists",
+      "features": [
+        "lists",
+        "in",
+        "index",
+        "count"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "670"
+        ],
+        "small": [
+          "67000"
+        ],
+        "medium": [
+          "268000"
+        ],
+        "large": [
+          "1072000"
+        ]
+      },
+      "expected": "list_membership n=670 found=323 places=108147 seen=323",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "list_mut_parameter": {
+      "tier": "feature",
+      "category": "lists",
+      "features": [
+        "lists",
+        "mutable parameters",
+        "narrow integers"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "14000"
+        ],
+        "small": [
+          "1400000"
+        ],
+        "medium": [
+          "5600000"
+        ],
+        "large": [
+          "22400000"
+        ]
+      },
+      "expected": "list_mut_parameter n=14000 total=7691575",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "list_of_lists_append": {
+      "tier": "feature",
+      "category": "lists",
+      "features": [
+        "nested lists",
+        "append",
+        "buckets"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "14000"
+        ],
+        "small": [
+          "1400000"
+        ],
+        "medium": [
+          "5600000"
+        ],
+        "large": [
+          "22400000"
+        ]
+      },
+      "expected": "list_of_lists_append n=14000 longest=74 rises=7157",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "list_of_lists_grid": {
+      "tier": "feature",
+      "category": "lists",
+      "features": [
+        "nested lists",
+        "indexing",
+        "loops"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "25"
+        ],
+        "small": [
+          "2500"
+        ],
+        "medium": [
+          "10000"
+        ],
+        "large": [
+          "40000"
+        ]
+      },
+      "expected": "list_of_lists_grid n=25 total=633339 middle=125",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "list_of_text_edit": {
+      "tier": "feature",
+      "category": "lists",
+      "features": [
+        "lists",
+        "strings",
+        "element replacement"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "6500"
+        ],
+        "small": [
+          "650000"
+        ],
+        "medium": [
+          "2600000"
+        ],
+        "large": [
+          "10400000"
+        ]
+      },
+      "expected": "list_of_text_edit n=6500 letters=9623 long=810",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "list_pop_stack": {
+      "tier": "feature",
+      "category": "lists",
+      "features": [
+        "lists",
+        "while loops",
+        "pop"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "45000"
+        ],
+        "small": [
+          "4500000"
+        ],
+        "medium": [
+          "18000000"
+        ],
+        "large": [
+          "72000000"
+        ]
+      },
+      "expected": "list_pop_stack n=45000 pieces=31120 total=90032 deepest=27",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "list_sequence_patterns": {
+      "tier": "feature",
+      "category": "lists",
+      "features": [
+        "sequence patterns",
+        "match",
+        "recursion"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1400"
+        ],
+        "small": [
+          "140000"
+        ],
+        "medium": [
+          "560000"
+        ],
+        "large": [
+          "2240000"
+        ]
+      },
+      "expected": "list_sequence_patterns n=1400 total=102852",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "list_slice_copies": {
+      "tier": "feature",
+      "category": "lists",
+      "features": [
+        "list slices",
+        "function calls",
+        "sums"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2600"
+        ],
+        "small": [
+          "260000"
+        ],
+        "medium": [
+          "1040000"
+        ],
+        "large": [
+          "4160000"
+        ]
+      },
+      "expected": "list_slice_copies n=2600 total=576399",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "list_swap_shuffle": {
+      "tier": "feature",
+      "category": "lists",
+      "features": [
+        "lists",
+        "swap",
+        "reverse",
+        "index"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2000"
+        ],
+        "small": [
+          "200000"
+        ],
+        "medium": [
+          "800000"
+        ],
+        "large": [
+          "3200000"
+        ]
+      },
+      "expected": "list_swap_shuffle n=2000 first=607 check=886542583",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "list_three_deep": {
+      "tier": "feature",
+      "category": "lists",
+      "features": [
+        "triple nested lists",
+        "index writes"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "20"
+        ],
+        "small": [
+          "850"
+        ],
+        "medium": [
+          "3400"
+        ],
+        "large": [
+          "13600"
+        ]
+      },
+      "expected": "list_three_deep n=20 total=686080.5835",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "list_token_batches": {
+      "tier": "feature",
+      "category": "lists",
+      "features": [
+        "nested lists",
+        "slices",
+        "narrow integers",
+        "padding"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "830"
+        ],
+        "small": [
+          "83000"
+        ],
+        "medium": [
+          "332000"
+        ],
+        "large": [
+          "1328000"
+        ]
+      },
+      "expected": "list_token_batches n=830 tokens=14259 padding=8621 check=78580037",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "module_constant_tables": {
+      "tier": "feature",
+      "category": "classes and functions",
+      "features": [
+        "module constants",
+        "lists",
+        "strings",
+        "functions"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "12000"
+        ],
+        "small": [
+          "1200000"
+        ],
+        "medium": [
+          "4800000"
+        ],
+        "large": [
+          "19200000"
+        ]
+      },
+      "expected": "module_constant_tables n=12000 check=235367681 letters=47962",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "object_cache_layers": {
+      "tier": "feature",
+      "category": "classes in classes",
+      "features": [
+        "lists of objects with float32 lists",
+        "methods",
+        "extend",
+        "slices"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "20"
+        ],
+        "small": [
+          "920"
+        ],
+        "medium": [
+          "1840"
+        ],
+        "large": [
+          "3680"
+        ]
+      },
+      "expected": "object_cache_layers n=20 check=42.5455 kept=640",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "object_default_fields": {
+      "tier": "feature",
+      "category": "classes",
+      "features": [
+        "default fields",
+        "class creation",
+        "short-lived objects"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "93000"
+        ],
+        "small": [
+          "9300000"
+        ],
+        "medium": [
+          "37200000"
+        ],
+        "large": [
+          "148800000"
+        ]
+      },
+      "expected": "object_default_fields n=93000 total=317502000.0 letters=1488000",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "object_delegating_calls": {
+      "tier": "feature",
+      "category": "classes",
+      "features": [
+        "nested classes",
+        "method chains",
+        "mutable receivers"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "11000"
+        ],
+        "small": [
+          "1100000"
+        ],
+        "medium": [
+          "4400000"
+        ],
+        "large": [
+          "17600000"
+        ]
+      },
+      "expected": "object_delegating_calls n=11000 refused=2050 total=500000 kept=47530",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "object_float32_layers": {
+      "tier": "feature",
+      "category": "classes",
+      "features": [
+        "classes",
+        "float32 lists",
+        "methods",
+        "nested loops"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "20"
+        ],
+        "small": [
+          "350"
+        ],
+        "medium": [
+          "1400"
+        ],
+        "large": [
+          "5600"
+        ]
+      },
+      "expected": "object_float32_layers n=20 total=16.2266",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "object_in_object": {
+      "tier": "feature",
+      "category": "classes",
+      "features": [
+        "nested classes",
+        "methods",
+        "lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "3100"
+        ],
+        "small": [
+          "310000"
+        ],
+        "medium": [
+          "1240000"
+        ],
+        "large": [
+          "4960000"
+        ]
+      },
+      "expected": "object_in_object n=3100 hits=401 total=309934.0",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "object_linked_by_index": {
+      "tier": "feature",
+      "category": "classes",
+      "features": [
+        "classes",
+        "optional fields",
+        "lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "100000"
+        ],
+        "medium": [
+          "400000"
+        ],
+        "large": [
+          "1600000"
+        ]
+      },
+      "expected": "object_linked_by_index n=1000 length=4000 total=1996811",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "object_list_field_push": {
+      "tier": "feature",
+      "category": "classes",
+      "features": [
+        "classes",
+        "list fields",
+        "methods"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "5400"
+        ],
+        "small": [
+          "540000"
+        ],
+        "medium": [
+          "2160000"
+        ],
+        "large": [
+          "8640000"
+        ]
+      },
+      "expected": "object_list_field_push n=5400 total=2715155 most=999 weighted=9469655",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "object_own_methods": {
+      "tier": "feature",
+      "category": "classes",
+      "features": [
+        "own self",
+        "moves",
+        "strings",
+        "builders"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1600"
+        ],
+        "small": [
+          "160000"
+        ],
+        "medium": [
+          "640000"
+        ],
+        "large": [
+          "2560000"
+        ]
+      },
+      "expected": "object_own_methods n=1600 total=27690 urgent=534",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "object_property_reads": {
+      "tier": "feature",
+      "category": "classes",
+      "features": [
+        "properties",
+        "methods",
+        "lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "4100"
+        ],
+        "small": [
+          "410000"
+        ],
+        "medium": [
+          "1640000"
+        ],
+        "large": [
+          "6560000"
+        ]
+      },
+      "expected": "object_property_reads n=4100 wide=10220 area=25123020",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "object_replace_in_field": {
+      "tier": "feature",
+      "category": "classes",
+      "features": [
+        "classes",
+        "list fields",
+        "element replacement"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2100"
+        ],
+        "small": [
+          "210000"
+        ],
+        "medium": [
+          "840000"
+        ],
+        "large": [
+          "3360000"
+        ]
+      },
+      "expected": "object_replace_in_field n=2100 evicted=5667 letters=2632 total=104909",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "object_three_deep": {
+      "tier": "feature",
+      "category": "classes",
+      "features": [
+        "nested classes",
+        "lists",
+        "field paths"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "280"
+        ],
+        "small": [
+          "28000"
+        ],
+        "medium": [
+          "112000"
+        ],
+        "large": [
+          "448000"
+        ]
+      },
+      "expected": "object_three_deep n=280 total=425498 untouched=357 title=numbers",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "object_token_batches": {
+      "tier": "feature",
+      "category": "classes in classes",
+      "features": [
+        "nested lists in objects",
+        "bool masks",
+        "extend",
+        "own values"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "460"
+        ],
+        "small": [
+          "46000"
+        ],
+        "medium": [
+          "184000"
+        ],
+        "large": [
+          "736000"
+        ]
+      },
+      "expected": "object_token_batches n=460 total=11213747 padding=11912",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "object_tree_indirect": {
+      "tier": "feature",
+      "category": "classes",
+      "features": [
+        "recursive classes",
+        "indirect",
+        "optional fields",
+        "recursion"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "960"
+        ],
+        "small": [
+          "96000"
+        ],
+        "medium": [
+          "384000"
+        ],
+        "large": [
+          "1536000"
+        ]
+      },
+      "expected": "object_tree_indirect n=960 found=455 height=10",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "object_view_updates": {
+      "tier": "feature",
+      "category": "classes",
+      "features": [
+        "mutable views",
+        "classes",
+        "lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2400"
+        ],
+        "small": [
+          "240000"
+        ],
+        "medium": [
+          "960000"
+        ],
+        "large": [
+          "3840000"
+        ]
+      },
+      "expected": "object_view_updates n=2400 points=3152 total=403.7333",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "object_with_text_list": {
+      "tier": "feature",
+      "category": "classes",
+      "features": [
+        "classes",
+        "strings",
+        "lists in objects",
+        "append"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2200"
+        ],
+        "small": [
+          "220000"
+        ],
+        "medium": [
+          "880000"
+        ],
+        "large": [
+          "3520000"
+        ]
+      },
+      "expected": "object_with_text_list n=2200 people=550 busiest=26 letters=5222 days=1330",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "optional_int_chain": {
+      "tier": "feature",
+      "category": "optional values",
+      "features": [
+        "optional values",
+        "narrowing",
+        "functions"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "22000"
+        ],
+        "small": [
+          "2200000"
+        ],
+        "medium": [
+          "8800000"
+        ],
+        "large": [
+          "35200000"
+        ]
+      },
+      "expected": "optional_int_chain n=22000 total=182428 missing=19111",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "optional_list": {
+      "tier": "feature",
+      "category": "optional values",
+      "features": [
+        "optional values",
+        "lists",
+        "floats"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "6700"
+        ],
+        "small": [
+          "670000"
+        ],
+        "medium": [
+          "2680000"
+        ],
+        "large": [
+          "10720000"
+        ]
+      },
+      "expected": "optional_list n=6700 mean=25.382760 gaps=4",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "optional_object_field": {
+      "tier": "feature",
+      "category": "optional values",
+      "features": [
+        "optional class fields",
+        "nested classes",
+        "narrowing"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "100000"
+        ],
+        "medium": [
+          "400000"
+        ],
+        "large": [
+          "1600000"
+        ]
+      },
+      "expected": "optional_object_field n=1000 codes=698720 letters=7210 without=690",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "optional_text_search": {
+      "tier": "feature",
+      "category": "optional values",
+      "features": [
+        "optional strings",
+        "strip_prefix",
+        "find"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1400"
+        ],
+        "small": [
+          "140000"
+        ],
+        "medium": [
+          "560000"
+        ],
+        "large": [
+          "2240000"
+        ]
+      },
+      "expected": "optional_text_search n=1400 letters=3316 missing=700",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "queue_worker_pipeline": {
+      "tier": "feature",
+      "category": "tasks",
+      "features": [
+        "queues",
+        "tasks",
+        "classes"
+      ],
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "34"
+        ],
+        "small": [
+          "3400"
+        ],
+        "medium": [
+          "13600"
+        ],
+        "large": [
+          "54400"
+        ]
+      },
+      "expected": "queue_worker_pipeline n=34 total=2500",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "regex_over_lines": {
+      "tier": "feature",
+      "category": "data formats",
+      "features": [
+        "regex",
+        "strings",
+        "lists",
+        "classes"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "400"
+        ],
+        "small": [
+          "40000"
+        ],
+        "medium": [
+          "160000"
+        ],
+        "large": [
+          "640000"
+        ]
+      },
+      "expected": "regex_over_lines n=400 hits=800 letters=5780 slow=100",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, regex 1.13.2",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    },
+    "result_in_list": {
+      "tier": "feature",
+      "category": "errors",
+      "features": [
+        "lists of Result",
+        "enums",
+        "match"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "11000"
+        ],
+        "small": [
+          "1100000"
+        ],
+        "medium": [
+          "4400000"
+        ],
+        "large": [
+          "17600000"
+        ]
+      },
+      "expected": "result_in_list n=11000 total=670950.0 codes=32997 good=9166",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "result_of_objects": {
+      "tier": "feature",
+      "category": "errors",
+      "features": [
+        "Result",
+        "classes",
+        "strings",
+        "try"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "3900"
+        ],
+        "small": [
+          "390000"
+        ],
+        "medium": [
+          "1560000"
+        ],
+        "large": [
+          "6240000"
+        ]
+      },
+      "expected": "result_of_objects n=3900 total=72983 errors=8469",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "result_parse_numbers": {
+      "tier": "feature",
+      "category": "errors",
+      "features": [
+        "Result",
+        "number parsing",
+        "strings",
+        "unwrap_or"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "800"
+        ],
+        "small": [
+          "80000"
+        ],
+        "medium": [
+          "320000"
+        ],
+        "large": [
+          "1280000"
+        ]
+      },
+      "expected": "result_parse_numbers n=800 total=328651 bad=73",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "result_try_chain": {
+      "tier": "feature",
+      "category": "errors",
+      "features": [
+        "Result",
+        "try",
+        "functions",
+        "enums"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "53000"
+        ],
+        "small": [
+          "5300000"
+        ],
+        "medium": [
+          "21200000"
+        ],
+        "large": [
+          "84800000"
+        ]
+      },
+      "expected": "result_try_chain n=53000 good=65085942 negative=61331 big=7001475",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "set_algebra": {
+      "tier": "feature",
+      "category": "sets",
+      "features": [
+        "sets",
+        "set operators",
+        "comprehensions"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "280"
+        ],
+        "small": [
+          "28000"
+        ],
+        "medium": [
+          "112000"
+        ],
+        "large": [
+          "448000"
+        ]
+      },
+      "expected": "set_algebra n=280 both=94/26226 either=466/169074 only=186/51894 one=372/142848",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "set_discard_churn": {
+      "tier": "feature",
+      "category": "sets",
+      "features": [
+        "sets",
+        "removal",
+        "membership"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2400"
+        ],
+        "small": [
+          "240000"
+        ],
+        "medium": [
+          "960000"
+        ],
+        "large": [
+          "3840000"
+        ]
+      },
+      "expected": "set_discard_churn n=2400 members=598 joined=1499 left=901 total=352123",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "set_frontier": {
+      "tier": "feature",
+      "category": "sets",
+      "features": [
+        "sets",
+        "reassignment",
+        "loops"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "200"
+        ],
+        "small": [
+          "20000"
+        ],
+        "medium": [
+          "80000"
+        ],
+        "large": [
+          "320000"
+        ]
+      },
+      "expected": "set_frontier n=200 seen=800 rounds=15 total=319600",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "set_graph_walk": {
+      "tier": "feature",
+      "category": "sets",
+      "features": [
+        "sets",
+        "classes",
+        "nested lists",
+        "while loops"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "400"
+        ],
+        "small": [
+          "40000"
+        ],
+        "medium": [
+          "160000"
+        ],
+        "large": [
+          "640000"
+        ]
+      },
+      "expected": "set_graph_walk n=400 reached=368 check=356936252",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "set_in_dict": {
+      "tier": "feature",
+      "category": "sets",
+      "features": [
+        "sets",
+        "dicts",
+        "nested collections"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "800"
+        ],
+        "small": [
+          "80000"
+        ],
+        "medium": [
+          "320000"
+        ],
+        "large": [
+          "1280000"
+        ]
+      },
+      "expected": "set_in_dict n=800 items=41 total=618 shared=227",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "set_of_objects": {
+      "tier": "feature",
+      "category": "sets",
+      "features": [
+        "sets",
+        "copy classes",
+        "enums"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1900"
+        ],
+        "small": [
+          "190000"
+        ],
+        "medium": [
+          "760000"
+        ],
+        "large": [
+          "3040000"
+        ]
+      },
+      "expected": "set_of_objects n=1900 cards=810 hearts=264 total=127957",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "set_unique_words": {
+      "tier": "feature",
+      "category": "sets",
+      "features": [
+        "sets",
+        "strings",
+        "split"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "860"
+        ],
+        "small": [
+          "86000"
+        ],
+        "medium": [
+          "344000"
+        ],
+        "large": [
+          "1376000"
+        ]
+      },
+      "expected": "set_unique_words n=860 words=213 repeats=647",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "shared_dict_with_lock": {
+      "tier": "feature",
+      "category": "tasks",
+      "features": [
+        "sync.Mutex",
+        "dicts",
+        "tasks"
+      ],
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "890"
+        ],
+        "small": [
+          "89000"
+        ],
+        "medium": [
+          "356000"
+        ],
+        "large": [
+          "1424000"
+        ]
+      },
+      "expected": "shared_dict_with_lock n=890 size=512 check=225883",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "simd_dot_from_field": {
+      "tier": "feature",
+      "category": "numeric arrays",
+      "features": [
+        "SIMD lanes",
+        "class fields",
+        "float32"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "4700"
+        ],
+        "small": [
+          "470000"
+        ],
+        "medium": [
+          "1880000"
+        ],
+        "large": [
+          "7520000"
+        ]
+      },
+      "expected": "simd_dot_from_field n=4700 total=449411.719",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "simd_integers_in_tuple": {
+      "tier": "feature",
+      "category": "numeric arrays",
+      "features": [
+        "SIMD integer lanes",
+        "tuples",
+        "functions"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "430"
+        ],
+        "small": [
+          "43000"
+        ],
+        "medium": [
+          "172000"
+        ],
+        "large": [
+          "688000"
+        ]
+      },
+      "expected": "simd_integers_in_tuple n=430 check=21381360",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "simd_scale_nested_rows": {
+      "tier": "feature",
+      "category": "numeric arrays",
+      "features": [
+        "SIMD lanes",
+        "nested lists",
+        "mutable loops"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "35"
+        ],
+        "small": [
+          "3500"
+        ],
+        "medium": [
+          "14000"
+        ],
+        "large": [
+          "56000"
+        ]
+      },
+      "expected": "simd_scale_nested_rows n=35 total=14336.000000",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "sort_field_in_object": {
+      "tier": "feature",
+      "category": "sorting",
+      "features": [
+        "sorting a list field",
+        "methods",
+        "floats"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2400"
+        ],
+        "small": [
+          "240000"
+        ],
+        "medium": [
+          "960000"
+        ],
+        "large": [
+          "3840000"
+        ]
+      },
+      "expected": "sort_field_in_object n=2400 low=14352.7143 middle=68158.0000 high=141078.1429",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "sort_merge_recursive": {
+      "tier": "feature",
+      "category": "sorting",
+      "features": [
+        "recursion",
+        "slices",
+        "own lists",
+        "functions"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "570"
+        ],
+        "small": [
+          "57000"
+        ],
+        "medium": [
+          "228000"
+        ],
+        "large": [
+          "912000"
+        ]
+      },
+      "expected": "sort_merge_recursive n=570 first=730 last=99859 check=723273438",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "sort_nested_lists": {
+      "tier": "feature",
+      "category": "sorting",
+      "features": [
+        "sorting inner lists",
+        "mutable loops",
+        "sorted"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "240"
+        ],
+        "small": [
+          "24000"
+        ],
+        "medium": [
+          "96000"
+        ],
+        "large": [
+          "384000"
+        ]
+      },
+      "expected": "sort_nested_lists n=240 middle=123646 top=230078",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "sort_objects_by_key": {
+      "tier": "feature",
+      "category": "sorting",
+      "features": [
+        "sort with key",
+        "classes",
+        "lambdas"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "740"
+        ],
+        "small": [
+          "74000"
+        ],
+        "medium": [
+          "296000"
+        ],
+        "large": [
+          "1184000"
+        ]
+      },
+      "expected": "sort_objects_by_key n=740 check=804967690 first=job408",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "sort_objects_compare": {
+      "tier": "feature",
+      "category": "sorting",
+      "features": [
+        "sort with compare",
+        "classes",
+        "functions"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "840"
+        ],
+        "small": [
+          "84000"
+        ],
+        "medium": [
+          "336000"
+        ],
+        "large": [
+          "1344000"
+        ]
+      },
+      "expected": "sort_objects_compare n=840 check=218192717 first=t129",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "sort_small_numbers": {
+      "tier": "feature",
+      "category": "sorting",
+      "features": [
+        "sorting narrow integers and float32"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1500"
+        ],
+        "small": [
+          "150000"
+        ],
+        "medium": [
+          "600000"
+        ],
+        "large": [
+          "2400000"
+        ]
+      },
+      "expected": "sort_small_numbers n=1500 top=29823 low=8.12 check=10858181",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "sort_text_by_length": {
+      "tier": "feature",
+      "category": "sorting",
+      "features": [
+        "sorting strings",
+        "key tuples",
+        "lambdas"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "300"
+        ],
+        "small": [
+          "30000"
+        ],
+        "medium": [
+          "120000"
+        ],
+        "large": [
+          "480000"
+        ]
+      },
+      "expected": "sort_text_by_length n=300 first=558 last=18487yyy check=331564000",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "sorted_map_lookups": {
+      "tier": "feature",
+      "category": "collections",
+      "features": [
+        "SortedMap",
+        "tuples",
+        "match"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "400"
+        ],
+        "small": [
+          "40000"
+        ],
+        "medium": [
+          "160000"
+        ],
+        "large": [
+          "640000"
+        ]
+      },
+      "expected": "sorted_map_lookups n=400 size=400 found=1783 total=21395.0",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "sorted_map_of_text": {
+      "tier": "feature",
+      "category": "collections",
+      "features": [
+        "SortedMap",
+        "strings",
+        "classes"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "300"
+        ],
+        "small": [
+          "30000"
+        ],
+        "medium": [
+          "120000"
+        ],
+        "large": [
+          "480000"
+        ]
+      },
+      "expected": "sorted_map_of_text n=300 size=283 check=468381571",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "sorted_set_window": {
+      "tier": "feature",
+      "category": "collections",
+      "features": [
+        "SortedSet",
+        "copy classes with Ord",
+        "lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2800"
+        ],
+        "small": [
+          "280000"
+        ],
+        "medium": [
+          "1120000"
+        ],
+        "large": [
+          "4480000"
+        ]
+      },
+      "expected": "sorted_set_window n=2800 total=42009450 seed=1065742611 left=40",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "span_of_field": {
+      "tier": "feature",
+      "category": "views and spans",
+      "features": [
+        "spans of class fields",
+        "float32",
+        "methods"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "400"
+        ],
+        "small": [
+          "40000"
+        ],
+        "medium": [
+          "160000"
+        ],
+        "large": [
+          "640000"
+        ]
+      },
+      "expected": "span_of_field n=400 best=12 top=24.3750 total=37795.000",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "span_parameters": {
+      "tier": "feature",
+      "category": "views and spans",
+      "features": [
+        "spans",
+        "function parameters",
+        "loops"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "21000"
+        ],
+        "small": [
+          "2100000"
+        ],
+        "medium": [
+          "8400000"
+        ],
+        "large": [
+          "33600000"
+        ]
+      },
+      "expected": "span_parameters n=21000 check=2544300",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "span_recursive_sort": {
+      "tier": "feature",
+      "category": "views and spans",
+      "features": [
+        "mutable spans",
+        "recursion",
+        "swap"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1500"
+        ],
+        "small": [
+          "150000"
+        ],
+        "medium": [
+          "600000"
+        ],
+        "large": [
+          "2400000"
+        ]
+      },
+      "expected": "span_recursive_sort n=1500 wrong=0 check=802704574",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "span_returned_view": {
+      "tier": "feature",
+      "category": "views and spans",
+      "features": [
+        "functions that return spans",
+        "nested spans"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "9800"
+        ],
+        "small": [
+          "980000"
+        ],
+        "medium": [
+          "3920000"
+        ],
+        "large": [
+          "15680000"
+        ]
+      },
+      "expected": "span_returned_view n=9800 kept=21860 total=86060",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "task_many_small": {
+      "tier": "feature",
+      "category": "tasks",
+      "features": [
+        "many short tasks",
+        "wait_all",
+        "tuples"
+      ],
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "40"
+        ],
+        "small": [
+          "4000"
+        ],
+        "medium": [
+          "16000"
+        ],
+        "large": [
+          "64000"
+        ]
+      },
+      "expected": "task_many_small n=40 done=40 check=39490.0",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "task_return_objects": {
+      "tier": "feature",
+      "category": "tasks",
+      "features": [
+        "tasks that return classes and dicts",
+        "moves between tasks"
+      ],
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "900"
+        ],
+        "small": [
+          "90000"
+        ],
+        "medium": [
+          "360000"
+        ],
+        "large": [
+          "1440000"
+        ]
+      },
+      "expected": "task_return_objects n=900 words=129 letters=7669 end=900",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "task_split_sum": {
+      "tier": "feature",
+      "category": "tasks",
+      "features": [
+        "task groups",
+        "wait_all",
+        "lists"
+      ],
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "160000"
+        ],
+        "small": [
+          "16000000"
+        ],
+        "medium": [
+          "64000000"
+        ],
+        "large": [
+          "256000000"
+        ]
+      },
+      "expected": "task_split_sum n=160000 total=80682966",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "text_build_append": {
+      "tier": "feature",
+      "category": "strings",
+      "features": [
+        "strings",
+        "append",
+        "loops"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "11000"
+        ],
+        "small": [
+          "1100000"
+        ],
+        "medium": [
+          "4400000"
+        ],
+        "large": [
+          "17600000"
+        ]
+      },
+      "expected": "text_build_append n=11000 bytes=23572 lines=1573 longest=14",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "text_byte_table": {
+      "tier": "feature",
+      "category": "bytes and text",
+      "features": [
+        "bytes",
+        "dict of byte values",
+        "lists",
+        "uint8"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "80000"
+        ],
+        "small": [
+          "8000000"
+        ],
+        "medium": [
+          "32000000"
+        ],
+        "large": [
+          "128000000"
+        ]
+      },
+      "expected": "text_byte_table n=80000 best=97,116 count=6276 different=27",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "text_chars_loop": {
+      "tier": "feature",
+      "category": "strings",
+      "features": [
+        "strings",
+        "characters",
+        "dicts"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "4600"
+        ],
+        "small": [
+          "460000"
+        ],
+        "medium": [
+          "1840000"
+        ],
+        "large": [
+          "7360000"
+        ]
+      },
+      "expected": "text_chars_loop n=4600 letters=4623 different=16 check=10573",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "text_compare_sort": {
+      "tier": "feature",
+      "category": "strings",
+      "features": [
+        "strings",
+        "sorting",
+        "comparisons"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "400"
+        ],
+        "small": [
+          "40000"
+        ],
+        "medium": [
+          "160000"
+        ],
+        "large": [
+          "640000"
+        ]
+      },
+      "expected": "text_compare_sort n=400 repeats=2 folders=249 last=/models/layers/9/weights/963",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "text_dict_append": {
+      "tier": "feature",
+      "category": "strings",
+      "features": [
+        "strings",
+        "dicts",
+        "classes"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "4600"
+        ],
+        "small": [
+          "460000"
+        ],
+        "medium": [
+          "1840000"
+        ],
+        "large": [
+          "7360000"
+        ]
+      },
+      "expected": "text_dict_append n=4600 pages=64 most=460 total=23000",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "text_field_append": {
+      "tier": "feature",
+      "category": "strings",
+      "features": [
+        "strings",
+        "class fields",
+        "methods"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2000"
+        ],
+        "small": [
+          "200000"
+        ],
+        "medium": [
+          "800000"
+        ],
+        "large": [
+          "3200000"
+        ]
+      },
+      "expected": "text_field_append n=2000 bytes=31800 rows=2000 hits=20",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "text_format_numbers": {
+      "tier": "feature",
+      "category": "strings",
+      "features": [
+        "f-strings",
+        "format specs",
+        "floats"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "170"
+        ],
+        "small": [
+          "17000"
+        ],
+        "medium": [
+          "68000"
+        ],
+        "large": [
+          "272000"
+        ]
+      },
+      "expected": "text_format_numbers n=170 total=6989 stars=17",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "text_index_slices": {
+      "tier": "feature",
+      "category": "strings",
+      "features": [
+        "strings",
+        "indexing",
+        "slices",
+        "while loops"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "28000"
+        ],
+        "small": [
+          "2800000"
+        ],
+        "medium": [
+          "11200000"
+        ],
+        "large": [
+          "44800000"
+        ]
+      },
+      "expected": "text_index_slices n=28000 words=4380 long=1752 check=599759",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "text_list_append": {
+      "tier": "feature",
+      "category": "strings",
+      "features": [
+        "strings",
+        "lists",
+        "element append"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "3600"
+        ],
+        "small": [
+          "360000"
+        ],
+        "medium": [
+          "1440000"
+        ],
+        "large": [
+          "5760000"
+        ]
+      },
+      "expected": "text_list_append n=3600 bytes=7207 nines=360",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "text_print_objects": {
+      "tier": "feature",
+      "category": "strings",
+      "features": [
+        "Display trait",
+        "classes",
+        "nested f-strings"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "600"
+        ],
+        "small": [
+          "60000"
+        ],
+        "medium": [
+          "240000"
+        ],
+        "large": [
+          "960000"
+        ]
+      },
+      "expected": "text_print_objects n=600 total=9463 last=[item99: $77.87]",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "text_replace_case": {
+      "tier": "feature",
+      "category": "strings",
+      "features": [
+        "string methods",
+        "replace",
+        "trim",
+        "case"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "780"
+        ],
+        "small": [
+          "78000"
+        ],
+        "medium": [
+          "312000"
+        ],
+        "large": [
+          "1248000"
+        ]
+      },
+      "expected": "text_replace_case n=780 total=22506 found=166",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "text_split_parse": {
+      "tier": "feature",
+      "category": "strings",
+      "features": [
+        "strings",
+        "split",
+        "number parsing",
+        "Result"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "400"
+        ],
+        "small": [
+          "40000"
+        ],
+        "medium": [
+          "160000"
+        ],
+        "large": [
+          "640000"
+        ]
+      },
+      "expected": "text_split_parse n=400 whole=267400 real=2585.0 bad=400",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "text_token_merge": {
+      "tier": "feature",
+      "category": "bytes and text",
+      "features": [
+        "lists of int32",
+        "dicts with tuple keys",
+        "while loops"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "930"
+        ],
+        "small": [
+          "93000"
+        ],
+        "medium": [
+          "372000"
+        ],
+        "large": [
+          "1488000"
+        ]
+      },
+      "expected": "text_token_merge n=930 tokens=307 check=729027776",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "trait_delegated_field": {
+      "tier": "feature",
+      "category": "traits",
+      "features": [
+        "trait delegation",
+        "nested classes",
+        "generic bounds"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "16000"
+        ],
+        "small": [
+          "1600000"
+        ],
+        "medium": [
+          "6400000"
+        ],
+        "large": [
+          "25600000"
+        ]
+      },
+      "expected": "trait_delegated_field n=16000 page=61709 plain=65139 title=home",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "trait_derived_order": {
+      "tier": "feature",
+      "category": "traits",
+      "features": [
+        "derived Ord",
+        "sorting",
+        "classes with text"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "430"
+        ],
+        "small": [
+          "43000"
+        ],
+        "medium": [
+          "172000"
+        ],
+        "large": [
+          "688000"
+        ]
+      },
+      "expected": "trait_derived_order n=430 check=414619929 last=r939",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "trait_object_dict": {
+      "tier": "feature",
+      "category": "trait objects",
+      "features": [
+        "trait objects",
+        "dicts",
+        "strings"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "7800"
+        ],
+        "small": [
+          "780000"
+        ],
+        "medium": [
+          "3120000"
+        ],
+        "large": [
+          "12480000"
+        ]
+      },
+      "expected": "trait_object_dict n=7800 total=2207698",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "trait_object_downcast": {
+      "tier": "feature",
+      "category": "trait objects",
+      "features": [
+        "trait objects",
+        "match on type"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "100000"
+        ],
+        "medium": [
+          "400000"
+        ],
+        "large": [
+          "1600000"
+        ]
+      },
+      "expected": "trait_object_downcast n=1000 clicks=39400 rest=97872",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "trait_object_field": {
+      "tier": "feature",
+      "category": "trait objects",
+      "features": [
+        "trait objects in class fields",
+        "replacement"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "28000"
+        ],
+        "small": [
+          "2800000"
+        ],
+        "medium": [
+          "11200000"
+        ],
+        "large": [
+          "44800000"
+        ]
+      },
+      "expected": "trait_object_field n=28000 total=138167895 changes=280",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "trait_object_mix": {
+      "tier": "feature",
+      "category": "trait objects",
+      "features": [
+        "trait objects",
+        "lists",
+        "float maths"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "100000"
+        ],
+        "medium": [
+          "400000"
+        ],
+        "large": [
+          "1600000"
+        ]
+      },
+      "expected": "trait_object_mix n=1000 total=539388.110",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "trait_object_nested": {
+      "tier": "feature",
+      "category": "trait objects",
+      "features": [
+        "trait objects that hold trait objects",
+        "recursion"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "17000"
+        ],
+        "small": [
+          "1700000"
+        ],
+        "medium": [
+          "6800000"
+        ],
+        "large": [
+          "27200000"
+        ]
+      },
+      "expected": "trait_object_nested n=17000 total=13589940",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "trait_operators": {
+      "tier": "feature",
+      "category": "traits",
+      "features": [
+        "operator traits",
+        "copy classes",
+        "loops"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "25000"
+        ],
+        "small": [
+          "2500000"
+        ],
+        "medium": [
+          "10000000"
+        ],
+        "large": [
+          "40000000"
+        ]
+      },
+      "expected": "trait_operators n=25000 a=609592 b=709754",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "trait_static_dispatch": {
+      "tier": "feature",
+      "category": "traits",
+      "features": [
+        "traits",
+        "generic bounds",
+        "default methods"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "29000"
+        ],
+        "small": [
+          "2900000"
+        ],
+        "medium": [
+          "11600000"
+        ],
+        "large": [
+          "46400000"
+        ]
+      },
+      "expected": "trait_static_dispatch n=29000 linear=43456500 wave=4176399",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "tuple_dict_key": {
+      "tier": "feature",
+      "category": "tuples",
+      "features": [
+        "tuples",
+        "dicts",
+        "hashing"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2100"
+        ],
+        "small": [
+          "210000"
+        ],
+        "medium": [
+          "840000"
+        ],
+        "large": [
+          "3360000"
+        ]
+      },
+      "expected": "tuple_dict_key n=2100 cells=480 busiest=12 diagonal=90",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "tuple_dict_value": {
+      "tier": "feature",
+      "category": "tuples",
+      "features": [
+        "tuples",
+        "dicts",
+        "reassignment"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2600"
+        ],
+        "small": [
+          "260000"
+        ],
+        "medium": [
+          "1040000"
+        ],
+        "large": [
+          "4160000"
+        ]
+      },
+      "expected": "tuple_dict_value n=2600 keys=326 most=18 sum=5172064",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "tuple_in_dict_in_object": {
+      "tier": "feature",
+      "category": "tuples",
+      "features": [
+        "tuples",
+        "dicts",
+        "classes",
+        "methods"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2100"
+        ],
+        "small": [
+          "210000"
+        ],
+        "medium": [
+          "840000"
+        ],
+        "large": [
+          "3360000"
+        ]
+      },
+      "expected": "tuple_in_dict_in_object n=2100 pages=516 total=4459",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "tuple_list_mean": {
+      "tier": "feature",
+      "category": "tuples",
+      "features": [
+        "tuples",
+        "lists",
+        "floats"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "10000"
+        ],
+        "small": [
+          "1000000"
+        ],
+        "medium": [
+          "4000000"
+        ],
+        "large": [
+          "16000000"
+        ]
+      },
+      "expected": "tuple_list_mean n=10000 count=1977772 weight=127925434.500",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "tuple_mut_loop": {
+      "tier": "feature",
+      "category": "tuples",
+      "features": [
+        "tuples",
+        "mutable loops",
+        "lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "9000"
+        ],
+        "small": [
+          "900000"
+        ],
+        "medium": [
+          "3600000"
+        ],
+        "large": [
+          "14400000"
+        ]
+      },
+      "expected": "tuple_mut_loop n=9000 total=4500768.0 energy=36285.0",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "tuple_nested_unpack": {
+      "tier": "feature",
+      "category": "tuples",
+      "features": [
+        "nested tuples",
+        "unpacking",
+        "lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "6800"
+        ],
+        "small": [
+          "680000"
+        ],
+        "medium": [
+          "2720000"
+        ],
+        "large": [
+          "10880000"
+        ]
+      },
+      "expected": "tuple_nested_unpack n=6800 area=53179 inside=10",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "tuple_optional_result": {
+      "tier": "feature",
+      "category": "tuples",
+      "features": [
+        "tuples",
+        "optional values",
+        "functions"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "15000"
+        ],
+        "small": [
+          "1500000"
+        ],
+        "medium": [
+          "6000000"
+        ],
+        "large": [
+          "24000000"
+        ]
+      },
+      "expected": "tuple_optional_result n=15000 whole=4986343 rest=492500 missing=5025",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "tuple_points_in_objects": {
+      "tier": "feature",
+      "category": "tuples",
+      "features": [
+        "tuples",
+        "classes",
+        "nested lists",
+        "floats"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "430"
+        ],
+        "small": [
+          "43000"
+        ],
+        "medium": [
+          "172000"
+        ],
+        "large": [
+          "688000"
+        ]
+      },
+      "expected": "tuple_points_in_objects n=430 longest=11228.1618 total=13414532.41 letters=11600",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "tuple_return_stats": {
+      "tier": "feature",
+      "category": "tuples",
+      "features": [
+        "tuples",
+        "functions",
+        "slices"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "7100"
+        ],
+        "small": [
+          "710000"
+        ],
+        "medium": [
+          "2840000"
+        ],
+        "large": [
+          "11360000"
+        ]
+      },
+      "expected": "tuple_return_stats n=7100 spread=55146234 sum=284808791",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "tuple_set_neighbours": {
+      "tier": "feature",
+      "category": "tuples",
+      "features": [
+        "tuples",
+        "sets",
+        "nested loops"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "630"
+        ],
+        "small": [
+          "63000"
+        ],
+        "medium": [
+          "252000"
+        ],
+        "large": [
+          "1008000"
+        ]
+      },
+      "expected": "tuple_set_neighbours n=630 cells=487 touching=1510",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "tuple_sort_names": {
+      "tier": "feature",
+      "category": "tuples",
+      "features": [
+        "tuples",
+        "strings",
+        "sorting"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "400"
+        ],
+        "small": [
+          "40000"
+        ],
+        "medium": [
+          "160000"
+        ],
+        "large": [
+          "640000"
+        ]
+      },
+      "expected": "tuple_sort_names n=400 check=694614994",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "tuple_zip_lists": {
+      "tier": "feature",
+      "category": "tuples",
+      "features": [
+        "tuples",
+        "zip",
+        "enumerate",
+        "lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "11000"
+        ],
+        "small": [
+          "1100000"
+        ],
+        "medium": [
+          "4400000"
+        ],
+        "large": [
+          "17600000"
+        ]
+      },
+      "expected": "tuple_zip_lists n=11000 dot=2731294399 ahead=5507 moment=172617793",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "union_number_or_text": {
+      "tier": "feature",
+      "category": "union types",
+      "features": [
+        "unions",
+        "match on type",
+        "lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2300"
+        ],
+        "small": [
+          "230000"
+        ],
+        "medium": [
+          "920000"
+        ],
+        "large": [
+          "3680000"
+        ]
+      },
+      "expected": "union_number_or_text n=2300 total=3675810 letters=27395",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "union_of_objects": {
+      "tier": "feature",
+      "category": "union types",
+      "features": [
+        "unions of classes",
+        "traits",
+        "generic bounds"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "100000"
+        ],
+        "medium": [
+          "400000"
+        ],
+        "large": [
+          "1600000"
+        ]
+      },
+      "expected": "union_of_objects n=1000 total=3330940",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "view_dict_entries": {
+      "tier": "feature",
+      "category": "views and spans",
+      "features": [
+        "views",
+        "dicts",
+        "classes",
+        "nested lists"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "4900"
+        ],
+        "small": [
+          "490000"
+        ],
+        "medium": [
+          "1960000"
+        ],
+        "large": [
+          "7840000"
+        ]
+      },
+      "expected": "view_dict_entries n=4900 total=49485.0 points=4900",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "view_from_method": {
+      "tier": "feature",
+      "category": "views and spans",
+      "features": [
+        "methods that return views",
+        "classes"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "18000"
+        ],
+        "small": [
+          "1800000"
+        ],
+        "medium": [
+          "7200000"
+        ],
+        "large": [
+          "28800000"
+        ]
+      },
+      "expected": "view_from_method n=18000 letters=76320 total=17704",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    },
+    "with_block_cleanup": {
+      "tier": "feature",
+      "category": "errors",
+      "features": [
+        "with blocks",
+        "cleanup methods",
+        "classes",
+        "sync"
+      ],
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "4600"
+        ],
+        "small": [
+          "460000"
+        ],
+        "medium": [
+          "1840000"
+        ],
+        "large": [
+          "7360000"
+        ]
+      },
+      "expected": "with_block_cleanup n=4600 peak=8 total=18396 left=0",
+      "rust": {
+        "ordinary": {
+          "bin": "features",
+          "source": "Written here, standard library",
+          "licence": "MIT"
+        }
+      }
+    }
+  }
 }

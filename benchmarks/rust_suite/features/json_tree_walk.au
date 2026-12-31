@@ -28,13 +28,15 @@ def main():
     n = parse_int64(sys.args()[0]).unwrap_or(0)
     parts = [
         f"{{\"id\": {i}, \"score\": {(i % 9).to_float() / 4.0 + 0.125}, \"tags\": [\"a\", \"b{i % 5}\"], \"ok\": true}}" for i in range(
-            n
+            500
         )
     ]
     text = "[" + ",".join(parts) + "]"
-    answer = match json.parse(text):
-        case Result.Ok(value):
-            total(value)
-        case Result.Err(_):
-            -1.0
+    mut answer = 0.0
+    for _ in range(n // 500 + 1):
+        match json.parse(text):
+            case Result.Ok(value):
+                answer += total(value)
+            case Result.Err(_):
+                answer -= 1.0
     print(f"json_tree_walk n={n} bytes={text.byte_len()} total={answer:.3f}")

@@ -15,7 +15,7 @@ fn total(value: &Value) -> f64 {
 
 pub fn run(args: &[String]) {
     let n: i64 = args[0].parse().unwrap();
-    let parts: Vec<String> = (0..n)
+    let parts: Vec<String> = (0..500)
         .map(|i| {
             format!(
                 "{{\"id\": {i}, \"score\": {}, \"tags\": [\"a\", \"b{}\"], \"ok\": true}}",
@@ -25,10 +25,13 @@ pub fn run(args: &[String]) {
         })
         .collect();
     let text = format!("[{}]", parts.join(","));
-    let answer = match serde_json::from_str::<Value>(&text) {
-        Ok(value) => total(&value),
-        Err(_) => -1.0,
-    };
+    let mut answer = 0.0;
+    for _ in 0..n / 500 + 1 {
+        match serde_json::from_str::<Value>(&text) {
+            Ok(value) => answer += total(&value),
+            Err(_) => answer -= 1.0,
+        }
+    }
     println!(
         "json_tree_walk n={n} bytes={} total={answer:.3}",
         text.len()

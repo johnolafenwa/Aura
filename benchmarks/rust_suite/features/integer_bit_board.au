@@ -2,6 +2,9 @@
 import sys
 
 
+GOLDEN: uint64 = 0x9E3779B97F4A7C15
+
+
 def knight_moves(at: int64) -> uint64:
     bit = (1 as uint64) << at as uint64
     right = (bit >> 1) & 0x7F7F7F7F7F7F7F7F
@@ -27,7 +30,7 @@ def main():
             next_board = next_board | table[at]
             left = left & (left - 1)
         total += next_board.count_ones()
-        board = next_board & ((i as uint64).wrapping_mul(0x9E3779B97F4A7C15) | 1)
+        board = next_board & ((i as uint64).wrapping_mul(GOLDEN) | 1)
         if board == 0:
             board = 1
     print(f"integer_bit_board n={n} total={total} board={board}")
