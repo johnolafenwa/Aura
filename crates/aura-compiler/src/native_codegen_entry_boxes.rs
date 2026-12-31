@@ -303,8 +303,8 @@ fn next_entry(
                     .field_type(value, projection)
                     .is_some_and(|ty| is_collection(&ty))
         };
-        if !mutable
-            && !(projection.is_empty()
+        if !(*mutable
+            || projection.is_empty()
                 && lists_objects(value)
                 && alone_in_scope(program, function, loan, source))
         {
