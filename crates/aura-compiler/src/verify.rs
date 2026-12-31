@@ -3676,6 +3676,10 @@ mod tests_core_library;
 mod tests_builtin_checks;
 
 #[cfg(test)]
+#[path = "verify_kept_lengths_tests.rs"]
+mod tests_kept_lengths;
+
+#[cfg(test)]
 #[path = "verify_leftovers_tests.rs"]
 mod tests_leftovers;
 

@@ -345,6 +345,20 @@ fn element_loan(instruction: &Instruction) -> Option<(&str, &str)> {
     }
 }
 
+/// The view of a list and the index of an element loan taken through it. A
+/// proof marks the loan itself, so no fact names the view.
+fn element_reborrow(instruction: &Instruction) -> Option<(&str, &str)> {
+    match instruction {
+        Instruction::ReborrowElement {
+            parent,
+            selector: Operand::Place(index),
+            projection,
+            ..
+        } if projection.is_empty() => Some((parent, index)),
+        _ => None,
+    }
+}
+
 /// The list and index of a scalar store `list.__set_index(index, value, ..)`.
 fn element_store(instruction: &Instruction) -> Option<(&str, &str)> {
     let Instruction::Assign {
@@ -840,7 +854,8 @@ fn mark_proved_access(instruction: &mut Instruction) -> bool {
             args[2].name = Some(PROVED_READ.to_string());
             true
         }
-        Instruction::BeginElementLoan { proved, .. } => {
+        Instruction::BeginElementLoan { proved, .. }
+        | Instruction::ReborrowElement { proved, .. } => {
             *proved = true;
             true
         }
@@ -996,6 +1011,7 @@ fn proved_change(
     }
     let (list, index) = element_read(found)
         .or_else(|| element_loan(found))
+        .or_else(|| element_reborrow(found))
         .or_else(|| element_store(found))?;
     let fact = Instruction::IndexInRange {
         list: list.to_string(),

@@ -39,9 +39,10 @@ Last updated: 2026-12-31
   comparison suite.
 - Done: maths, `**`, `Complex` and 128-bit arithmetic without boxes, compiled
   constants read once for a loop, and checks proved without the floats they
-  do not read. ADR-0409 to ADR-0411, checkpoint 124.
+  do not read. A loop that writes `a[i][j]` keeps the lengths of the rows.
+  ADR-0409 to ADR-0411 and ADR-0416, checkpoint 124.
   [Work note](2026-12-31-float-maths-and-wide-integers.md)
-- Remaining: CI on the PR. The wrapping and saturating methods of the 128-bit
+- Remaining: one PR with the other speed fixes of the suite. The wrapping and saturating methods of the 128-bit
   types still use boxes.
 
 ## Release 0.19.0-preview (in progress)

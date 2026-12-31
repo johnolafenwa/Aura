@@ -8392,9 +8392,10 @@ impl<'a> FunctionCompiler<'a> {
                 selector,
                 projection,
                 span,
+                proved,
                 ..
             } => {
-                self.begin_element_loan(loan, source, selector, projection, *span, true)?;
+                self.begin_element_loan(loan, source, selector, projection, *span, !*proved)?;
             }
             Instruction::BeginReturnedLoan {
                 loan,

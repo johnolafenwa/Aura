@@ -14468,6 +14468,7 @@ def main():
             projection,
             mutable,
             span,
+            proved: false,
         };
     }
     assert_public_boundaries_reject(
@@ -14493,6 +14494,7 @@ def main():
             projection,
             mutable,
             span,
+            proved: false,
         };
     }
     assert_public_boundaries_reject(

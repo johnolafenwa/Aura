@@ -40,5 +40,13 @@ slow builds. This work fixes four of them for every program.
 
 - Wrapping and saturating methods of the 128-bit types use boxes.
 - A tuple held in a local is a box, so `PAIR[1]` in a loop takes about 40 ns.
-- A loop that writes `a[i][j]` forgets the lengths of the rows, so the verifier
-  cannot prove most bounds checks of matrix code.
+
+## Follow-Up: Row Lengths
+
+- A loop that writes `a[i][j]` now keeps the lengths of the rows (ADR-0416).
+- Elimination with row swaps, with contracts that state the row length, proves 29
+  of 29 checks. The version without contracts goes from 7 to 14 of 22.
+- Without its bounds checks, elimination of a 900 by 900 matrix takes 0.62 s in
+  place of 0.75 s. Bounds checks are not the main cost of `lu_solve`.
+- `lu_solve` of the Rust suite states no row length, so its inner loop keeps its
+  checks. Its proofs take 28 s in place of 69 s.

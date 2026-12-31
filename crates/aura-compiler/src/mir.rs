@@ -1097,6 +1097,9 @@ pub enum Instruction {
         projection: String,
         mutable: bool,
         span: Span,
+        /// As `BeginElementLoan::proved`: native code makes no check.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        proved: bool,
     },
     ReadLoan {
         target: String,
@@ -9058,6 +9061,7 @@ fn validate_loan_instruction(
             projection,
             mutable,
             span: _,
+            proved: _,
         } => {
             validate_mir_loan_name(function, loan)?;
             validate_element_loan_selector(function, loan, selector)?;
@@ -15224,6 +15228,7 @@ impl<'a> Lowerer<'a> {
                 projection,
                 mutable,
                 span,
+                proved: false,
             });
         } else {
             self.emit(Instruction::BeginElementLoan {
@@ -17228,6 +17233,7 @@ impl<'a> Lowerer<'a> {
                 projection: projection.to_string(),
                 mutable,
                 span,
+                proved: false,
             });
         } else {
             self.emit(Instruction::BeginElementLoan {
@@ -30794,6 +30800,7 @@ impl<'a> Lowerer<'a> {
                 projection,
                 mutable,
                 span,
+                proved: false,
             });
         } else {
             self.emit(Instruction::BeginElementLoan {

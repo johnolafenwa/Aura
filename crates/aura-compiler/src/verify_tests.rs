@@ -6274,7 +6274,7 @@ def main():
             "24 key present unsupported",
             "29 key present unsupported",
             "33 index in range failed",
-            "34 index in range unsupported",
+            "34 index in range failed",
         ],
     );
 }

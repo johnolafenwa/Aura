@@ -1,12 +1,13 @@
 # Float Maths, 128-Bit Integers and Constants in Loops
 
-Four causes of slow programs and slow builds from the Rust comparison suite.
+Five causes of slow programs and slow builds from the Rust comparison suite.
 
 | Cause | Change | Record |
 | --- | --- | --- |
 | `math` and `Complex` calls made boxes | Entries on plain words | [ADR-0409](decisions/0409-float-maths-in-words.md) |
 | 128-bit arithmetic made boxes | Two words, boxes at runtime borders | [ADR-0410](decisions/0410-hosted-wide-integers.md) |
 | Index checks were asked with every float | Float definitions on demand | [ADR-0411](decisions/0411-checks-without-unread-floats.md) |
+| A loop that wrote `a[i][j]` forgot the lengths of the rows | Each write says which lengths it keeps | [ADR-0416](decisions/0416-lengths-kept-by-element-writes.md) |
 | A loop asked the runtime for a constant in each pass | One read where the function begins | below |
 
 ## Where the Code Is
@@ -16,6 +17,7 @@ Four causes of slow programs and slow builds from the Rust comparison suite.
 - `native_codegen_math.rs` compiles a `math` call, and
   `native_freestanding_i128.rs` the 128-bit operations of both kinds of build.
 - `native_codegen_constant_reads.rs` moves the read of a constant.
+- `verify_kept_lengths.rs` finds the lengths a loop keeps.
 - `verify_exec.rs` makes float definitions lazy, and `verify.rs` builds each
   query.
 
@@ -34,5 +36,3 @@ reaches.
 
 - Wrapping and saturating methods of the 128-bit types use boxes.
 - `list[uint128]` keeps one box for each element.
-- A loop that writes `a[i][j]` forgets the lengths of the rows, so many bounds
-  checks of matrix code stay in the program.

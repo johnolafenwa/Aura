@@ -932,6 +932,29 @@ impl Exec<'_> {
         Some(Store::Lists(lens, rows))
     }
 
+    /// The store `data` of a list of `len` elements with those at `i` and
+    /// `j` in each other's place, when the encoding models each part of
+    /// them.
+    pub(super) fn swapped(
+        &mut self,
+        len: &str,
+        data: Option<&Store>,
+        elem: &Type,
+        (i, j): (&str, &str),
+    ) -> Option<Store> {
+        let data = data?;
+        let (i, j) = (self.normalize_index(len, i), self.normalize_index(len, j));
+        let list = Val::List {
+            len: len.to_string(),
+            data: Some(data.clone()),
+            elem: elem.clone(),
+        };
+        let first = self.element(&list, &i, "first");
+        let second = self.element(&list, &j, "second");
+        let data = self.store_put(data, &i, &second)?;
+        self.store_put(&data, &j, &first)
+    }
+
     /// The store of lists each of `stores` is on the path its condition
     /// in `pcs` describes.
     pub(super) fn merge_rows(
