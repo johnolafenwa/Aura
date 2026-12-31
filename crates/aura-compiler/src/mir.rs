@@ -6,6 +6,7 @@ mod regex_offsets;
 mod returned_views;
 #[path = "mir_shared.rs"]
 mod shared;
+mod small_methods;
 mod static_callables;
 use crate::ast::{
     Argument, AssignStmt, AssignTarget, BinaryOp, BindingTarget, CompareLink, CompareOp,
@@ -11368,6 +11369,22 @@ thread_local! {
     /// Set while lowering for the verifier, which reads each check's clause
     /// as written and so needs the local behind each source name in scope.
     static VERIFICATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by [`keeping_small_calls`].
+    static KEEP_SMALL_CALLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `lower` with every call of a one-line method kept, as a debug build
+/// keeps it, so a test can compare the two lowerings.
+#[doc(hidden)]
+pub fn keeping_small_calls<T>(lower: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            KEEP_SMALL_CALLS.with(|keep| keep.set(self.0));
+        }
+    }
+    let _restore = Restore(KEEP_SMALL_CALLS.with(|keep| keep.replace(true)));
+    lower()
 }
 
 /// Lowers `program` as `lower` does and puts a `SourceLocation` before each
@@ -11472,6 +11489,10 @@ pub fn lower_with_proved_checks<E>(
     array_maps::expand(&mut module);
     returned_views::expand(&mut module);
     static_callables::specialize(&mut module);
+    if !SOURCE_LOCATIONS.with(std::cell::Cell::get) && !KEEP_SMALL_CALLS.with(std::cell::Cell::get)
+    {
+        small_methods::expand(&mut module);
+    }
     ownership::insert_ownership(&mut module);
     Ok((module, removed))
 }
@@ -11488,6 +11509,10 @@ fn make_explicit(program: &Program, mut module: MirModule) -> MirModule {
     array_maps::expand(&mut module);
     returned_views::expand(&mut module);
     static_callables::specialize(&mut module);
+    if !SOURCE_LOCATIONS.with(std::cell::Cell::get) && !KEEP_SMALL_CALLS.with(std::cell::Cell::get)
+    {
+        small_methods::expand(&mut module);
+    }
     ownership::insert_ownership(&mut module);
     module
 }
