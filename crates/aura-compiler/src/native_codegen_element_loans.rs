@@ -3519,10 +3519,9 @@ impl FunctionCompiler<'_> {
 
         self.builder.switch_to_block(join_block);
         self.builder.seal_block(join_block);
-        if handed_over {
-            // The slot holds the reference on both paths.
-            self.clear_temporary_opaque_owned(value);
-        }
+        // The slot holds the reference on every path. A box made for the
+        // store, such as a float a trait object holds, was given to it too.
+        self.clear_temporary_opaque_owned(value);
         Ok(true)
     }
 
