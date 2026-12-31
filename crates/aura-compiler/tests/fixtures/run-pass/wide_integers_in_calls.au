@@ -1,0 +1,144 @@
+# 128-bit integers through traits, closures, generators, and queues.
+
+from iter import Generator
+
+trait Show:
+    def show(self) -> str
+    def big(self, x: uint128) -> uint128
+
+class A:
+    seen: list[uint128]
+    last: uint128 | None
+
+copy class C:
+    k: uint128
+
+impl Show for A:
+    def show(self) -> str:
+        return f"A{len(self.seen)}"
+    def big(self, x: uint128) -> uint128:
+        return x + self.seen[0]
+
+impl Show for C:
+    def show(self) -> str:
+        return f"C{self.k}"
+    def big(self, x: uint128) -> uint128:
+        return x - self.k
+
+enum Knot:
+    Leaf(v: uint128)
+    Two(a: int128, b: uint128)
+
+BIG: uint128 = 340282366920938463463374607431768211455
+
+def apply(f: def(uint128) -> uint128, x: uint128) -> uint128:
+    return f(x)
+
+def twice(x: uint128) -> uint128:
+    return x * 2
+
+def fails(x: uint128) -> Result[uint128, str]:
+    if x > 10:
+        return Result.Err(f"too big {x}")
+    return Result.Ok(x + 1)
+
+def chain(x: uint128) -> Result[int128, str]:
+    y = try fails(x)
+    return Result.Ok(-(y as int128))
+
+def note(x: mut uint128, log: mut list[uint128]):
+    log.append(x)
+    x += 1
+
+def pairs() -> Generator[(uint128, str)]:
+    yield (BIG, "a")
+    yield (1, "b")
+
+def widen(n: uint128 = BIG // 5, *, m: int128 = -7) -> int128:
+    return (n >> 4) as int128 + m
+
+def main():
+    a = A(seen=[5, BIG - 10], last=None)
+    shows: list[dyn Show] = [A(seen=[2], last=3), C(k=4)]
+    for s in shows:
+        print(s.show())
+        print(s.big(100))
+    print(apply(twice, 21))
+    mut base: uint128 = BIG - 50
+    print(apply(lambda x: x + base, 7))
+    fs = [twice, twice]
+    print(fs[1](1 << 60))
+    print(chain(3))
+    print(chain(30))
+    mut log: list[uint128] = []
+    note(base, log)
+    note(base, log)
+    print(log)
+    for p in pairs():
+        print(p)
+    for i, x in enumerate(a.seen):
+        print(f"{i} {x}")
+    for x, y in zip(a.seen, log):
+        print(x ^ y)
+    print(widen())
+    print(widen(32, m=1))
+    print(a.last is None)
+    mut b = A(seen=a.seen.copy(), last=9)
+    if b.last is not None:
+        print(b.last + 1)
+    b.last = BIG
+    print(b.last)
+    b.seen[0] += 3
+    first = b.seen[0]
+    b.seen[1] = first * 2
+    print(b.seen)
+    print(b.seen.index(16))
+    print(8 in b.seen)
+    for n in [Knot.Leaf(BIG), Knot.Two(-1, 1)]:
+        match n:
+            case Knot.Leaf(v):
+                print(v)
+            case Knot.Two(left, right):
+                print(left)
+                print(right)
+    mut d: dict[uint128, uint128] = {}
+    for i in range(5):
+        key = (i as uint128) << 90
+        d[key] = key + 1
+        d[key] += 1
+    print(d)
+    for k, v in d.items():
+        print(k & v)
+    match base:
+        case 5:
+            print("five")
+        case _:
+            print("other")
+    m: list[list[int128]] = [[1, -2], [3, -4]]
+    print(m[1][1] * m[0][1])
+    t: (int128, (uint128, str)) = (-5, (BIG, "x"))
+    print(t)
+    print(sorted(a.seen, reverse=true))
+    print(max(a.seen))
+    print(sum(m[0]))
+    print(hash_free(BIG))
+    x: float64 = (3 as int128) as float64
+    print(x / 2.0)
+    print((BIG % 1000) as int64)
+    print(any([v > 3 for v in a.seen]))
+    ch = Queue[uint128](capacity=4)
+    with TaskGroup() as group:
+        group.start(send, ch)
+        for v in ch:
+            print(v)
+    while base > BIG - 60:
+        base -= 7
+    print(base)
+
+def send(ch: Queue[uint128]):
+    _ = ch.put(BIG)
+    _ = ch.put(2)
+    ch.close()
+
+def hash_free(x: uint128) -> str:
+    return str(x) + " " + f"{x:>50}"

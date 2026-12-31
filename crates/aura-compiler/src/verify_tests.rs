@@ -7203,3 +7203,125 @@ def main():
         &["7 division by zero failed"],
     );
 }
+
+#[test]
+fn a_check_of_an_index_is_not_asked_about_the_floats_a_loop_computes() {
+    // Every float here has a definition the solver is slow to give a model
+    // for. A check that cannot reach one is asked without them, so it gets
+    // an answer in place of using up its time.
+    let Some(report) = verify(
+        r#"
+def factor(a: mut list[list[float64]]):
+    n = a.len()
+    for k in range(n):
+        for i in range(k + 1, n):
+            scale = a[i][k] / a[k][k]
+            for j in range(k + 1, n):
+                value = a[i][j] - scale * a[k][j]
+                a[i][j] = value
+
+def main():
+    mut a = [[2.0, 1.0], [1.0, 3.0]]
+    factor(a)
+"#,
+    ) else {
+        return;
+    };
+    assert!(
+        report
+            .obligations
+            .iter()
+            .all(|obligation| obligation.status != Status::Unknown),
+        "{report:#?}"
+    );
+}
+
+#[test]
+fn a_check_that_reads_a_float_is_asked_with_what_defines_it() {
+    assert_proved(
+        r#"
+def half(x: float64) -> float64:
+    requires x >= 0.0 and x <= 8.0
+    ensures result <= 4.0
+    y = x / 2.0
+    return y
+
+def pick(xs: list[int64], x: float64) -> int64:
+    requires len(xs) == 2
+    y = x * 2.0
+    mut at = 0
+    if y > 4.0:
+        at = 1
+    if at == 1:
+        assert x > 1.0
+    return xs[at]
+
+def main():
+    print(half(3.0))
+    print(pick([1, 2], 3.0))
+"#,
+    );
+}
+
+#[test]
+fn a_contract_no_float_meets_is_still_reported() {
+    let Some(report) = verify(
+        r#"
+def never(x: float64) -> float64:
+    requires x > 1.0 and x * 2.0 < 0.0
+    return x
+
+def main():
+    print(1)
+"#,
+    ) else {
+        return;
+    };
+    assert!(!report.is_proved(), "{report:#?}");
+}
+
+#[test]
+fn a_path_leaves_out_a_branch_on_a_float_the_check_does_not_read() {
+    let Some(report) = verify(
+        r#"
+def at(xs: list[int64], i: int64, x: float64) -> int64:
+    mut seen = 0
+    if x / 3.0 > 1.0:
+        seen = 1
+    if i > 2:
+        return xs[i]
+    return seen
+
+def main():
+    print(at([1, 2, 3, 4], 3, 1.0))
+"#,
+    ) else {
+        return;
+    };
+    let failed = report
+        .obligations
+        .iter()
+        .find_map(|obligation| match &obligation.status {
+            Status::Failed { path, .. } => Some(path),
+            _ => None,
+        })
+        .expect("the index check fails");
+    let lines: Vec<usize> = failed.iter().map(|step| step.line).collect();
+    assert_eq!(lines, [6], "{report:#?}");
+}
+
+#[test]
+fn two_ways_of_a_branch_join_to_the_condition_before_it() {
+    let join = |left: &str, right: &str| exec::rejoined(&[left.into(), right.into()]);
+    assert_eq!(join("c", "(not c)").as_deref(), Some("true"));
+    assert_eq!(join("(not (f x))", "(f x)").as_deref(), Some("true"));
+    assert_eq!(
+        join("(and (and p q) c)", "(and (and p q) (not c))").as_deref(),
+        Some("(and p q)")
+    );
+    assert_eq!(join("(and p c)", "(and q (not c))"), None);
+    assert_eq!(join("(and p c)", "(and p d)"), None);
+    assert_eq!(join("(and p c d)", "(and p (not c) d)"), None);
+    assert_eq!(join("p", "(and p c)"), None);
+    assert_eq!(exec::rejoined(&["a".into()]), None);
+}

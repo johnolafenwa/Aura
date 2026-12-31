@@ -170,6 +170,7 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
         | crate::mir::BoundaryError::Checks(error) => error,
     })?;
     frozen::omit_initializers(&mut module);
+    constant_reads::read_once(&mut module);
     peeled_loops::peel_short_loops(&mut module);
     index_choices::forward(&mut module);
     caller_chains::delay_integer_captures(&mut module);
@@ -179,6 +180,8 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
 #[path = "native_codegen_index_choices.rs"]
 mod index_choices;
 
+#[path = "native_codegen_constant_reads.rs"]
+mod constant_reads;
 #[path = "native_codegen_peeled_loops.rs"]
 mod peeled_loops;
 
@@ -1131,6 +1134,12 @@ impl<'a> NativeCodegen<'a> {
         let mut classes = HashMap::new();
         for class in &module.classes {
             classes.insert(class.name.clone(), class.clone());
+        }
+        // A 128-bit integer lives in two words in generated code. The
+        // runtime's layouts do not see this record, so the value crosses in
+        // a box.
+        for class in wide_numbers::layouts() {
+            classes.entry(class.name.clone()).or_insert(class);
         }
         let mut method_receivers: HashMap<_, _> = module
             .classes
@@ -11349,6 +11358,13 @@ impl<'a> FunctionCompiler<'a> {
             {
                 return self.compile_integer_bitwise(kind, op, left, right, span);
             }
+            if op == BinaryOp::Pow && self.freestanding.is_none() {
+                let power =
+                    self.compile_scalar_power(kind, left.values[0], right.values[0], span)?;
+                if let Some(power) = power {
+                    return Ok(power);
+                }
+            }
         }
         if matches!(
             op,
@@ -13801,6 +13817,9 @@ impl<'a> FunctionCompiler<'a> {
                 values: call.results,
                 ty: DirectType::Scalar(ScalarKind::Int64),
             });
+        }
+        if let Some(value) = self.compile_float_math_call(name, args)? {
+            return Ok(value);
         }
         if lookups::is_str_from_bytes(builtin) {
             let slot = self.lookup_payload == Some(false);
@@ -16596,6 +16615,9 @@ impl<'a> FunctionCompiler<'a> {
                     let union = union.clone();
                     self.unbox_inline_union(&union, value.values[0])?
                 }
+                DirectType::PlainClass(_) if wide_numbers::signed(target).is_some() => {
+                    self.unbox_wide(value.values[0], target)
+                }
                 DirectType::PlainClass(_) if self.plain_record(target)?.is_some() => {
                     let record = self.plain_record(target)?.expect("checked above");
                     self.unbox_plain_record(&record, value.values[0], target)?
@@ -18724,6 +18746,9 @@ impl<'a> FunctionCompiler<'a> {
                 };
                 self.mark_temporary_opaque_owned(&boxed);
                 Ok(boxed)
+            }
+            DirectType::PlainClass(_) if wide_numbers::signed(&value.ty).is_some() => {
+                Ok(self.box_wide(&value))
             }
             DirectType::PlainClass(ref class) => {
                 if let Some(record) = self.plain_record(&value.ty)? {
@@ -27530,6 +27555,15 @@ fn box_thunk_value(
             let inst = builder.call(box_unit, &[]);
             Ok(inst.results[0])
         }
+        DirectType::PlainClass(_) if wide_numbers::signed(ty).is_some() => {
+            let sign = builder.iconst(
+                types::I64,
+                i64::from(wide_numbers::signed(ty) == Some(true)),
+            );
+            let box_wide = builder.import_function(codegen.runtime[RuntimeFn::BoxWide]);
+            let inst = builder.call(box_wide, &[values[0], values[1], sign]);
+            Ok(inst.results[0])
+        }
         DirectType::PlainClass(class) => {
             let instance_empty = builder.import_function(codegen.runtime[RuntimeFn::InstanceEmpty]);
             let instance_set_field_owned =
@@ -27650,6 +27684,19 @@ fn unbox_thunk_value(
             Ok(inst.results)
         }
         DirectType::Scalar(ScalarKind::Unit) => Ok(vec![builder.iconst(types::I64, 0)]),
+        DirectType::PlainClass(_) if wide_numbers::signed(ty).is_some() => {
+            let sign = builder.iconst(
+                types::I64,
+                i64::from(wide_numbers::signed(ty) == Some(true)),
+            );
+            let slot = builder.create_sized_stack_slot(16, 3);
+            let out = builder.stack_addr(types::I64, slot, 0);
+            let unbox_wide = builder.import_function(codegen.runtime[RuntimeFn::UnboxWide]);
+            builder.call(unbox_wide, &[raw, sign, out]);
+            Ok([0, 8]
+                .map(|offset| builder.load(types::I64, MemFlags::trusted(), out, offset))
+                .to_vec())
+        }
         DirectType::PlainClass(class) => {
             let instance_get_field =
                 builder.import_function(codegen.runtime[RuntimeFn::InstanceGetField]);

@@ -788,6 +788,38 @@ impl Exec<'_> {
         text
     }
 
+    /// The lazy facts before fact `before` that define a constant.
+    pub(super) fn lazy_definitions(&self, before: usize) -> Vec<usize> {
+        self.lazy
+            .range(..before)
+            .filter(|(at, made)| {
+                made.iter()
+                    .any(|name| self.definitions.get(name) == Some(*at))
+            })
+            .map(|(at, _)| *at)
+            .collect()
+    }
+
+    /// Whether what defines each constant of `terms`, and each constant
+    /// those definitions read, is in a query with the lazy facts `given`.
+    pub(super) fn defined_with(&self, terms: &[&str], given: &[usize]) -> bool {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut queue: Vec<&str> = terms.iter().flat_map(|term| symbols(term)).collect();
+        while let Some(name) = queue.pop() {
+            if !seen.insert(name) {
+                continue;
+            }
+            let Some(at) = self.definitions.get(name) else {
+                continue;
+            };
+            if self.lazy.contains_key(at) && !given.contains(at) {
+                return false;
+            }
+            queue.extend(symbols(&self.facts[*at]));
+        }
+        true
+    }
+
     /// The lazy facts whose constants the goal or the path of
     /// `obligation` reach through the facts known at the check.
     pub(super) fn lazy_reached(&self, obligation: &Obligation) -> Vec<usize> {

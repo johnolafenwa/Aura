@@ -18,6 +18,11 @@
 //! The result has the first argument's layout, as the helpers' results do:
 //! a literal first argument is an `int64` or a `float64`, and `round` of a
 //! float is an `int64`.
+//!
+//! The `math` module's functions of floats take the same path. Its square
+//! root, its roundings to `int64`, `copysign`, and its predicates are a few
+//! instructions; the others call a word helper of their own, so a program
+//! links only the ones it calls.
 
 use super::*;
 
@@ -45,10 +50,8 @@ impl FunctionCompiler<'_> {
         op: FunctionOp,
         args: &[MirArg],
     ) -> std::result::Result<Option<ValueRef>, String> {
-        if self.freestanding.is_some() {
-            if let Some(result) = self.wide_math(op, args)? {
-                return Ok(Some(result));
-            }
+        if let Some(result) = self.wide_math(op, args)? {
+            return Ok(Some(result));
         }
         let operands = args
             .iter()
@@ -135,6 +138,167 @@ impl FunctionCompiler<'_> {
             }
             _ => Ok(None),
         }
+    }
+
+    /// A call of the `math` module's function `name` of floats, computed in
+    /// words, or `None` for another function.
+    pub(super) fn compile_float_math_call(
+        &mut self,
+        name: &str,
+        args: &[MirArg],
+    ) -> std::result::Result<Option<ValueRef>, String> {
+        let unary = match name {
+            "math::exp" => RuntimeFn::MathExp,
+            "math::log" => RuntimeFn::MathLog,
+            "math::log2" => RuntimeFn::MathLog2,
+            "math::log10" => RuntimeFn::MathLog10,
+            "math::sin" => RuntimeFn::MathSin,
+            "math::cos" => RuntimeFn::MathCos,
+            "math::tan" => RuntimeFn::MathTan,
+            "math::cbrt" => RuntimeFn::MathCbrt,
+            "math::asin" => RuntimeFn::MathAsin,
+            "math::acos" => RuntimeFn::MathAcos,
+            "math::atan" => RuntimeFn::MathAtan,
+            "math::sinh" => RuntimeFn::MathSinh,
+            "math::cosh" => RuntimeFn::MathCosh,
+            "math::tanh" => RuntimeFn::MathTanh,
+            "math::asinh" => RuntimeFn::MathAsinh,
+            "math::acosh" => RuntimeFn::MathAcosh,
+            "math::atanh" => RuntimeFn::MathAtanh,
+            "math::expm1" => RuntimeFn::MathExpm1,
+            "math::log1p" => RuntimeFn::MathLog1p,
+            "math::degrees" => RuntimeFn::MathDegrees,
+            "math::radians" => RuntimeFn::MathRadians,
+            "math::atan2" | "math::hypot" | "math::pow" | "math::copysign" => {
+                let [first, second] = args else {
+                    return Ok(None);
+                };
+                let left = self.load_word(first, ScalarKind::Float64, false)?;
+                let right = self.load_word(second, ScalarKind::Float64, false)?;
+                let helper = match name {
+                    "math::atan2" => RuntimeFn::MathAtan2,
+                    "math::hypot" => RuntimeFn::MathHypot,
+                    "math::pow" => RuntimeFn::MathPow,
+                    _ => {
+                        let magnitude = self.builder.bitcast(types::I64, left);
+                        let magnitude = self.builder.band_imm(magnitude, i64::MAX);
+                        let sign = self.builder.bitcast(types::I64, right);
+                        let sign = self.builder.band_imm(sign, i64::MIN);
+                        let bits = self.builder.bor(magnitude, sign);
+                        let value = self.builder.bitcast(types::F64, bits);
+                        return self.math_result(value, ScalarKind::Float64).map(Some);
+                    }
+                };
+                let results = self.runtime_call_results(self.runtime[helper], &[left, right]);
+                return self.math_result(results[0], ScalarKind::Float64).map(Some);
+            }
+            "math::sqrt" | "math::floor" | "math::ceil" | "math::trunc" | "math::is_nan"
+            | "math::is_inf" | "math::is_finite" => {
+                let [argument] = args else {
+                    return Ok(None);
+                };
+                let value = self.load_word(argument, ScalarKind::Float64, false)?;
+                return self.compile_inline_float_math(name, value).map(Some);
+            }
+            _ => return Ok(None),
+        };
+        let [argument] = args else {
+            return Ok(None);
+        };
+        let value = self.load_word(argument, ScalarKind::Float64, false)?;
+        let results = self.runtime_call_results(self.runtime[unary], &[value]);
+        self.math_result(results[0], ScalarKind::Float64).map(Some)
+    }
+
+    /// The `math` functions of one float that need no call. A value the
+    /// function does not take stops the program in its helper, which has
+    /// the diagnostic.
+    fn compile_inline_float_math(
+        &mut self,
+        name: &str,
+        value: Val,
+    ) -> std::result::Result<ValueRef, String> {
+        const LOW: f64 = -9_223_372_036_854_775_808.0;
+        const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+        let helper = match name {
+            "math::sqrt" => {
+                let zero = self.builder.f64const(0.0);
+                let negative = self.builder.fcmp(FloatCC::LessThan, value, zero);
+                self.emit_failure_call(negative, RuntimeFn::MathSqrt, &[value]);
+                let root = self.builder.fsqrt(value);
+                // A NaN keeps its bits, as the helper keeps them.
+                let nan = self.builder.fcmp(FloatCC::NotEqual, value, value);
+                let root = self.builder.select(nan, value, root);
+                return self.math_result(root, ScalarKind::Float64);
+            }
+            "math::is_nan" => {
+                return Ok(self.boolean_from_fcmp(FloatCC::NotEqual, value, value));
+            }
+            "math::is_inf" | "math::is_finite" => {
+                let bits = self.builder.bitcast(types::I64, value);
+                let bits = self.builder.band_imm(bits, i64::MAX);
+                let magnitude = self.builder.bitcast(types::F64, bits);
+                let infinity = self.builder.f64const(f64::INFINITY);
+                let order = if name == "math::is_inf" {
+                    FloatCC::Equal
+                } else {
+                    FloatCC::LessThan
+                };
+                return Ok(self.boolean_from_fcmp(order, magnitude, infinity));
+            }
+            "math::floor" => RuntimeFn::MathFloor,
+            "math::ceil" => RuntimeFn::MathCeil,
+            _ => RuntimeFn::MathTrunc,
+        };
+        // Every float this large is an integer, so rounding a value in the
+        // range of `int64` stays in it. NaN is in no range.
+        let low = self.builder.f64const(LOW);
+        let limit = self.builder.f64const(LIMIT);
+        let above = self.builder.fcmp(FloatCC::GreaterThanOrEqual, value, low);
+        let below = self.builder.fcmp(FloatCC::LessThan, value, limit);
+        let fits = self.builder.band(above, below);
+        let outside = self.builder.icmp_imm(IntCC::Equal, fits, 0);
+        self.emit_failure_call(outside, helper, &[value]);
+        let truncated = self.builder.fcvt_to_sint(types::I64, value);
+        let back = self.builder.fcvt_from_sint(types::F64, truncated);
+        let rounded = match helper {
+            RuntimeFn::MathFloor => {
+                let over = self.builder.fcmp(FloatCC::GreaterThan, back, value);
+                let over = self.builder.uextend(types::I64, over);
+                self.builder.isub(truncated, over)
+            }
+            RuntimeFn::MathCeil => {
+                let under = self.builder.fcmp(FloatCC::LessThan, back, value);
+                let under = self.builder.uextend(types::I64, under);
+                self.builder.iadd(truncated, under)
+            }
+            _ => truncated,
+        };
+        self.math_result(rounded, ScalarKind::Int64)
+    }
+
+    /// `left ** right` of two scalars of the kind `kind`, or `None` for a
+    /// `bool`.
+    pub(super) fn compile_scalar_power(
+        &mut self,
+        kind: ScalarKind,
+        left: Val,
+        right: Val,
+        span: Option<Span>,
+    ) -> std::result::Result<Option<ValueRef>, String> {
+        let (helper, word) = if kind.is_float() {
+            let width = if kind == ScalarKind::Float32 { 32 } else { 64 };
+            (RuntimeFn::FloatPower, width)
+        } else if kind.is_integer() {
+            (RuntimeFn::IntegerPower, kind.direct_kind_word())
+        } else {
+            return Ok(None);
+        };
+        let word = self.builder.iconst(types::I64, word);
+        let (line, column) = self.span_values(span);
+        let results =
+            self.runtime_call_results(self.runtime[helper], &[left, right, word, line, column]);
+        self.math_result(results[0], kind).map(Some)
     }
 
     /// What `operand` is, when it is a scalar local or a numeric literal.

@@ -1026,7 +1026,15 @@ impl<'a> Exec<'a> {
         }
         let name = self.fresh_const(sort, hint);
         self.definitions.insert(name.clone(), self.facts.len());
-        self.facts.push(format!("(= {name} {term})"));
+        let fact = format!("(= {name} {term})");
+        // Float definitions are slow to give a model for, and most checks
+        // are about lengths and indices: only a check that reaches the
+        // constant is asked with what defines it.
+        if sort.contains("Float") || term.contains("(fp.") {
+            self.lazy_fact(&[&name], fact);
+        } else {
+            self.facts.push(fact);
+        }
         self.defined.insert(term, name.clone());
         name
     }
@@ -1060,7 +1068,7 @@ impl<'a> Exec<'a> {
             float,
         });
         self.definitions.insert(result.clone(), self.facts.len());
-        self.facts.push(format!("(= {result} {term})"));
+        self.lazy_fact(&[&result], format!("(= {result} {term})"));
         result
     }
 
@@ -2776,7 +2784,10 @@ impl<'a> Exec<'a> {
             _ => {}
         }
         let pcs: Vec<String> = states.iter().map(|state| state.pc.clone()).collect();
-        let pc = self.define("Bool", "pc", format!("(or {})", pcs.join(" ")));
+        let pc = match rejoined(&pcs) {
+            Some(before) => before,
+            None => self.define("Bool", "pc", format!("(or {})", pcs.join(" "))),
+        };
         let mut keys: BTreeSet<String> = BTreeSet::new();
         for state in &states {
             keys.extend(state.env.keys().cloned());
@@ -7763,6 +7774,29 @@ pub(super) fn and(left: &str, right: &str) -> String {
         ("false", _) | (_, "false") => "false".to_string(),
         _ => format!("(and {left} {right})"),
     }
+}
+
+/// The path condition before a branch, when `pcs` are the conditions of
+/// its two ways. A check after the branch then does not read what it
+/// tested, which may be a float the check has nothing to do with.
+pub(super) fn rejoined(pcs: &[String]) -> Option<String> {
+    let [left, right] = pcs else {
+        return None;
+    };
+    // The condition of a way that nothing led to but the start.
+    if *left == not(right) || *right == not(left) {
+        return Some("true".to_string());
+    }
+    let split = |pc: &'_ str| -> Option<(String, String)> {
+        let inner = pc.strip_prefix("(and ")?.strip_suffix(')')?;
+        let before = super::collections::first_term(inner)?;
+        let taken = inner[before.len()..].trim_start();
+        (super::collections::first_term(taken)? == taken)
+            .then(|| (before.to_string(), taken.to_string()))
+    };
+    let (before, taken) = split(left)?;
+    let (other, skipped) = split(right)?;
+    (before == other && (taken == not(&skipped) || skipped == not(&taken))).then_some(before)
 }
 
 pub(super) fn not(term: &str) -> String {

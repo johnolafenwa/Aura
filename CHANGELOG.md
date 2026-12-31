@@ -29,6 +29,17 @@ in this file.
 - Fixed programs refused after they passed `aura check`: an unsigned value
   combined with `a if c else b` of two literals, and an integer combined with
   a constant expression, as in `x * (1 << 8)` or `x >> (2 * 2)`.
+- Native programs run `math` functions, `**` on numbers and the methods of
+  `numbers.Complex` 9 to 100 times faster, because the numbers no longer go
+  through boxes. Results are the same to the last bit.
+- `int128` and `uint128` arithmetic in native programs takes 1 to 12 ns in
+  place of 230 or more.
+- The manual now says that `math` functions return the same number on every
+  platform. They always did: Aura brings its own math library.
+- Proving a function that computes floats in nested loops over lists is much
+  faster. An LU factorization that took 7.5 s to verify takes 0.1 s, and its
+  index checks now show a counterexample in place of "could not decide".
+- A loop that indexes a constant table, such as CRC-32, runs twice as fast.
 - `aura build --dev` builds a program for quick rebuilds. It keeps compiled
   code in Aura's cache, so a build after an edit compiles only what changed:
   the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s

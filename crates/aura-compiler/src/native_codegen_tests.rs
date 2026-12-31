@@ -2395,6 +2395,84 @@ def main() -> None:
 }
 
 #[test]
+fn float_math_passes_words_to_the_runtime() {
+    let source = r#"
+import math
+
+def float_math(x: float64, y: float64) -> float64:
+    return math.sin(x) + math.exp(x) + math.log(y) + math.hypot(x, y) + math.atan2(x, y) + x ** y
+
+def in_line(x: float64) -> float64:
+    if math.is_nan(x) or not math.is_finite(x):
+        return 0.0
+    return math.sqrt(x) + math.copysign(x, 1.0) + math.floor(x).to_float()
+
+def main() -> None:
+    print(float_math(2.0, 3.0) + in_line(2.0))
+"#;
+    let mir = lower_source_to_mir(source).expect("float math lowers");
+    let object = emit_unoptimized_object(&mir).expect("float math compiles");
+    let symbols = object_function_referenced_symbols(&object, "aura_fn_float_math");
+    for expected in ["sin", "exp", "log", "hypot", "atan2"] {
+        assert!(
+            symbols
+                .iter()
+                .any(|name| name.ends_with(&format!("aura_direct_math_{expected}"))),
+            "{expected}: {symbols:?}"
+        );
+    }
+    assert!(symbols
+        .iter()
+        .any(|name| name.ends_with("aura_direct_float_power")));
+    for function in ["aura_fn_float_math", "aura_fn_in_line"] {
+        let symbols = object_function_referenced_symbols(&object, function);
+        assert!(
+            symbols
+                .iter()
+                .all(|name| !name.contains("aura_host_math_") && !name.contains("box_f64")),
+            "{function} should keep its floats in registers: {symbols:?}"
+        );
+    }
+}
+
+#[test]
+fn wide_integers_stay_in_words() {
+    let source = r#"
+def mix(a: uint128, b: uint128, n: int64) -> uint128:
+    mut total = a
+    for i in range(n):
+        total = ((total * 3 + b) ^ (i as uint128)) >> 1
+        if total > b:
+            total = total % b + total // 7 - 1
+    return total
+
+def signed(a: int128, b: int128) -> int128:
+    return max(a, b) + min(a, -b) * abs(a)
+
+def main() -> None:
+    print(mix(5, 9, 3))
+    print(signed(-5, 9))
+"#;
+    let mir = lower_source_to_mir(source).expect("wide integers lower");
+    let ir = {
+        let validated = super::validated_for_emission(&mir).expect("MIR validates");
+        super::NativeCodegen::with_validated_loans(&validated, "<test>", source)
+            .expect("codegen initializes")
+            .emit_ir()
+            .expect("LLVM IR emits")
+    };
+    assert!(ir.contains("i128"), "arithmetic should use 128-bit words");
+    let object = emit_unoptimized_object(&mir).expect("wide integers compile");
+    let symbols = object_function_referenced_symbols(&object, "aura_fn_mix");
+    assert!(
+        symbols
+            .iter()
+            .any(|name| name.ends_with("aura_direct_wide_divide")),
+        "{symbols:?}"
+    );
+}
+
+#[test]
 fn direct_monotonic_time_uses_scalar_runtime_abi_without_generic_host_boxing() {
     let source = r#"
 import sys

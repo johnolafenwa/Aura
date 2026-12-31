@@ -2979,12 +2979,18 @@ fn path_taken(
     let Some(values) = solver.values(&terms) else {
         return Vec::new();
     };
+    // A branch on a float the check does not depend on is left out: the
+    // query did not say what the float is.
+    let given = exec.lazy_reached(obligation);
     let mut path: Vec<PathStep> = Vec::new();
     for (branch, pair) in branches.iter().zip(values.chunks(2)) {
         let [reached, taken] = pair else {
             continue;
         };
-        if reached.trim() != "true" || path.iter().any(|step| step.line == branch.line) {
+        if reached.trim() != "true"
+            || path.iter().any(|step| step.line == branch.line)
+            || !exec.defined_with(&[&branch.pc, &branch.condition], &given)
+        {
             continue;
         }
         path.push(PathStep {
@@ -3083,9 +3089,19 @@ fn check_query(
     goal: &str,
     lazy: &[usize],
 ) -> String {
+    query_with(exec, described, obligation, goal, &exec.lazy_asserts(lazy))
+}
+
+/// As [`check_query`], with the lazy facts already written as `lazy`.
+fn query_with(
+    exec: &exec::Exec<'_>,
+    described: &BTreeMap<&str, BTreeSet<usize>>,
+    obligation: &exec::Obligation,
+    goal: &str,
+    lazy: &str,
+) -> String {
     format!(
-        "(push 1)\n{}{}(assert {})\n",
-        exec.lazy_asserts(lazy),
+        "(push 1)\n{lazy}{}(assert {})\n",
         exec.descriptions(described, obligation, goal),
         exec::and(&obligation.pc, &exec::not(goal))
     )
@@ -3331,7 +3347,6 @@ fn solve(
         // check sees only what holds before it.
         if obligation.facts > asserted {
             let mut text = String::new();
-            let mut rough_text = String::new();
             for (index, fact) in exec.facts[asserted..obligation.facts].iter().enumerate() {
                 // A fact about constants of its own is asserted only for
                 // the checks that reach them.
@@ -3344,21 +3359,13 @@ fn solve(
                     continue;
                 }
                 text.push_str(&format!("(assert {fact})\n"));
-                match replaced.get(&(asserted + index)) {
-                    Some(axioms) => {
-                        for axiom in axioms {
-                            rough_text.push_str(&format!("(assert {axiom})\n"));
-                        }
-                    }
-                    None => rough_text.push_str(&format!("(assert {fact})\n")),
-                }
             }
             if trace {
                 eprintln!("{text}");
             }
             solver.send(&text)?;
             if let Some(rough) = rough.as_mut() {
-                rough.send(&rough_text)?;
+                rough.send(&text)?;
             }
             asserted = obligation.facts;
         }
@@ -3373,7 +3380,9 @@ fn solve(
                 let limit = retry.map_or(String::new(), |retry| {
                     smt::limit_options(smt::SolverKind::Z3, retry.full_ms)
                 });
-                let status = match solver.ask(&format!("{limit}(push 1)\n"), None)? {
+                // What the contract says of a float reads its definition.
+                let defined = exec.lazy_asserts(&exec.lazy_definitions(obligation.facts));
+                let status = match solver.ask(&format!("{limit}(push 1)\n{defined}"), None)? {
                     Status::Proved => Status::Failed {
                         counterexample: Vec::new(),
                         path: Vec::new(),
@@ -3449,6 +3458,18 @@ fn solve(
         }
         // A check the weaker problem proves is proved.
         if let Some(rough) = rough.as_mut() {
+            let mut lazy = String::new();
+            for index in &first {
+                match replaced.get(index) {
+                    Some(axioms) => {
+                        for axiom in axioms {
+                            lazy.push_str(&format!("(assert {axiom})\n"));
+                        }
+                    }
+                    None => lazy.push_str(&exec.lazy_asserts(&[*index])),
+                }
+            }
+            let query = query_with(exec, &described, obligation, goal, &lazy);
             if rough.ask(&query, None)? == Status::Proved {
                 if trace {
                     eprintln!("; => Proved from the facts of float `/` and `sqrt`");

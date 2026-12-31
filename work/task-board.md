@@ -33,6 +33,17 @@ Last updated: 2026-12-31
   The report records the scheduling effect and the remaining work
   needed for a portable dictionary implementation.
 
+## Float maths, 128-bit integers and proving float loops (in review)
+
+- Target: the maths, wide integer and build time causes found by the Rust
+  comparison suite.
+- Done: maths, `**`, `Complex` and 128-bit arithmetic without boxes, compiled
+  constants read once for a loop, and checks proved without the floats they
+  do not read. ADR-0409 to ADR-0411, checkpoint 124.
+  [Work note](2026-12-31-float-maths-and-wide-integers.md)
+- Remaining: CI on the PR. The wrapping and saturating methods of the 128-bit
+  types still use boxes.
+
 ## Release 0.19.0-preview (in progress)
 
 - Target: publish everything merged since 0.18.0, up to `d99a2145`.

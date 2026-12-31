@@ -36040,6 +36040,10 @@ fn native_decimal_result_slot_is_written_only_for_compact_answers() {
 
 #[path = "native_frozen_value_tests.rs"]
 mod compile_time_transport;
+#[path = "native_float_math_tests.rs"]
+mod float_math;
+#[path = "native_wide_integers_tests.rs"]
+mod wide_integers;
 
 #[test]
 fn direct_bit_methods_check_arguments_and_preserve_wide_values() {
