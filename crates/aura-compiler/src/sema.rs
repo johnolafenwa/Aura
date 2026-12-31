@@ -5465,6 +5465,7 @@ impl<'a> FunctionChecker<'a> {
                             ),
                         ));
                     }
+                    self.check_viewed_selection(view_source, locals)?;
                     let parent = direct_parent
                         .or_else(|| self.returned_view_call_parent(view_source, locals));
                     let parent_kind = parent.as_deref().and_then(|name| {
@@ -8298,7 +8299,30 @@ impl<'a> FunctionChecker<'a> {
         locals: &mut HashMap<String, LocalBinding>,
         hint: Option<&Type>,
     ) -> Result<Type> {
+        // The hint types a literal; it is no requirement. In `[0] *
+        // box.size()` and `gap * count()` the operands have different types,
+        // so a call that gives another type than the hint keeps its own, and
+        // the operator decides whether the two go together.
+        let is_leaf = matches!(
+            operand.kind,
+            ExprKind::Name(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::String(_)
+        );
+        let before = (hint.is_some() && !is_leaf).then(|| locals.clone());
         match self.type_of_expr_hint(operand, locals, hint) {
+            Err(error)
+                if before.is_some()
+                    && error.message.starts_with(callables::RESULT_MISMATCH)
+                    && hint.is_some_and(|hint| {
+                        error.message.ends_with(&format!("found `{hint}`"))
+                    }) =>
+            {
+                let mut unhinted = before.expect("checked above");
+                let Ok(ty) = self.type_of_expr_hint(operand, &mut unhinted, None) else {
+                    return Err(error);
+                };
+                *locals = unhinted;
+                Ok(ty)
+            }
             Err(error)
                 if matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
                     && error.code == "AU2010"
@@ -8319,6 +8343,22 @@ impl<'a> FunctionChecker<'a> {
                 .with_help("compare a direct member value, or select the member with a type pattern first"))
             }
             other => other,
+        }
+    }
+
+    /// Checks the index or key that selects the element a `view` lends, as
+    /// a read of the element does. The place of a view names only which
+    /// collection it selects from.
+    fn check_viewed_selection(
+        &self,
+        source: &Expr,
+        locals: &mut HashMap<String, LocalBinding>,
+    ) -> Result<()> {
+        match &source.kind {
+            ExprKind::Group(inner) => self.check_viewed_selection(inner, locals),
+            ExprKind::Member { object, .. } => self.check_viewed_selection(object, locals),
+            ExprKind::Index { .. } => self.type_of_member_object_expr(source, locals).map(|_| ()),
+            _ => Ok(()),
         }
     }
 

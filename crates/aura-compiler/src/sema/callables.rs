@@ -803,6 +803,10 @@ pub(super) struct CheckedCallableTypes {
     pub(super) type_args: Vec<Type>,
 }
 
+/// How the error of a call that gives another type than the one expected of
+/// it begins. `type_equality_operand` tells by it that only its hint failed.
+pub(super) const RESULT_MISMATCH: &str = "result type mismatch for";
+
 impl<'a> FunctionChecker<'a> {
     pub(super) fn bound_argument<'b>(
         &self,
@@ -2997,8 +3001,8 @@ impl<'a> FunctionChecker<'a> {
                 return Err(Diagnostic::at(
                     span,
                     format!(
-                        "result type mismatch for {}: {}",
-                        callee_name, error.message
+                        "{RESULT_MISMATCH} {callee_name}: {}",
+                        error.message
                     ),
                 ));
             }

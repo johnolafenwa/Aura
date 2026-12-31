@@ -3932,6 +3932,8 @@ impl<'a> NativeCodegen<'a> {
             lent_fused_copies: HashSet::new(),
             shadow_fused_copies: HashSet::new(),
             fused_entry_copies: HashMap::new(),
+            try_loans: try_loans::loans_at_tries(function),
+            failing_try_loans: Vec::new(),
             retain_calls: HashMap::new(),
             retain_releases: HashMap::new(),
             variant_handles: HashSet::new(),
@@ -5958,6 +5960,12 @@ struct FunctionCompiler<'a> {
     /// The packed backing of a freshly constructed, unaliased word sequence.
     ordered_word_views: HashMap<String, Var>,
     fused_entry_copies: HashMap<String, Var>,
+    /// The loans each `try` holds, by the local it assigns (see
+    /// `try_loans::loans_at_tries`).
+    try_loans: HashMap<String, Vec<String>>,
+    /// The loans of the `try` that is compiling, which its error return
+    /// ends.
+    failing_try_loans: Vec<String>,
     /// Each retained handle with the retain that made it and the handle it
     /// retained. A consumer that copies the value into its slot turns the
     /// retain into the copy.
@@ -8584,19 +8592,8 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
             Instruction::EndLoan { loan } => {
-                self.end_fused_entry_copy(loan);
+                self.release_loan_boxes(loan);
                 self.view_places.remove(loan);
-                // A loan that ends in both arms of a branch has one EndLoan
-                // per arm, and each must release the keys, so keep them.
-                for variable in self
-                    .view_element_keys
-                    .get(loan)
-                    .cloned()
-                    .unwrap_or_default()
-                {
-                    let key = self.builder.use_var(variable);
-                    self.release_opaque_handle(key);
-                }
             }
             Instruction::ReturnLoan { loan, origin } => {
                 self.emit_returned_view_projection(loan, origin)?;
@@ -9188,6 +9185,23 @@ impl<'a> FunctionCompiler<'a> {
         self.emit_return_words(return_values, releases)
     }
 
+    /// Releases what `loan` owns: a box that stands in for its entry, and
+    /// the boxes of its keys. A loan that ends in both arms of a branch has
+    /// one `EndLoan` per arm, and each must release the keys, so the maps
+    /// keep them.
+    fn release_loan_boxes(&mut self, loan: &str) {
+        self.end_fused_entry_copy(loan);
+        for variable in self
+            .view_element_keys
+            .get(loan)
+            .cloned()
+            .unwrap_or_default()
+        {
+            let key = self.builder.use_var(variable);
+            self.release_opaque_handle(key);
+        }
+    }
+
     /// Releases the buffers C read unions through, before a return.
     fn release_union_read_buffers(&mut self) {
         for buffer in self
@@ -9210,6 +9224,7 @@ impl<'a> FunctionCompiler<'a> {
         self.emit_pending_cleanups_for(true, false)?;
         self.append_writeback_return_values(&mut return_values)?;
         self.release_all_temporary_owned();
+        self.end_loans_of_failed_try();
         for root in releases {
             self.release_root_words(root)?;
         }
@@ -19416,6 +19431,7 @@ impl<'a> FunctionCompiler<'a> {
         releases_on_error: &[String],
         from: Option<&str>,
     ) -> std::result::Result<(), String> {
+        self.failing_try_loans = self.try_loans.get(target).cloned().unwrap_or_default();
         if let Some((source, failure)) = self.pending_try_write.take() {
             debug_assert!(
                 matches!(try_value, Operand::MovePlace(moved) if *moved == source),
@@ -28235,6 +28251,8 @@ mod sync;
 #[cfg(test)]
 #[path = "native_codegen_tests.rs"]
 mod tests;
+#[path = "native_codegen_try_loans.rs"]
+mod try_loans;
 #[path = "native_codegen_untagged_args.rs"]
 mod untagged_args;
 
