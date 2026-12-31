@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "fixed_on": "2026-12-31",
+  "headline_size": "medium",
+  "minimum_programs": {"public": 100, "hidden": 30},
+  "minimum_applications": 10,
+  "minimum_categories": 8,
+  "minimum_category_programs": 3,
+  "minimum_repetitions": 11,
+  "minimum_sample_s": 0.05,
+  "platforms": ["amd", "apple", "intel"],
+  "runs_per_platform": 2,
+  "median_ratio_at_most": 0.90,
+  "interval_upper_below": 1.0,
+  "worst_ratio_at_most": 1.5,
+  "categories_won_above": 0.5
+}

@@ -1,0 +1,36 @@
+[package]
+name = "aura-rust-suite"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+csv = "=1.4.0"
+hashbrown = "=0.17.2"
+
+# Rust's normal release build, with the settings that make it fastest.
+# Overflow checks stay off, as they are by default.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+
+[[bin]]
+name = "csv_report_ordinary"
+path = "../programs/csv_report/ordinary.rs"
+
+[[bin]]
+name = "csv_report_expert"
+path = "../programs/csv_report/expert.rs"
+
+[[bin]]
+name = "hash_join_ordinary"
+path = "../programs/hash_join/ordinary.rs"
+
+[[bin]]
+name = "hash_join_expert"
+path = "../programs/hash_join/expert.rs"
+
+# Not a member of the Aura workspace.
+[workspace]

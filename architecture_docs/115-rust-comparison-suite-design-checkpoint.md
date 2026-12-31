@@ -1,0 +1,78 @@
+# Rust Comparison Suite
+
+The suite that decides whether Aura may be called faster than Rust.
+[ADR-0380](decisions/0380-rust-comparison-suite.md) has the rules, and the
+[suite's README](../benchmarks/rust_suite/README.md) says how to run it.
+
+## Parts
+
+| Part | Programs | What it shows |
+| --- | --- | --- |
+| Well-known programs | about 30 | Aura against Rust that experts wrote and many people use |
+| Large applications | 10 or more, each at least 5,000 lines of Aura | costs that small loops hide |
+| Wide coverage | about 60 | number crunching, text, collections, memory, files, networking, many tasks, calling C |
+| Hidden programs | 30 or more | whether the result holds on code nobody tuned for |
+
+The first three are public and together hold at least 100 programs.
+
+## Well-Known Programs
+
+Aura is compared with the project's own code. The expert version calls the
+crate, and the Aura version does the same job in Aura. Candidates, with the
+licence each crate declares on crates.io on 31 December 2026:
+
+| Work | Expert Rust | Licence |
+| --- | --- | --- |
+| searching files | ripgrep 16.0.0 | Unlicense OR MIT |
+| JSON | serde_json 1.0.158, simd-json 0.19.0 | MIT OR Apache-2.0 |
+| CSV | csv 1.4.0 | Unlicense OR MIT |
+| hash tables | hashbrown 0.17.2 | MIT OR Apache-2.0 |
+| tasks and TCP | tokio 1.55.1 | MIT |
+| HTTP service | axum 0.8.9 on hyper 1.13.1 | MIT |
+| table queries | polars 0.55.2 | MIT |
+| Markdown | pulldown-cmark 0.13.6 | MIT |
+| graphs | petgraph 0.8.3 | MIT OR Apache-2.0 |
+| parallel loops | rayon 1.12.0 | MIT OR Apache-2.0 |
+| embedded database | redb 5.0.1 | MIT OR Apache-2.0 |
+| full-text search | tantivy 0.27.0 | MIT |
+| SQL parsing | sqlparser 0.64.0 | Apache-2.0 |
+| scripting language | rhai 1.28.0 | MIT OR Apache-2.0 |
+| physics | rapier2d 0.36.1 | Apache-2.0 |
+| templates | minijinja 3.1.0 | Apache-2.0 |
+| images | image 0.25.10 | MIT OR Apache-2.0 |
+| hashing | blake3 1.8.9 | CC0-1.0 OR Apache-2.0 |
+
+The Benchmarks Game's fastest Rust entries belong here too. Their licence has
+to be read before any is copied.
+
+The Aura version only needs the part the workload uses. The README of each
+port says what it leaves out, and the workload must not make Rust pay for a
+feature that Aura lacks.
+
+## Large Applications
+
+An SQL database with a write-ahead log, a web service with sessions and
+storage, a compiler for a small language, a game simulation, a columnar data
+pipeline, a full-text search engine, a JavaScript-like interpreter, a
+version-control store, a document layout engine, and a message broker.
+
+Each is written in Aura and in ordinary Rust from one specification, by
+different sessions, so neither is a translation of the other. An expert pass
+over the Rust version follows.
+
+## Measurement
+
+- Versions run in rotation, after one unrecorded turn each.
+- One-thread programs are pinned to one CPU on Linux.
+- The interval resamples programs as well as runs, because the claim is about
+  programs outside the suite.
+- Peak memory, response times and binary size are recorded. The bar covers
+  speed only, and a published result shows the rest beside it.
+- `small` and `large` sizes, one worker against many, and `--target-cpu`
+  levels are published next to the headline.
+
+## Open
+
+- Startup and build time are still measured by the older scripts.
+- Large applications do not exist yet.
+- Machines: an AMD host and a quiet Apple host are needed for the claim.

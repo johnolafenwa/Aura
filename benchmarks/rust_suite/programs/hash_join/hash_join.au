@@ -1,0 +1,52 @@
+# Joins orders to customers on an integer key and totals them by region.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    orders = to_int(sys.args()[0])
+    customers = orders // 8 + 1
+    mut rng = Rng(state=29)
+    mut regions: dict[int64, int64] = {}
+    for id in range(customers):
+        regions[id * 7919] = rng.next() % 1000
+    mut totals: dict[int64, (int64, int64)] = {}
+    mut missed = 0
+    for _ in range(orders):
+        key = rng.next() % (customers + customers // 4) * 7919
+        amount = rng.next() % 10000
+        match regions.lookup(key):
+            case Lookup.Found(region):
+                match mut totals.lookup(region):
+                    case Lookup.Found(entry):
+                        entry = (entry[0] + 1, entry[1] + amount)
+                    case Lookup.Missing:
+                        totals[region] = (1, amount)
+            case Lookup.Missing:
+                missed += 1
+    mut matched = 0
+    mut amount = 0
+    mut best = 0
+    for count, value in totals.values():
+        matched += count
+        amount += value
+        best = max(best, value)
+    print(
+        f"hash_join orders={orders} regions={totals.len()} matched={matched} missed={missed} amount={amount} best={best}"
+    )

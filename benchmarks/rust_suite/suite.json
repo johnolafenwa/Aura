@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "kind": "public",
+  "programs": {
+    "csv_report": {
+      "tier": "well_known",
+      "category": "text",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "20000"
+        ],
+        "medium": [
+          "500000"
+        ],
+        "large": [
+          "3000000"
+        ]
+      },
+      "expected": "csv_report rows=1000 bytes=34614 customers=901 notes=9498 total=46505515 best=255356",
+      "rust": {
+        "ordinary": {
+          "bin": "csv_report_ordinary",
+          "source": "csv 1.4.0, records()",
+          "licence": "Unlicense OR MIT"
+        },
+        "expert": {
+          "bin": "csv_report_expert",
+          "source": "csv 1.4.0, read_byte_record into one record; hashbrown 0.17.2",
+          "licence": "Unlicense OR MIT; MIT OR Apache-2.0"
+        }
+      }
+    },
+    "hash_join": {
+      "tier": "well_known",
+      "category": "collections",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1000"
+        ],
+        "small": [
+          "100000"
+        ],
+        "medium": [
+          "3000000"
+        ],
+        "large": [
+          "20000000"
+        ]
+      },
+      "expected": "hash_join orders=1000 regions=114 matched=779 missed=221 amount=3922016 best=98646",
+      "rust": {
+        "ordinary": {
+          "bin": "hash_join_ordinary",
+          "source": "Written here, standard library HashMap",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "hash_join_expert",
+          "source": "hashbrown 0.17.2 with foldhash",
+          "licence": "MIT OR Apache-2.0"
+        }
+      }
+    }
+  }
+}
