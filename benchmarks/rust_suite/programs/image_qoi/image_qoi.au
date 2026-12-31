@@ -1,0 +1,203 @@
+# Encodes an image in the QOI format and decodes it again, from the specification.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+copy class Pixel:
+    red: uint8
+    green: uint8
+    blue: uint8
+    alpha: uint8
+
+
+# Flat areas, gradients and noise, with a soft edge in the alpha channel.
+def generate(width: int64, height: int64) -> list[uint8]:
+    mut rng = Rng(state=113)
+    mut pixels: list[uint8] = []
+    for y in range(height):
+        for x in range(width):
+            tile = x // 64 + y // 64 * 7
+            mut red = tile * 37 % 256
+            mut green = tile * 91 % 256
+            mut blue = tile * 53 % 256
+            if tile % 4 == 1:
+                red = (x + y) % 256
+                green = x // 2 % 256
+            elif tile % 4 == 2:
+                noise = rng.next()
+                red = noise % 256
+                green = noise // 256 % 256
+                blue = noise // 65536 % 256
+            elif tile % 4 == 3:
+                green = (x * 3 + rng.next() % 5) % 256
+            pixels.append(red as uint8)
+            pixels.append(green as uint8)
+            pixels.append(blue as uint8)
+            pixels.append((255 if x > 16 else x * 15) as uint8)
+    return pixels
+
+
+def slot(pixel: Pixel) -> int64:
+    return (
+        (pixel.red as int64) * 3 + (pixel.green as int64) * 5 + (
+            pixel.blue as int64
+        ) * 7 + (pixel.alpha as int64) * 11
+    ) % 64
+
+
+def write_size(out: mut list[uint8], value: int64):
+    for shift in [16777216, 65536, 256, 1]:
+        out.append((value // shift % 256) as uint8)
+
+
+# A byte's change as a signed number: 255 to 0 is a change of 1.
+def change(from: uint8, to: uint8) -> int64:
+    difference = (to.wrapping_sub(from)) as int64
+    return difference - 256 if difference > 127 else difference
+
+
+def encode(pixels: list[uint8], width: int64, height: int64) -> list[uint8]:
+    mut out: list[uint8] = "qoif".to_bytes()
+    write_size(out, width)
+    write_size(out, height)
+    out.append(4)
+    out.append(0)
+    mut seen = [Pixel(red=0, green=0, blue=0, alpha=0)] * 64
+    mut last = Pixel(red=0, green=0, blue=0, alpha=255)
+    mut run = 0
+    count = width * height
+    for index in range(count):
+        at = index * 4
+        pixel = Pixel(
+            red=pixels[at],
+            green=pixels[at + 1],
+            blue=pixels[at + 2],
+            alpha=pixels[at + 3],
+        )
+        if pixel == last:
+            run += 1
+            if run == 62 or index == count - 1:
+                out.append((192 + run - 1) as uint8)
+                run = 0
+            continue
+        if run > 0:
+            out.append((192 + run - 1) as uint8)
+            run = 0
+        position = slot(pixel)
+        if seen[position] == pixel:
+            out.append(position as uint8)
+        else:
+            seen[position] = pixel
+            if pixel.alpha != last.alpha:
+                out.append(255)
+                out.append(pixel.red)
+                out.append(pixel.green)
+                out.append(pixel.blue)
+                out.append(pixel.alpha)
+            else:
+                red = change(last.red, pixel.red)
+                green = change(last.green, pixel.green)
+                blue = change(last.blue, pixel.blue)
+                if red >= -2 and red <= 1 and green >= -2 and green <= 1 and blue >= -2 and blue <= 1:
+                    out.append(
+                        (64 + (red + 2) * 16 + (green + 2) * 4 + blue + 2) as uint8
+                    )
+                elif green >= -32 and green <= 31 and red - green >= -8 and red - green <= 7 and blue - green >= -8 and blue - green <= 7:
+                    out.append((128 + green + 32) as uint8)
+                    out.append(((red - green + 8) * 16 + blue - green + 8) as uint8)
+                else:
+                    out.append(254)
+                    out.append(pixel.red)
+                    out.append(pixel.green)
+                    out.append(pixel.blue)
+        last = pixel
+    out.extend([0, 0, 0, 0, 0, 0, 0, 1])
+    return out
+
+
+def moved(value: uint8, by: int64) -> uint8:
+    return (((value as int64) + by + 256) % 256) as uint8
+
+
+def decode(data: list[uint8]) -> list[uint8]:
+    mut width = 0
+    mut height = 0
+    for i in range(4):
+        width = width * 256 + (data[4 + i] as int64)
+        height = height * 256 + (data[8 + i] as int64)
+    mut pixels = list[uint8].with_capacity(width * height * 4)
+    mut seen = [Pixel(red=0, green=0, blue=0, alpha=0)] * 64
+    mut pixel = Pixel(red=0, green=0, blue=0, alpha=255)
+    mut at = 14
+    while pixels.len() < width * height * 4:
+        tag = data[at] as int64
+        mut repeat = 1
+        at += 1
+        if tag >= 254:
+            alpha = data[at + 3] if tag == 255 else pixel.alpha
+            pixel = Pixel(
+                red=data[at],
+                green=data[at + 1],
+                blue=data[at + 2],
+                alpha=alpha,
+            )
+            at += tag - 251
+        elif tag < 64:
+            pixel = seen[tag]
+        elif tag < 128:
+            pixel = Pixel(
+                red=moved(pixel.red, tag // 16 % 4 - 2),
+                green=moved(pixel.green, tag // 4 % 4 - 2),
+                blue=moved(pixel.blue, tag % 4 - 2),
+                alpha=pixel.alpha,
+            )
+        elif tag < 192:
+            green = tag % 64 - 32
+            rest = data[at] as int64
+            at += 1
+            pixel = Pixel(
+                red=moved(pixel.red, green - 8 + rest // 16),
+                green=moved(pixel.green, green),
+                blue=moved(pixel.blue, green - 8 + rest % 16),
+                alpha=pixel.alpha,
+            )
+        else:
+            repeat = tag % 64 + 1
+        seen[slot(pixel)] = pixel
+        for _ in range(repeat):
+            pixels.append(pixel.red)
+            pixels.append(pixel.green)
+            pixels.append(pixel.blue)
+            pixels.append(pixel.alpha)
+    return pixels
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    turns = to_int(sys.args()[0])
+    width = 800
+    height = 600
+    pixels = generate(width, height)
+    mut encoded: list[uint8] = []
+    mut same = 0
+    for _ in range(turns):
+        encoded = encode(pixels, width, height)
+        if decode(encoded) == pixels:
+            same += 1
+    # Only the size: a run of one pixel has two valid codes, and encoders differ.
+    print(f"image_qoi turns={turns} same={same} encoded={encoded.len()}")

@@ -6,8 +6,24 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
+blake3 = { version = "=1.8.9", features = ["rayon"] }
 csv = "=1.4.0"
+fast_image_resize = "=6.2.0"
+grep-regex = "=0.1.14"
+grep-searcher = "=0.1.17"
 hashbrown = "=0.17.2"
+ignore = "=0.4.35"
+image = { version = "=0.25.10", default-features = false, features = ["qoi"] }
+memchr = "=2.8.4"
+minijinja = { version = "=3.1.0", features = ["serde", "speedups"] }
+polars = { version = "=0.55.2", default-features = false, features = ["lazy", "performant", "streaming"] }
+pulldown-cmark = { version = "=0.13.6", features = ["simd"] }
+rapid-qoi = "=0.6.3"
+regex = "=1.13.2"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.158"
+simd-json = "=0.19.0"
+sqlparser = "=0.64.0"
 
 # Rust's normal release build, with the settings that make it fastest.
 # Overflow checks stay off, as they are by default.
@@ -15,6 +31,14 @@ hashbrown = "=0.17.2"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
+
+[[bin]]
+name = "blake3_hash_ordinary"
+path = "../programs/blake3_hash/ordinary.rs"
+
+[[bin]]
+name = "blake3_hash_expert"
+path = "../programs/blake3_hash/expert.rs"
 
 [[bin]]
 name = "csv_report_ordinary"
@@ -25,12 +49,124 @@ name = "csv_report_expert"
 path = "../programs/csv_report/expert.rs"
 
 [[bin]]
+name = "grep_literal_ordinary"
+path = "../programs/grep_literal/ordinary.rs"
+
+[[bin]]
+name = "grep_literal_expert"
+path = "../programs/grep_literal/expert.rs"
+
+[[bin]]
+name = "grep_regex_ordinary"
+path = "../programs/grep_regex/ordinary.rs"
+
+[[bin]]
+name = "grep_regex_expert"
+path = "../programs/grep_regex/expert.rs"
+
+[[bin]]
+name = "grep_tree_ordinary"
+path = "../programs/grep_tree/ordinary.rs"
+
+[[bin]]
+name = "grep_tree_expert"
+path = "../programs/grep_tree/expert.rs"
+
+[[bin]]
 name = "hash_join_ordinary"
 path = "../programs/hash_join/ordinary.rs"
 
 [[bin]]
 name = "hash_join_expert"
 path = "../programs/hash_join/expert.rs"
+
+[[bin]]
+name = "image_qoi_ordinary"
+path = "../programs/image_qoi/ordinary.rs"
+
+[[bin]]
+name = "image_qoi_expert"
+path = "../programs/image_qoi/expert.rs"
+
+[[bin]]
+name = "image_resize_ordinary"
+path = "../programs/image_resize/ordinary.rs"
+
+[[bin]]
+name = "image_resize_expert"
+path = "../programs/image_resize/expert.rs"
+
+[[bin]]
+name = "json_points_ordinary"
+path = "../programs/json_points/ordinary.rs"
+
+[[bin]]
+name = "json_points_expert"
+path = "../programs/json_points/expert.rs"
+
+[[bin]]
+name = "json_typed_ordinary"
+path = "../programs/json_typed/ordinary.rs"
+
+[[bin]]
+name = "json_typed_expert"
+path = "../programs/json_typed/expert.rs"
+
+[[bin]]
+name = "json_value_ordinary"
+path = "../programs/json_value/ordinary.rs"
+
+[[bin]]
+name = "json_value_expert"
+path = "../programs/json_value/expert.rs"
+
+[[bin]]
+name = "json_write_ordinary"
+path = "../programs/json_write/ordinary.rs"
+
+[[bin]]
+name = "json_write_expert"
+path = "../programs/json_write/expert.rs"
+
+[[bin]]
+name = "markdown_html_ordinary"
+path = "../programs/markdown_html/ordinary.rs"
+
+[[bin]]
+name = "markdown_html_expert"
+path = "../programs/markdown_html/expert.rs"
+
+[[bin]]
+name = "sql_parse_ordinary"
+path = "../programs/sql_parse/ordinary.rs"
+
+[[bin]]
+name = "sql_parse_expert"
+path = "../programs/sql_parse/expert.rs"
+
+[[bin]]
+name = "table_group_ordinary"
+path = "../programs/table_group/ordinary.rs"
+
+[[bin]]
+name = "table_group_expert"
+path = "../programs/table_group/expert.rs"
+
+[[bin]]
+name = "table_join_ordinary"
+path = "../programs/table_join/ordinary.rs"
+
+[[bin]]
+name = "table_join_expert"
+path = "../programs/table_join/expert.rs"
+
+[[bin]]
+name = "template_page_ordinary"
+path = "../programs/template_page/ordinary.rs"
+
+[[bin]]
+name = "template_page_expert"
+path = "../programs/template_page/expert.rs"
 
 # Not a member of the Aura workspace.
 [workspace]
