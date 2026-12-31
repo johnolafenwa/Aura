@@ -20428,7 +20428,7 @@ def main():
             .collect::<Vec<_>>();
         (body, geps, reads)
     };
-    let (tag, geps, reads) = byte_reads("aura_fn_tag");
+    let (tag, geps, reads) = byte_reads("aura_fn_tag__nosinks");
     let literal_geps = tag
         .lines()
         .filter(|line| {
@@ -20444,7 +20444,7 @@ def main():
         "{tag}"
     );
     assert!(geps.len() > literal_geps.len(), "{tag}");
-    let (put, geps, reads) = byte_reads("aura_view_aura_fn_put");
+    let (put, geps, reads) = byte_reads("aura_view_nosinks_aura_fn_put");
     assert!(
         reads.iter().any(|read| geps
             .iter()
@@ -21469,7 +21469,10 @@ def main() -> None:
 
     // Extract the IR definitions of single_write and loop_write and assert each
     // performs an atomic i64 load of `ArrayOwner.holders`.
-    for fn_name in ["aura_fn_single_write", "aura_fn_loop_write"] {
+    for fn_name in [
+        "aura_fn_single_write__nosinks",
+        "aura_fn_loop_write__nosinks",
+    ] {
         let needle = format!("@{fn_name}(");
         let def_start = ir
             .match_indices(&needle)
