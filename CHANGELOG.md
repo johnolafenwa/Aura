@@ -7,6 +7,10 @@ in this file.
 
 ## Unreleased
 
+- Tensors: `Tensor[bfloat16]` holds the 16-bit floats that most language
+  models are published in. `to_bfloat16()` converts a tensor,
+  `load_bfloat16` reads a safetensors one, and `save` writes `BF16`. On
+  CUDA the elements and the matrix products stay in 16 bits.
 - `aura build --dev` builds a program for quick rebuilds. It keeps compiled
   code in Aura's cache, so a build after an edit compiles only what changed:
   the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s

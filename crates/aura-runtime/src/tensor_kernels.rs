@@ -564,48 +564,89 @@ pub(crate) fn single_to_half(value: f32) -> u16 {
     sign | (kept as u16 + u16::from(up))
 }
 
-/// `value` as the nearest half-precision float.
-pub(crate) fn rounded_to_half(value: f32) -> f32 {
-    half_to_single(single_to_half(value))
+/// A `bfloat16` as a `float32`: it is the top half of one.
+pub(crate) fn brain_to_single(bits: u16) -> f32 {
+    f32::from_bits(u32::from(bits) << 16)
 }
 
-/// A `float32` Array with every element rounded to half precision: the
-/// host memory of a `float16` tensor.
-pub(crate) fn round_half(elements: &ArrayValue) -> Result<ArrayValue> {
+/// The `bfloat16` nearest to `value`, ties to even: an infinity past the
+/// largest one, and a NaN for a NaN.
+pub(crate) fn single_to_brain(value: f32) -> u16 {
+    let bits = value.to_bits();
+    if value.is_nan() {
+        return (bits >> 16) as u16 | 0x40;
+    }
+    // A carry out of the fraction raises the exponent, and out of the
+    // largest exponent gives an infinity: both are the next bit pattern.
+    ((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16) as u16
+}
+
+impl Narrow {
+    /// `value` in this dtype's bits, rounded to the nearest.
+    pub(crate) fn bits(self, value: f32) -> u16 {
+        match self {
+            Self::Half => single_to_half(value),
+            Self::Brain => single_to_brain(value),
+        }
+    }
+
+    /// The `float32` that `bits` of this dtype are.
+    pub(crate) fn single(self, bits: u16) -> f32 {
+        match self {
+            Self::Half => half_to_single(bits),
+            Self::Brain => brain_to_single(bits),
+        }
+    }
+}
+
+/// The elements of a `float32` Array that holds a 16-bit float tensor.
+fn wide_elements(elements: &ArrayValue, narrow: Narrow) -> Result<Vec<f32>> {
     let values = elements.elements()?;
     let ArrayStorage::Float32(values) = &*values else {
         return Err(Diagnostic::coded(
             "AU4007",
-            "`tensor` keeps a float16 tensor as float32 elements".to_string(),
+            format!(
+                "`tensor` keeps a {} tensor as float32 elements",
+                narrow.name()
+            ),
         ));
     };
-    let rounded: Box<[f32]> = values.iter().map(|&value| rounded_to_half(value)).collect();
-    ArrayValue::new(elements.try_shape()?, ArrayStorage::Float32(rounded.into()))
+    Ok(values.to_vec())
 }
 
-/// The half-precision bits of a `float32` Array, little-endian, as the
-/// CUDA device and a safetensors file keep them.
-pub(crate) fn half_bytes(elements: &ArrayValue) -> Result<Vec<u8>> {
-    let values = elements.elements()?;
-    let ArrayStorage::Float32(values) = &*values else {
-        return Err(Diagnostic::coded(
-            "AU4007",
-            "`tensor` keeps a float16 tensor as float32 elements".to_string(),
-        ));
-    };
-    Ok(values
-        .iter()
-        .flat_map(|&value| single_to_half(value).to_le_bytes())
+/// A `float32` Array with every element rounded to `narrow`: the host
+/// memory of a tensor of that dtype.
+pub(crate) fn round_narrow(elements: &ArrayValue, narrow: Narrow) -> Result<ArrayValue> {
+    let mut values = wide_elements(elements, narrow)?;
+    for value in &mut values {
+        *value = narrow.single(narrow.bits(*value));
+    }
+    ArrayValue::new(
+        elements.try_shape()?,
+        ArrayStorage::Float32(values.into_boxed_slice().into()),
+    )
+}
+
+/// The bits of a `float32` Array's elements in `narrow`, little-endian,
+/// as the CUDA device and a safetensors file keep them.
+pub(crate) fn narrow_bytes(elements: &ArrayValue, narrow: Narrow) -> Result<Vec<u8>> {
+    Ok(wide_elements(elements, narrow)?
+        .into_iter()
+        .flat_map(|value| narrow.bits(value).to_le_bytes())
         .collect())
 }
 
-/// A `float32` Array of `shape` from half-precision bits.
-// Only the CUDA device reads halves back as bytes.
+/// A `float32` Array of `shape` from the bits of `narrow` floats.
+// Only the CUDA device reads them back as bytes.
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
-pub(crate) fn from_half_bytes(shape: &[usize], bytes: &[u8]) -> Result<ArrayValue> {
+pub(crate) fn from_narrow_bytes(
+    shape: &[usize],
+    bytes: &[u8],
+    narrow: Narrow,
+) -> Result<ArrayValue> {
     let values: Box<[f32]> = bytes
         .chunks_exact(2)
-        .map(|chunk| half_to_single(u16::from_le_bytes([chunk[0], chunk[1]])))
+        .map(|chunk| narrow.single(u16::from_le_bytes([chunk[0], chunk[1]])))
         .collect();
     ArrayValue::new(shape.into(), ArrayStorage::Float32(values.into()))
 }

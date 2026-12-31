@@ -444,7 +444,7 @@ nothing about its result.
 
 ### Library Functions Written in Aura
 
-122 library functions in 16 modules.
+123 library functions in 16 modules.
 
 ::: details collections: 23
 
@@ -604,7 +604,7 @@ nothing about its result.
 
 :::
 
-::: details tensor: 42
+::: details tensor: 43
 
 | Function | Why it is trusted |
 | --- | --- |
@@ -624,6 +624,7 @@ nothing about its result.
 | `weight_names` | the host reads the file; each error it gives is a formatted message naming the file or tensor, never empty |
 | `load_float32` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
 | `load_float16` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
+| `load_bfloat16` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
 | `load_int64` | the host loads the tensor; each error it gives is a formatted message naming the file or tensor, never empty |
 | `Linear.__init__` | `in_features as float64` is exact only up to 2^53 (and at some larger values), which the verifier cannot bound; that conversion check stays at run time, and the division is by `sqrt(in_features) >= 1` |
 | `Linear.forward` | `weight` is the `[in_features, out_features]` matrix `__init__` makes, and a parameter keeps its shape; only a `weight` field replaced by hand with a tensor of fewer axes fails the index check, which stays at run time. The result is reshaped to the shape of `x` with a new last axis |

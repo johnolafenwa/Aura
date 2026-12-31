@@ -99,9 +99,10 @@ impl Exec<'_> {
             (Some("bool"), _) => Goal::Holds("false".into()),
             (Some(from), to) if from == to => return,
             (Some("int32"), "int64" | "float64")
-            | (Some("float16" | "float32" | "float64"), "float16" | "float32" | "float64") => {
-                return
-            }
+            | (
+                Some("float16" | "bfloat16" | "float32" | "float64"),
+                "float16" | "bfloat16" | "float32" | "float64",
+            ) => return,
             _ => Goal::Unsupported("the individual tensor elements are not modeled".into()),
         };
         self.oblige_library(

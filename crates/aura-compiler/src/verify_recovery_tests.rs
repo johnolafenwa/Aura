@@ -598,7 +598,7 @@ fn tensor_metadata_rejects_mismatches() {
 fn tensor_metadata_tracks_casts_transfers_and_merges() {
     assert_proved(
         r#"
-from tensor import Device, Tensor, float16
+from tensor import Device, Tensor, bfloat16, float16
 
 def converted(x: Tensor[float16], d: Device, flag: bool) -> Tensor[float64]:
     requires d.name() == "cpu"
@@ -614,6 +614,8 @@ def main():
     assert not d.is_gpu()
     a = Tensor[float16].zeros([2, 3], d)
     assert a.dtype() == "float16"
+    assert Tensor[bfloat16].zeros([3], d).dtype() == "bfloat16"
+    assert a.to_bfloat16().shape() == a.shape()
     b = converted(a, d, true)
     assert b.dtype() == "float64"
     assert Tensor[int32].zeros([3], d).dtype() == "int32"

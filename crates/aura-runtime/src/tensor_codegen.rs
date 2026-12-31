@@ -14,7 +14,7 @@
 //! NVRTC and runs the actions.
 
 use super::{
-    Operation, Plan, Slot, ERF_OPERATION, HALF_DTYPE, NEGATE_OPERATION, PAIR_OPERATION_BASE,
+    Narrow, Operation, Plan, Slot, ERF_OPERATION, NEGATE_OPERATION, PAIR_OPERATION_BASE,
     SIGMOID_OPERATION, TANH_OPERATION,
 };
 use crate::diag::{Diagnostic, Result};
@@ -50,8 +50,8 @@ pub(crate) enum Action {
         output: usize,
         bytes: usize,
         double: bool,
-        /// Whether the matrices are `float16`.
-        half: bool,
+        /// The 16-bit float dtype of the matrices, if they have one.
+        narrow: Option<Narrow>,
         rows: usize,
         inner: usize,
         columns: usize,
@@ -213,6 +213,26 @@ struct aura_h {
 };
 "#;
 
+/// The `bfloat16` element, for a plan that has one: the top half of a
+/// `float`, rounded to the nearest with ties to even.
+const BRAIN_PREAMBLE: &str = r#"union aura_brain_word { unsigned int bits; float value; };
+struct aura_b {
+    unsigned short bits;
+    aura_b() = default;
+    __device__ __forceinline__ aura_b(float value) {
+        aura_brain_word word;
+        word.value = value;
+        bits = value != value ? (unsigned short)((word.bits >> 16) | 0x40u)
+            : (unsigned short)((word.bits + 0x7FFFu + ((word.bits >> 16) & 1u)) >> 16);
+    }
+    __device__ __forceinline__ operator float() const {
+        aura_brain_word word;
+        word.bits = (unsigned int)bits << 16;
+        return word.value;
+    }
+};
+"#;
+
 /// The elements one thread reduces in a stage of a whole reduction.
 const STAGE_RUN: usize = 64;
 
@@ -350,14 +370,17 @@ pub(crate) enum Kind {
     Int32,
     Int64,
     Float16,
+    Bfloat16,
     Float32,
     Float64,
     Bool,
 }
 
 pub(crate) fn dtype_of(code: i64) -> Kind {
-    if code == HALF_DTYPE {
-        return Kind::Float16;
+    match Narrow::from_code(code) {
+        Some(Narrow::Half) => return Kind::Float16,
+        Some(Narrow::Brain) => return Kind::Bfloat16,
+        None => {}
     }
     match ArrayDType::from_code(code).expect("a plan holds known dtypes") {
         ArrayDType::Int32 => Kind::Int32,
@@ -376,7 +399,7 @@ pub(crate) fn element_bytes(dtype: ArrayDType) -> usize {
 pub(crate) fn kind_bytes(kind: Kind) -> usize {
     match kind {
         Kind::Bool => 1,
-        Kind::Float16 => 2,
+        Kind::Float16 | Kind::Bfloat16 => 2,
         Kind::Int32 | Kind::Float32 => 4,
         Kind::Int64 | Kind::Float64 => 8,
     }
@@ -388,6 +411,7 @@ fn c_type(kind: Kind) -> &'static str {
         Kind::Int32 => "int",
         Kind::Int64 => "long long",
         Kind::Float16 => "aura_h",
+        Kind::Bfloat16 => "aura_b",
         Kind::Float32 => "float",
         Kind::Float64 => "double",
         Kind::Bool => "unsigned char",
@@ -398,7 +422,7 @@ fn c_type(kind: Kind) -> &'static str {
 /// `float`, and a sum of them is kept as one until it is stored.
 fn value_type(kind: Kind) -> &'static str {
     match kind {
-        Kind::Float16 => "float",
+        Kind::Float16 | Kind::Bfloat16 => "float",
         kind => c_type(kind),
     }
 }
@@ -406,22 +430,25 @@ fn value_type(kind: Kind) -> &'static str {
 /// The bytes of one element of the type a kernel computes in.
 fn value_bytes(kind: Kind) -> usize {
     match kind {
-        Kind::Float16 => 4,
+        Kind::Float16 | Kind::Bfloat16 => 4,
         kind => kind_bytes(kind),
     }
 }
 
 /// The C expression for `value` as an element of `kind`, in the type a
-/// kernel computes in: a `float16` value is rounded to half precision.
+/// kernel computes in: a 16-bit float is rounded to its dtype.
 fn stored(kind: Kind, value: &str) -> String {
     match kind {
-        Kind::Float16 => format!("(float)(aura_h)({value})"),
+        Kind::Float16 | Kind::Bfloat16 => format!("(float)({})({value})", c_type(kind)),
         _ => value.to_string(),
     }
 }
 
 fn is_float(kind: Kind) -> bool {
-    matches!(kind, Kind::Float16 | Kind::Float32 | Kind::Float64)
+    matches!(
+        kind,
+        Kind::Float16 | Kind::Bfloat16 | Kind::Float32 | Kind::Float64
+    )
 }
 
 /// The row-major stride of each axis of `shape`.
@@ -762,7 +789,7 @@ impl<'a> Generator<'a> {
             let (dtype, shape) = match slot {
                 Slot::Leaf { dtype, shape } | Slot::Step { dtype, shape, .. } => (*dtype, shape),
             };
-            if dtype != HALF_DTYPE && ArrayDType::from_code(dtype).is_none() {
+            if Narrow::from_code(dtype).is_none() && ArrayDType::from_code(dtype).is_none() {
                 return Err(Diagnostic::coded(
                     "AU4007",
                     "tensor plan has an unknown dtype",
@@ -986,14 +1013,16 @@ impl<'a> Generator<'a> {
             in_lane,
             held: Vec::new(),
             maps: Vec::new(),
-            source: if plan
-                .slots
-                .iter()
-                .any(|slot| slot_dtype(slot) == Kind::Float16)
-            {
-                format!("{PREAMBLE}{HALF_PREAMBLE}")
-            } else {
-                PREAMBLE.to_string()
+            source: {
+                let has = |kind| plan.slots.iter().any(|slot| slot_dtype(slot) == kind);
+                let mut source = PREAMBLE.to_string();
+                if has(Kind::Float16) {
+                    source.push_str(HALF_PREAMBLE);
+                }
+                if has(Kind::Bfloat16) {
+                    source.push_str(BRAIN_PREAMBLE);
+                }
+                source
             },
             actions: Vec::new(),
             buffers: count,
@@ -2367,7 +2396,11 @@ impl<'a> Generator<'a> {
             output: slot,
             bytes: checked_byte_len(len(shape)?, kind_bytes(dtype), "buffer size")?,
             double: dtype == Kind::Float64,
-            half: dtype == Kind::Float16,
+            narrow: match dtype {
+                Kind::Float16 => Some(Narrow::Half),
+                Kind::Bfloat16 => Some(Narrow::Brain),
+                _ => None,
+            },
             rows,
             inner,
             columns,
@@ -2462,7 +2495,7 @@ fn unary(code: i64, dtype: Kind, operand: &str) -> String {
     if code == NEGATE_OPERATION {
         return match dtype {
             // The CPU device computes zero minus the element.
-            Kind::Float16 | Kind::Float32 => format!("(0.0f - {operand})"),
+            Kind::Float16 | Kind::Bfloat16 | Kind::Float32 => format!("(0.0f - {operand})"),
             Kind::Float64 => format!("(0.0 - {operand})"),
             _ => wrapping(dtype, "0", "-", operand),
         };
