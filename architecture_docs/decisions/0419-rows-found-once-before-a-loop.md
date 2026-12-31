@@ -58,9 +58,10 @@ reads stays the same, and so does the way that nested lists are stored.
 - A function keeps the box of a list parameter when it only reads, writes, and resizes
   the list, or passes it to such a function. A function that assigns a new list to the
   parameter does not keep the box, and its row is taken out as before.
-- The checker refuses a call that names one list for a `mut` argument and for another
-  argument, so such a function never gets the same row twice. Native code keeps a row
-  in place only when every other argument comes from another list.
+- The checker refuses a call that may name one row for a `mut` argument and for another
+  argument, so such a function never gets the same row twice. `f(a[2], a[0])` is
+  allowed, because the rows differ. Native code keeps a row in place only when every
+  other argument comes from another list, so this call takes the row out as before.
 
 ## Consequences
 

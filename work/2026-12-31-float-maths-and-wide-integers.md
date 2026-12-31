@@ -64,5 +64,5 @@ slow builds. This work fixes four of them for every program.
 - Rows in a field, `self.rows[i][j]`, are found once too: a test of matrix methods took
   0.50 s before and 0.059 s after.
 - Open: a loop that also writes a field of the same object finds its rows in every pass.
-- Open: `add_scaled(a[2], a[0], 1)`, with a `mut` first parameter, passes `aura check`
-  and then fails to build with AU2999 (invalid MIR loan). Older than this work.
+- Open: `add_scaled(a[1], a[1].copy(), 1)`, with a `mut` first parameter, passes `aura
+  check` and then fails to build with AU2999 (invalid MIR loan). Older than this work.
