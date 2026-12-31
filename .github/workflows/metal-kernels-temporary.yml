@@ -1,0 +1,61 @@
+# Temporary: checks the Metal kernels of the inference engine on a hosted
+# Mac. Removed before the pull request.
+name: Metal kernels (temporary)
+
+on:
+  push:
+    branches: [claude/project-thread-t34mcy]
+    paths: [.github/workflows/metal-kernels-temporary.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: metal-kernels-temporary
+  cancel-in-progress: true
+
+jobs:
+  metal:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
+        with:
+          toolchain: 1.95.0
+          components: clippy
+      - name: Machine
+        run: sw_vers; xcodebuild -version; sysctl -n machdep.cpu.brand_string
+      - name: Tests on the virtual GPU
+        run: |
+          cargo test --locked -p aura-runtime --lib tensor > usual.log 2>&1 || echo "usual: FAILED"
+          grep -hE "^test result|FAILED|^error|a cache written again" usual.log
+          grep -hA3 "panicked at" usual.log | cut -c1-300 || true
+      - name: Build Aura
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+        run: |
+          out="$(bash scripts/install-llvm.sh)"; echo "$out" | tail -3
+          eval "$(echo "$out" | grep '^export ')"
+          cargo build --release --locked -p aura -p aura-runtime 2>&1 | tail -3
+          target/release/aura build -o "$RUNNER_TEMP/engine" benchmarks/engine/src/main.au
+      - name: The engine on the virtual GPU
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o q4.gguf https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_K_M.gguf
+          sysctl -n hw.memsize
+          export AURA_TENSOR_METAL_KERNELS=all
+          AURA_TENSOR_TRACE=2 ./engine q4.gguf gpu tokens > tokens.log 2>&1 || true
+          grep -v "^aura tensor" tokens.log | head -20
+          grep "runs on the CPU" tokens.log | sort | uniq -c || true
+          grep "metal kernels=" tokens.log | tail -3
+          ./engine q4.gguf gpu speed=1x512 speed=8x256
+          ./engine q4.gguf gpu speed=1x512 speed=8x256
+          AURA_TENSOR_TRACE=2 ./engine q4.gguf gpu speed=1x64 2>&1 | grep -v read | tail -12
