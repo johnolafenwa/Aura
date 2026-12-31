@@ -1,0 +1,215 @@
+# The safetensors file format, SPEC.md section 11: the length of a JSON header, the
+# header, then the numbers of all tensors.
+import json
+from binary import append_number
+from binary import bits_of
+from binary import float_of
+from binary import number_at
+from binary import powers_of_two
+from jsontext import join_numbers
+from jsontext import quoted
+
+
+public class Tensor:
+    public name: str
+    public values: Array[float32]
+
+
+public def shape_text(shape: list[int64], separator: str) -> str:
+    return join_numbers(shape, separator)
+
+
+# Writing.
+
+
+def header_of(tensors: list[Tensor], step: int64) -> list[uint8]:
+    """The header of tensors that are in the order of their names."""
+    mut parts = [f"\"__metadata__\":{{\"format\":\"pt\",\"step\":\"{step}\"}}"]
+    mut start = 0
+    for tensor in tensors:
+        end = start + 4 * tensor.values.len()
+        shape = shape_text(tensor.values.shape(), ",")
+        place = f"\"data_offsets\":[{start},{end}]"
+        parts.append(
+            f"{quoted(tensor.name)}:{{{place},\"dtype\":\"F32\",\"shape\":[{shape}]}}"
+        )
+        start = end
+    text = "{" + ",".join(parts) + "}"
+    # The data starts at a multiple of 8.
+    return (text + " ".repeat(7 - (text.byte_len() + 7) % 8)).to_bytes()
+
+
+public def tensor_bytes(tensors: own list[Tensor], step: int64) -> list[uint8]:
+    """A whole file. The tensors are put in the order of their names."""
+    mut sorted_tensors = tensors
+    sorted_tensors.sort(key=lambda tensor: tensor.name.clone())
+    header = header_of(sorted_tensors, step)
+    mut data: list[uint8] = []
+    append_number(data, len(header), 8)
+    data.extend(header)
+    powers = powers_of_two()
+    for tensor in sorted_tensors:
+        append_values(data, tensor.values.flatten(), powers)
+    return data
+
+
+def append_values(
+    data: mut list[uint8],
+    values: Array[float32],
+    powers: list[float64],
+):
+    """Adds the numbers of an Array with one axis."""
+    requires len(powers) == 255
+    for i in range(values.len()):
+        append_number(data, bits_of(values[i], powers), 4)
+
+
+# Reading.
+
+
+public def read_tensors(data: list[uint8], expected: list[Tensor]) -> list[Tensor]:
+    """The tensors of a file. It must have just the names and shapes of
+    `expected`, in any order here, and lie as this program writes it. A file
+    that does not gives an empty list."""
+    if len(data) < 8:
+        return []
+    size = number_at(data, 0, 7)
+    if data[7] != 0 or size < 0 or size > len(data) - 8:
+        return []
+    header = read_header(data[8:8 + size])
+    if len(header) != len(expected) + 1:
+        return []
+    names = sorted([tensor.name.clone() for tensor in expected])
+    powers = powers_of_two()
+    mut found: list[Tensor] = []
+    mut start = 0
+    body = 8 + size
+    for name in names:
+        invariant 0 <= start and 8 <= body and start <= len(data) - body
+        for tensor in expected:
+            invariant 0 <= start and 8 <= body and start <= len(data) - body
+            if tensor.name == name:
+                count = tensor.values.len()
+                if count < 0 or count > (len(data) - body - start) // 4:
+                    return []
+                end = start + 4 * count
+                if not has_entry(header, tensor, start, end):
+                    return []
+                values = values_at(data, body + start, count, powers)
+                if len(values) != count:
+                    return []
+                found.append(
+                    Tensor(
+                        name=name.clone(),
+                        values=Array[float32].from_list(
+                            values,
+                            tensor.values.shape(),
+                        ),
+                    )
+                )
+                start = end
+    if start != len(data) - body:
+        return []
+    return found
+
+
+def read_header(data: list[uint8]) -> dict[str, json.Value]:
+    """The fields of a header, or none if it is not right."""
+    match own str.from_bytes(data):
+        case Result.Ok(text):
+            match own json.parse(text):
+                case Result.Ok(value):
+                    match own json.into_object(value):
+                        case dict[str, json.Value] as fields:
+                            return fields
+                        case None:
+                            return {}
+                case Result.Err(_):
+                    return {}
+        case Result.Err(_):
+            return {}
+
+
+def has_entry(
+    header: dict[str, json.Value],
+    tensor: Tensor,
+    start: int64,
+    end: int64,
+) -> bool:
+    """Whether the header has this tensor at this place."""
+    match header.lookup(tensor.name):
+        case Lookup.Found(value):
+            match value:
+                case json.Value.Object(fields):
+                    if len(fields) != 3 or not is_float32(fields):
+                        return false
+                    shape = tensor.values.shape()
+                    return has_numbers(fields, "shape", shape) and has_numbers(
+                        fields,
+                        "data_offsets",
+                        [start, end],
+                    )
+                case _:
+                    return false
+        case Lookup.Missing:
+            return false
+
+
+def is_float32(fields: dict[str, json.Value]) -> bool:
+    match fields.lookup("dtype"):
+        case Lookup.Found(value):
+            match value:
+                case json.Value.String(text):
+                    return text == "F32"
+                case _:
+                    return false
+        case Lookup.Missing:
+            return false
+
+
+def has_numbers(
+    fields: dict[str, json.Value],
+    name: str,
+    numbers: list[int64],
+) -> bool:
+    """Whether a field is an array of these integers."""
+    match fields.lookup(name):
+        case Lookup.Found(value):
+            match value:
+                case json.Value.Array(items):
+                    mut found: list[int64] = []
+                    for item in items:
+                        match json.as_int(item):
+                            case int64 as number:
+                                found.append(number)
+                            case None:
+                                return false
+                    return found == numbers
+                case _:
+                    return false
+        case Lookup.Missing:
+            return false
+
+
+def values_at(
+    data: list[uint8],
+    start: int64,
+    count: int64,
+    powers: list[float64],
+) -> list[float32]:
+    """Numbers that follow each other. The list is shorter if one of them is
+    not finite."""
+    requires len(powers) == 255
+    requires 0 <= start and 0 <= count
+    requires start <= len(data) and count <= (len(data) - start) // 4
+    ensures len(result) <= count
+    mut values: list[float32] = []
+    for i in range(count):
+        invariant len(values) == i
+        bits = number_at(data, start + 4 * i, 4) & 4294967295
+        match float_of(bits, powers):
+            case float32 as value:
+                values.append(value)
+            case None:
+                return values
+    return values

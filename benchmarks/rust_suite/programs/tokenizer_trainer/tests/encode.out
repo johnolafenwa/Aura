@@ -1,0 +1,61 @@
+wrote corpus.jsonl bytes=187
+train documents=3 bad=0 words=45 distinct=39 merges=72 vocab=330 longest=6
+load vocab=330 merges=72 special=2
+ids
+pieces
+ids 34
+pieces " "
+ids 34 34
+pieces " " " "
+ids 99 34 34 100
+pieces "a" " " " " "b"
+ids 122 34 12 12 34 123
+pieces "x" " " "\x0a" "\x0a" " " "y"
+ids 103 295 34 34 12
+pieces "e" "nd" " " " " "\x0a"
+ids 12 12 12
+pieces "\x0a" "\x0a" "\x0a"
+ids 260 270 288 321
+pieces "the" " cat" "'s" " hat"
+ids 310 329 325 328 264 290 319 289 272 284 264 286 262 85 312 117 262 122
+pieces "they" "'re" " we" "'ll" " I" "'ve" " don" "'t" " it" "'d" " I" "'m" " '" "S" " ''" "s" " '" "x"
+ids 329 329 328
+pieces "'re" "'re" "'ll"
+ids 52 268 54 316 315 52 268 55 34 122 52 268 54
+pieces "2" "02" "4" " 2025" " 2024" "2" "02" "5" " " "x" "2" "02" "4"
+ids 99 51 100 52 34 48 48 48 34 46 46 34 35 65
+pieces "a" "1" "b" "2" " " "." "." "." " " "," "," " " "!" "?"
+ids 34 35 122 34 65
+pieces " " "!" "x" " " "?"
+ids 101 292 306 326 309 242 301 323 302
+pieces "c" "af" "\xc3\xa9" " \xe6\x9d\xb1" "\xe4\xba\xac" "\xf0" "\x9f\x98\x80" " na\xc3" "\xafve"
+ids 2 3 11 15 129
+pieces "\x00" "\x01" "\x09" "\x0d" "\x7f"
+ids 0
+pieces "<|endoftext|>"
+ids 260 0 1 101 258 62 126 103 295 113 104 118 103 122 118
+pieces "the" "<|endoftext|>" "<|pad|>" "c" "at" "<" "|" "e" "nd" "o" "f" "t" "e" "x" "t"
+ids 62 1 64 34 0 260
+pieces "<" "<|pad|>" ">" " " "<|endoftext|>" "the"
+error format
+text ""
+text "<|endoftext|><|pad|>"
+text ""
+text "<|endoftext|><|pad|>"
+text "hef"
+text "�"
+text "û"
+text "�"
+text "⛯"
+text "��"
+text "���"
+text "���"
+text "�"
+text "􀀀"
+text " \"\t\nf"
+error id
+text "'re"
+error id
+error syntax
+ids 260 320 313 267 322
+pieces "the" " end" " of" " the" " mat"

@@ -1,0 +1,34 @@
+# Which requests for batches a rank accepts, SPEC.md section 11. A client can
+# have at most a window of batches that it has not confirmed.
+from faults import Fault
+from faults import new_fault
+from requests import Wanted
+
+public WINDOW: int64 = 64
+
+
+public def check_received(
+    received: int64,
+    committed: int64,
+    sent: int64,
+) -> Result[None, Fault]:
+    """A client can confirm what it was sent, and not take it back."""
+    ensures result.is_ok() == (committed <= received and received <= sent)
+    if received < committed or received > sent:
+        return Result.Err(new_fault("flow", "received"))
+    return Result.Ok(None)
+
+
+public def check_next(
+    wanted: Wanted,
+    committed: int64,
+    sent: int64,
+) -> Result[None, Fault]:
+    """Whether the batches fit into the window."""
+    ensures not result.is_ok() or wanted.count >= 1
+    ensures not result.is_ok() or sent - wanted.received + wanted.count <= WINDOW
+    ensures not result.is_ok() or committed <= wanted.received
+    try check_received(wanted.received, committed, sent)
+    if wanted.count < 1 or wanted.count > WINDOW - (sent - wanted.received):
+        return Result.Err(new_fault("flow", "window"))
+    return Result.Ok(None)

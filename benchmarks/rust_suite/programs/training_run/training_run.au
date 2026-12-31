@@ -1,0 +1,100 @@
+# Trains small transformer language models on one CPU: from a text corpus to shards, a
+# model, checkpoints, a log and text that the model wrote. SPEC.md describes it.
+#
+#     training_run <steps> <width> <dir>
+#     training_run script <file> <dir>
+#     training_run train <dir>
+import fs
+import sys
+import time
+from benchmark import run_benchmark
+from faults import Fault
+from faults import stored
+from run_config import load_config
+from script import new_script
+from trainer import open_run
+
+
+def benchmark(steps: str, width: str, directory: str) -> int32:
+    match parse_int64(steps):
+        case Result.Ok(count):
+            if count < 2 or count > 100000 or count % 2 != 0:
+                return fail("steps must be an even number from 2 to 100000")
+            match parse_int64(width):
+                case Result.Ok(size):
+                    if size < 4 or size > 1024 or size % 4 != 0:
+                        return fail("width must be a multiple of 4 from 4 to 1024")
+                    return print_benchmark(count, size, directory)
+                case Result.Err(_):
+                    return fail("width must be a whole number")
+        case Result.Err(_):
+            return fail("steps must be a whole number")
+
+
+def print_benchmark(steps: int64, width: int64, directory: str) -> int32:
+    requires 2 <= steps and steps <= 100000 and 4 <= width
+    started = time.monotonic()
+    match run_benchmark(directory, steps, width):
+        case Result.Ok(found):
+            sizes = f"steps={steps} width={width} parameters={found.parameters}"
+            data = f"tokens={found.tokens} epoch={found.epoch} clipped={found.clipped}"
+            losses = f"first={found.first:.2f} last={found.last:.2f}"
+            best = f"best={found.best:.2f} best_step={found.best_step}"
+            rest = f"written={found.written} checksum={found.checksum}"
+            print(f"training_run {sizes} {data} {losses} {best} {rest}")
+            eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+            return 0
+        case Result.Err(reason):
+            print(reason.text())
+            return 1
+
+
+def run_script(path: str, directory: str) -> int32:
+    """Runs a script. The faults it prints do not change the status."""
+    match stored(fs.read_to_string(path), path):
+        case Result.Ok(text):
+            mut script = new_script(directory)
+            script.execute(text)
+            return 0
+        case Result.Err(reason):
+            print(reason.text())
+            return 1
+
+
+def train(directory: str) -> Result[None, Fault]:
+    """Trains until the run is finished, and shows its log as it grows."""
+    config = try load_config(f"{directory}/config.toml")
+    mut opened = try open_run(directory, config, "run")
+    mut result: Result[None, Fault] = Result.Ok(None)
+    while result.is_ok() and not opened.run.progress.finished:
+        result = opened.run.step()
+        for line in opened.run.take_lines():
+            print(line)
+    return result
+
+
+def run_training(directory: str) -> int32:
+    match train(directory):
+        case Result.Ok(_):
+            return 0
+        case Result.Err(reason):
+            print(reason.text())
+            return 1
+
+
+def fail(reason: str) -> int32:
+    print(f"error: {reason}")
+    return 1
+
+
+def main() -> int32:
+    arguments = sys.args()
+    if len(arguments) == 3 and arguments[0] == "script":
+        return run_script(arguments[1], arguments[2])
+    if len(arguments) == 2 and arguments[0] == "train":
+        return run_training(arguments[1])
+    if len(arguments) == 3:
+        return benchmark(arguments[0], arguments[1], arguments[2])
+    return fail(
+        "usage: training_run <steps> <width> <dir> | script <file> <dir> | train <dir>"
+    )

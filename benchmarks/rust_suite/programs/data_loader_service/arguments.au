@@ -1,0 +1,152 @@
+# The words of a script's commands, SPEC.md section 13. A wrong one is a fault
+# `usage` without a detail. The script adds the name of the command.
+from binary import hex_value
+from binary import is_digit
+from binary import is_word_byte
+from binary import parse_digits
+from faults import Fault
+from faults import new_fault
+
+public LARGE: int64 = 1099511627776
+public LARGEST_COUNT: int64 = 4294967295
+DIGITS = 15
+
+
+public def usage() -> Fault:
+    return new_fault("usage", "")
+
+
+public def check_count(
+    words: list[str],
+    least: int64,
+    most: int64,
+) -> Result[None, Fault]:
+    """Whether a command has the right number of words."""
+    ensures result.is_ok() == (least <= len(words) and len(words) <= most)
+    if len(words) < least or len(words) > most:
+        return Result.Err(usage())
+    return Result.Ok(None)
+
+
+public def number_word(word: str, low: int64, high: int64) -> Result[int64, Fault]:
+    """A whole number from `low` to `high`."""
+    ensures match result:
+        case Result.Ok(number): low <= number and number <= high
+        case Result.Err(_): true
+    number = parse_digits(word, DIGITS)
+    if number < 0 or number < low or number > high:
+        return Result.Err(usage())
+    return Result.Ok(number)
+
+
+public def any_number(word: str) -> Result[int64, Fault]:
+    return number_word(word, 0, LARGE)
+
+
+public def seed_word(word: str) -> Result[int64, Fault]:
+    ensures match result:
+        case Result.Ok(number): 1 <= number and number < 2147483647
+        case Result.Err(_): true
+    return number_word(word, 1, 2147483646)
+
+
+public def is_name(word: str) -> bool:
+    """Whether a word can be the name of a dataset."""
+    for byte in word.to_bytes():
+        if not is_word_byte(byte):
+            return false
+    return word.byte_len() > 0
+
+
+public class Head:
+    """The first words of a command, and all that follows them."""
+    public words: list[str]
+    public rest: str
+
+
+public def split_rest(line: str, count: int64) -> Result[Head, Fault]:
+    """Takes `count` words. The rest can be empty, but a space goes before it."""
+    mut words: list[str] = []
+    mut rest = line.clone()
+    for _ in range(count):
+        match own rest.split_once(" "):
+            case (str, str) as parts:
+                word, more = parts
+                words.append(word)
+                rest = more
+            case None:
+                return Result.Err(usage())
+    return Result.Ok(Head(words=words, rest=rest))
+
+
+public def unescape(text: str) -> Result[list[uint8], Fault]:
+    """The bytes that a rest of a line stands for."""
+    data = text.to_bytes()
+    mut found: list[uint8] = []
+    mut at = 0
+    while at < len(data):
+        invariant 0 <= at and at <= len(data)
+        if data[at] != 92:
+            found.append(data[at])
+            at += 1
+            continue
+        if at + 1 >= len(data):
+            return Result.Err(usage())
+        match data[at + 1]:
+            case 110:
+                found.append(10)
+                at += 2
+            case 116:
+                found.append(9)
+                at += 2
+            case 92:
+                found.append(92)
+                at += 2
+            case 120:
+                byte = hex_pair(data, at + 2)
+                if byte < 0:
+                    return Result.Err(usage())
+                found.append(byte as uint8)
+                at += 4
+            case 122:
+                size = zero_digits(data, at + 2)
+                if size == 0:
+                    return Result.Err(usage())
+                for _ in range(zero_count(data[at + 2:at + 2 + size])):
+                    found.append(0)
+                at += size + 3
+            case _:
+                return Result.Err(usage())
+    return Result.Ok(found)
+
+
+def hex_pair(data: list[uint8], at: int64) -> int64:
+    """The byte of two hexadecimal digits, or -1."""
+    requires 0 <= at
+    ensures -1 <= result and result <= 255
+    ensures result < 0 or at + 2 <= len(data)
+    if len(data) < 2 or at > len(data) - 2:
+        return -1
+    high = hex_value(data[at])
+    low = hex_value(data[at + 1])
+    if high < 0 or low < 0:
+        return -1
+    return high * 16 + low
+
+
+def zero_digits(data: list[uint8], at: int64) -> int64:
+    """How many digits stand here, if 1 to 6 do with a `;` after them, or 0."""
+    requires 0 <= at and at <= len(data)
+    ensures 0 <= result and result <= 6
+    ensures result == 0 or at + result < len(data)
+    mut size = 0
+    while size < 6 and at + size < len(data) and is_digit(data[at + size]):
+        invariant 0 <= size and size <= 6
+        size += 1
+    if at + size >= len(data) or data[at + size] != 59:
+        return 0
+    return size
+
+
+def zero_count(digits: list[uint8]) -> int64:
+    return parse_digits(str.from_bytes(digits).unwrap_or(""), 6)

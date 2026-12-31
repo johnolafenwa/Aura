@@ -1,0 +1,53 @@
+load vocab=261 merges=3 special=2
+ids 259 260 258 225 0 1 225 137
+pieces "abc" " abc" "ab" " " "<s>" "</s>" " " "x"
+text "��\x00ababc abc"
+load vocab=261 merges=3 special=2
+ids 259 260 258 225 0 1 225 137
+pieces "abc" " abc" "ab" " " "<s>" "</s>" " " "x"
+text "��\x00ababc abc"
+load vocab=261 merges=3 special=0
+ids 259 260 258 225 197 142 195 197 210 142 195 225 137
+pieces "abc" " abc" "ab" " " "<" "s" ">" "<" "/" "s" ">" " " "x"
+text "<s></s>��\x00ababc abc"
+error format
+error format
+error format
+error unsupported
+error unsupported
+error unsupported
+load vocab=261 merges=3 special=2
+error unsupported
+error unsupported
+error unsupported
+error unsupported
+error unsupported
+error unsupported
+error unsupported
+error unsupported
+error format
+error format
+error format
+error unsupported
+error unsupported
+error unsupported
+error format
+error format
+error format
+error format
+error format
+error format
+error format
+error format
+error format
+error format
+error format
+error format
+error format
+error format
+error unsupported
+error format
+error unsupported
+error io
+ids 259
+pieces "abc"

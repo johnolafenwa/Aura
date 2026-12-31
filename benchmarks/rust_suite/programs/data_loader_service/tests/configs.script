@@ -1,0 +1,149 @@
+# Manifests
+vocab v.txt 4242 600
+make a jsonl prose 1 4 5
+make b tar chat 2 5 4
+make c tok code 3 4 6 v.txt
+manifest none.json
+write m.json [1]
+manifest m.json
+write m.json {"format":"shards-1"
+manifest m.json
+write m.json {}
+manifest m.json
+write m.json {"format":"shards-1","name":"","kind":"jsonl"}
+manifest m.json
+write m.json {"format":"shards-1","name":"m","kind":"text"}
+manifest m.json
+write m.json {"format":"shards-1","name":"m","kind":"tar","shards":[]}
+manifest m.json
+write m.json {"format":"shards-1","name":"m","kind":"tar","shards":[1]}
+manifest m.json
+write m.json {"format":"shards-1","name":"m","kind":"tar","shards":[{"file":"../x"}]}
+manifest m.json
+write m.json {"format":"shards-1","name":"m","kind":"tar","shards":[{"file":"x","bytes":-1}]}
+manifest m.json
+write m.json {"format":"shards-1","name":"m","kind":"tar","shards":[{"file":"x","bytes":1,"crc32":"0000000G"}]}
+manifest m.json
+write m.json {"format":"shards-1","name":"m","kind":"tar","shards":[{"file":"x","bytes":1.0,"crc32":"00000000","samples":true}]}
+manifest m.json
+write m.json {"format":"shards-1","name":"m","kind":"tar","samples":2,"shards":[{"file":"x","bytes":1.0,"crc32":"00000000","samples":1},{"file":"x"}]}
+manifest m.json
+write m.json {"format":"shards-1","name":"m","kind":"tar","samples":2,"shards":[{"file":"x","bytes":1.0,"crc32":"00000000","samples":1}]}
+manifest m.json
+write m.json {"format":"shards-1","name":"m","kind":"tar","extra":0,"samples":1e0,"shards":[{"file":"x","bytes":1.0,"crc32":"00000000","samples":1}]}
+manifest m.json
+verify m.json v.txt
+
+# Configurations
+order 0 0
+show 0 0 1
+serve
+stop
+config none.json
+write c.json x
+config c.json
+write c.json {}
+config c.json
+write c.json {"zeal":1,"seed":0,"Zeal":2}
+config c.json
+write c.json {"seed":0}
+config c.json
+write c.json {"seed":1,"vocab":"/v.txt"}
+config c.json
+write c.json {"seed":1,"vocab":"none.txt","datasets":[]}
+config c.json
+write c.json {"seed":1,"vocab":"none.txt","datasets":[{"manifest":"a.json"},[]],"mixing":1}
+config c.json
+write c.json {"seed":1,"vocab":"none.txt","datasets":[{"manifest":1,"wait":1}],"mixing":1}
+config c.json
+write c.json {"seed":1,"vocab":"none.txt","datasets":[{"weight":1}],"mixing":1}
+config c.json
+write c.json {"seed":1,"vocab":"none.txt","datasets":[{"manifest":"a.json","weight":0}],"mixing":1}
+config c.json
+write c.json {"seed":1,"vocab":"none.txt","datasets":[{"manifest":"a.json","max_tokens":null}],"mixing":1}
+config c.json
+write c.json {"seed":1,"vocab":"none.txt","datasets":[{"manifest":"a.json"}],"mixing":1}
+config c.json
+write c.json {"seed":1,"vocab":"none.txt","datasets":[{"manifest":"a.json"}],"shuffle_shards":0}
+config c.json
+write c.json {"seed":1,"vocab":"none.txt","datasets":[{"manifest":"a.json"}],"buffer":65537}
+config c.json
+write c.json {"seed":1,"vocab":"none.txt","datasets":[{"manifest":"a.json"}],"sequence":1}
+config c.json
+write c.json {"seed":1,"vocab":"none.txt","datasets":[{"manifest":"a.json"}],"sequence":32768,"batch":129}
+config c.json
+write c.json {"seed":1,"vocab":"none.txt","datasets":[{"manifest":"a.json"}],"sequence":16,"batch":2,"damaged":"drop"}
+config c.json
+write c.json {"seed":1,"vocab":"none.txt","datasets":[{"manifest":"a.json"}],"sequence":16,"batch":2}
+config c.json
+write c.json {"seed":1,"vocab":"v.txt","datasets":[{"manifest":"none.json"}],"sequence":16,"batch":2}
+config c.json
+write c.json {"seed":1,"vocab":"v.txt","datasets":[{"manifest":"a.json"},{"manifest":"a.json"}],"sequence":16,"batch":2}
+config c.json
+write c.json {"seed":1,"vocab":"v.txt","datasets":[{"manifest":"b.json"},{"manifest":"a.json"}],"sequence":16,"batch":2,"ranks":5}
+config c.json
+write c.json {"seed":1,"vocab":"v.txt","datasets":[{"manifest":"a.json"}],"sequence":16,"batch":2}
+config c.json
+write c.json {"seed":1.0,"vocab":"v.txt","datasets":[{"manifest":"a.json","weight":1}],"sequence":16,"batch":2,"prefetch":9}
+config c.json
+
+# Orders
+order 0 0
+order 0 1
+order 1 0
+order 0 x
+write c.json {"seed":5,"vocab":"v.txt","datasets":[{"manifest":"a.json"},{"manifest":"b.json"}],"sequence":16,"batch":2,"ranks":2,"workers":2}
+config c.json
+order 0 0
+order 1 0
+order 1 7
+show 2 0 1
+show 1 0 0
+show 1 1 2
+write c.json {"seed":5,"vocab":"v.txt","datasets":[{"manifest":"a.json"},{"manifest":"b.json"}],"sequence":16,"batch":2,"ranks":2,"workers":2,"shuffle_shards":false}
+config c.json
+order 1 3
+
+# One epoch, no shuffling to speak of, split
+write c.json {"seed":5,"vocab":"v.txt","datasets":[{"manifest":"c.json.data","epochs":1}],"sequence":24,"batch":3,"buffer":1,"shuffle_shards":false}
+config c.json
+make tiny tok code 21 1 7 v.txt
+write c.json {"seed":5,"vocab":"v.txt","datasets":[{"manifest":"tiny.json","epochs":1}],"sequence":24,"batch":3,"buffer":1,"shuffle_shards":false}
+config c.json
+show 0 0 99
+write c.json {"seed":5,"vocab":"v.txt","datasets":[{"manifest":"tiny.json","epochs":1}],"sequence":24,"batch":3,"buffer":1,"shuffle_shards":false,"partial":false}
+config c.json
+show 0 3 99
+# Two epochs, shuffled, fit, chat masks
+make talk jsonl chat 22 2 4
+write c.json {"seed":6,"vocab":"v.txt","datasets":[{"manifest":"talk.json","epochs":2}],"sequence":40,"batch":2,"buffer":3,"packing":"fit"}
+config c.json
+show 0 0 99
+write c.json {"seed":6,"vocab":"v.txt","datasets":[{"manifest":"talk.json","epochs":2}],"sequence":40,"batch":2,"buffer":3,"packing":"fit","open_rows":3}
+config c.json
+show 0 0 99
+# Mixing, by chance and evenly, until one and then the other ends
+write c.json {"seed":7,"vocab":"v.txt","datasets":[{"manifest":"talk.json","epochs":1,"weight":3},{"manifest":"tiny.json","epochs":2}],"sequence":64,"batch":2,"buffer":4}
+config c.json
+show 0 0 99
+write c.json {"seed":7,"vocab":"v.txt","datasets":[{"manifest":"talk.json","epochs":1,"weight":3},{"manifest":"tiny.json","epochs":2}],"sequence":64,"batch":2,"buffer":4,"mixing":"even"}
+config c.json
+show 0 0 99
+# Short and long samples, and nothing left of a dataset without end
+write c.json {"seed":7,"vocab":"v.txt","datasets":[{"manifest":"talk.json","min_tokens":60,"max_tokens":90},{"manifest":"tiny.json","min_tokens":5000}],"sequence":64,"batch":2,"buffer":4}
+config c.json
+show 0 0 3
+write c.json {"seed":7,"vocab":"v.txt","datasets":[{"manifest":"tiny.json","min_tokens":5000}],"sequence":64,"batch":2,"buffer":4}
+config c.json
+show 0 0 3
+# Empty samples and an empty shard
+write e.jsonl {"text":""}\n{"text":"x"}\n{"prompt":"p","text":""}\n
+shard e jsonl 1 e.jsonl
+write c.json {"seed":7,"vocab":"v.txt","datasets":[{"manifest":"e.json","epochs":3}],"sequence":2,"batch":2,"buffer":4}
+config c.json
+show 0 0 9
+write z.jsonl 
+write z.json {"format":"shards-1","name":"z","kind":"jsonl","samples":0,"shards":[{"file":"z.jsonl","bytes":0,"crc32":"00000000","samples":0}]}
+write c.json {"seed":7,"vocab":"v.txt","datasets":[{"manifest":"z.json"}],"sequence":2,"batch":2}
+config c.json
+show 0 0 9

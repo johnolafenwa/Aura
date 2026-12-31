@@ -1,0 +1,383 @@
+# A run: trains step by step, evaluates, logs, writes checkpoints and goes on from them,
+# SPEC.md sections 8 to 11.
+import fs
+import math
+from checkpoints import Checkpoint
+from checkpoints import list_steps
+from checkpoints import read_checkpoint
+from checkpoints import remove_step
+from checkpoints import remove_unfinished
+from checkpoints import steps_to_keep
+from checkpoints import write_checkpoint
+from dataset import Dataset
+from dataset import open_dataset
+from evaluation import Evaluation
+from evaluation import evaluate
+from evaluation import loss_and_gradients
+from faults import Fault
+from faults import fault
+from faults import stored
+from loader import Loader
+from loader import ValidationSet
+from loader import new_loader
+from loader import new_validation_set
+from model import Model
+from model import dropout_at
+from model import first_dropout
+from model import first_model
+from operators import mean_of
+from optimizer import Optimizer
+from optimizer import add_all
+from optimizer import new_optimizer
+from optimizer import scaled
+from optimizer import size_of
+from progress import Progress
+from progress import State
+from progress import new_progress
+from run_config import Config
+from run_log import StepResult
+from run_log import checkpoint_line
+from run_log import diverged_line
+from run_log import evaluation_line
+from run_log import start_line
+from run_log import step_line
+from run_log import stop_line
+from sampler import Options
+from sampler import Sample
+from sampler import sample
+from schedule import rate_at
+
+
+public class Source:
+    """The data of a run: the training windows and those kept for validation."""
+    public dataset: Dataset
+    public loader: Loader
+    public validation: ValidationSet
+
+
+public def open_source(root: str, config: Config) -> Result[Source, Fault]:
+    """Opens the dataset of a configuration and checks that it is enough."""
+    dataset = try open_dataset(f"{root}/{config.data.path}")
+    context = config.model.context
+    loader = try new_loader(dataset, max(1, context), config.data.seed)
+    validation = new_validation_set(dataset, max(1, context))
+    if config.evaluation.every > 0 and validation.size() == 0:
+        return Result.Err(fault("data", "validation"))
+    return Result.Ok(Source(dataset=dataset, loader=loader, validation=validation))
+
+
+class Learned:
+    """What the batches of a step gave."""
+    loss: float64
+    gradients: list[Array[float32]]
+
+
+public class Run:
+    public directory: str
+    public config: Config
+    source: Source
+    public model: Model
+    optimizer: Optimizer
+    # The state of the generator for dropout.
+    dropout: int64
+    public progress: Progress
+    # The loss of the last step.
+    public loss: float64
+    # The size of the log, and the lines that were added since they were
+    # last taken.
+    log_bytes: int64
+    lines: list[str]
+
+    # The log.
+
+    def log(mut self, line: str) -> Result[None, Fault]:
+        """Adds a line to the log."""
+        path = f"{self.directory}/log.jsonl"
+        try stored(fs.append_string(path, line + "\n"), path)
+        self.log_bytes += line.byte_len() + 1
+        self.lines.append(line.clone())
+        return Result.Ok(None)
+
+    public def take_lines(mut self) -> list[str]:
+        """The lines since the last call."""
+        lines = self.lines.copy()
+        self.lines = []
+        return lines
+
+    # Training.
+
+    @trusted("a run keeps the model that first_model made ready")
+    def learn(mut self) -> Learned:
+        """The loss and the gradients of the next batches together."""
+        ensures len(result.gradients) == len(self.model.weights)
+        mut dropout = dropout_at(self.config.model.dropout, self.dropout)
+        count = max(1, self.config.data.accumulate)
+        mut losses: list[float64] = []
+        mut gradients: list[Array[float32]] = []
+        for i in range(count):
+            batch = self.source.loader.next_batch(max(1, self.config.data.batch))
+            self.progress.tokens += len(batch.inputs)
+            found = loss_and_gradients(
+                self.model,
+                batch,
+                dropout,
+                1.0 / count.to_float(),
+            )
+            losses.append(found.loss)
+            if i == 0:
+                gradients = found.gradients
+            else:
+                add_all(gradients, found.gradients)
+        self.dropout = dropout.rng.state
+        return Learned(loss=mean_of(losses), gradients=gradients)
+
+    public def step(mut self) -> Result[None, Fault]:
+        """One step with all that belongs to it."""
+        if self.progress.finished:
+            return Result.Err(fault("finished", ""))
+        step = self.progress.step + 1
+        mut learned = self.learn()
+        norm = size_of(learned.gradients)
+        if not (math.is_finite(learned.loss) and math.is_finite(norm)):
+            return self.give_up(step)
+        clip = self.config.optimizer.clip
+        if clip > 0.0 and norm > clip:
+            learned.gradients = scaled(learned.gradients, clip / norm)
+            self.progress.clipped += 1
+        rate = rate_at(self.config.schedule, self.config.optimizer.rate, step)
+        if not self.optimizer.update(
+            self.model.weights,
+            learned.gradients,
+            rate,
+            step,
+        ):
+            return self.give_up(step)
+        self.progress.step = step
+        self.loss = learned.loss
+        steps = self.config.schedule.steps
+        if step == 1 or step == steps or step % max(1, self.config.log_every) == 0:
+            done = StepResult(
+                step=step,
+                epoch=self.source.loader.epoch,
+                loss=learned.loss,
+                norm=norm,
+                rate=rate,
+                tokens=self.progress.tokens,
+            )
+            try self.log(step_line(done))
+        try self.evaluate_if_due(step)
+        return self.save_if_due(step)
+
+    def give_up(mut self, step: int64) -> Result[None, Fault]:
+        """Ends a run whose numbers have become too large."""
+        try self.log(diverged_line(step))
+        return Result.Err(fault("diverged", f"step {step}"))
+
+    def is_due(self, every: int64) -> bool:
+        """Whether something that happens every few steps happens now."""
+        if every <= 0:
+            return false
+        return self.progress.step % every == 0
+
+    @trusted("a run keeps the model that first_model made ready")
+    public def evaluation(self) -> Evaluation:
+        """How good the model is now."""
+        config = self.config.evaluation
+        batches = self.source.validation.batches(
+            max(1, self.config.data.batch),
+            max(0, config.batches),
+        )
+        return evaluate(self.model, batches)
+
+    def evaluate_if_due(mut self, step: int64) -> Result[None, Fault]:
+        """Evaluates the model, and finds out whether the run is finished."""
+        view config = self.config.evaluation
+        steps = self.config.schedule.steps
+        patience = config.patience
+        margin = config.margin
+        if self.is_due(config.every) or (config.every > 0 and step == steps):
+            found = self.evaluation()
+            if not math.is_finite(found.loss):
+                return self.give_up(step)
+            improved = self.progress.note_evaluation(found.loss, margin)
+            try self.log(evaluation_line(found, improved, step))
+        is_late = self.progress.is_out_of_patience(patience)
+        if step == steps or is_late:
+            self.progress.finished = true
+            reason = "steps" if step == steps else "patience"
+            try self.log(stop_line(reason, step))
+        return Result.Ok(None)
+
+    # Checkpoints.
+
+    def save_if_due(mut self, step: int64) -> Result[None, Fault]:
+        if self.progress.finished or self.is_due(self.config.checkpoint_every):
+            return self.save()
+        return Result.Ok(None)
+
+    public def save(mut self) -> Result[None, Fault]:
+        """Makes a checkpoint of this step."""
+        step = self.progress.step
+        if self.progress.evaluations > 0 and self.progress.best_step == step:
+            self.progress.best_checkpoint = step
+        steps = try list_steps(self.directory)
+        kept = steps_to_keep(
+            steps,
+            step,
+            max(1, self.config.keep),
+            self.progress.best_checkpoint,
+        )
+        try self.log(checkpoint_line(kept, step))
+        state = State(
+            progress=self.progress.copied(),
+            dropout=self.dropout,
+            epoch=self.source.loader.epoch,
+            position=self.source.loader.position,
+            log_bytes=self.log_bytes,
+            model_hash="",
+            optimizer_hash="",
+        )
+        return write_checkpoint(
+            self.directory,
+            self.model,
+            self.optimizer,
+            state,
+            kept,
+        )
+
+    # Opening.
+
+    def begin(mut self) -> Result[None, Fault]:
+        """Starts the log of a run without checkpoints."""
+        path = f"{self.directory}/log.jsonl"
+        try stored(fs.write_string(path, ""), path)
+        self.log_bytes = 0
+        line = start_line(
+            self.model.parameter_count(),
+            self.config.schedule.steps,
+            self.source.loader.epoch_size(),
+            self.source.validation.size(),
+        )
+        return self.log(line)
+
+    def restore(mut self, found: own Checkpoint) -> bool:
+        """Puts everything back as it was. Returns false if the place in the
+        data does not exist."""
+        view state = found.state
+        if not self.source.loader.move_to(state.epoch, state.position):
+            return false
+        self.progress = state.progress.copied()
+        self.dropout = state.dropout
+        self.log_bytes = state.log_bytes
+        self.model.weights = [weight.clone() for weight in found.weights]
+        self.optimizer.means = [mean.clone() for mean in found.means]
+        self.optimizer.squares = [square.clone() for square in found.squares]
+        return true
+
+    def resume(mut self) -> Result[int64, Fault]:
+        """Goes on from the newest good checkpoint. Returns how many newer ones
+        had to be left out."""
+        try remove_unfinished(self.directory)
+        mut skipped = 0
+        for step in reversed(try list_steps(self.directory)):
+            match own read_checkpoint(
+                self.directory,
+                step,
+                self.model,
+                self.optimizer,
+            ):
+                case Result.Ok(found):
+                    if self.restore(found):
+                        try self.cut_log()
+                        return Result.Ok(skipped)
+                case Result.Err(_):
+                    pass
+            try remove_step(self.directory, step)
+            skipped += 1
+        try self.begin()
+        return Result.Ok(skipped)
+
+    def cut_log(self) -> Result[None, Fault]:
+        """Removes the lines that came after the checkpoint."""
+        path = f"{self.directory}/log.jsonl"
+        match fs.metadata(path):
+            case Result.Ok(data):
+                if data.size < self.log_bytes:
+                    return Result.Err(fault("log", "short"))
+                return stored(fs.truncate(path, self.log_bytes), path)
+            case Result.Err(_):
+                return Result.Err(fault("log", "short"))
+
+    # What scripts show.
+
+    public def epoch(self) -> int64:
+        return self.source.loader.epoch
+
+    public def place_text(self) -> str:
+        """The place in the data and in the random numbers."""
+        view loader = self.source.loader
+        return f"epoch={loader.epoch} position={loader.position} dropout={self.dropout}"
+
+    public def state_line(self) -> str:
+        view progress = self.progress
+        counts = f"tokens={progress.tokens} clipped={progress.clipped} evaluations={progress.evaluations}"
+        best = f"best={progress.best_text()} best_step={progress.best_step} best_checkpoint={progress.best_checkpoint}"
+        rest = f"bad={progress.bad} finished={progress.finished}"
+        return f"step={progress.step} {self.place_text()} {counts} {best} {rest}"
+
+    @trusted("a run keeps the model that first_model made ready")
+    public def write_sample(
+        self,
+        prompt: str,
+        options: Options,
+    ) -> Result[Sample, Fault]:
+        """Lets the model go on from a prompt."""
+        return sample(
+            self.model,
+            self.source.dataset.vocabulary,
+            prompt,
+            options,
+        )
+
+
+public class Opened:
+    public run: Run
+    public is_new: bool
+    # The damaged checkpoints that were passed over.
+    public skipped: int64
+
+
+public def open_run(root: str, config: own Config, name: str) -> Result[Opened, Fault]:
+    """Makes a run, or goes on with one that is there."""
+    source = try open_source(root, config)
+    model = first_model(config, source.dataset.vocabulary.size())
+    optimizer = new_optimizer(model, config.optimizer)
+    dropout = first_dropout(config.model)
+    directory = f"{root}/{name}"
+    path = f"{directory}/config.toml"
+    is_new = not fs.exists(path)
+    if is_new:
+        checkpoints = f"{directory}/checkpoints"
+        try stored(fs.create_dir_all(checkpoints), checkpoints)
+    elif try stored(fs.read_bytes(path), path) != config.text.to_bytes():
+        return Result.Err(fault("changed", ""))
+    text = config.text.clone()
+    mut run = Run(
+        directory=directory,
+        config=config,
+        source=source,
+        model=model,
+        optimizer=optimizer,
+        dropout=dropout,
+        progress=new_progress(),
+        loss=0.0,
+        log_bytes=0,
+        lines=[],
+    )
+    mut skipped = 0
+    if is_new:
+        try run.begin()
+        try stored(fs.write_string(path, text), path)
+    else:
+        skipped = try run.resume()
+    return Result.Ok(Opened(run=run, is_new=is_new, skipped=skipped))

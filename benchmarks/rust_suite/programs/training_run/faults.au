@@ -1,0 +1,40 @@
+# The errors that commands and files can give, SPEC.md section 2.
+import io
+
+
+public class Fault:
+    """An error as it is printed: a code and, for some, what it is about."""
+    public code: str
+    public detail: str
+
+    public def text(self) -> str:
+        if self.detail == "":
+            return f"error: {self.code}"
+        return f"error: {self.code}: {self.detail}"
+
+
+public def fault(code: str, detail: str) -> Fault:
+    return Fault(code=code.clone(), detail=detail.clone())
+
+
+public def usage() -> Fault:
+    return fault("usage", "")
+
+
+public def last_part(path: str) -> str:
+    """The name of a file without its directories."""
+    match own path.rsplit_once("/"):
+        case (str, str) as halves:
+            _, name = halves
+            return name
+        case None:
+            return path.clone()
+
+
+public def stored[T](result: own Result[T, io.Error], path: str) -> Result[T, Fault]:
+    """The result of a file operation, with this program's error."""
+    match own result:
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err(fault("io", last_part(path)))

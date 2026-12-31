@@ -1,0 +1,134 @@
+# Cuts text into pre-tokens by the rules of SPEC.md section 6, which are those
+# of the regular expression that tokenizer files store.
+from utf8 import sequence_length
+
+public LETTER: int64 = 0
+public DIGIT: int64 = 1
+public SPACE: int64 = 2
+public OTHER: int64 = 3
+
+# The expression of SPEC.md section 6, as it is written in a tokenizer file.
+public PATTERN = "'(?:s|t|re|ve|m|ll|d)| ?[A-Za-z\\x{80}-\\x{10FFFF}]+| ?[0-9]+| ?[^ \\nA-Za-z0-9\\x{80}-\\x{10FFFF}]+|[ \\n]+(?![^ \\n])|[ \\n]+"
+
+
+public def class_of(byte: int64) -> int64:
+    """The class of the code point that starts with this byte. Every code
+    point at or above U+0080 is a letter, so its first byte says enough."""
+    ensures 0 <= result and result <= 3
+    if byte >= 0x80:
+        return LETTER
+    if (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122):
+        return LETTER
+    if byte >= 48 and byte <= 57:
+        return DIGIT
+    if byte == 32 or byte == 10:
+        return SPACE
+    return OTHER
+
+
+public class Points:
+    """Where each code point of a text starts, and its class. `starts` has one
+    more entry, the end of the text."""
+    public starts: list[int64]
+    public classes: list[int64]
+    public firsts: list[int64]
+
+    public def count(self) -> int64:
+        ensures result == len(self.classes)
+        return len(self.classes)
+
+    public def run(self, at: int64, kind: int64) -> int64:
+        """Where the run of code points of class `kind` that starts at `at`
+        ends. The one at `at` is of that class."""
+        requires 0 <= at and at < len(self.classes)
+        ensures result > at
+        mut end = at + 1
+        while end < len(self.classes) and self.classes[end] == kind:
+            invariant end > at
+            end += 1
+        return end
+
+    public def first_is(self, at: int64, byte: int64) -> bool:
+        return at >= 0 and at < len(self.firsts) and self.firsts[at] == byte
+
+    public def contraction(self, at: int64) -> int64:
+        """How many code points a contraction at `at` takes (rule 1), or 0."""
+        ensures 0 <= result and result <= 3
+        if not self.first_is(at, 39):
+            return 0
+        if self.first_is(at + 1, 115) or self.first_is(at + 1, 116) or self.first_is(
+            at + 1,
+            109,
+        ) or self.first_is(at + 1, 100):
+            return 2
+        if self.first_is(at + 1, 114) and self.first_is(at + 2, 101):
+            return 3
+        if self.first_is(at + 1, 118) and self.first_is(at + 2, 101):
+            return 3
+        if self.first_is(at + 1, 108) and self.first_is(at + 2, 108):
+            return 3
+        return 0
+
+    public def next_end(self, at: int64) -> int64:
+        """Where the pre-token that starts at `at` ends, in code points."""
+        requires 0 <= at and at < len(self.classes)
+        ensures result > at
+        size = len(self.classes)
+        taken = self.contraction(at)
+        if taken > 0:
+            return at + taken
+        kind = self.classes[at]
+        if kind != SPACE:
+            return self.run(at, kind)
+        # A space takes the run of letters, digits or other code points after it.
+        if self.first_is(at, 32) and at + 1 < size and self.classes[at + 1] != SPACE:
+            return self.run(at + 1, self.classes[at + 1])
+        end = self.run(at, SPACE)
+        if end == size:
+            return end
+        if end - at >= 2:
+            return end - 1
+        return at + 1
+
+
+public def points_of_text(text: list[uint8]) -> Points:
+    """The starts and classes of valid UTF-8."""
+    mut starts: list[int64] = []
+    mut classes: list[int64] = []
+    mut firsts: list[int64] = []
+    mut at = 0
+    while at < len(text):
+        invariant at >= 0
+        first = text[at] as int64
+        starts.append(at)
+        classes.append(class_of(first))
+        firsts.append(first)
+        mut size = sequence_length(first)
+        if size < 1:
+            size = 1
+        at += size
+    starts.append(len(text))
+    return Points(starts=starts, classes=classes, firsts=firsts)
+
+
+public def pre_token_ends(text: list[uint8]) -> list[int64]:
+    """The byte offset where each pre-token ends, in order."""
+    points = points_of_text(text)
+    mut ends: list[int64] = []
+    mut at = 0
+    while at < points.count():
+        invariant at >= 0
+        end = points.next_end(at)
+        ends.append(points.starts[end])
+        at = end
+    return ends
+
+
+public def pre_tokens(text: list[uint8]) -> list[list[uint8]]:
+    """The pre-tokens of a text, as bytes."""
+    mut pieces: list[list[uint8]] = []
+    mut start = 0
+    for end in pre_token_ends(text):
+        pieces.append(text[start:end])
+        start = end
+    return pieces

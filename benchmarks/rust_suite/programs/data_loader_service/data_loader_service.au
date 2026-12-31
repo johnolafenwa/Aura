@@ -1,0 +1,85 @@
+# Feeds training jobs with batches: reads sharded datasets, shuffles and mixes
+# them, packs their tokens into rows, and serves each rank over TCP. SPEC.md
+# describes it.
+#
+#     data_loader_service <batches> <dir>
+#     data_loader_service script <file> <dir>
+#     data_loader_service serve <dir> <config> <address>
+import benchmark
+import fs
+import io
+import service
+import sys
+from plan import load_plan
+from script import Script
+from script import new_script
+
+MOST_BATCHES = 1000000
+
+
+def run_benchmark(size: str, folder: str) -> int32:
+    """Runs the benchmark and returns the exit status."""
+    match parse_int64(size):
+        case Result.Ok(count):
+            if count < 1 or count > MOST_BATCHES:
+                return fail(f"the number of batches must be from 1 to {MOST_BATCHES}")
+            match benchmark.run_benchmark(count, folder):
+                case Result.Ok(totals):
+                    print(totals.line())
+                    eprint(benchmark.latency_text(totals.waits))
+                    eprint(f"work_s {totals.work.to_ms() / 1000.0:.6f}")
+                    return 0
+                case Result.Err(fault):
+                    return fail(fault.text())
+        case Result.Err(_):
+            return fail("the number of batches must be a whole number")
+
+
+def run_script(file: str, folder: str) -> int32:
+    """Runs a script. The faults it prints do not change the status."""
+    match fs.read_to_string(file):
+        case Result.Ok(text):
+            mut script: Script = new_script(folder)
+            script.run(text)
+            return 0
+        case Result.Err(_):
+            return fail(f"io {file}")
+
+
+def run_service(folder: str, config: str, address: str) -> int32:
+    """Serves until the program is stopped."""
+    match load_plan(folder, config):
+        case Result.Ok(plan):
+            # A return inside the group would cancel its tasks.
+            mut problem = ""
+            with group = TaskGroup():
+                match service.start_service(group, plan, address):
+                    case Result.Ok(running):
+                        print(f"listening on {running.address}")
+                        _ = io.flush()
+                    case Result.Err(reason):
+                        problem = reason.clone()
+            if problem != "":
+                return fail(problem)
+            return 0
+        case Result.Err(fault):
+            return fail(fault.text())
+
+
+def fail(reason: str) -> int32:
+    print(f"error: {reason}")
+    return 1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main() -> int32:
+    args = sys.args()
+    if len(args) == 2:
+        return run_benchmark(args[0], args[1])
+    if len(args) == 3 and args[0] == "script":
+        return run_script(args[1], args[2])
+    if len(args) == 4 and args[0] == "serve":
+        return run_service(args[1], args[2], args[3])
+    return fail(
+        "give <batches> <dir>, script <file> <dir> or serve <dir> <config> <address>"
+    )

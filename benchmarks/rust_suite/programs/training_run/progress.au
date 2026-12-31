@@ -1,0 +1,221 @@
+# How far a run is: what a checkpoint keeps next to the numbers of the model, SPEC.md
+# sections 9 and 11.
+import json
+import math
+from jsontext import flag_field
+from jsontext import number_field
+from jsontext import quoted
+from jsontext import text_field
+from jsontext import whole_field
+from minstd import MODULUS
+
+VERSION = 1
+# How many fields `state.json` has.
+FIELDS = 15
+
+
+public class Progress:
+    public step: int64
+    # How many tokens were read so far.
+    public tokens: int64
+    # The steps whose gradients were cut.
+    public clipped: int64
+    public evaluations: int64
+    # The best evaluation. It means nothing before the first one.
+    public best_loss: float64
+    public best_step: int64
+    # The evaluations since the best one.
+    public bad: int64
+    public best_checkpoint: int64
+    public finished: bool
+
+    public def note_evaluation(mut self, loss: float64, margin: float64) -> bool:
+        """Counts an evaluation and returns whether it improves on the best."""
+        ensures not result or (self.bad == 0 and self.best_step == self.step)
+        improved = self.evaluations == 0 or loss < self.best_loss - margin
+        self.evaluations += 1
+        if improved:
+            self.best_loss = loss
+            self.best_step = self.step
+            self.bad = 0
+        else:
+            self.bad += 1
+        return improved
+
+    public def is_out_of_patience(self, patience: int64) -> bool:
+        ensures result == (patience > 0 and self.bad >= patience)
+        return patience > 0 and self.bad >= patience
+
+    public def best_text(self) -> str:
+        if self.evaluations == 0:
+            return "-"
+        return f"{self.best_loss:.3f}"
+
+    public def copied(self) -> Progress:
+        return Progress(
+            step=self.step,
+            tokens=self.tokens,
+            clipped=self.clipped,
+            evaluations=self.evaluations,
+            best_loss=self.best_loss,
+            best_step=self.best_step,
+            bad=self.bad,
+            best_checkpoint=self.best_checkpoint,
+            finished=self.finished,
+        )
+
+
+public def new_progress() -> Progress:
+    ensures result.step == 0
+    return Progress(
+        step=0,
+        tokens=0,
+        clipped=0,
+        evaluations=0,
+        best_loss=0.0,
+        best_step=0,
+        bad=0,
+        best_checkpoint=0,
+        finished=false,
+    )
+
+
+public class State:
+    """Everything in `state.json`."""
+    public progress: Progress
+    public dropout: int64
+    public epoch: int64
+    public position: int64
+    public log_bytes: int64
+    public model_hash: str
+    public optimizer_hash: str
+
+
+public def state_text(state: State) -> str:
+    """The contents of `state.json`."""
+    view progress = state.progress
+    best = json.dumps(json.Value.Float(progress.best_loss))
+    model = f"\"model.safetensors\":{quoted(state.model_hash)}"
+    optimizer = f"\"optimizer.safetensors\":{quoted(state.optimizer_hash)}"
+    fields = [
+        f"\"bad\":{progress.bad}",
+        f"\"best_checkpoint\":{progress.best_checkpoint}",
+        f"\"best_loss\":{best if progress.evaluations > 0 else "null"}",
+        f"\"best_step\":{progress.best_step}",
+        f"\"clipped\":{progress.clipped}",
+        f"\"dropout\":{state.dropout}",
+        f"\"epoch\":{state.epoch}",
+        f"\"evaluations\":{progress.evaluations}",
+        f"\"finished\":{progress.finished}",
+        f"\"hashes\":{{{model},{optimizer}}}",
+        f"\"log_bytes\":{state.log_bytes}",
+        f"\"position\":{state.position}",
+        f"\"step\":{progress.step}",
+        f"\"tokens\":{progress.tokens}",
+        f"\"version\":{VERSION}",
+    ]
+    return "{" + ",".join(fields) + "}\n"
+
+
+public def read_state(fields: dict[str, json.Value], step: int64) -> list[State]:
+    """The state of the checkpoint of a step, or nothing if it is not right."""
+    names = [
+        "bad",
+        "best_checkpoint",
+        "best_step",
+        "clipped",
+        "dropout",
+        "epoch",
+        "evaluations",
+        "log_bytes",
+        "position",
+        "step",
+        "tokens",
+        "version",
+    ]
+    mut numbers: dict[str, int64] = {}
+    for name in names:
+        match whole_field(fields, name):
+            case int64 as number:
+                numbers[name.clone()] = number
+            case None:
+                return []
+    finished = flag_field(fields, "finished")
+    if finished is None or len(fields) != FIELDS:
+        return []
+    bad = numbers["bad"]
+    evaluations = numbers["evaluations"]
+    best_step = numbers["best_step"]
+    dropout = numbers["dropout"]
+    if numbers["version"] != VERSION or numbers["step"] != step:
+        return []
+    if dropout < 1 or dropout >= MODULUS or bad < 0 or bad > evaluations:
+        return []
+    if step < 0 or best_step < 0 or best_step > step:
+        return []
+    best = best_loss_of(fields, evaluations)
+    if not math.is_finite(best):
+        return []
+    hashes = hashes_of(fields)
+    if len(hashes) != 2:
+        return []
+    progress = Progress(
+        step=step,
+        tokens=numbers["tokens"],
+        clipped=numbers["clipped"],
+        evaluations=evaluations,
+        best_loss=best,
+        best_step=best_step,
+        bad=bad,
+        best_checkpoint=numbers["best_checkpoint"],
+        finished=finished,
+    )
+    return [
+        State(
+            progress=progress,
+            dropout=dropout,
+            epoch=numbers["epoch"],
+            position=numbers["position"],
+            log_bytes=numbers["log_bytes"],
+            model_hash=hashes[0].clone(),
+            optimizer_hash=hashes[1].clone(),
+        )
+    ]
+
+
+def best_loss_of(fields: dict[str, json.Value], evaluations: int64) -> float64:
+    """The best loss, which is null as long as there is none. NaN stands for a
+    field that is not right."""
+    if evaluations > 0:
+        match number_field(fields, "best_loss"):
+            case float64 as loss:
+                return loss
+            case None:
+                return math.nan
+    match fields.lookup("best_loss"):
+        case Lookup.Found(value):
+            return 0.0 if json.is_null(value) else math.nan
+        case Lookup.Missing:
+            return math.nan
+
+
+def hashes_of(fields: dict[str, json.Value]) -> list[str]:
+    """The hashes of the model and of the optimizer."""
+    match fields.lookup("hashes"):
+        case Lookup.Found(value):
+            match value:
+                case json.Value.Object(inner):
+                    if len(inner) != 2:
+                        return []
+                    mut found: list[str] = []
+                    for name in ["model.safetensors", "optimizer.safetensors"]:
+                        match own text_field(inner, name):
+                            case str as text:
+                                found.append(text)
+                            case None:
+                                return []
+                    return found
+                case _:
+                    return []
+        case Lookup.Missing:
+            return []

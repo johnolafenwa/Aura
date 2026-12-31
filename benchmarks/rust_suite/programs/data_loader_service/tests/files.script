@@ -1,0 +1,106 @@
+# Bytes and escapes
+write a.txt one\ntwo\t\\three\x00\xff
+crc a.txt
+flip a.txt 0 32
+cut a.txt 3
+cut a.txt 99
+write empty.txt 
+crc empty.txt
+write a.txt bad\q
+write a.txt bad\x1
+crc none.txt
+flip a.txt 3 1
+flip a.txt 1 256
+flip a.txt x 1
+remove a.txt
+remove a.txt
+write none/a.txt x
+crc
+bogus
+bogus 1 2
+
+# Vocabularies
+vocab v.txt 4242 1200
+vocab small.txt 7 300
+vocab bytes.txt 7 256
+vocab big.txt 9 65000
+vocab x.txt 0 300
+vocab x.txt 1 255
+encode v.txt Doucitrém laigén naidiwél castél wai\ntin
+encode v.txt 
+encode bytes.txt Aé\x00
+encode v.txt \xff
+decode v.txt 68 111 1000 256 257 700 1200 1201 99999
+decode v.txt 195 169 195 40 240 159 152 128 240 159 152 34 92 10
+decode v.txt
+decode bytes.txt 1x
+encode none.txt x
+crc small.txt
+cut small.txt 2000
+encode small.txt x
+vocab small.txt 7 300
+flip small.txt 0 1
+encode small.txt x
+write tiny.txt QQ==\n
+encode tiny.txt x
+
+# JSON lines
+write good.jsonl {"id":"a","text":"wai tin"}\n{"text":"x","prompt":"why?","more":[1,{"a":null}]}\n {"text":"\\u00e9\\ud83d\\ude00","text":"second"} \n{"prompt":"","text":""}
+samples jsonl good.jsonl v.txt
+samples tar good.jsonl v.txt
+samples text good.jsonl v.txt
+samples jsonl empty.txt v.txt
+write bad.jsonl {"text":"x"}\n\n
+samples jsonl bad.jsonl v.txt
+write bad.jsonl {"id":1,"text":"x"}
+samples jsonl bad.jsonl v.txt
+write bad.jsonl {"id":"1","text":"x","prompt":null}
+samples jsonl bad.jsonl v.txt
+write bad.jsonl {"id":"1"}
+samples jsonl bad.jsonl v.txt
+write bad.jsonl {"id":"1","text":"x",}
+samples jsonl bad.jsonl v.txt
+write bad.jsonl {"text":"\xff"}
+samples jsonl bad.jsonl v.txt
+write bad.jsonl {"text":"\\ud800"}
+samples jsonl bad.jsonl v.txt
+write bad.jsonl [1]
+samples jsonl bad.jsonl v.txt
+
+# Making datasets
+make books jsonl prose 11 3 4
+manifest books.json
+samples jsonl books-00001.jsonl v.txt
+make chat tar chat 12 2 3
+manifest chat.json
+entries chat-00000.tar
+samples tar chat-00001.tar v.txt
+make code tok code 13 2 3 v.txt
+entries code-00001.tar
+samples tar code-00001.tar v.txt
+verify code.json v.txt
+verify books.json v.txt
+make code tok code 13 2 3
+make books jsonl prose 11 3 4 v.txt
+make bad/name jsonl prose 11 3 4
+make books jsonl verse 11 3 4
+make books jsonl prose 11 0 4
+make lost tok code 13 2 3 none.txt
+shard mine tar 2 good.jsonl
+manifest mine.json
+entries mine-00000.tar
+entries mine-00001.tar
+samples tar mine-00000.tar v.txt
+shard mine jsonl 3 good.jsonl
+crc mine-00000.jsonl
+crc mine-00001.jsonl
+shard mine tok 9 good.jsonl v.txt
+samples tar mine-00000.tar v.txt
+shard mine jsonl 3 bad.jsonl
+shard mine jsonl 3 empty.txt
+shard mine jsonl 3 none.jsonl
+shard mine jsonl 0 good.jsonl
+write long.jsonl {"id":"a-very-long-name-that-goes-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on/é","text":"long"}\n
+shard long tar 1 long.jsonl
+entries long-00000.tar
+samples tar long-00000.tar v.txt

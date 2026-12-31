@@ -1,0 +1,55 @@
+# Cleans a text corpus, trains a byte-level byte-pair vocabulary on it, saves
+# and loads it as a Hugging Face tokenizer.json, encodes and decodes on
+# several tasks, and reports quality. SPEC.md describes it.
+#
+#     tokenizer_trainer <documents> <vocab> <dir>
+#     tokenizer_trainer script <file> <dir>
+import fs
+import io
+import sys
+from benchmark import run_benchmark
+from faults import code
+from options import parse_count
+from session import run_script
+
+
+def usage() -> int32:
+    print("error: usage")
+    return 2
+
+
+def benchmark(documents_text: str, vocab_text: str, directory: str) -> int32:
+    documents = parse_count(documents_text)
+    vocab = parse_count(vocab_text)
+    if documents < 1 or documents > 10000000 or vocab < 258 or vocab > 32768:
+        return usage()
+    match run_benchmark(documents, vocab, directory):
+        case Result.Ok(line):
+            print(line)
+            return 0
+        case Result.Err(fault):
+            print(f"error: {code(fault)}")
+            return 1
+
+
+def script(path: str, directory: str) -> int32:
+    match fs.read_bytes(path):
+        case Result.Ok(data):
+            match io.write(run_script(data, directory)):
+                case Result.Ok(_):
+                    return 0
+                case Result.Err(_):
+                    return 1
+        case Result.Err(_):
+            print("error: io")
+            return 1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main() -> int32:
+    arguments = sys.args()
+    if len(arguments) == 3 and arguments[0] == "script":
+        return script(arguments[1], arguments[2])
+    if len(arguments) == 3:
+        return benchmark(arguments[0], arguments[1], arguments[2])
+    return usage()

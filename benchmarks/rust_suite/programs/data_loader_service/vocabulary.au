@@ -1,0 +1,172 @@
+# The vocabulary: its file, and text to tokens and back, SPEC.md section 3.
+import bytes
+from binary import text_bytes
+
+# The most tokens a file can have, so that ids fit in 16 bits with the two
+# special tokens.
+public MOST_TOKENS: int64 = 65000
+LONGEST_TOKEN = 64
+
+
+public class Vocabulary:
+    tokens: list[list[uint8]]
+    # A tree of the bytes of all tokens. Node 0 is its root. The child of a node
+    # is found under `node * 256 + byte`, and a node where a token ends has its
+    # id, the others -1.
+    children: dict[int64, int64]
+    ids: list[int64]
+
+    public def count(self) -> int64:
+        """The number of tokens without the special ones."""
+        ensures result == len(self.tokens)
+        return len(self.tokens)
+
+    public def padding(self) -> int64:
+        ensures result == len(self.tokens)
+        return len(self.tokens)
+
+    public def end(self) -> int64:
+        return len(self.tokens) + 1
+
+    public def encode(self, text: str) -> list[uint16]:
+        """The longest token at each position."""
+        data = text.to_bytes()
+        mut found: list[uint16] = []
+        mut at = 0
+        while at < len(data):
+            invariant 0 <= at and at <= len(data)
+            mut node = 0
+            mut best = 0
+            mut end = at + 1
+            mut next = at
+            while next < len(data):
+                invariant at <= next and next <= len(data)
+                invariant at < end and end <= len(data)
+                match self.children.lookup(node * 256 + (data[next] as int64)):
+                    case Lookup.Found(child):
+                        node = child
+                    case Lookup.Missing:
+                        break
+                next += 1
+                if self.ids[node] >= 0:
+                    best = self.ids[node]
+                    end = next
+            found.append(best as uint16)
+            at = end
+        return found
+
+    public def decode(self, ids: list[int64]) -> str:
+        """The text of some tokens. Bytes that are not UTF-8 are replaced, and
+        ids without a token give nothing."""
+        mut data: list[uint8] = []
+        for id in ids:
+            if 0 <= id and id < len(self.tokens):
+                data.extend(self.tokens[id].copy())
+        return readable_text(data)
+
+    public def copied(self) -> Vocabulary:
+        """A vocabulary of its own for another task."""
+        return Vocabulary(
+            tokens=self.tokens.copy(),
+            children=self.children.copy(),
+            ids=self.ids.copy(),
+        )
+
+    def add(mut self, token: own list[uint8]) -> bool:
+        """Adds a token, if there is no equal one."""
+        mut node = 0
+        for byte in token:
+            key = node * 256 + (byte as int64)
+            match self.children.lookup(key):
+                case Lookup.Found(child):
+                    node = child
+                case Lookup.Missing:
+                    node = len(self.ids)
+                    self.ids.append(-1)
+                    self.children[key] = node
+        if self.ids[node] >= 0 or len(self.tokens) >= MOST_TOKENS:
+            return false
+        self.ids[node] = len(self.tokens)
+        self.tokens.append(token)
+        return true
+
+
+def readable_text(data: list[uint8]) -> str:
+    mut parts: list[str] = []
+    mut at = 0
+    while at < len(data):
+        invariant 0 <= at and at <= len(data)
+        decreases len(data) - at
+        size = character_size(data, at)
+        if size == 0:
+            parts.append("\u{FFFD}")
+            at += 1
+        else:
+            # With the slice in the match, the program stops here (a compiler
+            # defect with loops).
+            part = data[at:at + size]
+            match own str.from_bytes(part):
+                case Result.Ok(text):
+                    parts.append(text)
+                case Result.Err(_):
+                    parts.append("\u{FFFD}")
+            at += size
+    return "".join(parts)
+
+
+def character_size(data: list[uint8], at: int64) -> int64:
+    """The number of bytes of the valid character here, or 0."""
+    requires 0 <= at and at < len(data)
+    ensures 0 <= result and result <= 4 and at + result <= len(data)
+    for size in range(1, 5):
+        if at + size > len(data):
+            return 0
+        if str.from_bytes(data[at:at + size]).is_ok():
+            return size
+    return 0
+
+
+public def read_vocabulary(data: list[uint8]) -> Result[Vocabulary, None]:
+    """Reads a vocabulary file. It gives no reason when the file is wrong."""
+    match own str.from_bytes(data):
+        case Result.Ok(text):
+            if not text.ends_with("\n"):
+                return Result.Err(None)
+            mut vocabulary = Vocabulary(tokens=[], children={}, ids=[-1])
+            for line in text.lines():
+                token = try read_token(line)
+                if not vocabulary.add(token):
+                    return Result.Err(None)
+            if not starts_with_bytes(vocabulary.tokens):
+                return Result.Err(None)
+            return Result.Ok(vocabulary)
+        case Result.Err(_):
+            return Result.Err(None)
+
+
+def read_token(line: str) -> Result[list[uint8], None]:
+    match own bytes.base64_decode(line):
+        case Result.Ok(token):
+            if len(token) == 0 or len(token) > LONGEST_TOKEN:
+                return Result.Err(None)
+            return Result.Ok(token)
+        case Result.Err(_):
+            return Result.Err(None)
+
+
+def starts_with_bytes(tokens: list[list[uint8]]) -> bool:
+    """Whether the first 256 tokens are the single bytes in order."""
+    if len(tokens) < 256:
+        return false
+    for byte in range(256):
+        if tokens[byte] != [byte as uint8]:
+            return false
+    return true
+
+
+public def vocabulary_file(tokens: list[list[uint8]]) -> list[uint8]:
+    """The file of some tokens."""
+    mut data: list[uint8] = []
+    for token in tokens:
+        data.extend(text_bytes(bytes.base64_encode(token)))
+    return data

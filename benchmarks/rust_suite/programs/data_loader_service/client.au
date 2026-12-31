@@ -1,0 +1,96 @@
+# What a client of the service does: connect, ask, and read answers. The
+# scripts and the benchmark use it.
+import net
+import sync
+from faults import Fault
+from faults import new_fault
+from frames import BATCH
+from frames import ERROR
+from frames import Frame
+from frames import HELLO
+from frames import NEXT
+from frames import POSITION_ANSWER
+from frames import ADDRESS
+from frames import answer_name
+from binary import crc_text
+from json_input import Fields
+from json_input import parse_object
+from link import Arrival
+from link import Link
+from link import new_link
+from payloads import batch_line
+from requests import hello_payload
+from requests import next_payload
+
+
+public def connect(address: str) -> Result[Link, Fault]:
+    match own net.connect(address):
+        case Result.Ok(stream):
+            return Result.Ok(new_link(stream, sync.AtomicBool(false)))
+        case Result.Err(_):
+            return Result.Err(new_fault("connect", address))
+
+
+public def say_hello(link: mut Link, client: str, rank: int64, start: str) -> bool:
+    """Sends a `hello` with a start that is JSON already."""
+    return link.send(HELLO, hello_payload(client, rank, start))
+
+
+public def ask_next(link: mut Link, count: int64, received: int64) -> bool:
+    """Asks for more batches."""
+    return link.send(NEXT, next_payload(count, received))
+
+
+public def read_answer(link: mut Link) -> Result[Frame, Fault]:
+    """Waits for the next frame. That there is none is a fault here."""
+    match own link.receive():
+        case Arrival.Whole(frame):
+            return Result.Ok(frame)
+        case Arrival.Broken(fault):
+            return Result.Err(fault)
+        case Arrival.Gone:
+            return Result.Err(new_fault("closed", ""))
+
+
+public def expect(link: mut Link, kind: int64) -> Result[list[uint8], Fault]:
+    """The payload of the next frame, which must have a type."""
+    frame: Frame = try read_answer(link)
+    if frame.kind == kind:
+        return Result.Ok(frame.payload)
+    return Result.Err(new_fault("answer", answer_text(frame)))
+
+
+public def answer_text(frame: Frame) -> str:
+    """How scripts print an answer."""
+    if frame.kind == BATCH:
+        return batch_line(frame.payload)
+    if frame.kind == POSITION_ANSWER:
+        return f"position {crc_text(frame.payload)}"
+    if frame.kind == ERROR:
+        return error_line(frame.payload)
+    text = text_of(frame.payload)
+    if frame.kind == ADDRESS:
+        match own text.rsplit_once(":"):
+            case (str, str) as parts:
+                host, _ = parts
+                return f"address {host}:<port>"
+            case None:
+                return "address"
+    return f"{answer_name(frame.kind)} {text}"
+
+
+def text_of(payload: list[uint8]) -> str:
+    """A payload that is text, or nothing."""
+    return str.from_bytes(payload).unwrap_or("")
+
+
+def error_line(payload: list[uint8]) -> str:
+    match own parse_object(payload):
+        case Result.Ok(found):
+            mut fields: Fields = found
+            code = fields.text("code").unwrap_or("")
+            detail = fields.text("detail").unwrap_or("")
+            end = " (fatal)" if fields.flag("fatal").unwrap_or(false) else ""
+            return f"error: {code} {detail}{end}"
+        case Result.Err(_):
+            return "error:"

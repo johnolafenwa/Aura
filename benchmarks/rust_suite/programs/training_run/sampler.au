@@ -1,0 +1,145 @@
+# Lets a trained model write text, SPEC.md section 12.
+import math
+from evaluation import best_column
+from faults import Fault
+from faults import fault
+from minstd import Rng
+from minstd import SAMPLES
+from minstd import stream
+from model import Model
+from model import no_dropout
+from tape import new_tape
+from vocabulary import Vocabulary
+
+
+public class Options:
+    # The most tokens of the text.
+    public tokens: int64
+    # 0 always takes the best token.
+    public temperature: float64
+    # How many of the best tokens can be chosen. 0 stands for all.
+    public top_k: int64
+    # The chance that the tokens that can be chosen must have together.
+    public top_p: float64
+    public seed: int64
+
+
+public class Sample:
+    public text: str
+    public tokens: int64
+    # Whether the model ended the text itself.
+    public is_ended: bool
+
+
+copy class Candidate:
+    token: int64
+    score: float64
+
+
+def candidates(scores: Array[float32], row: int64) -> list[Candidate]:
+    """All tokens, the best first and equal ones by token."""
+    mut found: list[Candidate] = []
+    count = scores.shape()[1]
+    for token in range(count):
+        invariant len(found) == token
+        found.append(Candidate(token=token, score=scores[row, token] as float64))
+    # Sorting keeps equal ones in their order.
+    found.sort(compare=lambda left, right: by_score(left, right))
+    return found
+
+
+def by_score(left: Candidate, right: Candidate) -> int64:
+    if left.score > right.score:
+        return -1
+    if left.score < right.score:
+        return 1
+    return 0
+
+
+def shares_of(found: list[Candidate], temperature: float64) -> list[float64]:
+    """The chances of sorted tokens."""
+    requires len(found) >= 1
+    ensures len(result) == len(found)
+    top = found[0].score
+    mut weights: list[float64] = []
+    for i in range(len(found)):
+        invariant len(weights) == i
+        weights.append(math.exp((found[i].score - top) / temperature))
+    total = sum(weights)
+    return [weight / total for weight in weights]
+
+
+def kept_count(shares: list[float64], top_p: float64) -> int64:
+    """How many of the first tokens reach this chance together."""
+    requires len(shares) >= 1
+    ensures 1 <= result and result <= len(shares)
+    mut together = 0.0
+    for i in range(len(shares)):
+        together += shares[i]
+        if together >= top_p:
+            return i + 1
+    return len(shares)
+
+
+def choose(shares: list[float64], count: int64, rng: mut Rng) -> int64:
+    """Draws one of the first `count` tokens by their chances."""
+    requires 1 <= count and count <= len(shares)
+    ensures 0 <= result and result < count
+    goal = rng.unit() * sum(shares[:count])
+    mut together = 0.0
+    for i in range(count):
+        together += shares[i]
+        if together > goal:
+            return i
+    return count - 1
+
+
+def next_token(
+    scores: Array[float32],
+    row: int64,
+    options: Options,
+    rng: mut Rng,
+) -> int64:
+    mut found = candidates(scores, row)
+    if options.temperature == 0.0 or found.is_empty():
+        return best_column(scores, row)
+    if options.top_k > 0 and options.top_k < len(found):
+        found = found[:options.top_k]
+    shares = shares_of(found, options.temperature)
+    count = kept_count(shares, options.top_p)
+    return found[choose(shares, count, rng)].token
+
+
+public def sample(
+    model: Model,
+    vocabulary: Vocabulary,
+    prompt: str,
+    options: Options,
+) -> Result[Sample, Fault]:
+    """Goes on from a prompt until the text ends or is long enough. A model
+    whose scores are not finite gives a fault without a step."""
+    requires model.is_ready()
+    mut rng = stream(options.seed, SAMPLES, 0)
+    mut tokens = [vocabulary.end()]
+    tokens.extend(try vocabulary.encode(prompt))
+    mut made: list[int64] = []
+    mut is_ended = false
+    mut dropout = no_dropout()
+    while len(made) < options.tokens and not is_ended:
+        invariant rng.is_valid() and dropout.rng.is_valid() and model.is_ready()
+        invariant len(tokens) >= 1
+        length = min(len(tokens), model.config.context)
+        mut tape = new_tape()
+        window = tokens[len(tokens) - length:]
+        place = model.forward(tape, window, length, dropout)
+        scores = tape.value(place)
+        if not math.is_finite(scores.abs().max() as float64):
+            return Result.Err(fault("diverged", ""))
+        token = next_token(scores, length - 1, options, rng)
+        if token == vocabulary.end():
+            is_ended = true
+        else:
+            made.append(token)
+            tokens.append(token)
+    text = vocabulary.decode(made)
+    return Result.Ok(Sample(text=text, tokens=len(made), is_ended=is_ended))

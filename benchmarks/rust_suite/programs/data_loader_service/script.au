@@ -1,0 +1,165 @@
+# Runs scripts: a command on each line, for the tests, SPEC.md section 13.
+from arguments import check_count
+from arguments import usage
+from faults import Fault
+from faults import new_fault
+from plan import Plan
+from plan import load_plan
+from script_clients import Clients
+from script_clients import new_clients
+from script_files import file_command
+from script_looks import look_command
+from script_looks import show_batches
+from script_looks import show_order
+from service import Service
+from service import start_service
+
+FILE_COMMANDS = ["write", "crc", "flip", "cut", "remove", "vocab", "make", "shard"]
+LOOK_COMMANDS = ["encode", "decode", "entries", "samples", "manifest", "verify"]
+CLIENT_COMMANDS = [
+    "route",
+    "join",
+    "next",
+    "position",
+    "stats",
+    "bye",
+    "leave",
+    "open",
+    "raw",
+    "frame",
+    "read",
+]
+
+
+public class Script:
+    folder: str
+    # What `config` loaded last, and the service that `serve` started.
+    plan: Plan | None
+    service: Service | None
+    clients: Clients
+
+    public def run(mut self, text: str):
+        """Runs all lines. A fault ends its command, not the script."""
+        with group = TaskGroup():
+            for line in text.split("\n"):
+                if line == "" or line.starts_with("#"):
+                    continue
+                print(f"> {line}")
+                match own self.command(group, line):
+                    case Result.Ok(lines):
+                        for found in lines:
+                            print(found)
+                    case Result.Err(fault):
+                        print(f"error: {fault.text()}")
+            self.stop_service()
+
+    def command(mut self, group: mut TaskGroup, line: str) -> Result[list[str], Fault]:
+        """Runs one line and gives the lines to print."""
+        mut name = line.clone()
+        mut rest = ""
+        mut words: list[str] = []
+        match own line.split_once(" "):
+            case (str, str) as parts:
+                first, more = parts
+                words = more.split(" ")
+                name = first
+                rest = more
+            case None:
+                pass
+        match own self.choose(group, name, words, rest):
+            case Result.Ok(lines):
+                return Result.Ok(lines)
+            case Result.Err(fault):
+                if fault.code == "usage":
+                    return Result.Err(new_fault("usage", name))
+                return Result.Err(fault)
+
+    def choose(
+        mut self,
+        group: mut TaskGroup,
+        name: str,
+        words: list[str],
+        rest: str,
+    ) -> Result[list[str], Fault]:
+        if name in FILE_COMMANDS:
+            return file_command(self.folder, name, words, rest)
+        if name in LOOK_COMMANDS:
+            return look_command(self.folder, name, words, rest)
+        if name in CLIENT_COMMANDS:
+            match self.service:
+                case Service as service:
+                    return self.clients.command(service, name, words, rest)
+                case None:
+                    return Result.Err(usage())
+        return match name:
+            case "config": self.load(words)
+            case "order": self.look(words, true)
+            case "show": self.look(words, false)
+            case "serve": self.serve(group, words)
+            case "stop": self.stop(words)
+            case _: Result.Err(usage())
+
+    def load(mut self, words: list[str]) -> Result[list[str], Fault]:
+        try check_count(words, 1, 1)
+        if self.service is not None:
+            return Result.Err(usage())
+        plan: Plan = try load_plan(self.folder, words[0])
+        counts = f"{plan.settings.datasets.len()} {plan.settings.lanes()}"
+        line = f"{plan.fingerprint} {counts} {plan.vocabulary.count() + 2}"
+        self.plan = plan
+        return Result.Ok([line])
+
+    def look(self, words: list[str], is_order: bool) -> Result[list[str], Fault]:
+        match self.plan:
+            case Plan as plan:
+                return show_order(plan, words) if is_order else show_batches(
+                    plan,
+                    words,
+                )
+            case None:
+                return Result.Err(usage())
+
+    def serve(
+        mut self,
+        group: mut TaskGroup,
+        words: list[str],
+    ) -> Result[list[str], Fault]:
+        try check_count(words, 0, 0)
+        if self.service is not None:
+            return Result.Err(usage())
+        match self.plan:
+            case Plan as plan:
+                match own start_service(group, plan, "127.0.0.1:0"):
+                    case Result.Ok(service):
+                        self.service = service
+                        return Result.Ok([])
+                    case Result.Err(reason):
+                        return Result.Err(new_fault("io", reason))
+            case None:
+                return Result.Err(usage())
+
+    def stop(mut self, words: list[str]) -> Result[list[str], Fault]:
+        try check_count(words, 0, 0)
+        if self.service is None:
+            return Result.Err(usage())
+        self.stop_service()
+        return Result.Ok([])
+
+    def stop_service(mut self):
+        """Closes all clients and stops the service, if there is one."""
+        self.clients.close()
+        match self.service:
+            case Service as service:
+                service.stop()
+            case None:
+                pass
+        self.service = None
+
+
+public def new_script(folder: str) -> Script:
+    return Script(
+        folder=folder.clone(),
+        plan=None,
+        service=None,
+        clients=new_clients(folder),
+    )

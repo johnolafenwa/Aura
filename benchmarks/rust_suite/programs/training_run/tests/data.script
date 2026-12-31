@@ -1,0 +1,279 @@
+# Making a corpus, preparing a dataset and finding damage in it.
+corpus c.jsonl documents=3 seed=7
+show c.jsonl
+corpus e.jsonl documents=0 seed=0
+show e.jsonl
+prepare e.jsonl d shard_tokens=1 validation=0
+corpus big.jsonl documents=200 seed=2147483646
+prepare big.jsonl big shard_tokens=2500 validation=7
+list big
+show big/vocabulary.json
+show big/index.json
+dataset big
+prepare c.jsonl one shard_tokens=1 validation=2
+prepare c.jsonl all/deep/er shard_tokens=9999999999 validation=1
+prepare c.jsonl none shard_tokens=1 validation=0
+prepare nothing.jsonl x shard_tokens=1 validation=0
+list x
+write t.jsonl "{\"text\":\"ab é日\\n\"}\n\n{\"id\":1,\"text\":\"\"}\n{\"text\":\"x\",\"text\":\"b\\u0061\"}"
+prepare t.jsonl t shard_tokens=1 validation=0
+show t/vocabulary.json
+show t/index.json
+encode t "ab é"
+encode t ""
+encode t "\n日"
+encode t "aZb"
+encode t "a\u0007"
+encode t "😀"
+encode none "a"
+write t.jsonl "{\"text\":\"ok\"}\nx\n"
+prepare t.jsonl t2 shard_tokens=1 validation=0
+write t.jsonl "{\"text\":\"ok\"}\n[]\n"
+prepare t.jsonl t2 shard_tokens=1 validation=0
+write t.jsonl "{\"text\":\"ok\"}\n{\"text\":1}\n"
+prepare t.jsonl t2 shard_tokens=1 validation=0
+write t.jsonl "{\"text\":\"ok\"}\n{}\n"
+prepare t.jsonl t2 shard_tokens=1 validation=0
+write t.jsonl "{\"text\":\"ok\"}\n{\"text\":\"a\"\n"
+prepare t.jsonl t2 shard_tokens=1 validation=0
+write t.jsonl "{\"text\":\"ok\"}\n{\"text\":\"a\"} x\n"
+prepare t.jsonl t2 shard_tokens=1 validation=0
+write t.jsonl "{\"text\":\"ok\"}\n{\"text\":null}\n"
+prepare t.jsonl t2 shard_tokens=1 validation=0
+write t.jsonl "{\"text\":\"ok\"}\n\"text\"\n"
+prepare t.jsonl t2 shard_tokens=1 validation=0
+write t.jsonl "{\"text\":\"ok\"}\n{\"text\":\"\\ud800\"}\n"
+prepare t.jsonl t2 shard_tokens=1 validation=0
+write t.jsonl "\n\n"
+prepare t.jsonl t2 shard_tokens=1 validation=0
+write t.jsonl "ab"
+patch t.jsonl 1 80
+prepare t.jsonl t2 shard_tokens=1 validation=0
+write file "x"
+prepare c.jsonl file/x shard_tokens=1 validation=0
+# Damaged shards. The bytes are patched back in between.
+prepare c.jsonl s shard_tokens=150 validation=0
+copy s s2
+patch s2/train-00000.tok 0 00
+dataset s2
+remove s2
+copy s s2
+patch s2/train-00000.tok 3 68
+dataset s2
+remove s2
+copy s s2
+patch s2/train-00000.tok 4 02
+dataset s2
+remove s2
+copy s s2
+patch s2/train-00000.tok 6 04
+dataset s2
+remove s2
+copy s s2
+patch s2/train-00000.tok 12 09
+dataset s2
+remove s2
+copy s s2
+patch s2/train-00000.tok 16 01
+dataset s2
+remove s2
+copy s s2
+patch s2/train-00000.tok 23 01
+dataset s2
+remove s2
+copy s s2
+patch s2/train-00000.tok 20 ffffff
+dataset s2
+remove s2
+copy s s2
+patch s2/train-00000.tok 24 00
+dataset s2
+remove s2
+copy s s2
+patch s2/train-00000.tok 8 ff
+dataset s2
+remove s2
+copy s s2
+patch s2/train-00000.tok 32 00
+dataset s2
+remove s2
+copy s s2
+patch s2/train-00000.tok 60 ffff
+dataset s2
+remove s2
+copy s s2
+truncate s2/train-00000.tok 31
+dataset s2
+truncate s2/train-00000.tok 0
+dataset s2
+remove s2/train-00000.tok
+dataset s2
+remove s2
+copy s s2
+truncate s2/train-00000.tok 40
+dataset s2
+remove s2
+# Right hashes over wrong contents, made with the program itself.
+write t.jsonl "{\"text\":\"aab\"}\n{\"text\":\"b\"}\n"
+prepare t.jsonl u shard_tokens=100 validation=0
+dataset u
+show u/index.json
+patch u/train-00000.tok 0 544b53480100020003000000020000000600000000000000c302002a9e1fa9cb0400000002000000000000000100020001000200
+dataset u
+patch u/train-00000.tok 0 544b53480100020003000000020000000600000000000000e3c34454d26b06f20600000000000000000000000100020001000200
+dataset u
+patch u/train-00000.tok 0 544b534801000200030000000200000006000000000000006061ef11130dfb4e0400000001000000000000000100020001000200
+dataset u
+patch u/train-00000.tok 0 544b534801000200030000000200000006000000000000009a1ffd299eb9a5cb0400000002000000000000000100020001000300
+dataset u
+patch u/train-00000.tok 0 544b53480100020004000000020000000600000000000000c302002a9e1fa9cb0400000002000000000000000100020001000200
+dataset u
+patch u/train-00000.tok 0 544b534801000200040000000200000006000000000000009a1ffd299eb9a5cb0400000002000000000000000100020001000300
+dataset u
+patch u/train-00000.tok 0 544b53480100020003000000020000000600000000000000c302002a9e1fa9cb0400000002000000000000000100020001000200
+# The index and the vocabulary.
+write u/index.json "{\"shards\":[{\"documents\":2,\"file\":\"train-00000.tok\",\"split\":\"train\",\"tokens\":6}],\"vocabulary\":3}"
+dataset u
+write u/index.json "{\"shards\":[{\"documents\":2,\"file\":\"train-00000.tok\",\"split\":\"train\",\"tokens\":6}],\"vocabulary\":4}"
+dataset u
+write u/index.json "{\"shards\":[{\"documents\":2,\"file\":\"train-00000.tok\",\"split\":\"train\",\"tokens\":6}],\"vocabulary\":0}"
+dataset u
+write u/index.json "{\"shards\":[{\"documents\":2,\"file\":\"train-00000.tok\",\"split\":\"train\",\"tokens\":6}],\"vocabulary\":65536}"
+dataset u
+write u/index.json "{\"shards\":[{\"documents\":1,\"file\":\"train-00000.tok\",\"split\":\"train\",\"tokens\":6}],\"vocabulary\":3}"
+dataset u
+write u/index.json "{\"shards\":[{\"documents\":2,\"file\":\"train-00000.tok\",\"split\":\"train\",\"tokens\":7}],\"vocabulary\":3}"
+dataset u
+write u/index.json "{\"shards\":[{\"documents\":2,\"file\":\"train-00000.tok\",\"split\":\"test\",\"tokens\":6}],\"vocabulary\":3}"
+dataset u
+write u/index.json "{\"shards\":[{\"documents\":2,\"file\":\"nothing.tok\",\"split\":\"train\",\"tokens\":6}],\"vocabulary\":3}"
+dataset u
+write u/index.json "{\"shards\":[],\"vocabulary\":3}"
+dataset u
+write u/index.json "{\"shards\":[],\"vocabulary\":3.0}"
+dataset u
+write u/index.json "{\"shards\":[],\"vocabulary\":3.5}"
+dataset u
+write u/index.json "{\"shards\":[],\"vocabulary\":3,\"x\":1}"
+dataset u
+write u/index.json "{\"shards\":{},\"vocabulary\":3}"
+dataset u
+write u/index.json "{\"vocabulary\":3}"
+dataset u
+write u/index.json "[]"
+dataset u
+write u/index.json "{"
+dataset u
+write u/index.json "{\"shards\":[1],\"vocabulary\":3}"
+dataset u
+write u/index.json "{\"shards\":[{\"documents\":2,\"file\":\"train-00000.tok\",\"split\":\"train\"}],\"vocabulary\":3}"
+dataset u
+write u/index.json "{\"shards\":[{\"documents\":-1,\"file\":\"train-00000.tok\",\"split\":\"train\",\"tokens\":6}],\"vocabulary\":3}"
+dataset u
+write u/index.json "{\"shards\":[{\"documents\":2,\"file\":1,\"split\":\"train\",\"tokens\":6}],\"vocabulary\":3}"
+dataset u
+write u/index.json "{\"shards\":[{\"documents\":2,\"file\":\"train-00000.tok\",\"split\":\"train\",\"tokens\":6},{\"documents\":2,\"file\":\"train-00000.tok\",\"split\":\"train\",\"tokens\":6}],\"vocabulary\":3}"
+dataset u
+write u/index.json "{\"shards\":[{\"documents\":2,\"file\":\"train-00000.tok\",\"split\":\"validation\",\"tokens\":6}],\"vocabulary\":3}"
+dataset u
+write u/index.json "{\"shards\":[{\"documents\":2,\"file\":\"train-00000.tok\",\"split\":\"train\",\"tokens\":6}],\"vocabulary\":3}"
+write u/vocabulary.json "{\"characters\":[\"a\",\"b\"]}"
+dataset u
+write u/vocabulary.json "{\"characters\":[\"b\",\"a\"]}"
+dataset u
+write u/vocabulary.json "{\"characters\":[\"a\",\"a\"]}"
+dataset u
+write u/vocabulary.json "{\"characters\":[\"a\"]}"
+dataset u
+write u/vocabulary.json "{\"characters\":[\"a\",\"bc\"]}"
+dataset u
+write u/vocabulary.json "{\"characters\":[\"a\",\"\"]}"
+dataset u
+write u/vocabulary.json "{\"characters\":[\"a\",1]}"
+dataset u
+write u/vocabulary.json "{\"characters\":[\"a\",\"b\"],\"x\":1}"
+dataset u
+write u/vocabulary.json "{\"characters\":\"ab\"}"
+dataset u
+write u/vocabulary.json "[\"a\",\"b\"]"
+dataset u
+write u/vocabulary.json "x"
+dataset u
+write u/vocabulary.json "{\"characters\":[\"é\",\"日\"]}"
+dataset u
+encode u "日é"
+remove u/vocabulary.json
+dataset u
+remove u/index.json
+dataset u
+# Commands on files.
+write w "a\nb\n\nc"
+show w
+write w ""
+show w
+write w "\n"
+show w
+write w "\r\né\u0000"
+patch w 0 41
+show w
+patch w 5 4142
+patch w 9 41
+patch w 0 4
+patch w 0
+patch w 0 4g
+patch w 0 41 42
+patch w -1 41
+patch none 0 41
+truncate w 6
+truncate w 2
+truncate w 0
+truncate w 0
+truncate none 0
+show none
+show s
+list none
+list w
+remove w
+remove w
+remove s
+list s
+copy big big2
+copy big big2
+copy nothing y
+dataset big2
+write none/x "a"
+list .
+# Wrong commands.
+nothing
+
+corpus
+corpus a
+corpus a documents=1
+corpus a documents=1 seed=1 x=1
+corpus a documents=1 documents=1
+corpus a documents=1000001 seed=1
+corpus a documents=1 seed=2147483647
+corpus a documents=x seed=1
+corpus a documents= seed=1
+corpus a documents=00000000001 seed=1
+corpus a documents=-1 seed=1
+corpus a  documents=1 seed=1
+corpus a documents=1 seed=1 
+ corpus a documents=1 seed=1
+corpus a documents=1 seed=1 "x"
+corpus a seed=1 documents=0000000001
+write a b
+write "a"
+write a "a" b
+write a "a
+write a "\x"
+write a b "a"
+show a "b"
+prepare c.jsonl s shard_tokens=0 validation=0
+prepare c.jsonl shard_tokens=1 validation=0
+prepare a shard_tokens=1 validation=0 b
+Show a
+encode big
+encode big a
+dataset
+list a b

@@ -1,0 +1,48 @@
+# Training (SPEC.md section 8) and the file it writes (section 9).
+write tiny.jsonl "{\"text\": \"aaa aaa ab ab<|endoftext|>ab\"}\n{\"text\": \"aaa\"}\nbad line\n"
+train tiny.jsonl tiny.json vocab=262 min_frequency=1
+show tiny.json
+load tiny.json
+encode "aaaa ab<|endoftext|>aaa"
+# Ties: the smallest first id, then the smallest second id.
+write ties.jsonl "{\"text\": \"ba dc ba dc\"}"
+train ties.jsonl ties.json vocab=300 special= min_frequency=2
+load ties.json
+encode "ba dc bad"
+# min_frequency stops early; vocab equal to the base learns nothing.
+train ties.jsonl ties.json vocab=300 special= min_frequency=3
+train ties.jsonl ties.json vocab=257 special=<s>
+show ties.json
+# Three special tokens, ids of special tokens in decode.
+write again.jsonl "{\"text\": \"abc abc abc abc abc abc xab xab xab xab xab ab ab ab ab ab ab ab ab bc bc bc bc bc bc bc bc bc bc bc bc\"}"
+train again.jsonl again.json vocab=280 special=<|endoftext|>,<|pad|>,<x> min_frequency=2
+load again.json
+encode "abc xab ab bc <x><|pad|>"
+decode 0 1 2 3 259
+# The empty corpus and a corpus of only bad lines.
+write none.jsonl ""
+train none.jsonl none.json
+load none.json
+write bad.jsonl "x\ny\n"
+train bad.jsonl bad.json vocab=300
+# Special tokens are never trained on, and the longest one wins.
+write sp.jsonl "{\"text\": \"<a><ab><a>b <ab>\"}\n{\"text\": \"<a>b><a>b<a>b>\"}"
+train sp.jsonl sp.json vocab=300 special=<a>,<ab>,<a>b> min_frequency=1
+load sp.json
+encode "<a>b><ab><a><a>b<a>b>>"
+encode "<a <ab"
+train sp.jsonl sp.json vocab=300 special=,
+train sp.jsonl sp.json vocab=300 special=<a>,
+train sp.jsonl sp.json vocab=300 special=<>
+train sp.jsonl sp.json vocab=300 special=<123456789012345678901234567890>
+train sp.jsonl sp.json vocab=300 special=<1234567890123456789012345678901>
+train sp.jsonl sp.json vocab=272 special=<1>,<2>,<3>,<4>,<5>,<6>,<7>,<8>,<9>,<10>,<11>,<12>,<13>,<14>,<15>,<16>
+train sp.jsonl sp.json vocab=300 special=<1>,<2>,<3>,<4>,<5>,<6>,<7>,<8>,<9>,<10>,<11>,<12>,<13>,<14>,<15>,<16>,<17>
+train sp.jsonl sp.json vocab=271 special=<1>,<2>,<3>,<4>,<5>,<6>,<7>,<8>,<9>,<10>,<11>,<12>,<13>,<14>,<15>,<16>
+# Byte characters: non-ASCII text, controls and every class.
+write mixed.jsonl "{\"text\": \"Grüße, 東京! \\u0000\\u007f tab\\tend 12 12 12 x's x's ...\\n\\n\"}"
+train mixed.jsonl mixed.json vocab=275 special=<|endoftext|> min_frequency=2
+show mixed.json
+train mixed.jsonl mixed.json vocab=270 min_frequency=1
+load mixed.json
+encode "Grüße, 東京!"

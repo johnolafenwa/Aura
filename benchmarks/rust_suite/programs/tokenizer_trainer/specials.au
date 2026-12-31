@@ -1,0 +1,100 @@
+# Special tokens: which names may be one, and how a text is cut at them,
+# SPEC.md section 7.
+
+public MAX_SPECIALS: int64 = 16
+
+
+public def is_special_name(name: list[uint8]) -> bool:
+    """3 to 32 bytes from `!` to `~`, no comma, from `<` to `>`."""
+    size = len(name)
+    if size < 3 or size > 32:
+        return false
+    if name[0] != 60 or name[size - 1] != 62:
+        return false
+    for byte in name:
+        if byte < 0x21 or byte > 0x7E or byte == 44:
+            return false
+    return true
+
+
+public def special_list(value: str) -> list[list[uint8]] | None:
+    """The special tokens of a `special=` value, or None when one is not a
+    name, one comes twice or there are too many. An empty value is none."""
+    mut found: list[list[uint8]] = []
+    if value == "":
+        return found
+    for part in value.split(","):
+        name = part.to_bytes()
+        if not is_special_name(name):
+            return None
+        for other in found:
+            if other == name:
+                return None
+        found.append(name)
+    if len(found) > MAX_SPECIALS:
+        return None
+    return found
+
+
+public class Piece:
+    """A part of a text: a run of plain text, or a special token."""
+    public start: int64
+    public end: int64
+    # The index of the special token, or -1 for plain text.
+    public special: int64
+
+
+public def matches_at(text: list[uint8], at: int64, name: list[uint8]) -> bool:
+    requires at >= 0
+    if at + len(name) > len(text):
+        return false
+    for i in range(len(name)):
+        if text[at + i] != name[i]:
+            return false
+    return true
+
+
+public def longest_at(text: list[uint8], at: int64, names: list[list[uint8]]) -> int64:
+    """The longest special token that starts at `at`, or -1."""
+    requires at >= 0
+    ensures result >= -1
+    mut best = -1
+    mut best_size = 0
+    for index in range(len(names)):
+        invariant best >= -1
+        size = len(names[index])
+        if size > best_size and matches_at(text, at, names[index]):
+            best = index
+            best_size = size
+    return best
+
+
+public def split_specials(text: list[uint8], names: list[list[uint8]]) -> list[Piece]:
+    """The parts of a text in order. Plain parts that would be empty are left
+    out."""
+    mut pieces: list[Piece] = []
+    if len(names) == 0:
+        if len(text) > 0:
+            pieces.append(Piece(start=0, end=len(text), special=-1))
+        return pieces
+    mut plain = 0
+    mut at = 0
+    while at < len(text):
+        invariant at >= 0 and plain >= 0
+        # Every special token starts with `<`.
+        if text[at] != 60:
+            at += 1
+            continue
+        found = longest_at(text, at, names)
+        if found < 0:
+            at += 1
+            continue
+        if at > plain:
+            pieces.append(Piece(start=plain, end=at, special=-1))
+        end = at + len(names[found])
+        pieces.append(Piece(start=at, end=end, special=found))
+        at = end
+        plain = end
+    if len(text) > plain:
+        pieces.append(Piece(start=plain, end=len(text), special=-1))
+    return pieces

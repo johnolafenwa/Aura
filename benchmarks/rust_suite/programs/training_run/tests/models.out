@@ -1,0 +1,245 @@
+documents=40 bytes=5741 hash=e4a106c9f0e57087
+vocabulary=43 train=36/4480 validation=4/595
+train-00000.tok documents=5 tokens=798 hash=3422fbe5f232acd3
+train-00001.tok documents=7 tokens=711 hash=542bb034565a53ed
+train-00002.tok documents=6 tokens=721 hash=255380cdd95ac952
+train-00003.tok documents=5 tokens=700 hash=044e4b5abf7f50fe
+train-00004.tok documents=6 tokens=711 hash=68b96287012a90b0
+train-00005.tok documents=6 tokens=719 hash=0bce0a9aeba76ed8
+train-00006.tok documents=1 tokens=120 hash=05ad2fb6db600782
+validation-00000.tok documents=4 tokens=595 hash=73e32d77d45f23ab
+bytes=128
+0:0 1:4 1:73 1:83 1:34
+0:4 1:72 1:53 1:84 1:24
+0:8 1:28 1:36 1:37 1:10
+1:5 3:18 3:44 3:0 3:1
+1:9 3:28 3:34 3:6 3:82
+1000000:0 6:2 6:7 6:3 6:1
+11,24,30,38,36,0,29,28,27
+37,27,0,29,41,23,33,32,0
+30,38,36,20,36,2,0,11,28
+30,38,35,0,36,38,30,0,36
+bytes=148
+0:0 0:3 0:5 0:2 0:4 0:0
+0:5 0:1 5:3 5:0 5:2 5:1
+0:10 5:4 4:4 4:3 4:1 4:2
+0:15 4:0 1:2 1:0 1:1 1:4
+0:20 1:3 3:2 3:4 3:3 3:0
+0:25 3:1 2:3 2:1 2:2 2:4
+0:30 2:0 1:1 1:0 1:4 1:3
+3:1 2:1 2:0 2:4 2:3 0:2
+3:6 0:0 0:3 0:4 0:5 0:1
+error: usage
+error: usage
+error: usage
+0:20 1:3 3:2 3:4 3:3 3:0
+0:21 3:2 3:4 3:3 3:0 3:1
+0:22 3:4 3:3 3:0 3:1 2:3
+0:23 3:3 3:0 3:1 2:3 2:1
+0:24 3:0 3:1 2:3 2:1 2:2
+0:25 3:1 2:3 2:1 2:2 2:4
+0:26 2:3 2:1 2:2 2:4 2:0
+0:27 2:1 2:2 2:4 2:0 1:1
+0:28 2:2 2:4 2:0 1:1 1:0
+0:29 2:4 2:0 1:1 1:0 1:4
+0:30 2:0 1:1 1:0 1:4 1:3
+bytes=128
+0:0 1:254
+0:1 1:265
+19,20
+bytes=131
+error: data: train
+error: data: train
+error: data: train
+error: data: train
+error: data: train
+error: data: train
+embed.tokens.weight 43x8 decayed
+embed.positions.weight 4000x8 undecayed
+blocks.0.norm1.weight 8 undecayed
+blocks.0.norm1.bias 8 undecayed
+blocks.0.attention.input.weight 8x24 decayed
+blocks.0.attention.input.bias 24 undecayed
+blocks.0.attention.output.weight 8x8 decayed
+blocks.0.attention.output.bias 8 undecayed
+blocks.0.norm2.weight 8 undecayed
+blocks.0.norm2.bias 8 undecayed
+blocks.0.feed.input.weight 8x32 decayed
+blocks.0.feed.input.bias 32 undecayed
+blocks.0.feed.output.weight 32x8 decayed
+blocks.0.feed.output.bias 8 undecayed
+norm.weight 8 undecayed
+norm.bias 8 undecayed
+parameters=33232
+bytes=128
+error: io: index.json
+error: io: index.json
+bytes=153
+error: data: validation
+error: closed
+bytes=128
+embed.tokens.weight 43x8 decayed
+embed.positions.weight 8x8 undecayed
+blocks.0.norm1.weight 8 undecayed
+blocks.0.norm1.bias 8 undecayed
+blocks.0.attention.input.weight 8x24 decayed
+blocks.0.attention.input.bias 24 undecayed
+blocks.0.attention.output.weight 8x8 decayed
+blocks.0.attention.output.bias 8 undecayed
+blocks.0.norm2.weight 8 undecayed
+blocks.0.norm2.bias 8 undecayed
+blocks.0.feed.input.weight 8x32 decayed
+blocks.0.feed.input.bias 32 undecayed
+blocks.0.feed.output.weight 32x8 decayed
+blocks.0.feed.output.bias 8 undecayed
+norm.weight 8 undecayed
+norm.bias 8 undecayed
+parameters=1296
+tensors=16 parameters=1296
+loss=3.787 norm=1.203
+checked=16 good=16
+bytes=161
+embed.tokens.weight 43x8 decayed
+embed.positions.weight 8x8 undecayed
+blocks.0.norm1.weight 8 undecayed
+blocks.0.norm1.bias 8 undecayed
+blocks.0.attention.input.weight 8x24 decayed
+blocks.0.attention.input.bias 24 undecayed
+blocks.0.attention.output.weight 8x8 decayed
+blocks.0.attention.output.bias 8 undecayed
+blocks.0.norm2.weight 8 undecayed
+blocks.0.norm2.bias 8 undecayed
+blocks.0.feed.input.weight 8x32 decayed
+blocks.0.feed.input.bias 32 undecayed
+blocks.0.feed.output.weight 32x8 decayed
+blocks.0.feed.output.bias 8 undecayed
+blocks.1.norm1.weight 8 undecayed
+blocks.1.norm1.bias 8 undecayed
+blocks.1.attention.input.weight 8x24 decayed
+blocks.1.attention.input.bias 24 undecayed
+blocks.1.attention.output.weight 8x8 decayed
+blocks.1.attention.output.bias 8 undecayed
+blocks.1.norm2.weight 8 undecayed
+blocks.1.norm2.bias 8 undecayed
+blocks.1.feed.input.weight 8x32 decayed
+blocks.1.feed.input.bias 32 undecayed
+blocks.1.feed.output.weight 32x8 decayed
+blocks.1.feed.output.bias 8 undecayed
+norm.weight 8 undecayed
+norm.bias 8 undecayed
+head.weight 43x8 decayed
+parameters=2512
+tensors=29 parameters=2512
+loss=3.751 norm=1.317
+checked=29 good=28
+bytes=171
+embed.tokens.weight 43x8 decayed
+embed.positions.weight 8x8 undecayed
+blocks.0.norm1.weight 8 undecayed
+blocks.0.norm1.bias 8 undecayed
+blocks.0.attention.input.weight 8x24 decayed
+blocks.0.attention.input.bias 24 undecayed
+blocks.0.attention.output.weight 8x8 decayed
+blocks.0.attention.output.bias 8 undecayed
+blocks.0.norm2.weight 8 undecayed
+blocks.0.norm2.bias 8 undecayed
+blocks.0.feed.input.weight 8x5 decayed
+blocks.0.feed.input.bias 5 undecayed
+blocks.0.feed.output.weight 5x8 decayed
+blocks.0.feed.output.bias 8 undecayed
+norm.weight 8 undecayed
+norm.bias 8 undecayed
+parameters=837
+tensors=16 parameters=837
+loss=4.411 norm=1.670
+checked=16 good=16
+bytes=164
+embed.tokens.weight 43x16 decayed
+embed.positions.weight 8x16 undecayed
+blocks.0.norm1.weight 16 undecayed
+blocks.0.norm1.bias 16 undecayed
+blocks.0.attention.input.weight 16x48 decayed
+blocks.0.attention.input.bias 48 undecayed
+blocks.0.attention.output.weight 16x16 decayed
+blocks.0.attention.output.bias 16 undecayed
+blocks.0.norm2.weight 16 undecayed
+blocks.0.norm2.bias 16 undecayed
+blocks.0.feed.input.weight 16x64 decayed
+blocks.0.feed.input.bias 64 undecayed
+blocks.0.feed.output.weight 64x16 decayed
+blocks.0.feed.output.bias 16 undecayed
+blocks.1.norm1.weight 16 undecayed
+blocks.1.norm1.bias 16 undecayed
+blocks.1.attention.input.weight 16x48 decayed
+blocks.1.attention.input.bias 48 undecayed
+blocks.1.attention.output.weight 16x16 decayed
+blocks.1.attention.output.bias 16 undecayed
+blocks.1.norm2.weight 16 undecayed
+blocks.1.norm2.bias 16 undecayed
+blocks.1.feed.input.weight 16x64 decayed
+blocks.1.feed.input.bias 64 undecayed
+blocks.1.feed.output.weight 64x16 decayed
+blocks.1.feed.output.bias 16 undecayed
+blocks.2.norm1.weight 16 undecayed
+blocks.2.norm1.bias 16 undecayed
+blocks.2.attention.input.weight 16x48 decayed
+blocks.2.attention.input.bias 48 undecayed
+blocks.2.attention.output.weight 16x16 decayed
+blocks.2.attention.output.bias 16 undecayed
+blocks.2.norm2.weight 16 undecayed
+blocks.2.norm2.bias 16 undecayed
+blocks.2.feed.input.weight 16x64 decayed
+blocks.2.feed.input.bias 64 undecayed
+blocks.2.feed.output.weight 64x16 decayed
+blocks.2.feed.output.bias 16 undecayed
+norm.weight 16 undecayed
+norm.bias 16 undecayed
+parameters=10688
+tensors=40 parameters=10688
+loss=3.899 norm=2.082
+checked=40 good=40
+bytes=167
+embed.tokens.weight 43x1 decayed
+embed.positions.weight 3x1 undecayed
+blocks.0.norm1.weight 1 undecayed
+blocks.0.norm1.bias 1 undecayed
+blocks.0.attention.input.weight 1x3 decayed
+blocks.0.attention.input.bias 3 undecayed
+blocks.0.attention.output.weight 1x1 decayed
+blocks.0.attention.output.bias 1 undecayed
+blocks.0.norm2.weight 1 undecayed
+blocks.0.norm2.bias 1 undecayed
+blocks.0.feed.input.weight 1x1 decayed
+blocks.0.feed.input.bias 1 undecayed
+blocks.0.feed.output.weight 1x1 decayed
+blocks.0.feed.output.bias 1 undecayed
+norm.weight 1 undecayed
+norm.bias 1 undecayed
+parameters=64
+tensors=16 parameters=64
+loss=3.761 norm=0.261
+checked=16 good=16
+bytes=155
+embed.tokens.weight 43x12 decayed
+embed.positions.weight 64x12 undecayed
+blocks.0.norm1.weight 12 undecayed
+blocks.0.norm1.bias 12 undecayed
+blocks.0.attention.input.weight 12x36 decayed
+blocks.0.attention.input.bias 36 undecayed
+blocks.0.attention.output.weight 12x12 decayed
+blocks.0.attention.output.bias 12 undecayed
+blocks.0.norm2.weight 12 undecayed
+blocks.0.norm2.bias 12 undecayed
+blocks.0.feed.input.weight 12x48 decayed
+blocks.0.feed.input.bias 48 undecayed
+blocks.0.feed.output.weight 48x12 decayed
+blocks.0.feed.output.bias 12 undecayed
+norm.weight 12 undecayed
+norm.bias 12 undecayed
+head.weight 43x12 decayed
+parameters=3708
+tensors=17 parameters=3708
+loss=5.164 norm=2.226
+checked=17 good=17
+error: io: x
+error: io: x

@@ -1,0 +1,27 @@
+# The MINSTD random numbers that make the benchmark's corpus, SPEC.md
+# section 12.
+
+public SEED: int64 = 20261231
+
+
+public class Minstd:
+    public state: int64
+
+    public def next(mut self) -> int64:
+        ensures 0 <= result and result < 2147483647
+        mut next = self.state * 48271 % 2147483647
+        # The state is never negative; this keeps the result in range anyway.
+        if next < 0:
+            next += 2147483647
+        self.state = next
+        return next
+
+    public def below(mut self, bound: int64) -> int64:
+        """A number from 0 to `bound - 1`."""
+        requires bound >= 1
+        ensures 0 <= result and result < bound
+        return self.next() % bound
+
+
+public def new_minstd() -> Minstd:
+    return Minstd(state=SEED)

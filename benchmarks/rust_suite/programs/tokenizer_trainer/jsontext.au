@@ -1,0 +1,308 @@
+# A strict JSON reader of its own, SPEC.md section 3. It keeps the parts that
+# this program reads: integers apart from other numbers, and objects as
+# dictionaries where the last of two equal keys counts.
+from utf8 import append_point, is_utf8
+
+public MAX_DEPTH: int64 = 64
+
+
+public enum Json:
+    Null
+    Bool(bool)
+    Integer(int64)
+    Number
+    Text(str)
+    List(list[Json])
+    Object(dict[str, Json])
+
+
+public def hex_digit(byte: int64) -> int64:
+    """The value of a hex digit in either case, or -1."""
+    ensures -1 <= result and result <= 15
+    if byte >= 48 and byte <= 57:
+        return byte - 48
+    if byte >= 97 and byte <= 102:
+        return byte - 87
+    if byte >= 65 and byte <= 70:
+        return byte - 55
+    return -1
+
+
+public class Reader:
+    """A place in JSON text that is already known to be UTF-8."""
+    public data: list[uint8]
+    public at: int64
+
+    public def peek(self) -> int64:
+        """The next byte, or -1 at the end."""
+        ensures -1 <= result and result <= 255
+        if self.at < 0 or self.at >= len(self.data):
+            return -1
+        return self.data[self.at] as int64
+
+    public def skip_space(mut self):
+        while true:
+            byte = self.peek()
+            if byte == 32 or byte == 9 or byte == 10 or byte == 13:
+                self.at += 1
+            else:
+                return
+
+    public def expect(mut self, word: str) -> bool:
+        """Takes the bytes of `word` when they come next."""
+        for byte in word.to_bytes():
+            if self.peek() != (byte as int64):
+                return false
+            self.at += 1
+        return true
+
+    public def value(mut self, depth: int64) -> Result[Json, str]:
+        self.skip_space()
+        byte = self.peek()
+        if byte == 123:
+            return self.object(depth + 1)
+        if byte == 91:
+            return self.list(depth + 1)
+        if byte == 34:
+            text = try self.string()
+            return Result.Ok(Json.Text(text))
+        if byte == 116:
+            if self.expect("true"):
+                return Result.Ok(Json.Bool(true))
+            return Result.Err("bad word")
+        if byte == 102:
+            if self.expect("false"):
+                return Result.Ok(Json.Bool(false))
+            return Result.Err("bad word")
+        if byte == 110:
+            if self.expect("null"):
+                return Result.Ok(Json.Null)
+            return Result.Err("bad word")
+        if byte == 45 or (byte >= 48 and byte <= 57):
+            return self.number()
+        return Result.Err("unexpected byte")
+
+    public def object(mut self, depth: int64) -> Result[Json, str]:
+        if depth > MAX_DEPTH:
+            return Result.Err("too deep")
+        self.at += 1
+        mut fields: dict[str, Json] = {}
+        self.skip_space()
+        if self.peek() == 125:
+            self.at += 1
+            return Result.Ok(Json.Object(fields))
+        while true:
+            self.skip_space()
+            if self.peek() != 34:
+                return Result.Err("key expected")
+            key = try self.string()
+            self.skip_space()
+            if self.peek() != 58:
+                return Result.Err("colon expected")
+            self.at += 1
+            item = try self.value(depth)
+            fields[key] = item
+            self.skip_space()
+            next = self.peek()
+            self.at += 1
+            if next == 125:
+                return Result.Ok(Json.Object(fields))
+            if next != 44:
+                return Result.Err("comma expected")
+
+    public def list(mut self, depth: int64) -> Result[Json, str]:
+        if depth > MAX_DEPTH:
+            return Result.Err("too deep")
+        self.at += 1
+        mut items: list[Json] = []
+        self.skip_space()
+        if self.peek() == 93:
+            self.at += 1
+            return Result.Ok(Json.List(items))
+        while true:
+            item = try self.value(depth)
+            items.append(item)
+            self.skip_space()
+            next = self.peek()
+            self.at += 1
+            if next == 93:
+                return Result.Ok(Json.List(items))
+            if next != 44:
+                return Result.Err("comma expected")
+
+    public def digits(mut self) -> int64:
+        """Takes decimal digits and says how many."""
+        ensures result >= 0
+        mut count = 0
+        while true:
+            invariant count >= 0
+            byte = self.peek()
+            if byte < 48 or byte > 57:
+                return count
+            self.at += 1
+            count += 1
+
+    public def number(mut self) -> Result[Json, str]:
+        start = self.at
+        negative = self.peek() == 45
+        if negative:
+            self.at += 1
+        first = self.peek()
+        if first == 48:
+            self.at += 1
+        elif first >= 49 and first <= 57:
+            _ = self.digits()
+        else:
+            return Result.Err("digit expected")
+        end_of_integer = self.at
+        mut integral = true
+        if self.peek() == 46:
+            self.at += 1
+            integral = false
+            if self.digits() == 0:
+                return Result.Err("digit expected")
+        if self.peek() == 101 or self.peek() == 69:
+            self.at += 1
+            integral = false
+            if self.peek() == 43 or self.peek() == 45:
+                self.at += 1
+            if self.digits() == 0:
+                return Result.Err("digit expected")
+        if not integral:
+            return Result.Ok(Json.Number)
+        mut digits_start = start
+        if negative:
+            digits_start += 1
+        if end_of_integer - digits_start > 18:
+            return Result.Ok(Json.Number)
+        mut value = 0
+        for i in range(digits_start, end_of_integer):
+            value = value * 10 + (self.data[i] as int64) - 48
+        if negative:
+            value = -value
+        return Result.Ok(Json.Integer(value))
+
+    public def peek_at(self, offset: int64) -> int64:
+        """The byte `offset` places on, or -1 past the end."""
+        ensures -1 <= result and result <= 255
+        place = self.at + offset
+        if place < 0 or place >= len(self.data):
+            return -1
+        return self.data[place] as int64
+
+    public def hex4(mut self) -> Result[int64, str]:
+        """The four hex digits of a `\\u` escape."""
+        ensures match result:
+            case Result.Ok(unit): 0 <= unit and unit <= 0xFFFF
+            case Result.Err(_): true
+        a = hex_digit(self.peek_at(0))
+        b = hex_digit(self.peek_at(1))
+        c = hex_digit(self.peek_at(2))
+        d = hex_digit(self.peek_at(3))
+        if a < 0 or b < 0 or c < 0 or d < 0:
+            return Result.Err("hex digit expected")
+        self.at += 4
+        return Result.Ok(a * 4096 + b * 256 + c * 16 + d)
+
+    public def escape(mut self, out: mut list[uint8]) -> Result[None, str]:
+        """The escape after a backslash."""
+        byte = self.peek()
+        self.at += 1
+        if byte == 34 or byte == 92 or byte == 47:
+            out.append(byte as uint8)
+        elif byte == 98:
+            out.append(8)
+        elif byte == 102:
+            out.append(12)
+        elif byte == 110:
+            out.append(10)
+        elif byte == 114:
+            out.append(13)
+        elif byte == 116:
+            out.append(9)
+        elif byte == 117:
+            unit = try self.hex4()
+            if unit >= 0xDC00 and unit <= 0xDFFF:
+                return Result.Err("lone low surrogate")
+            if unit >= 0xD800 and unit <= 0xDBFF:
+                if not self.expect("\\u"):
+                    return Result.Err("lone high surrogate")
+                low = try self.hex4()
+                if low < 0xDC00 or low > 0xDFFF:
+                    return Result.Err("lone high surrogate")
+                append_point(out, 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00))
+            else:
+                append_point(out, unit)
+        else:
+            return Result.Err("bad escape")
+        return Result.Ok(None)
+
+    public def string(mut self) -> Result[str, str]:
+        self.at += 1
+        mut out: list[uint8] = []
+        while true:
+            byte = self.peek()
+            if byte < 0:
+                return Result.Err("open string")
+            self.at += 1
+            if byte == 34:
+                match own str.from_bytes(out):
+                    case Result.Ok(text):
+                        return Result.Ok(text)
+                    case Result.Err(_):
+                        return Result.Err("not UTF-8")
+            if byte < 32:
+                return Result.Err("control character in a string")
+            if byte == 92:
+                try self.escape(out)
+            else:
+                out.append(byte as uint8)
+
+
+public def parse_json(data: own list[uint8]) -> Result[Json, str]:
+    """One JSON value with only white space around it."""
+    if not is_utf8(data):
+        return Result.Err("not UTF-8")
+    mut reader = Reader(data=data, at=0)
+    found = try reader.value(0)
+    reader.skip_space()
+    if reader.at != len(reader.data):
+        return Result.Err("text after the value")
+    return Result.Ok(found)
+
+
+# Writing, SPEC.md section 3.
+
+
+public def append_json_string(out: mut list[uint8], text: list[uint8]):
+    """Text as a JSON string. The text is UTF-8, so its bytes from 0x80 up are
+    copied as they are."""
+    digits = "0123456789abcdef".to_bytes()
+    out.append(34)
+    for byte in text:
+        value = byte as int64
+        if value == 34 or value == 92:
+            out.append(92)
+            out.append(byte)
+        elif value == 8:
+            out.append(92)
+            out.append(98)
+        elif value == 9:
+            out.append(92)
+            out.append(116)
+        elif value == 10:
+            out.append(92)
+            out.append(110)
+        elif value == 12:
+            out.append(92)
+            out.append(102)
+        elif value == 13:
+            out.append(92)
+            out.append(114)
+        elif value < 32:
+            out.extend("\\u00".to_bytes())
+            out.append(digits[value >> 4])
+            out.append(digits[value & 15])
+        else:
+            out.append(byte)
+    out.append(34)

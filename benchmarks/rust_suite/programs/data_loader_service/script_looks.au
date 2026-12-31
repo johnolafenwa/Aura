@@ -1,0 +1,168 @@
+# The commands of a script that look at files and at what a configuration
+# gives, SPEC.md section 13.
+from arguments import Head
+from arguments import any_number
+from arguments import check_count
+from arguments import split_rest
+from arguments import unescape
+from arguments import usage
+from binary import crc_text
+from faults import Fault
+from faults import shard_fault
+from feed import Feed
+from feed import Next
+from feed import first_position
+from feed import start_feed
+from files import read_file
+from json_input import quoted
+from manifest import Manifest
+from manifest import read_entries
+from ordering import share_of
+from payloads import batch_line
+from payloads import row_lines
+from plan import Plan
+from plan import load_manifest
+from plan import load_vocabulary
+from tar_reader import tar_files
+from token_file import Tokens
+from vocabulary import Vocabulary
+
+
+public def look_command(
+    folder: str,
+    name: str,
+    words: list[str],
+    rest: str,
+) -> Result[list[str], Fault]:
+    """Runs a command that needs no configuration."""
+    return match name:
+        case "encode": encode(folder, rest)
+        case "decode": decode(folder, words)
+        case "entries": show_entries(folder, words)
+        case "samples": show_samples(folder, words)
+        case "manifest": show_manifest(folder, words)
+        case _: verify(folder, words)
+
+
+def encode(folder: str, rest: str) -> Result[list[str], Fault]:
+    head: Head = try split_rest(rest, 1)
+    match own str.from_bytes(try unescape(head.rest)):
+        case Result.Ok(text):
+            vocabulary: Vocabulary = try load_vocabulary(folder, head.words[0])
+            words = [f"{token}" for token in vocabulary.encode(text)]
+            return Result.Ok([" ".join(words)])
+        case Result.Err(_):
+            return Result.Err(usage())
+
+
+def decode(folder: str, words: list[str]) -> Result[list[str], Fault]:
+    if len(words) == 0:
+        return Result.Err(usage())
+    mut ids: list[int64] = []
+    for word in words[1:]:
+        ids.append(try any_number(word))
+    vocabulary: Vocabulary = try load_vocabulary(folder, words[0])
+    return Result.Ok([quoted(vocabulary.decode(ids))])
+
+
+def show_entries(folder: str, words: list[str]) -> Result[list[str], Fault]:
+    try check_count(words, 1, 1)
+    data = try read_file(folder, words[0])
+    match own tar_files(data):
+        case Result.Ok(files):
+            mut lines: list[str] = []
+            for file in files:
+                body = data[file.start:file.start + file.size]
+                lines.append(f"{file.size} {crc_text(body)} {file.name}")
+            return Result.Ok(lines)
+        case Result.Err(reason):
+            return Result.Err(shard_fault(words[0], reason))
+
+
+def show_samples(folder: str, words: list[str]) -> Result[list[str], Fault]:
+    try check_count(words, 3, 3)
+    if words[0] != "jsonl" and words[0] != "tar":
+        return Result.Err(usage())
+    vocabulary: Vocabulary = try load_vocabulary(folder, words[2])
+    data = try read_file(folder, words[1])
+    match own read_entries(words[0] == "tar", data, vocabulary.count()):
+        case Result.Ok(entries):
+            mut lines: list[str] = []
+            for entry in entries:
+                tokens: Tokens = entry.tokens(vocabulary)
+                lines.append(f"{entry.key} {tokens.prompt} {tokens.ids.len()}")
+            return Result.Ok(lines)
+        case Result.Err(reason):
+            return Result.Err(shard_fault(words[1], reason))
+
+
+def show_manifest(folder: str, words: list[str]) -> Result[list[str], Fault]:
+    try check_count(words, 1, 1)
+    manifest: Manifest = try load_manifest(folder, words[0])
+    head = f"{manifest.name} {manifest.kind()}"
+    mut lines = [f"{head} {manifest.shards.len()} {manifest.total()}"]
+    for shard in manifest.shards:
+        lines.append(f"{shard.file} {shard.bytes} {shard.crc} {shard.samples}")
+    return Result.Ok(lines)
+
+
+def verify(folder: str, words: list[str]) -> Result[list[str], Fault]:
+    """Opens every shard of a dataset."""
+    try check_count(words, 2, 2)
+    manifest: Manifest = try load_manifest(folder, words[0])
+    vocabulary: Vocabulary = try load_vocabulary(folder, words[1])
+    mut lines: list[str] = []
+    mut bad = 0
+    for i, shard in enumerate(manifest.shards):
+        match manifest.open(i, vocabulary.count()):
+            case Result.Ok(_):
+                lines.append(f"{shard.file} ok")
+            case Result.Err(reason):
+                bad += 1
+                lines.append(f"{shard.file} {reason}")
+    lines.append(f"{len(manifest.shards) - bad} good, {bad} bad")
+    return Result.Ok(lines)
+
+
+public def show_order(plan: Plan, words: list[str]) -> Result[list[str], Fault]:
+    """The shards of each lane in an epoch."""
+    try check_count(words, 2, 2)
+    dataset = try any_number(words[0])
+    epoch = try any_number(words[1])
+    if dataset >= len(plan.manifests):
+        return Result.Err(usage())
+    order = plan.order(dataset, epoch)
+    lanes = plan.settings.lanes()
+    mut lines: list[str] = []
+    for lane in range(lanes):
+        shards = [f" {place}" for place in share_of(order, lane, lanes)]
+        lines.append(f"{lane}:{"".join(shards)}")
+    return Result.Ok(lines)
+
+
+public def show_batches(plan: Plan, words: list[str]) -> Result[list[str], Fault]:
+    """The batches of a rank as text, after them the end or a fault."""
+    try check_count(words, 3, 3)
+    rank = try any_number(words[0])
+    first = try any_number(words[1])
+    count = try any_number(words[2])
+    if rank >= plan.settings.ranks:
+        return Result.Err(usage())
+    mut lines: list[str] = []
+    with group = TaskGroup():
+        mut feed: Feed = start_feed(group, plan, rank, first_position(plan, rank))
+        while feed.number < first + count:
+            is_wanted = feed.number >= first
+            match own feed.next():
+                case Next.Batch(payload, _, _):
+                    if is_wanted:
+                        lines.append(batch_line(payload))
+                        lines.extend(row_lines(payload))
+                case Next.End:
+                    lines.append(f"end {feed.number}")
+                    break
+                case Next.Failed(fault):
+                    lines.append(f"error: {fault.text()}")
+                    break
+        feed.close()
+    return Result.Ok(lines)

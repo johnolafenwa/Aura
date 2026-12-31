@@ -1,0 +1,83 @@
+# Corpus files: JSON Lines with a `text` member, SPEC.md section 4.
+from jsontext import Json, parse_json, append_json_string
+
+
+public class Corpus:
+    """The documents of a corpus file, as the UTF-8 bytes of each text."""
+    public texts: list[list[uint8]]
+    # Lines that were not empty.
+    public lines: int64
+    # Lines that were not documents.
+    public bad: int64
+
+    public def size(self) -> int64:
+        ensures result >= 0
+        return len(self.texts)
+
+    public def total_bytes(self) -> int64:
+        ensures result >= 0
+        mut total = 0
+        for text in self.texts:
+            invariant total >= 0
+            total += len(text)
+        return total
+
+
+public def text_of_line(line: own list[uint8]) -> list[uint8] | None:
+    """The text of a line that is a document, or None for a bad line."""
+    match own parse_json(line):
+        case Result.Ok(value):
+            match own value:
+                case Json.Object(fields):
+                    match fields.lookup("text"):
+                        case Lookup.Found(member):
+                            match member:
+                                case Json.Text(text):
+                                    return text.to_bytes()
+                                case _:
+                                    return None
+                        case Lookup.Missing:
+                            return None
+                case _:
+                    return None
+        case Result.Err(_):
+            return None
+
+
+public def read_corpus(data: list[uint8]) -> Corpus:
+    """Cuts at LF, drops one CR at the end of a piece, and skips empty pieces."""
+    mut texts: list[list[uint8]] = []
+    mut lines = 0
+    mut bad = 0
+    mut start = 0
+    size = len(data)
+    while start < size:
+        invariant 0 <= start
+        invariant lines >= 0 and bad >= 0 and bad <= lines
+        mut end = start
+        while end < size and data[end] != 10:
+            invariant start <= end
+            end += 1
+        next = end + 1
+        if end > start and data[end - 1] == 13:
+            end -= 1
+        if end > start:
+            lines += 1
+            match own text_of_line(data[start:end]):
+                case list[uint8] as text:
+                    texts.append(text)
+                case None:
+                    bad += 1
+        start = next
+    return Corpus(texts=texts, lines=lines, bad=bad)
+
+
+public def corpus_bytes(texts: list[list[uint8]]) -> list[uint8]:
+    """Each text as `{"text":...}` and LF."""
+    mut out: list[uint8] = []
+    for text in texts:
+        out.extend("{\"text\":".to_bytes())
+        append_json_string(out, text)
+        out.append(125)
+        out.append(10)
+    return out

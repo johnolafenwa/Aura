@@ -1,0 +1,115 @@
+# The benchmark: makes a corpus, cleans it, trains a vocabulary, saves and
+# loads it, encodes and decodes on four tasks and measures the held-out part,
+# SPEC.md section 12.
+import fs
+from cleaner import CleanOptions, DEDUP_NEAR, clean
+from corpus import corpus_bytes, read_corpus
+from faults import Fault
+from generator import make_corpus
+from hashing import Fnv, new_fnv
+from idsfile import ids_file, read_ids_file
+from parallel import decode_all, encode_all
+from quality import measure_quality
+from tokfile import tokenizer_json
+from tokload import load_tokenizer
+from trainer import train
+
+public TASKS: int64 = 4
+
+
+public class Outcome:
+    public line: str
+
+
+def save(
+    directory: str,
+    name: str,
+    data: list[uint8],
+    files: mut Fnv,
+) -> Result[None, Fault]:
+    """Writes a file and adds its bytes to the hash of all files."""
+    files.add(data)
+    match fs.write_bytes(f"{directory}/{name}", data):
+        case Result.Ok(_):
+            return Result.Ok(None)
+        case Result.Err(_):
+            return Result.Err(Fault.Io)
+
+
+def load_back(directory: str, name: str) -> Result[list[uint8], Fault]:
+    match own fs.read_bytes(f"{directory}/{name}"):
+        case Result.Ok(data):
+            return Result.Ok(data)
+        case Result.Err(_):
+            return Result.Err(Fault.Io)
+
+
+def split_held_out(kept: list[list[uint8]]) -> (list[list[uint8]], list[list[uint8]]):
+    """Every tenth kept document is held out of training."""
+    mut training: list[list[uint8]] = []
+    mut held: list[list[uint8]] = []
+    for place in range(len(kept)):
+        if place % 10 == 9:
+            held.append(kept[place].copy())
+        else:
+            training.append(kept[place].copy())
+    return (training, held)
+
+
+public def run_benchmark(
+    documents: int64,
+    vocab: int64,
+    directory: str,
+) -> Result[str, Fault]:
+    requires documents >= 1
+    requires vocab >= 258 and vocab <= 32768
+    mut files = new_fnv()
+    corpus_data = make_corpus(documents)
+    try save(directory, "corpus.jsonl", corpus_data, files)
+    raw = read_corpus(corpus_data)
+    options = CleanOptions(
+        lowercase=false,
+        min_chars=20,
+        max_chars=1000000,
+        min_letters=500,
+        dedup=DEDUP_NEAR,
+        threshold=80,
+    )
+    cleaned = clean(raw, options)
+    try save(directory, "clean.jsonl", corpus_bytes(cleaned.kept), files)
+    parts = split_held_out(cleaned.kept)
+    training, held = parts
+    try save(directory, "train.jsonl", corpus_bytes(training), files)
+    try save(directory, "heldout.jsonl", corpus_bytes(held), files)
+    specials: list[list[uint8]] = ["<|endoftext|>".to_bytes(), "<|pad|>".to_bytes()]
+    trained = train(training, specials, vocab, 2)
+    try save(directory, "tokenizer.json", tokenizer_json(trained.vocabulary), files)
+    vocabulary = try load_tokenizer(try load_back(directory, "tokenizer.json"))
+    encoded = try encode_all(vocabulary, training, TASKS)
+    mut tokens = 0
+    for ids in encoded.documents:
+        tokens += len(ids)
+    try save(
+        directory,
+        "train.ids",
+        ids_file(vocabulary.size(), encoded.documents),
+        files,
+    )
+    stored = try read_ids_file(try load_back(directory, "train.ids"), vocabulary.size())
+    decoded = try decode_all(vocabulary, stored.documents, TASKS, false)
+    try save(directory, "decoded.jsonl", corpus_bytes(decoded), files)
+    mut roundtrips = 0
+    for i in range(len(decoded)):
+        if i < len(training) and decoded[i] == training[i]:
+            roundtrips += 1
+    report = try measure_quality(vocabulary, held, 0, TASKS)
+    held_encoded = try encode_all(vocabulary, held, TASKS)
+    mut checksum = new_fnv()
+    for ids in held_encoded.documents:
+        checksum.add_u32(len(ids) & 0xFFFFFFFF)
+        for id in ids:
+            checksum.add_u32(id & 0xFFFFFFFF)
+    sizes = f"documents={documents} kept={len(cleaned.kept)} vocab={trained.vocabulary.size()} merges={trained.vocabulary.merge_count()}"
+    counts = f"tokens={tokens} heldout={report.documents} compression={report.compression()} coverage={report.coverage()}"
+    rest = f"entropy={report.entropy_text()} roundtrips={roundtrips} files={files.hex()} checksum={checksum.hex()}"
+    return Result.Ok(f"tokenizer_trainer {sizes} {counts} {rest}")

@@ -1,0 +1,218 @@
+# Reads JSON objects field by field. Every reader gives the place of the first
+# field that is missing or wrong, and the caller says what kind of fault this is.
+import json
+
+# `json.parse` stops the program for a text with more than 262,144 values, so
+# such texts are refused before.
+MOST_VALUES = 200000
+
+
+def is_small(data: list[uint8]) -> bool:
+    """Whether a text has few enough commas and opening brackets."""
+    mut count = 0
+    for byte in data:
+        if byte == 44 or byte == 91 or byte == 123:
+            count += 1
+    return count <= MOST_VALUES
+
+
+public def parse_object(data: list[uint8]) -> Result[Fields, str]:
+    """The object that a whole text stands for."""
+    if not is_small(data):
+        return Result.Err("json")
+    match own str.from_bytes(data):
+        case Result.Ok(text):
+            match own json.parse(text):
+                case Result.Ok(value):
+                    return fields_of(value, "", "json")
+                case Result.Err(_):
+                    return Result.Err("json")
+        case Result.Err(_):
+            return Result.Err("json")
+
+
+public def fields_of(
+    value: own json.Value,
+    path: str,
+    place: str,
+) -> Result[Fields, str]:
+    """An object whose fields have a path before their name in a place."""
+    match own json.into_object(value):
+        case dict[str, json.Value] as values:
+            return Result.Ok(Fields(values=values, path=path.clone()))
+        case None:
+            return Result.Err(place.clone())
+
+
+public class Fields:
+    public values: dict[str, json.Value]
+    # What stands before a field's name in a place.
+    public path: str
+
+    public def place(self, name: str) -> str:
+        return self.path + name
+
+    public def has(self, name: str) -> bool:
+        return name in self.values
+
+    public def allow_only(self, names: list[str]) -> Result[None, str]:
+        """Refuses the first field, by name, that is not in the list."""
+        for name in sorted(self.values.keys()):
+            if name not in names:
+                return Result.Err(self.place(name))
+        return Result.Ok(None)
+
+    public def take(mut self, name: str) -> Result[json.Value, str]:
+        """Takes a value out of the object."""
+        match own self.values.remove(name):
+            case Lookup.Found(value):
+                return Result.Ok(value)
+            case Lookup.Missing:
+                return Result.Err(self.place(name))
+
+    public def whole(mut self, name: str) -> Result[int64, str]:
+        value = try self.take(name)
+        match json.as_int(value):
+            case int64 as number:
+                return Result.Ok(number)
+            case None:
+                return Result.Err(self.place(name))
+
+    public def within(
+        mut self,
+        name: str,
+        low: int64,
+        high: int64,
+    ) -> Result[int64, str]:
+        """A whole number from `low` to `high`."""
+        ensures match result:
+            case Result.Ok(number): low <= number and number <= high
+            case Result.Err(_): true
+        number = try self.whole(name)
+        if number < low or number > high:
+            return Result.Err(self.place(name))
+        return Result.Ok(number)
+
+    public def within_or(
+        mut self,
+        name: str,
+        low: int64,
+        high: int64,
+        default: int64,
+    ) -> Result[int64, str]:
+        """The same for a field that may be left out."""
+        requires low <= default and default <= high
+        ensures match result:
+            case Result.Ok(number): low <= number and number <= high
+            case Result.Err(_): true
+        if not self.has(name):
+            return Result.Ok(default)
+        return self.within(name, low, high)
+
+    public def flag(mut self, name: str) -> Result[bool, str]:
+        value = try self.take(name)
+        match json.as_bool(value):
+            case bool as found:
+                return Result.Ok(found)
+            case None:
+                return Result.Err(self.place(name))
+
+    public def flag_or(mut self, name: str, default: bool) -> Result[bool, str]:
+        if not self.has(name):
+            return Result.Ok(default)
+        return self.flag(name)
+
+    public def text(mut self, name: str) -> Result[str, str]:
+        match own json.into_string(try self.take(name)):
+            case str as found:
+                return Result.Ok(found)
+            case None:
+                return Result.Err(self.place(name))
+
+    public def text_or(mut self, name: str, default: str) -> Result[str, str]:
+        if not self.has(name):
+            return Result.Ok(default.clone())
+        return self.text(name)
+
+    public def choice_or(
+        mut self,
+        name: str,
+        choices: list[str],
+        default: str,
+    ) -> Result[str, str]:
+        """One of some words."""
+        word = try self.text_or(name, default)
+        if word not in choices:
+            return Result.Err(self.place(name))
+        return Result.Ok(word)
+
+    public def path_text(mut self, name: str) -> Result[str, str]:
+        """A file name that stays inside its directory."""
+        file = try self.text(name)
+        if not is_path(file):
+            return Result.Err(self.place(name))
+        return Result.Ok(file)
+
+    public def items(mut self, name: str) -> Result[list[json.Value], str]:
+        match own json.into_array(try self.take(name)):
+            case list[json.Value] as found:
+                return Result.Ok(found)
+            case None:
+                return Result.Err(self.place(name))
+
+    public def objects(mut self, name: str) -> Result[list[Fields], str]:
+        """A list of objects. Their places are not told apart."""
+        mut found: list[Fields] = []
+        for item in own try self.items(name):
+            found.append(try fields_of(item, "", name))
+        return Result.Ok(found)
+
+    public def texts(mut self, name: str) -> Result[list[str], str]:
+        """A list of strings."""
+        mut found: list[str] = []
+        for item in own try self.items(name):
+            match own json.into_string(item):
+                case str as text:
+                    found.append(text)
+                case None:
+                    return Result.Err(self.place(name))
+        return Result.Ok(found)
+
+    public def wholes(mut self, name: str) -> Result[list[int64], str]:
+        """A list of whole numbers."""
+        mut found: list[int64] = []
+        for item in try self.items(name):
+            match json.as_int(item):
+                case int64 as number:
+                    found.append(number)
+                case None:
+                    return Result.Err(self.place(name))
+        return Result.Ok(found)
+
+
+public def is_path(file: str) -> bool:
+    """Whether a file name is not empty, not absolute and has no part `..`."""
+    if file.byte_len() == 0 or file.starts_with("/"):
+        return false
+    return ".." not in file.split("/")
+
+
+# Shorter ways to build a value.
+
+
+public def whole_value(number: int64) -> json.Value:
+    return json.Value.Int(number)
+
+
+public def text_value(text: str) -> json.Value:
+    return json.Value.String(text.clone())
+
+
+public def object_text(values: own dict[str, json.Value]) -> str:
+    """An object as JSON output."""
+    return json.dumps(json.Value.Object(values))
+
+
+public def quoted(text: str) -> str:
+    """A string as JSON output."""
+    return json.dumps(json.Value.String(text.clone()))

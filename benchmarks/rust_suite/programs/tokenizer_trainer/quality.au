@@ -1,0 +1,122 @@
+# How well a vocabulary fits a corpus: compression, whole words, coverage,
+# round trips and the entropy of the tokens, SPEC.md section 11.
+import math
+from display import ratio
+from faults import Fault
+from parallel import decode_all, encode_all
+from vocabulary import Vocabulary
+
+
+public class Report:
+    public documents: int64
+    public bad: int64
+    public bytes: int64
+    public tokens: int64
+    public words: int64
+    public whole: int64
+    public used: int64
+    public plain: int64
+    public singles: int64
+    public longest: int64
+    public roundtrip: int64
+    # 1000 times the entropy in bits per token, rounded.
+    public entropy: int64
+
+    public def compression(self) -> str:
+        return ratio(self.bytes, self.tokens, 3)
+
+    public def coverage(self) -> str:
+        return ratio(100 * self.used, self.plain, 1)
+
+    public def entropy_text(self) -> str:
+        whole = self.entropy // 1000
+        part = (self.entropy % 1000).to_string()
+        mut padding = ""
+        for _ in range(3 - len(part)):
+            padding += "0"
+        return f"{whole}.{padding}{part}"
+
+    public def summary(self) -> str:
+        head = f"quality documents={self.documents} bad={self.bad} bytes={self.bytes} tokens={self.tokens}"
+        rates = f"compression={self.compression()} words={self.words} whole={ratio(100 * self.whole, self.words, 1)} coverage={self.coverage()}"
+        rest = f"singles={self.singles} longest={self.longest} roundtrip={self.roundtrip} entropy={self.entropy_text()}"
+        return f"{head} {rates} {rest}"
+
+
+public def entropy_thousandths(counts: list[int64], total: int64) -> int64:
+    """`floor(1000 * H + 0.5)` for H = log2(T) - S / T, S summed by id."""
+    ensures result >= 0
+    if total <= 0:
+        return 0
+    mut sum = 0.0
+    for count in counts:
+        if count > 0:
+            value = count as float64
+            sum += value * math.log2(value)
+    whole = total as float64
+    bits = math.log2(whole) - sum / whole
+    scaled = math.floor(1000.0 * bits + 0.5)
+    if scaled < 0:
+        return 0
+    return scaled
+
+
+public def measure_quality(
+    vocabulary: Vocabulary,
+    texts: list[list[uint8]],
+    bad: int64,
+    tasks: int64,
+) -> Result[Report, Fault]:
+    requires 1 <= tasks and tasks <= 64
+    encoded = try encode_all(vocabulary, texts, tasks)
+    decoded = try decode_all(vocabulary, encoded.documents, tasks, false)
+    size = vocabulary.size()
+    mut counts: list[int64] = []
+    for _ in range(size):
+        counts.append(0)
+    mut tokens = 0
+    mut singles = 0
+    mut longest = 0
+    for ids in encoded.documents:
+        invariant tokens >= 0
+        for id in ids:
+            invariant tokens >= 0
+            if 0 <= id and id < size:
+                counts[id] += 1
+                tokens += 1
+                if not vocabulary.is_special(id):
+                    length = len(vocabulary.tokens[id])
+                    if length == 1:
+                        singles += 1
+                    if length > longest:
+                        longest = length
+    mut used = 0
+    mut plain = 0
+    for id in range(size):
+        invariant used >= 0 and plain >= 0
+        if not vocabulary.is_special(id):
+            plain += 1
+            if counts[id] > 0:
+                used += 1
+    mut bytes = 0
+    mut roundtrip = 0
+    for i in range(len(texts)):
+        invariant bytes >= 0
+        bytes += len(texts[i])
+        if i < len(decoded) and decoded[i] == texts[i]:
+            roundtrip += 1
+    report = Report(
+        documents=len(texts),
+        bad=bad,
+        bytes=bytes,
+        tokens=tokens,
+        words=encoded.words,
+        whole=encoded.whole,
+        used=used,
+        plain=plain,
+        singles=singles,
+        longest=longest,
+        roundtrip=roundtrip,
+        entropy=entropy_thousandths(counts, tokens),
+    )
+    return Result.Ok(report)

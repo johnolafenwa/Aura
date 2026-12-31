@@ -1,0 +1,42 @@
+# Shards of JSON lines, SPEC.md section 4.
+from json_input import Fields
+from json_input import parse_object
+from samples import Content
+from samples import Entry
+
+
+public def split_lines(data: list[uint8]) -> list[list[uint8]]:
+    """The lines of a file. The last one may lack its line end."""
+    mut lines: list[list[uint8]] = []
+    mut start = 0
+    for i in range(len(data)):
+        invariant 0 <= start and start <= i
+        if data[i] == 10:
+            lines.append(data[start:i])
+            start = i + 1
+    if start < len(data):
+        lines.append(data[start:len(data)])
+    return lines
+
+
+public def read_lines(data: list[uint8]) -> Result[list[Entry], str]:
+    """The samples of a shard, or the way in which it is damaged."""
+    mut entries: list[Entry] = []
+    for line in split_lines(data):
+        match own read_line(line, len(entries)):
+            case Result.Ok(entry):
+                entries.append(entry)
+            case Result.Err(_):
+                return Result.Err("format")
+    return Result.Ok(entries)
+
+
+def read_line(line: list[uint8], number: int64) -> Result[Entry, str]:
+    mut fields: Fields = try parse_object(line)
+    has_prompt = fields.has("prompt")
+    prompt = try fields.text_or("prompt", "")
+    text = try fields.text("text")
+    key = try fields.text_or("id", f"{number}")
+    return Result.Ok(
+        Entry(key=key, has_prompt=has_prompt, content=Content.Text(prompt, text))
+    )

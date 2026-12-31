@@ -1,0 +1,102 @@
+# One TCP connection that carries frames, for servers and clients.
+import io
+import net
+import sync
+import time
+from faults import Fault
+from frames import ERROR
+from frames import Frame
+from frames import Inbox
+from frames import frame_bytes
+from frames import new_inbox
+from requests import error_text
+
+READ_SIZE: int32 = 262144
+# How often a waiting server looks whether it should stop.
+TICK = 50ms
+# How many ticks a silent client may take, 60 seconds.
+SILENT_TICKS = 1200
+WRITE_LIMIT = 30s
+LAST_WORDS = 1s
+
+
+public enum Arrival:
+    """What came over a connection."""
+    Whole(frame: Frame)
+    # Bytes that are not a frame.
+    Broken(fault: Fault)
+    # The other side has left or is silent for too long.
+    Gone
+
+
+public class Link:
+    stream: net.TcpStream
+    inbox: Inbox
+    # Set once the program wants to stop.
+    stop: sync.AtomicBool
+
+    public def receive(mut self) -> Arrival:
+        """Waits for the next frame, until the program stops."""
+        mut silent = 0
+        while silent < SILENT_TICKS and not self.stop.load():
+            match own self.inbox.next():
+                case Result.Ok(found):
+                    match own found:
+                        case Frame as frame:
+                            return Arrival.Whole(frame)
+                        case None:
+                            pass
+                case Result.Err(fault):
+                    return Arrival.Broken(fault)
+            match own self.stream.read_bytes(READ_SIZE, timeout=TICK):
+                case Result.Ok(more):
+                    match own more:
+                        case list[uint8] as data:
+                            self.inbox.add(data)
+                            silent = 0
+                        case None:
+                            return Arrival.Gone
+                case Result.Err(error):
+                    if not is_timeout(error):
+                        return Arrival.Gone
+                    silent += 1
+        return Arrival.Gone
+
+    public def send(mut self, kind: int64, payload: list[uint8]) -> bool:
+        """Sends a frame. Tells whether the other side took it."""
+        return self.send_bytes(frame_bytes(kind, payload))
+
+    public def send_bytes(mut self, data: list[uint8]) -> bool:
+        return self.stream.write_bytes(data, timeout=WRITE_LIMIT).is_ok()
+
+    public def refuse(mut self, fault: Fault, is_fatal: bool) -> bool:
+        """Sends an `error`."""
+        return self.send(ERROR, error_text(fault, is_fatal).to_bytes())
+
+    public def finish(mut self):
+        """Ends this half of the connection and waits until the other side has
+        read everything and closed its own. Closing at once could make it lose
+        the last frame."""
+        if self.stream.shutdown_write().is_err():
+            return
+        started = time.monotonic()
+        while time.monotonic() - started < LAST_WORDS:
+            match self.stream.read_bytes(READ_SIZE, timeout=LAST_WORDS):
+                case Result.Ok(more):
+                    if more is None:
+                        return
+                case Result.Err(_):
+                    return
+
+    public def close(mut self):
+        self.stream.close()
+
+
+def is_timeout(error: io.Error) -> bool:
+    return match error:
+        case io.Error.TimedOut: true
+        case _: false
+
+
+public def new_link(stream: own net.TcpStream, stop: sync.AtomicBool) -> Link:
+    return Link(stream=stream, inbox=new_inbox(), stop=stop)

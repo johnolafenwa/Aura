@@ -1,0 +1,305 @@
+# Reads the small part of TOML that configurations use, SPEC.md section 3.
+from faults import Fault
+from faults import fault
+
+
+public enum Setting:
+    """A value of a configuration. Numbers keep the text they came from."""
+    Flag(value: bool)
+    Text(value: str)
+    Whole(value: int64, text: str)
+    Real(value: float64, text: str)
+    Texts(values: list[str])
+
+
+public class Entry:
+    public key: str
+    public value: Setting
+
+
+public class Section:
+    public name: str
+    public entries: list[Entry]
+
+    def has(self, key: str) -> bool:
+        for entry in self.entries:
+            if entry.key == key:
+                return true
+        return false
+
+
+def is_blank(byte: uint8) -> bool:
+    return byte == 32 or byte == 9
+
+
+def is_digit(byte: uint8) -> bool:
+    ensures result == (byte >= 48 and byte <= 57)
+    return byte >= 48 and byte <= 57
+
+
+def is_name_byte(byte: uint8) -> bool:
+    return (byte >= 97 and byte <= 122) or is_digit(byte) or byte == 95
+
+
+class Scanner:
+    """Goes through the bytes of one line. A method that finds something else
+    than it wants returns None."""
+    data: list[uint8]
+    at: int64
+    invariant 0 <= self.at and self.at <= len(self.data)
+
+    public def peek(self) -> uint8:
+        """The next byte, or 0 at the end. A line has no zero bytes that would
+        be right anywhere."""
+        if self.at < len(self.data):
+            return self.data[self.at]
+        return 0
+
+    public def advance(mut self):
+        """Goes past the next byte, if there is one."""
+        if self.at < len(self.data):
+            self.at += 1
+
+    public def skip_blanks(mut self):
+        """Skips blanks, and a comment with what follows it."""
+        while self.at < len(self.data) and is_blank(self.data[self.at]):
+            invariant 0 <= self.at and self.at <= len(self.data)
+            decreases len(self.data) - self.at
+            self.at += 1
+        if self.at < len(self.data) and self.data[self.at] == 35:
+            self.at = len(self.data)
+
+    public def is_done(mut self) -> bool:
+        """Whether only blanks and a comment are left."""
+        self.skip_blanks()
+        return self.at == len(self.data)
+
+    public def take(mut self, byte: uint8) -> bool:
+        """Takes this byte, after blanks."""
+        self.skip_blanks()
+        if self.at < len(self.data) and self.data[self.at] == byte:
+            self.at += 1
+            return true
+        return false
+
+    public def name(mut self) -> str | None:
+        self.skip_blanks()
+        start = self.at
+        while self.at < len(self.data) and is_name_byte(self.data[self.at]):
+            invariant start <= self.at and self.at <= len(self.data)
+            decreases len(self.data) - self.at
+            self.at += 1
+        if self.at == start:
+            return None
+        return text_of(self.data[start:self.at])
+
+    public def quoted(mut self) -> str | None:
+        """A string, whose first quote is the next byte."""
+        mut found: list[uint8] = []
+        self.advance()
+        while self.at < len(self.data):
+            invariant 0 <= self.at and self.at <= len(self.data)
+            decreases len(self.data) - self.at
+            byte = self.data[self.at]
+            self.at += 1
+            if byte == 34:
+                return text_of(found)
+            if byte < 32 and byte != 9:
+                return None
+            if byte != 92:
+                found.append(byte)
+                continue
+            if self.at == len(self.data):
+                return None
+            escape = self.data[self.at]
+            self.at += 1
+            match escape:
+                case 34:
+                    found.append(34)
+                case 92:
+                    found.append(92)
+                case 110:
+                    found.append(10)
+                case 116:
+                    found.append(9)
+                case _:
+                    return None
+        return None
+
+    public def digits(mut self, text: mut list[uint8]) -> bool:
+        """Copies digits without the `_` between them."""
+        start = self.at
+        while self.at < len(self.data):
+            invariant start <= self.at and self.at <= len(self.data)
+            decreases len(self.data) - self.at
+            byte = self.data[self.at]
+            if is_digit(byte):
+                text.append(byte)
+            elif byte != 95 or not self.is_between_digits():
+                break
+            self.at += 1
+        return self.at > start
+
+    def is_between_digits(self) -> bool:
+        requires 0 <= self.at and self.at < len(self.data)
+        if self.at == 0 or self.at + 1 >= len(self.data):
+            return false
+        return is_digit(self.data[self.at - 1]) and is_digit(self.data[self.at + 1])
+
+    public def number(mut self) -> Setting | None:
+        mut text: list[uint8] = []
+        if self.peek() == 45:
+            text.append(45)
+        if self.peek() == 45 or self.peek() == 43:
+            self.advance()
+        if not self.digits(text):
+            return None
+        mut is_whole = true
+        if self.peek() == 46:
+            is_whole = false
+            text.append(46)
+            self.advance()
+            if not self.digits(text):
+                return None
+        if self.peek() == 69 or self.peek() == 101:
+            is_whole = false
+            text.append(self.peek())
+            self.advance()
+            if self.peek() == 45 or self.peek() == 43:
+                text.append(self.peek())
+                self.advance()
+            if not self.digits(text):
+                return None
+        return number_setting(text_of(text), is_whole)
+
+    public def texts(mut self) -> Setting | None:
+        """A list of strings, whose bracket is the next byte."""
+        mut found: list[str] = []
+        self.advance()
+        while not self.take(93):
+            invariant 0 <= self.at and self.at <= len(self.data)
+            self.skip_blanks()
+            if self.peek() != 34:
+                return None
+            match own self.quoted():
+                case str as text:
+                    found.append(text)
+                case None:
+                    return None
+            if not self.take(44):
+                if self.take(93):
+                    break
+                return None
+        return Setting.Texts(found)
+
+    public def value(mut self) -> Setting | None:
+        self.skip_blanks()
+        first = self.peek()
+        if first == 34:
+            match own self.quoted():
+                case str as text:
+                    return Setting.Text(text)
+                case None:
+                    return None
+        if first == 91:
+            return self.texts()
+        if first == 45 or first == 43 or is_digit(first):
+            return self.number()
+        match self.name():
+            case str as word:
+                if word == "true":
+                    return Setting.Flag(true)
+                if word == "false":
+                    return Setting.Flag(false)
+                return None
+            case None:
+                return None
+
+
+def text_of(data: list[uint8]) -> str:
+    """Bytes of a text that was cut between characters."""
+    match own str.from_bytes(data):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            return ""
+
+
+def number_setting(text: str, is_whole: bool) -> Setting | None:
+    if is_whole:
+        match parse_int64(text):
+            case Result.Ok(value):
+                return Setting.Whole(value, text.clone())
+            case Result.Err(_):
+                return None
+    match parse_float64(text):
+        case Result.Ok(value):
+            # Parsing gives infinity for a number that is too large.
+            if value - value != 0.0:
+                return None
+            return Setting.Real(value, text.clone())
+        case Result.Err(_):
+            return None
+
+
+def syntax(line: int64) -> Fault:
+    return fault("syntax", f"line {line}")
+
+
+def duplicate(line: int64) -> Fault:
+    return fault("duplicate", f"line {line}")
+
+
+public def read_sections(data: list[uint8]) -> Result[list[Section], Fault]:
+    """The sections of a file in their order."""
+    match own str.from_bytes(data):
+        case Result.Ok(text):
+            mut sections: list[Section] = []
+            mut line = 0
+            for raw in text.split("\n"):
+                line += 1
+                mut content = raw.to_bytes()
+                if len(content) > 0 and content[-1] == 13:
+                    _ = content.pop()
+                try read_line(content, line, sections)
+            return Result.Ok(sections)
+        case Result.Err(_):
+            return Result.Err(syntax(0))
+
+
+def read_line(
+    data: own list[uint8],
+    line: int64,
+    sections: mut list[Section],
+) -> Result[None, Fault]:
+    mut scanner = Scanner(data=data, at=0)
+    if scanner.is_done():
+        return Result.Ok(None)
+    if scanner.take(91):
+        match own scanner.name():
+            case str as name:
+                if not scanner.take(93) or not scanner.is_done():
+                    return Result.Err(syntax(line))
+                for section in sections:
+                    if section.name == name:
+                        return Result.Err(duplicate(line))
+                sections.append(Section(name=name, entries=[]))
+                return Result.Ok(None)
+            case None:
+                return Result.Err(syntax(line))
+    match own scanner.name():
+        case str as key:
+            if not scanner.take(61) or len(sections) == 0:
+                return Result.Err(syntax(line))
+            match own scanner.value():
+                case Setting as value:
+                    if not scanner.is_done():
+                        return Result.Err(syntax(line))
+                    if sections[-1].has(key):
+                        return Result.Err(duplicate(line))
+                    sections[-1].entries.append(Entry(key=key, value=value))
+                    return Result.Ok(None)
+                case None:
+                    return Result.Err(syntax(line))
+        case None:
+            return Result.Err(syntax(line))

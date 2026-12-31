@@ -1,0 +1,43 @@
+# Pre-tokens (SPEC.md section 6), encoding and decoding (section 10).
+write corpus.jsonl "{\"text\": \"the cat sat on the mat. the cat's hat!\\n\\nthe end  of it 2024 2025\"}\n{\"text\": \"they're we'll I've don't it'd I'm 'S ''s\"}\n{\"text\": \"Grüße aus Köln, naïve café 東京 😀\"}"
+train corpus.jsonl tok.json vocab=330 special=<|endoftext|>,<|pad|> min_frequency=1
+load tok.json
+encode ""
+encode " "
+encode "  "
+encode "a  b"
+encode "x \n\n y"
+encode "end  \n"
+encode "\n\n\n"
+encode "the cat's hat"
+encode "they're we'll I've don't it'd I'm 'S ''s 'x"
+encode "'re're'll"
+encode "2024 2025 20242025 x2024"
+encode "a1b2 ... ,, !?"
+encode " !x ?"
+encode "café 東京😀 naïve"
+encode "\x00\x01\t\r\x7f"
+encode "<|endoftext|>"
+encode "the<|endoftext|><|pad|>cat<|endoftext"
+encode "<<|pad|>> <|endoftext|>the"
+encode "\xff"
+decode
+decode 0 1
+decode 0 1 skip_special=yes
+decode 0 1 skip_special=no
+decode 106 103 104
+decode 197
+decode 197 189
+decode 228 157
+decode 228 157 177
+decode 192 177
+decode 239 189 189
+decode 239 162 162
+decode 241 130 130 130
+decode 246 130 130 130
+decode 34 36 11 12 104
+decode 330
+decode 329
+decode 1 4294967295
+decode 99999999999
+encode "the end of the mat"

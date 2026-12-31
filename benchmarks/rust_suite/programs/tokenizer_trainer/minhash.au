@@ -1,0 +1,169 @@
+# Finds near duplicates by MinHash signatures over shingles of five words,
+# with bands of four slots to find candidates, SPEC.md section 5.
+from hashing import fnv_of
+
+public SLOTS: int64 = 32
+public BAND: int64 = 4
+public BANDS: int64 = 8
+public SHINGLE: int64 = 5
+
+GOLDEN: uint64 = 0x9e3779b97f4a7c15
+MIX_A: uint64 = 0xbf58476d1ce4e5b9
+MIX_B: uint64 = 0x94d049bb133111eb
+
+
+public def mix(value: uint64) -> uint64:
+    mut z = value
+    z = (z ^ (z >> 30)).wrapping_mul(MIX_A)
+    z = (z ^ (z >> 27)).wrapping_mul(MIX_B)
+    return z ^ (z >> 31)
+
+
+public def words_of(points: list[int64]) -> list[list[uint8]]:
+    """The parts between spaces and LFs that are not empty. Every code point
+    here is ASCII or a whole character, so bytes are rebuilt from them."""
+    mut words: list[list[uint8]] = []
+    mut current: list[int64] = []
+    for point in points:
+        if point == 32 or point == 10:
+            if len(current) > 0:
+                words.append(utf8_of(current))
+                current = []
+        else:
+            current.append(point)
+    if len(current) > 0:
+        words.append(utf8_of(current))
+    return words
+
+
+def utf8_of(points: list[int64]) -> list[uint8]:
+    mut out: list[uint8] = []
+    for point in points:
+        if point < 0x80:
+            out.append(point as uint8)
+        elif point < 0x800:
+            out.append((0xC0 | (point >> 6)) as uint8)
+            out.append((0x80 | (point & 0x3F)) as uint8)
+        elif point < 0x10000:
+            out.append((0xE0 | (point >> 12)) as uint8)
+            out.append((0x80 | ((point >> 6) & 0x3F)) as uint8)
+            out.append((0x80 | (point & 0x3F)) as uint8)
+        else:
+            out.append((0xF0 | ((point >> 18) & 0x07)) as uint8)
+            out.append((0x80 | ((point >> 12) & 0x3F)) as uint8)
+            out.append((0x80 | ((point >> 6) & 0x3F)) as uint8)
+            out.append((0x80 | (point & 0x3F)) as uint8)
+    return out
+
+
+public def shingle_hashes(words: list[list[uint8]]) -> list[uint64]:
+    """The FNV of each shingle: five words in a row joined by spaces, or all
+    of them when there are fewer."""
+    ensures len(result) <= len(words)
+    mut hashes: list[uint64] = []
+    count = len(words)
+    if count == 0:
+        return hashes
+    mut width = SHINGLE
+    if count < SHINGLE:
+        width = count
+    for start in range(count - width + 1):
+        invariant len(hashes) == start
+        mut shingle: list[uint8] = []
+        for i in range(start, start + width):
+            if i > start:
+                shingle.append(32)
+            shingle.extend(words[i].copy())
+        hashes.append(fnv_of(shingle))
+    return hashes
+
+
+public def signature(hashes: list[uint64]) -> list[uint64]:
+    """The least of each slot's hash over the shingles; empty without any."""
+    ensures len(result) == 0 or len(result) == SLOTS
+    mut slots: list[uint64] = []
+    if len(hashes) == 0:
+        return slots
+    for j in range(SLOTS):
+        invariant len(slots) == j
+        step = GOLDEN.wrapping_mul((j + 1) as uint64)
+        mut least: uint64 = 0xffffffffffffffff
+        for hash in hashes:
+            value = mix(hash.wrapping_add(step))
+            if value < least:
+                least = value
+        slots.append(least)
+    return slots
+
+
+public def band_key(slots: list[uint64], band: int64) -> uint64:
+    """A hash of one band's slots and its number, to find candidates fast.
+    Candidates are compared slot by slot afterwards."""
+    requires 0 <= band and band < BANDS
+    requires len(slots) == SLOTS
+    mut key = mix((band as uint64).wrapping_add(GOLDEN))
+    for j in range(band * BAND, band * BAND + BAND):
+        key = mix(key ^ slots[j])
+    return key
+
+
+public def equal_slots(a: list[uint64], b: list[uint64]) -> int64:
+    ensures result >= 0
+    mut equal = 0
+    for j in range(SLOTS):
+        invariant equal >= 0
+        if j < len(a) and j < len(b) and a[j] == b[j]:
+            equal += 1
+    return equal
+
+
+public def band_equal(a: list[uint64], b: list[uint64], band: int64) -> bool:
+    for j in range(band * BAND, band * BAND + BAND):
+        if j < 0 or j >= len(a) or j >= len(b) or a[j] != b[j]:
+            return false
+    return true
+
+
+public class NearIndex:
+    """The signatures of the kept documents, found by their bands."""
+    public signatures: list[list[uint64]]
+    public buckets: dict[uint64, list[int64]]
+    public threshold: int64
+
+    public def is_near(self, slots: list[uint64]) -> bool:
+        """Whether a kept document shares a band and enough slots."""
+        if len(slots) != SLOTS:
+            return false
+        for band in range(BANDS):
+            key = band_key(slots, band)
+            match self.buckets.lookup(key):
+                case Lookup.Found(members):
+                    for member in members:
+                        if member < 0 or member >= len(self.signatures):
+                            continue
+                        other = self.signatures[member].copy()
+                        if band_equal(slots, other, band) and 100 * equal_slots(
+                            slots,
+                            other,
+                        ) >= self.threshold * SLOTS:
+                            return true
+                case Lookup.Missing:
+                    pass
+        return false
+
+    public def add(mut self, slots: list[uint64]):
+        if len(slots) != SLOTS:
+            return
+        member = len(self.signatures)
+        self.signatures.append(slots.copy())
+        for band in range(BANDS):
+            key = band_key(slots, band)
+            match mut self.buckets.lookup(key):
+                case Lookup.Found(members):
+                    members.append(member)
+                case Lookup.Missing:
+                    self.buckets[key] = [member]
+
+
+public def new_near_index(threshold: int64) -> NearIndex:
+    return NearIndex(signatures=[], buckets={}, threshold=threshold)

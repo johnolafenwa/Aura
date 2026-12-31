@@ -1,0 +1,119 @@
+# AdamW with groups that decay and groups that don't, and the limit on the size of the
+# gradients, SPEC.md section 8.
+import math
+from model import Model
+from run_config import OptimizerConfig
+
+
+public def is_decayed(name: str, undecayed: list[str]) -> bool:
+    """Whether a parameter shrinks a little with each step."""
+    for part in undecayed:
+        if name.contains(part):
+            return false
+    return true
+
+
+public def size_of(gradients: list[Array[float32]]) -> float64:
+    """The length of all gradients as one vector."""
+    mut total = 0.0
+    for gradient in gradients:
+        wide = gradient as Array[float64]
+        total += (wide * wide).fast_sum()
+    return math.sqrt(total)
+
+
+public def scaled(
+    gradients: list[Array[float32]],
+    factor: float64,
+) -> list[Array[float32]]:
+    ensures len(result) == len(gradients)
+    mut found: list[Array[float32]] = []
+    for i in range(len(gradients)):
+        invariant len(found) == i
+        found.append(gradients[i] * (factor as float32))
+    return found
+
+
+public def add_all(totals: mut list[Array[float32]], more: list[Array[float32]]):
+    """Adds each Array to the one in the same place."""
+    requires len(more) >= len(totals)
+    for i in range(len(totals)):
+        total = totals[i] + more[i]
+        totals[i] = total
+
+
+def is_all_finite(values: Array[float32]) -> bool:
+    # A number that is not finite makes the difference NaN.
+    rest = (values - values).fast_sum()
+    return rest == 0.0
+
+
+public class Optimizer:
+    config: OptimizerConfig
+    # Whether each parameter decays.
+    decays: list[bool]
+    # The running means of the gradients and of their squares.
+    public means: list[Array[float32]]
+    public squares: list[Array[float32]]
+
+    public def update(
+        mut self,
+        weights: mut list[Array[float32]],
+        gradients: list[Array[float32]],
+        rate: float64,
+        step: int64,
+    ) -> bool:
+        """Changes all weights. Returns whether every number is still finite."""
+        requires len(gradients) >= len(weights)
+        steps = step.to_float()
+        mean_part = 1.0 - math.pow(self.config.beta1, steps)
+        square_part = 1.0 - math.pow(self.config.beta2, steps)
+        mut is_good = true
+        for i in range(len(weights)):
+            view gradient = gradients[i]
+            mean = blend(self.means[i], gradient, self.config.beta1)
+            square = blend(self.squares[i], gradient * gradient, self.config.beta2)
+            spread = ((square as Array[float64]) / square_part).sqrt()
+            step_size = (mean as Array[float64]) / (spread + self.config.epsilon)
+            change = (step_size * (rate / mean_part)) as Array[float32]
+            decay = self.config.decay if self.decays[i] else 0.0
+            weight = weights[i] * ((1.0 - rate * decay) as float32) - change
+            if not (is_all_finite(weight) and is_all_finite(square)):
+                is_good = false
+            weights[i] = weight
+            self.means[i] = mean
+            self.squares[i] = square
+        return is_good
+
+
+def blend(old: Array[float32], new: Array[float32], share: float64) -> Array[float32]:
+    """Moves a running mean towards new numbers."""
+    return old * (share as float32) + new * ((1.0 - share) as float32)
+
+
+public def new_optimizer(model: Model, config: OptimizerConfig) -> Optimizer:
+    mut decays: list[bool] = []
+    mut means: list[Array[float32]] = []
+    mut squares: list[Array[float32]] = []
+    for spec in model.specs:
+        decays.append(is_decayed(spec.name, config.undecayed))
+        means.append(Array[float32].zeros(spec.shape))
+        squares.append(Array[float32].zeros(spec.shape))
+    return Optimizer(
+        config=copied(config),
+        decays=decays,
+        means=means,
+        squares=squares,
+    )
+
+
+def copied(config: OptimizerConfig) -> OptimizerConfig:
+    return OptimizerConfig(
+        rate=config.rate,
+        beta1=config.beta1,
+        beta2=config.beta2,
+        epsilon=config.epsilon,
+        decay=config.decay,
+        clip=config.clip,
+        undecayed=config.undecayed.copy(),
+    )

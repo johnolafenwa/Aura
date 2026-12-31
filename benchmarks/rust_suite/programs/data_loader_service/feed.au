@@ -1,0 +1,136 @@
+# The batches of a rank in order. Each lane works in a task of its own and puts
+# batches into a queue that holds a few, so a lane that is ahead waits. The
+# lanes' turns make the order, never the time, SPEC.md section 8.
+from faults import Fault
+from lane import Lane
+from lane import lane_from
+from lane import new_lane
+from ordering import turn_after
+from payloads import Body
+from payloads import batch_payload
+from plan import Plan
+from states import LaneState
+from states import Position
+
+
+enum Made:
+    """What a lane puts into its queue. After an end or a fault it stops."""
+    Batch(body: Body, state: LaneState)
+    End
+    Failed(fault: Fault)
+
+
+def run_lane(plan: own Plan, number: int64, state: LaneState, queue: Queue[Made]):
+    """Makes the batches of a lane from a state on."""
+    match own lane_from(plan, number, state):
+        case Result.Ok(lane):
+            work(lane, queue)
+        case Result.Err(fault):
+            _ = queue.put(Made.Failed(fault))
+
+
+def work(start: own Lane, queue: Queue[Made]):
+    """Makes batches until there are no more, or nobody wants them."""
+    mut lane = start
+    while true:
+        match own lane.next():
+            case Result.Ok(found):
+                match own found:
+                    case Body as body:
+                        if queue.put(Made.Batch(body, lane.saved())).is_err():
+                            return
+                    case None:
+                        _ = queue.put(Made.End)
+                        return
+            case Result.Err(fault):
+                _ = queue.put(Made.Failed(fault))
+                return
+
+
+public enum Next:
+    """What a feed gives when it is asked for a batch."""
+    Batch(payload: list[uint8], worker: int64, state: LaneState)
+    End
+    Failed(fault: Fault)
+
+
+public class Feed:
+    queues: list[Queue[Made]]
+    ended: list[bool]
+    # The fault of the lane whose turn it is, once it has one.
+    fault: Fault | None
+    sequence: int64
+    # The number of the next batch, and the worker who should make it.
+    public number: int64
+    public turn: int64
+
+    public def next(mut self) -> Next:
+        """The next batch of the rank."""
+        workers = len(self.queues)
+        mut turn = self.turn
+        for _ in range(workers):
+            if not self.ended[turn]:
+                match own self.take(turn):
+                    case Made.Batch(body, state):
+                        payload = batch_payload(self.number, turn, self.sequence, body)
+                        self.number += 1
+                        self.turn = turn_after(turn, workers)
+                        return Next.Batch(payload, turn, state)
+                    case Made.End:
+                        self.ended[turn] = true
+                    case Made.Failed(fault):
+                        self.fault = fault.copied()
+                        return Next.Failed(fault)
+            turn = turn_after(turn, workers)
+        return Next.End
+
+    def take(self, worker: int64) -> Made:
+        """Waits for what a lane made. A lane that failed gives its fault again."""
+        match self.fault:
+            case Fault as fault:
+                return Made.Failed(fault.copied())
+            case None:
+                pass
+        match own self.queues[worker].get():
+            case QueueReceive.Item(made):
+                return made
+            case _:
+                return Made.End
+
+    public def close(self):
+        """Stops the lanes. Batches that nobody took are lost."""
+        for queue in self.queues:
+            queue.close()
+
+
+public def start_feed(
+    group: mut TaskGroup,
+    plan: Plan,
+    rank: int64,
+    start: Position,
+) -> Feed:
+    """Starts the lanes of a rank at a position."""
+    settings = plan.settings.copied()
+    mut queues: list[Queue[Made]] = []
+    for worker, state in enumerate(start.lanes):
+        queue = Queue[Made](capacity=settings.prefetch as int32)
+        number = rank * settings.workers + worker
+        group.start_soon(run_lane, plan.copied(), number, state.copied(), queue)
+        queues.append(queue)
+    return Feed(
+        queues=queues,
+        ended=[false] * len(start.lanes),
+        fault=None,
+        sequence=settings.sequence,
+        number=start.batch,
+        turn=start.turn,
+    )
+
+
+public def first_position(plan: Plan, rank: int64) -> Position:
+    """The position of a rank before its first batch."""
+    mut lanes: list[LaneState] = []
+    for worker in range(plan.settings.workers):
+        lane: Lane = new_lane(plan.copied(), rank * plan.settings.workers + worker)
+        lanes.append(lane.saved())
+    return Position(batch=0, turn=0, lanes=lanes)

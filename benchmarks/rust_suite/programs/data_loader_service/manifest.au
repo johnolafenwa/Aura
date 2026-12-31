@@ -1,0 +1,183 @@
+# Manifests: what a dataset is and which shards it has, SPEC.md section 5.
+import fs
+import json
+from binary import crc_text
+from faults import Fault
+from faults import new_fault
+from faults import shard_fault
+from files import folder_of
+from files import join_path
+from files import object_in
+from json_input import Fields
+from json_input import fields_of
+from json_input import object_text
+from json_input import text_value
+from json_input import whole_value
+from json_lines import read_lines
+from samples import Entry
+from tar_samples import read_tar
+
+FORMAT = "shards-1"
+LARGEST = 1099511627776
+
+
+public class Shard:
+    """What a manifest says about one file."""
+    public file: str
+    public bytes: int64
+    public crc: str
+    public samples: int64
+
+    public def copied(self) -> Shard:
+        return Shard(
+            file=self.file.clone(),
+            bytes=self.bytes,
+            crc=self.crc.clone(),
+            samples=self.samples,
+        )
+
+
+public class Manifest:
+    public name: str
+    public is_tar: bool
+    public shards: list[Shard]
+    # The directory that the files of the shards are in.
+    folder: str
+
+    public def kind(self) -> str:
+        return "tar" if self.is_tar else "jsonl"
+
+    public def total(self) -> int64:
+        """The samples of all shards."""
+        mut total = 0
+        for shard in self.shards:
+            total += shard.samples
+        return total
+
+    public def fault(self, index: int64, reason: str) -> Fault:
+        return shard_fault(self.shards[index].file, reason)
+
+    public def open(self, index: int64, limit: int64) -> Result[list[Entry], str]:
+        """Reads a shard and checks it, or gives the way in which it is damaged.
+        Its tokens must be below a limit."""
+        view shard = self.shards[index]
+        match own fs.read_bytes(join_path(self.folder, shard.file)):
+            case Result.Ok(data):
+                if len(data) != shard.bytes:
+                    return Result.Err("size")
+                if crc_text(data) != shard.crc:
+                    return Result.Err("checksum")
+                entries = try read_entries(self.is_tar, data, limit)
+                if len(entries) != shard.samples:
+                    return Result.Err("samples")
+                return Result.Ok(entries)
+            case Result.Err(_):
+                return Result.Err("missing")
+
+    public def copied(self) -> Manifest:
+        return Manifest(
+            name=self.name.clone(),
+            is_tar=self.is_tar,
+            shards=[shard.copied() for shard in self.shards],
+            folder=self.folder.clone(),
+        )
+
+
+public def read_entries(
+    is_tar: bool,
+    data: list[uint8],
+    limit: int64,
+) -> Result[list[Entry], str]:
+    """The samples of a shard's bytes."""
+    if is_tar:
+        return read_tar(data, limit)
+    return read_lines(data)
+
+
+public def read_manifest(
+    folder: str,
+    name: str,
+    data: list[uint8],
+) -> Result[Manifest, Fault]:
+    """Reads the manifest that a file in a folder holds."""
+    mut fields: Fields = try object_in(data, name)
+    match own check_manifest(fields, folder_of(join_path(folder, name))):
+        case Result.Ok(manifest):
+            return Result.Ok(manifest)
+        case Result.Err(place):
+            return Result.Err(new_fault("manifest", f"{name}: {place}"))
+
+
+def check_manifest(fields: mut Fields, folder: own str) -> Result[Manifest, str]:
+    """Makes a manifest, or gives the place of the first wrong field."""
+    if try fields.text("format") != FORMAT:
+        return Result.Err("format")
+    name = try fields.text("name")
+    if name.byte_len() == 0:
+        return Result.Err("name")
+    kind = try fields.text("kind")
+    if kind != "jsonl" and kind != "tar":
+        return Result.Err("kind")
+    mut shards: list[Shard] = []
+    mut names: set[str] = {}
+    for item in own try fields.items("shards"):
+        place = f"shards[{shards.len()}]"
+        shard = try read_shard(item, place, names)
+        names.add(shard.file.clone())
+        shards.append(shard)
+    if shards.is_empty():
+        return Result.Err("shards")
+    manifest = Manifest(name=name, is_tar=kind == "tar", shards=shards, folder=folder)
+    if try fields.whole("samples") != manifest.total():
+        return Result.Err("samples")
+    return Result.Ok(manifest)
+
+
+def read_shard(
+    value: own json.Value,
+    place: str,
+    names: set[str],
+) -> Result[Shard, str]:
+    """Reads what a manifest says about a file that is not in it yet."""
+    mut fields: Fields = try fields_of(value, place + ".", place)
+    file = try fields.path_text("file")
+    if file in names:
+        return Result.Err(fields.place("file"))
+    size = try fields.within("bytes", 0, LARGEST)
+    crc = try fields.text("crc32")
+    if not is_crc(crc):
+        return Result.Err(fields.place("crc32"))
+    samples = try fields.within("samples", 0, LARGEST)
+    return Result.Ok(Shard(file=file, bytes=size, crc=crc, samples=samples))
+
+
+def is_crc(text: str) -> bool:
+    """Whether a text is 8 lowercase hexadecimal digits."""
+    data = text.to_bytes()
+    for byte in data:
+        if not (byte >= 48 and byte <= 57 or byte >= 97 and byte <= 102):
+            return false
+    return len(data) == 8
+
+
+public def manifest_text(name: str, kind: str, shards: list[Shard]) -> str:
+    """The text of a manifest file."""
+    mut total = 0
+    mut items: list[json.Value] = []
+    for shard in shards:
+        total += shard.samples
+        item: dict[str, json.Value] = {
+            "file": text_value(shard.file),
+            "bytes": whole_value(shard.bytes),
+            "crc32": text_value(shard.crc),
+            "samples": whole_value(shard.samples),
+        }
+        items.append(json.Value.Object(item))
+    values: dict[str, json.Value] = {
+        "format": text_value(FORMAT),
+        "name": text_value(name),
+        "kind": text_value(kind),
+        "samples": whole_value(total),
+        "shards": json.Value.Array(items),
+    }
+    return object_text(values) + "\n"

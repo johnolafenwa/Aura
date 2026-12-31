@@ -1,0 +1,104 @@
+# Encodes and decodes documents on several tasks at once. The documents are
+# cut into groups in order and the results joined in order, so the output
+# does not depend on the number of tasks, SPEC.md section 10.
+from faults import Fault
+from encoder import new_encoder, decode_ids
+from utf8 import lossy
+from vocabulary import Vocabulary
+
+public MAX_TASKS: int64 = 64
+
+
+public class Encoded:
+    public documents: list[list[int64]]
+    public words: int64
+    public whole: int64
+
+
+public def group_start(index: int64, documents: int64, tasks: int64) -> int64:
+    """Where group `index` starts."""
+    requires tasks >= 1 and 0 <= index and index <= tasks and documents >= 0
+    return index * documents // tasks
+
+
+public def encode_group(
+    vocabulary: own Vocabulary,
+    texts: own list[list[uint8]],
+) -> Encoded:
+    mut encoder = new_encoder(vocabulary)
+    mut documents: list[list[int64]] = []
+    for text in texts:
+        documents.append(encoder.encode(text))
+    return Encoded(documents=documents, words=encoder.words, whole=encoder.whole)
+
+
+public def encode_all(
+    vocabulary: Vocabulary,
+    texts: list[list[uint8]],
+    tasks: int64,
+) -> Result[Encoded, Fault]:
+    """Each document's ids, with the counts of pre-tokens. `task` when a
+    task stops before it finishes."""
+    requires 1 <= tasks and tasks <= MAX_TASKS
+    count = len(texts)
+    mut joined = Encoded(documents=[], words=0, whole=0)
+    with group = TaskGroup():
+        mut running: list[Task[Encoded]] = []
+        for index in range(tasks):
+            start = group_start(index, count, tasks)
+            end = group_start(index + 1, count, tasks)
+            running.append(
+                group.start(encode_group, vocabulary.duplicate(), texts[start:end])
+            )
+        match own wait_all(running):
+            case WaitAll.Ready(results):
+                for part in results:
+                    joined.documents.extend(part.documents.copy())
+                    joined.words += part.words
+                    joined.whole += part.whole
+            case _:
+                return Result.Err(Fault.Task)
+    return Result.Ok(joined)
+
+
+public def decode_group(
+    vocabulary: own Vocabulary,
+    documents: own list[list[int64]],
+    skip_special: bool,
+) -> list[list[uint8]]:
+    mut texts: list[list[uint8]] = []
+    for ids in documents:
+        texts.append(lossy(decode_ids(vocabulary, ids, skip_special)))
+    return texts
+
+
+public def decode_all(
+    vocabulary: Vocabulary,
+    documents: list[list[int64]],
+    tasks: int64,
+    skip_special: bool,
+) -> Result[list[list[uint8]], Fault]:
+    """Each document's text, made valid UTF-8."""
+    requires 1 <= tasks and tasks <= MAX_TASKS
+    count = len(documents)
+    mut texts: list[list[uint8]] = []
+    with group = TaskGroup():
+        mut running: list[Task[list[list[uint8]]]] = []
+        for index in range(tasks):
+            start = group_start(index, count, tasks)
+            end = group_start(index + 1, count, tasks)
+            running.append(
+                group.start(
+                    decode_group,
+                    vocabulary.duplicate(),
+                    documents[start:end],
+                    skip_special,
+                )
+            )
+        match own wait_all(running):
+            case WaitAll.Ready(results):
+                for part in results:
+                    texts.extend(part.copy())
+            case _:
+                return Result.Err(Fault.Task)
+    return Result.Ok(texts)

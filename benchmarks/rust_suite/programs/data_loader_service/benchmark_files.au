@@ -1,0 +1,111 @@
+# Makes the datasets and the configurations of the benchmark, SPEC.md section 14.
+import json
+from binary import Hash
+from binary import new_hash
+from dataset_maker import make_dataset
+from faults import Fault
+from files import read_file
+from files import write_file
+from json_input import object_text
+from json_input import text_value
+from json_input import whole_value
+from plan import load_vocabulary
+from sharder import Layout
+from vocabulary import Vocabulary
+from vocabulary_maker import make_vocabulary
+
+VOCABULARY_SEED = 4242
+VOCABULARY_SIZE = 1200
+DAMAGED_FILE = "code-00003.tar"
+DAMAGED_PLACE = 600
+FILES = [
+    "vocab.txt",
+    "books.json",
+    "chat.json",
+    "code.json",
+    "wiki.json",
+    "packed.json",
+    "split.json",
+]
+
+
+public def make_files(folder: str, batches: int64) -> Result[str, Fault]:
+    """Writes all files for a run of this many batches. Gives their hash."""
+    requires batches >= 0
+    size = 10 + batches // 2
+    try write_file(
+        folder,
+        "vocab.txt",
+        make_vocabulary(VOCABULARY_SEED, VOCABULARY_SIZE),
+    )
+    vocabulary: Vocabulary = try load_vocabulary(folder, "vocab.txt")
+    _ = try make_dataset(folder, "books", Layout.Lines, "prose", 11, 12, size)
+    _ = try make_dataset(folder, "chat", Layout.Lines, "chat", 12, 8, 2 * size)
+    _ = try make_dataset(folder, "code", Layout.Ready(vocabulary), "code", 13, 8, size)
+    _ = try make_dataset(folder, "wiki", Layout.Texts, "prose", 14, 6, size)
+    try damage(folder)
+    try write_file(folder, "packed.json", packed_text().to_bytes())
+    try write_file(folder, "split.json", split_text().to_bytes())
+    mut hash: Hash = new_hash()
+    for file in FILES:
+        hash.add(try read_file(folder, file))
+    return Result.Ok(hash.text())
+
+
+def damage(folder: str) -> Result[None, Fault]:
+    """Changes one bit of a shard, so that its checksum is wrong."""
+    mut data = try read_file(folder, DAMAGED_FILE)
+    if DAMAGED_PLACE < len(data):
+        data[DAMAGED_PLACE] ^= 16
+    return write_file(folder, DAMAGED_FILE, data)
+
+
+def dataset_value(name: str, weight: int64) -> dict[str, json.Value]:
+    return {"manifest": text_value(f"{name}.json"), "weight": whole_value(weight)}
+
+
+def dataset_values() -> json.Value:
+    books = dataset_value("books", 4)
+    mut chat = dataset_value("chat", 3)
+    chat["epochs"] = whole_value(2)
+    mut code = dataset_value("code", 2)
+    code["max_tokens"] = whole_value(200)
+    mut wiki = dataset_value("wiki", 1)
+    wiki["min_tokens"] = whole_value(20)
+    return json.Value.Array(
+        [
+            json.Value.Object(books),
+            json.Value.Object(chat),
+            json.Value.Object(code),
+            json.Value.Object(wiki),
+        ]
+    )
+
+
+def shared_fields(seed: int64, batch: int64, sequence: int64) -> dict[str, json.Value]:
+    """What both configurations have."""
+    return {
+        "seed": whole_value(seed),
+        "vocab": text_value("vocab.txt"),
+        "datasets": dataset_values(),
+        "buffer": whole_value(128),
+        "sequence": whole_value(sequence),
+        "batch": whole_value(batch),
+        "ranks": whole_value(2),
+        "workers": whole_value(2),
+        "damaged": text_value("skip"),
+    }
+
+
+def packed_text() -> str:
+    mut fields = shared_fields(2024, 8, 256)
+    fields["packing"] = text_value("fit")
+    fields["open_rows"] = whole_value(4)
+    return object_text(fields)
+
+
+def split_text() -> str:
+    mut fields = shared_fields(2025, 4, 512)
+    fields["packing"] = text_value("split")
+    fields["mixing"] = text_value("even")
+    return object_text(fields)

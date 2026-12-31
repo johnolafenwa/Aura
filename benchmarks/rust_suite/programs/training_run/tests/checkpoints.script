@@ -1,0 +1,194 @@
+# Going on from checkpoints, also from damaged ones.
+corpus c.jsonl documents=60 seed=6
+prepare c.jsonl data shard_tokens=900 validation=10
+write a.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\ndropout = 0.2\n[data]\npath = \"data\"\nbatch = 4\naccumulate = 2\n[optimizer]\nrate = 0.01\nclip = 0.5\n[schedule]\nsteps = 12\n[evaluation]\nevery = 3\n[checkpoints]\nevery = 2\nkeep = 3\n[log]\nevery = 1\n"
+open a.toml whole
+run
+close
+open a.toml part
+steps 5
+state
+close
+open a.toml part
+state
+steps 1
+state
+steps 3
+open a.toml part
+state
+run
+state
+compare whole part
+compare part whole
+checkpoints part
+compare whole whole
+# A crash after each kind of write.
+open a.toml crash
+steps 5
+close
+write crash/checkpoints/tmp-step-00000006 "x"
+remove crash/checkpoints/tmp-step-00000006
+copy crash/checkpoints/step-00000004 crash/checkpoints/tmp-step-00000006
+copy whole/checkpoints crash/checkpoints/other
+list crash/checkpoints
+checkpoints crash
+open a.toml crash
+list crash/checkpoints
+state
+run
+compare whole crash
+# Damaged checkpoints are passed over.
+open a.toml bad
+steps 7
+close
+checkpoints bad
+copy bad b1
+patch b1/checkpoints/step-00000006/model.safetensors 3000 00
+checkpoints b1
+open a.toml b1
+state
+run
+compare whole b1
+copy bad b2
+truncate b2/checkpoints/step-00000006/optimizer.safetensors 100
+remove b2/checkpoints/step-00000004/state.json
+checkpoints b2
+open a.toml b2
+state
+list b2/checkpoints
+run
+compare whole b2
+copy bad b3
+remove b3/checkpoints/step-00000006/model.safetensors
+remove b3/checkpoints/step-00000004/optimizer.safetensors
+write b3/checkpoints/step-00000002/state.json "{}"
+checkpoints b3
+open a.toml b3
+state
+list b3/checkpoints
+run
+compare whole b3
+# Wrong fields of the state, and a checkpoint of step 0.
+open a.toml zero
+save
+state
+checkpoints zero
+close
+open a.toml zero
+state
+close
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": null, \"best_step\": 0, \"clipped\": 0, \"dropout\": 5, \"epoch\": 0, \"evaluations\": 0, \"finished\": false, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 0, \"version\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": -1, \"best_checkpoint\": 0, \"best_loss\": null, \"best_step\": 0, \"clipped\": 0, \"dropout\": 5, \"epoch\": 0, \"evaluations\": 0, \"finished\": false, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 0, \"version\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 1, \"best_checkpoint\": 0, \"best_loss\": null, \"best_step\": 0, \"clipped\": 0, \"dropout\": 5, \"epoch\": 0, \"evaluations\": 0, \"finished\": false, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 0, \"version\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": 1.5, \"best_step\": 0, \"clipped\": 0, \"dropout\": 5, \"epoch\": 0, \"evaluations\": 0, \"finished\": false, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 0, \"version\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": null, \"best_step\": 0, \"clipped\": 0, \"dropout\": 5, \"epoch\": 0, \"evaluations\": 1, \"finished\": false, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 0, \"version\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": 3, \"best_step\": 0, \"clipped\": 0, \"dropout\": 5, \"epoch\": 0, \"evaluations\": 1, \"finished\": false, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 0, \"version\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": \"3\", \"best_step\": 0, \"clipped\": 0, \"dropout\": 5, \"epoch\": 0, \"evaluations\": 1, \"finished\": false, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 0, \"version\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": null, \"best_step\": 0, \"clipped\": 0, \"dropout\": 0, \"epoch\": 0, \"evaluations\": 0, \"finished\": false, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 0, \"version\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": null, \"best_step\": 0, \"clipped\": 0, \"dropout\": 2147483647, \"epoch\": 0, \"evaluations\": 0, \"finished\": false, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 0, \"version\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": null, \"best_step\": 0, \"clipped\": 0, \"dropout\": 5, \"epoch\": 0, \"evaluations\": 0, \"finished\": 0, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 0, \"version\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": null, \"best_step\": 0, \"clipped\": 0, \"dropout\": 5, \"epoch\": 0, \"evaluations\": 0, \"finished\": null, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 0, \"version\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": null, \"best_step\": 0, \"clipped\": 0, \"dropout\": 5, \"epoch\": 0, \"evaluations\": 0, \"finished\": false, \"hashes\": {}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 0, \"version\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": null, \"best_step\": 0, \"clipped\": 0, \"dropout\": 5, \"epoch\": 0, \"evaluations\": 0, \"finished\": false, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": 1}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 0, \"version\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": null, \"best_step\": 0, \"clipped\": 0, \"dropout\": 5, \"epoch\": 0, \"evaluations\": 0, \"finished\": false, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": 0, \"step\": 1, \"tokens\": 0, \"version\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": null, \"best_step\": 0, \"clipped\": 0, \"dropout\": 5, \"epoch\": 0, \"evaluations\": 0, \"finished\": false, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 0, \"version\": 2}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": null, \"best_step\": 0, \"clipped\": 0, \"dropout\": 5, \"epoch\": 0, \"evaluations\": 0, \"finished\": false, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 0, \"version\": 1.0}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": null, \"best_step\": 0, \"clipped\": 0, \"dropout\": 5, \"epoch\": 0, \"evaluations\": 0, \"finished\": false, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 1.5, \"version\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": null, \"best_step\": 0, \"clipped\": 0, \"dropout\": 5, \"evaluations\": 0, \"finished\": false, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 0, \"version\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": null, \"best_step\": 0, \"clipped\": 0, \"dropout\": 5, \"epoch\": 0, \"evaluations\": 0, \"finished\": false, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 0, \"version\": 1, \"x\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": null, \"best_step\": 1, \"clipped\": 0, \"dropout\": 5, \"epoch\": 0, \"evaluations\": 0, \"finished\": false, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": 0, \"step\": 0, \"tokens\": 0, \"version\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "{\"bad\": 0, \"best_checkpoint\": 0, \"best_loss\": null, \"best_step\": 0, \"clipped\": 0, \"dropout\": 5, \"epoch\": 0, \"evaluations\": 0, \"finished\": false, \"hashes\": {\"model.safetensors\": \"x\", \"optimizer.safetensors\": \"y\"}, \"log_bytes\": 1, \"position\": true, \"step\": 0, \"tokens\": 0, \"version\": 1}"
+checkpoints zero
+write zero/checkpoints/step-00000000/state.json "[]"
+checkpoints zero
+open a.toml zero
+state
+list zero/checkpoints
+close
+# Tensors with a right hash and wrong contents, from other models.
+write t.toml "[model]\nwidth = 12\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 2\n"
+open t.toml t
+run
+close
+write t2.toml "[model]\nwidth = 12\nheads = 2\nlayers = 1\ncontext = 8\nhidden = 47\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 2\n"
+open t2.toml t2
+run
+close
+copy t t3
+write t3.toml ""
+copy t2/checkpoints t3/checkpoints2
+remove t3/checkpoints
+copy t2/checkpoints t3/checkpoints
+checkpoints t3
+checkpoints t2
+open t.toml t3
+state
+close
+# The log.
+copy bad l1
+truncate l1/log.jsonl 100
+open a.toml l1
+state
+copy bad l2
+remove l2/log.jsonl
+open a.toml l2
+# Another configuration, and runs that differ.
+write a2.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 12\n"
+open a2.toml whole
+compare whole t
+compare whole none
+compare none whole
+copy whole w2
+patch w2/log.jsonl 200 00
+compare whole w2
+compare whole bad
+remove w2/log.jsonl
+compare whole w2
+copy whole w3
+remove w3/checkpoints/step-00000012
+compare whole w3
+copy whole w4
+patch w4/checkpoints/step-00000012/model.safetensors 9 00
+compare whole w4
+copy whole w5
+patch w5/checkpoints/step-00000012/optimizer.safetensors 9 00
+compare whole w5
+copy whole w6
+patch w6/checkpoints/step-00000012/state.json 9 00
+compare whole w6
+remove w6/checkpoints/step-00000012/state.json
+compare whole w6
+open a.toml new
+close
+copy new new2
+compare new new2
+checkpoints new
+remove new2/checkpoints
+compare new new2
+checkpoints none
+open a.toml
+open none.toml x
+remove data
+compare whole part
+checkpoints whole
+open a.toml whole

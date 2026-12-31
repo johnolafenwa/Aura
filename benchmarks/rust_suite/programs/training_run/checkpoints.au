@@ -1,0 +1,232 @@
+# The checkpoints of a run: writes them so that a crash leaves either all or nothing,
+# reads the newest good one, and removes old ones, SPEC.md section 11.
+import fs
+import json
+from binary import hash_of
+from faults import Fault
+from faults import fault
+from faults import stored
+from jsontext import parse_object
+from model import Model
+from optimizer import Optimizer
+from progress import State
+from progress import read_state
+from progress import state_text
+from safetensors import Tensor
+from safetensors import read_tensors
+from safetensors import tensor_bytes
+
+MODEL_FILE: str = "model.safetensors"
+OPTIMIZER_FILE: str = "optimizer.safetensors"
+STATE_FILE: str = "state.json"
+UNFINISHED: str = "tmp-"
+
+
+public def checkpoint_files() -> list[str]:
+    return [MODEL_FILE.clone(), OPTIMIZER_FILE.clone(), STATE_FILE.clone()]
+
+
+public def step_name(step: int64) -> str:
+    return f"step-{step:08d}"
+
+
+public def step_directory(run: str, step: int64) -> str:
+    return f"{run}/checkpoints/{step_name(step)}"
+
+
+def step_of(name: str) -> int64 | None:
+    """The step of a checkpoint's directory name."""
+    match own name.strip_prefix("step-"):
+        case str as digits:
+            if digits.byte_len() != 8:
+                return None
+            for byte in digits.to_bytes():
+                if byte < 48 or byte > 57:
+                    return None
+            match parse_int64(digits):
+                case Result.Ok(step):
+                    return step
+                case Result.Err(_):
+                    return None
+        case None:
+            return None
+
+
+public def list_steps(run: str) -> Result[list[int64], Fault]:
+    """The steps of all checkpoints, ascending."""
+    directory = f"{run}/checkpoints"
+    mut steps: list[int64] = []
+    for name in try stored(fs.read_dir(directory), directory):
+        match step_of(name):
+            case int64 as step:
+                steps.append(step)
+            case None:
+                pass
+    return Result.Ok(sorted(steps))
+
+
+public def remove_step(run: str, step: int64) -> Result[None, Fault]:
+    path = step_directory(run, step)
+    return stored(fs.remove_dir_all(path), path)
+
+
+public def remove_unfinished(run: str) -> Result[None, Fault]:
+    """Removes what a crash left behind."""
+    directory = f"{run}/checkpoints"
+    for name in try stored(fs.read_dir(directory), directory):
+        if name.starts_with(UNFINISHED):
+            path = f"{directory}/{name}"
+            try stored(fs.remove_dir_all(path), path)
+    return Result.Ok(None)
+
+
+public def steps_to_keep(
+    steps: list[int64],
+    new_step: int64,
+    keep: int64,
+    best: int64,
+) -> list[int64]:
+    """Which checkpoints stay once there is one of `new_step`, ascending: the
+    newest ones and the best one."""
+    requires keep >= 1
+    mut all = [step for step in steps if step != new_step]
+    all.append(new_step)
+    all.sort()
+    first = max(0, len(all) - keep)
+    mut kept: list[int64] = []
+    for i, step in enumerate(all):
+        if i >= first or step == best:
+            kept.append(step)
+    return kept
+
+
+# Writing.
+
+
+def write_synced(path: str, data: list[uint8]) -> Result[None, Fault]:
+    """Writes a file and waits until it is on the disk."""
+    with file = try stored(fs.create(path), path):
+        try stored(file.write_bytes(data), path)
+        try stored(file.sync(), path)
+    return Result.Ok(None)
+
+
+def optimizer_tensors(model: Model, optimizer: Optimizer) -> list[Tensor]:
+    mut tensors = model.tensors(optimizer.means, "m.")
+    tensors.extend(model.tensors(optimizer.squares, "v."))
+    return tensors
+
+
+public def write_checkpoint(
+    run: str,
+    model: Model,
+    optimizer: Optimizer,
+    state: own State,
+    kept: list[int64],
+) -> Result[None, Fault]:
+    """Writes the checkpoint of the state's step, and removes those that are
+    not in `kept`."""
+    step = state.progress.step
+    directory = f"{run}/checkpoints/{UNFINISHED}{step_name(step)}"
+    if fs.exists(directory):
+        try stored(fs.remove_dir_all(directory), directory)
+    try stored(fs.create_dir(directory), directory)
+    model_data = tensor_bytes(model.tensors(model.weights, ""), step)
+    optimizer_data = tensor_bytes(optimizer_tensors(model, optimizer), step)
+    mut full = state
+    full.model_hash = hash_of(model_data)
+    full.optimizer_hash = hash_of(optimizer_data)
+    try write_synced(f"{directory}/{MODEL_FILE}", model_data)
+    try write_synced(f"{directory}/{OPTIMIZER_FILE}", optimizer_data)
+    try write_synced(f"{directory}/{STATE_FILE}", state_text(full).to_bytes())
+    target = step_directory(run, step)
+    if fs.exists(target):
+        try stored(fs.remove_dir_all(target), target)
+    try stored(fs.rename(directory, target), target)
+    for old in try list_steps(run):
+        if old not in kept:
+            try remove_step(run, old)
+    return Result.Ok(None)
+
+
+# Reading.
+
+
+public class Checkpoint:
+    public state: State
+    # In the order of the parameters.
+    public weights: list[Array[float32]]
+    public means: list[Array[float32]]
+    public squares: list[Array[float32]]
+
+
+def wrong(reason: str) -> Fault:
+    return fault("checkpoint", reason)
+
+
+def read_part(path: str) -> Result[list[uint8], Fault]:
+    match own fs.read_bytes(path):
+        case Result.Ok(data):
+            return Result.Ok(data)
+        case Result.Err(_):
+            return Result.Err(wrong("missing"))
+
+
+def in_order(found: list[Tensor], expected: list[Tensor]) -> list[Array[float32]]:
+    """The values of tensors in the order of `expected`."""
+    mut places: dict[str, int64] = {}
+    for place, tensor in enumerate(found):
+        places[tensor.name.clone()] = place
+    return [found[places[tensor.name]].values.clone() for tensor in expected]
+
+
+def read_values(
+    data: list[uint8],
+    expected: list[Tensor],
+) -> Result[list[Array[float32]], Fault]:
+    found = read_tensors(data, expected)
+    if len(found) != len(expected):
+        return Result.Err(wrong("tensors"))
+    return Result.Ok(in_order(found, expected))
+
+
+public def read_checkpoint(
+    run: str,
+    step: int64,
+    model: Model,
+    optimizer: Optimizer,
+) -> Result[Checkpoint, Fault]:
+    """Reads a checkpoint and checks everything in it against the model."""
+    directory = step_directory(run, step)
+    state = try read_step_state(directory, step)
+    model_data = try read_part(f"{directory}/{MODEL_FILE}")
+    if hash_of(model_data) != state.model_hash:
+        return Result.Err(wrong("hash"))
+    optimizer_data = try read_part(f"{directory}/{OPTIMIZER_FILE}")
+    if hash_of(optimizer_data) != state.optimizer_hash:
+        return Result.Err(wrong("hash"))
+    weights = try read_values(model_data, model.tensors(model.weights, ""))
+    both = try read_values(optimizer_data, optimizer_tensors(model, optimizer))
+    count = len(weights)
+    if len(both) != 2 * count:
+        return Result.Err(wrong("tensors"))
+    return Result.Ok(
+        Checkpoint(
+            state=state,
+            weights=weights,
+            means=[both[i].clone() for i in range(count)],
+            squares=[both[count + i].clone() for i in range(count)],
+        )
+    )
+
+
+def read_step_state(directory: str, step: int64) -> Result[State, Fault]:
+    data = try read_part(f"{directory}/{STATE_FILE}")
+    match own parse_object(data):
+        case dict[str, json.Value] as fields:
+            mut states = read_state(fields, step)
+            if states.is_empty():
+                return Result.Err(wrong("state"))
+            return Result.Ok(states.pop())
+        case None:
+            return Result.Err(wrong("state"))

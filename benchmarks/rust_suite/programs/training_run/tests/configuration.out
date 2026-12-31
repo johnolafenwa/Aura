@@ -1,0 +1,565 @@
+documents=30 bytes=3643 hash=358697ff18dcdca5
+vocabulary=42 train=24/2642 validation=6/530
+train-00000.tok documents=6 tokens=505 hash=c0f9d01513bcb7ba
+train-00001.tok documents=6 tokens=582 hash=d8efb6d8d36594e1
+train-00002.tok documents=5 tokens=651 hash=bc70650757ed29aa
+train-00003.tok documents=4 tokens=515 hash=49d69c9310b91cf2
+train-00004.tok documents=3 tokens=389 hash=076b4d6d7e777ca1
+validation-00000.tok documents=6 tokens=530 hash=23842fc0aee20124
+bytes=128
+[model]
+width = 8
+heads = 2
+layers = 1
+context = 8
+hidden = 32
+activation = "gelu"
+tied = true
+dropout = 0.0
+scale = 0.02
+seed = 1
+
+[data]
+path = "data"
+batch = 4
+accumulate = 1
+seed = 1
+
+[optimizer]
+rate = 0.01
+beta1 = 0.9
+beta2 = 0.999
+epsilon = 0.00000001
+decay = 0.01
+clip = 1.0
+undecayed = ["bias", "norm", "positions"]
+
+[schedule]
+shape = "cosine"
+steps = 20
+warmup = 0
+floor = 0.1
+
+[evaluation]
+every = 0
+batches = 0
+patience = 0
+margin = 0.0
+
+[checkpoints]
+every = 0
+keep = 2
+
+[log]
+every = 10
+embed.tokens.weight 42x8 decayed
+embed.positions.weight 8x8 undecayed
+blocks.0.norm1.weight 8 undecayed
+blocks.0.norm1.bias 8 undecayed
+blocks.0.attention.input.weight 8x24 decayed
+blocks.0.attention.input.bias 24 undecayed
+blocks.0.attention.output.weight 8x8 decayed
+blocks.0.attention.output.bias 8 undecayed
+blocks.0.norm2.weight 8 undecayed
+blocks.0.norm2.bias 8 undecayed
+blocks.0.feed.input.weight 8x32 decayed
+blocks.0.feed.input.bias 32 undecayed
+blocks.0.feed.output.weight 32x8 decayed
+blocks.0.feed.output.bias 8 undecayed
+norm.weight 8 undecayed
+norm.bias 8 undecayed
+parameters=1288
+bytes=501
+[model]
+width = 16
+heads = 4
+layers = 2
+context = 8
+hidden = 0020
+activation = "relu"
+tied = false
+dropout = 2.5e-1
+scale = 1E-02
+seed = 0
+
+[data]
+path = "da\"t\\a\n\t#"
+batch = 3
+accumulate = 2
+seed = 1
+
+[optimizer]
+rate = 1
+beta1 = 0
+beta2 = 0.99
+epsilon = 1.0e-6
+decay = 0
+clip = 0
+undecayed = ["bias", "a, ]b"]
+
+[schedule]
+shape = "linear"
+steps = 5
+warmup = 5
+floor = 1
+
+[evaluation]
+every = 1
+batches = 0
+patience = 2
+margin = 0.5
+
+[checkpoints]
+every = 0
+keep = 2
+
+[log]
+every = 1000000
+bytes=143
+[model]
+width = 8
+heads = 2
+layers = 1
+context = 8
+hidden = 32
+activation = "gelu"
+tied = true
+dropout = 0.0
+scale = 0.02
+seed = 1
+
+[data]
+path = "data"
+batch = 4
+accumulate = 1
+seed = 1
+
+[optimizer]
+rate = 0.01
+beta1 = 0.9
+beta2 = 0.999
+epsilon = 0.00000001
+decay = 0.01
+clip = 1.0
+undecayed = []
+
+[schedule]
+shape = "cosine"
+steps = 20
+warmup = 0
+floor = 0.1
+
+[evaluation]
+every = 0
+batches = 0
+patience = 0
+margin = 0.0
+
+[checkpoints]
+every = 0
+keep = 2
+
+[log]
+every = 10
+embed.tokens.weight 42x8 decayed
+embed.positions.weight 8x8 decayed
+blocks.0.norm1.weight 8 decayed
+blocks.0.norm1.bias 8 decayed
+blocks.0.attention.input.weight 8x24 decayed
+blocks.0.attention.input.bias 24 decayed
+blocks.0.attention.output.weight 8x8 decayed
+blocks.0.attention.output.bias 8 decayed
+blocks.0.norm2.weight 8 decayed
+blocks.0.norm2.bias 8 decayed
+blocks.0.feed.input.weight 8x32 decayed
+blocks.0.feed.input.bias 32 decayed
+blocks.0.feed.output.weight 32x8 decayed
+blocks.0.feed.output.bias 8 decayed
+norm.weight 8 decayed
+norm.bias 8 decayed
+parameters=1288
+bytes=175
+embed.tokens.weight 42x8 undecayed
+embed.positions.weight 8x8 undecayed
+blocks.0.norm1.weight 8 undecayed
+blocks.0.norm1.bias 8 decayed
+blocks.0.attention.input.weight 8x24 undecayed
+blocks.0.attention.input.bias 24 decayed
+blocks.0.attention.output.weight 8x8 undecayed
+blocks.0.attention.output.bias 8 decayed
+blocks.0.norm2.weight 8 undecayed
+blocks.0.norm2.bias 8 decayed
+blocks.0.feed.input.weight 8x3 undecayed
+blocks.0.feed.input.bias 3 decayed
+blocks.0.feed.output.weight 3x8 undecayed
+blocks.0.feed.output.bias 8 decayed
+norm.weight 8 undecayed
+norm.bias 8 decayed
+head.weight 42x8 undecayed
+parameters=1131
+bytes=20
+error: syntax: line 3
+bytes=26
+error: syntax: line 3
+bytes=25
+error: syntax: line 3
+bytes=21
+error: syntax: line 3
+bytes=26
+error: syntax: line 3
+bytes=28
+error: syntax: line 3
+bytes=22
+error: syntax: line 3
+bytes=27
+error: syntax: line 3
+bytes=30
+error: syntax: line 3
+bytes=30
+error: syntax: line 3
+bytes=31
+error: syntax: line 3
+bytes=29
+error: syntax: line 3
+bytes=29
+error: syntax: line 3
+bytes=29
+error: syntax: line 3
+bytes=29
+error: syntax: line 3
+bytes=29
+error: syntax: line 3
+bytes=32
+error: syntax: line 3
+bytes=28
+error: syntax: line 3
+bytes=30
+error: syntax: line 3
+bytes=46
+error: syntax: line 3
+bytes=29
+error: syntax: line 3
+bytes=31
+error: syntax: line 3
+bytes=31
+error: syntax: line 3
+bytes=28
+error: syntax: line 3
+bytes=36
+error: syntax: line 3
+bytes=30
+error: syntax: line 3
+bytes=30
+error: syntax: line 3
+bytes=34
+error: syntax: line 3
+bytes=31
+error: syntax: line 3
+bytes=32
+error: syntax: line 3
+bytes=31
+error: syntax: line 3
+bytes=30
+error: syntax: line 3
+bytes=26
+error: syntax: line 3
+bytes=24
+error: syntax: line 3
+bytes=31
+error: syntax: line 3
+bytes=34
+error: syntax: line 3
+bytes=30
+error: syntax: line 3
+bytes=25
+error: syntax: line 3
+bytes=11
+error: syntax: line 2
+bytes=28
+error: duplicate: line 3
+bytes=23
+error: duplicate: line 3
+bytes=0
+error: missing: model.width
+bytes=36
+error: range: model.width
+bytes=27
+error: syntax: line 3
+bytes=3
+patched
+error: syntax: line 0
+error: io: none.toml
+error: io: data
+bytes=26
+error: unknown: modl
+bytes=25
+error: unknown: model.widht
+bytes=28
+error: unknown: data.width
+bytes=8
+error: missing: model.width
+bytes=7
+error: missing: model.width
+bytes=7
+error: syntax: line 1
+bytes=118
+error: missing: model.width
+bytes=128
+error: range: model.width
+bytes=131
+error: range: model.width
+bytes=130
+error: type: model.width
+bytes=130
+error: type: model.width
+bytes=129
+error: range: model.heads
+bytes=118
+error: missing: model.heads
+bytes=128
+error: conflict: model.heads
+bytes=129
+error: range: model.layers
+bytes=128
+error: range: model.context
+bytes=143
+error: range: model.hidden
+bytes=142
+error: type: model.hidden
+bytes=148
+error: range: model.activation
+bytes=143
+error: type: model.activation
+bytes=142
+error: type: model.tied
+bytes=140
+error: range: model.dropout
+bytes=143
+error: range: model.dropout
+bytes=147
+[model]
+width = 8
+heads = 2
+layers = 1
+context = 8
+hidden = 32
+activation = "gelu"
+tied = true
+dropout = 0.999999
+scale = 0.02
+seed = 1
+
+[data]
+path = "data"
+batch = 4
+accumulate = 1
+seed = 1
+
+[optimizer]
+rate = 0.01
+beta1 = 0.9
+beta2 = 0.999
+epsilon = 0.00000001
+decay = 0.01
+clip = 1.0
+undecayed = ["bias", "norm", "positions"]
+
+[schedule]
+shape = "cosine"
+steps = 20
+warmup = 0
+floor = 0.1
+
+[evaluation]
+every = 0
+batches = 0
+patience = 0
+margin = 0.0
+
+[checkpoints]
+every = 0
+keep = 2
+
+[log]
+every = 10
+bytes=138
+error: range: model.scale
+bytes=141
+error: range: model.scale
+bytes=146
+error: range: model.seed
+bytes=138
+error: range: model.seed
+bytes=124
+error: range: data.path
+bytes=114
+error: missing: data.path
+bytes=127
+error: type: data.path
+bytes=131
+error: range: data.batch
+bytes=143
+error: range: data.accumulate
+bytes=146
+[model]
+width = 8
+heads = 2
+layers = 1
+context = 8
+hidden = 32
+activation = "gelu"
+tied = true
+dropout = 0.0
+scale = 0.02
+seed = 1
+
+[data]
+path = "data"
+batch = 4
+accumulate = 1
+seed = 2147483646
+
+[optimizer]
+rate = 0.01
+beta1 = 0.9
+beta2 = 0.999
+epsilon = 0.00000001
+decay = 0.01
+clip = 1.0
+undecayed = ["bias", "norm", "positions"]
+
+[schedule]
+shape = "cosine"
+steps = 20
+warmup = 0
+floor = 0.1
+
+[evaluation]
+every = 0
+batches = 0
+patience = 0
+margin = 0.0
+
+[checkpoints]
+every = 0
+keep = 2
+
+[log]
+every = 10
+bytes=116
+error: missing: optimizer.rate
+bytes=125
+error: range: optimizer.rate
+bytes=130
+error: range: optimizer.rate
+bytes=129
+error: type: optimizer.rate
+bytes=138
+error: range: optimizer.beta1
+bytes=140
+error: range: optimizer.beta2
+bytes=140
+error: range: optimizer.epsilon
+bytes=140
+error: range: optimizer.decay
+bytes=138
+error: range: optimizer.clip
+bytes=143
+error: range: optimizer.clip
+bytes=147
+error: type: optimizer.undecayed
+bytes=143
+error: range: schedule.shape
+bytes=127
+error: range: schedule.steps
+bytes=117
+error: missing: schedule.steps
+bytes=140
+error: conflict: schedule.warmup
+bytes=140
+[model]
+width = 8
+heads = 2
+layers = 1
+context = 8
+hidden = 32
+activation = "gelu"
+tied = true
+dropout = 0.0
+scale = 0.02
+seed = 1
+
+[data]
+path = "data"
+batch = 4
+accumulate = 1
+seed = 1
+
+[optimizer]
+rate = 0.01
+beta1 = 0.9
+beta2 = 0.999
+epsilon = 0.00000001
+decay = 0.01
+clip = 1.0
+undecayed = ["bias", "norm", "positions"]
+
+[schedule]
+shape = "cosine"
+steps = 20
+warmup = 20
+floor = 0.1
+
+[evaluation]
+every = 0
+batches = 0
+patience = 0
+margin = 0.0
+
+[checkpoints]
+every = 0
+keep = 2
+
+[log]
+every = 10
+bytes=138
+error: range: schedule.floor
+bytes=152
+error: range: evaluation.every
+bytes=159
+error: range: evaluation.batches
+bytes=154
+error: conflict: evaluation.patience
+bytes=155
+error: range: evaluation.margin
+bytes=154
+error: type: checkpoints.every
+bytes=151
+error: range: checkpoints.keep
+bytes=144
+error: range: log.every
+bytes=166
+error: conflict: model.heads
+bytes=166
+error: conflict: schedule.warmup
+bytes=114
+error: missing: model.width
+bytes=128
+0.00994460 0.00977975 0.00950953 0.00914058 0.00868198 0.00814503 0.00550000 0.00231802 0.00105540 0.00100000
+bytes=139
+0.00200000 0.00400000 0.00600000 0.00800000 0.01000000 0.00990166 0.00775000 0.00325000 0.00109834 0.00100000
+bytes=166
+0.00200000 0.00400000 0.00600000 0.00800000 0.01000000 0.00933333 0.00666667 0.00333333 0.00066667 0.00000000
+bytes=158
+0.00333333 0.00666667 0.01000000 0.01000000 0.01000000 0.01000000 0.01000000 0.01000000 0.01000000 0.01000000
+bytes=140
+0.00050000 0.00100000 0.00150000 0.00200000 0.00250000 0.00300000 0.00500000 0.00750000 0.00950000 0.01000000
+bytes=138
+0.01000000 0.01000000 0.01000000 0.01000000 0.01000000 0.01000000 0.01000000 0.01000000 0.01000000 0.01000000
+error: usage
+error: usage
+error: usage
+0.01000000 0.01000000
+error: usage
+error: io: none.toml
+error: missing: model.width

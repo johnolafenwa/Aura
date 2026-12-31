@@ -1,0 +1,162 @@
+# Little-endian integers, the FNV hash and the CRC-32, SPEC.md section 2.
+
+HASH_START: uint64 = 14695981039346656037
+HASH_STEP: uint64 = 1099511628211
+
+
+# The checksum.
+
+
+def crc_table() -> list[uint32]:
+    ensures len(result) == 256
+    mut table: list[uint32] = []
+    for byte in range(256):
+        invariant len(table) == byte
+        mut value = byte as uint32
+        for _ in range(8):
+            if value & 1 == 1:
+                value = (value >> 1) ^ 0xEDB88320
+            else:
+                value = value >> 1
+        table.append(value)
+    return table
+
+
+CRC_TABLE: list[uint32] = crc_table()
+
+
+public def crc32(data: list[uint8]) -> uint32:
+    mut state: uint32 = 0xFFFFFFFF
+    for byte in data:
+        state = (state >> 8) ^ CRC_TABLE[((state ^ (byte as uint32)) & 0xFF) as int64]
+    return state ^ 0xFFFFFFFF
+
+
+public def crc_text(data: list[uint8]) -> str:
+    """The checksum as 8 hexadecimal digits."""
+    return f"{crc32(data):08x}"
+
+
+# The hash.
+
+
+public class Hash:
+    """A 64-bit FNV-1a hash that grows with the bytes it is given."""
+    value: uint64
+
+    public def add(mut self, data: list[uint8]):
+        mut value = self.value
+        for byte in data:
+            value = (value ^ (byte as uint64)).wrapping_mul(HASH_STEP)
+        self.value = value
+
+    public def number(self) -> uint64:
+        return self.value
+
+    public def text(self) -> str:
+        """The hash as 16 hexadecimal digits."""
+        return f"{self.value:016x}"
+
+
+public def new_hash() -> Hash:
+    return Hash(value=HASH_START)
+
+
+public def hash_text(data: list[uint8]) -> str:
+    mut hash = new_hash()
+    hash.add(data)
+    return hash.text()
+
+
+# Integers.
+
+
+public def append_u16(data: mut list[uint8], value: uint16):
+    ensures len(data) == len(old(data)) + 2
+    data.append((value & 0xFF) as uint8)
+    data.append((value >> 8 & 0xFF) as uint8)
+
+
+public def append_number(data: mut list[uint8], value: int64, size: int64):
+    """Adds the low `size` bytes of a number, the lowest first."""
+    requires 0 <= size and size <= 8
+    ensures len(data) == len(old(data)) + size
+    start = len(data)
+    for i in range(size):
+        invariant len(data) == start + i
+        data.append((value >> (8 * i) & 0xFF) as uint8)
+
+
+public def number_at(data: list[uint8], at: int64, size: int64) -> int64:
+    """Reads a number of up to 7 bytes. The caller checks that it is there."""
+    requires 0 <= at and 0 <= size and size <= 7
+    requires at + size <= len(data)
+    mut number = 0
+    for i in range(size):
+        number |= (data[at + i] as int64) << (8 * i)
+    return number
+
+
+# The largest number that a frame can carry for a batch.
+public HUGE: int64 = 9223372036854775807
+
+
+public def long_at(data: list[uint8], at: int64) -> int64:
+    """Reads a number of 8 bytes. One that no int64 can hold becomes `HUGE`."""
+    requires 0 <= at and at + 8 <= len(data)
+    low = number_at(data, at, 7)
+    high = data[at + 7] as int64
+    if high >= 128:
+        return HUGE
+    return high << 56 | low
+
+
+public def text_bytes(text: str) -> list[uint8]:
+    """The bytes of a text and a line end."""
+    mut data = text.to_bytes()
+    data.append(10)
+    return data
+
+
+public def is_digit(byte: uint8) -> bool:
+    ensures result == (byte >= 48 and byte <= 57)
+    return byte >= 48 and byte <= 57
+
+
+public def is_word_byte(byte: uint8) -> bool:
+    """Whether a byte can stand in a name: a letter, a digit, `-` or `_`."""
+    is_letter = byte >= 65 and byte <= 90 or byte >= 97 and byte <= 122
+    return is_letter or is_digit(byte) or byte == 45 or byte == 95
+
+
+public def hex_value(byte: uint8) -> int64:
+    """What a hexadecimal digit stands for, or -1."""
+    ensures -1 <= result and result <= 15
+    if is_digit(byte):
+        return byte as int64 - 48
+    if byte >= 97 and byte <= 102:
+        return byte as int64 - 87
+    if byte >= 65 and byte <= 70:
+        return byte as int64 - 55
+    return -1
+
+
+public def parse_digits(text: str, most: int64) -> int64:
+    """The number that a text of 1 to `most` digits stands for, or -1."""
+    ensures result >= -1
+    data = text.to_bytes()
+    if len(data) == 0 or len(data) > most:
+        return -1
+    return number_of(data)
+
+
+def number_of(data: list[uint8]) -> int64:
+    """The number that some digits stand for, or -1."""
+    ensures result >= -1
+    mut number = 0
+    for byte in data:
+        invariant number >= 0
+        if not is_digit(byte):
+            return -1
+        number = number * 10 + (byte as int64 - 48)
+    return number

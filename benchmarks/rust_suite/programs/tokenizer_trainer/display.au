@@ -1,0 +1,96 @@
+# How tokens, text and ratios are printed, SPEC.md section 2.
+from utf8 import points_of, append_point
+
+HEX = "0123456789abcdef"
+
+
+def hex_byte(out: mut list[uint8], value: int64):
+    """`\\x` and two lowercase hex digits."""
+    requires 0 <= value and value <= 255
+    digits = HEX.to_bytes()
+    out.append(92)
+    out.append(120)
+    out.append(digits[value >> 4])
+    out.append(digits[value & 15])
+
+
+def finish(out: list[uint8]) -> str:
+    match own str.from_bytes(out):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            return "?"
+
+
+public def show_bytes(data: list[uint8]) -> str:
+    """A token's bytes in quotes; all but printable ASCII as `\\xHH`."""
+    mut out: list[uint8] = [34]
+    for byte in data:
+        value = byte as int64
+        if value == 34 or value == 92:
+            out.append(92)
+            out.append(byte)
+        elif value >= 0x20 and value <= 0x7E:
+            out.append(byte)
+        else:
+            hex_byte(out, value)
+    out.append(34)
+    return finish(out)
+
+
+public def show_text(data: list[uint8]) -> str:
+    """Text in quotes, with escapes for quotes, backslashes and controls.
+    Bytes that are not UTF-8 show as U+FFFD."""
+    mut out: list[uint8] = [34]
+    for point in points_of(data):
+        if point == 34 or point == 92:
+            out.append(92)
+            out.append(point as uint8)
+        elif point == 10:
+            out.append(92)
+            out.append(110)
+        elif point == 9:
+            out.append(92)
+            out.append(116)
+        elif point == 13:
+            out.append(92)
+            out.append(114)
+        elif (point >= 0 and point < 0x20) or point == 0x7F:
+            hex_byte(out, point)
+        elif point >= 0 and point <= 0x10FFFF:
+            append_point(out, point)
+    out.append(34)
+    return finish(out)
+
+
+public def power_of_ten(digits: int64) -> int64:
+    requires 0 <= digits and digits <= 6
+    ensures result >= 1
+    mut value = 1
+    for _ in range(digits):
+        invariant value >= 1
+        value = value * 10
+    return value
+
+
+public def fixed(scaled: int64, digits: int64) -> str:
+    """A number given in units of 10^-digits, with a point."""
+    requires 1 <= digits and digits <= 6
+    requires scaled >= 0
+    unit = power_of_ten(digits)
+    whole = scaled // unit
+    part = (scaled % unit).to_string()
+    mut padding = ""
+    for _ in range(digits - len(part)):
+        padding += "0"
+    return f"{whole}.{padding}{part}"
+
+
+public def ratio(top: int64, bottom: int64, digits: int64) -> str:
+    """`top / bottom`, rounded half up to `digits` places, in integers. The
+    counts are never negative; a zero `bottom` gives zero."""
+    requires 1 <= digits and digits <= 6
+    if bottom <= 0 or top < 0:
+        return fixed(0, digits)
+    scaled = (2 * top * power_of_ten(digits) + bottom) // (2 * bottom)
+    return fixed(scaled, digits)

@@ -1,0 +1,51 @@
+# Reading tokenizer files and the order of their checks (SPEC.md section 9).
+# make_fixtures.py writes the load_*.json files.
+load load_good.json
+encode "abc abcab <s></s> x"
+decode 0 1 2 3 257 258 259 260 skip_special=yes
+load load_good_two.json
+encode "abc abcab <s></s> x"
+decode 0 1 2 3 257 258 259 260 skip_special=yes
+load load_good_no_added.json
+encode "abc abcab <s></s> x"
+decode 0 1 2 3 257 258 259 260 skip_special=yes
+load load_no_model.json
+load load_model_list.json
+load load_no_type.json
+load load_wordpiece.json
+load load_dropout.json
+load load_prefix.json
+load load_empty_prefix.json
+load load_byte_fallback.json
+load load_normalizer.json
+load load_post_processor.json
+load load_other_pattern.json
+load load_byte_level_only.json
+load load_split_only.json
+load load_prefix_space.json
+load load_no_decoder.json
+load load_gap.json
+load load_id_text.json
+load load_id_float.json
+load load_not_special.json
+load load_lstrip.json
+load load_cls.json
+load load_added_id.json
+load load_added_no_id.json
+load load_added_twice.json
+load load_missing_byte.json
+load load_strange_key.json
+load load_merge_three.json
+load load_merge_one.json
+load load_merge_unknown.json
+load load_merge_special.json
+load load_merge_twice.json
+load load_merges_missing.json
+load load_not_utf8.json
+load load_trailing.json
+load load_root_list.json
+load load_deep.json
+load load_deeper.json
+load load_duplicate_key.json
+load load_missing.json
+encode "abc"

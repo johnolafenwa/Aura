@@ -1,0 +1,75 @@
+# Starts and stops a whole service: one task for each rank and one for the
+# front.
+import front
+import net
+import rank_server
+import sync
+from plan import Plan
+
+
+public class Service:
+    # Where the front is, and each rank.
+    public address: str
+    public ranks: list[str]
+    ending: sync.AtomicBool
+
+    public def stop(self):
+        """Tells all tasks to end. A connection to each address wakes the ones
+        that wait for a client."""
+        self.ending.store(true)
+        wake(self.address)
+        for address in self.ranks:
+            wake(address)
+
+
+def wake(address: str):
+    match own net.connect(address):
+        case Result.Ok(found):
+            with _ = found:
+                pass
+        case Result.Err(_):
+            pass
+
+
+def host_of(address: str) -> str:
+    match own address.rsplit_once(":"):
+        case (str, str) as parts:
+            host, _ = parts
+            return host
+        case None:
+            return address.clone()
+
+
+public def start_service(
+    group: mut TaskGroup,
+    plan: Plan,
+    address: str,
+) -> Result[Service, str]:
+    """Starts to listen, for the ranks on free ports of the same host."""
+    ending = sync.AtomicBool(false)
+    mut ranks: list[str] = []
+    for rank in range(plan.settings.ranks):
+        found = Queue[str](capacity=1)
+        free = f"{host_of(address)}:0"
+        group.start_soon(
+            rank_server.serve_rank,
+            plan.copied(),
+            rank,
+            free,
+            found,
+            ending,
+        )
+        match own found.get():
+            case QueueReceive.Item(real):
+                ranks.append(real)
+            case _:
+                ending.store(true)
+                return Result.Err(f"can't listen on {address}")
+    found = Queue[str](capacity=1)
+    group.start_soon(front.serve_front, address.clone(), ranks.copy(), found, ending)
+    match own found.get():
+        case QueueReceive.Item(real):
+            return Result.Ok(Service(address=real, ranks=ranks, ending=ending))
+        case _:
+            ending.store(true)
+            return Result.Err(f"can't listen on {address}")

@@ -1,0 +1,134 @@
+# Files with the tokens of many documents, SPEC.md section 5.
+import fs
+from binary import append_number
+from binary import hash_of
+from binary import new_hash
+from binary import number_at
+from faults import Fault
+from faults import fault
+from faults import last_part
+from faults import stored
+
+MAGIC: str = "TKSH"
+HEADER: int64 = 32
+VERSION = 1
+TOKEN_BYTES = 2
+
+
+public class Shard:
+    # The number of tokens of each document.
+    public lengths: list[int64]
+    public tokens: list[int64]
+    # The hash in the header.
+    public hash: str
+
+
+public def shard_bytes(
+    lengths: list[int64],
+    tokens: list[int64],
+    vocabulary: int64,
+) -> list[uint8]:
+    """A whole shard file."""
+    mut body = list[uint8].with_capacity(4 * len(lengths) + 2 * len(tokens))
+    for length in lengths:
+        append_number(body, length, 4)
+    for token in tokens:
+        append_number(body, token, TOKEN_BYTES)
+    mut data = MAGIC.to_bytes()
+    append_number(data, VERSION, 2)
+    append_number(data, TOKEN_BYTES, 2)
+    append_number(data, vocabulary, 4)
+    append_number(data, len(lengths), 4)
+    append_number(data, len(tokens), 8)
+    mut hash = new_hash()
+    hash.add(body)
+    hash.append_to(data)
+    data.extend(body)
+    return data
+
+
+def stored_hash(data: list[uint8]) -> str:
+    """The hash in a header, as text."""
+    requires len(data) >= HEADER
+    mut text = ""
+    for i in range(8):
+        text += f"{data[31 - i]:02x}"
+    return text
+
+
+public class Expected:
+    """What the index says about a shard."""
+    public documents: int64
+    public tokens: int64
+    public vocabulary: int64
+
+
+public def read_shard(path: str, expected: Expected) -> Result[Shard, Fault]:
+    """Reads a shard and checks everything in it."""
+    data = try stored(fs.read_bytes(path), path)
+    file = last_part(path)
+    if len(data) < HEADER:
+        return Result.Err(fault("shard", f"{file}: short"))
+    if data[:4] != MAGIC.to_bytes():
+        return Result.Err(fault("shard", f"{file}: magic"))
+    if number_at(data, 4, 2) != VERSION or number_at(data, 6, 2) != TOKEN_BYTES:
+        return Result.Err(fault("shard", f"{file}: version"))
+    vocabulary = number_at(data, 8, 4)
+    documents = number_at(data, 12, 4)
+    count = number_at(data, 16, 7)
+    if data[23] != 0 or not has_length(len(data), documents, count):
+        return Result.Err(fault("shard", f"{file}: length"))
+    hash = stored_hash(data)
+    if hash_of(data[HEADER:]) != hash:
+        return Result.Err(fault("shard", f"{file}: hash"))
+    lengths = read_numbers(data, HEADER, documents, 4)
+    if not adds_up(lengths, count):
+        return Result.Err(fault("shard", f"{file}: documents"))
+    if vocabulary != expected.vocabulary:
+        return Result.Err(fault("shard", f"{file}: vocabulary"))
+    tokens = read_numbers(data, HEADER + 4 * documents, count, TOKEN_BYTES)
+    for token in tokens:
+        if token >= vocabulary:
+            return Result.Err(fault("shard", f"{file}: token"))
+    if documents != expected.documents or count != expected.tokens:
+        return Result.Err(fault("shard", f"{file}: counts"))
+    return Result.Ok(Shard(lengths=lengths, tokens=tokens, hash=hash))
+
+
+def has_length(size: int64, documents: int64, tokens: int64) -> bool:
+    """Whether a file has the size that these counts need."""
+    requires size >= HEADER and documents >= 0 and tokens >= 0
+    ensures not result or size - HEADER - 4 * documents == 2 * tokens
+    rest = size - HEADER
+    # Counts that are far too large must not overflow.
+    if documents > rest // 4 or tokens > rest // 2:
+        return false
+    return rest - 4 * documents == 2 * tokens
+
+
+def read_numbers(
+    data: list[uint8],
+    start: int64,
+    count: int64,
+    size: int64,
+) -> list[int64]:
+    """Numbers that follow each other."""
+    requires 0 <= start and 0 <= count and 1 <= size and size <= 7
+    requires start <= len(data) and count <= (len(data) - start) // size
+    ensures len(result) == count
+    mut numbers: list[int64] = []
+    for i in range(count):
+        invariant len(numbers) == i
+        assert (i + 1) * size <= count * size
+        numbers.append(number_at(data, start + i * size, size))
+    return numbers
+
+
+def adds_up(lengths: list[int64], count: int64) -> bool:
+    """Whether no document is empty and together they have this many tokens."""
+    mut left = count
+    for length in lengths:
+        if length < 1 or length > left:
+            return false
+        left -= length
+    return left == 0
