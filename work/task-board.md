@@ -2,13 +2,36 @@
 
 Last updated: 2026-12-31
 
-## Faster `float32` matrix products (in review)
+## 0.20 Native Performance (complete)
 
-- Target: `Array[float32].matmul` level with the CPU library PyTorch uses,
-  for the 0.20 inference engine.
-- Done: kernels, threads, ADR-0370, ADR-0371, checkpoint 113, manual and
-  changelog. [Work note](2026-12-31-float32-products.md)
-- Remaining: CI on the PR.
+- Target: optimize ordinary Aura programs on `codex/0.20-optimization`
+  from the 0.19 source cutoff `d99a2145`. Preserve checked arithmetic,
+  proof obligations, ownership and diagnostics.
+- Done: fuse scalar generator reductions, prove bounded sums, group
+  private rows and use compact representations for enums, lists and
+  dictionaries. Borrow string views and append dictionary text directly
+  to private joins. The [work note](2026-12-30-native-performance.md)
+  records the changes, alternatives and checks.
+- The [final comparison](2026-12-31-performance-results.md) at
+  `9205352f` matched all outputs. Across 34 programs, Aura took
+  0.850 times checked Rust and 0.838 times release Rust at the
+  median, with 27 and 24 wins. Median time was 0.697 times the
+  cutoff. The largest Rust ratios were 1.839 and 1.736. The
+  generator measured 0.987 times its plain loop in paired runs.
+- Verification: all 44 operation probes matched checked Rust. All
+  3,452 compiler tests passed before the dictionary join work.
+  Sixteen focused compiler tests, 41 representation tests and
+  12 benchmark tests passed. Both native modes agreed with MIR on
+  3,468 local joins and 320 dictionary results. All 2,079 runtime
+  tests and ten backtrace tests passed.
+- The [stack experiment](2026-12-31-seeded-stacks.md) found a saving
+  for private stacks that call `is_empty()`. The broader trial slowed
+  spreadsheet recalculation and was dropped. All 32 focused compiler
+  tests passed.
+- The interpreter trials and broker scheduling checks are complete.
+  The branch excludes the build-specific dictionary prototype.
+  The report records the scheduling effect and the remaining work
+  needed for a portable dictionary implementation.
 
 ## Release 0.19.0-preview (in progress)
 
@@ -24,6 +47,14 @@ Last updated: 2026-12-31
 - Done: `aura build --dev`, faster code generation in every build, and the
   build-time check. ADR-0330, ADR-0331, checkpoint 102, manual, book and
   changelog. [Work note](2026-12-30-fast-rebuilds.md)
+- Remaining: CI on the PR.
+
+## Proved decompressor (in review)
+
+- Target: a gzip and zip decompressor proved never to crash, the main verified
+  program of 0.20.
+- Done: the package, tests, benchmark, manual page, ADR-0342, ADR-0343 and
+  checkpoint 105. [Work note](2026-12-30-proved-decompressor.md)
 - Remaining: CI on the PR.
 
 ## Trust page (in review)
@@ -5294,3 +5325,7 @@ The mutation command reports edits that survive verification. [Work note](2026-1
 ## Zero-Copy Views Of Mapped Files
 
 `view part = map[a:b]` lends an `fs.Mmap` or `fs.MmapMut` as a shared `Span[uint8]` without copying. ADR-0240, Checkpoint 75.
+
+## Proved Payments Ledger
+
+- `examples/proofs/payments_ledger.au` is the homepage example, a regression test and a cross-language benchmark. [Work note and compiler findings](2026-12-30-payments-ledger.md)

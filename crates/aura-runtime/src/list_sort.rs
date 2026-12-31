@@ -3,7 +3,7 @@
 //! `list.sort()` and `list.sort(key=...)` sort here when the elements or
 //! keys are integers, floats, `Duration`s, or `str`s, which order without
 //! user code. Both backends call these functions, so they sort the same
-//! way. The sorts are stable merge sorts (Rust's `sort_by`), so equal
+//! way. All paths produce a stable order, so equal
 //! elements or keys keep their input order in both directions, and
 //! `reverse` sorts by the mirrored order instead of reversing the result.
 //!
@@ -124,12 +124,81 @@ fn str_prefix(bytes: &[u8]) -> u64 {
     u64::from_be_bytes(word)
 }
 
+/// Use a single sortable word when the key and its position both fit.
+/// Discard only bits shared by *all* keys at either end of the word.
+/// Complementing the key alone keeps ties in input order in both directions.
+fn packed_positions(mut words: Vec<u64>, reverse: bool) -> Option<Vec<usize>> {
+    let first = *words.first()?;
+    let varying = words.iter().fold(0, |mask, word| mask | (word ^ first));
+    if varying == 0 {
+        return Some((0..words.len()).collect());
+    }
+    let bits = (words.len() - 1).ilog2() + 1;
+    let low = varying.trailing_zeros();
+    if varying.leading_zeros() + low < bits {
+        return None;
+    }
+    let flip = if reverse { u64::MAX } else { 0 };
+    for (position, key) in words.iter_mut().enumerate() {
+        *key = (((*key ^ flip) >> low) << bits) | position as u64;
+    }
+    words.sort_unstable();
+    let mask = (1u64 << bits) - 1;
+    Some(words.into_iter().map(|v| (v & mask) as usize).collect())
+}
+
+fn packed_text_positions<T>(
+    texts: &[T],
+    reverse: bool,
+    bytes: impl Fn(&T) -> &[u8],
+) -> Option<Vec<usize>> {
+    // A trailing zero can tie a shorter key's padding. A longer string
+    // could need a comparison beyond the eight bytes we keep.
+    if texts.len() < 256
+        || texts.iter().any(|text| {
+            let t = bytes(text);
+            t.len() > 8 || t.last() == Some(&0)
+        })
+    {
+        return None;
+    }
+    packed_positions(
+        texts.iter().map(|text| str_prefix(bytes(text))).collect(),
+        reverse,
+    )
+}
+
+fn packed_text_order(texts: &[&[u8]], reverse: bool) -> Option<Vec<usize>> {
+    packed_text_positions(texts, reverse, |t| *t)
+}
+
+fn packed_integer_order<T: Ord + Copy + Into<i128>>(
+    keys: &[T],
+    reverse: bool,
+) -> Option<Vec<usize>> {
+    if keys.len() < 256 {
+        return None;
+    }
+    // Subtract the minimum so a narrow range across zero also fits.
+    // All integer element types span at most u64::MAX.
+    let min = (*keys.iter().min()?).into();
+    let words = keys.iter().map(|&key| (key.into() - min) as u64).collect();
+    packed_positions(words, reverse)
+}
+
 /// The positions of the `str`s whose bytes `texts` holds, in the stable
 /// order of those bytes. Each position is sorted with the first eight
 /// bytes of its `str` beside it, so most comparisons read one word, and a
 /// tie on the whole `str` falls back to the position, so the faster
 /// unstable sort gives the stable order.
 fn str_positions(texts: &[&[u8]], reverse: bool) -> Vec<usize> {
+    if let Some(order) = packed_text_order(texts, reverse) {
+        return order;
+    }
+    prefix_positions(texts, reverse)
+}
+
+fn prefix_positions(texts: &[&[u8]], reverse: bool) -> Vec<usize> {
     let mut pairs = texts
         .iter()
         .enumerate()
@@ -190,11 +259,79 @@ fn sort_integers<T: Ord>(values: &mut [T], reverse: bool) {
     }
 }
 
+/// Sort narrow int64 ranges in two stable passes. Eleven bits keep
+/// both histograms in 16 KiB. A wider range would need another pass,
+/// so leave it to the comparison sort. Keep that sort for runs it
+/// can recognize immediately, too.
+fn try_radix_sort(values: &mut [i64], reverse: bool) -> bool {
+    const BITS: usize = 11;
+    const RADIX: usize = 1 << BITS;
+    const MASK: usize = RADIX - 1;
+    let n = values.len();
+    if n < 16_384 || n > u32::MAX as usize || n > usize::MAX - 2 * RADIX {
+        return false;
+    }
+    let (mut min, mut max) = (values[0], values[0]);
+    for &v in &values[1..] {
+        min = min.min(v);
+        max = max.max(v);
+    }
+    if min == max {
+        return true;
+    }
+    if max.abs_diff(min) >= (RADIX * RADIX) as u64
+        || values.is_sorted()
+        || values.is_sorted_by(|a, b| a >= b)
+    {
+        return false;
+    }
+    // The spread fits in 22 bits even when the endpoints straddle zero.
+    // Store offsets from the minimum. All counts and positions fit u32.
+    let mut storage = Vec::<u32>::new();
+    if storage.try_reserve_exact(n + 2 * RADIX).is_err() {
+        return false;
+    }
+    storage.resize(n + 2 * RADIX, 0);
+    let (low, rest) = storage.split_at_mut(RADIX);
+    let (high, scratch) = rest.split_at_mut(RADIX);
+    for &v in values.iter() {
+        let key = (v - min) as usize;
+        low[key & MASK] += 1;
+        high[key >> BITS] += 1;
+    }
+    for histogram in [&mut *low, &mut *high] {
+        let mut start = 0;
+        for count in histogram {
+            let size = *count;
+            *count = start;
+            start += size;
+        }
+    }
+    for &v in values.iter() {
+        let key = (v - min) as usize;
+        let pos = &mut low[key & MASK];
+        scratch[*pos as usize] = key as u32;
+        *pos += 1;
+    }
+    for &key in scratch.iter() {
+        let pos = &mut high[key as usize >> BITS];
+        values[*pos as usize] = min + i64::from(key);
+        *pos += 1;
+    }
+    if reverse {
+        values.reverse();
+    }
+    true
+}
+
 /// The stable order of one unboxed integer form of keys, as
 /// [`sorted_positions`] gives it. A tie on the key falls back to the
 /// position, which is what a stable sort does, so the faster unstable sort
 /// can run.
-fn integer_key_positions<T: Ord + Copy>(keys: &[T], reverse: bool) -> Vec<usize> {
+fn integer_key_positions<T: Ord + Copy + Into<i128>>(keys: &[T], reverse: bool) -> Vec<usize> {
+    if let Some(order) = packed_integer_order(keys, reverse) {
+        return order;
+    }
     let mut pairs = keys.iter().copied().zip(0..keys.len()).collect::<Vec<_>>();
     pairs.sort_unstable_by(|(left, left_at), (right, right_at)| {
         directed(left.cmp(right), reverse).then(left_at.cmp(right_at))
@@ -219,9 +356,14 @@ pub fn sort_elements(elements: &mut ListElements, reverse: bool) -> Result<()> {
     }
     elements.leave_instances();
     match elements {
-        ListElements::Int64(values) => sort_integers(values, reverse),
+        ListElements::Int64(values) => {
+            if !try_radix_sort(values, reverse) {
+                sort_integers(values, reverse)
+            }
+        }
         ListElements::Int8(values) => sort_integers(values, reverse),
         ListElements::Int16(values) => sort_integers(values, reverse),
+        ListElements::PackedInt64(values) => sort_integers(values, reverse),
         ListElements::Int32(values) => sort_integers(values, reverse),
         ListElements::Uint8(values) => sort_integers(values, reverse),
         ListElements::Uint16(values) => sort_integers(values, reverse),
@@ -236,6 +378,13 @@ pub fn sort_elements(elements: &mut ListElements, reverse: bool) -> Result<()> {
                 reverse,
             )
         }),
+        ListElements::Texts(values) => {
+            if let Some(order) = packed_text_positions(values, reverse, |s| s.as_bytes()) {
+                apply_slice_positions(values, order);
+            } else {
+                values.sort_by(|a, b| directed(a.as_str().cmp(b.as_str()), reverse))
+            }
+        }
         ListElements::Values(values) => sort_values(values, itself, reverse)?,
         ListElements::Boxes(boxes) => sort_values(boxes, ElementBox::value, reverse)?,
         ListElements::Bool(_) => {
@@ -260,6 +409,7 @@ fn sorted_positions(keys: &ListElements, reverse: bool) -> Result<Vec<usize>> {
         ListElements::Int64(keys) => integer_key_positions(keys, reverse),
         ListElements::Int8(keys) => integer_key_positions(keys, reverse),
         ListElements::Int16(keys) => integer_key_positions(keys, reverse),
+        ListElements::PackedInt64(keys) => integer_key_positions(keys, reverse),
         ListElements::Int32(keys) => integer_key_positions(keys, reverse),
         ListElements::Uint8(keys) => integer_key_positions(keys, reverse),
         ListElements::Uint16(keys) => integer_key_positions(keys, reverse),
@@ -269,6 +419,11 @@ fn sorted_positions(keys: &ListElements, reverse: bool) -> Result<Vec<usize>> {
         ListElements::Float32(keys) => {
             float_positions(keys.iter().map(|key| f64::from(*key)), reverse)
         }
+        ListElements::Texts(keys) => packed_text_positions(keys, reverse, |s| s.as_bytes())
+            .unwrap_or_else(|| {
+                let texts = keys.iter().map(|s| s.as_bytes()).collect::<Vec<_>>();
+                prefix_positions(&texts, reverse)
+            }),
         ListElements::Values(keys) => value_positions(keys, itself, reverse)?,
         ListElements::Boxes(keys) => value_positions(keys, ElementBox::value, reverse)?,
         ListElements::Bool(_) => {
@@ -287,19 +442,28 @@ pub fn sort_elements_by_keys(
     keys: &ListElements,
     reverse: bool,
 ) -> Result<()> {
-    if keys.len() != elements.len() {
+    if elements.len() < 2 && elements.len() == keys.len() {
+        return Ok(());
+    }
+    let order = key_order(elements.len(), keys, reverse)?;
+    apply_positions(elements, order);
+    Ok(())
+}
+
+/// The stable permutation shared by in-place sorts and private walks.
+/// The original length check protects both kinds of access.
+pub(crate) fn key_order(len: usize, keys: &ListElements, reverse: bool) -> Result<Vec<usize>> {
+    if keys.len() != len {
         return Err(Diagnostic::new(format!(
             "list sort has {} keys for {} elements",
             keys.len(),
-            elements.len()
+            len
         )));
     }
-    if elements.len() < 2 {
-        return Ok(());
+    if len < 2 {
+        return Ok((0..len).collect());
     }
-    let order = sorted_positions(keys, reverse)?;
-    apply_positions(elements, order);
-    Ok(())
+    sorted_positions(keys, reverse)
 }
 
 /// Moves the element at `order[k]` to position `k`, for every `k`.

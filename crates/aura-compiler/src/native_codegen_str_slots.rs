@@ -50,6 +50,8 @@ pub(super) enum ViewRead {
 pub(super) fn receiver_view_read(op: RuntimeOp) -> Option<ViewRead> {
     match op {
         RuntimeOp::Value(ValueOp::Clone) => Some(ViewRead::NewBox(RuntimeFn::StringFromView)),
+        RuntimeOp::Str(StrOp::ToLower) => Some(ViewRead::NewBox(RuntimeFn::StringToLowerView)),
+        RuntimeOp::Str(StrOp::ToUpper) => Some(ViewRead::NewBox(RuntimeFn::StringToUpperView)),
         RuntimeOp::Str(StrOp::ByteLen) => Some(ViewRead::ByteLen),
         _ => None,
     }
@@ -62,6 +64,21 @@ fn splits_by_literal(op: RuntimeOp, separator: &MirArg) -> bool {
     op == RuntimeOp::Str(StrOp::Split) && matches!(separator.value, Operand::String(_))
 }
 
+/// An affix search or strip that accepts a borrowed receiver.
+pub(super) fn literal_affix(op: RuntimeOp, arg: &MirArg) -> bool {
+    matches!(
+        op,
+        RuntimeOp::Str(
+            StrOp::Contains
+                | StrOp::StartsWith
+                | StrOp::EndsWith
+                | StrOp::StripPrefix
+                | StrOp::StripSuffix
+        )
+    ) && matches!(&arg.value, Operand::String(_))
+        && arg.writeback_place.is_none()
+}
+
 /// One parameter a view twin takes as words.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct ViewParam {
@@ -70,6 +87,8 @@ pub(super) struct ViewParam {
     /// Whether the twin never loads its box, so a caller need not pass one
     /// it would have to make or look up.
     pub(super) pure: bool,
+    /// A by-value argument consumed entirely during the call.
+    consumed: bool,
 }
 
 /// What a function does with one of its `str` parameters.
@@ -183,7 +202,12 @@ fn param_uses(
                         [key],
                     ) => candidate(receiver).is_none() && candidate(&key.value).is_some(),
                     (op, []) => receiver_view_read(*op).is_some(),
-                    (op, [separator]) => splits_by_literal(*op, separator),
+                    (op, [separator]) => {
+                        splits_by_literal(*op, separator)
+                            || literal_affix(*op, separator)
+                            || (*op == RuntimeOp::Str(StrOp::SplitOnce)
+                                && split_pairs::reads_words(function, instruction))
+                    }
                     _ => false,
                 },
                 // The bytes of a `str` are copied from its words.
@@ -346,7 +370,27 @@ fn read_str_loans(function: &MirFunction) -> HashSet<&str> {
 
 /// The functions of `module` that get a view twin, each with the
 /// parameters the twin takes as words, in order.
+#[cfg(test)]
 pub(super) fn plan_views(module: &MirModule) -> HashMap<String, Vec<ViewParam>> {
+    plan_views_for_formats(module, &decimal_views::helpers(module))
+}
+
+pub(super) fn plan_views_for_formats(
+    module: &MirModule,
+    formats: &HashMap<String, decimal_views::Prefix>,
+) -> HashMap<String, Vec<ViewParam>> {
+    let mut views = borrowed_views(module, formats);
+    split_calls::add_views(module, &mut views);
+    views
+}
+
+#[path = "native_codegen_split_calls.rs"]
+mod split_calls;
+
+fn borrowed_views(
+    module: &MirModule,
+    helpers: &HashMap<String, decimal_views::Prefix>,
+) -> HashMap<String, Vec<ViewParam>> {
     let positions = module
         .functions
         .iter()
@@ -418,10 +462,12 @@ pub(super) fn plan_views(module: &MirModule) -> HashMap<String, Vec<ViewParam>> 
             views.entry(name.to_string()).or_default().push(ViewParam {
                 position: *position,
                 pure: false,
+                consumed: false,
             });
         }
         views
     };
+    let decoders = decoded::decoders(module);
     let kept = crate::mir::ownership::kept_arguments(module);
     let explicit = crate::mir::ownership::explicit_locals(module);
     let mut entered = HashSet::<&str>::new();
@@ -429,6 +475,15 @@ pub(super) fn plan_views(module: &MirModule) -> HashMap<String, Vec<ViewParam>> 
         let loans = read_str_loans(caller);
         let own = positions.get(caller.name.as_str());
         let tracked = explicit.get(&caller.name).map(|locals| &locals.tracked);
+        let decoded = decoded::locals(module, caller, &decoders, |place| {
+            tracked.is_some_and(|tracked| tracked.contains(place))
+        });
+        let formats = integer_formats(
+            caller,
+            helpers,
+            |place| tracked.is_some_and(|tracked| tracked.contains(place)),
+            &useful_views,
+        );
         let elements = element_slots(
             caller,
             |place| tracked.is_some_and(|tracked| tracked.contains(place)),
@@ -460,6 +515,8 @@ pub(super) fn plan_views(module: &MirModule) -> HashMap<String, Vec<ViewParam>> 
                         || matches!(operand, Operand::Place(place)
                         if loans.contains(place.as_str())
                             || elements.lists.contains_key(place.as_str())
+                            || decoded.contains_key(place.as_str())
+                            || formats.values().any(|format| format.local == *place)
                             || own.is_some_and(|own| {
                                 own.get(place.as_str()).is_some_and(|position| {
                                     useful.contains(&(caller.name.as_str(), *position))
@@ -479,6 +536,7 @@ pub(super) fn plan_views(module: &MirModule) -> HashMap<String, Vec<ViewParam>> 
             .map(|param| ViewParam {
                 position: param.1,
                 pure: pure.contains(param),
+                consumed: false,
             })
             .collect::<Vec<_>>();
         params.sort_by_key(|param| param.position);
@@ -510,7 +568,7 @@ fn copied_str(instruction: &Instruction) -> Option<(&str, &str)> {
 
 /// The local `instruction` appends to a list by moving it, when it is an
 /// `append` of a moved local.
-fn appended_local(instruction: &Instruction) -> Option<&str> {
+pub(super) fn appended_local(instruction: &Instruction) -> Option<&str> {
     let Instruction::Assign {
         value:
             Rvalue::Call {
@@ -647,44 +705,114 @@ pub(super) fn str_literal_lists(function: &MirFunction) -> HashSet<String> {
         .collect()
 }
 
-/// The temporaries of `function` that hold a copy of a `str` only for the
-/// next operation to append it to a list, as in
-/// `out.append(text.clone())`. Only the end of the loan the copy read may
-/// lie between the two, so the bytes the copy read are still there when
-/// the list takes them.
-pub(super) fn appended_copies(function: &MirFunction) -> HashMap<String, String> {
+/// The string moved into a list slot or used as the key of a scalar
+/// dictionary store. Exclude unions and other implicit conversions.
+fn indexed_copy<'a>(
+    inst: &'a Instruction,
+    maps: &HashSet<&str>,
+    lists: &HashSet<&str>,
+    immediate: bool,
+) -> Option<&'a str> {
+    let Instruction::Assign {
+        value:
+            Rvalue::Call {
+                callee:
+                    CallTarget::Runtime {
+                        op,
+                        receiver: Some(Operand::Place(place)),
+                        ..
+                    },
+                args,
+                ..
+            },
+        ..
+    } = inst
+    else {
+        return None;
+    };
+    let arg = match (op, args.as_slice()) {
+        (RuntimeOp::List(ListOp::SetIndex), [_, value, _, _])
+            if immediate && lists.contains(place.as_str()) =>
+        {
+            value
+        }
+        (RuntimeOp::Dict(DictOp::SetIndex), [key, _, _, _]) if maps.contains(place.as_str()) => key,
+        _ => return None,
+    };
+    match arg {
+        MirArg {
+            value: Operand::MovePlace(name),
+            writeback_place: None,
+            ..
+        } => Some(name),
+        _ => None,
+    }
+}
+
+/// A copy passed directly to a list write or a string-keyed scalar
+/// dictionary store can stay as bytes. For a key, the value may need
+/// integer temporaries. A call, release or unrelated write ends the search.
+pub(super) fn stored_copies(function: &MirFunction) -> HashMap<String, String> {
+    let map_ty = Type::Named(
+        "dict".into(),
+        vec![Type::named("str"), Type::named("int64")],
+    );
+    let list_ty = Type::Named("list".into(), vec![Type::named("str")]);
+    let mut maps = HashSet::new();
+    let mut lists = HashSet::new();
+    for (name, ty) in function
+        .local_types
+        .iter()
+        .map(|l| (&l.name, &l.ty))
+        .chain(function.params.iter().map(|p| (&p.name, &p.ty)))
+    {
+        if *ty == map_ty {
+            maps.insert(name.as_str());
+        } else if *ty == list_ty {
+            lists.insert(name.as_str());
+        }
+    }
+    let integers = if maps.is_empty() {
+        HashSet::new()
+    } else {
+        integer_names(function)
+    };
     let mut copies = HashMap::new();
     for block in &function.blocks {
         for (index, instruction) in block.instructions.iter().enumerate() {
             let Some((target, copied)) = copied_str(instruction) else {
                 continue;
             };
-            // A lend of the list the copy goes into may come between, when
-            // it lends no part of what the copy read.
+            // Lending the destination must leave the source alone.
             let copied_root = copied.split('.').next().unwrap_or(copied);
-            let next = block.instructions[index + 1..]
-                .iter()
-                .find(|next| match next {
-                    Instruction::Lend { place, temp, .. } => {
-                        let lent = place.split('.').next().unwrap_or(place);
-                        lent == copied_root || temp == copied_root
+            let mut immediate = true;
+            let mut indexed = true;
+            for next in &block.instructions[index + 1..] {
+                match next {
+                    Instruction::SourceName { .. } | Instruction::SourceLocation { .. } => {}
+                    Instruction::Lend { place, temp, .. }
+                        if place.split('.').next() != Some(copied_root) && temp != copied_root => {}
+                    // Only the append can consume the last read of an
+                    // element loan. Only a map can compute a value here.
+                    Instruction::EndLoan { .. } if immediate => indexed = false,
+                    _ if indexed && integer_temporary(next, &integers) => immediate = false,
+                    _ => {
+                        if (immediate && appended_local(next) == Some(target))
+                            || (indexed
+                                && indexed_copy(next, &maps, &lists, immediate) == Some(target))
+                        {
+                            copies.insert(target, copied);
+                        }
+                        break;
                     }
-                    _ => !matches!(
-                        next,
-                        Instruction::EndLoan { .. }
-                            | Instruction::SourceLocation { .. }
-                            | Instruction::SourceName { .. }
-                    ),
-                });
-            if next.and_then(appended_local) == Some(target) {
-                copies.insert(target, copied);
+                }
             }
         }
     }
     if copies.is_empty() {
         return HashMap::new();
     }
-    // The append is the copy's only use.
+    // The store is the copy's only use.
     let mut uses = HashMap::<&str, usize>::new();
     let mut mentions = Vec::new();
     for block in &function.blocks {
@@ -903,11 +1031,149 @@ pub(super) fn indexed_bytes(function: &MirFunction) -> HashSet<String> {
         .collect()
 }
 
-/// The `str` locals of `function` that a loan read fills only for the
-/// next operation to push into an f-string, as `f"{first}"` of a `view`
-/// local does. Only source markers lie between the two, and nothing but
-/// the local's release reads it again.
-pub(super) fn formatted_reads(function: &MirFunction) -> HashSet<String> {
+fn integer_names(function: &MirFunction) -> HashSet<&str> {
+    function
+        .local_types
+        .iter()
+        .map(|l| (&l.name, &l.ty))
+        .chain(function.params.iter().map(|p| (&p.name, &p.ty)))
+        .filter_map(|(name, ty)| {
+            matches!(ty, Type::Named(n,a) if n == "int64" && a.is_empty()).then_some(name.as_str())
+        })
+        .collect()
+}
+
+/// A calculation into an integer temporary cannot release, edit
+/// or share the list behind a view. Calls and indirect reads are
+/// barriers even when the result is an integer.
+fn integer_temporary(inst: &Instruction, integers: &HashSet<&str>) -> bool {
+    let Instruction::Assign { target, value } = inst else {
+        return false;
+    };
+    if !target.starts_with("%t") || !integers.contains(target.as_str()) {
+        return false;
+    }
+    integer_calculation(value, integers)
+}
+
+fn integer_calculation(value: &Rvalue, integers: &HashSet<&str>) -> bool {
+    let scalar = |value: &Operand| match value {
+        Operand::Int(_) => true,
+        Operand::Place(p) => integers.contains(p.as_str()),
+        _ => false,
+    };
+    match value {
+        Rvalue::Use(value) => scalar(value),
+        Rvalue::Binary {
+            left,
+            right,
+            op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::FloorDiv | BinaryOp::Mod,
+            ..
+        } => scalar(left) && scalar(right),
+        _ => false,
+    }
+}
+
+/// A method with no arguments that performs only integer calculations
+/// on its own scalar fields cannot release or share a string behind a
+/// loan. The call still runs at its original instruction, including
+/// writes to the receiver and any arithmetic diagnostics.
+pub(super) fn integer_methods(module: &MirModule) -> HashSet<String> {
+    let int = Type::named("int64");
+    let receivers = module
+        .classes
+        .iter()
+        .filter(|c| {
+            c.c_layout.is_none()
+                && c.type_params.is_empty()
+                && !c.fields.is_empty()
+                && c.fields.iter().all(|f| f.ty == int)
+        })
+        .map(|c| (c.name.as_str(), c))
+        .collect::<HashMap<_, _>>();
+    let mut methods = HashSet::new();
+    for f in &module.functions {
+        let [block] = f.blocks.as_slice() else {
+            continue;
+        };
+        if !matches!(
+            f.receiver,
+            Some(MirReceiverKind::BorrowMut | MirReceiverKind::Borrow)
+        ) || !f.params.is_empty()
+            || f.return_type != int
+        {
+            continue;
+        }
+        let Some(Type::Named(receiver, _)) = f
+            .local_types
+            .iter()
+            .find(|l| l.name == "self")
+            .map(|l| &l.ty)
+        else {
+            continue;
+        };
+        let Some(class) = receivers.get(receiver.as_str()) else {
+            continue;
+        };
+        let fields = class
+            .fields
+            .iter()
+            .map(|f| format!("self.{}", f.name))
+            .collect::<Vec<_>>();
+        let mut integers = integer_names(f);
+        integers.extend(fields.iter().map(String::as_str));
+        if matches!(&block.terminator, Terminator::Return(Operand::Place(p)) if integers.contains(p.as_str()))
+            && block.instructions.iter().all(|inst| match inst {
+                Instruction::SourceName { .. } | Instruction::SourceLocation { .. } => true,
+                Instruction::Assign { target, value } => {
+                    integers.contains(target.as_str()) && integer_calculation(value, &integers)
+                }
+                _ => false,
+            })
+        {
+            methods.insert(f.name.clone());
+        }
+    }
+    methods
+}
+
+fn integer_method_call(
+    inst: &Instruction,
+    integers: &HashSet<&str>,
+    methods: &HashSet<String>,
+) -> bool {
+    let Instruction::Assign {
+        target,
+        value:
+            Rvalue::Call {
+                callee:
+                    CallTarget::Member {
+                        object: Operand::Place(receiver),
+                        receiver_place: Some(place),
+                        dispatch: Some(MethodDispatch::Static { function }),
+                        ..
+                    },
+                args,
+                type_args,
+                ..
+            },
+    } = inst
+    else {
+        return false;
+    };
+    target.starts_with("%t")
+        && integers.contains(target.as_str())
+        && receiver == place
+        && !place.contains(['.', '['])
+        && args.is_empty()
+        && type_args.is_empty()
+        && methods.contains(function)
+}
+
+/// Loan reads consumed once in the same block. Formatting takes the
+/// immediately preceding read. An equality test can also read a second
+/// element and calculate its index. Keep each bounds check at the read.
+pub(super) fn immediate_str_reads(function: &MirFunction) -> HashSet<String> {
     let strs = function
         .local_types
         .iter()
@@ -915,10 +1181,56 @@ pub(super) fn formatted_reads(function: &MirFunction) -> HashSet<String> {
         .map(|local| local.name.as_str())
         .collect::<HashSet<_>>();
     let mut reads = HashMap::<&str, usize>::new();
-    let mut formatted = HashSet::new();
+    let mut immediate = HashSet::new();
     let mut uses = HashMap::<&str, usize>::new();
+    if strs.is_empty() {
+        return immediate;
+    }
+    let loans = read_str_loans(function);
+    let integers = integer_names(function);
+    let text = |v: &Operand| {
+        matches!(v, Operand::String(_))
+            || matches!(v, Operand::Place(p) if strs.contains(p.as_str()))
+    };
     for block in &function.blocks {
+        let mut pending = HashSet::new();
         for (index, instruction) in block.instructions.iter().enumerate() {
+            match instruction {
+                Instruction::ReadLoan { target, loan }
+                    if loans.contains(loan.as_str()) && strs.contains(target.as_str()) =>
+                {
+                    pending.insert(target.as_str());
+                }
+                Instruction::SourceLocation { .. } | Instruction::SourceName { .. } => {}
+                Instruction::BeginElementLoan {
+                    loan,
+                    mutable: false,
+                    ..
+                }
+                | Instruction::EndLoan { loan }
+                    if loans.contains(loan.as_str()) => {}
+                Instruction::Assign {
+                    value:
+                        Rvalue::Binary {
+                            op: BinaryOp::Eq | BinaryOp::NotEq,
+                            left,
+                            right,
+                            ..
+                        },
+                    ..
+                } if text(left) && text(right) => {
+                    for operand in [left, right] {
+                        if let Operand::Place(name) = operand {
+                            if pending.contains(name.as_str()) {
+                                immediate.insert(name.clone());
+                            }
+                        }
+                    }
+                    pending.clear();
+                }
+                _ if !pending.is_empty() && integer_temporary(instruction, &integers) => {}
+                _ => pending.clear(),
+            }
             match instruction {
                 Instruction::ReadLoan { target, .. } => {
                     *reads.entry(target.as_str()).or_default() += 1;
@@ -938,7 +1250,7 @@ pub(super) fn formatted_reads(function: &MirFunction) -> HashSet<String> {
                                 if place == target)
                         });
                         if pushed && strs.contains(target.as_str()) {
-                            formatted.insert(target.as_str());
+                            immediate.insert(target.clone());
                         }
                     }
                 }
@@ -960,22 +1272,27 @@ pub(super) fn formatted_reads(function: &MirFunction) -> HashSet<String> {
                 .or_default() += 1;
         }
     }
-    formatted
-        .into_iter()
-        .filter(|local| reads.get(local) == Some(&1) && uses.get(local) == Some(&1))
-        .map(str::to_string)
-        .collect()
+    immediate
+        .retain(|name| reads.get(name.as_str()) == Some(&1) && uses.get(name.as_str()) == Some(&1));
+    immediate
 }
 
 /// The f-strings of `function` that only a later f-string in their block
 /// takes, as a part: each part of one is one of `formatted`,
-/// and only loan reads of `formatted`, releases, source markers and other
-/// f-strings lie between the two, none of which can fail. The later one
-/// pushes the parts in its place.
+/// and the later f-string pushes the parts in its place. Loan reads,
+/// releases, source markers and other f-strings can intervene. A single
+/// borrowed part can also cross integer calculations and methods
+/// limited to integer fields on a separate receiver. Its original size
+/// check stays before any arithmetic that can fail.
 pub(super) fn spliced_formats(
     function: &MirFunction,
     formatted: &HashSet<String>,
+    methods: &HashSet<String>,
 ) -> HashSet<String> {
+    if formatted.is_empty() {
+        return HashSet::new();
+    }
+    let integers = integer_names(function);
     let mut uses = HashMap::<&str, usize>::new();
     for block in &function.blocks {
         for instruction in &block.instructions {
@@ -1029,6 +1346,12 @@ pub(super) fn spliced_formats(
                         value: Rvalue::FormatString { parts },
                         ..
                     } => pushes(parts, target),
+                    _ if parts.len() == 1
+                        && (integer_temporary(later, &integers)
+                            || integer_method_call(later, &integers, methods)) =>
+                    {
+                        false
+                    }
                     _ => true,
                 });
             if let Some(Instruction::Assign {
@@ -1098,7 +1421,10 @@ fn reads_words(
                 [key],
             ) => is_local(&key.value),
             (op, []) => is_local(receiver) && receiver_view_read(*op).is_some(),
-            (op, [separator]) => is_local(receiver) && splits_by_literal(*op, separator),
+            (op, [separator]) => {
+                is_local(receiver)
+                    && (splits_by_literal(*op, separator) || literal_affix(*op, separator))
+            }
             _ => false,
         },
         Rvalue::FormatString { parts } => parts
@@ -1123,6 +1449,363 @@ fn concat_side(operand: &Operand) -> bool {
         Operand::Place(place) => !place.contains('.'),
         _ => false,
     }
+}
+
+/// A local list built from a literal and appends never escapes. A
+/// separate path check excludes growth or release while a copy still
+/// borrows a string from it.
+fn private_word_list(f: &MirFunction, list: &str) -> bool {
+    use super::list_snapshots::root;
+    let mut made = false;
+    for block in &f.blocks {
+        if terminator_place_mentions(&block.terminator)
+            .iter()
+            .any(|p| root(p) == list)
+        {
+            return false;
+        }
+        for inst in &block.instructions {
+            if !split_parts::named_places(inst)
+                .iter()
+                .any(|p| root(p) == list)
+            {
+                continue;
+            }
+            match inst {
+                Instruction::Assign {
+                    target,
+                    value: Rvalue::VecLiteral { .. },
+                } if target == list && !made => made = true,
+                Instruction::BeginElementLoan {
+                    source,
+                    mutable: false,
+                    ..
+                } if source == list => (),
+                Instruction::Release { place } if place == list => (),
+                Instruction::Assign {
+                    target,
+                    value:
+                        Rvalue::Call {
+                            callee:
+                                CallTarget::Runtime {
+                                    op: RuntimeOp::List(ListOp::Push | ListOp::Len),
+                                    receiver: Some(Operand::Place(p)),
+                                    receiver_place: Some(place),
+                                },
+                            ..
+                        },
+                } if root(target) != list && p == list && place == list => (),
+                _ => return false,
+            }
+        }
+    }
+    made
+}
+
+/// These edits read the old bytes before releasing their owner and
+/// replacing both the bytes and owner with a newly allocated result.
+fn word_edit(chunk: &[Instruction], local: &str) -> bool {
+    let [Instruction::Assign {
+        target: temp,
+        value,
+    }, Instruction::Release { place }, Instruction::Assign {
+        target,
+        value: Rvalue::Use(Operand::MovePlace(moved)),
+    }] = chunk
+    else {
+        return false;
+    };
+    if place != local
+        || target != local
+        || temp != moved
+        || temp == local
+        || !temp.starts_with("%t")
+    {
+        return false;
+    }
+    match value {
+        Rvalue::Call {
+            callee:
+                CallTarget::Runtime {
+                    op: RuntimeOp::Str(StrOp::ToLower | StrOp::ToUpper),
+                    receiver: Some(Operand::Place(p)),
+                    receiver_place: Some(receiver),
+                },
+            args,
+            ..
+        } => p == local && receiver == local && args.is_empty(),
+        Rvalue::Binary {
+            op: BinaryOp::Add,
+            left: Operand::Place(p),
+            right: Operand::String(_),
+            ..
+        } => p == local,
+        _ => false,
+    }
+}
+
+/// A named clone from a stable list can keep the element's bytes
+/// after its loan ends. A format reads the bytes, an edit replaces
+/// them and an append copies them before giving up any owner.
+pub(super) struct WordCopy {
+    pub(super) temp: String,
+    pub(super) loan: String,
+}
+
+pub(super) fn word_copies(
+    function: &MirFunction,
+    tracked: impl Fn(&str) -> bool,
+) -> HashMap<String, WordCopy> {
+    use super::list_snapshots::root;
+    let mut copies = HashMap::new();
+    let strings = Type::Named("list".into(), vec![Type::named("str")]);
+    let parameter = |list: &str| {
+        function
+            .params
+            .iter()
+            .any(|p| p.name == list && p.passing == MirReceiverKind::Borrow && p.ty == strings)
+    };
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        for (index, chunk) in block.instructions.windows(4).enumerate() {
+            let [Instruction::BeginElementLoan {
+                loan,
+                source,
+                projection,
+                mutable: false,
+                ..
+            }, copy, Instruction::Assign {
+                target: local,
+                value: Rvalue::Use(Operand::MovePlace(temp)),
+            }, Instruction::EndLoan { loan: end }] = chunk
+            else {
+                continue;
+            };
+            if end != loan
+                || !projection.is_empty()
+                || !temp.starts_with("%t")
+                || !tracked(local)
+                || local.contains('.')
+                || copied_str(copy) != Some((temp.as_str(), loan.as_str()))
+                || ![local, temp, loan].iter().all(|name| {
+                    function
+                        .local_types
+                        .iter()
+                        .any(|l| l.name == **name && is_str(&l.ty))
+                })
+                || function.params.iter().any(|p| p.name == *local)
+            {
+                continue;
+            }
+            let from_param = parameter(source);
+            if !from_param
+                && (!tracked(source)
+                    || function.params.iter().any(|p| p.name == *source)
+                    || !function
+                        .local_types
+                        .iter()
+                        .any(|l| l.name == *source && l.ty == strings)
+                    || !private_word_list(function, source)
+                    || !source_stable_until_release(
+                        function,
+                        block_index,
+                        index + 4,
+                        source,
+                        local,
+                    ))
+            {
+                continue;
+            }
+            // The path check and the private-list check above cover
+            // every use of a local source, including uses before the copy.
+            let selected = |name: &str| {
+                let name = root(name);
+                name == local || name == temp || (from_param && name == source)
+            };
+            let mut mentions = Vec::new();
+            let mut read = false;
+            let safe = function.blocks.iter().all(|b| {
+                if terminator_place_mentions(&b.terminator).into_iter().any(selected) {
+                    return false;
+                }
+                let mut rest = b.instructions.as_slice();
+                while let Some((inst, tail)) = rest.split_first() {
+                    if rest.get(..3).is_some_and(|edit| word_edit(edit, local)) {
+                        rest = &rest[3..];
+                        continue;
+                    }
+                    rest = tail;
+                    if std::ptr::eq(inst, copy)
+                        || std::ptr::eq(inst, &chunk[2])
+                        || matches!(inst, Instruction::Release {place} if place == local)
+                    {
+                        continue;
+                    }
+                    if matches!(inst, Instruction::Assign {target,..} if selected(target)) {
+                        return false;
+                    }
+                    mentions.clear();
+                    instruction_place_mentions(inst, &mut mentions);
+                    let mut uses = mentions.iter().copied().filter(|v| selected(v));
+                    let Some(place) = uses.next() else { continue };
+                    if let Instruction::Assign {value: Rvalue::FormatString {parts}, ..} = inst {
+                        // Repeated plain interpolations can read the same
+                        // immutable view. Count every use so a format
+                        // specifier or a different role still blocks it.
+                        let plain = parts.iter().filter(|part|
+                            matches!(part, MirFormatPart::Value(Operand::Place(name)) if name == local)
+                        ).count();
+                        if place != local || plain != 1 + uses.count() {
+                            return false;
+                        }
+                        read = true;
+                        continue;
+                    }
+                    if uses.next().is_some() {
+                        return false;
+                    }
+                    if place == source && matches!(inst, Instruction::BeginElementLoan {
+                        source: list, mutable: false, ..
+                    } if list == source) {
+                        continue;
+                    }
+                    if place != local || appended_local(inst) != Some(local) {
+                        return false;
+                    }
+                    read = true;
+                }
+                true
+            });
+            if read && safe {
+                copies.insert(
+                    local.clone(),
+                    WordCopy {
+                        temp: temp.clone(),
+                        loan: loan.clone(),
+                    },
+                );
+            }
+        }
+    }
+    copies
+}
+
+/// A short decimal f-string followed by a move to a local. Its bytes
+/// live in this invocation's frame. A callee that wants to keep a copy
+/// can materialize one through the existing view parameter path.
+pub(super) struct IntegerFormat {
+    pub(super) local: String,
+    prefix: decimal_views::Prefix,
+    number: Operand,
+}
+
+pub(super) fn integer_formats(
+    function: &MirFunction,
+    helpers: &HashMap<String, decimal_views::Prefix>,
+    tracked: impl Fn(&str) -> bool,
+    views: &HashMap<String, Vec<ViewParam>>,
+) -> HashMap<String, IntegerFormat> {
+    let mut formats = HashMap::new();
+    for block in &function.blocks {
+        for pair in block.instructions.windows(2) {
+            let [Instruction::Assign {
+                target: temp,
+                value,
+            }, Instruction::Assign {
+                target: local,
+                value: Rvalue::Use(Operand::MovePlace(moved)),
+            }] = pair
+            else {
+                continue;
+            };
+            if temp != moved || !temp.starts_with("%t") || !tracked(local) || local.contains('.') {
+                continue;
+            }
+            let Some((prefix, number)) = decimal_views::format(value, helpers) else {
+                continue;
+            };
+            let typed = |name: &str, ty: &str| {
+                function
+                    .local_types
+                    .iter()
+                    .any(|l| l.name == name && l.ty == Type::named(ty))
+            };
+            if !typed(local, "str")
+                || !typed(temp, "str")
+                || !matches!(number, Operand::Place(name) if typed(name, "int64"))
+            {
+                continue;
+            }
+            // Both assignments must be unique. The temporary has no other
+            // reader, and all uses of the local are reads of its bytes.
+            let mut read = false;
+            let mut mentions = Vec::new();
+            let safe = function.blocks.iter().all(|block| {
+                let names = |place: &str| {
+                    let root = place.split('.').next().unwrap_or(place);
+                    root == temp || root == local
+                };
+                if terminator_place_mentions(&block.terminator)
+                    .into_iter()
+                    .any(names)
+                {
+                    return false;
+                }
+                block.instructions.iter().all(|instruction| {
+                    if std::ptr::eq(instruction, &pair[0])
+                        || std::ptr::eq(instruction, &pair[1])
+                        || matches!(instruction, Instruction::Release {place} if place == local)
+                    {
+                        return true;
+                    }
+                    if matches!(instruction, Instruction::Assign {target, ..} if names(target)) {
+                        return false;
+                    }
+                    mentions.clear();
+                    instruction_place_mentions(instruction, &mut mentions);
+                    let mut uses = mentions.iter().copied().filter(|name| names(name));
+                    let Some(place) = uses.next() else {
+                        return true;
+                    };
+                    if place != local || !reads_words(instruction, local, views) {
+                        return false;
+                    }
+                    // A method may mention its receiver twice. An
+                    // interpolation may read the same local several times.
+                    // Do not allow a mixed use such as a second argument
+                    // that moves the value.
+                    if uses.next().is_some()
+                        && !matches!(instruction, Instruction::Assign {
+                        value: Rvalue::Call {
+                            callee: CallTarget::Runtime {
+                                receiver: Some(Operand::Place(name)), receiver_place: Some(base), ..
+                            }, args, ..
+                        }, ..
+                    } if name == local && base == local && args.is_empty())
+                        && !matches!(instruction, Instruction::Assign {
+                            value: Rvalue::FormatString { parts }, ..
+                        } if parts.iter().all(|part| matches!(part,
+                            MirFormatPart::Literal(_) | MirFormatPart::Value(Operand::Place(_))
+                        )))
+                    {
+                        return false;
+                    }
+                    read = true;
+                    true
+                })
+            });
+            if safe && read {
+                formats.insert(
+                    temp.clone(),
+                    IntegerFormat {
+                        local: local.clone(),
+                        prefix,
+                        number: number.clone(),
+                    },
+                );
+            }
+        }
+    }
+    formats
 }
 
 /// The element slots of `function`: the locals `lendable` allows that one
@@ -1315,10 +1998,12 @@ pub(super) fn view_twin_signature(mut signature: Signature, count: usize) -> Sig
 
 /// The bodies of a view twin as a body under construction calls them.
 #[derive(Clone, Debug)]
-pub(super) struct ViewTwin {
-    pub(super) framed: FuncRef,
+pub(super) struct ViewTwin<T = FuncRef> {
+    pub(super) framed: T,
     /// The body without write-through sinks, when the function has one.
-    pub(super) sinkless: Option<FuncRef>,
+    pub(super) sinkless: Option<T>,
+    /// The body returning its Result as words, when the function has one.
+    pub(super) result: Option<T>,
     pub(super) params: Vec<ViewParam>,
 }
 
@@ -1331,12 +2016,14 @@ pub(super) struct StrSlot {
     /// For a parameter of a view twin, the box this body made for the
     /// owner, or 0. A local releases its owner itself.
     made: Option<Var>,
+    consumed: bool,
 }
 
 impl StrSlot {
-    /// Whether the slot is a parameter of a view twin.
+    /// A probe can borrow either kind of parameter. Only a failed probe
+    /// needs the key in a box for the ordinary dictionary walk.
     pub(super) fn is_param(&self) -> bool {
-        self.made.is_some()
+        self.made.is_some() || self.consumed
     }
 
     /// The slot of a local, which releases any box it made itself.
@@ -1345,17 +2032,18 @@ impl StrSlot {
             ptr,
             len,
             made: None,
+            consumed: false,
         }
     }
 }
 
-/// Declares the `ptr` and `len` of each local `elements` holds as words.
-pub(super) fn declare_element_slots(
+/// Declares the `ptr` and `len` of each local held as words.
+pub(super) fn declare_local_slots<'a>(
     builder: &mut dyn FunctionBackend,
-    elements: &ElementSlots,
+    locals: impl Iterator<Item = &'a String>,
     variable_index: &mut usize,
 ) -> HashMap<String, StrSlot> {
-    let mut locals = elements.lists.keys().collect::<Vec<_>>();
+    let mut locals = locals.collect::<Vec<_>>();
     locals.sort();
     let mut slots = HashMap::new();
     for local in locals {
@@ -1375,6 +2063,7 @@ pub(super) fn declare_element_slots(
                 ptr,
                 len,
                 made: None,
+                consumed: false,
             },
         );
     }
@@ -1401,14 +2090,19 @@ pub(super) fn bind_view_params(
     for (param, pair) in params.iter().zip(words.chunks(2)) {
         let ptr = declare(builder, pair[0]);
         let len = declare(builder, pair[1]);
-        let zero = builder.iconst(types::I64, 0);
-        let made = declare(builder, zero);
+        // A by-value argument uses the ordinary moves and releases in
+        // its body. Only a borrowed parameter needs cleanup on return.
+        let made = (!param.consumed).then(|| {
+            let zero = builder.iconst(types::I64, 0);
+            declare(builder, zero)
+        });
         slots.insert(
             function.params[param.position].name.clone(),
             StrSlot {
                 ptr,
                 len,
-                made: Some(made),
+                made,
+                consumed: param.consumed,
             },
         );
     }
@@ -1452,6 +2146,8 @@ pub(super) enum HeldWords {
     Slot(String),
     /// An element of a `list[str]` a loan selects.
     Loan(DirectViewAlternative),
+    /// A string temporary whose bytes remain live through this call.
+    ConsumedCopy(String),
 }
 
 /// The words of one argument a call passes to a view twin.
@@ -1534,6 +2230,38 @@ impl FunctionCompiler<'_> {
             self.builder.use_var(slot.ptr),
             self.builder.use_var(slot.len),
         ))
+    }
+
+    /// Match a literal at one end of a UTF-8 view. The byte length
+    /// guard dominates both the suffix offset and every load. Matching
+    /// the complete literal also ensures a character boundary.
+    pub(super) fn short_literal_affix(
+        &mut self,
+        ptr: Val,
+        len: Val,
+        literal: &[u8],
+        suffix: bool,
+    ) -> Result<Val, String> {
+        let check = self.builder.create_block();
+        let ready = self.builder.create_block();
+        self.builder.append_block_param(ready, types::I64);
+        let size = literal.len() as i64;
+        let too_short = self.builder.icmp_imm(IntCC::UnsignedLessThan, len, size);
+        let zero = self.builder.iconst(types::I64, 0);
+        self.builder.brif(too_short, ready, &[zero], check, &[]);
+        self.builder.switch_to_block(check);
+        self.builder.seal_block(check);
+        let start = if suffix {
+            let offset = self.builder.iadd_imm(len, -size);
+            self.builder.iadd(ptr, offset)
+        } else {
+            ptr
+        };
+        let equal = self.emit_literal_bytes_equal(start, literal)?;
+        self.builder.jump(ready, &[equal]);
+        self.builder.switch_to_block(ready);
+        self.builder.seal_block(ready);
+        Ok(self.builder.block_params(ready)[0])
     }
 
     /// Whether the `literal.len()` bytes at `ptr` are `literal`, as 0 or 1.
@@ -1698,37 +2426,63 @@ impl FunctionCompiler<'_> {
         })
     }
 
-    /// `left == right` or `left != right` where one side is a `str` this
-    /// twin holds as words and the other is one too, or a literal.
+    /// Consume a loan read that saved its words until this comparison.
+    fn take_comparison_read(&mut self, operand: &Operand) -> Option<ViewArgument> {
+        let Operand::Place(name) = operand else {
+            return None;
+        };
+        if !self.deferred_reads.contains(name) {
+            return None;
+        }
+        self.deferred_str_copies.remove(name)
+    }
+
+    /// Compare a string held as words to a second view, a literal, or
+    /// a string box that the other operand has already evaluated.
     pub(super) fn compile_str_view_comparison(
         &mut self,
         op: BinaryOp,
         left: &Operand,
         right: &Operand,
     ) -> std::result::Result<Option<ValueRef>, String> {
-        if self.str_slots.is_empty() || !matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
+        if !matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
             return Ok(None);
         }
-        let (held, other) = if self.str_slot_words(left).is_some() {
-            (left, right)
+        let mut released = Vec::new();
+        let read = self
+            .take_comparison_read(left)
+            .map(|view| (view, right))
+            .or_else(|| self.take_comparison_read(right).map(|view| (view, left)));
+        let can_read_box = read.is_some();
+        let (words, other) = if let Some((view, other)) = read {
+            released.extend(view.released);
+            ((view.ptr, view.len), other)
+        } else if let Some(words) = self.str_slot_words(left) {
+            (words, right)
+        } else if let Some(words) = self.str_slot_words(right) {
+            (words, left)
         } else {
-            (right, left)
-        };
-        let Some(words) = self.str_slot_words(held) else {
             return Ok(None);
         };
-        let mut released = None;
-        let other = match (other, self.words_of(other)) {
-            (Operand::String(text), _) => ViewSide::Literal(text.clone()),
-            (_, Some(held @ (HeldWords::Slot(_) | HeldWords::Loan(_)))) => {
-                let words = self.load_held_words(&held, false)?;
-                released = words.released;
-                ViewSide::Words(words.ptr, words.len)
-            }
-            _ => return Ok(None),
+        let other = if let Operand::String(text) = other {
+            ViewSide::Literal(text.clone())
+        } else if let Some(view) = self.take_comparison_read(other) {
+            released.extend(view.released);
+            ViewSide::Words(view.ptr, view.len)
+        } else if let Some(view) = self.load_place_words(other)? {
+            released.extend(view.released);
+            ViewSide::Words(view.ptr, view.len)
+        } else if can_read_box {
+            // Only immediate_str_reads defers a comparison read, and
+            // only when the other operand is also known to be a string.
+            let value = self.load_operand(other)?;
+            let (ptr, len) = self.str_box_words(value.values[0]);
+            ViewSide::Words(ptr, len)
+        } else {
+            return Ok(None);
         };
         let mut equal = self.emit_view_equality(words, &other)?;
-        self.release_view_arguments(released.into_iter().collect());
+        self.release_view_arguments(released);
         if op == BinaryOp::NotEq {
             equal = self.builder.bxor_imm(equal, 1);
         }
@@ -1796,6 +2550,12 @@ impl FunctionCompiler<'_> {
             return Ok(None);
         };
         if let [separator] = args {
+            if literal_affix(*op, separator) {
+                if let Some((ptr, len)) = self.str_slot_words(receiver) {
+                    return self.compile_literal_affix(*op, separator, ptr, Some(len));
+                }
+                return Ok(None);
+            }
             let (Operand::String(separator), Some((ptr, len))) =
                 (&separator.value, self.str_slot_words(receiver))
             else {
@@ -2120,7 +2880,7 @@ impl FunctionCompiler<'_> {
 
     /// The view twin a call of `name` with `args` enters, and the words
     /// the call has for each parameter the twin takes as words: the
-    /// function has a twin, the call asks for no other body of it, and it
+    /// function has a twin with the requested return convention, and it
     /// has each such argument as words.
     pub(super) fn view_twin_call(
         &self,
@@ -2129,7 +2889,7 @@ impl FunctionCompiler<'_> {
         generic: bool,
     ) -> Option<(ViewTwin, HashMap<usize, HeldWords>)> {
         let twin = self.view_twin_refs.get(name)?;
-        if generic || self.result_twin_request.as_deref() == Some(name) {
+        if generic || (self.result_twin_request.as_deref() == Some(name) && twin.result.is_none()) {
             return None;
         }
         let mut held = HashMap::new();
@@ -2137,9 +2897,32 @@ impl FunctionCompiler<'_> {
             let argument = args
                 .get(param.position)
                 .filter(|argument| argument.writeback_place.is_none())?;
-            held.insert(param.position, self.words_of(&argument.value)?);
+            let words = if param.consumed {
+                let Operand::MovePlace(name) = &argument.value else {
+                    return None;
+                };
+                if !self.deferred_str_copies.contains_key(name) {
+                    return None;
+                }
+                HeldWords::ConsumedCopy(name.clone())
+            } else {
+                self.words_of(&argument.value)?
+            };
+            held.insert(param.position, words);
         }
         Some((twin.clone(), held))
+    }
+
+    /// Pass string views even when the call also returns a Result in
+    /// registers. The combined body uses the same sinks as a result twin.
+    pub(super) fn view_callee(&mut self, name: &str, twin: &ViewTwin, sinks: bool) -> FuncRef {
+        if self.result_twin_request.as_deref() == Some(name) {
+            self.result_twin_called = true;
+            return twin
+                .result
+                .expect("view_twin_call checked the return convention");
+        }
+        twin.callee(sinks)
     }
 
     /// Loads the words `held` names. `boxed` says whether the reader may
@@ -2172,6 +2955,23 @@ impl FunctionCompiler<'_> {
                     owner: self.builder.use_var(variable),
                     ptr: self.builder.use_var(slot.ptr),
                     len: self.builder.use_var(slot.len),
+                    released: None,
+                }
+            }
+            HeldWords::ConsumedCopy(name) => {
+                let words = self
+                    .deferred_str_copies
+                    .remove(name)
+                    .expect("checked by view_twin_call");
+                // A chain transfers its fallback box, if any. A split
+                // walk or a local backing a clone keeps its own owner.
+                if self.counter_key_chains.contains_key(name) {
+                    return Ok(words);
+                }
+                ViewArgument {
+                    owner: self.builder.iconst(types::I64, 0),
+                    ptr: words.ptr,
+                    len: words.len,
                     released: None,
                 }
             }
@@ -2302,12 +3102,58 @@ impl FunctionCompiler<'_> {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        if !self.spliced_plan.contains(target)
-            || !reads
-                .iter()
-                .all(|read| self.deferred_str_copies.contains_key(*read))
+        if !self.spliced_plan.contains(target) {
+            return Ok(false);
+        }
+        // The only non-loan names in the plan are integer formats. The
+        // source owns no box and its at most 32 bytes stay live across
+        // a release. The planner excludes a new assignment before the
+        // outer f-string takes this one.
+        if let [name] = reads.as_slice() {
+            if !self.immediate_str_reads.contains(*name) {
+                let Some(words) = self.load_place_words(&Operand::Place(name.to_string()))? else {
+                    return Ok(false);
+                };
+                self.spliced_formats.insert(target.to_owned(), vec![words]);
+                self.deferred_reads.insert(target.to_owned());
+                return Ok(true);
+            }
+        }
+        if !reads
+            .iter()
+            .all(|read| self.deferred_str_copies.contains_key(*read))
         {
             return Ok(false);
+        }
+        // A later integer calculation can trap. Keep the size check
+        // of an interpolated string here, at its original evaluation
+        // point. On an oversized input the ordinary push diagnoses it.
+        if let [read] = reads.as_slice() {
+            let words = &self.deferred_str_copies[*read];
+            let (ptr, len) = (words.ptr, words.len);
+            let too_long = self.builder.icmp_imm(
+                IntCC::UnsignedGreaterThan,
+                len,
+                aura_runtime::runtime_value::MAX_STRING_BYTES as i64,
+            );
+            let report = self.builder.create_block();
+            let ready = self.builder.create_block();
+            self.builder.brif(too_long, report, &[], ready, &[]);
+            self.builder.switch_to_block(report);
+            self.builder.seal_block(report);
+            self.builder.set_cold_block(report);
+            let zero = self.builder.iconst(types::I64, 0);
+            let builder = self
+                .builder
+                .call(self.runtime[RuntimeFn::FormatBegin], &[ptr, zero])
+                .results[0];
+            self.builder
+                .call(self.runtime[RuntimeFn::FormatPushStr], &[builder, ptr, len]);
+            self.builder
+                .call(self.runtime[RuntimeFn::ReleaseValue], &[builder]);
+            self.builder.jump(ready, &[]);
+            self.builder.switch_to_block(ready);
+            self.builder.seal_block(ready);
         }
         let parts = reads
             .into_iter()
@@ -2319,17 +3165,16 @@ impl FunctionCompiler<'_> {
     }
 
     /// Keeps the words of the `str` that `value` copies into `target`,
-    /// instead of the copy, when the next operation appends `target` to a
-    /// list (see [`appended_copies`]) and this body has the `str` as words.
+    /// instead of the copy when its only use is a store (see [`stored_copies`]).
     pub(super) fn defer_str_copy(&mut self, target: &str) -> std::result::Result<bool, String> {
-        let Some(copied) = self.appended_copies.get(target).cloned() else {
+        let Some(copied) = self.stored_copies.get(target).cloned() else {
             return Ok(false);
         };
         let words = match self.load_place_words(&Operand::Place(copied.clone()))? {
             Some(words) => words,
             // A local that owns its box keeps it, and its bytes, until the
-            // append right after.
-            None if self.owns_counted_str(&copied) => {
+            // store right after.
+            None if self.owns_counted_handle(&copied) => {
                 let held = self.load_root(&copied)?.values[0];
                 let (ptr, len) = self.str_box_words(held);
                 let owner = self.builder.iconst(types::I64, 0);
@@ -2346,15 +3191,13 @@ impl FunctionCompiler<'_> {
         Ok(true)
     }
 
-    /// Keeps the words of the loan `loan` instead of reading it into
-    /// `target`, when the next operation pushes `target` into an f-string
-    /// (see [`formatted_reads`]) and this body has the loan as words.
-    pub(super) fn defer_formatted_read(
+    /// Keep a loan's words through the one use in [`immediate_str_reads`].
+    pub(super) fn defer_str_read(
         &mut self,
         target: &str,
         loan: &str,
     ) -> std::result::Result<bool, String> {
-        if !self.formatted_reads.contains(target)
+        if !self.immediate_str_reads.contains(target)
             || self.shadow_read_targets.contains(target)
             || self.lent_payloads.contains(target)
             || self.node_read_targets.contains(target)
@@ -2369,8 +3212,8 @@ impl FunctionCompiler<'_> {
         Ok(true)
     }
 
-    /// Refuses a read of the deferred copy `name` other than its append,
-    /// which [`appended_copies`] makes the copy's only use.
+    /// Refuses a read of the deferred copy `name` other than its store,
+    /// which [`stored_copies`] makes the copy's only use.
     pub(super) fn refuse_deferred_str_copy(
         &mut self,
         name: &str,
@@ -2382,13 +3225,126 @@ impl FunctionCompiler<'_> {
             .ok_or_else(|| format!("direct backend read the deferred copy `{name}` early"))
     }
 
+    /// Copy the bytes of an immediately appended string field while the
+    /// row is live. A list walk can release the temporary row between
+    /// the clone and the append. Keep that storage until the append has
+    /// copied the field. Nothing else can intervene.
+    pub(super) fn push_record_field(
+        &mut self,
+        block: &BasicBlock,
+        pos: usize,
+    ) -> Result<Option<usize>, String> {
+        let rest = &block.instructions[pos..];
+        let Some((
+            copy,
+            Rvalue::Call {
+                callee:
+                    CallTarget::Runtime {
+                        op: RuntimeOp::Value(ValueOp::Clone),
+                        receiver: Some(Operand::Place(field)),
+                        ..
+                    },
+                args,
+                ..
+            },
+        )) = range_loops::assigned(&rest[0])
+        else {
+            return Ok(None);
+        };
+        let Some((row, name)) = field.split_once('.') else {
+            return Ok(None);
+        };
+        if !args.is_empty()
+            || !copy.starts_with("%t")
+            || name.contains(['.', '['])
+            || self.deferred_element_retain.is_some()
+            || self.str_slots.contains_key(copy)
+        {
+            return Ok(None);
+        }
+        let append = match rest.get(1) {
+            Some(Instruction::Release { place })
+                if place == row
+                    && row.starts_with("%t")
+                    && (self.lent_elements.contains_key(row)
+                        || self.instance_element_blocks.contains_key(row)) =>
+            {
+                2
+            }
+            _ => 1,
+        };
+        let Some((
+            _,
+            Rvalue::Call {
+                callee:
+                    CallTarget::Runtime {
+                        op: RuntimeOp::List(ListOp::Push),
+                        receiver: Some(Operand::Place(list)),
+                        receiver_place: Some(receiver),
+                    },
+                args,
+                ..
+            },
+        )) = rest.get(append).and_then(range_loops::assigned)
+        else {
+            return Ok(None);
+        };
+        let [MirArg {
+            value: Operand::MovePlace(moved),
+            writeback_place: None,
+            ..
+        }] = args.as_slice()
+        else {
+            return Ok(None);
+        };
+        let text = Type::named("str");
+        if copy != moved
+            || list != receiver
+            || row == list
+            || list.contains(['.', '['])
+            || self.private_joins.contains_key(list)
+            || self.view_places.contains_key(list)
+            || self.loan_locals.contains(list)
+            || self.variable_types.get(list)
+                != Some(&DirectType::Opaque(Type::Named(
+                    "list".into(),
+                    vec![text.clone()],
+                )))
+            || self.variable_types.get(copy) != Some(&DirectType::Opaque(text.clone()))
+            || !matches!(self.class_place(field)?, Some((_,_,DirectType::Opaque(ty))) if ty == text)
+        {
+            return Ok(None);
+        }
+        // The append releases the runtime copy, if any. The direct
+        // path lends the field and keeps the row alive until then.
+        let (value, owner) =
+            self.load_borrowed_field(&Operand::Place(field.clone()), &DirectType::Opaque(text))?;
+        let (ptr, len) = self.str_box_words(value.values[0]);
+        self.deferred_str_copies.insert(
+            copy.to_string(),
+            ViewArgument {
+                owner,
+                ptr,
+                len,
+                released: Some(owner),
+            },
+        );
+        self.current_snapshot_instruction = pos + append;
+        self.compile_instruction(&block.label, pos + append, &rest[append])?;
+        if self.deferred_str_copies.contains_key(copy) {
+            return Err("direct backend did not consume the field copy".to_string());
+        }
+        if append == 2 {
+            self.current_snapshot_instruction = pos + 1;
+            self.compile_instruction(&block.label, pos + 1, &rest[1])?;
+        }
+        Ok(Some(append))
+    }
+
     /// Appends the deferred copy `operand` moves to the `list[str]` `list`
     /// from its bytes, when it is one.
     pub(super) fn push_deferred_str_copy(&mut self, list: Val, operand: &Operand) -> bool {
-        let Operand::MovePlace(place) = operand else {
-            return false;
-        };
-        let Some(words) = self.deferred_str_copies.remove(place.as_str()) else {
+        let Some(words) = self.take_deferred_str_copy(operand) else {
             return false;
         };
         self.builder.call(
@@ -2397,6 +3353,32 @@ impl FunctionCompiler<'_> {
         );
         self.release_view_arguments(words.released.into_iter().collect());
         true
+    }
+
+    /// A consumer that copies the bytes must release the owner, if any,
+    /// after using the words.
+    pub(super) fn take_deferred_str_copy(&mut self, operand: &Operand) -> Option<ViewArgument> {
+        let Operand::MovePlace(place) = operand else {
+            return None;
+        };
+        let words = if self.word_copies.contains_key(place)
+            || self.str_slots.get(place).is_some_and(|slot| slot.consumed)
+        {
+            let slot = self.str_slots[place];
+            let variable = self.variables[place][0];
+            let owner = self.builder.use_var(variable);
+            let zero = self.builder.iconst(types::I64, 0);
+            self.builder.def_var(variable, zero);
+            ViewArgument {
+                owner,
+                ptr: self.builder.use_var(slot.ptr),
+                len: self.builder.use_var(slot.len),
+                released: Some(owner),
+            }
+        } else {
+            self.deferred_str_copies.remove(place.as_str())?
+        };
+        Some(words)
     }
 
     /// Keeps the words of the `str` whose bytes `value` copies into
@@ -2425,7 +3407,7 @@ impl FunctionCompiler<'_> {
                     released: None,
                 }
             }
-            Operand::Place(place) if self.owns_counted_str(place) => {
+            Operand::Place(place) if self.owns_counted_handle(place) => {
                 let held = self.load_root(place)?.values[0];
                 let (ptr, len) = self.str_box_words(held);
                 ViewArgument {
@@ -2508,7 +3490,7 @@ impl FunctionCompiler<'_> {
                     released: None,
                 }
             }
-            Operand::Place(place) if self.owns_counted_str(place) => {
+            Operand::Place(place) if self.owns_counted_handle(place) => {
                 let held = self.load_root(place)?.values[0];
                 let (ptr, len) = self.str_box_words(held);
                 ViewArgument {
@@ -2719,6 +3701,76 @@ impl FunctionCompiler<'_> {
         self.str_slots.retain(|local, _| !dropped.contains(local));
     }
 
+    /// A clone of a loaned element or a decoded byte slice may be a view or an owned box.
+    /// Keep its owner until the local is released or moved.
+    pub(super) fn compile_word_copy(
+        &mut self,
+        target: &str,
+        value: &Rvalue,
+    ) -> Result<bool, String> {
+        let Rvalue::Use(Operand::MovePlace(temp)) = value else {
+            return Ok(false);
+        };
+        // Every move to a word copy is its initial clone or the
+        // result of a word_edit. The latter always owns its box.
+        if !self.word_copies.contains_key(target) && self.decoded_locals.get(target) != Some(temp) {
+            return Ok(false);
+        }
+        let (ptr, len, owner) = if let Some(words) = self.deferred_str_copies.remove(temp) {
+            (words.ptr, words.len, words.owner)
+        } else {
+            let value = self.load_operand(&Operand::MovePlace(temp.clone()))?;
+            let owner = self.transfer_owned_opaque_value(&value);
+            let (ptr, len) = self.str_box_words(owner);
+            (ptr, len, owner)
+        };
+        if self.emptied_store_root.take().as_deref() != Some(target) {
+            self.release_root_words(target)?;
+        }
+        let slot = self.str_slots[target];
+        self.builder.def_var(slot.ptr, ptr);
+        self.builder.def_var(slot.len, len);
+        let variable = self.local_vars(target)?[0];
+        self.builder.def_var(variable, owner);
+        Ok(true)
+    }
+
+    /// Fuse the two adjacent assignments selected by `integer_formats`.
+    /// A signed decimal int64 occupies at most 20 bytes, leaving 12
+    /// bytes in the slot for the literal.
+    pub(super) fn compile_integer_format(
+        &mut self,
+        target: &str,
+        value: &Rvalue,
+    ) -> Result<bool, String> {
+        if self.integer_formats.contains_key(target) {
+            return Ok(true);
+        }
+        let Rvalue::Use(Operand::MovePlace(temp)) = value else {
+            return Ok(false);
+        };
+        let Some(format) = self.integer_formats.remove(temp) else {
+            return Ok(false);
+        };
+        debug_assert_eq!(format.local, target);
+        if self.emptied_store_root.take().as_deref() != Some(target) {
+            self.release_root_words(target)?;
+        }
+        let word = self.load_operand(&format.number)?.values[0];
+        let (prefix, len) = self.decimal_prefix(format.prefix, word)?;
+        let slot = self.builder.create_sized_stack_slot(32, 3);
+        let out = self.builder.stack_addr(types::I64, slot, 0);
+        let written = self
+            .builder
+            .call(
+                self.runtime[RuntimeFn::FormatViewI64],
+                &[out, prefix, len, word],
+            )
+            .results[0];
+        self.define_str_slot(target, out, written)?;
+        Ok(true)
+    }
+
     /// Assigns the element read `value` to `target` as words, when
     /// `target` is an element slot: borrowed from the list where its view
     /// keeps the element, and otherwise the words of the copy the runtime
@@ -2800,7 +3852,7 @@ impl FunctionCompiler<'_> {
             }
         };
         if self.lent_elements.contains_key(&copied)
-            || !self.owns_counted_str(&copied)
+            || !self.owns_counted_handle(&copied)
             || !scrutinee.is_none_or(|scrutinee| counted_payload(self, scrutinee))
         {
             return Ok(false);
@@ -2818,10 +3870,10 @@ impl FunctionCompiler<'_> {
         Ok(true)
     }
 
-    /// Whether the `str` local `name` holds a counted reference of its own
+    /// Whether the local `name` holds a counted reference of its own
     /// that its release gives up, rather than words, a loan, a lent box, or
     /// a box a lookup or a list lends it.
-    pub(super) fn owns_counted_str(&self, name: &str) -> bool {
+    pub(super) fn owns_counted_handle(&self, name: &str) -> bool {
         self.tracked_roots.contains(name)
             && matches!(self.variable_types.get(name), Some(DirectType::Opaque(_)))
             && !self.loan_locals.contains(name)

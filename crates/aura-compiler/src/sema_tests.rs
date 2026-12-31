@@ -1092,6 +1092,7 @@ fn public_ffi_handle_namespace(module_name: &str) -> ModuleNamespace {
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: module_name.to_string(),
         path: module_name.to_string(),
         source_path: None,
@@ -1129,6 +1130,7 @@ fn public_ffi_function_namespace(module_name: &str) -> ModuleNamespace {
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: module_name.to_string(),
         path: module_name.to_string(),
         source_path: None,
@@ -3220,6 +3222,7 @@ fn ffi_extern_metadata_supports_from_and_qualified_import_calls() {
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "ffi_api".to_string(),
         path: "ffi_api".to_string(),
         source_path: None,
@@ -3293,6 +3296,7 @@ fn ffi_qualified_imports_do_not_expose_private_extern_declarations() {
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "ffi_api".to_string(),
         path: "ffi_api".to_string(),
         source_path: None,
@@ -3352,6 +3356,7 @@ fn ffi_qualified_imports_do_not_expose_private_opaque_handles() {
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "ffi_api".to_string(),
         path: "ffi_api".to_string(),
         source_path: None,
@@ -8206,6 +8211,7 @@ fn namespace(path: &str) -> ModuleNamespace {
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: path.rsplit('.').next().unwrap_or(path).to_string(),
         path: path.to_string(),
         source_path: None,
@@ -20417,6 +20423,7 @@ fn check_with_context_covers_imported_binding_registration_and_duplicate_item_pa
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "tools".to_string(),
         path: "pkg.tools".to_string(),
         source_path: None,
@@ -24682,6 +24689,7 @@ fn imported_module_functions_are_first_class_values() {
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "tools".to_string(),
         path: "pkg.tools".to_string(),
         source_path: None,
@@ -24738,6 +24746,7 @@ fn nested_imported_module_functions_are_first_class_values() {
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "helpers".to_string(),
         path: "function_value_imported_support.helpers".to_string(),
         source_path: None,
@@ -24767,6 +24776,7 @@ fn nested_imported_module_functions_are_first_class_values() {
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "function_value_imported_support".to_string(),
         path: "function_value_imported_support".to_string(),
         source_path: None,
@@ -25263,6 +25273,7 @@ fn imported_generic_function_values_specialize_as_values_and_task_targets() {
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "tools".to_string(),
         path: "pkg.tools".to_string(),
         source_path: None,
@@ -35177,4 +35188,30 @@ fn blocking_ffi_rejects_callbacks_and_implicit_drop() {
         assert_eq!(error.code, "AU4100");
         assert!(error.message.contains("blocking"));
     }
+}
+
+#[test]
+fn scalar_generator_reductions_respect_expression_context_and_shadowing() {
+    for source in [
+        "def f(n: int64) -> int64:\n    requires sum(i for i in range(n)) >= 0\n    return n\n",
+        "def f(n: int64 = sum(i for i in range(3))) -> int64:\n    return n\n",
+    ] {
+        let error = crate::check_source(source).expect_err("generator outside a body");
+        assert_eq!(error.code, "AU2232");
+    }
+    let error =
+        crate::check_source("def count(n: int32) -> int64:\n    return sum(i for i in range(n))\n")
+            .expect_err("a generator range still takes int64 endpoints");
+    assert_eq!(error.code, "AU2002");
+    let source = r#"
+import iter
+
+def first(values: own iter.RangeIter) -> int64:
+    return values.take(1).count()
+
+def main():
+    sum = first
+    print(sum(i for i in range(10)))
+"#;
+    assert_eq!(crate::run_source(source).unwrap().stdout, "1\n");
 }

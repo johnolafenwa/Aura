@@ -1727,3 +1727,825 @@ fn writes_to_external_bytes_copy_them_first() {
     );
     assert_eq!(released.load(SeqCst), 1);
 }
+
+#[test]
+fn short_name_lookups_touch_only_matching_candidates_and_follow_slot_changes() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    #[derive(Clone)]
+    struct Counted(Value, Rc<Cell<usize>>);
+    impl Keyed for Counted {
+        fn key(&self) -> &Value {
+            self.1.set(self.1.get() + 1);
+            &self.0
+        }
+
+        fn holds_nothing_to_free(&self) -> bool {
+            false
+        }
+    }
+
+    let reads = Rc::new(Cell::new(0));
+    let names = ["alpha", "beta", "gamma", "delta", "e", "z", "ø", "omega"];
+    let entries =
+        IndexedEntries::from_iter(names.iter().map(|name| Counted(text(name), reads.clone())));
+    reads.set(0);
+    assert_eq!(entries.position_scanning_small(&text("omega")), Some(7));
+    assert_eq!(reads.get(), 1, "a hit should read a single candidate");
+    reads.set(0);
+    assert_eq!(entries.position_str("omega"), Some(7));
+    assert_eq!(
+        reads.get(),
+        1,
+        "a borrowed key should read a single candidate"
+    );
+
+    let inline = |name: &str| Value::String(name.into());
+    let entries = IndexedEntries::from_iter(
+        names
+            .iter()
+            .map(|name| Counted(inline(name), reads.clone())),
+    );
+    reads.set(0);
+    assert_eq!(entries.position_scanning_small(&inline("omega")), Some(7));
+    assert_eq!(reads.get(), 1);
+
+    // Exercise collisions and NUL bytes with mixed string representations.
+    for i in 0..512 {
+        let mut packed = DictEntries::new();
+        let mut lookups = Vec::new();
+        for k in 0..8 {
+            let name = format!("{}\0{}", i, k);
+            let key = if k % 2 == 0 {
+                inline(&name)
+            } else {
+                text(&name)
+            };
+            packed.insert(key, int(k));
+            lookups.push(inline(&name));
+        }
+        for (k, key) in lookups.iter().enumerate() {
+            assert_eq!(packed.position_scanning_small(key), Some(k));
+            assert_eq!(packed.position(key), Some(k));
+        }
+        assert_eq!(
+            packed.position_scanning_small(&inline(&format!("{i}\0X"))),
+            None
+        );
+    }
+
+    // A stale hint after removal, detach, promotion, demotion or clear
+    // must never change the first entry returned for an equal key.
+    let mut dict = DictEntries::from_iter(
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (text(name), int(i as i64))),
+    );
+    let snapshot = dict.clone();
+    assert_eq!(dict.remove(&text("alpha")), Some((text("alpha"), int(0))));
+    assert_eq!(dict.position_scanning_small(&text("omega")), Some(6));
+    assert_eq!(snapshot.position_scanning_small(&text("omega")), Some(7));
+    dict.insert(text("alpha"), int(0));
+    dict.insert(text("another"), int(9));
+    assert_eq!(dict.position_scanning_small(&text("another")), Some(8));
+    dict.remove(&text("omega"));
+    assert_eq!(dict.position_scanning_small(&text("another")), Some(7));
+    dict.clear();
+    assert_eq!(dict.position_scanning_small(&text("another")), None);
+    dict.insert_str("another", int(13));
+    assert_eq!(dict.position_scanning_small(&text("another")), Some(0));
+    let duplicate = DictEntries::from(vec![(text("same"), int(1)), (text("same"), int(2))]);
+    assert_eq!(duplicate.position_scanning_small(&text("same")), Some(0));
+}
+
+#[test]
+fn small_inline_reads_and_writes_need_an_exact_hit_and_unique_writes() {
+    let inline = |name: &str| Value::String(name.into());
+    let first = inline("k9");
+    let other = inline("k31");
+    // The same probe byte need not identify the same key.
+    assert_eq!(
+        Small::<(Value, Value)>::name(&first),
+        Small::<(Value, Value)>::name(&other)
+    );
+    let mut dict = DictEntries::from(vec![
+        (first.clone(), int(1)),
+        (other.clone(), int(2)),
+        (inline("a\0"), int(3)),
+        (inline("longer than a word"), int(4)),
+    ]);
+    assert_eq!(dict.inline_value(&first), Some(&int(1)));
+    assert!(dict.inline_value(&other).is_none());
+    assert!(dict.inline_value_mut(&other).is_none());
+    assert_eq!(dict.value_of(&other), Some(&int(2)));
+    assert!(dict.inline_value(&inline("a")).is_none());
+    assert!(dict.inline_value(&inline("longer than a word")).is_none());
+    assert!(dict.inline_value(&int(1)).is_none());
+    let snapshot = dict.clone();
+    assert_eq!(dict.inline_value(&first), Some(&int(1)));
+    assert!(dict.inline_value_mut(&first).is_none());
+    *dict.value_at_mut(0) = int(5);
+    *dict.inline_value_mut(&first).unwrap() = int(6);
+    assert_eq!(snapshot.inline_value(&first), Some(&int(1)));
+    assert_eq!(dict.value_of(&first), Some(&int(6)));
+    let mut many = DictEntries::from_iter((0..20).map(|i| (inline(&format!("k{i}")), int(i))));
+    assert!(many.inline_value(&first).is_none());
+    assert!(many.inline_value_mut(&first).is_none());
+}
+
+#[test]
+fn a_large_integer_dict_checks_its_shortcut_against_the_live_entry() {
+    let hint = |dict: &DictEntries, key| match &dict.storage {
+        Storage::Large(large) => large.hinted_slot(key as u64),
+        _ => None,
+    };
+    let mut entries = DictEntries::new();
+    // Swap two keys to exercise the hashed representation.
+    for key in [1, 0].into_iter().chain(2..512) {
+        entries.insert_i64(key, int(1000 - key));
+    }
+    let mut original = entries.clone();
+    assert_eq!(hint(&entries, 511), Some(511));
+    assert_eq!(entries.insert_i64(511, int(-1)), Some(int(489)));
+    assert_eq!(entries.value_of_i64(511), Some(&int(-1)));
+    assert_eq!(original.value_of_i64(511), Some(&int(489)));
+    assert_eq!(entries.remove_i64(511), Some((int(511), int(-1))));
+    // Replace the same slot with another key. No stale index may
+    // identify the replacement as the removed key.
+    entries.insert_i64(-1, int(1));
+    assert_eq!(entries.value_of_i64(511), None);
+    for key in 0..300 {
+        entries.remove_i64(key);
+    }
+    for key in 0..511 {
+        let expected = (key >= 300).then(|| int(1000 - key));
+        assert_eq!(entries.value_of_i64(key), expected.as_ref());
+    }
+    for key in [i64::MIN, i64::MAX, 0, -1, 511] {
+        entries.insert_i64(key, int(key));
+        assert_eq!(entries.value_of_i64(key), Some(&int(key)));
+    }
+    entries.clear();
+    assert_eq!(entries.value_of_i64(-1), None);
+    original.clear();
+    for n in 0..128 {
+        original.insert_i64(n, int(n));
+    }
+    assert_eq!(hint(&original, 127), None);
+}
+
+#[test]
+fn a_dictionary_with_repeated_keys_keeps_its_first_integer() {
+    let mut pairs = (0..256).map(|key| (int(key), int(key))).collect::<Vec<_>>();
+    pairs.push((int(0), int(-1)));
+    let mut entries = DictEntries::from(pairs);
+    entries.insert_i64(400, int(3));
+    for key in [254, 255] {
+        assert_eq!(entries.value_of_i64(key), Some(&int(key)));
+    }
+    assert_eq!(entries.value_of_i64(0), Some(&int(0)));
+}
+
+#[test]
+fn short_name_lookups_recheck_candidates_after_removal_and_packing() {
+    let mut entries = DictEntries::new();
+    for i in 0..512 {
+        entries.insert_str(&format!("P{i}"), int(i));
+    }
+    let Storage::Large(large) = &entries.storage else {
+        panic!()
+    };
+    assert!(
+        large.hint_slots.is_some(),
+        "expected a direct slot table for short names"
+    );
+    let original = entries.clone();
+    entries.remove_str("P511");
+    entries.insert_str("P511\0", int(-1));
+    assert_eq!(entries.position_str("P511"), None);
+    assert_eq!(entries.value_of(&text("P511\0")), Some(&int(-1)));
+    for i in 0..300 {
+        entries.remove_str(&format!("P{i}"));
+    }
+    let Storage::Large(large) = &entries.storage else {
+        panic!()
+    };
+    assert!(large.hint_slots.is_none(), "packing changes slot numbers");
+    for i in 0..512 {
+        let name = format!("P{i}");
+        let expected = (300..511).contains(&i).then(|| int(i));
+        assert_eq!(entries.value_of_str(&name), expected.as_ref());
+        assert_eq!(entries.value_of(&text(&name)), expected.as_ref());
+        assert_eq!(original.value_of_str(&name), Some(&int(i)));
+    }
+    for name in ["", "é", "b\0", "\0", "12345678", "123456789", "日本"] {
+        entries.insert_str(name, int(2));
+        assert_eq!(entries.value_of(&text(name)), Some(&int(2)));
+    }
+}
+
+#[test]
+fn word_dictionaries_keep_holes_and_reinsertions_in_order() {
+    let mut entries = DictEntries::new();
+    for i in -16..800 {
+        entries.set_word_pair(i, i + 1);
+    }
+    assert!(matches!(&entries.storage, Storage::Words(map) if map.is_dense()));
+    entries.set_word_pair(1, i64::MIN);
+    entries.discard_word(4);
+    entries.discard_word(-16);
+    entries.discard_word(-16);
+    assert_eq!(entries.len(), 814);
+    for (key, expected) in [
+        (1, Some(i64::MIN)),
+        (4, None),
+        (-16, None),
+        (799, Some(800)),
+        (i64::MAX, None),
+    ] {
+        assert_eq!(entries.get_word_pair(key), Some(expected));
+    }
+    let snapshot = entries.clone();
+    entries.set_word_pair(4, i64::MAX);
+    entries.set_word_pair(801, -1);
+    assert_eq!(snapshot.get_word_pair(4), Some(None));
+    assert_eq!(entries.get_word_pair(4), Some(Some(i64::MAX)));
+    assert!(matches!(&entries.storage, Storage::Words(map) if !map.is_dense()));
+    assert_eq!(entries.first(), Some(&(int(-15), int(-14))));
+    assert_eq!(entries.last(), Some(&(int(801), int(-1))));
+    let slot = entries.position_i64(4).unwrap();
+    assert_eq!(entries.at_slot(slot), &(int(4), int(i64::MAX)));
+    entries.set_word_pair(4, 7);
+    assert_eq!(entries.at_slot(slot), &(int(4), int(7)));
+    assert_eq!(entries.insert(int(1), text("one")), Some(int(i64::MIN)));
+    assert_eq!(entries.value_of_i64(1), Some(&text("one")));
+    assert_eq!(snapshot.value_of_i64(1), Some(&int(i64::MIN)));
+    assert_eq!(snapshot.value_of_i64(4), None);
+}
+
+#[test]
+fn word_dictionaries_match_eager_entries_across_clears_resizes_and_copies() {
+    let mut entries = DictEntries::new();
+    let mut expected = DictEntries::new();
+    let mut snapshots = Vec::new();
+    for first in [i64::MAX, 0, i64::MIN, -1] {
+        for i in 0..3000_i64 {
+            let key = first.wrapping_add(if i < 100 { i } else { i * 557 % 919 });
+            if i % 7 == 3 {
+                entries.discard_word(key);
+                expected.remove_i64(key);
+            } else {
+                entries.set_word_pair(key, !i);
+                expected.insert_i64(key, int(!i));
+            }
+            assert_eq!(entries.len(), expected.len());
+            assert_eq!(
+                entries.get_word_pair(key).unwrap().map(int).as_ref(),
+                expected.value_of_i64(key)
+            );
+            if i == 99 || i == 2203 {
+                snapshots.push((entries.clone(), expected.clone()));
+            }
+        }
+        for i in 0..920 {
+            entries.discard_word(first.wrapping_add(i));
+            expected.remove_i64(first.wrapping_add(i));
+        }
+        assert!(entries.is_empty());
+        entries.set_word_pair(3, 4);
+        expected.insert_i64(3, int(4));
+        entries.clear();
+        expected.clear();
+        assert_eq!(entries.len(), 0);
+    }
+    for (entries, expected) in snapshots {
+        assert_eq!(entries.into_vec(), expected.into_vec());
+    }
+    entries.set_word_pair(0, 1);
+    entries.try_reserve(64).unwrap();
+    assert!(entries.capacity() >= 65);
+    assert_eq!(entries.value_of_i64(0), Some(&int(1)));
+}
+
+#[test]
+fn word_dictionaries_check_for_a_materialized_snapshot_after_detaching() {
+    let mut entries = DictEntries::new();
+    for i in -32..32 {
+        entries.set_word_pair(i, i);
+    }
+    entries.discard_word(-7);
+    let snapshot = entries.clone();
+    let Storage::Words(words) = &mut entries.storage else {
+        panic!("expected compact storage")
+    };
+    let snapshot = std::thread::spawn(move || {
+        let pos = snapshot.position_i64(6).unwrap();
+        assert_eq!(snapshot.at_slot(pos), &(int(6), int(6)));
+        pos
+    });
+    let pos = snapshot.join().unwrap();
+    // The last other reader has finished. The storage is ours again,
+    // but a generic reader built the cache while holding its copy.
+    assert!(words.is_unique());
+    assert!(word_pairs::Words::unobserved_mut(words).is_none());
+    entries.set_word_pair(6, 111);
+    assert_eq!(entries.at_slot(pos), &(int(6), int(111)));
+    entries.discard_word(6);
+    assert_eq!(entries.value_of_i64(6), None);
+}
+
+#[test]
+fn word_dictionaries_treat_a_sparse_hint_as_a_candidate_only() {
+    let mut entries = DictEntries::new();
+    for key in 0..450 {
+        entries.set_word_pair(key * 3, !key);
+    }
+    // Exercise the keyed index and its hints even when the other pairs fit.
+    entries.set_word_pair(0, i64::MAX);
+    let Storage::Words(words) = &entries.storage else {
+        panic!("expected compact storage")
+    };
+    assert!(words.has_hints());
+    let key = 449 * 3_i64;
+    // This second key yields the same bucket and tag. Its mixed
+    // word differs only in the low bits.
+    let collision = (key as u64).wrapping_add(0xf1de83e19937733d) as i64;
+    assert_eq!(slot_hint(key as u64), slot_hint(collision as u64));
+    assert_eq!(entries.get_word_pair(collision), Some(None));
+    entries.set_word_pair(collision, -18);
+    assert_eq!(entries.get_word_pair(collision), Some(Some(-18)));
+    assert_eq!(entries.get_word_pair(key), Some(Some(!449)));
+    entries.discard_word(collision);
+    assert_eq!(entries.get_word_pair(collision), Some(None));
+    entries.discard_word(key);
+    entries.set_word_pair(key, 12);
+    assert_eq!(entries.get_word_pair(key), Some(Some(12)));
+    entries.clear();
+    entries.set_word_pair(1, 42);
+    assert_eq!(entries.get_word_pair(key), Some(None));
+    assert_eq!(entries.get_word_pair(1), Some(Some(42)));
+}
+
+#[test]
+fn word_dictionaries_drop_and_rebuild_hints_at_the_slot_limit() {
+    let mut entries = DictEntries::new();
+    let limit = i64::from(u16::MAX);
+    for key in 0..limit - 1 {
+        entries.set_word_pair(key, -key);
+    }
+    entries.set_word_pair(-1, 1);
+    assert!(matches!(&entries.storage, Storage::Words(words) if words.has_hints()));
+    assert_eq!(entries.get_word_pair(-1), Some(Some(1)));
+
+    entries.set_word_pair(-2, 2);
+    assert!(matches!(&entries.storage, Storage::Words(words) if !words.has_hints()));
+    assert_eq!(entries.get_word_pair(-2), Some(Some(2)));
+    for key in 0..limit / 2 + 2 {
+        entries.discard_word(key);
+    }
+    assert!(matches!(&entries.storage, Storage::Words(words) if words.has_hints()));
+    for key in [0, 42, limit / 2] {
+        assert_eq!(entries.get_word_pair(key), Some(None));
+    }
+    for key in [-1, -2, limit - 2] {
+        assert_eq!(entries.get_word_pair(key), Some(Some(-key)));
+    }
+}
+
+#[test]
+fn word_dictionaries_cache_exact_small_pairs_and_disambiguate_misses() {
+    let mut entries = DictEntries::new();
+    for i in 0..512 {
+        entries.set_word_pair(i * 37, i - 50);
+    }
+    entries.set_word_pair(0, i64::MIN);
+    let cached = |entries: &DictEntries, key| {
+        let Storage::Words(words) = &entries.storage else {
+            panic!("expected word storage")
+        };
+        words.cached(key)
+    };
+    let key = 511 * 37_i64;
+    assert_eq!(cached(&entries, key), Some(Some(461)));
+    // Select another small key in the same bucket even at the largest
+    // cache size. An empty bucket can establish a miss. A collision cannot.
+    let bucket = |k: i64| (k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 50;
+    let collision = (20_000..).find(|&k| bucket(k) == bucket(key)).unwrap();
+    assert_eq!(entries.get_word_pair(collision), Some(None));
+    entries.set_word_pair(collision, i64::from(i32::MIN));
+    assert_eq!(cached(&entries, collision), Some(Some(i64::from(i32::MIN))));
+    assert_eq!(cached(&entries, key), None);
+    assert_eq!(entries.get_word_pair(key), Some(Some(461)));
+    let snapshot = entries.clone();
+    for value in [i64::MIN, i64::from(i32::MAX), i64::MAX, 0] {
+        entries.set_word_pair(key, value);
+        assert_eq!(entries.get_word_pair(key), Some(Some(value)));
+        assert_eq!(
+            entries.get_word_pair(collision),
+            Some(Some(i64::from(i32::MIN)))
+        );
+    }
+    entries.discard_word(key);
+    assert_eq!(entries.get_word_pair(key), Some(None));
+    assert_eq!(snapshot.get_word_pair(key), Some(Some(461)));
+    for wide in [i64::MIN, -1, i64::from(i32::MAX), i64::MAX, key + (1 << 32)] {
+        entries.set_word_pair(wide, 83);
+        assert_eq!(cached(&entries, wide), None);
+        assert_eq!(entries.get_word_pair(wide), Some(Some(83)));
+    }
+    entries.clear();
+    entries.set_word_pair(0, 0);
+    assert_eq!(entries.get_word_pair(0), Some(Some(0)));
+    assert_eq!(cached(&entries, key), Some(None));
+    assert_eq!(entries.get_word_pair(collision), Some(None));
+}
+
+#[test]
+fn text_word_updates_keep_order_snapshots_and_deletions() {
+    let mut entries = DictEntries::default();
+    let long = "λ".repeat(200);
+    let names = ["", "a", "a\0", "α", "∅", "🦀", &long];
+    let mut expected = Vec::<(String, i64)>::new();
+    for n in 0..6000 {
+        let key = names[(n * 257 + n / 29) % names.len()];
+        let index = expected.iter().position(|(k, _)| k == key);
+        if n > 0 && n % 3 == 1 {
+            let removed = index.map(|i| expected.remove(i).1);
+            assert_eq!(entries.take_text_word(key), Some(removed));
+        } else {
+            let value = if n % 2 == 0 {
+                i64::MAX - n as i64
+            } else {
+                i64::MIN + n as i64
+            };
+            entries.set_text_word(key, value);
+            if let Some(i) = index {
+                expected[i].1 = value;
+            } else {
+                expected.push((key.to_string(), value));
+            }
+        }
+        assert_eq!(entries.len(), expected.len());
+        for &name in &names {
+            let want = expected.iter().find(|(k, _)| k == name).map(|e| e.1);
+            assert_eq!(entries.get_text_word(name), Some(want));
+        }
+    }
+    let mut copy = entries.clone();
+    copy.set_text_word("other", 44);
+    assert_eq!(entries.get_text_word("other"), Some(None));
+    assert_eq!(copy.get_text_word("other"), Some(Some(44)));
+    let before = expected
+        .into_iter()
+        .map(|(k, v)| (text(&k), int(v)))
+        .collect::<Vec<_>>();
+    assert_eq!(entries.iter().cloned().collect::<Vec<_>>(), before);
+    // A generic update after materialization must see the same values.
+    entries.insert(text("other"), int(45));
+    assert_eq!(entries.value_of_str("other"), Some(&int(45)));
+    assert_eq!(copy.get_text_word("other"), Some(Some(44)));
+    assert_eq!(copy.take_text_word("other"), Some(Some(44)));
+    assert_eq!(copy.clone().into_vec(), before);
+    copy.clear();
+    assert!(copy.is_empty());
+    copy.set_text_word("x", 1);
+    assert_eq!(copy.into_vec(), vec![(text("x"), int(1))]);
+}
+
+#[test]
+fn large_text_word_tables_may_be_shared_and_then_updated() {
+    let mut entries = DictEntries::default();
+    for i in 0..10000 {
+        entries.set_text_word(format!("{}-雪", i), i);
+    }
+    let old = entries.clone();
+    for i in 0..7000 {
+        assert_eq!(entries.take_text_word(&format!("{}-雪", i)), Some(Some(i)));
+    }
+    entries.set_text_word("1-雪", -42);
+    entries.set_text_word("7010-雪", -77);
+    assert_eq!(old.get_text_word("1-雪"), Some(Some(1)));
+    assert_eq!(entries.get_text_word("1-雪"), Some(Some(-42)));
+    assert_eq!(entries.len(), 3001);
+    let values = entries.into_vec();
+    assert_eq!(values.len(), 3001);
+    assert_eq!(values[0], (text("7000-雪"), int(7000)));
+    assert_eq!(values[10], (text("7010-雪"), int(-77)));
+    assert_eq!(values[3000], (text("1-雪"), int(-42)));
+    assert_eq!(old.into_vec().len(), 10000);
+}
+
+#[test]
+fn text_word_buckets_keep_short_long_and_zero_padded_keys_distinct_during_compaction() {
+    let mut entries = DictEntries::default();
+    let mut expected = Vec::new();
+    for i in 0..600i64 {
+        let key = match i % 5 {
+            0 => format!("{i:018}"),
+            1 => format!("{i:017}\0"),
+            2 => format!("{i:019}"),
+            3 => format!("🦀🦀🦀🦀{i}"),
+            _ => format!("{}:{i}", "a very long string ".repeat(3)),
+        };
+        entries.set_text_word(key.as_str(), i);
+        expected.push((key, i));
+    }
+    let copy = entries.clone();
+    for (key, value) in expected.drain(0..520) {
+        assert_eq!(entries.take_text_word(&key), Some(Some(value)));
+        assert_eq!(copy.get_text_word(&key), Some(Some(value)));
+    }
+    for (key, value) in &mut expected {
+        *value = -*value;
+        *entries.text_word_mut::<false>(key).unwrap().unwrap() = *value;
+        assert_eq!(entries.get_text_word(key), Some(Some(*value)));
+    }
+    assert_eq!(
+        entries.iter().cloned().collect::<Vec<_>>(),
+        expected
+            .iter()
+            .map(|(k, v)| (text(k), int(*v)))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn numbered_text_words_keep_the_exact_key_spelling_and_order_on_materialization() {
+    for (prefix, start) in [("id-", 0), ("f7u", 10), ("β:", 999)] {
+        let mut entries = DictEntries::default();
+        let mut values = Vec::new();
+        for i in 0..100 {
+            let key = format!("{prefix}{}", start + i);
+            entries.set_text_word(&key, i);
+            values.push((text(&key), int(i)));
+        }
+        let snapshot = entries.clone();
+        let key = format!("{prefix}{}", start + 9);
+        entries.set_text_word(&key, 900);
+        let mut gaps = entries.clone();
+        gaps.set_text_word(format!("{prefix}{}", start + 108), -1);
+        assert_eq!(
+            gaps.get_text_word(&format!("{prefix}{}", start + 100)),
+            Some(None)
+        );
+        assert_eq!(gaps.get_text_word(&key), Some(Some(900)));
+        assert_eq!(snapshot.into_vec(), values);
+        values[9].1 = int(900);
+        assert_eq!(entries.iter().cloned().collect::<Vec<_>>(), values);
+        entries.set_text_word(&key, 999);
+        values[9].1 = int(999);
+        assert_eq!(entries.into_vec(), values);
+    }
+}
+
+#[test]
+fn packed_sparse_word_pairs_preserve_order_and_leave_on_the_first_wide_write() {
+    let packed = |entries: &DictEntries| matches!(&entries.storage, Storage::Words(words) if words.packed_pairs());
+    let mut entries = DictEntries::new();
+    for i in 0..4096 {
+        entries.set_word_pair(i * 131, i - 3072);
+    }
+    assert!(packed(&entries));
+    let snapshot = entries.clone();
+    for i in (0..4096).rev() {
+        let value = if i % 2 == 0 { i16::MAX } else { i16::MIN };
+        entries.set_word_pair(i * 131, i64::from(value));
+        assert_eq!(entries.get_word_pair(i * 131), Some(Some(i64::from(value))));
+        assert_eq!(entries.get_word_pair(i * 131 + 1), Some(None));
+        assert_eq!(snapshot.get_word_pair(i * 131), Some(Some(i - 3072)));
+    }
+    assert!(packed(&entries));
+    for (key, value) in [
+        (0, 32768),
+        (131, -32769),
+        (-1, 0),
+        (i64::from(i32::MAX), 0),
+        (i64::MAX, i64::MIN),
+    ] {
+        let mut copy = entries.clone();
+        copy.set_word_pair(key, value);
+        assert!(!packed(&copy));
+        assert_eq!(copy.get_word_pair(key), Some(Some(value)));
+        assert_eq!(copy.get_word_pair(262), Some(Some(32767)));
+    }
+    let mut removed = entries.clone();
+    removed.discard_word(131);
+    assert_eq!(removed.get_word_pair(131), Some(None));
+    removed.set_word_pair(131, 23);
+    assert_eq!(removed.len(), 4096);
+    assert_eq!(keys(&removed).last(), Some(&int(131)));
+    entries.clear();
+    assert_eq!(entries.get_word_pair(262), Some(None));
+    entries.set_word_pair(0, 0);
+    let largest = i64::from(i32::MAX) - 1;
+    entries.set_word_pair(largest, -1);
+    assert_eq!(entries.get_word_pair(0), Some(Some(0)));
+    assert_eq!(entries.get_word_pair(largest), Some(Some(-1)));
+    assert!(packed(&entries));
+    assert_eq!(
+        keys(&snapshot),
+        (0..4096).map(|k| int(k * 131)).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn packed_sparse_word_pairs_bound_probes_and_survive_growth() {
+    let mut map = DictEntries::new();
+    for i in 0..300 {
+        map.set_word_pair(i * 7, i);
+    }
+    let packed = |e: &DictEntries| matches!(&e.storage, Storage::Words(w) if w.packed_pairs());
+    assert!(packed(&map));
+    let mut keys = (20_000_i64..)
+        .filter(|&k| (k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 50 == 0)
+        .take(24)
+        .collect::<Vec<_>>();
+    for (i, &key) in keys.iter().enumerate() {
+        map.set_word_pair(key, -(i as i64));
+    }
+    assert!(!packed(&map));
+    for (i, key) in keys.drain(..).enumerate() {
+        assert_eq!(map.get_word_pair(key), Some(Some(-(i as i64))));
+    }
+    for i in 0..300 {
+        assert_eq!(map.get_word_pair(i * 7), Some(Some(i)));
+    }
+    let mut grown = DictEntries::new();
+    for i in 0..8192 {
+        grown.set_word_pair(i * 131, i);
+    }
+    assert!(packed(&grown));
+    grown.set_word_pair(0, -1);
+    assert!(packed(&grown));
+    for i in 8192..9000 {
+        grown.set_word_pair(i * 131, i);
+    }
+    assert!(!packed(&grown));
+    assert_eq!(grown.get_word_pair(0), Some(Some(-1)));
+    for i in 1..9000 {
+        assert_eq!(grown.get_word_pair(i * 131), Some(Some(i)));
+    }
+}
+
+#[test]
+fn consecutive_integer_entries_need_no_hash_table_until_they_leave_the_run() {
+    let compact = |entries: &DictEntries| matches!(&entries.storage, Storage::Large(large) if large.index.is_implicit());
+    for first in [i64::MIN, -2000, 0, 42, i64::MAX - 4095] {
+        let mut entries = DictEntries::new();
+        for i in 0..4096 {
+            assert_eq!(entries.insert_i64(first + i, int(-i)), None);
+        }
+        assert!(compact(&entries));
+        let snapshot = entries.clone();
+        for i in (0..4096).rev().step_by(17) {
+            assert_eq!(
+                entries.indexed_value_of_i64(first + i),
+                Some(Some(&int(-i)))
+            );
+            assert_eq!(entries.insert_i64(first + i, int(i)), Some(int(-i)));
+            assert_eq!(snapshot.position_i64(first + i), Some(i as usize));
+            assert_eq!(snapshot.value_of_i64(first + i), Some(&int(-i)));
+        }
+        for key in [first.wrapping_sub(1), first.wrapping_add(4096)] {
+            assert_eq!(entries.indexed_value_of_i64(key), Some(None));
+        }
+        assert!(compact(&entries));
+        assert_eq!(entries.value_of(&int(first + 4095)), Some(&int(4095)));
+        assert!(
+            compact(&entries),
+            "a boxed integer probe should use the same slots"
+        );
+        assert_eq!(
+            entries.remove_i64(first + 1),
+            Some((int(first + 1), int(-1)))
+        );
+        assert_eq!(entries.insert_i64(first + 1, int(88)), None);
+        assert_eq!(entries.get(4095), Some(&(int(first + 1), int(88))));
+        assert_eq!(entries.value_of_i64(first + 2), Some(&int(-2)));
+        assert_eq!(snapshot.value_of_i64(first + 1), Some(&int(-1)));
+        assert!(compact(&snapshot));
+        let mut mixed = snapshot.clone();
+        mixed.insert_str("field", int(17));
+        assert_eq!(mixed.value_of_str("field"), Some(&int(17)));
+        assert_eq!(mixed.value_of_i64(first + 123), Some(&int(-123)));
+        let mut gap = snapshot;
+        let other = first.wrapping_add(8192);
+        assert_eq!(gap.insert_i64(other, int(42)), None);
+        assert_eq!(gap.value_of_i64(other), Some(&int(42)));
+        assert_eq!(gap.value_of(&int(first)), Some(&int(0)));
+        assert!(!compact(&gap));
+    }
+}
+
+#[test]
+fn consecutive_integer_deletions_keep_offsets_until_a_slot_moves() {
+    let implicit =
+        |d: &DictEntries| matches!(&d.storage, Storage::Large(l) if l.index.is_implicit());
+    for first in [i64::MIN, -912, 0, i64::MAX - 4096] {
+        let mut entries = DictEntries::new();
+        for i in 0..4096 {
+            entries.insert_i64(first + i, int(-i));
+        }
+        let snapshot = entries.clone();
+        assert_eq!(entries.remove_i64(first.wrapping_sub(1)), None);
+        assert!(implicit(&entries));
+        for i in (0..4095).step_by(5) {
+            let k = first + i;
+            let removed = if i % 2 == 0 {
+                entries.remove_i64(k)
+            } else {
+                entries.remove(&int(k))
+            };
+            assert_eq!(removed, Some((int(k), int(-i))));
+            assert_eq!(entries.remove_i64(k), None);
+            assert_eq!(entries.position(&int(k)), None);
+            assert_eq!(snapshot.position_i64(k), Some(i as usize));
+            assert!(implicit(&entries));
+        }
+        assert_eq!(entries.len(), 4096 - 819);
+        assert_eq!(entries.insert_i64(first + 4094, int(76)), Some(int(-4094)));
+        assert_eq!(
+            entries.remove_i64(first + 4095),
+            Some((int(first + 4095), int(-4095)))
+        );
+        assert_eq!(entries.insert_i64(first + 4095, int(22)), None);
+        assert_eq!(entries.insert_i64(first + 4096, int(23)), None);
+        assert!(implicit(&entries));
+        assert!(implicit(&snapshot));
+        let remaining: Vec<_> = (0..4097)
+            .filter(|i| *i >= 4095 || i % 5 != 0)
+            .map(|i| int(first + i))
+            .collect();
+        assert_eq!(keys(&entries), remaining);
+        let mut mixed = entries.clone();
+        mixed.push_new((text("other"), int(91)));
+        assert_eq!(mixed.value_of_str("other"), Some(&int(91)));
+        assert_eq!(mixed.value_of_i64(first + 4094), Some(&int(76)));
+        assert_eq!(mixed.position_i64(first + 5), None);
+        assert_eq!(mixed.len(), remaining.len() + 1);
+        let mut packed = entries.clone();
+        assert_eq!(
+            packed.shift_remove_index(0),
+            Some((int(first + 1), int(-1)))
+        );
+        assert_eq!(keys(&packed), remaining[1..]);
+        let copied = DictEntries::cloned_from(entries.iter().cloned().collect(), &entries);
+        for (i, key) in remaining.iter().enumerate() {
+            assert_eq!(copied.position(key), Some(i));
+            assert_eq!(packed.position(key), i.checked_sub(1));
+        }
+        assert_eq!(entries.insert_i64(first + 5, int(333)), None);
+        assert_eq!(
+            entries.get(remaining.len()),
+            Some(&(int(first + 5), int(333)))
+        );
+        assert_eq!(entries.position_i64(first + 10), None);
+        assert_eq!(entries.value_of_i64(first + 4096), Some(&int(23)));
+        assert_eq!(entries.len(), remaining.len() + 1);
+        entries.clear();
+        assert_eq!(entries.position_i64(first + 5), None);
+    }
+}
+
+#[test]
+fn consecutive_integer_holes_pack_after_half_the_slots_are_removed() {
+    let mut entries = DictEntries::new();
+    for i in 0..256 {
+        entries.insert_i64(i, int(-i));
+    }
+    for k in 0..128 {
+        assert!(entries.remove_i64(k).is_some());
+    }
+    assert!(matches!(&entries.storage, Storage::Large(l) if l.index.is_implicit() && l.holes==128));
+    assert_eq!(entries.remove_i64(128), Some((int(128), int(-128))));
+    assert!(matches!(&entries.storage, Storage::Large(l) if l.holes==0));
+    for k in 0..256 {
+        assert_eq!(entries.position_i64(k), (k as usize).checked_sub(129));
+    }
+}
+
+#[test]
+fn a_cached_integer_index_forgets_deleted_offsets_on_detach() {
+    let mut entries = DictEntries::new();
+    for i in 0..256 {
+        entries.insert_i64(i, int(-i));
+    }
+    entries.remove_i64(5);
+    assert_eq!(entries.position_str("absent"), None);
+    assert!(
+        matches!(&entries.storage, Storage::Large(l) if matches!(&l.index, KeyIndex::Consecutive { hashes, .. } if hashes.get().is_some()))
+    );
+    let snapshot = entries.clone();
+    let key = Value::Int(IntegerValue::from_typed_signed(7, IntegerKind::Int32).unwrap());
+    assert_eq!(entries.remove(&key), Some((int(7), int(-7))));
+    assert_eq!(entries.position_i64(7), None);
+    assert_eq!(snapshot.position_i64(7), Some(7));
+    entries.insert_str("field", int(47));
+    assert_eq!(entries.len(), 255);
+    assert_eq!(entries.position(&key), None);
+    assert_eq!(entries.position_i64(5), None);
+    assert_eq!(entries.value_of_i64(255), Some(&int(-255)));
+    assert_eq!(entries.value_of_str("field"), Some(&int(47)));
+}

@@ -1,0 +1,41 @@
+import regex
+
+
+def length(pattern: regex.Regex, text: str) -> int64:
+    ensures result >= 0
+    rewritten = pattern.replace_all(text, "$2/🐈/$1")
+    return rewritten.len()
+
+
+def first(pattern: regex.Regex, text: str, replacement: str) -> int64:
+    ensures result >= 0
+    return pattern.replace(text, replacement).len()
+
+
+class Meter:
+    pattern: regex.Regex
+    total: int64
+
+
+def count(meter: mut Meter, text: str):
+    rewritten = meter.pattern.replace_all(text, "$1")
+    meter.total += rewritten.len()
+
+
+def main():
+    match regex.compile(r"(?P<a>[a-z]+)=([0-9]+)"):
+        case Result.Ok(pattern):
+            print(length(pattern, "a=42, b=123☀"))
+            print(length(pattern, "猫é"))
+            print(first(pattern, "a=12; b=7", "${a}🚩"))
+            mut meter = Meter(pattern=pattern, total=0)
+            count(meter, "a=ε b=33")
+            print(meter.total)
+        case Result.Err(regex.Error.Invalid(message)):
+            print(message)
+    match regex.compile(""):
+        case Result.Ok(empty):
+            print(length(empty, "aé"))
+            print(first(empty, "", ""))
+        case Result.Err(regex.Error.Invalid(message)):
+            print(message)

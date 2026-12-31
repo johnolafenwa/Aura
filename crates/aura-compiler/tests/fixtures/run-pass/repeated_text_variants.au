@@ -1,0 +1,33 @@
+enum Cell:
+    Word(value: str)
+    Number(value: int64)
+
+
+def take(cell: own Cell) -> str:
+    match own cell:
+        case Cell.Word(value):
+            return value
+        case Cell.Number(value):
+            return f"{value}"
+
+
+def key(cell: Cell) -> str:
+    match cell:
+        case Cell.Word(value):
+            return value.clone()
+        case Cell.Number(value):
+            return f"{value}"
+
+
+def main():
+    mut cells: list[Cell] = []
+    for i in range(4):
+        invariant cells.len() == i
+        cells.append(Cell.Word(value="héllo"))
+    saved = cells.copy()
+    cells[0] = Cell.Number(value=77)
+    print(key(cells[0]))
+    print(take(cells.pop()))
+    print(key(saved[0]))
+    print(key(saved[3]))
+    print(take(Cell.Word(value="a long value")))

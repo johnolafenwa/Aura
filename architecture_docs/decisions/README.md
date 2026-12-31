@@ -215,3 +215,5 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 340. [ADR-0340: One public page lists what proofs trust](0340-trust-page.md) — Accepted; `docs/manual/trust.md`, its library list generated from `@trusted` markers and checked in CI
 370. [ADR-0370: A `float32` `matmul` rounds each step once](0370-fused-float32-matmul.md) — Accepted; fused multiply-add in inner order, same bits on every CPU, `float64` unchanged
 371. [ADR-0371: `float32` products run in packed tiles on threads that stay](0371-float32-matmul-kernels-and-threads.md) — Accepted; AVX-512, AVX2, NEON and SSE2 tiles, helper threads kept between products
+342. [ADR-0342: A build removes proved checks in every source module](0342-remove-proved-checks-in-every-module.md) — Accepted; imported source modules, scalar list writes, erased checks with the full limit; the standard library and `@trusted` bodies keep their checks
+343. [ADR-0343: The verifier reads module constants and models list building](0343-verifier-list-building-and-constants.md) — Accepted; `extend`, `xs + ys`, `[x] * n`, frozen integer, `bool` and integer-list constants; a hidden constant name is not modeled

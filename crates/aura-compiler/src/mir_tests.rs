@@ -6120,6 +6120,175 @@ def main():
 }
 
 #[test]
+fn scalar_generator_reductions_use_one_loop_without_collecting() {
+    let module = crate::lower_source_to_mir(
+        r#"
+def squares(n: int64) -> int64:
+    return sum(i * i for i in range(n) if i % 3 != 0)
+
+def total(xs: list[int64], k: int64) -> int64:
+    return sum(x * k for x in xs if x >= 0 if x < k)
+
+def smallest(xs: list[int64]) -> int64:
+    return min(x + 1 for x in xs)
+
+def biggest(n: int64) -> int64:
+    return max(i for i in range(0, n, 2))
+
+def some(n: int64) -> bool:
+    return any(i > 3 for i in range(n))
+
+def every(xs: list[int64]) -> bool:
+    return all(x != 0 for x in xs if x < 5)
+"#,
+    )
+    .expect("direct generator reductions should lower");
+    validate_loan_flow(&module).expect("the fused loop must satisfy MIR validation");
+    for name in ["squares", "total", "smallest", "biggest", "some", "every"] {
+        let f = module.functions.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(
+            f.blocks
+                .iter()
+                .filter(|b| b.label.contains("_for_iter_"))
+                .count(),
+            1,
+            "{name} should walk its source once"
+        );
+        for ins in f.blocks.iter().flat_map(|b| &b.instructions) {
+            let Instruction::Assign { value, .. } = ins else {
+                continue;
+            };
+            assert!(
+                !matches!(value, Rvalue::VecLiteral { .. } | Rvalue::Closure { .. }),
+                "{name} built a collection or closure: {value:?}"
+            );
+            if let Rvalue::Call { callee, .. } = value {
+                assert!(
+                    !callee.member_parts().is_some_and(|m| {
+                        matches!(
+                            m.field,
+                            "map" | "filter" | "collect" | "append" | "any" | "all"
+                        )
+                    }),
+                    "{name} still uses an adapter: {callee:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn scalar_generator_reductions_keep_direct_scalar_calls_and_reject_other_calls() {
+    let source = r#"
+def times(x: int64, k: int64) -> int64:
+    return x * k
+
+def keeps(x: int64) -> bool:
+    return x > 0
+
+def square(x: int64) -> int64:
+    return x * x
+
+def visit(x: int64) -> int64:
+    print(x)
+    return x
+
+def shifted(x: int64, by: int64 = 1) -> int64:
+    return x + by
+
+def identity[T](x: own T) -> T:
+    return x
+
+def sum_scaled(xs: list[int64], k: int64) -> int64:
+    return sum(times(x, k) for x in xs if keeps(x))
+
+def nested(n: int64) -> int64:
+    return max(times(square(x), 2) for x in range(n))
+
+def filtered(n: int64) -> bool:
+    return all(keeps(i) for i in range(n))
+
+def with_effects(n: int64) -> int64:
+    return sum(visit(x) for x in range(n))
+
+def shadowed(n: int64) -> int64:
+    square = visit
+    return sum(square(x) for x in range(n))
+
+def with_default(n: int64) -> int64:
+    return sum(shifted(x) for x in range(n))
+
+def generic(n: int64) -> int64:
+    return sum(identity(x) for x in range(n))
+"#;
+    let module = crate::lower_source_to_mir(source).expect("generator helper calls");
+    validate_loan_flow(&module).expect("the direct calls preserve loans");
+    for (name, direct) in [
+        ("sum_scaled", true),
+        ("nested", true),
+        ("filtered", true),
+        ("with_effects", false),
+        ("shadowed", false),
+        ("with_default", false),
+        ("generic", false),
+    ] {
+        let function = module.functions.iter().find(|f| f.name == name).unwrap();
+        let adapter = function.blocks.iter().flat_map(|b| &b.instructions).any(|i| {
+            matches!(i, Instruction::Assign { value: Rvalue::Call { callee, .. }, .. }
+                if callee.member_parts().is_some_and(|part| matches!(part.field, "map" | "filter" | "collect" | "all")))
+        });
+        assert_eq!(!adapter, direct, "{name}");
+    }
+}
+
+#[test]
+fn scalar_generator_reductions_helper_traps_keep_the_original_order() {
+    let source = r#"
+def scaled(i: int64) -> int64:
+    return i * 4500000000000000000
+
+def main():
+    print(sum(scaled(i) for i in range(1, 4)))
+"#;
+    let error = crate::run_source(source).expect_err("the third product overflows before the sum");
+    assert_eq!(error.code, "AU4002");
+    assert_eq!(error.span.unwrap().line, 3, "{error:?}");
+    let source = r#"
+def less(x: int64) -> bool:
+    return 8 // x < 4
+
+def main():
+    values = [1, 0]
+    print(all(less(x) for x in values))
+    print(any(less(x) for x in [0] if x != 0))
+"#;
+    assert_eq!(crate::run_source(source).unwrap().stdout, "false\nfalse\n");
+}
+
+#[test]
+fn scalar_generator_reductions_preserve_failure_order_and_first_overflow() {
+    // The producer fails before sum would report an earlier overflowing prefix.
+    let source = r#"
+def main():
+    print(sum(i * 4500000000000000000 for i in range(1, 4)))
+"#;
+    let error = crate::run_source(source).expect_err("the third product overflows");
+    assert_eq!(error.code, "AU4002");
+    assert_eq!(error.span.unwrap().column, 15, "{error:?}");
+
+    // A later cancellation must not hide the first overflow or replace its value.
+    let source = r#"
+def main():
+    xs = [9223372036854775807, 2, -2, 3]
+    print(sum(x * 1 for x in xs))
+"#;
+    let error = crate::run_source(source).expect_err("the second addition overflows");
+    assert_eq!(error.code, "AU4002");
+    assert!(error.message.contains("9223372036854775809"), "{error:?}");
+    assert_eq!(error.span.unwrap().column, 11);
+}
+
+#[test]
 fn comprehensions_lower_to_owned_collection_literals_nested_loops_and_insertion_calls() {
     let module = crate::lower_source_to_mir(
         r#"
@@ -8556,6 +8725,7 @@ fn namespace_from_program(name: &str, path: &str, program: &Program) -> ModuleNa
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: name.to_string(),
         path: path.to_string(),
         source_path: None,
@@ -8643,6 +8813,7 @@ def generic_helper[T](value: own T) -> T:
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "pkg".to_string(),
         path: "pkg".to_string(),
         source_path: None,
@@ -8680,6 +8851,7 @@ def generic_helper[T](value: own T) -> T:
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "main".to_string(),
         path: "pkg.main".to_string(),
         source_path: None,
@@ -9010,6 +9182,7 @@ fn lowerer_module_resolution_and_rendering_helpers_cover_imported_paths() {
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "pkg".to_string(),
         path: "pkg".to_string(),
         source_path: None,
@@ -10399,6 +10572,170 @@ fn lowerer_trait_and_member_type_helpers_cover_trait_bounds_and_variants() {
         "items"
     ));
     assert!(!lowerer.rvalue_writes_place(&Rvalue::Use(Operand::Unit), "items"));
+}
+
+#[test]
+fn regex_split_lengths_only_project_unobserved_pieces() {
+    let program = checked_program(include_str!(
+        "../tests/fixtures/run-pass/regex_split_lengths.au"
+    ));
+    let specialized = |module: &MirModule, caller: &str| {
+        function_callees(module, caller)
+            .iter()
+            .any(|op| matches!(op, CallTarget::Name(name) if name == "regex::__aura_split_lengths"))
+    };
+    let module = lower(&program);
+    assert!(specialized(&module, "lengths"));
+    assert!(!specialized(&module, "contents"));
+    assert!(!specialized(
+        &lower_with_source_locations(&program),
+        "lengths"
+    ));
+    let kept = lower_with_proved_checks(&program, false, |_| Ok::<_, ()>(BTreeSet::new()))
+        .unwrap()
+        .0;
+    assert!(specialized(&kept, "lengths"));
+    crate::native_codegen::emit_host_object(&module).expect("projected lengths emit");
+    let output = crate::run_mir(&module).expect("projected lengths run");
+    assert_eq!(
+        output.stdout,
+        include_str!("../tests/fixtures/run-pass/regex_split_lengths.stdout")
+    );
+    for use_text in [
+        "print(first)",
+        "print(first.byte_len())",
+        "print(parts[0])",
+        "if text.len() > 1:\n        print(parts[0])",
+        "parts[0] = text.clone()",
+    ] {
+        let source = format!("import regex\n\ndef keep(pattern: regex.Regex, text: str):\n    mut parts = pattern.split(text)\n    view first = parts[0]\n    print(first.len())\n    {use_text}\n");
+        let kept = crate::lower_source_to_mir(&source).expect("observable split lowers");
+        assert!(!specialized(&kept, "keep"), "{source}");
+    }
+}
+
+#[test]
+fn regex_offset_loops_keep_checks_and_materialize_observable_matches() {
+    let program = checked_program(include_str!(
+        "../tests/fixtures/run-pass/regex_match_offsets.au"
+    ));
+    let module = lower(&program);
+    let uses = |module: &MirModule, caller: &str, callee_name: &str| {
+        module
+            .functions
+            .iter()
+            .filter(|f| f.name == caller)
+            .flat_map(|f| &f.blocks)
+            .flat_map(|b| &b.instructions)
+            .any(|instruction| {
+                let Instruction::Assign {
+                    value: Rvalue::Call { callee, .. },
+                    ..
+                } = instruction
+                else {
+                    return false;
+                };
+                match callee {
+                    CallTarget::Name(name) => name == callee_name,
+                    CallTarget::Member {
+                        dispatch: Some(MethodDispatch::Static { function }),
+                        ..
+                    } => function == callee_name,
+                    _ => false,
+                }
+            })
+    };
+    assert!(uses(&module, "offsets", "regex::__aura_matches"));
+    assert!(!uses(&module, "offsets", "regex::Regex.matches"));
+    assert!(uses(&module, "main", "regex::Regex.matches"));
+    assert!(uses(
+        &lower_with_source_locations(&program),
+        "offsets",
+        "regex::Regex.matches"
+    ));
+    let kept = lower_with_proved_checks(&program, false, |_| Ok::<_, ()>(BTreeSet::new()))
+        .unwrap()
+        .0;
+    assert!(uses(&kept, "offsets", "regex::__aura_matches"));
+    crate::native_codegen::emit_host_object(&module).expect("optimized loop emits");
+    let output = crate::run_mir(&module).expect("optimized loop runs");
+    assert_eq!(
+        output.stdout,
+        include_str!("../tests/fixtures/run-pass/regex_match_offsets.stdout")
+    );
+}
+
+#[test]
+fn contract_element_loans_end_before_the_body_and_result_move() {
+    let source = r#"
+def make(n: int64) -> list[list[int64]]:
+    ensures result.len() == 0 or result[0].len() == 2
+    if n == 0:
+        return []
+    return [[3, 7]]
+
+def take(rows: own list[list[int64]]) -> list[list[int64]]:
+    requires rows[0].len() == 2
+    ensures result[0].len() == 2
+    return rows
+
+def main():
+    print(make(0))
+    print(make(1))
+    print(take([[3, 7]]))
+"#;
+    let module = crate::lower_source_to_mir(source).unwrap();
+    assert_eq!(
+        crate::run_mir(&module).unwrap().stdout,
+        "[]\n[[3, 7]]\n[[3, 7]]\n"
+    );
+    crate::native_codegen::emit_host_object(&module).expect("balanced loan flow");
+    let failed =
+        crate::lower_source_to_mir(&source.replace("return [[3, 7]]", "return [[3]]")).unwrap();
+    let error = crate::run_mir(&failed).unwrap_err();
+    assert!(error.message.contains("ensures"), "{}", error.message);
+}
+
+#[test]
+fn string_interpolation_keeps_snapshots_across_effects_only() {
+    let source = r#"
+def label(word: str) -> str:
+    return f"<{word}>{word}</>"
+
+def update(value: mut str) -> int64:
+    value += "!"
+    return 7
+
+def around() -> str:
+    mut word = "A"
+    return f"{word}:{update(word)}:{word}"
+
+def main():
+    print(label("b"))
+    print(around())
+"#;
+    let mir = crate::lower_source_to_mir(source).unwrap();
+    let formats = |name: &str| {
+        mir.functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .filter(|inst| {
+                matches!(
+                    inst,
+                    Instruction::Assign {
+                        value: Rvalue::FormatString { .. },
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    assert_eq!(formats("label"), 1);
+    assert_eq!(formats("around"), 2);
 }
 
 #[test]
@@ -16913,4 +17250,61 @@ fn host_contracts_of_modules_a_program_never_imports_are_not_lowered() {
     )
     .expect("the program lowers");
     assert!(clauses_in(&with, "image::__aura_encode") > 0);
+}
+
+#[test]
+fn constant_operands_take_the_type_beside_them() {
+    let output = crate::run_source(
+        r#"
+class Tally:
+    counts: list[int64]
+
+def flip(on: bool, x: uint32) -> uint32:
+    return x ^ (0xEDB88320 if on else 0)
+
+def main():
+    print(flip(true, 1))
+    byte = 5 as uint8
+    print((byte as uint64) * (1 << 8) + (2 ** 3 - 1))
+    print((7 as int32) % (1 + 1))
+    print((300 as uint16) >> (2 * 2))
+    mut counts = [0] * 4
+    counts[1] += 1
+    print(counts)
+    mut tally = Tally(counts=2 * [0])
+    tally.counts[1] += 5
+    print(tally.counts)
+"#,
+    )
+    .expect("runs");
+    assert_eq!(
+        output.stdout,
+        "3988292385\n1287\n1\n18\n[0, 1, 0, 0]\n[0, 5]\n"
+    );
+}
+
+#[test]
+fn right_list_operands_take_the_left_element_type() {
+    let source = include_str!("../tests/fixtures/run-pass/list_operand_types.au");
+    let expected = include_str!("../tests/fixtures/run-pass/list_operand_types.stdout");
+    assert_eq!(crate::run_source(source).expect("runs").stdout, expected);
+}
+
+#[test]
+fn a_match_beside_a_list_takes_its_element_type() {
+    let output = crate::run_source(
+        r#"
+def pick(bytes: list[uint8], n: int64) -> list[uint8]:
+    return bytes + (match n:
+        case 1: [7]
+        case _: []
+    )
+
+def main():
+    print(pick([3 as uint8], 1))
+    print(pick([3 as uint8], 2))
+"#,
+    )
+    .expect("runs");
+    assert_eq!(output.stdout, "[3, 7]\n[3]\n");
 }

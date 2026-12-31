@@ -9,6 +9,16 @@
     "plan_step": "1a",
     "measures": "one step of a `for i in range(n)` loop that adds `i` to an `int64` total"
   },
+  "generator_sum": {
+    "count": 1000000,
+    "plan_step": "fusion",
+    "measures": "one input of a filtered sum of squares written as a generator expression"
+  },
+  "loop_sum": {
+    "count": 1000000,
+    "plan_step": "fusion",
+    "measures": "one input of the same filtered sum written as an explicit loop"
+  },
   "float_read": {
     "count": 100000,
     "plan_step": "2d",

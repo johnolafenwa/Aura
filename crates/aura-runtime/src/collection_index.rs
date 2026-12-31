@@ -2,8 +2,8 @@
 //!
 //! Entries live in a `Vec` in insertion order, so iteration, rendering, and
 //! snapshots keep the order the language promises. Once a collection holds
-//! more than [`INDEX_THRESHOLD`] entries, a hash table maps each key's hash to
-//! its position, so lookups, inserts, and membership tests take expected
+//! more than [`INDEX_THRESHOLD`] entries, a hash table or the offset in a run
+//! of integer keys gives each position. Lookups, inserts and membership tests take expected
 //! constant time instead of a scan. Smaller collections scan, which is faster
 //! than hashing for a handful of keys and keeps small JSON objects light.
 //!
@@ -23,6 +23,11 @@ use std::sync::{Arc, OnceLock};
 use triomphe::Arc as EntriesArc;
 
 use hashbrown::HashTable;
+
+#[path = "collection_text_words.rs"]
+mod text_words;
+#[path = "collection_word_pairs.rs"]
+mod word_pairs;
 
 use crate::integer::{IntegerRepresentation, IntegerValue};
 use crate::runtime_value::{
@@ -510,34 +515,95 @@ fn key_has_bytes(candidate: &Value, bytes: &[u8], key: &Value) -> bool {
     }
 }
 
-/// What [`scan_for_short_str`] found.
-enum ShortStrScan {
-    Found(usize),
-    Missing,
-    /// A union key, which only the general equality compares, or a key on
-    /// the heap, whose bytes only a loop puts in one word.
-    General,
+/// The small collection keeps one byte per slot for inline name lookups.
+/// Only the byte of a possible match is tested in parallel. Every hit
+/// still compares the full key, and a collision takes the ordinary scan.
+#[derive(Clone, Debug)]
+struct Small<T> {
+    entries: Vec<T>,
+    names: [u8; INDEX_THRESHOLD],
 }
 
-/// The slot of the entry of a small dict whose key is a `str` holding the
-/// bytes `short` holds. Each entry tests its key's tag for a `str`, then its
-/// length and one masked word. The scan calls nothing and loops over no
-/// text, so it needs few registers: a union key or a key on the heap ends
-/// it, and the general lookup answers.
-#[inline(always)]
-fn scan_for_short_str<T: Keyed>(entries: &[T], short: crate::text::ShortBytes) -> ShortStrScan {
-    for (slot, entry) in entries.iter().enumerate() {
-        match entry.key() {
-            Value::String(candidate) => match candidate.inline_has_short_bytes(short) {
-                Some(true) => return ShortStrScan::Found(slot),
-                Some(false) => {}
-                None => return ShortStrScan::General,
-            },
-            Value::Union(_) => return ShortStrScan::General,
-            _ => {}
+impl<T> Deref for Small<T> {
+    type Target = Vec<T>;
+
+    fn deref(&self) -> &Vec<T> {
+        &self.entries
+    }
+}
+
+impl<T> Default for Small<T> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            names: [0; INDEX_THRESHOLD],
         }
     }
-    ShortStrScan::Missing
+}
+
+impl<T> Small<T> {
+    /// The first slot with this byte. Subtract one from each byte and
+    /// look for a high bit that went from zero to one. A borrow can set
+    /// extra bits after the first match, never before it. The first
+    /// candidate thus preserves insertion order even for duplicate keys.
+    #[inline(always)]
+    fn first_name(&self, short: crate::text::ShortBytes) -> Option<usize> {
+        let different = u64::from_le_bytes(self.names) ^ u64::from_ne_bytes([short.hint_byte(); 8]);
+        let hits =
+            different.wrapping_sub(0x0101_0101_0101_0101) & !different & 0x8080_8080_8080_8080;
+        let slot = hits.trailing_zeros() as usize / 8;
+        (slot < self.entries.len()).then_some(slot)
+    }
+}
+
+impl<T: Keyed> Small<T> {
+    fn from_entries(entries: Vec<T>) -> Self {
+        let mut names = [0; INDEX_THRESHOLD];
+        for (tag, entry) in names.iter_mut().zip(&entries) {
+            *tag = Self::name(entry.key());
+        }
+        Self { entries, names }
+    }
+
+    fn name(mut key: &Value) -> u8 {
+        while let Value::Union(union) = key {
+            key = &union.payload;
+        }
+        match key {
+            Value::String(text) => text.short_bytes().map_or(0, |name| name.hint_byte()),
+            _ => 0,
+        }
+    }
+
+    fn push(&mut self, entry: T) {
+        // One extra entry may be pushed just before promotion.
+        if let Some(tag) = self.names.get_mut(self.entries.len()) {
+            *tag = Self::name(entry.key());
+        }
+        self.entries.push(entry);
+    }
+
+    fn remove(&mut self, slot: usize) -> T {
+        let removed = self.entries.remove(slot);
+        self.names.copy_within(slot + 1.., slot);
+        self.names[INDEX_THRESHOLD - 1] = 0;
+        removed
+    }
+
+    /// An exact hit without visiting another entry or resolving a union.
+    /// A collision is inconclusive and falls back to the full lookup.
+    #[inline(always)]
+    fn inline_slot(&self, key: &Value) -> Option<usize> {
+        let Value::String(text) = key else {
+            return None;
+        };
+        let short = text.inline_short_bytes()?;
+        let slot = self.first_name(short)?;
+        let Value::String(candidate) = self.entries.get(slot)?.key() else {
+            return None;
+        };
+        candidate.inline_has_short_bytes(short)?.then_some(slot)
+    }
 }
 
 /// `a == b`, comparing up to sixteen bytes in two overlapping words
@@ -672,7 +738,7 @@ enum Storage<T> {
     // Eager entries have only strong owners. A write to unique storage
     // needs one acquire load, even when every lookup and store takes its
     // own lock. Snapshots and transfers still share immutable storage.
-    Small(EntriesArc<Vec<T>>),
+    Small(EntriesArc<Small<T>>),
     Large(EntriesArc<Large<T>>),
     /// The entries of an object in a parsed JSON document's tape, made
     /// values the first time a read needs them as values. A write first
@@ -680,6 +746,10 @@ enum Storage<T> {
     Lazy(Arc<LazyEntries<T>>),
     /// Two immutable ordered sets and the exact selection of new right-hand slots.
     Union(Arc<UnionEntries<T>>),
+    /// Direct integer keys and values, materialized on a generic read.
+    Words(EntriesArc<word_pairs::Words<T>>),
+    /// String keys and int64 values stored together in the hash table.
+    TextWords(EntriesArc<text_words::TextWords<T>>),
 }
 
 /// Entries held as values: what a tape's entries become. `Storage` has the
@@ -687,7 +757,7 @@ enum Storage<T> {
 /// tape tests its form once.
 #[derive(Debug)]
 enum Eager<T> {
-    Small(EntriesArc<Vec<T>>),
+    Small(EntriesArc<Small<T>>),
     Large(EntriesArc<Large<T>>),
 }
 
@@ -717,13 +787,13 @@ impl<T> Eager<T> {
 
 /// The storage a read sees (see [`IndexedEntries::eager`]).
 enum EagerRef<'a, T> {
-    Small(&'a EntriesArc<Vec<T>>),
+    Small(&'a EntriesArc<Small<T>>),
     Large(&'a EntriesArc<Large<T>>),
 }
 
 /// The storage a write sees (see [`IndexedEntries::eager_mut`]).
 enum EagerMut<'a, T> {
-    Small(&'a mut EntriesArc<Vec<T>>),
+    Small(&'a mut EntriesArc<Small<T>>),
     Large(&'a mut EntriesArc<Large<T>>),
 }
 
@@ -749,19 +819,92 @@ impl<T> LazyEntries<T> {
     }
 }
 
+type HashIndex = HashTable<(u64, usize)>;
+
+/// Consecutive integer keys name their own slot until a key moves.
+/// Deletion leaves an empty slot that an offset lookup already checks.
+/// Only a generic probe or a change of layout needs the hashes.
+#[derive(Clone, Debug)]
+enum KeyIndex {
+    Hashed(HashIndex),
+    Consecutive {
+        first: i64,
+        /// Live entries. The next key is determined by the slot count.
+        len: usize,
+        hashes: OnceLock<HashIndex>,
+    },
+}
+
+impl KeyIndex {
+    #[cfg(test)]
+    fn is_implicit(&self) -> bool {
+        matches!(self, Self::Consecutive { hashes, .. } if hashes.get().is_none())
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Hashed(index) => index.len(),
+            Self::Consecutive { len, .. } => *len,
+        }
+    }
+
+    // Only a checked successor extends the run. Before a write or
+    // compaction, each occupied slot still names its original key.
+    #[cold]
+    fn build<T>(first: i64, len: usize, slots: &[Option<T>]) -> HashIndex {
+        let mut table = HashTable::with_capacity(len);
+        for (slot, entry) in slots.iter().enumerate() {
+            if entry.is_none() {
+                continue;
+            }
+            let hash = hash_i64(first + slot as i64);
+            table.insert_unique(hash, (hash, slot), |&(hash, _)| hash);
+        }
+        debug_assert_eq!(table.len(), len);
+        table
+    }
+
+    fn table<T>(&self, slots: &[Option<T>]) -> &HashIndex {
+        match self {
+            Self::Hashed(index) => index,
+            Self::Consecutive { first, len, hashes } => {
+                hashes.get_or_init(|| Self::build(*first, *len, slots))
+            }
+        }
+    }
+
+    /// A write through the hash table ends the run. Reuse any hashes
+    /// built by generic readers.
+    fn table_mut<T>(&mut self, slots: &[Option<T>]) -> &mut HashIndex {
+        if let Self::Consecutive { first, len, hashes } = self {
+            *self = Self::Hashed(
+                hashes
+                    .take()
+                    .unwrap_or_else(|| Self::build(*first, *len, slots)),
+            );
+        }
+        let Self::Hashed(index) = self else {
+            unreachable!()
+        };
+        index
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Large<T> {
     /// The entries in insertion order. A removed entry leaves `None` behind.
     /// The last slot is never a hole.
     slots: Vec<Option<T>>,
-    /// `(hash, slot)` for each distinct key.
-    index: HashTable<(u64, usize)>,
+    /// An implicit position or `(hash, slot)` for each distinct key.
+    index: KeyIndex,
     /// How many slots are holes.
     holes: usize,
     /// The slot the last lookup found, a hint only: a loop that reads the
     /// entries in order, such as `for key in d.keys(): d.lookup(key)`,
     /// finds the next key in the slot after it without hashing.
     cursor: LookupCursor,
+    /// Candidates for integer and short string queries. Always compare the key.
+    hint_slots: Option<SlotHints>,
 }
 
 /// [`Large::cursor`]: a word any thread may overwrite, since a wrong hint
@@ -816,15 +959,129 @@ impl LookupCursor {
 /// How many slots after the last one found a lookup tries before it hashes.
 const CURSOR_REACH: usize = 3;
 
+/// Spread words over 4096 hints by multiplicative indexing. Sixteen
+/// further bits usually avoid a load from an unrelated slot.
+#[inline(always)]
+fn slot_hint(word: u64) -> (usize, u32) {
+    let mixed = word.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    ((mixed >> 52) as usize, (mixed >> 36) as u16 as u32)
+}
+
+/// A hint can go stale on deletion or a bucket collision. Always
+/// check the complete key in the candidate slot before accepting it.
+#[derive(Debug, Clone)]
+struct SlotHints(Box<[u32]>);
+
+impl SlotHints {
+    fn empty() -> Self {
+        Self(vec![0; 4096].into_boxed_slice())
+    }
+
+    #[inline(always)]
+    fn remember(&mut self, word: u64, slot: usize) {
+        debug_assert!(slot < u16::MAX as usize);
+        let (bucket, tag) = slot_hint(word);
+        self.0[bucket] = (tag << 16) | (slot as u32 + 1);
+    }
+
+    #[inline(always)]
+    fn candidate(&self, word: u64) -> Option<usize> {
+        let (bucket, tag) = slot_hint(word);
+        let entry = self.0[bucket];
+        (entry != 0 && entry >> 16 == tag).then_some((entry as u16).wrapping_sub(1) as usize)
+    }
+}
+
+fn hint_word(key: &Value) -> Option<u64> {
+    match key {
+        Value::String(text) => text.short_bytes().map(|short| short.hint_word()),
+        Value::Int(key) => match key.representation() {
+            IntegerRepresentation::Signed(wide) => i64::try_from(wide).ok().map(|i| i as u64),
+            IntegerRepresentation::Unsigned(wide) => i64::try_from(wide).ok().map(|i| i as u64),
+        },
+        _ => None,
+    }
+}
+
 impl<T: Keyed> Large<T> {
+    /// An integer store after promotion can replace the initial hash table.
+    /// Check the whole prefix once, including keys from generic stores.
+    #[cold]
+    fn check_sequence(&mut self, key: i64) {
+        let len = self.slots.len();
+        let Some(first) = key.checked_sub(len as i64) else {
+            return;
+        };
+        if self.slots.iter().enumerate().all(|(i, entry)| {
+            entry
+                .as_ref()
+                .is_some_and(|entry| key_is_i64(entry.key(), first + i as i64))
+        }) {
+            self.index = KeyIndex::Consecutive {
+                first,
+                len,
+                hashes: OnceLock::new(),
+            };
+        }
+    }
+
+    /// One speculative candidate per bucket. Only insertion updates
+    /// these hints, so readers need no locks. The full equality test
+    /// below is required even when the short tags match. Packing,
+    /// replacement and deletion can all leave a stale slot behind.
+    #[inline(always)]
+    fn hinted_slot(&self, word: u64) -> Option<usize> {
+        self.hint_slots.as_ref()?.candidate(word)
+    }
+
+    #[inline(always)]
+    fn name_slot(&self, short: crate::text::ShortBytes) -> Option<usize> {
+        let slot = self.hinted_slot(short.hint_word())?;
+        let entry = self.slots.get(slot)?.as_ref()?;
+        match entry.key() {
+            Value::String(candidate) if candidate.has_short_bytes(short) => Some(slot),
+            _ => None,
+        }
+    }
+
+    /// Small tables rarely save enough probes to pay for the extra
+    /// space. Start with a table at 256 entries and stop at the limit
+    /// of a 16-bit slot. The ordinary keyed index always stays current.
+    fn note_hint(&mut self, word: u64, slot: usize) {
+        if slot >= u16::MAX as usize {
+            self.hint_slots = None;
+            return;
+        }
+        if let Some(hints) = &mut self.hint_slots {
+            hints.remember(word, slot);
+        } else if slot == 255 && self.index.len() == self.slots.len() {
+            self.start_hints();
+        }
+    }
+
+    #[cold]
+    fn start_hints(&mut self) {
+        let mut hints = SlotHints::empty();
+        for (slot, entry) in self.slots.iter().enumerate() {
+            if let Some(word) = entry.as_ref().and_then(|entry| hint_word(entry.key())) {
+                hints.remember(word, slot);
+            }
+        }
+        self.hint_slots = Some(hints);
+    }
+
     /// The slot and entry of an integer key equal to `integer`, by the same
     /// steps as [`Self::lookup`] written out for that key, so nothing is
     /// called through a closure and the hash is computed in place.
     #[inline(always)]
     fn lookup_i64(&self, integer: i64) -> Option<(usize, &T)> {
+        if let KeyIndex::Consecutive { first, .. } = &self.index {
+            let slot = usize::try_from(integer.checked_sub(*first)?).ok()?;
+            return Some((slot, self.slots.get(slot)?.as_ref()?));
+        }
         // The hint is tried only while the keys come in slot order: a
         // lookup at any other key would pay for the try and then hash.
-        if self.cursor.walking() {
+        if self.cursor.walking() && self.index.len() + self.holes == self.slots.len() {
             let start = self.cursor.get().wrapping_add(1);
             for slot in start..self.slots.len().min(start.saturating_add(CURSOR_REACH)) {
                 if let Some(entry) = &self.slots[slot] {
@@ -836,22 +1093,32 @@ impl<T: Keyed> Large<T> {
                 }
             }
         }
+        if let Some(slot) = self.hinted_slot(integer as u64) {
+            if let Some(Some(entry)) = self.slots.get(slot) {
+                if key_is_i64(entry.key(), integer) {
+                    return Some((slot, entry));
+                }
+            }
+        }
         let hash = hash_i64(integer);
         // The entry the index names is kept as the probe checks it, so it
         // is neither looked up nor tested again.
         let mut found = None;
-        let probed = self.index.find(hash, |&(entry_hash, slot)| {
-            if entry_hash != hash {
-                return false;
-            }
-            match self.slots.get(slot) {
-                Some(Some(entry)) if key_is_i64(entry.key(), integer) => {
-                    found = Some((slot, entry));
-                    true
+        let probed = self
+            .index
+            .table(&self.slots)
+            .find(hash, |&(entry_hash, slot)| {
+                if entry_hash != hash {
+                    return false;
                 }
-                _ => false,
-            }
-        });
+                match self.slots.get(slot) {
+                    Some(Some(entry)) if key_is_i64(entry.key(), integer) => {
+                        found = Some((slot, entry));
+                        true
+                    }
+                    _ => false,
+                }
+            });
         match (probed, found) {
             (Some(_), Some((slot, entry))) => {
                 self.cursor.set_hashed(slot);
@@ -876,7 +1143,7 @@ impl<T: Keyed> Large<T> {
     ) -> Option<usize> {
         // As in `lookup_i64`, the hint is tried only while the keys come in
         // slot order.
-        if self.cursor.walking() {
+        if self.cursor.walking() && self.index.len() + self.holes == self.slots.len() {
             let start = self.cursor.get().wrapping_add(1);
             for slot in start..self.slots.len().min(start.saturating_add(CURSOR_REACH)) {
                 if let Some(entry) = &self.slots[slot] {
@@ -900,6 +1167,7 @@ impl<T> Large<T> {
     #[inline(always)]
     fn find_hashed(&self, hash: u64, matches: impl Fn(usize, &T) -> bool) -> Option<usize> {
         self.index
+            .table(&self.slots)
             .find(hash, |&(entry_hash, slot)| {
                 entry_hash == hash
                     && self.slots[slot]
@@ -909,17 +1177,27 @@ impl<T> Large<T> {
             .map(|&(_, slot)| slot)
     }
 
-    /// Takes the entry out of `slot`, which `(hash, slot)` indexes, and
-    /// leaves a hole.
-    fn take_slot(&mut self, slot: usize, hash: u64) -> T {
+    /// Takes the entry out of `slot` and leaves a hole. Compute a
+    /// missing hash only when there is a table to update.
+    fn take_slot(&mut self, slot: usize, hash: Option<u64>) -> T
+    where
+        T: Keyed,
+    {
         let removed = self.slots[slot]
             .take()
             .expect("the index names only slots that hold an entry");
-        if let Ok(found) = self
-            .index
-            .find_entry(hash, |&(_, candidate)| candidate == slot)
-        {
-            found.remove();
+        let table = match &mut self.index {
+            KeyIndex::Hashed(index) => Some(index),
+            KeyIndex::Consecutive { len, hashes, .. } => {
+                *len -= 1;
+                hashes.get_mut()
+            }
+        };
+        if let Some(table) = table {
+            let hash = hash.unwrap_or_else(|| hash_value(removed.key()));
+            if let Ok(found) = table.find_entry(hash, |&(_, candidate)| candidate == slot) {
+                found.remove();
+            }
         }
         self.holes += 1;
         while let Some(None) = self.slots.last() {
@@ -934,10 +1212,13 @@ impl<T> Large<T> {
 
     /// Closes every hole, keeping the order of the entries.
     fn pack(&mut self) {
-        let mut index = std::mem::take(&mut self.index);
+        let mut index = std::mem::take(self.index.table_mut(&self.slots));
         self.pack_index(&mut index);
-        self.index = index;
+        self.index = KeyIndex::Hashed(index);
         self.slots.retain(Option::is_some);
+        // Packing renumbers slots. Drop the shortcut in a table with
+        // heavy deletion instead of probing stale candidates after every pack.
+        self.hint_slots = None;
         self.holes = 0;
     }
 
@@ -1063,6 +1344,9 @@ impl<T: Clone> UnionEntries<T> {
         // union and will use that same slot immediately after detaching.
         let mut result = (*self.left).clone();
         let offset = result.slots.len();
+        let additional = self.len - result.index.len();
+        let index = result.index.table_mut(&result.slots);
+        index.reserve(additional, |&(hash, _)| hash);
         result.slots.reserve(self.right_end);
         for slot in 0..self.right_end {
             let value = if self.has_right_slot(slot) {
@@ -1073,14 +1357,9 @@ impl<T: Clone> UnionEntries<T> {
             result.slots.push(value);
         }
         result.holes = result.slots.len() - self.len;
-        result
-            .index
-            .reserve(self.len - result.index.len(), |&(hash, _)| hash);
-        for &(hash, slot) in &self.right.index {
+        for &(hash, slot) in self.right.index.table(&self.right.slots) {
             if self.has_right_slot(slot) {
-                result
-                    .index
-                    .insert_unique(hash, (hash, offset + slot), |&(hash, _)| hash);
+                index.insert_unique(hash, (hash, offset + slot), |&(hash, _)| hash);
             }
         }
         result
@@ -1096,7 +1375,7 @@ pub type SetElements = IndexedEntries<Value>;
 impl<T> Default for IndexedEntries<T> {
     fn default() -> Self {
         Self {
-            storage: Storage::Small(EntriesArc::new(Vec::new())),
+            storage: Storage::Small(EntriesArc::new(Small::default())),
         }
     }
 }
@@ -1108,6 +1387,8 @@ impl<T> Clone for IndexedEntries<T> {
             Storage::Small(entries) => Storage::Small(EntriesArc::clone(entries)),
             Storage::Large(large) => Storage::Large(EntriesArc::clone(large)),
             Storage::Lazy(lazy) => Storage::Lazy(Arc::clone(lazy)),
+            Storage::Words(words) => Storage::Words(EntriesArc::clone(words)),
+            Storage::TextWords(words) => Storage::TextWords(EntriesArc::clone(words)),
             Storage::Union(union) => Storage::Union(Arc::clone(union)),
         };
         Self { storage }
@@ -1144,7 +1425,7 @@ impl<T: Keyed + Clone> From<Vec<T>> for IndexedEntries<T> {
     /// keys, lookups find the first, as a scan of the same entries would.
     fn from(entries: Vec<T>) -> Self {
         let mut collection = Self {
-            storage: Storage::Small(EntriesArc::new(entries)),
+            storage: Storage::Small(EntriesArc::new(Small::from_entries(entries))),
         };
         collection.rebuild_index();
         collection
@@ -1226,6 +1507,8 @@ impl<T> IndexedEntries<T> {
             Storage::Small(entries) => EagerRef::Small(entries),
             Storage::Large(large) => EagerRef::Large(large),
             Storage::Lazy(lazy) => lazy.realized_ref(),
+            Storage::Words(words) => words.realized().by_ref(),
+            Storage::TextWords(words) => words.realized().by_ref(),
             Storage::Union(union) => EagerRef::Large(union.realized()),
         }
     }
@@ -1234,13 +1517,18 @@ impl<T> IndexedEntries<T> {
     /// collection's own, shared with any other handle until it writes.
     #[inline(always)]
     fn eager_mut(&mut self) -> EagerMut<'_, T> {
-        if matches!(self.storage, Storage::Lazy(_) | Storage::Union(_)) {
+        if matches!(
+            self.storage,
+            Storage::Lazy(_) | Storage::Union(_) | Storage::Words(_) | Storage::TextWords(_)
+        ) {
             self.take_realized();
         }
         match &mut self.storage {
             Storage::Small(entries) => EagerMut::Small(entries),
             Storage::Large(large) => EagerMut::Large(large),
-            Storage::Lazy(_) | Storage::Union(_) => unreachable!("the entries were made eager"),
+            Storage::Lazy(_) | Storage::Union(_) | Storage::Words(_) | Storage::TextWords(_) => {
+                unreachable!("the entries were made eager")
+            }
         }
     }
 
@@ -1250,6 +1538,8 @@ impl<T> IndexedEntries<T> {
     fn take_realized(&mut self) {
         match &self.storage {
             Storage::Lazy(lazy) => self.storage = lazy.realized().share().into_storage(),
+            Storage::Words(words) => self.storage = words.realized().share().into_storage(),
+            Storage::TextWords(words) => self.storage = words.realized().share().into_storage(),
             Storage::Union(union) => {
                 self.storage = Storage::Large(EntriesArc::clone(union.realized()))
             }
@@ -1262,11 +1552,19 @@ impl<T> IndexedEntries<T> {
             Storage::Small(entries) => Eager::Small(entries),
             Storage::Large(large) => Eager::Large(large),
             Storage::Lazy(lazy) => lazy.realized().share(),
+            Storage::Words(words) => words.realized().share(),
+            Storage::TextWords(words) => words.realized().share(),
             Storage::Union(union) => Eager::Large(EntriesArc::clone(union.realized())),
         }
     }
 
     pub fn len(&self) -> usize {
+        if let Storage::TextWords(words) = &self.storage {
+            return words.len();
+        }
+        if let Storage::Words(words) = &self.storage {
+            return words.len();
+        }
         if let Storage::Union(union) = &self.storage {
             return union.len;
         }
@@ -1346,7 +1644,7 @@ impl<T> IndexedEntries<T> {
                     return entry;
                 }
             }
-            Storage::Lazy(_) | Storage::Union(_) => {}
+            Storage::Lazy(_) | Storage::Union(_) | Storage::Words(_) | Storage::TextWords(_) => {}
         }
         self.at_other_slot(slot)
     }
@@ -1423,7 +1721,10 @@ impl<T> IndexedEntries<T> {
     /// Whether another handle shares this storage. Entries read from a
     /// tape count as shared, so a write takes a copy first.
     pub fn is_shared(&self) -> bool {
-        if matches!(self.storage, Storage::Lazy(_) | Storage::Union(_)) {
+        if matches!(
+            self.storage,
+            Storage::Lazy(_) | Storage::Union(_) | Storage::Words(_) | Storage::TextWords(_)
+        ) {
             return true;
         }
         match self.eager() {
@@ -1458,7 +1759,7 @@ impl<T: Clone> IndexedEntries<T> {
             return self.iter().cloned().collect();
         }
         match self.into_eager() {
-            Eager::Small(entries) => EntriesArc::unwrap_or_clone(entries),
+            Eager::Small(entries) => EntriesArc::unwrap_or_clone(entries).entries,
             Eager::Large(large) => EntriesArc::unwrap_or_clone(large)
                 .slots
                 .into_iter()
@@ -1469,7 +1770,9 @@ impl<T: Clone> IndexedEntries<T> {
 
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
         match self.eager_mut() {
-            EagerMut::Small(entries) => EntriesArc::make_mut(entries).try_reserve(additional),
+            EagerMut::Small(entries) => EntriesArc::make_mut(entries)
+                .entries
+                .try_reserve(additional),
             EagerMut::Large(large) => EntriesArc::make_mut(large).slots.try_reserve(additional),
         }
     }
@@ -1485,14 +1788,15 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
     pub fn cloned_from(entries: Vec<T>, source: &Self) -> Self {
         match source.eager() {
             EagerRef::Large(large) if entries.len() == source.len() => {
-                let mut index = large.index.clone();
+                let mut index = large.index.table(&large.slots).clone();
                 large.pack_index(&mut index);
                 Self {
                     storage: Storage::Large(EntriesArc::new(Large {
                         slots: entries.into_iter().map(Some).collect(),
-                        index,
+                        index: KeyIndex::Hashed(index),
                         holes: 0,
                         cursor: LookupCursor::default(),
+                        hint_slots: None,
                     })),
                 }
             }
@@ -1501,20 +1805,14 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
     }
 
     /// [`Self::position`] for a caller that looks up keys of small dicts
-    /// in a hot path, such as `d[k]` in generated code: a short inline `str`
-    /// key in a small dict of inline `str` keys and keys of other kinds is
-    /// scanned here, inline in the caller with no call, and every other
-    /// lookup takes [`Self::position`].
+    /// in a hot path, such as `d[k]` in generated code. For a short inline
+    /// string the caller can compare all eight candidate bytes at once.
     #[inline(always)]
     pub fn position_scanning_small(&self, key: &Value) -> Option<usize> {
         // The storage is tested first: a large dict pays one test.
-        if let (Storage::Small(entries), Value::String(text)) = (&self.storage, key) {
-            if let Some(short) = text.inline_short_bytes() {
-                match scan_for_short_str(entries, short) {
-                    ShortStrScan::Found(slot) => return Some(slot),
-                    ShortStrScan::Missing => return None,
-                    ShortStrScan::General => {}
-                }
+        if let Storage::Small(entries) = &self.storage {
+            if let Some(slot) = entries.inline_slot(key) {
+                return Some(slot);
             }
         }
         self.position(key)
@@ -1530,28 +1828,55 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
                 // A short key, as most are, compares as its length and one
                 // word.
                 if let Some(short) = text.short_bytes() {
-                    return entries.iter().position(|entry| match entry.key() {
-                        Value::String(candidate) => candidate.has_short_bytes(short),
-                        Value::Union(_) => key_equals(entry.key(), key),
-                        _ => false,
-                    });
+                    let first = entries.first_name(short)?;
+                    return entries[first..]
+                        .iter()
+                        .position(|entry| match entry.key() {
+                            Value::String(candidate) => candidate.has_short_bytes(short),
+                            Value::Union(_) => key_equals(entry.key(), key),
+                            _ => false,
+                        })
+                        .map(|offset| first + offset);
                 }
                 let bytes = text.as_bytes();
                 return entries
                     .iter()
                     .position(|entry| key_has_bytes(entry.key(), bytes, key));
             }
-            let bytes = text.as_bytes();
-            return self.lookup(
-                || hash_str(text.as_str()),
-                |candidate| key_has_bytes(candidate, bytes, key),
-            );
+            return self.position_str(text.as_str());
+        }
+        // Boxed integer probes keep the same implicit index as direct
+        // reads. An integer too wide for i64 cannot belong to the run.
+        if let (Value::Int(n), Storage::Large(large)) = (key, &self.storage) {
+            if matches!(large.index, KeyIndex::Consecutive { .. }) {
+                let value = i64::try_from(n.as_i128()?).ok()?;
+                return large.lookup_i64(value).map(|(slot, _)| slot);
+            }
         }
         self.lookup(|| hash_value(key), |candidate| key_equals(candidate, key))
     }
 
     /// [`Self::position`] of a `str` key holding `text`, without building it.
+    #[inline]
     pub fn position_str(&self, text: &str) -> Option<usize> {
+        if let Storage::Small(entries) = &self.storage {
+            if let Some(short) = crate::text::ShortBytes::of(text.as_bytes()) {
+                let first = entries.first_name(short)?;
+                return entries[first..]
+                    .iter()
+                    .position(|entry| key_is_str(entry.key(), text))
+                    .map(|offset| first + offset);
+            }
+        }
+        if let Storage::Large(large) = &self.storage {
+            if large.hint_slots.is_some() {
+                if let Some(short) = crate::text::ShortBytes::of(text.as_bytes()) {
+                    if let Some(slot) = large.name_slot(short) {
+                        return Some(slot);
+                    }
+                }
+            }
+        }
         self.lookup(|| hash_str(text), |candidate| key_is_str(candidate, text))
     }
 
@@ -1585,7 +1910,9 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
                 EagerRef::Small(entries) => entries.iter().position(|entry| matches(entry.key())),
                 EagerRef::Large(large) => large.lookup(hash, matches),
             },
-            Storage::Union(_) => self.probe(hash, matches).0,
+            Storage::Union(_) | Storage::Words(_) | Storage::TextWords(_) => {
+                self.probe(hash, matches).0
+            }
         }
     }
 
@@ -1636,7 +1963,7 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
     /// The entry in `slot`, for writing.
     fn at_slot_mut(&mut self, slot: usize) -> &mut T {
         let entry = match self.eager_mut() {
-            EagerMut::Small(entries) => EntriesArc::make_mut(entries).get_mut(slot),
+            EagerMut::Small(entries) => EntriesArc::make_mut(entries).entries.get_mut(slot),
             EagerMut::Large(large) => EntriesArc::make_mut(large)
                 .slots
                 .get_mut(slot)
@@ -1664,10 +1991,15 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
                 let large = EntriesArc::make_mut(large);
                 let slot = large.slots.len();
                 let hash = hash.unwrap_or_else(|| hash_value(entry.key()));
+                let hint = (slot == 255 || large.hint_slots.is_some())
+                    .then(|| hint_word(entry.key()))
+                    .flatten();
+                let table = large.index.table_mut(&large.slots);
                 large.slots.push(Some(entry));
-                large
-                    .index
-                    .insert_unique(hash, (hash, slot), |&(hash, _)| hash);
+                table.insert_unique(hash, (hash, slot), |&(hash, _)| hash);
+                if let Some(word) = hint {
+                    large.note_hint(word, slot);
+                }
             }
         }
     }
@@ -1676,6 +2008,11 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
     /// and keeps the order of the rest. A large collection may keep a hole
     /// where the entry was, which makes [`Self::get`] scan.
     pub fn remove(&mut self, key: &Value) -> Option<T> {
+        if let (Value::Int(n), Storage::Large(large)) = (key, &self.storage) {
+            if matches!(large.index, KeyIndex::Consecutive { .. }) {
+                return self.remove_i64(i64::try_from(n.as_i128()?).ok()?);
+            }
+        }
         let (slot, hash) = self.probe(|| hash_value(key), |candidate| key_equals(candidate, key));
         Some(self.remove_slot(slot?, hash, false))
     }
@@ -1683,6 +2020,12 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
     /// [`Self::remove`] of the entry under an integer key equal to
     /// `integer`, without building the key.
     pub fn remove_i64(&mut self, integer: i64) -> Option<T> {
+        if let Storage::Large(large) = &self.storage {
+            if matches!(large.index, KeyIndex::Consecutive { .. }) {
+                let (slot, _) = large.lookup_i64(integer)?;
+                return Some(self.remove_slot(slot, None, false));
+            }
+        }
         let (slot, hash) = self.probe(
             || hash_i64(integer),
             |candidate| key_is_i64(candidate, integer),
@@ -1722,14 +2065,6 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
             EagerMut::Small(entries) => return EntriesArc::make_mut(entries).remove(slot),
             EagerMut::Large(large) => {
                 let large = EntriesArc::make_mut(large);
-                let hash = hash.unwrap_or_else(|| {
-                    hash_value(
-                        large.slots[slot]
-                            .as_ref()
-                            .expect("a slot from a lookup holds an entry")
-                            .key(),
-                    )
-                });
                 let removed = large.take_slot(slot, hash);
                 if pack && large.holes > 0 {
                     large.pack();
@@ -1744,16 +2079,30 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
     }
 
     pub fn clear(&mut self) {
+        if let Storage::Words(words) = &mut self.storage {
+            if let Some(map) = EntriesArc::get_mut(words) {
+                map.clear();
+            } else {
+                *self = Self::default();
+            }
+            return;
+        }
         // A tape's entries or a union are shared and never written: the
         // handle lets go of them without making them values first.
-        if matches!(self.storage, Storage::Lazy(_) | Storage::Union(_)) {
+        if matches!(
+            self.storage,
+            Storage::Lazy(_) | Storage::Union(_) | Storage::TextWords(_)
+        ) {
             *self = Self::default();
             return;
         }
         match self.eager_mut() {
             EagerMut::Small(entries) => match EntriesArc::get_mut(entries) {
-                Some(entries) => entries.clear(),
-                None => *entries = EntriesArc::new(Vec::new()),
+                Some(entries) => {
+                    entries.entries.clear();
+                    entries.names.fill(0);
+                }
+                None => *entries = EntriesArc::new(Small::default()),
             },
             EagerMut::Large(large) => {
                 // Clearing an unshared collection keeps its room.
@@ -1764,7 +2113,7 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
                     }
                     None => Vec::new(),
                 };
-                self.storage = Storage::Small(EntriesArc::new(entries));
+                self.storage = Storage::Small(EntriesArc::new(Small::from_entries(entries)));
             }
         }
     }
@@ -1779,14 +2128,14 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
     /// index from the entries.
     fn rebuild_index(&mut self) {
         let entries = match self.eager_mut() {
-            EagerMut::Small(entries) => std::mem::take(EntriesArc::make_mut(entries)),
+            EagerMut::Small(entries) => std::mem::take(EntriesArc::make_mut(entries)).entries,
             EagerMut::Large(large) => std::mem::take(&mut EntriesArc::make_mut(large).slots)
                 .into_iter()
                 .flatten()
                 .collect(),
         };
         if entries.len() <= INDEX_THRESHOLD {
-            self.storage = Storage::Small(EntriesArc::new(entries));
+            self.storage = Storage::Small(EntriesArc::new(Small::from_entries(entries)));
             return;
         }
         // Entries with far more room than they fill come from a cleared
@@ -1812,14 +2161,37 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
         }
         self.storage = Storage::Large(EntriesArc::new(Large {
             slots: entries.into_iter().map(Some).collect(),
-            index,
+            index: KeyIndex::Hashed(index),
             holes: 0,
             cursor: LookupCursor::default(),
+            hint_slots: None,
         }));
     }
 }
 
 impl DictEntries {
+    /// The leaf lookup can only return an existing value in eager storage.
+    /// It never initializes lazy entries or allocates.
+    #[inline(always)]
+    pub(crate) fn inline_value(&self, key: &Value) -> Option<&Value> {
+        let Storage::Small(entries) = &self.storage else {
+            return None;
+        };
+        let slot = entries.inline_slot(key)?;
+        Some(&entries.entries.get(slot)?.1)
+    }
+
+    /// As above. Leave copying shared storage to the ordinary write path.
+    #[inline(always)]
+    pub(crate) fn inline_value_mut(&mut self, key: &Value) -> Option<&mut Value> {
+        let Storage::Small(entries) = &mut self.storage else {
+            return None;
+        };
+        let entries = EntriesArc::get_mut(entries)?;
+        let slot = entries.inline_slot(key)?;
+        Some(&mut entries.entries.get_mut(slot)?.1)
+    }
+
     /// The entries of the object `node` in a tape, read from the tape until
     /// a read needs them as values.
     pub fn from_json_object(node: crate::json_tape::JsonNode) -> Self {
@@ -1887,9 +2259,32 @@ impl DictEntries {
         // hashes the key in place and probes and writes its table once.
         if let Storage::Large(large) = &mut self.storage {
             let large = EntriesArc::make_mut(large);
+            if large.slots.len() == INDEX_THRESHOLD + 1 && large.holes == 0 {
+                large.check_sequence(key);
+            }
+            if let KeyIndex::Consecutive { first, len, hashes } = &mut large.index {
+                if let Some(slot) = key
+                    .checked_sub(*first)
+                    .and_then(|d| usize::try_from(d).ok())
+                {
+                    if let Some(Some(entry)) = large.slots.get_mut(slot) {
+                        return Some(std::mem::replace(&mut entry.1, value));
+                    }
+                    // Reinserting an interior key must append at the end,
+                    // so only the next physical slot can extend this run.
+                    if slot == large.slots.len() && hashes.get().is_none() {
+                        large
+                            .slots
+                            .push(Some((Value::Int(IntegerValue::from_i64(key)), value)));
+                        *len += 1;
+                        return None;
+                    }
+                }
+            }
             let hash = hash_i64_after_miss(key);
             let found = large
                 .index
+                .table(&large.slots)
                 .find(hash, |&(entry_hash, slot)| {
                     entry_hash == hash
                         && large.slots[slot]
@@ -1904,14 +2299,14 @@ impl DictEntries {
             // The room is made before the entry is built, so the entry is
             // written where it goes instead of being built aside and
             // moved there.
+            let table = large.index.table_mut(&large.slots);
             large.slots.reserve(1);
             large.slots.spare_capacity_mut()[0]
                 .write(Some((Value::Int(IntegerValue::from_i64(key)), value)));
             // SAFETY: the slot after the last one was just written.
             unsafe { large.slots.set_len(slot + 1) };
-            large
-                .index
-                .insert_unique(hash, (hash, slot), |&(hash, _)| hash);
+            table.insert_unique(hash, (hash, slot), |&(hash, _)| hash);
+            large.note_hint(key as u64, slot);
             return None;
         }
         match self.probe(
@@ -1945,6 +2340,7 @@ impl DictEntries {
         if let EagerMut::Small(entries) = self.eager_mut() {
             let entries = EntriesArc::make_mut(entries);
             if let Some(entry) = entries
+                .entries
                 .iter_mut()
                 .find(|(candidate, _)| key_equals(candidate, &key))
             {
@@ -2002,7 +2398,7 @@ impl SetElements {
             )
         };
         let mut share_right = true;
-        for &(hash, slot) in &right.index {
+        for &(hash, slot) in right.index.table(&right.slots) {
             let element = right.slots[slot].as_ref().expect("indexed set entry");
             share_right &= shareable(element);
             let found = left.find_hashed(hash, |_, candidate| key_equals(candidate, element));

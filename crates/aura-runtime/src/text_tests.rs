@@ -1,6 +1,28 @@
 use super::Text;
 
 #[test]
+fn a_short_inline_word_has_zero_padding_even_after_reuse() {
+    let mut text = Text::from("previous bytes");
+    for name in ["", "h", "aa", "Π", "g\0", "hi\0\0", "🍀✓", "12345678"] {
+        text.clear();
+        text.push_str(name);
+        for copy in [&text, &text.clone()] {
+            let super::Repr::Inline { bytes, .. } = &copy.0 else {
+                panic!("expected inline text");
+            };
+            let mut word = [0; 8];
+            word[..name.len()].copy_from_slice(name.as_bytes());
+            assert_eq!(super::first_word(bytes), u64::from_le_bytes(word));
+            let key = copy.inline_short_bytes().unwrap().packed();
+            assert_eq!(
+                key,
+                super::ShortBytes::of(name.as_bytes()).unwrap().packed()
+            );
+        }
+    }
+}
+
+#[test]
 fn the_flag_follows_every_change() {
     let mut text = Text::from("abc");
     assert!(text.is_ascii());
@@ -293,4 +315,34 @@ fn short_texts_of_every_length_are_copied_whole() {
         assert!(!built.is_ascii());
         assert_eq!(Text::from_utf8(text.as_bytes()).as_ref(), Some(&built));
     }
+}
+
+#[test]
+fn a_borrowed_ascii_word_changes_only_letters_in_either_direction() {
+    for len in 0..=8 {
+        for pos in 0..len.max(1) {
+            for b in 0..=255u8 {
+                let mut data = *b"zA!b_09D";
+                data[pos] = b;
+                let bytes = &data[..len];
+                for upper in [false, true] {
+                    let text = Text::short_ascii_case(bytes, upper);
+                    if !bytes.is_ascii() {
+                        assert!(text.is_none());
+                        continue;
+                    }
+                    let text = text.unwrap();
+                    let expected = if upper {
+                        bytes.to_ascii_uppercase()
+                    } else {
+                        bytes.to_ascii_lowercase()
+                    };
+                    assert_eq!(text.as_bytes(), expected);
+                    assert!(text.is_ascii());
+                }
+            }
+        }
+    }
+    assert!(Text::short_ascii_case(b"ninechars", false).is_none());
+    assert!(Text::short_ascii_case("ßŵİ".as_bytes(), true).is_none());
 }

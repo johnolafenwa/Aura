@@ -1,0 +1,23 @@
+import regex
+
+def offsets(pattern: regex.Regex, text: str) -> int64:
+    mut total = 0
+    for found in pattern.matches(text):
+        total += 10 * found.start + found.end
+    return total
+
+def main():
+    match regex.compile(r"é|猫|🚀"):
+        case Result.Ok(pattern):
+            print(offsets(pattern, "éZ猫🚀"))
+            print(offsets(pattern, "empty"))
+            for found in pattern.matches("猫Zé"):
+                print(found.text)
+        case Result.Err(regex.Error.Invalid(message)):
+            print(message)
+    match regex.compile(""):
+        case Result.Ok(empty):
+            print(offsets(empty, "Q🚀"))
+            print(offsets(empty, ""))
+        case Result.Err(regex.Error.Invalid(message)):
+            print(message)

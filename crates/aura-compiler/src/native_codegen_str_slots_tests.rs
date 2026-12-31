@@ -5,8 +5,8 @@ use crate::runtime_ops::{ListOp, RuntimeOp, StrOp, ValueOp};
 
 use super::super::validated_for_emission;
 use super::{
-    appended_copies, clone_moves, element_slots, extended_bytes, formatted_reads, literal_chunks,
-    plan_views, receiver_view_read, spliced_formats, str_literal_lists, ViewParam, ViewRead,
+    clone_moves, element_slots, extended_bytes, immediate_str_reads, literal_chunks, plan_views,
+    receiver_view_read, spliced_formats, stored_copies, str_literal_lists, ViewParam, ViewRead,
 };
 
 const SOURCE: &str = r#"
@@ -28,7 +28,7 @@ def find(name: str, row: dict[str, str]) -> str:
         case Lookup.Found(value):
             return value.clone()
         case Lookup.Missing:
-            return name.to_upper()
+            return name.replace("a", "A")
 
 def passes(text: str) -> int64:
     return kind(text)
@@ -39,21 +39,24 @@ def relays(text: str, row: dict[str, str]) -> str:
 def shouts(text: str) -> str:
     return text.to_upper()
 
+def replaces(text: str) -> str:
+    return text.replace("a", "A")
+
 def lonely(text: str) -> bool:
     return text == "alone"
 
 def taken(text: own str) -> bool:
     return text == "taken"
 
-def upper_first(text: str) -> int64:
-    size = text.to_upper().len()
+def box_first(text: str) -> int64:
+    size = text.replace("a", "A").len()
     if text == "a":
         return size
     return 0
 
 def loops(text: str, count: int64) -> int64:
     if count == 0:
-        return shouts(text).len()
+        return replaces(text).len()
     return loops(text, count - 1)
 
 def main():
@@ -68,10 +71,11 @@ def main():
     print(passes("x"))
     print(relays(words[1], row))
     print(shouts(words[0]))
+    print(replaces(words[0]))
     print(lonely(local))
     print(taken("taken"))
     print(loops(words[0], 2))
-    print(upper_first(words[0]))
+    print(box_first(words[0]))
 "#;
 
 fn module() -> MirModule {
@@ -80,7 +84,11 @@ fn module() -> MirModule {
 }
 
 fn view(position: usize, pure: bool) -> ViewParam {
-    ViewParam { position, pure }
+    ViewParam {
+        position,
+        pure,
+        consumed: false,
+    }
 }
 
 #[test]
@@ -88,8 +96,12 @@ fn a_function_that_reads_the_bytes_of_a_str_parameter_gets_a_view_twin() {
     let views = plan_views(&module());
     let mut twins = views.keys().map(String::as_str).collect::<Vec<_>>();
     twins.sort_unstable();
-    assert_eq!(twins, ["find", "kind", "passes", "relays", "same", "size"]);
+    assert_eq!(
+        twins,
+        ["find", "kind", "passes", "relays", "same", "shouts", "size"]
+    );
     assert_eq!(views["kind"], [view(0, true)]);
+    assert_eq!(views["shouts"], [view(0, true)]);
     assert_eq!(views["size"], [view(0, true)]);
     assert_eq!(views["same"], [view(0, true), view(1, true)]);
     assert_eq!(views["passes"], [view(0, true)]);
@@ -105,11 +117,11 @@ fn a_parameter_some_path_loads_as_a_box_is_not_pure() {
 #[test]
 fn a_function_gets_no_view_twin_without_a_read_of_the_bytes_or_a_call_with_words() {
     let views = plan_views(&module());
-    // `shouts` only passes its text to an operation that takes the box,
+    // `replaces` only passes its text to an operation that takes the box,
     // no call of `lonely` has its argument as words, `taken` owns its
-    // parameter, `loops` only passes its text on to `shouts`, and
-    // `upper_first` takes the box of its text before it reads the bytes.
-    for function in ["shouts", "lonely", "taken", "loops", "upper_first", "main"] {
+    // parameter, `loops` only passes its text on to `replaces`, and
+    // `box_first` takes the box of its text before it reads the bytes.
+    for function in ["replaces", "lonely", "taken", "loops", "box_first", "main"] {
         assert!(!views.contains_key(function), "`{function}` has no twin");
     }
 }
@@ -131,7 +143,14 @@ fn the_runtime_operations_that_read_a_str_receiver_from_its_bytes() {
         receiver_view_read(RuntimeOp::Str(StrOp::ByteLen)),
         Some(ViewRead::ByteLen)
     );
-    assert_eq!(receiver_view_read(RuntimeOp::Str(StrOp::ToUpper)), None);
+    assert_eq!(
+        receiver_view_read(RuntimeOp::Str(StrOp::ToUpper)),
+        Some(ViewRead::NewBox(RuntimeFn::StringToUpperView))
+    );
+    assert_eq!(
+        receiver_view_read(RuntimeOp::Str(StrOp::ToLower)),
+        Some(ViewRead::NewBox(RuntimeFn::StringToLowerView))
+    );
     assert_eq!(receiver_view_read(RuntimeOp::List(ListOp::Len)), None);
 }
 
@@ -174,13 +193,13 @@ fn a_copy_made_only_to_be_appended_is_planned_as_words() {
         .expect("the module has `gather`");
     // The copy of `words[0]` and the copy of `kept` are each appended by
     // the next operation. `kept` and `last` are read in between.
-    assert_eq!(appended_copies(gather).len(), 2);
+    assert_eq!(stored_copies(gather).len(), 2);
     let main = module
         .functions
         .iter()
         .find(|function| function.name == "main")
         .expect("the module has `main`");
-    assert!(appended_copies(main).is_empty());
+    assert!(stored_copies(main).is_empty());
 }
 
 const LENT_COPIES: &str = r#"
@@ -209,7 +228,7 @@ fn a_copy_appended_to_a_lent_element_list_is_planned_as_words() {
         .expect("the module has `Broker.deliver`");
     // The lend of the element list between the copy and the append
     // lends no part of `message`.
-    assert_eq!(appended_copies(deliver).len(), 1, "{deliver:#?}");
+    assert_eq!(stored_copies(deliver).len(), 1, "{deliver:#?}");
 }
 
 const METHODS: &str = r#"
@@ -229,7 +248,10 @@ class Tokens:
         return self.code(text)
 
     def keeps(mut self, text: str):
-        self.texts.append(text.to_upper())
+        self.texts.append(text.replace("a", "A"))
+
+    def fold(mut self, text: str):
+        self.texts.append(text.to_lower())
 
 def main():
     mut tokens = Tokens(pos=0, texts=["a"])
@@ -237,6 +259,7 @@ def main():
     print(tokens.code(tokens.texts[0]))
     print(tokens.relay("b"))
     tokens.keeps("c")
+    tokens.fold("D")
 "#;
 
 #[test]
@@ -247,8 +270,17 @@ fn a_method_that_reads_the_bytes_of_a_str_parameter_gets_a_view_twin() {
     let mut twins = views.keys().map(String::as_str).collect::<Vec<_>>();
     twins.sort_unstable();
     // `keeps` only boxes its text.
-    assert_eq!(twins, ["Tokens.code", "Tokens.is_word", "Tokens.relay"]);
+    assert_eq!(
+        twins,
+        [
+            "Tokens.code",
+            "Tokens.fold",
+            "Tokens.is_word",
+            "Tokens.relay"
+        ]
+    );
     assert_eq!(views["Tokens.is_word"], [view(0, true)]);
+    assert_eq!(views["Tokens.fold"], [view(0, true)]);
     assert_eq!(views["Tokens.code"], [view(0, true)]);
     assert_eq!(views["Tokens.relay"], [view(0, true)]);
 }
@@ -262,6 +294,9 @@ def kind(text: str) -> int64:
 def shout(text: str) -> str:
     return text.to_upper()
 
+def replace(text: str) -> str:
+    return text.replace("b", "B")
+
 def main():
     words = ["a", "b"]
     mut total = 0
@@ -269,6 +304,8 @@ def main():
         total += kind(word)
     for word in words:
         print(shout(word))
+    for word in words:
+        print(replace(word))
     for word in words:
         if word == "b":
             total += 1
@@ -291,10 +328,11 @@ fn a_loop_variable_read_through_its_bytes_is_an_element_slot() {
         crate::mir::ownership::callee_borrowed_operands(instruction, |name| kept.get(name))
     };
     let slots = element_slots(main, |_| true, borrowed, &views);
-    // The variable passed to `kind` is a slot, the one only passed to
-    // `shout`, which boxes it, is not, and the one compared with a literal
-    // is a loan of the element already.
-    assert_eq!(slots.lists.len(), 1, "{slots:?}");
+    // Both `kind` and `shout` can read an element in place. The call
+    // of `replace` uses a box and the literal comparison has a loan.
+    assert_eq!(views["shout"], [view(0, true)]);
+    assert!(!views.contains_key("replace"));
+    assert_eq!(slots.lists.len(), 2, "{slots:?}");
     assert!(slots.lists.values().all(|list| list == "words"));
     assert!(element_slots(main, |_| false, borrowed, &views)
         .lists
@@ -404,16 +442,16 @@ fn a_view_read_only_into_an_f_string_is_pushed_from_its_words() {
             .expect("the module has the function")
     };
     let label = function("label");
-    let reads = formatted_reads(label);
+    let reads = immediate_str_reads(label);
     assert_eq!(reads.len(), 2, "{reads:?}");
     // Each part is an f-string of its own that the result takes.
-    assert_eq!(spliced_formats(label, &reads).len(), 2);
+    assert_eq!(spliced_formats(label, &reads, &Default::default()).len(), 2);
     // `text` is printed and returned as well.
     let kept = function("kept");
-    let reads = formatted_reads(kept);
+    let reads = immediate_str_reads(kept);
     assert_eq!(reads.len(), 1, "{reads:?}");
-    assert!(!spliced_formats(kept, &reads).contains("text"));
-    assert!(formatted_reads(function("main")).is_empty());
+    assert!(!spliced_formats(kept, &reads, &Default::default()).contains("text"));
+    assert!(immediate_str_reads(function("main")).is_empty());
 }
 
 const KEYS: &str = r#"
@@ -549,5 +587,75 @@ fn a_literal_of_str_literals_that_is_only_read_is_kept_frozen() {
         "grows", "passes", "mixed", "single", "blank", "again", "main",
     ] {
         assert!(frozen(name).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn view_interpolation_crosses_only_independent_integer_calculations() {
+    let source = r#"
+def mark(i: int64) -> int64:
+    print(i)
+    return i
+
+def pure(words: list[str], i: int64) -> str:
+    view first = words[0]
+    return f"{first}:{(i // 7) % 8 + 5}"
+
+def effect(words: list[str], i: int64) -> str:
+    view first = words[0]
+    return f"{first}:{mark(i)}"
+
+def main():
+    print(pure(["abc"], 4))
+    print(effect(["abc"], 4))
+"#;
+    let mir = lower_source_to_mir(source).unwrap();
+    let module = validated_for_emission(&mir).unwrap();
+    let spliced = |name: &str| {
+        let f = module.functions.iter().find(|f| f.name == name).unwrap();
+        spliced_formats(f, &immediate_str_reads(f), &super::integer_methods(&module)).len()
+    };
+    assert_eq!(spliced("effect"), 0);
+    assert_eq!(spliced("pure"), 1);
+}
+
+#[test]
+fn view_interpolation_keeps_a_part_through_separate_scalar_method_calls() {
+    let source = r#"
+class Sequence:
+    cursor: int64
+
+    def next(mut self) -> int64:
+        self.cursor = (self.cursor + 7) % 101
+        return self.cursor
+
+
+def label(words: list[str], seq: mut Sequence) -> str:
+    view left = words[0]
+    view right = words[1]
+    return f"{left}/{right} {seq.next()} {seq.next()}"
+
+
+def main():
+    mut seq = Sequence(cursor=95)
+    print(label(["猫", "é"], seq))
+"#;
+    let spliced = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let module = validated_for_emission(&mir).unwrap();
+        let f = module.functions.iter().find(|f| f.name == "label").unwrap();
+        spliced_formats(f, &immediate_str_reads(f), &super::integer_methods(&module)).len()
+    };
+    assert_eq!(spliced(source), 2);
+    for effect in [
+        "print(self.cursor)",
+        "if self.cursor == 0:\n            return 1",
+        "print(\"label\")",
+    ] {
+        let changed = source.replace(
+            "return self.cursor",
+            &format!("{effect}\n        return self.cursor"),
+        );
+        assert_eq!(spliced(&changed), 0, "{changed}");
     }
 }

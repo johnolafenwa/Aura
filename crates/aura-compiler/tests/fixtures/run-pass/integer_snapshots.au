@@ -1,0 +1,23 @@
+def main():
+    mut data: list[int64] = []
+    for n in range(600):
+        data.append(n - 300)
+    mut rows: list[list[int64]] = []
+    rows.append(data[1:-1])
+    data[257] = 32768
+    rows.append(data[:])
+    data[257] = -32769
+    rows.append(data[0:512])
+    data[257] = 99
+    before = rows[:]
+    print(rows[0].len())
+    print(rows[0][0])
+    print(rows[0][-1])
+    print(rows[1][257])
+    print(rows[2][257])
+    rows[0][256] = 1000000
+    rows[0].append(-1000000)
+    print(rows[0][256])
+    print(rows[0].pop())
+    print(before[0][256])
+    print(data[257])

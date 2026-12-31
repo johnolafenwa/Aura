@@ -1408,6 +1408,10 @@ pub enum ComprehensionOutput {
 /// gives them the same selector-free semantics as a bare `for`.
 #[derive(Clone, Debug, Serialize)]
 pub struct ComprehensionClause {
+    /// The checker rewrote a generator consumed directly by a scalar
+    /// reduction. An ordinary list comprehension always finishes first.
+    #[serde(skip)]
+    pub(crate) direct_reduction: bool,
     pub target: BindingTarget,
     pub iterable: Expr,
     pub filters: Vec<Expr>,

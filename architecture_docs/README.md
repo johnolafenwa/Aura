@@ -75,6 +75,7 @@ date of that decision, not the state of the implementation today.
 - [96-lint-and-repl-design-checkpoint.md](96-lint-and-repl-design-checkpoint.md): `aura lint` rules and settings, and the replaying `aura repl`
 - [97-proved-check-removal-default-design-checkpoint.md](97-proved-check-removal-default-design-checkpoint.md): release builds leave out proved checks by default
 - [113-float32-products-design-checkpoint.md](113-float32-products-design-checkpoint.md): kernels and threads of `float32` matrix products
+- [105-proved-decompressor-design-checkpoint.md](105-proved-decompressor-design-checkpoint.md): a gzip and zip decompressor proved safe on every input
 
 Accepted language and runtime decisions are recorded separately in
 [`decisions/`](decisions/README.md). The architecture chapters describe the

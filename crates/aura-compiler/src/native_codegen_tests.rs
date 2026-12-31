@@ -1776,6 +1776,44 @@ def main() -> int32:
 }
 
 #[test]
+fn duration_pairs_widen_signed_counts_and_keep_independent_values_boxed() {
+    let compile = |body: &str| {
+        let source = format!("def total(x: int64, y: int64) -> Duration:\n{body}\n\ndef main():\n    print(total(-1, 3))\n");
+        let mir = lower_source_to_mir(&source).unwrap();
+        let validated = super::validated_for_emission(&mir).unwrap();
+        let ir = super::NativeCodegen::with_validated_loans(&validated, "<test>", &source)
+            .unwrap()
+            .emit_ir()
+            .unwrap();
+        ir_definition(&ir, "aura_fn_total").to_string()
+    };
+    for expression in [
+        "Duration.seconds(x) + Duration.ms(y)",
+        "Duration.ms(x) - Duration.minutes(y)",
+        "Duration.minutes(x) + Duration.minutes(y * 2)",
+    ] {
+        let code = compile(&format!("    return {expression}"));
+        assert_eq!(
+            code.matches("@aura_direct_duration_literal(").count(),
+            1,
+            "{expression}"
+        );
+        assert!(!code.contains("@aura_direct_duration_from_i64("));
+        assert!(!code.contains("@aura_direct_binary_value_at("));
+    }
+    for body in [
+        "    a = Duration.ms(x)\n    print(a)\n    return a + Duration.seconds(y)",
+        "    return Duration.minutes(x) * y",
+        "    return Duration.seconds(x) // y",
+        "    return Duration.seconds(x) + (Duration.ms(y) + Duration.ms(x))",
+    ] {
+        let code = compile(body);
+        assert!(code.contains("@aura_direct_binary_value_at("), "{body}");
+        assert!(code.contains("@aura_direct_duration_from_i64("), "{body}");
+    }
+}
+
+#[test]
 fn direct_select_packages_variadic_sources_into_the_owned_tuple_abi() {
     let module = module_with_main_call_result_type(
         Rvalue::Call {
@@ -2136,16 +2174,9 @@ fn a_split_read_at_known_positions_finds_its_parts_in_the_text() {
         "aura_view_aura_fn_second",
         "aura_fn_both",
         "aura_view_aura_fn_both",
-        "aura_fn_lengths",
-        "aura_view_aura_fn_lengths",
-        "aura_fn_fresh",
         "aura_fn_kept",
         "aura_fn_short",
         "aura_view_aura_fn_short",
-        // Parts handed to calls made for their effect.
-        "aura_fn_noted",
-        "aura_view_aura_fn_noted",
-        "aura_fn_noted_short",
     ] {
         assert!(calls(name, "aura_direct_string_split_part_words"), "{name}");
         for list in [
@@ -2154,6 +2185,24 @@ fn a_split_read_at_known_positions_finds_its_parts_in_the_text() {
         ] {
             assert!(!calls(name, list), "{name} calls {list}");
         }
+    }
+    // Repeated positions with a one-byte separator share a bounded
+    // prefix scan. A read of a missing part still traps at the read.
+    for name in [
+        "aura_fn_lengths",
+        "aura_view_aura_fn_lengths",
+        "aura_fn_fresh",
+        // Parts handed to calls made for their effect.
+        "aura_fn_noted",
+        "aura_view_aura_fn_noted",
+        "aura_fn_noted_short",
+    ] {
+        assert!(calls(name, "aura_direct_string_split_ends"), "{name}");
+        assert!(
+            !calls(name, "aura_direct_string_split_part_words"),
+            "{name}"
+        );
+        assert!(calls(name, "aura_direct_vec_bounds"), "{name}");
     }
     // A trim whose text is read and released in its block makes no text.
     for name in [
@@ -16350,17 +16399,17 @@ fn owned_replace_receiver_needs_a_released_temporary_and_literals() {
         .expect("swap");
     let instructions = &swap.blocks[0].instructions;
     // The first step reads the parameter, which the function does not own.
-    assert_eq!(super::owned_replace_receiver(instructions), None);
+    assert_eq!(super::owned_string_receiver(instructions), None);
     let second = &instructions[1..];
-    let receiver = super::owned_replace_receiver(second).expect("the second step");
+    let receiver = super::owned_string_receiver(second).expect("the second step");
     assert!(receiver.starts_with('%'), "{receiver}");
     // Without the release, something later may still read the temporary.
-    assert_eq!(super::owned_replace_receiver(&second[..1]), None);
+    assert_eq!(super::owned_string_receiver(&second[..1]), None);
     let mut other_release = second.to_vec();
     other_release[1] = Instruction::Release {
         place: "text".to_string(),
     };
-    assert_eq!(super::owned_replace_receiver(&other_release), None);
+    assert_eq!(super::owned_string_receiver(&other_release), None);
     let mut computed = second.to_vec();
     let Instruction::Assign {
         value: Rvalue::Call { args, .. },
@@ -16370,7 +16419,7 @@ fn owned_replace_receiver_needs_a_released_temporary_and_literals() {
         panic!("the second step is a call");
     };
     args[0].value = Operand::Place("text".to_string());
-    assert_eq!(super::owned_replace_receiver(&computed), None);
+    assert_eq!(super::owned_string_receiver(&computed), None);
 }
 
 #[test]
@@ -16438,6 +16487,31 @@ fn owned_clone_receiver_needs_the_temporary_released_next() {
         super::owned_clone_receiver(&copy.blocks[0].instructions),
         None
     );
+}
+
+#[test]
+fn pushed_record_fields_keep_the_row_alive_until_the_copy() {
+    let source = include_str!("../tests/fixtures/run-pass/append_record_names.au");
+    let compile = |src: &str| {
+        let mir = lower_source_to_mir(src).unwrap();
+        let validated = super::validated_for_emission(&mir).unwrap();
+        let ir = super::NativeCodegen::with_validated_loans(&validated, "<test>", src)
+            .unwrap()
+            .emit_ir()
+            .unwrap();
+        ir_definition(&ir, "aura_fn_collect").to_string()
+    };
+    let code = compile(source);
+    assert!(code.contains("@aura_direct_vec_push_str_view("));
+    assert!(!code.contains("@aura_direct_string_clone("));
+
+    for changed in [
+        "copy = item.label.clone()\n        print(copy)\n        names.append(copy)",
+        "copy = item.label.clone()\n        print(item.index)\n        names.append(copy)",
+    ] {
+        let code = compile(&source.replace("names.append(item.label.clone())", changed));
+        assert!(code.contains("@aura_direct_string_clone("), "{changed}");
+    }
 }
 
 #[test]
@@ -19701,6 +19775,330 @@ fn a_mutable_function_that_calls_out_gets_a_sink_free_body() {
 }
 
 #[test]
+fn swapped_cursor_values_require_the_same_item_on_every_incoming_path() {
+    use crate::runtime_ops::{ListOp, RuntimeOp};
+    let source = include_str!("../tests/fixtures/run-pass/cursor_swaps.au");
+    let reads = |src: &str| {
+        let mir = lower_source_to_mir(src).expect("the swap loop lowers");
+        let native = super::validated_for_emission(&mir).expect("the swap loop validates");
+        let f = native.functions.iter().find(|f| f.name == "place").unwrap();
+        f.blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .filter(|inst| {
+                matches!(
+                    inst,
+                    Instruction::Assign {
+                        value: Rvalue::Call {
+                            callee: CallTarget::Runtime {
+                                op: RuntimeOp::List(ListOp::IndexScalar(_)),
+                                ..
+                            },
+                            ..
+                        },
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    assert_eq!(reads(source), 2);
+    assert_eq!(
+        reads(&source.replace(" < items[best]", " > items[best]")),
+        2
+    );
+    for changed in [
+        source
+            .split_once("\ndef main")
+            .unwrap()
+            .0
+            .replace("value: int64", "value: int64, count: mut int64")
+            + "\ndef main():\n    pass\n",
+        source.replace("items[0] =", "items[1] ="),
+        source.replace("mut i = 0", "mut i = 1"),
+        source.replace("mut best = i", "mut best = 0"),
+        source.replace("items.swap(best, i)", "items.swap(best, 0)"),
+        source.replace("items.swap(best, i)", "items.swap(i, i)"),
+        source.replace("i = best", "i = a"),
+        source.replace("i = best", "i = best\n        items[i] = 3"),
+        source.replace(
+            "i = best",
+            "i = best\n        if i == 1:\n            items[i] = -5",
+        ),
+        source.replace("i = best", "best = a\n        i = best"),
+        source.replace("        a =", "        print(i)\n        a ="),
+        source.replace("        a =", "        items[0] = 3\n        a ="),
+    ] {
+        assert_ne!(changed, source);
+        assert!(reads(&changed) > 2, "{changed}");
+    }
+}
+
+#[test]
+fn guarded_index_choices_keep_a_fallback_and_refuse_intervening_writes() {
+    use crate::runtime_ops::{ListOp, RuntimeOp};
+    let source = include_str!("../tests/fixtures/run-pass/guarded_index_choices.au");
+    let forwards = |source: &str| {
+        let mir = lower_source_to_mir(source).expect("the guarded reads lower");
+        let native = super::validated_for_emission(&mir).expect("the choices validate");
+        let function = native.functions.iter().find(|f| f.name == "pick").unwrap();
+        let fallback = function
+            .blocks
+            .iter()
+            .find(|b| b.label.ends_with("#reload"));
+        fallback.is_some_and(|block| {
+            block.instructions.iter().any(|inst| {
+                matches!(
+                    inst,
+                    Instruction::Assign {
+                        value: Rvalue::Call {
+                            callee: CallTarget::Runtime {
+                                op: RuntimeOp::List(ListOp::IndexScalar(_)),
+                                ..
+                            },
+                            ..
+                        },
+                        ..
+                    }
+                )
+            })
+        })
+    };
+    assert!(forwards(source));
+    assert!(forwards(
+        &source.replace(" < items[best]", " > items[best]")
+    ));
+    for changed in [
+        source.replace("    if b <", "    print(best)\n    if b <"),
+        source.replace("    if b <", "    best = 0\n    if b <"),
+        source.replace("        best = a", "        best = 0"),
+        source.replace("items[b] < items[best]", "items[b] < items[0]"),
+        source.replace("items[a] < items[best]", "items[a] + 1 < items[best]"),
+        source
+            .replace("items: list", "items: mut list")
+            .replace("    if b <", "    items[best] = 5\n    if b <")
+            .replace("    items = [", "    mut items = ["),
+    ] {
+        assert!(!forwards(&changed), "{changed}");
+    }
+    emit_host_object(&lower_source_to_mir(source).unwrap()).expect("the choices emit");
+}
+
+#[test]
+fn guarded_caller_chains_enter_every_frame_only_when_a_contract_fails() {
+    let source = include_str!("../tests/fixtures/run-fail/guarded_caller_chain.au");
+    let candidates = |src: &str| {
+        let mir = lower_source_to_mir(src).expect("the call chain lowers");
+        let recursive = crate::mir::recursion::recursive_functions(&mir);
+        let classes = mir
+            .classes
+            .iter()
+            .map(|class| (class.name.clone(), class.clone()))
+            .collect();
+        let total = super::total_leaves(&mir, &classes);
+        assert!(!total.contains("Clock.read"), "a contract can fail");
+        super::caller_chains::chain_callees(&mir, &classes, &total, &recursive)
+    };
+    let chained = candidates(source);
+    for expected in ["Clock.read", "Clock.shifted", "display"] {
+        assert!(chained.contains(expected), "{expected}: {chained:?}");
+    }
+    for changed in [
+        source.replace("0 <= self.ticks and self.ticks < 100", "self.ticks < 100"),
+        source.replace(
+            "return self.ticks + 1",
+            "print(self.ticks)\n        return self.ticks + 1",
+        ),
+        source.replace("return self.ticks + 1", "return self.read()"),
+    ] {
+        let chained = candidates(&changed);
+        assert!(!chained.contains("Clock.read"), "{changed}");
+        assert!(!chained.contains("Clock.shifted"), "{changed}");
+        assert!(!chained.contains("display"), "{changed}");
+    }
+    let mir = lower_source_to_mir(source).unwrap();
+    let object = emit_unoptimized_object(&mir).unwrap();
+    assert!(exact_referenced_symbols(&object).contains("aura_direct_enter_caller_chain"));
+    emit_host_object(&mir).expect("the contract chain optimizes");
+}
+
+#[test]
+fn small_contract_arithmetic_can_inline_without_weakening_recovery() {
+    let source = r#"class Tick:
+    seconds: int64
+    offset: int64
+
+    def local(self) -> int64:
+        requires -1000000 <= self.seconds and self.seconds <= 1000000
+        requires -60 <= self.offset and self.offset <= 60
+        ensures -1003600 <= result and result <= 1003600
+        return self.seconds + self.offset * 60
+
+    def advance(mut self) -> int64:
+        requires self.seconds < 1000000
+        self.seconds += 1
+        return self.seconds
+
+
+def total(n: int64) -> int64:
+    requires n > 0
+    mut x = n
+    while x > 1:
+        x -= 1
+    return x
+
+
+def observed(n: int64) -> int64:
+    requires n > 0
+    print(n)
+    return n
+
+
+def main():
+    mut x = Tick(seconds=36, offset=2)
+    print(x.local() + x.local())
+    print(observed(total(x.advance())))
+"#;
+    let mir = lower_source_to_mir(source).expect("the calendar arithmetic lowers");
+    let classes = mir
+        .classes
+        .iter()
+        .map(|class| (class.name.clone(), class.clone()))
+        .collect();
+    let function = |name: &str| mir.functions.iter().find(|f| f.name == name).unwrap();
+    let local = function("Tick.local");
+    assert!(super::inline_contract_leaf(local, &classes));
+    assert!(!super::checked_scalar_leaf(local, &classes));
+    for name in ["Tick.advance", "total", "observed", "main"] {
+        assert!(
+            !super::inline_contract_leaf(function(name), &classes),
+            "{name}"
+        );
+    }
+    emit_host_object(&mir).expect("the contract and calls emit");
+}
+
+#[test]
+fn integer_contract_captures_keep_the_comparison_operands_until_failure() {
+    let source = include_str!("../tests/fixtures/run-fail/contract_capture_chain.au");
+    let mir = lower_source_to_mir(source).expect("the detailed comparison lowers");
+    let uses_links = |mir: &crate::mir::MirModule| {
+        let m = super::validated_for_emission(mir).expect("the detailed comparison validates");
+        let recursive = crate::mir::recursion::recursive_functions(&m);
+        let classes = m
+            .classes
+            .iter()
+            .map(|c| (c.name.clone(), c.clone()))
+            .collect();
+        let total = super::total_leaves(&m, &classes);
+        assert!(!total.contains("reserve"));
+        super::caller_chains::chain_callees(&m, &classes, &total, &recursive)
+    };
+    let links = uses_links(&mir);
+    assert!(
+        links.contains("reserve") && links.contains("transfer"),
+        "{links:?}"
+    );
+    let narrow = lower_source_to_mir(&source.replace("int64", "int32")).unwrap();
+    assert!(!uses_links(&narrow).contains("reserve"));
+
+    // Test the rewrite itself here. Module resolution would specialize
+    // a general format of a known integer before this pass can see it.
+    for extra_use in [false, true] {
+        let mut changed = mir.clone();
+        let reserve = changed
+            .functions
+            .iter_mut()
+            .find(|f| f.name == "reserve")
+            .unwrap();
+        let fail = reserve
+            .blocks
+            .iter_mut()
+            .find(|b| matches!(b.terminator, Terminator::AssertFail { .. }))
+            .unwrap();
+        let label = fail.label.clone();
+        let Instruction::Assign {
+            target,
+            value: Rvalue::FormatString { parts },
+        } = &mut fail.instructions[0]
+        else {
+            panic!()
+        };
+        if extra_use {
+            // A use elsewhere must also keep the string temporary live,
+            // even when the failure block still has exactly two statements.
+            let extra = Instruction::Retain {
+                place: target.clone(),
+            };
+            reserve
+                .blocks
+                .iter_mut()
+                .find(|b| b.label != label)
+                .unwrap()
+                .instructions
+                .push(extra);
+        } else {
+            let crate::mir::MirFormatPart::Int64(operand) = &parts[0] else {
+                panic!()
+            };
+            parts[0] = crate::mir::MirFormatPart::Value(operand.clone());
+            assert!(uses_links(&changed).contains("reserve"));
+        }
+        super::caller_chains::delay_integer_captures(&mut changed);
+        let reserve = changed
+            .functions
+            .iter()
+            .find(|f| f.name == "reserve")
+            .unwrap();
+        let fail = reserve.blocks.iter().find(|b| b.label == label).unwrap();
+        assert_eq!(fail.instructions.len(), 2);
+    }
+    let object = emit_unoptimized_object(&mir).unwrap();
+    let symbols = exact_referenced_symbols(&object);
+    for name in [
+        "aura_direct_enter_caller_chain",
+        "aura_direct_assert_fail_detailed",
+        "aura_direct_format_begin_i64",
+    ] {
+        assert!(symbols.contains(name), "{name}");
+    }
+    emit_host_object(&mir).expect("the captured operands emit");
+}
+
+#[test]
+fn contract_failures_defer_the_frame_until_the_failing_edge() {
+    for (source, callee) in [
+        (
+            include_str!("../tests/fixtures/run-fail/contract_requires_fails.au"),
+            "aura_fn_withdraw",
+        ),
+        (
+            include_str!("../tests/fixtures/run-fail/contract_ensures_fails.au"),
+            "aura_fn_next_up",
+        ),
+    ] {
+        // A non-int64 capture still goes through the general formatter.
+        let mir =
+            lower_source_to_mir(&source.replace("int64", "int32")).expect("the contract lowers");
+        let object = emit_unoptimized_object(&mir).expect("the contract emits");
+        let calls = object_function_referenced_symbols(&object, callee);
+        assert!(
+            calls
+                .iter()
+                .any(|name| name.ends_with("aura_enter_deferred_frame_cold")),
+            "{callee}: {calls:?}"
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|name| name.ends_with("aura_direct_assert_fail_detailed")),
+            "{callee}: {calls:?}"
+        );
+        emit_host_object(&mir).expect("the checked function optimizes");
+    }
+}
+
+#[test]
 fn a_function_on_no_cycle_pushes_its_record_where_it_calls_out() {
     let source = include_str!("../tests/fixtures/run-fail/deferred_frames_name_every_caller.au");
     let mir = lower_source_to_mir(source).expect("the deferred frames should lower");
@@ -21473,5 +21871,1823 @@ def main() -> int32:
                 .any(|name| name.trim_start_matches('_') == symbol),
             "{referenced:?}"
         );
+    }
+}
+
+#[test]
+fn native_scalar_fill_and_serial_root_only_for_independent_loops() {
+    let references = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_host_object(&module).unwrap();
+        object_referenced_symbols(&object)
+    };
+    let has = |symbols: &BTreeSet<String>, name: &str| symbols.iter().any(|s| s.ends_with(name));
+    let simple = references(include_str!("../tests/fixtures/run-pass/scalar_fill.au"));
+    assert!(has(&simple, "aura_direct_run_serial_root"), "{simple:?}");
+    assert!(has(&simple, "aura_direct_vec_fill_scalar"), "{simple:?}");
+    let extend = references(include_str!("../tests/fixtures/run-pass/scalar_extend.au"));
+    assert!(has(&extend, "aura_direct_vec_fill_scalar"), "{extend:?}");
+    let nested = references(include_str!(
+        "../tests/fixtures/run-pass/scalar_fill_nested.au"
+    ));
+    assert!(has(&nested, "aura_direct_vec_fill_scalar"), "{nested:?}");
+    let comprehension = references("def main():\n    print([1 for _ in range(50)])\n");
+    assert!(
+        has(&comprehension, "aura_direct_vec_fill_scalar"),
+        "{comprehension:?}"
+    );
+    let task = references(
+        r#"
+def worker(n: int64) -> int64:
+    mut values: list[int64] = []
+    for _ in range(n):
+        values.append(0)
+    return len(values)
+
+def main():
+    with TaskGroup() as group:
+        t = group.start(worker, 4)
+        print(t.result())
+"#,
+    );
+    assert!(has(&task, "aura_direct_run_root"), "{task:?}");
+    assert!(!has(&task, "aura_direct_vec_fill_scalar"), "{task:?}");
+    for push in [
+        "xs.append(i)",
+        "xs.append(i * i)",
+        "xs.append(v)\n        v += 1",
+        "if i != 0:\n            xs.append(0)",
+    ] {
+        let source = format!("def main():\n    mut v = 0\n    mut xs: list[int64] = []\n    for i in range(10):\n        {push}\n    print(xs)\n");
+        let calls = references(&source);
+        assert!(!has(&calls, "aura_direct_vec_fill_scalar"), "{source}");
+    }
+}
+
+#[test]
+fn a_single_int64_payload_can_use_the_immutable_variant_cache() {
+    let program = include_str!("../tests/fixtures/run-pass/enum_small_integer.au");
+    let module = lower_source_to_mir(program).unwrap();
+    let object = emit_host_object(&module).unwrap();
+    let names = exact_referenced_symbols(&object);
+    assert!(names.contains("aura_direct_enum_new_int64"), "{names:?}");
+    // A pair still uses the ordinary constructor.
+    assert!(names.contains("aura_direct_enum_new_typed"), "{names:?}");
+}
+
+#[test]
+fn adjacent_text_views_share_one_format_call() {
+    let source = include_str!("../tests/fixtures/run-pass/adjacent_text_views.au");
+    let calls = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        object_function_referenced_symbols(&object, "aura_fn_text")
+            .iter()
+            .any(|s| s.ends_with("aura_direct_format_parts"))
+    };
+    assert!(calls(source));
+    assert!(calls(&source.replace("{a}{b}{c}", "{b} text {c} {b}")));
+    assert!(!calls(&source.replace("{a}{b}{c}", "{a}{b}{c}{a == b}")));
+}
+
+#[test]
+fn formatted_integer_views_reach_a_mixed_row_without_copying_the_text() {
+    let src = include_str!("../tests/fixtures/run-pass/decimal_helper_views.au").replace(
+        "{left}|{right}|{left}",
+        "row {left} {right} {n % 11} {n + 1}",
+    );
+    let mir = lower_source_to_mir(&src).expect("mixed row lowers");
+    let object = emit_unoptimized_object(&mir).expect("mixed row emits");
+    let calls = object_function_referenced_symbols(&object, "aura_fn_show");
+    for symbol in ["aura_direct_format_view_i64", "aura_direct_format_parts"] {
+        assert!(calls.iter().any(|s| s.ends_with(symbol)), "{calls:?}");
+    }
+    assert!(
+        !calls
+            .iter()
+            .any(|s| s.ends_with("aura_direct_format_begin") || s.contains("aura_fn_label")),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn formatted_integer_views_can_cross_a_pure_decimal_helper() {
+    let source = include_str!("../tests/fixtures/run-pass/decimal_helper_views.au");
+    let uses_buffer = |src: &str| {
+        let mir = lower_source_to_mir(src).expect("the decimal helper lowers");
+        let object = emit_unoptimized_object(&mir).expect("the decimal helper emits");
+        let calls = object_function_referenced_symbols(&object, "aura_fn_show");
+        calls
+            .iter()
+            .any(|name| name.ends_with("aura_direct_format_view_i64"))
+    };
+    assert!(uses_buffer(source));
+    assert!(uses_buffer(&source.replace("n < 10", "n >= 4")));
+    let simple = source.replace("    if n < 10:\n        return f\"β0{n}\"\n", "");
+    assert!(uses_buffer(&simple));
+    for changed in [
+        source.replace("    if n", "    print(n)\n    if n"),
+        source.replace("    if n", "    requires n >= 0\n    if n"),
+        source.replace("β0{n}", "abcde12345678{n}"),
+        source.replace("β0{n}", "β0{n}x"),
+        source.replace("β0{n}", "β0{n + 1}"),
+        source.replace("n < 10", "n + 1 < 10"),
+        source.replace(
+            "    print(f",
+            "    print(left)\n    print(right)\n    print(f",
+        ),
+    ] {
+        assert!(!uses_buffer(&changed), "{changed}");
+    }
+    emit_host_object(&lower_source_to_mir(source).unwrap()).expect("the decimal helper optimizes");
+}
+
+#[test]
+fn formatted_integer_views_can_be_forwarded_through_result_calls() {
+    let source = include_str!("../tests/fixtures/run-pass/formatted_views.au");
+    let mir = lower_source_to_mir(source).unwrap();
+    let object = emit_unoptimized_object(&mir).unwrap();
+    let symbols = exact_referenced_symbols(&object);
+    assert!(
+        symbols.contains("aura_direct_format_view_i64"),
+        "{symbols:?}"
+    );
+    assert!(
+        !symbols.contains("aura_direct_format_begin_i64"),
+        "{symbols:?}"
+    );
+    assert!(
+        symbols.contains("aura_direct_map_get_str_word"),
+        "{symbols:?}"
+    );
+    let calls = object_function_referenced_symbols(&object, "aura_fn_main");
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.contains("aura_view_result_aura_fn_lookup")),
+        "{calls:?}"
+    );
+    for body in [
+        "key = f\"abcdefghijklX{n}\"\n    print(key.byte_len())",
+        "key = f\"x{n}y\"\n    print(key.byte_len())",
+        "mut key = f\"x{n}\"\n    key = \"word\"\n    print(key.byte_len())",
+        "key = f\"x{n}\"\n    print(key)",
+    ] {
+        let source = format!("def main():\n    n = 9\n    {body}\n");
+        let mir = lower_source_to_mir(&source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        assert!(
+            !exact_referenced_symbols(&object).contains("aura_direct_format_view_i64"),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn repeated_float_steps_require_constant_subscripts_and_no_other_effects() {
+    let emits_guard = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_host_object(&module).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_vec_float64_window")
+    };
+    let ok = include_str!("../tests/fixtures/run-pass/repeated_float_step.au");
+    assert!(emits_guard(ok));
+    for bad in [
+        ok.replace("range(3)", "range(len(xs))"),
+        ok.replace("xs[i] += sqrt", "print(i)\n        xs[i] += sqrt"),
+        ok.replace("xs[i] += sqrt", "xs.append(dt)\n        xs[i] += sqrt"),
+        ok.replace("xs[i] += sqrt", "assert dt > 0.0\n        xs[i] += sqrt"),
+        ok.replace(
+            "step(xs, scales, 0.5)",
+            "step(xs, scales, 0.5)\n        print(xs)",
+        ),
+        ok.replace("range(3)", "range(1000000)"),
+    ] {
+        assert!(!emits_guard(&bad), "{bad}");
+    }
+}
+
+#[test]
+fn int64_grid_requires_bounded_indices_arithmetic_and_no_extra_effects() {
+    let emits_guard = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_host_object(&module).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_vec_int64_grid")
+    };
+    let fixture = include_str!("../tests/fixtures/run-pass/int64_grid.au");
+    let parts = |a: &str, b: &str| &fixture[fixture.find(a).unwrap()..fixture.find(b).unwrap()];
+    let buffer = parts("def buffer", "def contrast");
+    let contrast = format!(
+        "{}{}def main():\n    print(contrast([1, 2, 3, 4, 5, 6, 7, 8, 9], 3))\n",
+        buffer,
+        parts("def contrast", "def average")
+    );
+    let average = format!(
+        "{}{}def main():\n    print(average([1, 2, 3, 4, 5, 6, 7, 8, 9], 3))\n",
+        buffer,
+        parts("def average", "def main")
+    );
+    assert!(emits_guard(&contrast));
+    assert!(emits_guard(&average));
+    for bad in [
+        contrast.replace("i - n]", "i - n - 10]"),
+        contrast.replace("i + n]", "i + n + 2]"),
+        contrast.replace("out[i]", "out[i + n + 1 + 1]"),
+        contrast.replace("2 * values[i]", "4611686018427387904 * values[i]"),
+        contrast.replace("out[i] =", "print(i)\n            out[i] ="),
+        contrast.replace("values[i - n]", "out[i - n]"),
+        average.replace("min(n - 1, max(0, col + dx))", "col + dx"),
+        average.replace("total // 9", "total // 0"),
+        average.replace("range(-1, 2)", "range(-1, 1000000)"),
+    ] {
+        assert!(!emits_guard(&bad), "{bad}");
+    }
+}
+
+#[test]
+fn frozen_children_need_a_complete_variant_of_recursive_handles() {
+    let symbols = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_host_object(&module).unwrap();
+        exact_referenced_symbols(&object)
+    };
+    let tree = r#"
+enum Branch:
+    Leaf
+    Pair(left: indirect Branch, right: indirect Branch)
+
+def main():
+    print(Branch.Pair(left=Branch.Leaf, right=Branch.Leaf))
+"#;
+    let refs = symbols(tree);
+    assert!(refs.contains("aura_direct_enum_new_children"), "{refs:?}");
+    let mixed = tree
+        .replace("Pair(left:", "Pair(k: int64, left:")
+        .replace("Pair(left=", "Pair(k=3, left=");
+    let slow = symbols(&mixed);
+    assert!(
+        slow.contains("aura_direct_enum_new_typed_boxes"),
+        "{slow:?}"
+    );
+    assert!(!slow.contains("aura_direct_enum_new_children"));
+}
+
+#[test]
+fn nested_scalar_reads_require_an_unchanged_outer_list_and_unchanged_rows() {
+    let packs = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_host_object(&mir).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_vec_row_views")
+    };
+    let source = include_str!("../tests/fixtures/run-pass/nested_scalar_reads.au");
+    assert!(packs(source));
+    let visit = "        for i in visits:";
+    for edit in ["rows[0].append(10)", "rows.append([2])", "rows[0] = [123]"] {
+        let changed = source.replace(visit, &format!("        {edit}\n{visit}"));
+        assert!(!packs(&changed), "{edit}");
+    }
+    // A single traversal does not pay for a separate table.
+    assert!(!packs(&source.replace(
+        "    for _ in range(count):\n        for i in visits:\n            for value in rows[i]:\n                total += value",
+        "    for i in visits:\n        for value in rows[i]:\n            total += value * count"
+    )));
+}
+
+#[test]
+fn appending_decoded_bytes_borrows_only_a_pure_success_path() {
+    let source = include_str!("../tests/fixtures/run-pass/decoded_byte_appends.au");
+    let borrows = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_host_object(&mir).unwrap();
+        let symbols = exact_referenced_symbols(&object);
+        symbols.contains("aura_direct_byte_text_view")
+            || symbols.contains("aura_direct_vec_push_bytes_or")
+    };
+    assert!(borrows(source));
+    let mut module = lower_source_to_mir(source).unwrap();
+    assert!(module.borrowing.remove("read_token"));
+    assert!(!super::decoded::decoders(&module).contains_key("read_token"));
+    // A literal can put the function on a conservative call cycle.
+    // Returning a literal on a decode error cannot reenter Aura.
+    let named = source.replace("def main():", "def main():\n    print(\"read_token\")");
+    let named_module = lower_source_to_mir(&named).unwrap();
+    assert!(crate::mir::recursion::recursive_functions(&named_module).contains("read_token"));
+    assert!(borrows(&named));
+    let recursive = named.replace(
+        "return \"invalid\"",
+        "return read_token(data, start, start)",
+    );
+    assert!(!borrows(&recursive));
+    for changed in [
+        source.replace("return text", "return text.to_upper()"),
+        source.replace("return text", "print(text)\n            return text"),
+        source.replace("data[start:end]", "data[end:start]"),
+        source.replace("match own", "assert end > 0\n    match own"),
+    ] {
+        assert!(!borrows(&changed), "{changed}");
+    }
+}
+
+#[test]
+fn decoded_byte_appends_only_merge_an_immediate_literal_fallback() {
+    let joined = include_str!("../tests/fixtures/run-pass/decoded_byte_appends.au");
+    let source = joined.replace("print(\"|\".join(tokens))", "print(tokens)");
+    let symbols = |s: &str| {
+        let mir = lower_source_to_mir(s).unwrap();
+        exact_referenced_symbols(&emit_unoptimized_object(&mir).unwrap())
+    };
+    // A private join needs valid UTF-8 before it consumes a view.
+    assert!(!symbols(joined).contains("aura_direct_vec_push_bytes_or"));
+    let merged = symbols(&source);
+    assert!(merged.contains("aura_direct_vec_push_bytes_or"));
+    assert!(!merged.contains("aura_direct_byte_text_view"));
+    let field = source
+        .replace(
+            "def main():",
+            "class Parts:\n    items: list[str] = []\n\ndef main():",
+        )
+        .replace("mut tokens: list[str] = []", "mut parts = Parts()")
+        .replace("tokens", "parts.items");
+    assert!(symbols(&field).contains("aura_direct_vec_push_bytes_or"));
+    for changed in [
+        source.replace(
+            "return \"invalid\"",
+            "print(start)\n            return \"invalid\"",
+        ),
+        source.replace("return \"invalid\"", "return f\"bad at {start}\""),
+        source.replace("return text", "return text.to_lower()"),
+        source.replace(
+            "tokens.append(read_token",
+            "tokens.append(\"ok\" + read_token",
+        ),
+    ] {
+        assert!(
+            !symbols(&changed).contains("aura_direct_vec_push_bytes_or"),
+            "{changed}"
+        );
+    }
+}
+
+#[test]
+fn cloned_words_cross_branches_only_from_stable_list_parameters() {
+    // Keep the list observable so the append exercises list storage
+    // even when an unobserved list would stream to the join.
+    let source = include_str!("../tests/fixtures/run-pass/word_branches.au")
+        .replace("    return", "    print(words.len())\n    return");
+    let borrowed = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        let calls = object_function_referenced_symbols(&object, "aura_fn_select_words");
+        calls
+            .iter()
+            .any(|s| s.ends_with("aura_direct_vec_push_str_view"))
+    };
+    assert!(borrowed(&source));
+    for other in [
+        source.replace("if i == 0:", "print(word)\n        if i == 0:"),
+        source
+            .replace("pool: list[str]", "pool: mut list[str]")
+            .replace("    pool =", "    mut pool =")
+            .replace("if i == 0:", "pool[i] = \"changed\"\n        if i == 0:"),
+    ] {
+        assert!(!borrowed(&other), "{other}");
+    }
+}
+
+#[test]
+fn only_int64_slices_immediately_saved_in_lists_use_snapshot_storage() {
+    let has_snapshot = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_vec_snapshot")
+    };
+    assert!(has_snapshot(include_str!(
+        "../tests/fixtures/run-pass/integer_snapshots.au"
+    )));
+    for source in [
+        "def main():\n    a = [1, 2, 3]\n    print(a[:])\n",
+        "def main():\n    a = [true, false]\n    mut b: list[list[bool]] = []\n    b.append(a[:])\n    print(b)\n",
+        "def main():\n    a = [1, 2, 3]\n    mut b: list[list[int64]] = []\n    b.append(a[::2])\n    print(b)\n",
+    ] {
+        assert!(!has_snapshot(source), "{source}");
+    }
+}
+
+#[test]
+fn populated_private_stacks_test_emptiness_without_a_runtime_call() {
+    let source = include_str!("../tests/fixtures/run-pass/seeded_scalar_stack.au");
+    let calls_is_empty = |text: &str| {
+        let mir = lower_source_to_mir(text).expect("stack walk lowers");
+        let object = emit_unoptimized_object(&mir).expect("stack walk emits");
+        object_function_referenced_symbols(&object, "aura_fn_walk")
+            .iter()
+            .any(|symbol| symbol.ends_with("aura_direct_vec_is_empty"))
+    };
+    assert!(!calls_is_empty(source));
+    let observed = source.replace(
+        "stack.append(start + 7)",
+        "stack.append(start + 7)\n        print(stack)",
+    );
+    assert!(calls_is_empty(&observed));
+}
+
+#[test]
+fn local_scalar_stacks_exclude_aliases_and_non_stack_mutations() {
+    let uses_stack = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let routine = mir.functions.iter().find(|f| f.name == "exercise").unwrap();
+        super::stacks::candidates(routine)
+            .iter()
+            .any(|s| s == "stack")
+    };
+    let source = include_str!("../tests/fixtures/run-pass/local_scalar_stack.au");
+    assert!(uses_stack(source));
+    let length_test = |text: &str| text.replace("not stack.is_empty()", "stack.len() > 0");
+    assert!(uses_stack(&length_test(source)));
+    for seed in ["[n]", "[n, -1, 2]"] {
+        let seeded = source.replace("= []", &format!("= {seed}"));
+        assert!(uses_stack(&seeded), "{seed}");
+        // A length comparison on a populated stack already reads its header directly.
+        assert!(!uses_stack(&length_test(&seeded)), "{seed}");
+        assert!(!uses_stack(&seeded.replace(
+            "stack.append(42)",
+            "stack.append(42)\n    print(stack)"
+        )));
+        assert!(!uses_stack(&seeded.replace(
+            "stack.append(42)",
+            "stack.append(42)\n    stack = [n]"
+        )));
+    }
+    for modified in [
+        "stack.reverse()",
+        "print(stack)",
+        "print(stack[:])",
+        "stack = [1]",
+        "print(stack.pop(0))",
+        "stack[0] = 8",
+    ] {
+        let changed = source.replace(
+            "stack.append(42)",
+            &format!("stack.append(42)\n    {modified}"),
+        );
+        assert!(!uses_stack(&changed), "{modified}");
+    }
+}
+
+#[test]
+fn split_word_calls_can_append_in_a_method_without_a_temporary_owner() {
+    let source = include_str!("../tests/fixtures/run-pass/split_word_calls.au");
+    let lends = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        let calls = object_function_referenced_symbols(&object, "aura_fn_gather");
+        calls
+            .iter()
+            .any(|name| name.contains("aura_view") && name.contains("aura_fn_Lines_add"))
+    };
+    assert!(lends(source));
+    for changed in [
+        source.replace(
+            "self.parts.append(piece)",
+            "self.parts.append(piece.to_upper())",
+        ),
+        source.replace("self.total +=", "print(piece)\n        self.total +="),
+        source.replace("word.clone()", "word.to_upper()"),
+    ] {
+        assert!(!lends(&changed), "{changed}");
+    }
+}
+
+#[test]
+fn modular_folds_require_a_bounded_recurrence_without_side_effects() {
+    let groups = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let function = module.functions.iter().find(|f| f.name == "score").unwrap();
+        super::modular::plans(function).len()
+    };
+    let source = "def score(data: list[int64], seed: int64) -> int64:\n    mut acc = seed\n    for value in data:\n        acc = (acc * 37 + value) % 101\n    return acc\n\ndef main():\n    print(score([1, 2, 3], 0))\n";
+    assert_eq!(groups(source), 1);
+    let bytes = source
+        .replace("int64]", "uint8]")
+        .replace("+ value", "+ (value as int64)");
+    assert_eq!(groups(&bytes), 1);
+    for other in [
+        source.replace("acc = (", "print(acc)\n        acc = ("),
+        source.replace("acc = (", "assert value < 10\n        acc = ("),
+        source.replace("37 + value", "37 - value"),
+        source.replace("37 +", "seed +"),
+        source.replace("% 101", "% seed"),
+        source.replace("% 101", "% -101"),
+        source.replace("% 101", "% 9223372036854775807"),
+        source.replace("37 +", "9223372036854775807 +"),
+        source.replace("+ value", "+ acc"),
+        bytes.replace("value as int64", "(value + 1) as int64"),
+    ] {
+        assert_eq!(groups(&other), 0, "{other}");
+    }
+}
+
+#[test]
+fn shifted_remainders_preserve_negative_inputs_and_checked_adds() {
+    let count = |expr: &str| {
+        let source = format!("def wrap(x: int64) -> int64:\n    return {expr}\n\ndef main():\n    print(wrap(-17))\n");
+        let mir = lower_source_to_mir(&source).unwrap();
+        let validated = super::validated_for_emission(&mir).unwrap();
+        let ir = super::NativeCodegen::with_validated_loans(&validated, "<test>", &source)
+            .unwrap()
+            .emit_ir()
+            .unwrap();
+        let body = ir_definition(&ir, "aura_fn_wrap");
+        body.lines()
+            .filter(|s| s.contains("= srem i64 ") || s.contains("= urem i64 "))
+            .count()
+    };
+    for expr in [
+        "(x % 97 + 97) % 97",
+        "(x % 97 - 194) % 97",
+        "(291 + x % 97) % 97",
+        "(x % 97) % 97",
+    ] {
+        assert_eq!(count(expr), 1, "{expr}");
+    }
+    for expr in [
+        "(x % 97 + 96) % 97",
+        "(x % 97 + 97) % 101",
+        "(x % 97 + x) % 97",
+        "(97 - x % 97) % 97",
+        "(x % 4611686018427387905 + 4611686018427387905) % 4611686018427387905",
+    ] {
+        assert_eq!(count(expr), 2, "{expr}");
+    }
+}
+
+#[test]
+fn private_string_joins_follow_only_append_only_arguments_through_recursion() {
+    let source = include_str!("../tests/fixtures/run-pass/forwarded_joins.au");
+    let buffered = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        let calls = object_function_referenced_symbols(&object, "aura_fn_render");
+        let buffers = calls
+            .iter()
+            .any(|n| n.ends_with("aura_direct_join_buffer_begin"));
+        if buffers {
+            assert!(calls
+                .iter()
+                .any(|n| n.ends_with("aura_direct_join_buffer_finish")));
+            assert!(!calls.iter().any(|n| n.ends_with("aura_direct_string_join")));
+            for name in ["aura_fn_draw", "aura_fn_write_piece"] {
+                let nested = object_function_referenced_symbols(&object, name);
+                assert!(
+                    nested
+                        .iter()
+                        .any(|n| n.ends_with("aura_direct_join_buffer_push")),
+                    "{name}"
+                );
+            }
+        }
+        buffers
+    };
+    assert!(buffered(source));
+    for changed in [
+        source.replace("\"•\".join", "sep.join"),
+        source.replace("    return", "    print(pieces.len())\n    return"),
+        source.replace(
+            "    out.append(\"\")",
+            "    print(out.len())\n    out.append(\"\")",
+        ),
+        source.replace(
+            "    out.append(\"\")",
+            "    out.reverse()\n    out.append(\"\")",
+        ),
+        source.replace("        draw(out", "        print(out)\n        draw(out"),
+        source.replace("        draw(out", "        out = []\n        draw(out"),
+    ] {
+        assert!(!buffered(&changed), "{changed}");
+    }
+}
+
+#[test]
+fn private_joins_take_a_borrowed_dictionary_result_only_for_exact_reads() {
+    let source = include_str!("../tests/fixtures/run-pass/dictionary_into_join.au");
+    let direct = |source: &str, name: &str| {
+        let mir = lower_source_to_mir(source).expect("dictionary join lowers");
+        let object = emit_unoptimized_object(&mir).expect("dictionary join emits");
+        object_function_referenced_symbols(&object, name)
+            .iter()
+            .any(|symbol| symbol.ends_with("aura_direct_try_join_map_text"))
+    };
+    assert!(direct(source, "aura_fn_write_escaped"));
+    assert!(direct(source, "aura_fn_write_raw"));
+    for changed in [
+        source.replace("    match local.get", "    print(key)\n    match local.get"),
+        source.replace("return value.clone()", "return value.to_upper()"),
+        source.replace("defaults[key]", "defaults[\"x\"]"),
+        source.replace("return defaults[key]", "return local[key]"),
+        source.replace("local.get(key)", "local.get(\"x\")"),
+        source.replace("    return text.replace", "    print(text)\n    return text.replace"),
+        source.replace(
+            "        out.append(escaped(resolve(name, local, defaults)))",
+            "        text = resolve(name, local, defaults)\n        print(text)\n        out.append(escaped(text))",
+        ),
+        source.replace("    for name in names:", "    print(out.len())\n    for name in names:"),
+    ] {
+        assert!(!direct(&changed, "aura_fn_write_escaped"), "{changed}");
+    }
+    assert!(!direct(
+        &source.replace("return table[key]", "print(key)\n    return table[key]"),
+        "aura_fn_write_raw",
+    ));
+}
+
+#[test]
+fn local_dictionary_joins_accept_only_the_unobserved_part() {
+    let source = include_str!("../tests/fixtures/run-pass/local_dictionary_join.au");
+    let direct = |source: &str, name: &str| {
+        let mir = lower_source_to_mir(source).expect("local dictionary join lowers");
+        let object = emit_unoptimized_object(&mir).expect("local dictionary join emits");
+        object_function_referenced_symbols(&object, name)
+            .iter()
+            .any(|symbol| symbol.ends_with("aura_direct_try_join_map_text"))
+    };
+    for name in ["aura_fn_raw", "aura_fn_escaped", "aura_fn_via_helper"] {
+        assert!(direct(source, name), "{name}");
+    }
+    for changed in [
+        source.replace(
+            "parts.append(table[key].clone())",
+            "parts.append(table[key].to_upper())",
+        ),
+        source.replace(
+            "parts.append(table[key].clone())",
+            "part = table[key].clone()\n        print(part)\n        parts.append(part)",
+        ),
+        source.replace(
+            "    return \"|\".join",
+            "    print(parts.len())\n    return \"|\".join",
+        ),
+    ] {
+        assert!(!direct(&changed, "aura_fn_raw"), "{changed}");
+    }
+    let guarded = source.replace(
+        "    return table[key]",
+        "    requires key != \"cat\"\n    return table[key]",
+    );
+    assert!(!direct(&guarded, "aura_fn_via_helper"));
+    let effect = source.replace(
+        "    return text.replace",
+        "    print(text)\n    return text.replace",
+    );
+    assert!(!direct(&effect, "aura_fn_escaped"));
+}
+
+#[test]
+fn private_string_joins_can_take_exact_replacement_helpers() {
+    let source = include_str!("../tests/fixtures/run-pass/replace_into_join.au");
+    let direct = |source: &str, name: &str| {
+        let mir = lower_source_to_mir(source).expect("replacement join lowers");
+        let object = emit_unoptimized_object(&mir).expect("replacement join emits");
+        let calls = object_function_referenced_symbols(&object, name);
+        calls
+            .iter()
+            .any(|s| s.ends_with("aura_direct_try_join_replaced"))
+    };
+    assert!(direct(source, "aura_fn_write_text"));
+    assert!(direct(source, "aura_fn_write_trimmed"));
+    for changed in [
+        source.replace(
+            "    return text.replace",
+            "    print(text)\n    return text.replace",
+        ),
+        source.replace("\"&lt;\"", "\"\""),
+        source.replace("\"&lt;\"", "text"),
+        source.replace(
+            "    out.append(escape(text))",
+            "    escaped = escape(text)\n    print(escaped)\n    out.append(escaped)",
+        ),
+        source.replace(
+            "    out.append(escape(text))",
+            "    print(out.len())\n    out.append(escape(text))",
+        ),
+    ] {
+        assert!(!direct(&changed, "aura_fn_write_text"), "{changed}");
+    }
+}
+
+#[test]
+fn private_string_joins_can_take_an_unobserved_mixed_row_directly() {
+    let source = include_str!("../tests/fixtures/run-pass/formatted_join.au");
+    let direct = |src: &str, name: &str| {
+        let mir = lower_source_to_mir(src).expect("formatted join lowers");
+        let object = emit_unoptimized_object(&mir).expect("formatted join emits");
+        let calls = object_function_referenced_symbols(&object, name);
+        calls
+            .iter()
+            .any(|s| s.ends_with("aura_direct_join_push_parts"))
+            && !calls
+                .iter()
+                .any(|s| s.ends_with("aura_direct_format_parts"))
+    };
+    assert!(direct(source, "aura_fn_pair"));
+    assert!(direct(source, "aura_fn_table"));
+    for changed in [
+        source.replace("    return \"\\n\"", "    print(lines.len())\n    return \"\\n\""),
+        source.replace("        lines.append(f\"key {word},{left},{right}\")",
+            "        row = f\"key {word},{left},{right}\"\n        print(row)\n        lines.append(row)"),
+        source.replace(",{right}", ""),
+    ] {
+        assert_ne!(source, changed);
+        assert!(!direct(&changed, "aura_fn_table"), "{changed}");
+    }
+}
+
+#[test]
+fn private_string_joins_include_literal_items_before_local_and_forwarded_pushes() {
+    let src = include_str!("../tests/fixtures/run-pass/seeded_joins.au");
+    let mir = lower_source_to_mir(src).expect("seeded joins lower");
+    let object = emit_unoptimized_object(&mir).expect("seeded joins emit");
+    for (name, helper) in [
+        ("gather", "aura_direct_join_push"),
+        ("table", "aura_direct_join_buffer_push"),
+    ] {
+        let calls = object_function_referenced_symbols(&object, &format!("aura_fn_{name}"));
+        assert!(calls.iter().any(|s| s.ends_with(helper)), "{calls:?}");
+        assert!(!calls.iter().any(|s| s.ends_with("aura_direct_string_join")));
+    }
+    for changed in [
+        src.replace("\"β\"", "words[0].clone()"),
+        src.replace("    for word", "    print(parts.len())\n    for word"),
+    ] {
+        let mir = lower_source_to_mir(&changed).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        let calls = object_function_referenced_symbols(&object, "aura_fn_gather");
+        assert!(
+            calls.iter().any(|s| s.ends_with("aura_direct_string_join")),
+            "{calls:?}"
+        );
+    }
+}
+
+#[test]
+fn private_string_joins_accept_only_an_unobserved_list_and_constant_separator() {
+    let source = "def gather(words: list[str], sep: str) -> str:\n    mut parts: list[str] = []\n    for word in words:\n        parts.append(word.clone())\n    return \"|\".join(parts)\n\ndef main():\n    print(gather([\"ab\", \"cd\"], \"*\"))\n";
+    let streams = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        let calls = object_function_referenced_symbols(&object, "aura_fn_gather");
+        calls
+            .iter()
+            .any(|name| name.contains("aura_direct_join_push"))
+            && !calls
+                .iter()
+                .any(|name| name.contains("aura_direct_string_join"))
+    };
+    assert!(streams(source));
+    for changed in [
+        source.replace("\"|\".join", "sep.join"),
+        source.replace("    return", "    print(parts.len())\n    return"),
+        source.replace("    return", "    print(\"*\".join(parts))\n    return"),
+        source.replace("    return", "    parts.reverse()\n    return"),
+        source.replace("    return", "    print(parts)\n    return"),
+        source.replace("    return", "    parts = []\n    return"),
+        source.replace(
+            "    return",
+            "    extra = parts[-1].clone()\n    parts.append(extra)\n    return",
+        ),
+    ] {
+        assert!(!streams(&changed), "{changed}");
+    }
+}
+
+#[test]
+fn split_pairs_elide_only_private_destructured_results() {
+    let source = include_str!("../tests/fixtures/run-pass/split_pairs.au");
+    let direct = |source: &str, function| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        let calls = object_function_referenced_symbols(&object, function);
+        calls.iter().any(|s| s.ends_with("aura_direct_split_pair"))
+            && !calls
+                .iter()
+                .any(|s| s.ends_with("aura_direct_tuple_take_element"))
+    };
+    for function in ["aura_fn_unpack", "aura_fn_report"] {
+        assert!(direct(source, function), "{function}");
+    }
+    for changed in [
+        source.replace(
+            "    if pair is None:",
+            "    print(pair)\n    if pair is None:",
+        ),
+        source.replace("line.split_once(\"→\")", "line.split_once(line)"),
+        source.replace("line.split_once(\"→\")", "line.split_once(\"\")"),
+        source.replace(
+            "pair = line.split_once(\"→\")",
+            "mut pair = line.split_once(\"→\")\n    pair = line.split_once(\">\")",
+        ),
+        source.replace(
+            "    left, right = pair",
+            "    print(pair)\n    left, right = pair",
+        ),
+    ] {
+        assert!(!direct(&changed, "aura_fn_unpack"), "{changed}");
+    }
+}
+
+#[test]
+fn owned_text_edits_require_the_last_read_of_a_private_string() {
+    let source = include_str!("../tests/fixtures/run-pass/owned_text_edits.au");
+    let mir = lower_source_to_mir(source).unwrap();
+    let object = emit_unoptimized_object(&mir).unwrap();
+    let uses = |name: &str, helper: &str| {
+        object_function_referenced_symbols(&object, name)
+            .iter()
+            .any(|s| s.ends_with(helper))
+    };
+    for helper in [
+        "aura_direct_string_to_lower_view",
+        "aura_direct_string_to_upper_owned",
+    ] {
+        assert!(uses("aura_fn_folded", helper), "{helper}");
+    }
+    assert!(uses("aura_fn_choose", "aura_direct_string_to_lower_owned"));
+    assert!(!uses(
+        "aura_fn_original",
+        "aura_direct_string_to_lower_owned"
+    ));
+}
+
+#[cfg(target_endian = "little")]
+#[test]
+fn short_literal_affixes_use_only_the_guarded_bytes_of_the_receiver() {
+    let source = include_str!("../tests/fixtures/run-pass/literal_affix_reads.au");
+    let calls = |source: &str| {
+        let mir = lower_source_to_mir(source).expect("affix tests lower");
+        let object = emit_unoptimized_object(&mir).expect("affix tests emit");
+        exact_referenced_symbols(&object)
+    };
+    let short = calls(source);
+    for name in [
+        "aura_direct_string_affix_literal",
+        "aura_direct_string_affix_view",
+        "aura_direct_bytes_equal",
+    ] {
+        assert!(!short.contains(name), "{name} still called");
+    }
+    // Exercise both a boxed trim result and a parameter with a view entry.
+    let long = calls(
+        &source
+            .replace("0123456789abcdef", "0123456789abcdefg")
+            .replace("αb", "0123456789abcdefg"),
+    );
+    assert!(long.contains("aura_direct_string_affix_literal"));
+    assert!(long.contains("aura_direct_string_affix_view"));
+    let search = calls(&source.replace("starts_with(", "contains("));
+    assert!(search.contains("aura_direct_string_affix_literal"));
+}
+
+#[test]
+fn decoded_text_reads_end_before_mutation_and_escape() {
+    let source = include_str!("../tests/fixtures/run-pass/decoded_text_reads.au");
+    let calls = |source: &str, name: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        object_function_referenced_symbols(&object, name)
+    };
+    let inspect = calls(source, "aura_fn_inspect");
+    for needed in [
+        "aura_direct_byte_text_view",
+        "aura_direct_string_affix_view",
+        "aura_direct_string_strip_view",
+        "aura_direct_string_to_upper_view",
+    ] {
+        assert!(
+            inspect.iter().any(|s| s.ends_with(needed)),
+            "{needed}: {inspect:?}"
+        );
+    }
+    assert!(!calls(source, "aura_fn_snapshot")
+        .iter()
+        .any(|s| s.ends_with("aura_direct_byte_text_view")));
+    for changed in [
+        // The source dies on the successful branch before the strip.
+        source.replace("                print(data.len())\n", ""),
+        source.replace(
+            "result = token.to_upper()",
+            "print(data.len())\n    result = token.to_upper()",
+        ),
+        source.replace("result = token.to_upper()", "result = token"),
+        source.replace("return value", "print(value)\n            return value"),
+    ] {
+        assert!(
+            !calls(&changed, "aura_fn_inspect")
+                .iter()
+                .any(|s| s.ends_with("aura_direct_byte_text_view")),
+            "{changed}"
+        );
+    }
+}
+
+#[test]
+fn decoded_text_reads_in_task_programs_keep_recursive_safepoints() {
+    let source = include_str!("../tests/fixtures/run-pass/decoded_text_reads.au");
+    let concurrent = format!(
+        r#"{}
+def worker() -> int32:
+    mut n: int32 = 0
+    while n < 9000:
+        n += 1
+    return n
+
+
+def main():
+    with TaskGroup() as group:
+        task = group.start(worker)
+        print(inspect("Göttingen!", 0, 11))
+        match task.result():
+            case TaskResult.Ready(value):
+                print(value)
+            case _:
+                print(0)
+"#,
+        source.split("def main()").next().unwrap()
+    );
+    let borrows = |source: &str| {
+        let object = emit_unoptimized_object(&lower_source_to_mir(source).unwrap()).unwrap();
+        object_function_referenced_symbols(&object, "aura_fn_inspect")
+            .iter()
+            .any(|s| s.ends_with("aura_direct_byte_text_view"))
+    };
+    assert!(borrows(&concurrent));
+    // The failure path can put the decoder on a call cycle. Its entry
+    // must still participate in stack checks and scheduling.
+    let recursive = concurrent.replace("return \"invalid\"", "return decode(data, start, start)");
+    assert!(!borrows(&recursive));
+}
+
+#[test]
+fn decoded_text_reads_lend_a_trim_only_within_the_original_lifetime() {
+    let decoder = include_str!("../tests/fixtures/run-pass/decoded_text_reads.au")
+        .split("def inspect")
+        .next()
+        .unwrap();
+    let source = format!(
+        r#"{decoder}
+def trimmed(source: str) -> str:
+    data = source.to_bytes()
+    word = decode(data, 0, data.len())
+    mut result = ""
+    if word.trim() != "":
+        result = word.to_lower()
+    print(data.len())
+    return result
+
+
+def released(source: str) -> int64:
+    data = source.to_bytes()
+    word = decode(data, 0, data.len())
+    answer = word.trim().byte_len()
+    print(data.len())
+    return answer
+
+
+def main():
+    print(trimmed("   "))
+    print(trimmed("  ÖK "))
+    print(released(" Hé "))
+"#
+    );
+    let object = emit_unoptimized_object(&lower_source_to_mir(&source).unwrap()).unwrap();
+    for (name, borrowed) in [("aura_fn_trimmed", true), ("aura_fn_released", false)] {
+        let calls = object_function_referenced_symbols(&object, name);
+        let calls = |helper| calls.iter().any(|s| s.ends_with(helper));
+        assert!(calls("aura_direct_byte_text_view"), "{name}");
+        assert_eq!(calls("aura_direct_str_trim_view"), borrowed, "{name}");
+        assert_eq!(calls("aura_direct_string_trim"), !borrowed, "{name}");
+    }
+}
+
+#[test]
+fn recursive_scalar_leaves_require_a_direct_borrowed_lookup_with_no_other_work() {
+    let source = include_str!("../tests/fixtures/run-pass/recursive_scalar_leaves.au");
+    let tries = |text: &str| {
+        let object = emit_unoptimized_object(&lower_source_to_mir(text).unwrap()).unwrap();
+        object_function_referenced_symbols(&object, "aura_fn_calc")
+            .iter()
+            .any(|name| name.ends_with("aura_direct_map_try_inline_word"))
+    };
+    assert!(tries(source));
+    for changed in [
+        source.replace(
+            "return vars[key]",
+            "print(key)\n            return vars[key]",
+        ),
+        source.replace("return vars[key]", "return vars[key] + 1"),
+        source.replace("return vars[key]", "return vars[\"n\"]"),
+        source.replace("    match term:", "    print(1)\n    match term:"),
+        source.replace(
+            "return calc(left, vars, cells) + calc(right, vars, cells)",
+            "return 3",
+        ),
+    ] {
+        assert!(!tries(&changed), "{changed}");
+    }
+}
+
+#[test]
+fn private_plain_rows_require_unaliased_appends_and_read_only_walks() {
+    let source = include_str!("../tests/fixtures/run-pass/private_plain_rows.au");
+    let uses_table = |text: &str| {
+        let mir = lower_source_to_mir(text).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        let calls = object_function_referenced_symbols(&object, "aura_fn_report");
+        calls.iter().any(|s| s.ends_with("aura_direct_rows_new"))
+    };
+    assert!(uses_table(source));
+    for changed in [
+        source.replace("    for j in", "    print(rows[0].len())\n    for j in"),
+        source.replace("    for j in", "    rows[1].clear()\n    for j in"),
+        source.replace("    for j in", "    print(rows)\n    for j in"),
+        source.replace(
+            "rows.append(list[Part]())",
+            "rows.append([Part(key=0, count=1)])",
+        ),
+        source.replace("    for j in", "    print(rows[0][0].key)\n    for j in"),
+    ] {
+        assert!(!uses_table(&changed), "{changed}");
+    }
+}
+
+#[test]
+fn private_plain_rows_refresh_the_window_between_mutations() {
+    let source = include_str!("../tests/fixtures/run-pass/private_rows_refresh.au");
+    let object = emit_unoptimized_object(&lower_source_to_mir(source).unwrap()).unwrap();
+    let calls = object_function_referenced_symbols(&object, "aura_fn_report");
+    for expected in ["rows_window", "rows_push", "rows_add"] {
+        assert!(
+            calls
+                .iter()
+                .any(|s| s.ends_with(&format!("aura_direct_{expected}"))),
+            "{calls:?}"
+        );
+    }
+}
+
+#[test]
+fn private_plain_rows_group_only_pure_contiguous_projections() {
+    let source = include_str!("../tests/fixtures/run-pass/private_row_group.au");
+    let groups = |text: &str| {
+        let object = emit_unoptimized_object(&lower_source_to_mir(text).unwrap()).unwrap();
+        object_function_referenced_symbols(&object, "aura_fn_report")
+            .iter()
+            .any(|s| s.ends_with("aura_direct_rows_group"))
+    };
+    assert!(groups(source));
+    // Different field names are fine. A computation, an observable
+    // statement or a change of field order must keep the loop.
+    assert!(groups(
+        &source
+            .replace(
+                "    weight: int64\n\n\ndef report",
+                "    mass: int64\n\n\ndef report"
+            )
+            .replace("weight=r.weight", "mass=r.weight")
+            .replace("weight=-1", "mass=-1")
+            .replace("sample.weight", "sample.mass")
+    ));
+    for changed in [
+        source.replace("value=r.value", "value=r.value + 1"),
+        source.replace(
+            "value=r.value, weight=r.weight",
+            "value=r.weight, weight=r.value",
+        ),
+        source.replace("groups[r.day]", "groups[r.day + 1]"),
+        source.replace(
+            "        groups[r.day]",
+            "        print(r.value)\n        groups[r.day]",
+        ),
+        source.replace(
+            "        groups[r.day]",
+            "        if r.value == 7:\n            continue\n        groups[r.day]",
+        ),
+    ] {
+        assert!(!groups(&changed), "{changed}");
+    }
+}
+
+#[test]
+fn formatted_parts_require_evaluated_words_and_an_immediate_write() {
+    let symbols = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        exact_referenced_symbols(&emit_unoptimized_object(&mir).unwrap())
+    };
+    let text = include_str!("../tests/fixtures/run-pass/formatted_parts.au");
+    assert!(symbols(text).contains("aura_direct_format_parts"));
+    let multiple = include_str!("../tests/fixtures/run-pass/multi_text_format.au");
+    assert!(symbols(multiple).contains("aura_direct_format_parts"));
+    let write = include_str!("../tests/fixtures/run-pass/formatted_file_writes.au");
+    let mixed = write.replace("closed {first}", "{first} {path} {second}");
+    assert!(symbols(&mixed).contains("aura_direct_file_write_parts_try"));
+    for other in [
+        mixed.replace("{path}", "{first:04d}"),
+        mixed.replace("{path}", "{first > second}"),
+        mixed.replace("    try log.write_all(f\"{first} {path} {second}\")",
+            "    message = f\"{first} {path} {second}\"\n    print(message)\n    try log.write_all(message)"),
+    ] {
+        assert!(!symbols(&other).contains("aura_direct_file_write_parts_try"), "{other}");
+    }
+}
+
+#[test]
+fn formatted_file_writes_use_stack_words_only_for_bounded_immediate_text() {
+    let source = include_str!("../tests/fixtures/run-pass/formatted_file_writes.au");
+    let calls = |text: &str| {
+        let object = emit_unoptimized_object(&lower_source_to_mir(text).unwrap()).unwrap();
+        let symbols = object_function_referenced_symbols(&object, "aura_fn_write_numbers");
+        let calls = |name| symbols.iter().any(|s| s.ends_with(name));
+        (
+            calls("aura_direct_file_write_view_try"),
+            calls("aura_direct_file_write_all_try"),
+        )
+    };
+    assert_eq!(calls(source), (true, false));
+    let long = source.replace("closed ", &"a".repeat(257));
+    assert_eq!(calls(&long), (true, true));
+    let saved = source.replace(
+        "    try log.write_all(f\"closed {first}\")",
+        "    message = f\"closed {first}\"\n    print(message)\n    try log.write_all(message)",
+    );
+    assert_eq!(calls(&saved), (true, true));
+    let general = source.replace("closed {first}", "closed {path}");
+    assert_eq!(calls(&general), (true, true));
+}
+
+#[test]
+fn unread_string_initializers_require_an_immediate_release_of_the_same_root() {
+    let source = r#"
+def select_name(side: bool, a: str, b: str) -> str:
+    mut name = "unused"
+    if side:
+        name = a.clone()
+    else:
+        name = b.clone()
+    return name
+
+def main() -> int32:
+    print(select_name(true, "left", "right"))
+    print(select_name(false, "α", "β"))
+    return 0
+"#;
+    let materializes = |text: &str| {
+        let object = emit_unoptimized_object(&lower_source_to_mir(text).unwrap()).unwrap();
+        object_function_referenced_symbols(&object, "aura_fn_select_name")
+            .iter()
+            .any(|s| s.ends_with("aura_direct_string_literal_cell"))
+    };
+    assert!(!materializes(source));
+    assert!(materializes(
+        &source.replace("    if side:", "    print(name)\n    if side:")
+    ));
+    assert!(materializes(
+        &source.replace("name = b.clone()", "print(b)")
+    ));
+}
+
+#[test]
+fn private_fixed_lists_exclude_aliases_growing_lists_and_other_assignments() {
+    let source = include_str!("../tests/fixtures/run-pass/private_fixed_lists.au");
+    let symbols = |text: &str| {
+        let object = emit_unoptimized_object(&lower_source_to_mir(text).unwrap()).unwrap();
+        object_function_referenced_symbols(&object, "aura_fn_update")
+    };
+    let private = symbols(source);
+    assert!(
+        !private
+            .iter()
+            .any(|s| s.contains("aura_direct_vec_empty_tagged")),
+        "{private:?}"
+    );
+    assert!(
+        private
+            .iter()
+            .any(|s| s.ends_with("aura_direct_vec_bounds")),
+        "{private:?}"
+    );
+    for action in [
+        "print(values)",
+        "values.append(1)",
+        "values = [1, 2, 3]",
+        "other = values.copy()\n    print(other)",
+    ] {
+        let public =
+            symbols(&source.replace("    for turn", &format!("    {action}\n    for turn")));
+        assert!(
+            public
+                .iter()
+                .any(|s| s.contains("aura_direct_vec_empty_tagged")),
+            "{action}: {public:?}"
+        );
+    }
+}
+
+#[test]
+fn moved_payload_append_can_lend_a_field_across_an_empty_variant_release() {
+    let source = include_str!("../tests/fixtures/run-pass/moved_payload_append.au");
+    let in_place = |text: &str| {
+        let module = lower_source_to_mir(text).unwrap();
+        let object = emit_unoptimized_object(&module).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_instance_restore_field")
+    };
+    assert!(in_place(source));
+    // A second payload can own a live resource until the release.
+    let remaining = source
+        .replace(
+            "Line(items: list[int64])",
+            "Line(items: list[int64], note: str)",
+        )
+        .replace("case Entry.Line(items)", "case Entry.Line(items, _)")
+        .replace(
+            "Line(items=[i, i + 1])",
+            "Line(items=[i, i + 1], note=\"owned\")",
+        );
+    assert!(!in_place(&remaining));
+}
+
+#[test]
+fn a_borrowed_field_requires_an_independent_method_receiver() {
+    let source = r#"
+class Cursor:
+    keys: list[str]
+    index: int64
+
+    def read(mut self, values: dict[str, int64]) -> int64:
+        self.index += 1
+        return values["a"]
+
+
+class Scores:
+    values: dict[str, int64]
+
+    def total(self) -> int64:
+        mut cursor = Cursor(keys=["a"], index=0)
+        return cursor.read(self.values)
+
+
+def main():
+    scores = Scores(values={"a": 31})
+    print(scores.total())
+"#;
+    let copies = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        let symbols = exact_referenced_symbols(&object);
+        assert!(symbols.contains("aura_direct_instance_get_field"));
+        symbols.contains("aura_direct_instance_copy_field")
+    };
+    assert!(!copies(source));
+    let lists = source
+        .replace("dict[str, int64]", "list[int64]")
+        .replace("values[\"a\"]", "values[0]")
+        .replace("{\"a\": 31}", "[31]");
+    assert!(!copies(&lists));
+    let same_type = r#"
+class Cursor:
+    keys: list[int64]
+    index: int64
+
+    def read(mut self, values: list[int64]) -> int64:
+        self.index += 1
+        return values[0]
+
+    def total(self) -> int64:
+        mut cursor = Cursor(keys=[42], index=0)
+        return cursor.read(self.keys)
+
+def main():
+    print(Cursor(keys=[31], index=0).total())
+"#;
+    assert!(copies(same_type));
+    let nested = source
+        .replace("index: int64", "index: int64\n    other: Scores")
+        .replace("index=0)", "index=0, other=Scores(values={\"a\": 0}))");
+    assert!(copies(&nested));
+    let extra = source
+        .replace(
+            "values: dict[str, int64])",
+            "values: dict[str, int64], step: int64)",
+        )
+        .replace("self.index += 1", "self.index += step")
+        .replace("read(self.values)", "read(self.values, 1)");
+    assert!(copies(&extra));
+}
+
+#[test]
+fn private_record_sorts_use_an_order_only_for_read_only_walks() {
+    let source = include_str!("../tests/fixtures/run-pass/private_record_sort.au");
+    let indirect = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&module).unwrap();
+        let names = exact_referenced_symbols(&object);
+        let order = names.contains("aura_direct_vec_key_order");
+        assert_ne!(
+            order,
+            names.contains("aura_direct_vec_sort_by_keys_in_place")
+        );
+        order
+    };
+    assert!(indirect(source));
+    let sort = "sorted.sort(key=group, reverse=reverse)";
+    for other in [
+        source.replace(sort, &format!("print(sorted)\n    {sort}")),
+        source.replace(sort, &format!("{sort}\n    {sort}")),
+        source.replace(sort, &format!("if reverse:\n        {sort}")),
+        source.replace("print(sorted.len())", "print(sorted)"),
+        source.replace("print(sorted.len())", "sorted.clear()"),
+        source.replace(
+            "print(sorted.len())",
+            "view first = sorted[0]\n    print(first.id)",
+        ),
+        source.replace(
+            "print(sorted.len())",
+            "other = sorted.copy()\n    print(other)",
+        ),
+    ] {
+        assert!(!indirect(&other), "{other}");
+    }
+}
+
+#[test]
+fn adjacent_strings_compare_in_place_across_index_calculations() {
+    let source = include_str!("../tests/fixtures/run-pass/adjacent_strings.au");
+    let symbols = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&module).unwrap();
+        exact_referenced_symbols(&object)
+    };
+    let referenced = symbols(source);
+    assert!(referenced.contains("aura_direct_bytes_equal"));
+    assert!(!referenced.contains("aura_direct_string_from_view"));
+    let with_call = format!(
+        "def prev(i: int64) -> int64:\n    return i - 1\n\n{}",
+        source.replace(
+            "return current != names[i - 1]",
+            "return current != names[prev(i)]"
+        )
+    );
+    assert!(symbols(&with_call).contains("aura_direct_string_from_view"));
+}
+
+#[test]
+fn a_second_split_can_borrow_only_a_stable_outer_field() {
+    let list = |src: &str| {
+        let module = lower_source_to_mir(src).unwrap();
+        let object = emit_unoptimized_object(&module).unwrap();
+        let symbols = exact_referenced_symbols(&object);
+        symbols.contains("aura_direct_string_split_literal")
+            || symbols.contains("aura_direct_string_split_literal_words")
+    };
+    let source = r#"
+def stamp(year: int64):
+    mut line = f"{year}-12-31,雪"
+    fields = line.split(",")
+    date = fields[0].split("-")
+    print(fields[1])
+    print(date[1])
+
+
+def main():
+    stamp(2026)
+"#;
+    assert!(!list(source));
+    // If the source is overwritten after the outer field's last use,
+    // the inner split must still see the old value.
+    assert!(list(&source.replace(
+        "print(date[1])",
+        "line = \"changed\"\n    print(date[1])\n    print(line)"
+    )));
+    // A second split of an arbitrary element cannot retain the list
+    // across a write. A split that escapes its block still makes a list.
+    assert!(list(&source.replace("print(date[1])", "print(date)")));
+    assert!(list(&source.replace(
+        "print(date[1])",
+        "if year > 0:\n        print(date[1])"
+    )));
+    assert!(list(&source.replace("print(fields[1])", "print(fields)")));
+}
+
+#[test]
+fn indexed_writes_use_a_literal_key_without_owning_a_string_box() {
+    let source = r#"def write(flags: mut dict[str, bool], totals: mut dict[str, int64], n: int64):
+    flags[""] = n > 0
+    totals["café"] = n
+
+def main():
+    mut flags: dict[str, bool] = {}
+    mut totals: dict[str, int64] = {}
+    write(flags, totals, 19)
+    print(flags)
+    print(totals)
+"#;
+    let mir = lower_source_to_mir(source).expect("literal key stores lower");
+    let object = emit_unoptimized_object(&mir).expect("literal key stores emit");
+    let calls = object_function_referenced_symbols(&object, "aura_fn_write");
+    for symbol in [
+        "aura_direct_map_set_index_view",
+        "aura_direct_map_set_index_int64_view",
+    ] {
+        assert!(calls.iter().any(|s| s.ends_with(symbol)), "{symbol}");
+    }
+    assert!(!calls
+        .iter()
+        .any(|s| s.ends_with("aura_direct_string_literal_cell")));
+}
+
+#[test]
+fn string_key_updates_use_views_for_disjoint_scalar_maps() {
+    let source = include_str!("../tests/fixtures/run-pass/string_key_updates.au");
+    let symbols = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&module).unwrap();
+        exact_referenced_symbols(&object)
+    };
+    let names = symbols(source);
+    for name in [
+        "aura_direct_map_discard_view",
+        "aura_direct_map_remove_payload_view",
+        "aura_direct_map_set_index_int64_view",
+    ] {
+        assert!(names.contains(name), "{name}");
+    }
+    // When the value calls out, the cloned key must be ready before
+    // evaluating it. An observed remove still produces a Lookup.
+    let call = format!(
+        "def value(n: int64) -> int64:\n    return n\n\n{}",
+        source.replace("key.clone()] = n", "key.clone()] = value(n)")
+    );
+    assert!(!symbols(&call).contains("aura_direct_map_set_index_int64_view"));
+    let keep = source.replace(
+        "self.scores.remove(self.names[index])\n\n",
+        "print(self.scores.remove(self.names[index]))\n\n",
+    );
+    assert!(!symbols(&keep).contains("aura_direct_map_discard_view"));
+}
+
+#[test]
+fn string_list_replacement_copies_the_bytes_into_the_destination() {
+    let source = include_str!("../tests/fixtures/run-pass/string_list_replacement.au");
+    let uses_view = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&module).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_vec_set_str_view")
+    };
+    assert!(uses_view(source));
+    // A union element still needs conversion to the element type.
+    let union = source
+        .replace("names: list[str]", "names: list[str | int64]")
+        .replace("Names(names=[\"\"", "Names(names=[0");
+    assert!(!uses_view(&union));
+}
+
+#[test]
+fn temporary_counter_keys_use_views_only_for_immediate_consumers() {
+    let source = include_str!("../tests/fixtures/run-pass/temporary_counter_keys.au");
+    let calls = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        object_function_referenced_symbols(&object, "aura_fn_record")
+    };
+    let lends = |source: &str| {
+        calls(source)
+            .iter()
+            .any(|s| s.contains("aura_view") && s.contains("aura_fn_tally"))
+    };
+    let clone_only = source.replace("    tally(counts, left + \"/\" + right)\n", "");
+    let chain_only = source.replace("    tally(counts, left.clone())\n", "");
+    assert!(lends(&clone_only));
+    assert!(lends(&chain_only));
+    let pair = chain_only.replace("left + \"/\" + right", "left + right");
+    assert!(lends(&pair));
+    assert!(!calls(&pair).contains("aura_direct_concat_str_words"));
+    assert!(!calls(source).contains("aura_direct_concat_str_parts"));
+    for changed in [
+        source.replace("counts[key] = 3", "print(key)\n            counts[key] = 3"),
+        source.replace("counts[key] = 3", "counts[key] = 4"),
+        clone_only.replace("left.clone()", "left.to_lower()"),
+        chain_only.replace(
+            "tally(counts, left + \"/\" + right)",
+            "copy = left + \"/\" + right\n    print(copy)\n    tally(counts, copy)",
+        ),
+    ] {
+        assert!(!lends(&changed), "{changed}");
+    }
+}
+
+#[test]
+fn text_counter_updates_insert_only_when_both_arms_agree_on_the_first_count() {
+    let source = include_str!("../tests/fixtures/run-pass/text_counter_updates.au");
+    let combines = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&module).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_map_probe_text_counter")
+    };
+    assert!(combines(source));
+    for changed in [
+        source.replace("counts[key] = 3", "counts[key] = 4"),
+        source.replace("count += 3", "count -= 3"),
+        source.replace("count += 3", "count = 3"),
+        source.replace("count += 3", "print(count)\n            count += 3"),
+        source.replace("counts[key] = 3", "print(key)\n            counts[key] = 3"),
+        source.replace("counts[key]", "counts[\"other\"]"),
+        source.replace("int64", "int32"),
+    ] {
+        assert!(!combines(&changed), "{changed}");
+    }
+}
+
+#[test]
+fn text_word_loans_use_scalar_slots_only_for_int64_values() {
+    let source = include_str!("../tests/fixtures/run-pass/text_word_loans.au");
+    let uses_slot = |source: &str| {
+        let module = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&module).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_map_probe_text_word")
+    };
+    assert!(uses_slot(source));
+    // A dict with a different element width cannot lend an int64.
+    let narrow = source
+        .replace("int64", "int32")
+        .replace("mut literal =", "mut literal: dict[str, int32] =");
+    assert!(!uses_slot(&narrow));
+}
+
+#[test]
+fn literal_replace_chains_need_byte_patterns_and_nondecreasing_lengths() {
+    let uses_table = |body: &str| {
+        let source = format!(
+            "def apply(x: str, key: str) -> str:\n    {body}\n\n\ndef main():\n    print(apply(\"abba\", \"x\"))\n"
+        );
+        let module = lower_source_to_mir(&source).unwrap();
+        let object = emit_unoptimized_object(&module).unwrap();
+        exact_referenced_symbols(&object).contains("aura_direct_string_replace_table")
+    };
+    assert!(uses_table(
+        r#"return x.replace("a", "b").replace("b", "ç")"#
+    ));
+    assert!(uses_table(
+        r#"return x.replace("x", "xx").replace("x", "λ")"#
+    ));
+    for body in [
+        r#"return x.replace("a", "b")"#,
+        r#"return x.replace("a", "bb").replace("b", "")"#,
+        r#"return x.replace("", "b").replace("c", "d")"#,
+        r#"return x.replace("λ", "x").replace("a", "bc")"#,
+        r#"return x.replace(key, "x").replace("a", "bc")"#,
+        r#"return x.replace("a", "b").replace("b", key)"#,
+        "kept = x.replace(\"a\", \"b\")\n    return kept.replace(\"b\", \"c\") + kept",
+    ] {
+        assert!(!uses_table(body), "{body}");
+    }
+}
+
+#[test]
+fn cloned_words_cross_edits_only_while_the_source_list_is_stable() {
+    let source = include_str!("../tests/fixtures/run-pass/edited_words.au");
+    let borrowed = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let object = emit_unoptimized_object(&mir).unwrap();
+        let calls = object_function_referenced_symbols(&object, "aura_fn_select_words");
+        calls
+            .iter()
+            .any(|s| s.ends_with("aura_direct_string_to_upper_view"))
+            && calls
+                .iter()
+                .any(|s| s.ends_with("aura_direct_vec_push_str_view"))
+    };
+    assert!(borrowed(source));
+    for extra in [
+        "pool.append(\"move\")",
+        "pool[0] = \"overwrite\"",
+        "print(word)",
+        "word = \"other\"",
+        "if i == 0:\n            pool.clear()",
+    ] {
+        let other = source.replace(
+            "if i % 3 == 0:",
+            &format!("{extra}\n        if i % 3 == 0:"),
+        );
+        assert!(!borrowed(&other), "{other}");
+    }
+}
+
+#[test]
+fn borrowed_dict_indices_need_no_key_box_on_an_immediate_string_copy() {
+    let source = r#"
+def item(labels: dict[str, str], key: str) -> str:
+    return labels[key].clone()
+
+
+def main():
+    keys = ["é", "a"]
+    labels = {"a": "one", "é": "two"}
+    view name = keys[0]
+    print(item(labels, name))
+"#;
+    let mir = lower_source_to_mir(source).unwrap();
+    let object = emit_unoptimized_object(&mir).unwrap();
+    let calls = object_function_referenced_symbols(&object, "aura_view_aura_fn_item");
+    assert!(
+        calls
+            .iter()
+            .any(|s| s.ends_with("aura_direct_map_index_view")),
+        "{calls:?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|s| s.ends_with("aura_direct_string_from_view")),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn json_preorder_visits_require_exact_child_iteration_and_local_arithmetic() {
+    let source = include_str!("../tests/fixtures/run-pass/json_preorder.au");
+    let eligible = |source: &str| {
+        let mir = lower_source_to_mir(source).unwrap();
+        let walk = mir.functions.iter().find(|f| f.name == "visit").unwrap();
+        super::json_walks::plan(walk, &["digits", "bytes", "groups", "other"]).is_some()
+    };
+    assert!(eligible(source));
+    for (old, new) in [
+        ("entries.lookup(name)", "entries.lookup(\"fixed\")"),
+        ("total.groups += 1", "print(total.groups)"),
+        ("total.bytes += s.byte_len()", "total.bytes += s.len()"),
+        ("total.other += 10", "total.other += total.digits // 2"),
+        ("visit(child, total)", "visit(node, total)"),
+        ("visit(child, total)", "total.other += 1"),
+        ("pass", "print(0)"),
+        (
+            "for child in children:\n                visit(child, total)",
+            "for child in children:\n                visit(child, total)\n            total.other += 1",
+        ),
+        (
+            "for child in children:\n                visit(child, total)",
+            "for child in children:\n                visit(child, total)\n                visit(child, total)",
+        ),
+    ] {
+        let changed = source.replace(old, new);
+        assert_ne!(source, changed);
+        assert!(!eligible(&changed), "accepted {new}");
+    }
+}
+
+#[test]
+fn regex_replacement_lengths_remove_only_the_unobserved_string() {
+    let source = include_str!("../tests/fixtures/run-pass/regex_replacement_lengths.au");
+    let optimized = |src: &str| {
+        let mir = lower_source_to_mir(src).unwrap();
+        let symbols = exact_referenced_symbols(&emit_unoptimized_object(&mir).unwrap());
+        symbols.contains("aura_direct_regex_replacement_length")
+    };
+    assert!(optimized(source));
+
+    let sample = r#"import regex
+
+def main():
+    match regex.compile("x"):
+        case Result.Ok(pattern):
+            result = pattern.replace_all("xx", "π")
+            print(result.len())
+        case Result.Err(regex.Error.Invalid(message)):
+            print(message)
+"#;
+    assert!(optimized(sample));
+    assert!(optimized(&sample.replace(
+        "result = pattern.replace_all(\"xx\", \"π\")\n            print(result.len())",
+        "print(pattern.replace(\"xx\", \"π\").len())"
+    )));
+    for usage in [
+        "print(result)",
+        "print(result.byte_len())",
+        "print(result.len())\n            print(result)",
+    ] {
+        assert!(
+            !optimized(&sample.replace("print(result.len())", usage)),
+            "{usage}"
+        );
+    }
+}
+
+#[test]
+fn concatenating_a_formatted_suffix_skips_only_its_private_result() {
+    let source = include_str!("../tests/fixtures/run-pass/joined_format_suffix.au");
+    let mir = lower_source_to_mir(source).unwrap();
+    let object = emit_unoptimized_object(&mir).unwrap();
+    let calls = |name: &str| object_function_referenced_symbols(&object, name);
+    let has = |symbols: &BTreeSet<String>, name: &str| {
+        symbols.iter().any(|symbol| symbol.ends_with(name))
+    };
+    for name in ["aura_fn_row", "aura_fn_ordered"] {
+        let symbols = calls(name);
+        assert!(
+            has(&symbols, "aura_direct_concat_format_parts"),
+            "{name}: {symbols:?}"
+        );
+        assert!(
+            !has(&symbols, "aura_direct_concat_str_words"),
+            "{name}: {symbols:?}"
+        );
+    }
+    let observed = calls("aura_fn_observed");
+    assert!(
+        !has(&observed, "aura_direct_concat_format_parts"),
+        "{observed:?}"
+    );
+    assert!(has(&observed, "aura_direct_format_parts"), "{observed:?}");
+    assert!(
+        has(&observed, "aura_direct_concat_str_words"),
+        "{observed:?}"
+    );
+}
+
+#[cfg(target_endian = "little")]
+fn uses_byte_search(source: &str) -> bool {
+    let mir = lower_source_to_mir(source).expect("search lowers");
+    let validated = super::validated_for_emission(&mir).expect("search validates");
+    let ir = super::NativeCodegen::with_validated_loans(&validated, "<test>", source)
+        .expect("codegen initializes")
+        .emit_ir()
+        .expect("search emits");
+    ir.contains("icmp eq <16 x i8>") && ir.contains("llvm.cttz.i32")
+}
+
+#[test]
+#[cfg(target_endian = "little")]
+fn byte_search_loops_only_skip_pure_nonmatching_steps() {
+    let source = include_str!("../tests/fixtures/run-pass/byte_search_loop.au");
+    assert!(uses_byte_search(source));
+    assert!(uses_byte_search(
+        &source.replace("data[i] == needle", "needle == data[i]")
+    ));
+    // An extra test on the hit path does not change what a miss does.
+    assert!(uses_byte_search(
+        &source.replace("data[i] == needle", "data[i] == needle and i > 0")
+    ));
+    for changed in [
+        source.replace("i += 1", "i += 2"),
+        source.replace("i += 1", "print(i)\n        i += 1"),
+        source.replace("data[i] == needle", "data[i] != needle"),
+        source.replace("data[i] == needle", "data[i + 1] == needle"),
+        source.replace("i < data.len()", "i <= data.len()"),
+        source.replace("i < data.len()", "i < data.len() - 1"),
+        source.replace("data[i] == needle", "data[i] == needle or i > 0"),
+    ] {
+        assert!(!uses_byte_search(&changed), "{changed}");
+    }
+}
+
+#[test]
+#[cfg(target_endian = "little")]
+fn byte_search_stops_at_range_limits_and_checked_sentinels() {
+    let counted = r#"def find(data: list[uint8], start: int64, end: int64, byte: uint8) -> int64:
+    requires 0 <= start
+    requires end <= data.len()
+    ensures result >= -1
+    for i in range(start, end):
+        if data[i] == byte:
+            return i
+    return -1
+
+def main():
+    data = ("x".repeat(40) + "/").to_bytes()
+    print(find(data, 0, data.len(), 47))
+"#;
+    let sentinel = r#"def find(data: list[uint8], start: int64) -> int64:
+    requires start >= 0
+    ensures result >= start
+    mut i = start
+    while data[i] != 47:
+        i += 1
+    return i
+
+def main():
+    data = ("x".repeat(40) + "/").to_bytes()
+    print(find(data, 0))
+"#;
+    assert!(uses_byte_search(counted));
+    assert!(uses_byte_search(
+        &counted.replace("data[i] == byte", "data[i] == 47")
+    ));
+    assert!(uses_byte_search(sentinel));
+    for changed in [
+        counted.replace("range(start, end)", "range(start, end, 2)"),
+        counted.replace("data[i] == byte", "data[i + 1] == byte"),
+        counted.replace("return i", "return i\n        print(i)"),
+        sentinel.replace("i += 1", "i += 2"),
+        sentinel.replace("data[i] != 47", "data[i] == 47"),
+        sentinel.replace("data[i] != 47", "data[i] != 47 and i < 32"),
+        sentinel.replace("data[i] != 47", "data[i] != data[start]"),
+    ] {
+        assert!(!uses_byte_search(&changed), "{changed}");
     }
 }

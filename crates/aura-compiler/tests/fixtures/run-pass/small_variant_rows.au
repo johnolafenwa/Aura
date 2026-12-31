@@ -1,0 +1,35 @@
+enum Field:
+    Number(n: int64)
+    Text(s: str)
+
+
+def show(fields: list[Field]):
+    for field in fields:
+        match field:
+            case Field.Number(n):
+                print(n)
+            case Field.Text(s):
+                print(s)
+
+
+def build() -> list[list[Field]]:
+    ensures result.len() == 1
+    ensures result[0].len() == 4
+    mut data: list[list[Field]] = []
+    mut record: list[Field] = []
+    record.append(Field.Number(n=1))
+    record.append(Field.Text(s="alpha"))
+    record.append(Field.Number(n=22))
+    record.append(Field.Text(s="β"))
+    data.append(record)
+    return data
+
+
+def main():
+    mut rows = build()
+    before = rows[:]
+    rows[0][2] = Field.Number(n=88)
+    rows[0].append(Field.Text(s="tail"))
+    rows[0][1] = Field.Text(s="changed")
+    show(rows[0])
+    show(before[0])

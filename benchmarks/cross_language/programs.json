@@ -44,6 +44,12 @@
     "bench": ["200000"],
     "expected": "graph_paths nodes=1000 edges=5000 reachable=1000 hops=4327 max_hops=7 settled=1000 pushes=1388 dist_sum=151999 max_dist=249 components=1 largest=1000"
   },
+  "gunzip": {
+    "check": ["500"],
+    "bench": ["50000"],
+    "expected": "gunzip bytes=18418 total=739076 same=true",
+    "build_times": true
+  },
   "hashing": {
     "check": ["10000"],
     "bench": ["2000000"],
@@ -108,6 +114,11 @@
     "check": ["1000"],
     "bench": ["100000"],
     "expected": "order_book events=1000 orders=774 trades=599 volume=9741 notional=4839758 cancels=34 resting=117 best_bid=491 best_ask=494 checksum=753767155"
+  },
+  "payments_ledger": {
+    "check": ["2000"],
+    "bench": ["50000"],
+    "expected": "payments_ledger payments=2000 paid=1983 refused=17 opening=10249500 closing=10249500 room=9 checksum=121343820"
   },
   "pubsub_broker": {
     "check": ["1000"],

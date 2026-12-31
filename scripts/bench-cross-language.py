@@ -2,7 +2,8 @@
 """Cross-language programs: Aura against Python and Rust on the same work; schema 1.
 
 Each program in benchmarks/cross_language/<name>/ is written three times, as
-<name>.au, <name>.py, and <name>.rs, and each version prints one summary line.
+<name>.au, <name>.py, and <name>.rs, and each version prints one summary line. A
+program that uses an Aura package is one itself, with src/main.au as its Aura version.
 benchmarks/cross_language/programs.json gives every program a small check size
 with the line it must print, and a larger bench size.
 
@@ -14,6 +15,9 @@ Without --check, each version runs at the bench size (or the check size with
 milliseconds, with Aura's ratio to Python and to Rust. All three versions must
 print the same line. --callgrind also counts the instructions that the Aura and
 Rust versions execute, under valgrind. --raw-json writes every sample.
+
+--compare-rust runs Aura, checked Rust and release Rust in rotation. It checks
+the output of every run and records both sets of ratios in schema 2.
 """
 from __future__ import annotations
 import argparse
@@ -103,6 +107,12 @@ def build_rust(target, profile, names):
     return {name: target / directory / f'{name}{EXE}' for name in names}
 
 
+def aura_source(name):
+    """The Aura version's file: <name>.au, or src/main.au when it is a package."""
+    package = BENCH_DIR / name / 'src/main.au'
+    return package if package.is_file() else BENCH_DIR / name / f'{name}.au'
+
+
 def build_aura(aura, names, output, failures=None):
     """Build the Aura versions with `aura build`; return each program's binary.
 
@@ -113,7 +123,7 @@ def build_aura(aura, names, output, failures=None):
     for name in names:
         binary = output / f'{name}{EXE}'
         try:
-            run([str(aura), 'build', '-o', str(binary), str(BENCH_DIR / name / f'{name}.au')],
+            run([str(aura), 'build', '-o', str(binary), str(aura_source(name))],
                 f'aura build {name}', cwd=ROOT, timeout=RUN_TIMEOUT_S)
         except BenchmarkError as error:
             if failures is None:
@@ -243,11 +253,106 @@ def format_row(name, row):
     return text
 
 
+RUST_PROFILES = {'rust_checked': TIMING_PROFILE, 'rust_release': 'release'}
+
+
+def measure_profiles(name, spec, binaries, size, repetitions, scratch):
+    """Check each binary, then rotate which one runs first in each round."""
+    def once(lane, key):
+        command = [str(binaries[lane])]
+        stdout, _, elapsed = run_once(command, spec[key], f'{name} ({lane})', scratch)
+        return stdout.strip(), elapsed
+
+    order = list(binaries)
+    for lane in order:
+        line, _ = once(lane, 'check')
+        if line != spec['expected']:
+            raise BenchmarkError(f'{lane} printed {line!r}, expected {spec["expected"]!r}')
+    samples = {lane: [] for lane in order}
+    expected = spec['expected'] if size == 'check' else None
+    for _ in range(repetitions):
+        for lane in order:
+            line, elapsed = once(lane, size)
+            if expected is None:
+                expected = line
+            if line != expected:
+                raise BenchmarkError(f'{lane} printed {line!r}, expected {expected!r}')
+            samples[lane].append(elapsed)
+        order = order[1:] + order[:1]
+    return {'stdout': expected, 'samples_s': samples, 'first_round': list(binaries)}
+
+
+def profile_row(record):
+    row = {f'{lane}_ms': statistics.median(times) * 1000
+           for lane, times in record['samples_s'].items()}
+    for lane in RUST_PROFILES:
+        row[f'aura_vs_{lane}'] = row['aura_ms'] / row[f'{lane}_ms']
+    return row
+
+
+def profile_totals(rows):
+    totals = {}
+    for lane in RUST_PROFILES:
+        ratios = {name: row[f'aura_vs_{lane}'] for name, row in rows.items()}
+        slowest = max(ratios, key=ratios.get)
+        totals[lane] = {'median': statistics.median(ratios.values()),
+                        'wins': sum(value < 1 for value in ratios.values()),
+                        'slowest': slowest, 'maximum': ratios[slowest]}
+    return totals
+
+
+def compare_rust(args, programs, names, aura, work):
+    """Report both Rust profiles separately. Never aggregate an incomplete run."""
+    failures = [] if args.keep_going else None
+    binaries = {lane: build_rust(args.rust_target_dir or work / 'rust-target', profile, names)
+                for lane, profile in RUST_PROFILES.items()}
+    binaries['aura'] = build_aura(aura, names, work / 'aura', failures)
+    records, rows = {}, {}
+    print(f'{"program":<20} {"checked ms":>11} {"release ms":>11} {"aura ms":>11} '
+          f'{"vs checked":>11} {"vs release":>11}', flush=True)
+    for name in names:
+        if name not in binaries['aura']:
+            continue
+        runs = {lane: paths[name] for lane, paths in binaries.items()}
+        try:
+            record = measure_profiles(name, programs[name], runs, args.size,
+                                      args.repetitions, work / 'runs')
+        except BenchmarkError as error:
+            if failures is None:
+                raise BenchmarkError(f'{name}: {error}') from error
+            failures.append(f'{name}: {error}')
+            print(f'{name:<20} FAILED: {error}', flush=True)
+            continue
+        records[name] = record
+        row = rows[name] = profile_row(record)
+        print(f'{name:<20} {row["rust_checked_ms"]:11.2f} {row["rust_release_ms"]:11.2f} '
+              f'{row["aura_ms"]:11.2f} {row["aura_vs_rust_checked"]:10.3f}x '
+              f'{row["aura_vs_rust_release"]:10.3f}x', flush=True)
+    totals = {} if failures else profile_totals(rows)
+    for lane, stats in totals.items():
+        print(f'{lane}: median {stats["median"]:.3f}x, {stats["wins"]}/{len(rows)} wins, '
+              f'maximum {stats["maximum"]:.3f}x ({stats["slowest"]})')
+    if args.raw_json:
+        report = {
+            'schema_version': 2, 'mode': 'compare-rust', 'profiles': RUST_PROFILES,
+            'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
+            'dirty': bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT)),
+            'aura': str(aura), 'rust_toolchain': rust_baselines.TOOLCHAIN,
+            'size': args.size, 'repetitions': args.repetitions, 'machine': platform.platform(),
+            'records': records, 'summary': rows, 'totals': totals, 'failures': failures or [],
+        }
+        args.raw_json.write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
+    if failures:
+        sys.exit(f'{len(failures)} program(s) failed:\n' + '\n'.join(failures))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--check', action='store_true',
                         help='compare every version against the expected output')
+    parser.add_argument('--compare-rust', action='store_true',
+                        help='time Aura against checked and release Rust in rotation')
     parser.add_argument('--aura', type=pathlib.Path)
     parser.add_argument('--python', default=sys.executable)
     parser.add_argument('--size', choices=('bench', 'check'), default='bench')
@@ -261,6 +366,12 @@ def main():
                         help='reuse this Cargo target directory (default: a fresh one)')
     parser.add_argument('programs', nargs='*')
     args = parser.parse_args()
+    if args.repetitions < 1:
+        parser.error('--repetitions must be positive')
+    if args.compare_rust and (args.check or args.callgrind):
+        parser.error('--compare-rust runs separately from --check and --callgrind')
+    if args.compare_rust and len(set(args.programs)) != len(args.programs):
+        parser.error('--compare-rust requires distinct program names')
     programs = load_programs()
     names = args.programs or sorted(programs)
     unknown = sorted(set(names) - set(programs))
@@ -276,6 +387,8 @@ def main():
         work = pathlib.Path(directory)
         (work / 'aura').mkdir()
         (work / 'runs').mkdir()
+        if args.compare_rust:
+            return compare_rust(args, programs, names, aura, work)
         profile = CHECK_PROFILE if args.check else TIMING_PROFILE
         rust = build_rust(args.rust_target_dir or work / 'rust-target', profile, names)
         failures = [] if args.keep_going and not args.check else None

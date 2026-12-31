@@ -154,7 +154,7 @@ nothing about its result.
 
 ### Host Functions
 
-160 host functions in 18 modules.
+161 host functions in 18 modules.
 
 ::: details bytes: 9
 
@@ -321,12 +321,13 @@ nothing about its result.
 
 :::
 
-::: details regex: 6
+::: details regex: 7
 
 | Function | Why it is trusted |
 | --- | --- |
 | `__aura_count` | the runtime counts non-overlapping matches |
 | `__aura_split` | the splitter always yields the final piece, even when empty |
+| `__aura_split_lengths` | each split piece contributes a length, including the final piece |
 | `__aura_matches` | each match contributes its start and end offsets |
 | `__aura_captures` | a match lists each group's text and then one marker per group, group 0 included; no match gives an empty list |
 | `__aura_group_index` | the runtime returns the position of the named group or -1 |
