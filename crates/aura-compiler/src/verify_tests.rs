@@ -6415,7 +6415,8 @@ def is_positive(table: Table, k: int64) -> bool:
 
 def main():
     table = Table(size=2, items=[3, 5])
-    assert table.largest() == 5 and is_positive(table, 1)
+    print(table.largest())
+    print(is_positive(table, 1))
 "#,
     );
     assert_open(

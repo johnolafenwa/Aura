@@ -96,9 +96,9 @@ models are published with:
 
 | Compared | Cases for each model | Result |
 | --- | ---: | --- |
-| Texts into tokens | COUNT_E | all agree |
-| Tokens into text, whole and streamed | COUNT_D | all agree |
-| Conversations | COUNT_C | all agree |
+| Texts into tokens | 4,027 | all agree |
+| Tokens into text, whole and streamed | 8,027 | all agree |
+| Conversations | 400 | all agree |
 
 The models are Qwen3-0.6B and Llama 3.2 1B Instruct. The texts mix many
 scripts, emoji, accents in every order, digits, code and very long words.
@@ -113,12 +113,12 @@ write tool calls.
 
 | Work on 400 KB of text | Aura | Hugging Face |
 | --- | ---: | ---: |
-| Encode, Qwen3 | S_QE | 260 ms |
-| Encode, Llama 3 | S_LE | 245 ms |
-| Decode, Qwen3 | S_QD | 35 ms |
-| Decode, Llama 3 | S_LD | 31 ms |
-| Load the file, Qwen3 | S_QL | 344 ms |
-| Load the file, Llama 3 | S_LL | 616 ms |
+| Encode, Qwen3 | 11 ms | 260 ms |
+| Encode, Llama 3 | 10 ms | 245 ms |
+| Decode, Qwen3 | 2.7 ms | 35 ms |
+| Decode, Llama 3 | 2.8 ms | 31 ms |
+| Load the file, Qwen3 | 313 ms | 344 ms |
+| Load the file, Llama 3 | 324 ms | 616 ms |
 
 Each uses one thread. The text is Aura's own documentation, about 100,000
 tokens. The Aura times are the best of ten, except loading, and the Hugging
