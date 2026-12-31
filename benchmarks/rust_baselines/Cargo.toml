@@ -150,6 +150,11 @@ path = "../cross_language/order_book/order_book.rs"
 required-features = ["cross-language"]
 
 [[bin]]
+name = "payments_ledger"
+path = "../cross_language/payments_ledger/payments_ledger.rs"
+required-features = ["cross-language"]
+
+[[bin]]
 name = "pubsub_broker"
 path = "../cross_language/pubsub_broker/pubsub_broker.rs"
 required-features = ["cross-language"]
