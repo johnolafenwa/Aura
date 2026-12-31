@@ -1,0 +1,818 @@
+//! Reads of a collection that an object keeps in a field, where the object
+//! is itself an element, as `contacts[c].points[k].x` and
+//! `contacts[c].points.len()` make them, and of an `Array` in a field, as
+//! `self.data[i]` makes them.
+//!
+//! The MIR of such a read takes the element, then the field, then releases
+//! the element, and reads the field. Each step is a value of its own, so the
+//! element is copied or its box counted, and the list in the field is given
+//! a second holder. That costs several runtime calls, and a list with two
+//! holders gives up its room for writes in place, so the next write to it
+//! goes through the runtime too.
+//!
+//! [`borrow_nested_reads`] states the read as a loan instead: a shared loan
+//! of the element, which generated code follows to the box in its slot, and
+//! a lend of the field to the one operation that reads it (see
+//! `native_codegen_element_loans.rs` and `native_codegen_classes.rs`). When
+//! the operation is an element read that another field read follows, the
+//! next element is a loan nested in the first.
+//!
+//! `solve(contacts[c])`, a call that may change the element, lends it the
+//! box in the element's slot the same way, when the function leaves the box
+//! where it is.
+//!
+//! The loan lives from the first element read to the operation. A rewrite
+//! happens only when all that lies between is straight-line code that calls
+//! no function and names nothing that overlaps the list, so nothing could
+//! change the list or see that it is borrowed. The checks and the order in
+//! which they fail stay as they were.
+//!
+//! It runs on validated MIR: the emitter alone reads these loans.
+
+use std::collections::{HashMap, HashSet};
+
+use super::inline_lends::{box_keepers, Program, Slot};
+use super::*;
+use crate::mir::{instruction_place_mentions, mir_place_paths_overlap, terminator_place_mentions};
+use crate::runtime_ops::{ArrayOp, DictOp, ListOp, SetOp};
+
+/// The start of the names of the temporaries [`borrow_nested_reads`] makes.
+const TEMPORARY_PREFIX: &str = "%held";
+
+pub(super) fn borrow_nested_reads(module: &mut MirModule) {
+    if module.ownership != crate::mir::MirOwnership::Explicit {
+        return;
+    }
+    let rewrites = {
+        let program = Program::of(module);
+        let keepers = box_keepers(module, &program);
+        module
+            .functions
+            .iter()
+            .chain(module.top_level.iter())
+            .map(|function| Reads::new(&program, &keepers, function).rewrite())
+            .collect::<Vec<_>>()
+    };
+    for (function, rewrite) in module
+        .functions
+        .iter_mut()
+        .chain(module.top_level.as_mut())
+        .zip(rewrites)
+    {
+        if let Some((blocks, locals)) = rewrite {
+            function.blocks = blocks;
+            function.local_types.extend(locals);
+            function
+                .local_types
+                .sort_by(|left, right| left.name.cmp(&right.name));
+        }
+    }
+}
+
+fn root(place: &str) -> &str {
+    place.split(['.', '[']).next().unwrap_or(place)
+}
+
+fn is_collection(ty: &Type) -> bool {
+    matches!(ty, Type::Named(name, _) if matches!(name.as_str(), "list" | "dict" | "set" | "Array"))
+}
+
+fn is_array(ty: &Type) -> bool {
+    matches!(ty, Type::Named(name, _) if name == "Array")
+}
+
+/// Whether `op` only reads its receiver, and its result holds no view of it.
+fn only_reads(op: RuntimeOp) -> bool {
+    matches!(
+        op,
+        RuntimeOp::List(
+            ListOp::Len
+                | ListOp::IsEmpty
+                | ListOp::Get
+                | ListOp::IndexOf
+                | ListOp::Count
+                | ListOp::Contains
+                | ListOp::Index
+                | ListOp::IndexScalar(_)
+                | ListOp::IndexUnchecked
+                | ListOp::IndexScalarUnchecked(_)
+        ) | RuntimeOp::Dict(
+            DictOp::Len
+                | DictOp::IsEmpty
+                | DictOp::Get
+                | DictOp::GetStr
+                | DictOp::GetInt64
+                | DictOp::ContainsKey
+                | DictOp::ContainsKeyInt64
+                | DictOp::Index
+        ) | RuntimeOp::Set(SetOp::Len | SetOp::IsEmpty | SetOp::Contains | SetOp::ContainsInt64)
+            | RuntimeOp::Array(ArrayOp::Len | ArrayOp::Get | ArrayOp::Index | ArrayOp::ReadAt)
+    )
+}
+
+/// Whether `op` replaces one element of its receiver.
+fn replaces_element(op: RuntimeOp) -> bool {
+    matches!(
+        op,
+        RuntimeOp::List(ListOp::SetIndex | ListOp::SetIndexScalar(_) | ListOp::Swap)
+            | RuntimeOp::Array(ArrayOp::Set | ArrayOp::SetIndex | ArrayOp::WriteAt)
+    )
+}
+
+/// A runtime operation on a receiver it names as a place.
+struct Operation<'i> {
+    target: &'i str,
+    op: RuntimeOp,
+    receiver: &'i str,
+    args: &'i [MirArg],
+}
+
+fn operation(instruction: &Instruction) -> Option<Operation<'_>> {
+    let Instruction::Assign {
+        target,
+        value:
+            Rvalue::Call {
+                callee:
+                    CallTarget::Runtime {
+                        op,
+                        receiver: Some(Operand::Place(receiver)),
+                        receiver_place,
+                    },
+                args,
+                ..
+            },
+    } = instruction
+    else {
+        return None;
+    };
+    (receiver_place
+        .as_ref()
+        .is_none_or(|place| place == receiver))
+    .then_some(Operation {
+        target,
+        op: *op,
+        receiver,
+        args,
+    })
+}
+
+impl Operation<'_> {
+    /// The element this operation reads by position: the selector, where
+    /// the read stands, and whether it checks the position.
+    fn selected(&self) -> Option<(Operand, Span, bool)> {
+        let selector = self.args.first()?.value.clone();
+        if !matches!(selector, Operand::Place(_) | Operand::Int(_)) {
+            return None;
+        }
+        match (self.op, self.args) {
+            (RuntimeOp::List(ListOp::Index), [_, line, column]) => {
+                let (Operand::Int(line), Operand::Int(column)) = (&line.value, &column.value)
+                else {
+                    return None;
+                };
+                let span = Span {
+                    line: usize::try_from(*line).ok()?,
+                    column: usize::try_from(*column).ok()?,
+                };
+                Some((selector, span, true))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the operation names `place`'s root only as its receiver.
+    fn stays_away_from(&self, place: &str) -> bool {
+        let away = |other: &str| root(other) != root(place);
+        away(self.target)
+            && self.args.iter().all(|arg| {
+                arg.writeback_place.is_none()
+                    && match &arg.value {
+                        Operand::Place(other) | Operand::MovePlace(other) => away(other),
+                        _ => true,
+                    }
+            })
+    }
+}
+
+fn names_of(instruction: &Instruction) -> Vec<&str> {
+    let mut names = Vec::new();
+    instruction_place_mentions(instruction, &mut names);
+    if let Instruction::Assign { target, .. } = instruction {
+        names.push(target);
+    }
+    names
+}
+
+/// The rewritten read that starts at an instruction: what stands in place
+/// of it and of everything up to `end`.
+struct Rewrite {
+    instructions: Vec<Instruction>,
+    end: usize,
+}
+
+struct Reads<'p, 'm, 'f> {
+    program: &'p Program<'m>,
+    keepers: &'p HashSet<Slot>,
+    function: &'f MirFunction,
+    /// How many instructions and terminators name each root.
+    mentions: HashMap<&'f str, usize>,
+    /// The loans of the function, and those of an element or a place in
+    /// one, by whether they may change it.
+    views: HashSet<&'f str>,
+    elements: HashMap<&'f str, bool>,
+    locals: Vec<crate::mir::MirLocalType>,
+    changed: bool,
+}
+
+impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
+    fn new(
+        program: &'p Program<'m>,
+        keepers: &'p HashSet<Slot>,
+        function: &'f MirFunction,
+    ) -> Self {
+        let mut mentions = HashMap::new();
+        let mut views = HashSet::new();
+        let mut elements = HashMap::new();
+        for block in &function.blocks {
+            for instruction in &block.instructions {
+                let roots = names_of(instruction)
+                    .into_iter()
+                    .map(root)
+                    .collect::<HashSet<_>>();
+                for name in roots {
+                    *mentions.entry(name).or_insert(0) += 1;
+                }
+                match instruction {
+                    Instruction::BeginLoan { loan, .. }
+                    | Instruction::BeginReturnedLoan { loan, .. } => {
+                        views.insert(loan.as_str());
+                    }
+                    Instruction::Reborrow {
+                        loan,
+                        parent,
+                        mutable,
+                        ..
+                    } => {
+                        views.insert(loan.as_str());
+                        if elements.contains_key(parent.as_str()) {
+                            elements.insert(loan.as_str(), *mutable);
+                        }
+                    }
+                    Instruction::BeginElementLoan { loan, mutable, .. }
+                    | Instruction::ReborrowElement { loan, mutable, .. } => {
+                        views.insert(loan.as_str());
+                        elements.insert(loan.as_str(), *mutable);
+                    }
+                    _ => {}
+                }
+            }
+            for name in terminator_place_mentions(&block.terminator) {
+                *mentions.entry(root(name)).or_insert(0) += 1;
+            }
+        }
+        Self {
+            program,
+            keepers,
+            function,
+            mentions,
+            views,
+            elements,
+            locals: Vec::new(),
+            changed: false,
+        }
+    }
+
+    fn rewrite(mut self) -> Option<(Vec<BasicBlock>, Vec<crate::mir::MirLocalType>)> {
+        let function = self.function;
+        let blocks = function
+            .blocks
+            .iter()
+            .map(|block| BasicBlock {
+                label: block.label.clone(),
+                instructions: self.rewrite_block(&block.instructions),
+                terminator: block.terminator.clone(),
+            })
+            .collect();
+        self.changed.then_some((blocks, self.locals))
+    }
+
+    fn rewrite_block(&mut self, instructions: &[Instruction]) -> Vec<Instruction> {
+        let mut rewritten = Vec::with_capacity(instructions.len());
+        let mut index = 0;
+        while index < instructions.len() {
+            let rewrite = self
+                .element_read(instructions, index)
+                .or_else(|| self.loan_read(instructions, index))
+                .or_else(|| self.held_operation(instructions, index))
+                .or_else(|| self.changed_element(instructions, index));
+            match rewrite {
+                Some(rewrite) => {
+                    self.changed = true;
+                    rewritten.extend(rewrite.instructions);
+                    index = rewrite.end;
+                }
+                None => {
+                    rewritten.push(instructions[index].clone());
+                    index += 1;
+                }
+            }
+        }
+        rewritten
+    }
+
+    fn type_of(&self, place: &str) -> Option<Type> {
+        let (root, path) = place.split_once('.').unwrap_or((place, ""));
+        let mut ty = self.program.root_type(self.function, root)?;
+        for field in path.split('.').filter(|field| !field.is_empty()) {
+            ty = self
+                .program
+                .inline_class(&ty)?
+                .fields
+                .iter()
+                .find(|candidate| candidate.name == field)?
+                .ty
+                .clone();
+        }
+        Some(ty)
+    }
+
+    /// `local` is named by the instruction that sets it, one that reads it,
+    /// and its release.
+    fn is_read_once(&self, local: &str) -> bool {
+        !local.contains('.')
+            && !self.views.contains(local)
+            && self.mentions.get(local).copied() == Some(3)
+    }
+
+    fn releases(&self, instruction: Option<&Instruction>, local: &str) -> bool {
+        matches!(instruction, Some(Instruction::Release { place }) if place == local)
+    }
+
+    /// `list[i].field...`: the read of an element of a list of objects.
+    fn element_read(&mut self, instructions: &[Instruction], index: usize) -> Option<Rewrite> {
+        let (source, read, after) = match &instructions[index] {
+            Instruction::Lend { place, temp, .. } => {
+                let read = operation(instructions.get(index + 1)?)?;
+                let ended = matches!(
+                    instructions.get(index + 2),
+                    Some(Instruction::EndLend { temp: ended, .. }) if ended == temp
+                );
+                if !ended || read.receiver != temp || !self.is_read_once(temp) {
+                    return None;
+                }
+                (place.as_str(), read, index + 3)
+            }
+            instruction => {
+                let read = operation(instruction)?;
+                (read.receiver, read, index + 1)
+            }
+        };
+        let (selector, span, checked) = read.selected()?;
+        if source.contains('[')
+            || self.views.contains(root(source))
+            || !read.stays_away_from(source)
+            || !matches!(self.type_of(source)?, Type::Named(name, _) if name == "list")
+        {
+            return None;
+        }
+        let element = read.target;
+        let begin = Instruction::BeginElementLoan {
+            loan: element.to_string(),
+            source: source.to_string(),
+            selector,
+            projection: String::new(),
+            mutable: false,
+            span,
+            checked,
+            proved: false,
+        };
+        let mut rewrite = self.field_read(instructions, after, element, source)?;
+        rewrite.instructions.insert(0, begin);
+        rewrite.instructions.push(Instruction::EndLoan {
+            loan: element.to_string(),
+        });
+        Some(rewrite)
+    }
+
+    /// What reads a collection field of the object `element`, a local that
+    /// only that read and a release name, from `start` on. The object is to
+    /// become a loan. Everything up to the read stays, except the
+    /// instructions that copied the object and its field.
+    fn field_read(
+        &mut self,
+        instructions: &[Instruction],
+        start: usize,
+        element: &str,
+        source: &str,
+    ) -> Option<Rewrite> {
+        self.program
+            .inline_class(&self.program.root_type(self.function, element)?)?;
+        let mut held = element.to_string();
+        let mut place = element.to_string();
+        let mut next = start;
+        loop {
+            let Some(Instruction::Assign {
+                target,
+                value:
+                    Rvalue::Member {
+                        object: Operand::Place(object),
+                        field,
+                    },
+            }) = instructions.get(next)
+            else {
+                return None;
+            };
+            if *object != held
+                || !self.is_read_once(&held)
+                || !self.releases(instructions.get(next + 1), &held)
+            {
+                return None;
+            }
+            place = format!("{place}.{field}");
+            held.clone_from(target);
+            next += 2;
+            let ty = self.program.root_type(self.function, &held)?;
+            if is_collection(&ty) {
+                break;
+            }
+            self.program.inline_class(&ty)?;
+        }
+        self.collection_read(instructions, next, &held, &place, source)
+    }
+
+    /// The one operation that reads the collection `held`, a copy of the one
+    /// at `place`, from `start` on, on a lend of `place` instead.
+    fn collection_read(
+        &mut self,
+        instructions: &[Instruction],
+        start: usize,
+        held: &str,
+        place: &str,
+        source: &str,
+    ) -> Option<Rewrite> {
+        if !self.is_read_once(held) {
+            return None;
+        }
+        let distance = instructions[start..].iter().position(|instruction| {
+            names_of(instruction)
+                .into_iter()
+                .any(|name| root(name) == held)
+        })?;
+        let at = start + distance;
+        let between = &instructions[start..at];
+        if !between
+            .iter()
+            .all(|instruction| leaves_alone(instruction, source))
+        {
+            return None;
+        }
+        let read = operation(&instructions[at])?;
+        if read.receiver != held
+            || !only_reads(read.op)
+            || !read.stays_away_from(held)
+            || !read.stays_away_from(place)
+            || !read.stays_away_from(source)
+            || !self.releases(instructions.get(at + 1), held)
+        {
+            return None;
+        }
+        // The reads in between may be nested ones too.
+        let mut rewritten = self.rewrite_block(between);
+        if let Some((selector, span, _)) = read.selected() {
+            if let Some(nested) = self.field_read(instructions, at + 2, read.target, source) {
+                let (parent, projection) = place.split_once('.')?;
+                rewritten.push(Instruction::Reborrow {
+                    loan: held.to_string(),
+                    parent: parent.to_string(),
+                    projection: projection.to_string(),
+                    mutable: false,
+                });
+                rewritten.push(Instruction::ReborrowElement {
+                    loan: read.target.to_string(),
+                    parent: held.to_string(),
+                    selector,
+                    projection: String::new(),
+                    mutable: false,
+                    span,
+                });
+                rewritten.extend(nested.instructions);
+                rewritten.push(Instruction::EndLoan {
+                    loan: read.target.to_string(),
+                });
+                rewritten.push(Instruction::EndLoan {
+                    loan: held.to_string(),
+                });
+                return Some(Rewrite {
+                    instructions: rewritten,
+                    end: nested.end,
+                });
+            }
+        }
+        rewritten.push(Instruction::Lend {
+            place: place.to_string(),
+            temp: held.to_string(),
+            mutable: false,
+        });
+        rewritten.push(instructions[at].clone());
+        rewritten.push(Instruction::EndLend {
+            place: place.to_string(),
+            temp: held.to_string(),
+            mutable: false,
+        });
+        Some(Rewrite {
+            instructions: rewritten,
+            end: at + 2,
+        })
+    }
+
+    /// A read of what an element loan selects, copied out to read a
+    /// collection in it once: the collection itself, or a field of the
+    /// object it is.
+    fn loan_read(&mut self, instructions: &[Instruction], index: usize) -> Option<Rewrite> {
+        let Instruction::ReadLoan { target, loan } = &instructions[index] else {
+            return None;
+        };
+        if !self.elements.contains_key(loan.as_str()) {
+            return None;
+        }
+        let ty = self.program.root_type(self.function, target)?;
+        // A loan that ends once it is read lives on to the operation.
+        let ended = matches!(
+            instructions.get(index + 1),
+            Some(Instruction::EndLoan { loan: ended }) if ended == loan
+        );
+        let start = index + 1 + usize::from(ended);
+        let source = self.selected_list(loan)?;
+        let mut rewrite = if is_collection(&ty) {
+            self.collection_read(instructions, start, target, loan, &source)?
+        } else {
+            let mut rewrite = self.field_read(instructions, start, target, &source)?;
+            for instruction in &mut rewrite.instructions {
+                rename_parent(instruction, target, loan);
+            }
+            rewrite
+        };
+        if ended {
+            rewrite
+                .instructions
+                .push(Instruction::EndLoan { loan: loan.clone() });
+        }
+        Some(rewrite)
+    }
+
+    /// The list the element loan `loan` is rooted in.
+    fn selected_list(&self, loan: &str) -> Option<String> {
+        let mut loan = loan;
+        // A loan's parents began before it, so the walk ends.
+        for _ in 0..self.views.len() {
+            let begun = self
+                .function
+                .blocks
+                .iter()
+                .flat_map(|block| &block.instructions)
+                .find_map(|instruction| match instruction {
+                    Instruction::BeginElementLoan {
+                        loan: begun,
+                        source,
+                        ..
+                    } if begun == loan => Some((source, true)),
+                    Instruction::Reborrow {
+                        loan: begun,
+                        parent,
+                        ..
+                    }
+                    | Instruction::ReborrowElement {
+                        loan: begun,
+                        parent,
+                        ..
+                    } if begun == loan => Some((parent, false)),
+                    _ => None,
+                })?;
+            match begun {
+                (source, true) => return Some(source.clone()),
+                (parent, false) => loan = parent,
+            }
+        }
+        None
+    }
+
+    fn temporary(&mut self, ty: Type) -> String {
+        let name = format!("{TEMPORARY_PREFIX}{}", self.locals.len());
+        self.locals.push(crate::mir::MirLocalType {
+            name: name.clone(),
+            ty,
+        });
+        name
+    }
+
+    /// `change(items[i])`, a call of a function whose `mut` parameter takes
+    /// the object an element loan selects: the function gets the box the
+    /// list keeps, and hands it back as it is (see `box_keepers`). The call
+    /// names the list nowhere else, and no argument could reach it through a
+    /// callable.
+    fn changed_element(&mut self, instructions: &[Instruction], index: usize) -> Option<Rewrite> {
+        let Instruction::Retain { place: loan } = &instructions[index] else {
+            return None;
+        };
+        let call = instructions.get(index + 1)?;
+        let Instruction::Assign {
+            target,
+            value:
+                Rvalue::Call {
+                    callee: CallTarget::Name(function),
+                    args,
+                    ..
+                },
+        } = call
+        else {
+            return None;
+        };
+        if self.elements.get(loan.as_str()) != Some(&true)
+            || matches!(
+                instructions.get(index + 2),
+                Some(Instruction::BeginReturnedLoan { .. })
+            )
+        {
+            return None;
+        }
+        let callee = self.program.functions.get(function.as_str())?;
+        let source = self.selected_list(loan)?;
+        let ty = self.program.root_type(self.function, loan)?;
+        self.program.inline_class(&ty)?;
+        let position = args
+            .iter()
+            .position(|arg| matches!(&arg.value, Operand::Place(place) if place == loan))?;
+        let away = |place: &str| {
+            root(place) != loan && root(place) != root(&source) && !self.views.contains(root(place))
+        };
+        let others_away = args.iter().enumerate().all(|(other, arg)| {
+            other == position
+                || (arg.writeback_place.as_deref().is_none_or(away)
+                    && match &arg.value {
+                        Operand::Place(place) | Operand::MovePlace(place) => away(place),
+                        Operand::Function { .. } => false,
+                        _ => true,
+                    })
+        });
+        let parameter = callee.params.get(position)?;
+        if args.len() != callee.params.len()
+            || args[position].writeback_place.as_ref() != Some(loan)
+            || parameter.passing != MirReceiverKind::BorrowMut
+            || parameter.ty != ty
+            || !callee
+                .params
+                .iter()
+                .all(|param| cannot_be_callable(&param.ty))
+            || !self
+                .keepers
+                .contains(&(callee.name.clone(), parameter.name.clone()))
+            || !away(target)
+            || !others_away
+        {
+            return None;
+        }
+        let loan = loan.clone();
+        let temp = self.temporary(ty);
+        let mut call = call.clone();
+        if let Instruction::Assign {
+            value: Rvalue::Call { args, .. },
+            ..
+        } = &mut call
+        {
+            args[position].value = Operand::Place(temp.clone());
+            args[position].writeback_place = Some(temp.clone());
+        }
+        Some(Rewrite {
+            instructions: vec![
+                Instruction::Lend {
+                    place: loan.clone(),
+                    temp: temp.clone(),
+                    mutable: true,
+                },
+                call,
+                Instruction::EndLend {
+                    place: loan,
+                    temp,
+                    mutable: true,
+                },
+            ],
+            end: index + 2,
+        })
+    }
+
+    /// An operation on a collection inside an element a loan selects, or on
+    /// an `Array` in a field of a local object, which the operation would
+    /// take a copy of.
+    fn held_operation(&mut self, instructions: &[Instruction], index: usize) -> Option<Rewrite> {
+        let operation = operation(&instructions[index])?;
+        let place = operation.receiver;
+        if place.contains('[') || !operation.stays_away_from(place) {
+            return None;
+        }
+        let ty = self.type_of(place)?;
+        let mutable = match self.elements.get(root(place)) {
+            Some(mutable) => is_collection(&ty).then_some(*mutable)?,
+            None => {
+                let held = is_array(&ty) && place.contains('.');
+                (held && !self.views.contains(root(place))).then_some(true)?
+            }
+        };
+        let writes = match operation.op {
+            op if only_reads(op) => false,
+            op if mutable && replaces_element(op) => true,
+            _ => return None,
+        };
+        let temp = self.temporary(ty);
+        let mut call = instructions[index].clone();
+        if let Instruction::Assign {
+            value:
+                Rvalue::Call {
+                    callee:
+                        CallTarget::Runtime {
+                            receiver,
+                            receiver_place,
+                            ..
+                        },
+                    ..
+                },
+            ..
+        } = &mut call
+        {
+            *receiver = Some(Operand::Place(temp.clone()));
+            if receiver_place.is_some() {
+                *receiver_place = Some(temp.clone());
+            }
+        }
+        let place = place.to_string();
+        Some(Rewrite {
+            instructions: vec![
+                Instruction::Lend {
+                    place: place.clone(),
+                    temp: temp.clone(),
+                    mutable: writes,
+                },
+                call,
+                Instruction::EndLend {
+                    place,
+                    temp,
+                    mutable: writes,
+                },
+            ],
+            end: index + 1,
+        })
+    }
+}
+
+/// Whether `local` is a temporary [`borrow_nested_reads`] made.
+pub(super) fn is_held_temp(local: &str) -> bool {
+    local.starts_with(TEMPORARY_PREFIX)
+}
+
+/// Makes `instruction`, which reads the object `local`, read the one the
+/// loan `loan` selects.
+fn rename_parent(instruction: &mut Instruction, local: &str, loan: &str) {
+    let rename = |place: &mut String| {
+        if root(place) == local {
+            *place = format!("{loan}{}", &place[local.len()..]);
+        }
+    };
+    match instruction {
+        Instruction::Lend { place, .. } | Instruction::EndLend { place, .. } => rename(place),
+        Instruction::Reborrow { parent, .. } => rename(parent),
+        _ => {}
+    }
+}
+
+/// Whether `instruction` may run while an element of the list at `source` is
+/// borrowed: it calls no function, moves nothing, and names no place that
+/// overlaps the list.
+fn leaves_alone(instruction: &Instruction, source: &str) -> bool {
+    let quiet = match instruction {
+        Instruction::SourceLocation { .. }
+        | Instruction::SourceName { .. }
+        | Instruction::IndexInRange { .. }
+        | Instruction::Lend { .. }
+        | Instruction::EndLend { .. }
+        | Instruction::Release { .. }
+        | Instruction::Retain { .. } => true,
+        Instruction::BeginElementLoan { mutable, .. }
+        | Instruction::Reborrow { mutable, .. }
+        | Instruction::ReborrowElement { mutable, .. } => !mutable,
+        Instruction::ReadLoan { .. } | Instruction::EndLoan { .. } => true,
+        Instruction::Assign { value, .. } => match value {
+            Rvalue::Use(_)
+            | Rvalue::Unary { .. }
+            | Rvalue::Binary { .. }
+            | Rvalue::Member { .. } => true,
+            Rvalue::Call { .. } => {
+                operation(instruction).is_some_and(|operation| only_reads(operation.op))
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    quiet
+        && names_of(instruction)
+            .into_iter()
+            .all(|name| !name.contains('[') && !mir_place_paths_overlap(name, source))
+}
