@@ -1,0 +1,87 @@
+class Grid:
+    rows: list[list[int64]]
+    total: int64
+    last: int32
+    at: int64
+    name: str
+
+    def sum(mut self, i: int64):
+        for j in range(self.rows[i].len()):
+            self.total += self.rows[i][j]
+
+    def double(mut self, i: int64):
+        for j in range(self.rows[i].len()):
+            self.rows[i][j] *= 2
+            self.total += self.rows[i][j]
+            self.last = 5
+
+    def diagonal(mut self):
+        self.at = 0
+        for j in range(3):
+            self.total += self.rows[self.at][j]
+            self.at += 1
+
+    def renamed(mut self, i: int64):
+        for j in range(self.rows[i].len()):
+            self.name = self.name + "x"
+            self.total += self.rows[i][j]
+
+    def replaced(mut self, i: int64):
+        for j in range(3):
+            self.total += self.rows[i][j]
+            self.rows = [[j, j, j], [9, 9, 9], [j + 1, 0, 4]]
+
+    def renewed(mut self, i: int64):
+        for j in range(3):
+            self.total += self.rows[i][j]
+            self = Grid(rows=[[1, 1, 1], [2, 2, 2]], total=self.total, last=0, at=j, name="new")
+
+class Pair:
+    left: Grid
+    right: Grid
+
+    def across(mut self, i: int64):
+        for j in range(3):
+            self.right.rows[i][j] += self.left.rows[i][j]
+            self.left.total += self.right.rows[i][j]
+            self.right.total -= self.left.rows[i][j]
+
+def fresh() -> Grid:
+    return Grid(rows=[[1, 2, 3], [10, 20, 30], [100, 200, 300]], total=0, last=0, at=0, name="g")
+
+def show(g: Grid):
+    print(g.rows)
+    print(g.total)
+    print(g.last)
+    print(g.at)
+    print(g.name)
+
+def main():
+    mut g = fresh()
+    g.sum(0)
+    g.double(1)
+    g.diagonal()
+    show(g)
+    g.renamed(2)
+    show(g)
+    g.replaced(2)
+    show(g)
+    g.renewed(1)
+    show(g)
+
+    mut shared = [fresh()] * 3
+    shared[0].double(0)
+    shared[1].sum(1)
+    mut copied = shared.copy()
+    copied[2].double(2)
+    shared[2].sum(0)
+    for each in shared:
+        show(each)
+    for each in copied:
+        show(each)
+
+    mut p = Pair(left=fresh(), right=fresh())
+    p.across(1)
+    p.across(1)
+    show(p.left)
+    show(p.right)

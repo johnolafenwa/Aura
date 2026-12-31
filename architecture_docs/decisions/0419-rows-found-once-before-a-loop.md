@@ -48,8 +48,9 @@ reads stays the same, and so does the way that nested lists are stored.
   holds. A loop that names it in another way, or that may resize a row, has no copy.
 - A list that a closure or a task captures, or that a loan of the whole list reaches,
   has no copy.
-- A loop that writes a field of an object, assigns the object, or calls a method on it
-  has no copy for the lists of that object. A field of what a view shows has none
+- A loop that assigns an object, calls a method on it, or writes a field of it that is
+  not a scalar has no copy for the lists of that object. A write to a scalar field,
+  such as `self.total`, changes one place in the object and moves no list. A field of what a view shows has none
   either. The loop may change the elements of another list of the object.
 - A write to a ready row changes one element where it lies. No row moves, so the rows
   found before the loop stay the rows of the list.
@@ -71,5 +72,5 @@ reads stays the same, and so does the way that nested lists are stored.
 - A test of `axpy(a[i], b, m)` takes 0.055 s. It was 0.52 s, and a flat list takes
   0.050 s.
 - A test of matrix methods on `self.rows[i][j]` takes 0.059 s. It was 0.50 s.
-- A loop that also writes a field, `self.total += self.rows[i][j]`, still finds its rows
-  in every pass. A local for the total avoids this.
+- A test of `self.total += self.rows[i][j]` takes 0.07 s, about as long as with a local
+  total (0.06 s). It was 0.17 s, and 0.63 s when the loop also changed the row.

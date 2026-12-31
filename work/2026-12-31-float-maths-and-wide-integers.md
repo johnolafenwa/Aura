@@ -63,6 +63,7 @@ slow builds. This work fixes four of them for every program.
   test of `axpy(a[i], b, m)` took 0.52 s before and 0.055 s after (flat list 0.050 s).
 - Rows in a field, `self.rows[i][j]`, are found once too: a test of matrix methods took
   0.50 s before and 0.059 s after.
-- Open: a loop that also writes a field of the same object finds its rows in every pass.
+- A loop that also writes a scalar field, `self.total += self.rows[i][j]`, has a copy
+  too: 0.17 s before, 0.07 s after. When it also changes the row: 0.63 s, then 0.07 s.
 - Open: `add_scaled(a[1], a[1].copy(), 1)`, with a `mut` first parameter, passes `aura
   check` and then fails to build with AU2999 (invalid MIR loan). Older than this work.
