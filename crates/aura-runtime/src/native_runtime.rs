@@ -136,6 +136,8 @@ pub mod float_math;
 pub mod foreign_calls;
 #[path = "native_frame_stack.rs"]
 mod frame_stack;
+#[path = "native_generators.rs"]
+pub mod generators;
 #[path = "native_library.rs"]
 pub mod library;
 #[path = "native_nested_boxes.rs"]
@@ -842,6 +844,21 @@ impl DirectTaskRuntimeState {
     /// The calls active above the frame stack's floor.
     fn call_depth(&self) -> usize {
         self.frames().depth()
+    }
+
+    /// Whether the running call has nothing registered that a generator's
+    /// body must not see (see [`DirectGeneratorFrames::swap_task_state`]).
+    fn is_quiet(&self) -> bool {
+        self.cleanup_stack.is_empty()
+            && !self.cleanup_draining
+            && self.primary_runtime_diagnostic.is_none()
+            && self.manager_exit_failures.is_empty()
+            && self.returned_views.is_empty()
+            && self.pending_mutable_sinks.is_none()
+            && self.mutable_sinks.is_empty()
+            && self.foreign_callback_cleanup_base.is_none()
+            && self.foreign_callback_failure.is_none()
+            && self.generator_drop_exit.is_none()
     }
 
     /// Sends generated pushes and pops to the runtime while a call hands
@@ -25447,8 +25464,29 @@ impl DirectGeneratorFrames {
         frames
     }
 
+    /// Whether a swap would put nothing in the task's state.
+    fn is_quiet(&self) -> bool {
+        self.cleanup_stack.is_empty()
+            && !self.cleanup_draining
+            && self.primary_runtime_diagnostic.is_none()
+            && self.manager_exit_failures.is_empty()
+            && self.returned_views.is_empty()
+            && self.pending_mutable_sinks.is_none()
+            && self.mutable_sinks.is_empty()
+            && self.foreign_callback_cleanup_base.is_none()
+            && self.foreign_callback_failure.is_none()
+            && self.drop_trap_exit.is_none()
+    }
+
     fn swap_task_state(&mut self) {
         with_direct_task_runtime_state(|state| {
+            // Most bodies and their callers have nothing to set aside at a
+            // `yield`, and exchanging nothing for nothing is most of the
+            // work of a switch.
+            if self.is_quiet() && state.is_quiet() {
+                self.boundary_depth = state.replace_rust_boundary_depth(self.boundary_depth);
+                return;
+            }
             mem::swap(&mut state.cleanup_stack, &mut self.cleanup_stack);
             mem::swap(&mut state.cleanup_draining, &mut self.cleanup_draining);
             mem::swap(
@@ -25516,14 +25554,14 @@ impl GeneratorHooks for DirectGeneratorFrames {
         // generator's owner; nothing else uses it during the hook.
         let stack = unsafe { &mut *stack.as_ptr() };
         self.base = stack.entry_count();
-        stack.restore_entries(mem::take(&mut self.saved));
+        stack.restore_entries(&mut self.saved);
     }
 
     fn after_suspend(&mut self) {
         if let Some(stack) = current_direct_frame_stack() {
             // SAFETY: as in `before_resume`.
             let stack = unsafe { &mut *stack.as_ptr() };
-            self.saved = stack.take_entries_from(self.base);
+            stack.take_entries_from(self.base, &mut self.saved);
         }
         self.swap_task_state();
         if self.cleanup_stack.is_empty() {

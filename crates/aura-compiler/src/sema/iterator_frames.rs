@@ -55,6 +55,166 @@ pub(super) const READERS: &[&str] = &[
     "all", "any", "list", "max", "min", "reversed", "sorted", "sum",
 ];
 
+/// The frame builders of functions and methods that hand on a generator.
+#[derive(Default)]
+pub(super) struct Relays {
+    /// Each builder, with the generator whose frame it returns.
+    pub(super) functions: Vec<(FunctionDecl, String)>,
+    /// The builders of each class's methods.
+    pub(super) methods: BTreeMap<String, Vec<FunctionDecl>>,
+}
+
+/// Finds the functions and methods of `module` whose every result is a call
+/// of one generator that has a frame, and writes a builder for each:
+///
+/// ```text
+/// def recent(log: Log) -> Generator[int64]:    # def __aura_frame_new_recent(log: Log)
+///     check(log)                               #         -> __aura_frame_readings:
+///     return readings(log.size)                #     check(log)
+///                                              #     return __aura_frame_new_readings(log.size)
+/// ```
+///
+/// The builder runs the same statements at the same time, and only the last
+/// call differs, which starts no generator either way.
+pub(super) fn relays(
+    module: &Module,
+    framed: &BTreeMap<String, usize>,
+    refused: &BTreeSet<String>,
+    columns: &mut usize,
+) -> Relays {
+    let mut relays = Relays::default();
+    // What each function hands on, itself for a generator.
+    let mut known: BTreeMap<String, (usize, String)> = framed
+        .iter()
+        .map(|(name, params)| (name.clone(), (*params, name.clone())))
+        .collect();
+    loop {
+        let before = known.len();
+        for item in &module.items {
+            let Item::Function(function) = item else {
+                continue;
+            };
+            if known.contains_key(&function.name) || refused.contains(&function.name) {
+                continue;
+            }
+            if let Some((builder, generator)) = relay(function, &known, columns) {
+                known.insert(
+                    function.name.clone(),
+                    (function.params.len(), generator.clone()),
+                );
+                relays.functions.push((builder, generator));
+            }
+        }
+        if known.len() == before {
+            break;
+        }
+    }
+    for item in &module.items {
+        let Item::Class(class) = item else {
+            continue;
+        };
+        if !class.type_params.is_empty() || refused.contains(&class.name) {
+            continue;
+        }
+        let builders: Vec<_> = class
+            .methods
+            .iter()
+            .filter_map(|method| relay(method, &known, columns))
+            .map(|(builder, _)| builder)
+            .collect();
+        if !builders.is_empty() {
+            relays.methods.insert(class.name.clone(), builders);
+        }
+    }
+    relays
+}
+
+/// The frame builder of `function`, and the generator whose frame it
+/// returns.
+fn relay(
+    function: &FunctionDecl,
+    known: &BTreeMap<String, (usize, String)>,
+    columns: &mut usize,
+) -> Option<(FunctionDecl, String)> {
+    let plain = function.type_params.is_empty()
+        && function.decorators.is_empty()
+        && function.contracts.is_empty()
+        && function.property.is_none()
+        && function.view_return.is_none()
+        && function.export.is_none()
+        && !(function.spec || function.lemma || function.opaque);
+    if !plain {
+        return None;
+    }
+    let bound = bound_names(function);
+    let mut generator: Option<String> = None;
+    let mut every = true;
+    let mut body = function.body.clone();
+    returns(&mut body, &mut |value| {
+        let found = value.and_then(|value| {
+            let ExprKind::Call { callee, args } = &value.kind else {
+                return None;
+            };
+            let ExprKind::Name(name) = &callee.kind else {
+                return None;
+            };
+            let (params, generator) = known.get(name)?;
+            let direct = *params == args.len()
+                && !bound.contains(name)
+                && args.iter().all(|arg| arg.name.is_none());
+            if !direct {
+                return None;
+            }
+            let (name, generator) = (name.clone(), generator.clone());
+            build(value, &name);
+            Some(generator)
+        });
+        match (&generator, found) {
+            (None, Some(found)) => generator = Some(found),
+            (Some(first), Some(found)) if *first == found => {}
+            _ => every = false,
+        }
+    });
+    let generator = generator.filter(|_| every)?;
+    let mut builder = function.clone();
+    builder.name = format!("{FRAME_NEW_PREFIX}{}", function.name);
+    builder.span = generated_span(function.span, columns);
+    builder.doc = None;
+    builder.return_type = TypeRef::named(
+        format!("{FRAME_CLASS_PREFIX}{generator}"),
+        Vec::new(),
+        false,
+        function.span,
+    );
+    for param in &mut builder.params {
+        param.span = generated_span(param.span, columns);
+    }
+    renumber(&mut body, columns);
+    builder.body = body;
+    Some((builder, generator))
+}
+
+/// Whether `function` may hand on a generator: each result is a call.
+pub(super) fn hands_on(function: &FunctionDecl) -> bool {
+    let mut calls = 0;
+    let mut other = 0;
+    returns(&mut function.body.clone(), &mut |value| match value {
+        Some(value) if matches!(value.kind, ExprKind::Call { .. }) => calls += 1,
+        _ => other += 1,
+    });
+    calls > 0 && other == 0
+}
+
+/// Visits the value of each `return` in `body`.
+fn returns(body: &mut Vec<Stmt>, visit: &mut dyn FnMut(Option<&mut Expr>)) {
+    for stmt in body {
+        if let Stmt::Return(ret) = stmt {
+            visit(ret.value.as_mut());
+        }
+        for_each_block(stmt, &mut |block| returns(block, visit));
+    }
+}
+
 /// Calls the frame builder in place of each generator that `framed` holds
 /// where only its items are used. Returns the generators placed.
 pub(super) fn place(module: &mut Module, framed: &BTreeMap<String, usize>) -> BTreeSet<String> {

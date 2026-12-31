@@ -23,6 +23,16 @@ Other shapes that changed:
 - a generator that splits a text and yields the parts: 1,141 to 95 ns
 - a generator over the lines of a text: 108 to 72 ns
 
+Time for one `int64` item, best of 5 runs over 3,000,000 items:
+
+| Where the generator comes from | Before (ns) | After (ns) |
+| --- | ---: | ---: |
+| a function or method that returns another generator | 847 | 2.4 |
+| another module of the program | 869 | 2.4 |
+| a variable, read with `match g.next()` | 869 | 2.4 |
+| a field, read by a loop | 848 | 230 |
+| a field, read with `match self.source.next()` | 842 | 231 |
+
 `iterator_generic_sum` stays at about 450 ns. Its time is in generic code, not
 in the iterator.
 
@@ -30,10 +40,22 @@ in the iterator.
 
 | Shape | Time for one item (ns) |
 | --- | ---: |
-| a generator in a field, or returned by a function | about 1,030 |
+| a generator in a field, or in a variable that holds one of two generators | 230 |
+| a function that returns one of two generators | 230 |
+| a generator from another module, held in a variable and read twice | 230 |
 | `chain` of two generators | 595 |
-| `match g.next()` in a loop of its own | 178 |
 | a chain that starts with `items.into_iter()` | about 170 |
+
+## Faults found and fixed on the way
+
+- A class that writes its own `count`, `collect` or another method of
+  `iter.Iterator` in its `impl` had the method ignored where the call became a
+  loop. The loops now ask whether the class keeps the trait's method.
+- After an exit from a chain, `zip` or `enumerate`, the iterator was closed
+  when its last item came out, or at the end of the function, and not after
+  the loop body. A generator with a `with` block showed it.
+- The verifier did not know a generator's `ensures` clause in loops that take
+  items through `__aura_advance` and `__aura_take`.
 
 ## Checking time
 
@@ -54,4 +76,14 @@ about 1.2 s to check for a build, and took 0.25 s before.
   result differed. The generator covers chains, held chains, partial reads,
   tuples, lists, texts, traps and early exits.
 - 39 more were compiled and compared with the interpreter of the old compiler.
+- `generators_held_and_returned`, `generators_handed_on`,
+  `generators_closed_after_the_body` and `iterator_own_methods` are fixtures
+  for the second round. Their output comes from the old compiler too.
+- About 450 random programs with the second round's forms ran in the
+  interpreter: `with` blocks in generators, functions and methods that return
+  a generator, generators in a field, and a second file. 50 were built. No
+  result differed. In a built program cleanup can come earlier than in the
+  interpreter, as before, so there the order of cleanup was not compared.
+- All 117 run-pass programs with generators, iterators, `zip`, `enumerate` or
+  comprehensions were built and gave their expected output.
 - 12 programs with errors in generators give the same errors as before.

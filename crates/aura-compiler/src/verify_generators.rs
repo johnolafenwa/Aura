@@ -13,7 +13,9 @@
 //! move writes from it. Any other write of the local forgets it, and a
 //! merge keeps only what every path agrees on. Inside a loop, a local
 //! that the loop only steps with `next` keeps its generator: `next`
-//! changes the generator's position, never the call that made it.
+//! changes the generator's position, never the call that made it. The
+//! loops the checker writes ask `__aura_advance` whether there is an item
+//! and then take it with `__aura_take`, which counts as a `next`.
 
 use std::collections::BTreeMap;
 
@@ -44,22 +46,46 @@ pub(super) fn shared(states: &[State]) -> BTreeMap<String, Made> {
         .collect()
 }
 
-/// Whether `rvalue` steps the generator in `local` with `next`.
-fn steps(rvalue: &Rvalue, local: &str) -> bool {
-    matches!(
-        rvalue,
-        Rvalue::Call {
-            callee: CallTarget::Member {
+/// How a call moves a generator on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StepCall {
+    /// `next`, whose result is a `Step`.
+    Next,
+    /// `__aura_advance`, whose result says whether there is an item.
+    Advance,
+    /// `__aura_take`, whose result is the item.
+    Take,
+}
+
+/// How `rvalue` steps the generator in `local`, when it does.
+fn step_call(rvalue: &Rvalue, local: &str) -> Option<StepCall> {
+    let Rvalue::Call {
+        callee:
+            CallTarget::Member {
                 field,
                 receiver_place: Some(receiver),
                 dispatch: Some(MethodDispatch::Static { function }),
                 ..
             },
-            ..
-        } if field == "next"
-            && receiver == local
-            && function.contains("for iter.Generator[T].next")
-    )
+        ..
+    } = rvalue
+    else {
+        return None;
+    };
+    if receiver != local {
+        return None;
+    }
+    match field.as_str() {
+        "next" if function.contains("for iter.Generator[T].next") => Some(StepCall::Next),
+        "__aura_advance" if function.starts_with("iter::Generator.") => Some(StepCall::Advance),
+        "__aura_take" if function.starts_with("iter::Generator.") => Some(StepCall::Take),
+        _ => None,
+    }
+}
+
+/// Whether `rvalue` steps the generator in `local`.
+fn steps(rvalue: &Rvalue, local: &str) -> bool {
+    step_call(rvalue, local).is_some()
 }
 
 /// Whether every write of `local` in `blocks` steps it with `next`.
@@ -143,7 +169,7 @@ impl<'a> Exec<'a> {
     }
 
     /// Records the generator `target` holds after `rvalue`, and assumes
-    /// the generator's `ensures` of an item `next` returned in `value`.
+    /// the generator's `ensures` of an item a step returned in `value`.
     pub(super) fn note_generator(
         &mut self,
         state: &mut State,
@@ -172,26 +198,32 @@ impl<'a> Exec<'a> {
                         ..
                     },
                 ..
-            } if steps(rvalue, receiver) => {
-                if let Some(made) = state.generators.get(receiver).cloned() {
-                    self.assume_item(state, &made, value);
+            } => {
+                let call = step_call(rvalue, receiver);
+                if let (Some(call), Some(made)) = (call, state.generators.get(receiver).cloned()) {
+                    self.assume_item(state, &made, call, value);
                 }
             }
             _ => {}
         }
     }
 
-    /// Assumes the `ensures` of the generator `made` of the item a
-    /// `Step.Item` in `step` holds.
-    fn assume_item(&mut self, state: &State, made: &Made, step: &Val) {
-        let Val::Enum(name, tag, payloads) = step else {
-            return;
-        };
-        let Some(index) = self.cx.variant_index(name, "Item") else {
-            return;
-        };
-        let Some(item) = payloads.get(index).and_then(|items| items.first()) else {
-            return;
+    /// Assumes the `ensures` of the generator `made` of the item `step`
+    /// holds: the item itself, or a `Step.Item` around it.
+    fn assume_item(&mut self, state: &State, made: &Made, call: StepCall, step: &Val) {
+        let (item, received) = match (call, step) {
+            (StepCall::Advance, _) => return,
+            (StepCall::Take, item) => (item, None),
+            (StepCall::Next, Val::Enum(name, tag, payloads)) => {
+                let Some(index) = self.cx.variant_index(name, "Item") else {
+                    return;
+                };
+                let Some(item) = payloads.get(index).and_then(|items| items.first()) else {
+                    return;
+                };
+                (item, Some(format!("(= {tag} {index})")))
+            }
+            (StepCall::Next, _) => return,
         };
         let Some(decl) = self.contracted_generator(&made.0) else {
             return;
@@ -203,7 +235,10 @@ impl<'a> Exec<'a> {
         else {
             return;
         };
-        let fact = format!("(=> (= {tag} {index}) {holds})");
+        let fact = match received {
+            Some(received) => format!("(=> {received} {holds})"),
+            None => holds,
+        };
         self.assume(&state.pc.clone(), fact);
     }
 

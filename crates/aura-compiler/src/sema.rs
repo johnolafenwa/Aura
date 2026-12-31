@@ -18286,6 +18286,11 @@ impl<'a> FunctionChecker<'a> {
                         if let Some(method) = class_info.methods.get(field) {
                             if self.is_external_module(&class_info.module_name)
                                 && !method.decl.public
+                                // Only code the compiler writes names these.
+                                && !class_info
+                                    .decl
+                                    .name
+                                    .starts_with(iterator_fast::FRAME_CLASS_PREFIX)
                             {
                                 return Err(Diagnostic::at(
                                     span,

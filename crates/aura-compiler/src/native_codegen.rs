@@ -192,6 +192,8 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
 mod entry_boxes;
 #[path = "native_codegen_entry_forms.rs"]
 mod entry_forms;
+#[path = "native_codegen_generators.rs"]
+mod generators;
 #[path = "native_codegen_index_choices.rs"]
 mod index_choices;
 
@@ -14339,6 +14341,9 @@ impl<'a> FunctionCompiler<'a> {
             return Ok(scalar);
         }
         if let Some(value) = self.compile_sync_access(builtin, args, target)? {
+            return Ok(value);
+        }
+        if let Some(value) = self.compile_generator_access(builtin, args, target)? {
             return Ok(value);
         }
         use aura_runtime::text_encodings::Encoding;
