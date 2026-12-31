@@ -1,0 +1,24 @@
+{
+  "seed": "e2edd04ba75615e4d42ad92890ac09235573a966",
+  "machine_learning": {
+    "tokenizers": ["subword_dropout_sampler", "normalise_and_script_split", "token_offset_alignment", "vocabulary_pruning_and_remap"],
+    "data_loading": ["mask_and_pad_collator", "run_length_mask_decoder", "time_series_windows", "stratified_group_split"],
+    "weight_files": ["delta_checkpoint_apply", "sparse_weight_pruning", "codebook_weight_clustering", "optimizer_state_regrouping"],
+    "batching_and_scheduling": ["deadline_priority_queue", "memory_pressure_preemption", "gang_scheduler_for_gpus", "pipeline_stage_partition"],
+    "model_serving": ["stop_sequence_matcher", "semantic_response_cache", "canary_traffic_splitter", "classifier_cascade"],
+    "cpu_tensor_maths": ["strided_broadcast_and_reduce", "einsum_contraction_order", "power_iteration_svd", "depthwise_separable_filter"],
+    "training_loops": ["random_forest_training", "hidden_markov_baum_welch", "perceptron_sequence_tagger", "gaussian_process_regression"],
+    "vector_search": ["locality_sensitive_hashing", "k_d_tree_search", "multi_vector_late_interaction", "sparse_dot_product_index"],
+    "agent_tools": ["patch_hunk_applier", "shell_command_policy", "tool_result_table_summary", "knowledge_graph_rules"]
+  },
+  "general": {
+    "databases": ["b_tree_index", "log_structured_merge_store", "write_ahead_log_replay", "snapshot_visibility_checker"],
+    "networking": ["dns_message_codec", "longest_prefix_routes", "stream_reassembly", "congestion_window_simulator"],
+    "text": ["config_file_parser", "text_table_layout", "glob_path_matcher", "phonetic_name_matching"],
+    "simulation": ["bank_queue_events", "cloth_springs", "epidemic_on_a_network", "road_traffic_cells"],
+    "language_tools": ["linear_scan_registers", "type_unification", "control_flow_dominators", "regex_to_dfa"],
+    "geometry_and_games": ["convex_hull_and_containment", "sudoku_solver", "chess_move_counter", "polygon_triangulation"],
+    "business": ["stock_allocation", "recurring_calendar", "invoice_matching", "loan_amortisation"],
+    "codecs": ["sliding_window_compressor", "base32_with_checksum", "reed_solomon_blocks", "tagged_field_codec"]
+  }
+}
