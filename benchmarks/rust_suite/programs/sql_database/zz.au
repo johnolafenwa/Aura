@@ -1,0 +1,37 @@
+import pager
+import pages
+import btree
+from btree import Key
+def main():
+    match own pager.open_pager("/tmp/dbx"):
+        case Result.Ok(q):
+            mut p = q
+            root = p.allocate(pages.TABLE_LEAF)
+            mut x = 7
+            for i in range(20000):
+                x = x * 48271 % 2147483647
+                if not btree.contains(p, root, Key.Rowid(x)):
+                    btree.insert(p, root, Key.Rowid(x), pages.table_leaf_cell(x, [1,2,3,4,5,6,7,8]))
+            mut c = btree.first(p, root)
+            mut n = 0
+            mut last = -1
+            while c.page != 0:
+                r = p.pages[c.page].rowid(c.index)
+                if r <= last:
+                    print("bad")
+                last = r
+                n += 1
+                c = btree.advance(p, c)
+            print(n)
+            print(p.page_count())
+            _ = p.commit()
+            x = 7
+            for i in range(20000):
+                x = x * 48271 % 2147483647
+                if not btree.remove(p, root, Key.Rowid(x)):
+                    print("missing")
+            print(btree.first(p, root).page)
+            btree.drop_tree(p, root)
+            print(p.free_count())
+        case Result.Err(_):
+            print("err")

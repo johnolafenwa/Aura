@@ -1,0 +1,266 @@
+# One 4,096-byte tree page, SPEC.md section 9: a header, the offsets of its
+# cells in key order, and the cells, written downward from the end.
+import codec
+
+public PAGE_SIZE: int64 = 4096
+public HEADER: int64 = 12
+
+public TABLE_INTERIOR: int64 = 1
+public TABLE_LEAF: int64 = 2
+public INDEX_INTERIOR: int64 = 3
+public INDEX_LEAF: int64 = 4
+public FREE: int64 = 5
+
+
+public class Page:
+    """The bytes of a page and the reads and writes of its layout."""
+    public data: list[uint8]
+
+    public def blank() -> Page:
+        return Page(data=[0] * 4096)
+
+    public def format(mut self, kind: int64):
+        """Makes this an empty page of `kind`, every other byte zero."""
+        requires 1 <= kind and kind <= 5
+        for i in range(PAGE_SIZE):
+            self.data[i] = 0
+        self.data[0] = kind as uint8
+        codec.put_u16(self.data, 4, PAGE_SIZE)
+
+    public def kind(self) -> int64:
+        ensures 0 <= result and result <= 255
+        return self.data[0] as int64
+
+    public def is_leaf(self) -> bool:
+        return self.data[0] == 2 or self.data[0] == 4
+
+    public def is_table(self) -> bool:
+        return self.data[0] <= 2
+
+    public def count(self) -> int64:
+        """How many cells the page holds."""
+        ensures 0 <= result and result <= 65535
+        return codec.get_u16(self.data, 2)
+
+    def cell_area(self) -> int64:
+        ensures 0 <= result and result <= 65535
+        return codec.get_u16(self.data, 4)
+
+    def dead_bytes(self) -> int64:
+        ensures 0 <= result and result <= 65535
+        return codec.get_u16(self.data, 6)
+
+    public def link(self) -> int64:
+        """The next leaf, the rightmost child, or the next free page."""
+        ensures 0 <= result and result <= 4294967295
+        return codec.get_u32(self.data, 8)
+
+    public def set_link(mut self, page: int64):
+        codec.put_u32(self.data, 8, page)
+
+    public def offset(self, index: int64) -> int64:
+        """Where a cell starts."""
+        ensures 0 <= result and result <= 65535
+        return codec.get_u16(self.data, HEADER + 2 * index)
+
+    public def cell_size(self, index: int64) -> int64:
+        """The bytes of a cell, without its offset."""
+        ensures 0 < result
+        at = self.offset(index)
+        kind = self.kind()
+        if kind == TABLE_INTERIOR:
+            return 12
+        if kind == TABLE_LEAF:
+            return 10 + codec.get_u16(self.data, at + 8)
+        if kind == INDEX_LEAF:
+            return 2 + codec.get_u16(self.data, at)
+        return 6 + codec.get_u16(self.data, at + 4)
+
+    public def cell(self, index: int64) -> list[uint8]:
+        at = self.offset(index)
+        return self.data[at : at + self.cell_size(index)]
+
+    public def rowid(self, index: int64) -> int64:
+        """The key of a table cell."""
+        return codec.get_i64(self.data, self.offset(index))
+
+    public def key_bounds(self, index: int64) -> (int64, int64):
+        """Where the key of an index cell starts and ends."""
+        ensures result[0] <= result[1]
+        mut at = self.offset(index)
+        if self.kind() == INDEX_INTERIOR:
+            at += 4
+        return (at + 2, at + 2 + codec.get_u16(self.data, at))
+
+    public def row_bounds(self, index: int64) -> (int64, int64):
+        """Where the row of a table leaf cell starts and ends."""
+        ensures result[0] <= result[1]
+        at = self.offset(index) + 10
+        return (at, at + codec.get_u16(self.data, at - 2))
+
+    public def child(self, index: int64) -> int64:
+        """The child page of an interior cell, or of the rightmost link."""
+        ensures 0 <= result and result <= 4294967295
+        if index == self.count():
+            return self.link()
+        at = self.offset(index)
+        if self.kind() == TABLE_INTERIOR:
+            return codec.get_u32(self.data, at + 8)
+        return codec.get_u32(self.data, at)
+
+    public def set_child(mut self, index: int64, page: int64):
+        if index == self.count():
+            self.set_link(page)
+            return
+        mut at = self.offset(index)
+        if self.kind() == TABLE_INTERIOR:
+            at += 8
+        codec.put_u32(self.data, at, page)
+
+    public def find_rowid(self, rowid: int64) -> int64:
+        """The first table cell whose key is at least `rowid`."""
+        ensures 0 <= result and result <= 65535
+        mut low = 0
+        mut high = self.count()
+        while low < high:
+            invariant 0 <= low and low <= high and high <= 65535
+            decreases high - low
+            middle = (low + high) // 2
+            if self.rowid(middle) < rowid:
+                low = middle + 1
+            else:
+                high = middle
+        return low
+
+    public def find_key(self, key: list[uint8]) -> int64:
+        """The first index cell whose key is at least `key`."""
+        ensures 0 <= result and result <= 65535
+        mut low = 0
+        mut high = self.count()
+        while low < high:
+            invariant 0 <= low and low <= high and high <= 65535
+            decreases high - low
+            middle = (low + high) // 2
+            start, end = self.key_bounds(middle)
+            if codec.compare_bytes(self.data, start, end, key) < 0:
+                low = middle + 1
+            else:
+                high = middle
+        return low
+
+    public def make_room(mut self, size: int64) -> bool:
+        """Whether a cell of `size` bytes fits, after compacting if that helps."""
+        needed = HEADER + 2 * (self.count() + 1) + size
+        if needed <= self.cell_area():
+            return true
+        if needed <= self.cell_area() + self.dead_bytes():
+            cells = self.cells()
+            self.fill(cells, 0, len(cells))
+            return true
+        return false
+
+    public def cells(self) -> list[list[uint8]]:
+        """Every cell, in key order."""
+        mut cells = list[list[uint8]].with_capacity(self.count() + 1)
+        for i in range(self.count()):
+            cells.append(self.cell(i))
+        return cells
+
+    public def fill(mut self, cells: list[list[uint8]], first: int64, end: int64):
+        """Rewrites the page with `cells[first:end]`, the first one highest."""
+        kind = self.kind()
+        link = self.link()
+        if 1 <= kind and kind <= 5:
+            self.format(kind)
+        self.set_link(link)
+        for i in range(first, end):
+            self.place(i - first, cells[i])
+
+    public def place(mut self, index: int64, cell: list[uint8]):
+        """Adds a cell that fits, before the cell at `index`."""
+        count = self.count()
+        at = self.cell_area() - len(cell)
+        mut position = count
+        while position > index:
+            decreases position - index
+            from_at = HEADER + 2 * position
+            low = self.data[from_at - 2]
+            high = self.data[from_at - 1]
+            self.data[from_at] = low
+            self.data[from_at + 1] = high
+            position -= 1
+        for i in range(len(cell)):
+            self.data[at + i] = cell[i]
+        self.set_header(HEADER + 2 * index, at)
+        self.set_header(2, count + 1)
+        self.set_header(4, at)
+
+    def set_header(mut self, at: int64, value: int64):
+        """Writes a 16-bit field."""
+        codec.put_u16(self.data, at, min(max(value, 0), 65535))
+
+    public def remove(mut self, index: int64):
+        """Drops a cell. Its bytes stay dead until the page is compacted."""
+        count = self.count()
+        size = self.cell_size(index)
+        for i in range(index, count - 1):
+            to_at = HEADER + 2 * i
+            low = self.data[to_at + 2]
+            high = self.data[to_at + 3]
+            self.data[to_at] = low
+            self.data[to_at + 1] = high
+        self.set_header(2, count - 1)
+        if count == 1:
+            self.set_header(4, PAGE_SIZE)
+            self.set_header(6, 0)
+        else:
+            dead = self.dead_bytes() + size
+            self.set_header(6, dead)
+
+    public def overwrite_row(mut self, index: int64, row: list[uint8]):
+        """Replaces a row with one of the same length."""
+        start, _ = self.row_bounds(index)
+        for i in range(len(row)):
+            self.data[start + i] = row[i]
+
+
+# Cells, in the layouts of SPEC.md section 9.
+
+
+public def table_leaf_cell(rowid: int64, row: list[uint8]) -> list[uint8]:
+    mut cell = list[uint8].with_capacity(10 + len(row))
+    codec.append_i64(cell, rowid)
+    codec.append_u16(cell, min(len(row), 65535))
+    cell.extend(row.copy())
+    return cell
+
+
+public def index_leaf_cell(key: list[uint8]) -> list[uint8]:
+    mut cell = list[uint8].with_capacity(2 + len(key))
+    codec.append_u16(cell, min(len(key), 65535))
+    cell.extend(key.copy())
+    return cell
+
+
+public def separator_cell(cell: list[uint8], kind: int64, child: int64) -> list[uint8]:
+    """The interior cell that leads to `child`, with the key of `cell`, which
+    comes from a page of `kind`."""
+    mut made: list[uint8] = []
+    if kind == TABLE_LEAF or kind == TABLE_INTERIOR:
+        made.extend(cell[0:8])
+        codec.append_u32(made, child)
+        return made
+    codec.append_u32(made, child)
+    if kind == INDEX_LEAF:
+        made.extend(cell.copy())
+    else:
+        made.extend(cell[4:])
+    return made
+
+
+public def cell_child(cell: list[uint8], kind: int64) -> int64:
+    """The child page of an interior cell taken from a page of `kind`."""
+    ensures 0 <= result and result <= 4294967295
+    if kind == TABLE_INTERIOR:
+        return codec.get_u32(cell, 8)
+    return codec.get_u32(cell, 0)

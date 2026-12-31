@@ -1,0 +1,118 @@
+# Checked 64-bit arithmetic on integers and on hundredths, SPEC.md section 2.
+#
+# Each step is computed in 128 bits, where it cannot overflow, and then fitted
+# back into 64 bits.
+from faults import Fault
+
+public HUNDRED: int64 = 100
+public LARGEST: int64 = 9223372036854775807
+public SMALLEST: int64 = -9223372036854775808
+
+
+public def fit(value: int128) -> Result[int64, Fault]:
+    """`value` as 64 bits, or `Overflow`."""
+    ensures match result:
+        case Result.Ok(small): (small as int128) == value
+        case Result.Err(_): true
+    if value > (LARGEST as int128) or value < (SMALLEST as int128):
+        return Result.Err(Fault.Overflow)
+    return Result.Ok(value as int64)
+
+
+public def add(left: int64, right: int64) -> Result[int64, Fault]:
+    return fit((left as int128) + (right as int128))
+
+
+public def subtract(left: int64, right: int64) -> Result[int64, Fault]:
+    return fit((left as int128) - (right as int128))
+
+
+public def multiply(left: int64, right: int64) -> Result[int64, Fault]:
+    return fit((left as int128) * (right as int128))
+
+
+public def negate(value: int64) -> Result[int64, Fault]:
+    return fit(-(value as int128))
+
+
+public def magnitude(value: int64) -> Result[int64, Fault]:
+    """The absolute value, or `Overflow` for the smallest integer."""
+    if value < 0:
+        return negate(value)
+    return Result.Ok(value)
+
+
+public def truncated_quotient(left: int64, right: int64) -> Result[int64, Fault]:
+    """`left / right` cut toward zero."""
+    requires right != 0
+    if left == SMALLEST and right == -1:
+        return Result.Err(Fault.Overflow)
+    quotient = left // right
+    if left % right != 0 and (left < 0) != (right < 0):
+        return Result.Ok(quotient + 1)
+    return Result.Ok(quotient)
+
+
+public def truncated_remainder(left: int64, right: int64) -> int64:
+    """The remainder of `truncated_quotient`, with the sign of `left`."""
+    requires right != 0
+    ensures left < 0 or result >= 0
+    ensures left > 0 or result <= 0
+    if right == -1:
+        return 0
+    rest = left % right
+    if rest != 0 and (left < 0) != (right < 0):
+        return rest - right
+    return rest
+
+
+public def rounded_quotient(left: int64, right: int64) -> Result[int64, Fault]:
+    """`left / right` rounded to nearest, halves away from zero."""
+    requires right != 0
+    whole = try truncated_quotient(left, right)
+    rest = truncated_remainder(left, right) as int128
+    mut twice = rest * 2
+    if twice < 0:
+        twice = -twice
+    mut size = right as int128
+    if size < 0:
+        size = -size
+    if twice < size:
+        return Result.Ok(whole)
+    if (left < 0) != (right < 0):
+        return subtract(whole, 1)
+    return add(whole, 1)
+
+
+public def to_hundredths(value: int64) -> Result[int64, Fault]:
+    return multiply(value, HUNDRED)
+
+
+public def multiply_hundredths(left: int64, right: int64) -> Result[int64, Fault]:
+    return rounded_quotient(try multiply(left, right), HUNDRED)
+
+
+public def divide_hundredths(left: int64, right: int64) -> Result[int64, Fault]:
+    """The quotient of two counts of hundredths, in hundredths."""
+    requires right != 0
+    return rounded_quotient(try multiply(left, HUNDRED), right)
+
+
+public def compare_mixed(whole: int64, hundredths: int64) -> int64:
+    """The order of an integer and a decimal: -1, 0 or 1."""
+    ensures -1 <= result and result <= 1
+    scaled = (whole as int128) * 100
+    other = hundredths as int128
+    if scaled < other:
+        return -1
+    if scaled > other:
+        return 1
+    return 0
+
+
+public def decimal_text(hundredths: int64) -> str:
+    """`-12.05` for -1205."""
+    if hundredths < 0:
+        whole = -(hundredths as int128)
+        return f"-{whole // 100}.{whole % 100:02}"
+    return f"{hundredths // 100}.{hundredths % 100:02}"

@@ -1,0 +1,257 @@
+# B+trees over the pager's pages, SPEC.md section 9. A table's tree maps a
+# rowid to a row. An index's tree is a set of byte keys that end in a rowid.
+import codec
+import pages
+from pager import Pager
+from pages import Page
+
+
+public enum Key:
+    """What a tree is searched by."""
+    Rowid(rowid: int64)
+    Bytes(bytes: list[uint8])
+
+
+copy class Step:
+    """One page on the way down from the root."""
+    page: int64
+    slot: int64
+    # Whether no page follows this one at its level.
+    last: bool
+
+
+public copy class Cursor:
+    """A cell of a leaf. `page` is 0 past the end."""
+    public page: int64
+    public index: int64
+
+
+def position(page: Page, key: Key) -> int64:
+    """The first cell whose key is at least `key`."""
+    ensures 0 <= result and result <= 65535
+    match key:
+        case Key.Rowid(rowid):
+            return page.find_rowid(rowid)
+        case Key.Bytes(bytes):
+            return page.find_key(bytes)
+
+
+def cell_equals(page: Page, index: int64, key: Key) -> bool:
+    """Whether the leaf cell at `index` has exactly this key."""
+    if index >= page.count():
+        return false
+    match key:
+        case Key.Rowid(rowid):
+            return page.rowid(index) == rowid
+        case Key.Bytes(bytes):
+            start, end = page.key_bounds(index)
+            return codec.compare_bytes(page.data, start, end, bytes) == 0
+
+
+def descend(pager: Pager, root: int64, key: Key) -> list[Step]:
+    """The path from the root to the leaf where `key` belongs."""
+    mut path: list[Step] = []
+    mut number = root
+    mut last = true
+    while true:
+        view page = pager.pages[number]
+        slot = position(page, key)
+        path.append(Step(page=number, slot=slot, last=last))
+        if page.is_leaf():
+            return path
+        last = last and slot == page.count()
+        number = page.child(slot)
+
+
+# Reads.
+
+
+public def seek(pager: Pager, root: int64, key: Key) -> Cursor:
+    """The first cell whose key is at least `key`."""
+    mut number = root
+    while true:
+        view page = pager.pages[number]
+        slot = position(page, key)
+        if page.is_leaf():
+            return settle(pager, number, slot)
+        number = page.child(slot)
+
+
+public def first(pager: Pager, root: int64) -> Cursor:
+    """The first cell of the tree."""
+    mut number = root
+    while not pager.pages[number].is_leaf():
+        number = pager.pages[number].child(0)
+    return settle(pager, number, 0)
+
+
+def settle(pager: Pager, start: int64, slot: int64) -> Cursor:
+    """Moves on to the next leaf while the slot is past the end of its page."""
+    mut number = start
+    mut index = slot
+    while number != 0 and index >= pager.pages[number].count():
+        number = pager.pages[number].link()
+        index = 0
+    return Cursor(page=number, index=index)
+
+
+public def advance(pager: Pager, cursor: Cursor) -> Cursor:
+    """The cell after `cursor`."""
+    return settle(pager, cursor.page, cursor.index + 1)
+
+
+public def contains(pager: Pager, root: int64, key: Key) -> bool:
+    cursor = seek(pager, root, key)
+    if cursor.page == 0:
+        return false
+    return cell_equals(pager.pages[cursor.page], cursor.index, key)
+
+
+public def largest_rowid(pager: Pager, root: int64) -> int64 | None:
+    """The last rowid of a table's tree. Leaves emptied by deletes stay in the
+    tree, so the last leaf may hold nothing."""
+    mut number = root
+    while not pager.pages[number].is_leaf():
+        view page = pager.pages[number]
+        number = page.link()
+    view page = pager.pages[number]
+    count = page.count()
+    if count > 0:
+        return page.rowid(count - 1)
+    mut best: int64 | None = None
+    mut cursor = first(pager, root)
+    while cursor.page != 0:
+        best = pager.pages[cursor.page].rowid(cursor.index)
+        cursor = advance(pager, cursor)
+    return best
+
+
+# Changes.
+
+
+public def insert(pager: mut Pager, root: int64, key: Key, cell: own list[uint8]):
+    """Adds a leaf cell. The key must not be in the tree."""
+    path = descend(pager, root, key)
+    add_cell(pager, path, len(path) - 1, cell)
+
+
+def add_cell(pager: mut Pager, path: list[Step], level: int64, cell: own list[uint8]):
+    """Puts a cell into the page at `level` of the path, splitting pages up to
+    the root as needed."""
+    step = path[level]
+    pager.touch(step.page)
+    size = len(cell)
+    if pager.pages[step.page].make_room(size):
+        pager.pages[step.page].place(step.slot, cell)
+        return
+    separator, right = split(pager, step, cell)
+    if level == 0:
+        grow_root(pager, step.page, separator, right)
+        return
+    parent = path[level - 1]
+    pager.touch(parent.page)
+    pager.pages[parent.page].set_child(parent.slot, right)
+    add_cell(pager, path, level - 1, separator)
+
+
+def split_point(cells: list[list[uint8]], appended: bool) -> int64:
+    """How many cells stay in the left page."""
+    ensures 1 <= result and result <= max(len(cells) - 1, 1)
+    if appended:
+        return max(len(cells) - 1, 1)
+    mut total = 0
+    for cell in cells:
+        total += len(cell) + 2
+    mut kept = 0
+    mut size = 0
+    while kept < len(cells) - 1 and (kept == 0 or 2 * size < total):
+        invariant 0 <= kept and kept <= len(cells)
+        invariant kept == 0 or kept <= len(cells) - 1
+        decreases len(cells) - kept
+        size += len(cells[kept]) + 2
+        kept += 1
+    return max(kept, 1)
+
+
+def split(pager: mut Pager, step: Step, cell: own list[uint8]) -> (list[uint8], int64):
+    """Splits a full page around a new cell. Returns the parent's cell for the
+    left part and the number of the right page."""
+    mut cells = pager.pages[step.page].cells()
+    appended = step.last and step.slot == len(cells)
+    cells.insert(step.slot, cell)
+    kind = pager.pages[step.page].kind()
+    link = pager.pages[step.page].link()
+    mut kept = split_point(cells, appended)
+    right = pager.allocate(min(max(kind, 1), 5))
+    leaf = kind == pages.TABLE_LEAF or kind == pages.INDEX_LEAF
+    if not leaf and kept == 1 and len(cells) > 2:
+        kept = 2
+    pager.pages[right].fill(cells, kept, len(cells))
+    pager.pages[right].set_link(link)
+    separator = pages.separator_cell(cells[kept - 1], kind, step.page)
+    if leaf:
+        pager.pages[step.page].fill(cells, 0, kept)
+        pager.pages[step.page].set_link(right)
+    else:
+        # The last cell of the left part moves up, and its child stays.
+        child = pages.cell_child(cells[kept - 1], kind)
+        pager.pages[step.page].fill(cells, 0, kept - 1)
+        pager.pages[step.page].set_link(child)
+    return (separator, right)
+
+
+def grow_root(pager: mut Pager, root: int64, separator: list[uint8], right: int64):
+    """Moves the root's left part to a new page, and makes the root its parent."""
+    kind = pager.pages[root].kind()
+    left = pager.allocate(min(max(kind, 1), 5))
+    copy = pager.pages[root].data.copy()
+    pager.pages[left].data = copy
+    mut above = pages.INDEX_INTERIOR
+    if kind <= 2:
+        above = pages.TABLE_INTERIOR
+    # The separator still names the root as its child.
+    mut cell = separator.copy()
+    if above == pages.TABLE_INTERIOR:
+        codec.put_u32(cell, 8, left)
+    else:
+        codec.put_u32(cell, 0, left)
+    pager.pages[root].format(above)
+    pager.pages[root].set_link(right)
+    pager.pages[root].place(0, cell)
+
+
+public def remove(pager: mut Pager, root: int64, key: Key) -> bool:
+    """Removes a cell. False when the key is not there."""
+    path = descend(pager, root, key)
+    step = path[-1]
+    if not cell_equals(pager.pages[step.page], step.slot, key):
+        return false
+    pager.touch(step.page)
+    pager.pages[step.page].remove(step.slot)
+    return true
+
+
+public def replace_row(pager: mut Pager, root: int64, rowid: int64, row: list[uint8]):
+    """Changes the row stored under a rowid."""
+    key = Key.Rowid(rowid)
+    path = descend(pager, root, key)
+    step = path[-1]
+    start, end = pager.pages[step.page].row_bounds(step.slot)
+    if end - start == len(row):
+        pager.touch(step.page)
+        pager.pages[step.page].overwrite_row(step.slot, row)
+        return
+    _ = remove(pager, root, key)
+    insert(pager, root, key, pages.table_leaf_cell(rowid, row))
+
+
+public def drop_tree(pager: mut Pager, root: int64):
+    """Frees every page of a tree, children first."""
+    if not pager.pages[root].is_leaf():
+        # Named first: with the call inside `range(...)`, 0.19.0 passes
+        # `aura check` and then refuses the mutation below as invalid MIR.
+        count = pager.pages[root].count()
+        for index in range(count + 1):
+            child = pager.pages[root].child(index)
+            drop_tree(pager, child)
+    pager.release(root)

@@ -1,0 +1,279 @@
+# Rows, index keys and the log's checksum as bytes, SPEC.md section 9.
+from faults import Fault
+from values import Value, ColumnType
+
+public ROW_LIMIT: int64 = 1024
+public KEY_LIMIT: int64 = 512
+
+TAG_NULL: uint8 = 0
+TAG_NUMBER: uint8 = 1
+TAG_TEXT: uint8 = 2
+SIGN: uint64 = 0x8000000000000000
+
+
+def crc_table() -> list[uint32]:
+    ensures len(result) == 256
+    mut table: list[uint32] = []
+    for byte in range(256):
+        invariant len(table) == byte
+        mut value = byte as uint32
+        for _ in range(8):
+            if value & 1 == 1:
+                value = (value >> 1) ^ 0xEDB88320
+            else:
+                value = value >> 1
+        table.append(value)
+    return table
+
+
+CRC_TABLE: list[uint32] = crc_table()
+
+
+public def crc32(data: Span[uint8], seed: uint32) -> uint32:
+    """The CRC-32 of `data`, continued from `seed`, which is 0 at the start."""
+    mut state = seed ^ 0xFFFFFFFF
+    for byte in data:
+        state = (state >> 8) ^ CRC_TABLE[((state ^ (byte as uint32)) & 0xFF) as int64]
+    return state ^ 0xFFFFFFFF
+
+
+# Fixed-width integers.
+
+
+public def put_u16(data: mut list[uint8], at: int64, value: int64):
+    requires 0 <= value and value <= 65535
+    ensures len(data) == len(old(data))
+    data[at] = (value & 0xFF) as uint8
+    data[at + 1] = (value >> 8) as uint8
+
+
+public def get_u16(data: Span[uint8], at: int64) -> int64:
+    ensures 0 <= result and result <= 65535
+    return (data[at] as int64) + (data[at + 1] as int64) * 256
+
+
+public def get_u32(data: Span[uint8], at: int64) -> int64:
+    ensures 0 <= result and result <= 4294967295
+    return (
+        (data[at] as int64)
+        + (data[at + 1] as int64) * 256
+        + (data[at + 2] as int64) * 65536
+        + (data[at + 3] as int64) * 16777216
+    )
+
+
+public def put_u32(data: mut list[uint8], at: int64, value: int64):
+    ensures len(data) == len(old(data))
+    data[at] = (value & 0xFF) as uint8
+    data[at + 1] = ((value >> 8) & 0xFF) as uint8
+    data[at + 2] = ((value >> 16) & 0xFF) as uint8
+    data[at + 3] = ((value >> 24) & 0xFF) as uint8
+
+
+public def append_u16(data: mut list[uint8], value: int64):
+    requires 0 <= value and value <= 65535
+    ensures len(data) == len(old(data)) + 2
+    data.append((value & 0xFF) as uint8)
+    data.append((value >> 8) as uint8)
+
+
+public def append_u32(data: mut list[uint8], value: int64):
+    ensures len(data) == len(old(data)) + 4
+    data.append((value & 0xFF) as uint8)
+    data.append(((value >> 8) & 0xFF) as uint8)
+    data.append(((value >> 16) & 0xFF) as uint8)
+    data.append(((value >> 24) & 0xFF) as uint8)
+
+
+public def append_i64(data: mut list[uint8], value: int64):
+    ensures len(data) == len(old(data)) + 8
+    mut rest = value
+    for _ in range(8):
+        data.append((rest & 0xFF) as uint8)
+        rest = rest >> 8
+
+
+public def get_i64(data: Span[uint8], at: int64) -> int64:
+    low = get_u32(data, at)
+    high = get_u32(data, at + 4)
+    return low | high.wrapping_shl(32)
+
+
+# Rows.
+
+
+def append_varint(data: mut list[uint8], value: uint64):
+    mut rest = value
+    while rest >= 128:
+        data.append(((rest & 127) | 128) as uint8)
+        rest = rest >> 7
+    data.append(rest as uint8)
+
+
+def append_number(data: mut list[uint8], value: int64):
+    zigzag = value.wrapping_shl(1) ^ (value >> 63)
+    data.append(TAG_NUMBER)
+    append_varint(data, zigzag_bits(zigzag))
+
+
+def zigzag_bits(value: int64) -> uint64:
+    """The two's complement bits of a signed integer."""
+    if value >= 0:
+        return value as uint64
+    return ((value + 1 + 9223372036854775807) as uint64) | SIGN
+
+
+def signed_bits(value: uint64) -> int64:
+    """The signed integer with these two's complement bits."""
+    if value < SIGN:
+        return value as int64
+    return ((value - SIGN) as int64) - 9223372036854775807 - 1
+
+
+public def encode_row(row: list[Value], rowid_column: int64) -> Result[list[uint8], Fault]:
+    """The stored form of a row. The rowid column is stored as NULL."""
+    ensures match result:
+        case Result.Ok(bytes): len(bytes) <= ROW_LIMIT
+        case Result.Err(_): true
+    mut data: list[uint8] = []
+    for i in range(len(row)):
+        if i == rowid_column:
+            data.append(TAG_NULL)
+            continue
+        match row[i]:
+            case Value.Null:
+                data.append(TAG_NULL)
+            case Value.Int(number) | Value.Dec(number):
+                append_number(data, number)
+            case Value.Text(text):
+                data.append(TAG_TEXT)
+                append_varint(data, text.byte_len() as uint64)
+                data.extend(text.to_bytes())
+    if len(data) > ROW_LIMIT:
+        return Result.Err(Fault.TooLarge)
+    return Result.Ok(data)
+
+
+def read_varint(data: list[uint8], start: int64) -> (uint64, int64):
+    """The value at `start` and the position after it."""
+    mut value: uint64 = 0
+    mut shift: uint64 = 0
+    mut at = start
+    while true:
+        byte = data[at]
+        at += 1
+        value = value | ((byte & 127) as uint64).wrapping_shl(shift & 63)
+        if byte < 128:
+            return (value, at)
+        shift += 7
+
+
+public def decode_row(
+    data: list[uint8],
+    start: int64,
+    kinds: list[ColumnType],
+    needed: list[bool],
+    row: mut list[Value],
+    first: int64,
+) -> Result[None, Fault]:
+    """Reads the needed columns of a stored row into `row` from slot `first`."""
+    requires len(needed) == len(kinds)
+    ensures len(row) == len(old(row))
+    mut at = start
+    width = len(row)
+    for i in range(len(kinds)):
+        invariant len(row) == width
+        tag = data[at]
+        at += 1
+        if tag == TAG_NULL:
+            row[first + i] = Value.Null
+        elif tag == TAG_NUMBER:
+            bits, next = read_varint(data, at)
+            at = next
+            if needed[i]:
+                number = signed_bits(bits >> 1) ^ -signed_bits(bits & 1)
+                match kinds[i]:
+                    case ColumnType.Decimal:
+                        row[first + i] = Value.Dec(number)
+                    case _:
+                        row[first + i] = Value.Int(number)
+        else:
+            size, next = read_varint(data, at)
+            end = next + (size as int64)
+            if needed[i]:
+                match own str.from_bytes(data[next:end]):
+                    case Result.Ok(text):
+                        row[first + i] = Value.Text(text)
+                    case Result.Err(_):
+                        return Result.Err(Fault.Corrupt)
+            at = end
+    return Result.Ok(None)
+
+
+# Index keys, which compare as bytes.
+
+
+def append_ordered(data: mut list[uint8], value: int64):
+    ensures len(data) == len(old(data)) + 8
+    append_flipped(data, zigzag_bits(value) ^ SIGN)
+
+
+def append_flipped(data: mut list[uint8], value: uint64):
+    ensures len(data) == len(old(data)) + 8
+    data.append((value >> 56) as uint8)
+    data.append(((value >> 48) & 0xFF) as uint8)
+    data.append(((value >> 40) & 0xFF) as uint8)
+    data.append(((value >> 32) & 0xFF) as uint8)
+    data.append(((value >> 24) & 0xFF) as uint8)
+    data.append(((value >> 16) & 0xFF) as uint8)
+    data.append(((value >> 8) & 0xFF) as uint8)
+    data.append((value & 0xFF) as uint8)
+
+
+public def append_key_value(data: mut list[uint8], value: Value):
+    """Adds one column of an index key."""
+    match value:
+        case Value.Null:
+            data.append(TAG_NULL)
+        case Value.Int(number) | Value.Dec(number):
+            data.append(TAG_NUMBER)
+            append_ordered(data, number)
+        case Value.Text(text):
+            data.append(TAG_TEXT)
+            for byte in text.to_bytes():
+                data.append(byte)
+                if byte == 0:
+                    data.append(255)
+            data.append(0)
+            data.append(0)
+
+
+public def append_key_rowid(data: mut list[uint8], rowid: int64):
+    ensures len(data) == len(old(data)) + 8
+    append_ordered(data, rowid)
+
+
+public def key_rowid(data: list[uint8], end: int64) -> int64:
+    """The rowid in the last eight bytes before `end`."""
+    mut value: uint64 = 0
+    for i in range(end - 8, end):
+        value = value.wrapping_shl(8) | (data[i] as uint64)
+    return signed_bits(value ^ SIGN)
+
+
+public def compare_bytes(left: list[uint8], left_start: int64, left_end: int64, right: list[uint8]) -> int64:
+    """The order of `left[left_start:left_end]` and `right`: -1, 0 or 1."""
+    ensures -1 <= result and result <= 1
+    size = left_end - left_start
+    for i in range(min(size, len(right))):
+        a = left[left_start + i]
+        b = right[i]
+        if a != b:
+            if a < b:
+                return -1
+            return 1
+    if size < len(right):
+        return -1
+    if size > len(right):
+        return 1
+    return 0

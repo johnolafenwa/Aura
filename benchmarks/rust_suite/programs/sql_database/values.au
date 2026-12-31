@@ -1,0 +1,223 @@
+# The values a column or an expression can hold, SPEC.md section 2.
+import numbers64
+from faults import Fault
+
+
+public enum Value:
+    Null
+    Int(value: int64)
+    Dec(hundredths: int64)
+    Text(text: str)
+
+
+public enum ColumnType:
+    Integer
+    Decimal
+    Text
+
+
+public enum Truth:
+    """The three values of a condition."""
+    Yes
+    No
+    Unknown
+
+
+public def flag(value: bool) -> Value:
+    if value:
+        return Value.Int(1)
+    return Value.Int(0)
+
+
+public def of_truth(value: Truth) -> Value:
+    match value:
+        case Truth.Yes:
+            return Value.Int(1)
+        case Truth.No:
+            return Value.Int(0)
+        case Truth.Unknown:
+            return Value.Null
+
+
+public def truth(value: Value) -> Result[Truth, Fault]:
+    """What a value means as a condition."""
+    match value:
+        case Value.Null:
+            return Result.Ok(Truth.Unknown)
+        case Value.Int(number):
+            if number == 0:
+                return Result.Ok(Truth.No)
+            return Result.Ok(Truth.Yes)
+        case Value.Dec(number):
+            if number == 0:
+                return Result.Ok(Truth.No)
+            return Result.Ok(Truth.Yes)
+        case Value.Text(_):
+            return Result.Err(Fault.Type)
+
+
+public def is_null(value: Value) -> bool:
+    match value:
+        case Value.Null:
+            return true
+        case _:
+            return false
+
+
+public def rank(value: Value) -> int64:
+    """NULL sorts before numbers, and numbers before text."""
+    ensures 0 <= result and result <= 2
+    match value:
+        case Value.Null:
+            return 0
+        case Value.Int(_) | Value.Dec(_):
+            return 1
+        case Value.Text(_):
+            return 2
+
+
+def compare_integers(left: int64, right: int64) -> int64:
+    ensures -1 <= result and result <= 1
+    ensures (result == 0) == (left == right)
+    if left < right:
+        return -1
+    if left > right:
+        return 1
+    return 0
+
+
+public def compare(left: Value, right: Value) -> int64:
+    """The total order of all values: -1, 0 or 1. NULL equals NULL here."""
+    ensures -1 <= result and result <= 1
+    match left:
+        case Value.Int(a):
+            match right:
+                case Value.Int(b):
+                    return compare_integers(a, b)
+                case Value.Dec(b):
+                    return numbers64.compare_mixed(a, b)
+                case _:
+                    return compare_integers(1, rank(right))
+        case Value.Dec(a):
+            match right:
+                case Value.Dec(b):
+                    return compare_integers(a, b)
+                case Value.Int(b):
+                    return 0 - numbers64.compare_mixed(b, a)
+                case _:
+                    return compare_integers(1, rank(right))
+        case Value.Text(a):
+            match right:
+                case Value.Text(b):
+                    if a < b:
+                        return -1
+                    if a == b:
+                        return 0
+                    return 1
+                case _:
+                    return 1
+        case Value.Null:
+            return compare_integers(0, rank(right))
+
+
+public def printed(value: Value) -> str:
+    """The form that a script prints and `CAST(... AS TEXT)` gives."""
+    match value:
+        case Value.Null:
+            return "NULL"
+        case Value.Int(number):
+            return number.to_string()
+        case Value.Dec(number):
+            return numbers64.decimal_text(number)
+        case Value.Text(text):
+            return text.clone()
+
+
+public def store_as(value: own Value, kind: ColumnType) -> Result[Value, Fault]:
+    """`value` converted for a column, SPEC.md section 6."""
+    match own value:
+        case Value.Null:
+            return Result.Ok(Value.Null)
+        case Value.Int(number):
+            match kind:
+                case ColumnType.Integer:
+                    return Result.Ok(Value.Int(number))
+                case ColumnType.Decimal:
+                    return Result.Ok(Value.Dec(try numbers64.to_hundredths(number)))
+                case ColumnType.Text:
+                    return Result.Err(Fault.Type)
+        case Value.Dec(number):
+            match kind:
+                case ColumnType.Decimal:
+                    return Result.Ok(Value.Dec(number))
+                case ColumnType.Integer:
+                    if number % 100 != 0:
+                        return Result.Err(Fault.Type)
+                    return Result.Ok(Value.Int(number // 100))
+                case ColumnType.Text:
+                    return Result.Err(Fault.Type)
+        case Value.Text(text):
+            match kind:
+                case ColumnType.Text:
+                    return Result.Ok(Value.Text(text))
+                case _:
+                    return Result.Err(Fault.Type)
+
+
+def is_digit(byte: uint8) -> bool:
+    return byte >= 48 and byte <= 57
+
+
+public def parse_number(text: str, kind: ColumnType) -> Result[Value, Fault]:
+    """Text to a number for `CAST`: an optional `-`, digits, and for a decimal
+    a point with one or two digits."""
+    data = text.to_bytes()
+    mut at = 0
+    negative = len(data) > 0 and data[0] == 45
+    if negative:
+        at = 1
+    mut whole: int128 = 0
+    first = at
+    while at < len(data) and is_digit(data[at]):
+        invariant 0 <= at
+        decreases len(data) - at
+        whole = whole * 10 + (data[at] as int128) - 48
+        if whole > 100000000000000000000:
+            return Result.Err(Fault.Overflow)
+        at += 1
+    if at == first:
+        return Result.Err(Fault.Type)
+    mut places = 0
+    mut fraction: int128 = 0
+    match kind:
+        case ColumnType.Decimal:
+            if at < len(data) and data[at] == 46:
+                at += 1
+                while at < len(data) and is_digit(data[at]) and places < 3:
+                    invariant 0 <= at
+                    invariant 0 <= places and places <= 3
+                    decreases len(data) - at
+                    fraction = fraction * 10 + (data[at] as int128) - 48
+                    places += 1
+                    at += 1
+                if places == 0 or places > 2:
+                    return Result.Err(Fault.Type)
+                if places == 1:
+                    fraction *= 10
+        case _:
+            pass
+    if at != len(data):
+        return Result.Err(Fault.Type)
+    match kind:
+        case ColumnType.Decimal:
+            whole = whole * 100 + fraction
+        case _:
+            pass
+    if negative:
+        whole = -whole
+    number = try numbers64.fit(whole)
+    match kind:
+        case ColumnType.Decimal:
+            return Result.Ok(Value.Dec(number))
+        case _:
+            return Result.Ok(Value.Int(number))

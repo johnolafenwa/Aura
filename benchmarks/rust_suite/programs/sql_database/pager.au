@@ -1,0 +1,285 @@
+# The pages in memory, the transaction over them, and the write-ahead log that
+# makes it last. SPEC.md section 9.
+import codec
+import fs
+import io
+import pages
+from faults import Fault
+from pages import Page
+
+MAGIC: list[uint8] = [65, 85, 82, 65, 83, 81, 76, 49]
+LOG_MAGIC: list[uint8] = [65, 85, 82, 65, 87, 65, 76, 49]
+LOG_HEADER: int64 = 16
+FRAME_HEADER: int64 = 16
+FRAME: int64 = 4112
+
+AT_COUNT: int64 = 8
+AT_FREE: int64 = 12
+AT_FREE_COUNT: int64 = 16
+AT_CATALOG: int64 = 20
+AT_SEQUENCE: int64 = 24
+
+
+public class Pager:
+    """All pages of an open database, and its log."""
+    directory: str
+    public pages: list[Page]
+    # What each changed page held at the last commit. A page added since then
+    # maps to None.
+    saved: dict[int64, Page | None]
+    committed: int64
+    log: fs.File
+    salt: int64
+    public frames: int64
+
+    public def page_count(self) -> int64:
+        ensures result == len(self.pages)
+        return len(self.pages)
+
+    # The header page.
+
+    public def free_count(self) -> int64:
+        return codec.get_u32(self.pages[0].data, AT_FREE_COUNT)
+
+    public def first_free(self) -> int64:
+        return codec.get_u32(self.pages[0].data, AT_FREE)
+
+    public def catalog_root(self) -> int64:
+        return codec.get_u32(self.pages[0].data, AT_CATALOG)
+
+    public def next_catalog_rowid(mut self) -> int64:
+        """Counts up the catalog sequence."""
+        next = codec.get_u32(self.pages[0].data, AT_SEQUENCE) + 1
+        self.set_header(AT_SEQUENCE, next)
+        return next
+
+    def set_header(mut self, at: int64, value: int64):
+        self.touch(0)
+        codec.put_u32(self.pages[0].data, at, value)
+
+    def create(mut self) -> Result[None, Fault]:
+        """Makes the header and an empty catalog, the first commit."""
+        self.pages.append(Page.blank())
+        self.saved[0] = None
+        for i in range(len(MAGIC)):
+            self.pages[0].data[i] = MAGIC[i]
+        self.set_header(AT_COUNT, 1)
+        root = self.allocate(pages.TABLE_LEAF)
+        self.set_header(AT_CATALOG, root)
+        return self.commit()
+
+    # Changes.
+
+    public def touch(mut self, number: int64):
+        """Keeps the committed contents of a page that is about to change."""
+        if number not in self.saved:
+            copy = Page(data=self.pages[number].data.copy())
+            self.saved[number] = copy
+
+    public def allocate(mut self, kind: int64) -> int64:
+        """An empty page of `kind`, from the free list or at the end."""
+        requires 1 <= kind and kind <= 5
+        free = self.first_free()
+        if free != 0:
+            self.touch(free)
+            next = self.pages[free].link()
+            self.set_header(AT_FREE, next)
+            left = self.free_count() - 1
+            self.set_header(AT_FREE_COUNT, left)
+            self.pages[free].format(kind)
+            return free
+        number = len(self.pages)
+        mut page = Page.blank()
+        page.format(kind)
+        self.pages.append(page)
+        self.saved[number] = None
+        self.set_header(AT_COUNT, number + 1)
+        return number
+
+    public def release(mut self, number: int64):
+        """Puts a page on the front of the free list."""
+        self.touch(number)
+        next = self.first_free()
+        self.pages[number].format(pages.FREE)
+        self.pages[number].set_link(next)
+        self.set_header(AT_FREE, number)
+        waiting = self.free_count() + 1
+        self.set_header(AT_FREE_COUNT, waiting)
+
+    # Transactions.
+
+    public def commit(mut self) -> Result[None, Fault]:
+        """Appends the changed pages to the log and hands them to the system."""
+        if self.saved.is_empty():
+            return Result.Ok(None)
+        numbers = sorted(self.saved.keys())
+        mut batch = list[uint8].with_capacity(len(numbers) * FRAME)
+        for i in range(len(numbers)):
+            number = numbers[i]
+            mut mark = 0
+            if i == len(numbers) - 1:
+                mark = len(self.pages)
+            mut header = list[uint8].with_capacity(FRAME_HEADER)
+            codec.append_u32(header, number)
+            codec.append_u32(header, mark)
+            codec.append_u32(header, self.salt)
+            view page = self.pages[number].data
+            sum = codec.crc32(page, codec.crc32(header, 0))
+            codec.append_u32(header, sum as int64)
+            batch.extend(header)
+            batch.extend(page.copy())
+        try stored(self.log.write_bytes(batch))
+        try stored(self.log.flush())
+        self.frames += len(numbers)
+        self.saved.clear()
+        self.committed = len(self.pages)
+        return Result.Ok(None)
+
+    public def rollback(mut self):
+        """Puts every changed page back."""
+        for number in self.saved.keys():
+            match own self.saved.remove(number):
+                case Lookup.Found(before):
+                    if before is not None:
+                        self.pages[number] = before
+                case Lookup.Missing:
+                    pass
+        while len(self.pages) > self.committed and len(self.pages) > 0:
+            decreases len(self.pages)
+            _ = self.pages.pop()
+
+    public def checkpoint(mut self) -> Result[None, Fault]:
+        """Writes the whole database to its file and starts a new log."""
+        temporary = f"{self.directory}/data.tmp"
+        try stored(write_pages(temporary, self.pages))
+        try stored(fs.rename(temporary, f"{self.directory}/data.db"))
+        self.salt += 1
+        self.log.close()
+        self.log = try stored(new_log(log_path(self.directory), self.salt))
+        self.frames = 0
+        return Result.Ok(None)
+
+
+def stored[T](result: own Result[T, io.Error]) -> Result[T, Fault]:
+    """A file operation's result, with its error as `Io`."""
+    match own result:
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err(Fault.Io)
+
+
+public def log_path(directory: str) -> str:
+    return f"{directory}/data.wal"
+
+
+def write_pages(path: str, all_pages: list[Page]) -> Result[None, io.Error]:
+    with file = try fs.create(path):
+        for page in all_pages:
+            try file.write_bytes(page.data)
+        try file.sync()
+    return Result.Ok(None)
+
+
+def new_log(path: str, salt: int64) -> Result[fs.File, io.Error]:
+    """An empty log, open for appending."""
+    mut header = LOG_MAGIC.copy()
+    codec.append_u32(header, salt)
+    codec.append_u32(header, 0)
+    try fs.write_bytes(path, header)
+    return fs.append(path)
+
+
+def read_pages(path: str) -> Result[list[Page], Fault]:
+    """The pages of `data.db`, or none when there is no such file."""
+    mut found: list[Page] = []
+    if not fs.exists(path):
+        return Result.Ok(found)
+    mut file = try stored(fs.open(path))
+    while true:
+        chunk = try stored(file.read_chunk(pages.PAGE_SIZE))
+        if chunk is None:
+            break
+        if len(chunk) != 4096:
+            return Result.Err(Fault.Corrupt)
+        found.append(Page(data=chunk))
+    if len(found) == 0 or found[0].data[0:8] != MAGIC:
+        return Result.Err(Fault.Corrupt)
+    return Result.Ok(found)
+
+
+class Recovered:
+    """What the log held."""
+    salt: int64
+    frames: int64
+    header_ok: bool
+
+
+def apply_log(data: list[uint8], found: mut list[Page]) -> Recovered:
+    """Applies the frames up to the last commit to the pages."""
+    if len(data) < LOG_HEADER or data[0:8] != LOG_MAGIC:
+        return Recovered(salt=1, frames=0, header_ok=false)
+    salt = codec.get_u32(data, 8)
+    # Count the good frames first, so that a torn transaction is never applied.
+    mut good = 0
+    mut last_commit = 0
+    mut at = LOG_HEADER
+    while at + FRAME <= len(data):
+        invariant 0 <= at
+        decreases len(data) - at
+        if codec.get_u32(data, at + 8) != salt:
+            break
+        sum = codec.crc32(data[at + 16 : at + FRAME], codec.crc32(data[at : at + 12], 0))
+        if (sum as int64) != codec.get_u32(data, at + 12):
+            break
+        good += 1
+        if codec.get_u32(data, at + 4) != 0:
+            last_commit = good
+        at += FRAME
+    for i in range(last_commit):
+        start = LOG_HEADER + i * FRAME
+        number = codec.get_u32(data, start)
+        while len(found) <= number:
+            decreases number - len(found)
+            found.append(Page.blank())
+        bytes = data[start + 16 : start + FRAME]
+        if len(bytes) == 4096:
+            found[number] = Page(data=bytes)
+        size = codec.get_u32(data, start + 4)
+        while size != 0 and len(found) > size:
+            decreases len(found)
+            _ = found.pop()
+    return Recovered(salt=salt, frames=last_commit, header_ok=true)
+
+
+public def open_pager(directory: str) -> Result[Pager, Fault]:
+    """Opens the database in `directory`, or makes a new one there."""
+    path = log_path(directory)
+    mut found = try read_pages(f"{directory}/data.db")
+    mut log_bytes: list[uint8] = []
+    if fs.exists(path):
+        log_bytes = try stored(fs.read_bytes(path))
+    recovered = apply_log(log_bytes, found)
+    is_new = len(found) == 0
+    mut log: fs.File | None = None
+    if recovered.header_ok:
+        try stored(fs.truncate(path, LOG_HEADER + recovered.frames * FRAME))
+        log = try stored(fs.append(path))
+    else:
+        log = try stored(new_log(path, recovered.salt))
+    if log is None:
+        return Result.Err(Fault.Io)
+    committed = len(found)
+    mut pager = Pager(
+        directory=directory.clone(),
+        pages=found,
+        saved={},
+        committed=committed,
+        log=log,
+        salt=recovered.salt,
+        frames=recovered.frames,
+    )
+    if is_new:
+        try pager.create()
+    return Result.Ok(pager)
+
