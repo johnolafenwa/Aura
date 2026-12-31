@@ -400,10 +400,44 @@ columnar_pipeline rows=<n> rejected=<n> stored=<bytes of events.acol> files=<crc
 ## 10. Rules For Each Version
 
 - **Ordinary Rust** is what a competent Rust programmer writes from this file
-  with the standard library and common crates. It may use the `csv` crate.
+  with the standard library and common crates. It uses the same methods as the
+  Aura version: expressions a column at a time, groups numbered column by column,
+  joins by a counting sort of those numbers, one stable sort for each key, and a
+  CRC-32 with one table.
 - **Expert Rust** may change every data structure, algorithm and dependency,
   use `unsafe` and SIMD, and use one thread. It keeps the file format, the
   language and the output.
 - **Aura** follows the same file in ordinary Aura with contracts.
 - Every version runs on one thread.
 - No dataframe library, query engine or columnar file library may be linked.
+
+## 11. Settled Cases
+
+These follow from the text above or settle what it leaves open. Every version
+does the same.
+
+- **CSV.** The header is the first record that is not an empty line. `\r` ends a
+  line only before `\n`. A quoted number, date or `bool` is read like an unquoted
+  one. The empty text in quotes satisfies `required`. A null in output with one
+  column is an empty line.
+- **Files.** `write` with `group 0` is error `type`. A chunk whose range is
+  outside the file is `corrupt` when the file is opened. Bad contents with a good
+  CRC are `corrupt` too, and so is a date out of range. Each pipeline opens the
+  file again by its name, so a file that is gone is `io`.
+- **Statements.** An empty statement and one without its `;` are `syntax`. A
+  type that does not exist, in `read`, is `type`. `join left on ...` joins a table
+  called `left`.
+- **`null`.** Only the word itself has no type. It takes that of the other
+  operand; after `date +` it is an `int` and after `date -` a `date`. If all
+  operands are `null` the error is `type`. `between` with any null is null.
+- **Numbers.** Values in an `in` list are converted when the statement is checked,
+  and an overflow there is reported then. An `int` times 100 must fit 64 bits; of
+  `dec * dec` only the rounded result must. The smallest `int` `% -1` is 0.
+  `dec` of a `float` is `type`. A negative zero prints as `-0.000000`.
+- **Aggregates.** Only the final value of `sum` and `total` must fit, but every
+  row's of `running_sum`. The sum inside `avg` never overflows. An expression
+  that is not an aggregate, in the place of one, is `type`; an unknown or a window
+  function there is `no such function`, and the reverse for windows.
+- **Stages.** One `window` may define a name twice, and the last one stays.
+  A name is in a stage wherever it stands: as the target of a definition, after
+  `as`, or as a right join key. Names of functions and tables are not columns.

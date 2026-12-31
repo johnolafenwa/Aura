@@ -577,10 +577,49 @@ sql_database orders=<n> statements=<count> rows=<count> pages=<pages> frames=<fr
 ## 12. Rules For Each Version
 
 - **Ordinary Rust** is what a competent Rust programmer writes from this file
-  with the standard library and common crates.
+  with the standard library and common crates. It uses the same methods as the
+  Aura version: hash tables for joins, groups, `DISTINCT` and `IN`, expressions
+  evaluated from their tree, and a CRC-32 with one table.
 - **Expert Rust** may change every data structure, algorithm and dependency,
   use `unsafe` and SIMD, and use one thread. It keeps the file formats, the
   parsing of each statement, and the output.
 - **Aura** follows the same file in ordinary Aura with contracts.
 - Every version runs on one thread.
 - No embedded database, SQL parser or storage engine may be linked.
+
+## 13. Settled Cases
+
+These follow from the text above or settle what it leaves open. Every version
+does the same.
+
+- **Words.** A statement is split into tokens before any of it is parsed. `1abc`
+  is `1` with the alias `abc`. A number with more than two digits after the point
+  is `syntax`, and so is an option that a column has twice. `*` and `DISTINCT`
+  stand only inside `COUNT`; elsewhere they are `syntax`.
+- **Names.** `ORDER BY` and `GROUP BY` find output names first, also those of
+  plain columns, and the first match wins. `column<k>` is not such a name.
+  `HAVING` does not see output names. An aggregate in `ORDER BY` groups the
+  query. After `UNION` or with `DISTINCT`, `ORDER BY` can name outputs only, and
+  anything else is `no such column`. `x.*` for an unknown `x` is `no such table`
+  and `x.c` is `no such column`. `ON` sees the sources up to its own.
+- **`LIMIT`.** Its value is a constant expression, and one that is null or not an
+  integer is `type`. A limit never stops the evaluation of rows early.
+- **Evaluation.** An `IN` list stops at the first match and `COALESCE` at the first
+  value. Other functions evaluate all arguments, then check for null, then types.
+  `BETWEEN` skips the high bound when the low test is false. `INSTR(s, '')` is 1.
+  `MIN` and `MAX` keep the first of equal values. If an `UPDATE` sets a column
+  twice, the last one stays.
+- **Changes.** `INSERT ... VALUES` evaluates every row before it adds the first. The
+  rowid is given after the types are converted and before `NOT NULL` and `CHECK`.
+  A key that is too large is reported for each index, just before that index's
+  uniqueness; a row that is too large, after all of them.
+- **Planning.** A range on an index skips nulls. Conditions run in the order in
+  which they were written, and derived tables before the join.
+- **Files.** An empty `data.db` is `corrupt`. A log whose header is damaged is
+  replaced by an empty one with salt 1. An index entry is changed by a deletion
+  and then an insertion. The log can grow to hundreds of megabytes, so it is read
+  a frame at a time.
+- **Scripts.** A statement ends with a `;` that is last on its line. Text that is
+  left at the end runs too. Two statements on one line and a lone `;` are
+  `syntax`, and so is an unknown directive. `.reopen` and `.cut` print nothing. A
+  database that cannot be opened prints the error and the exit status is 1.
