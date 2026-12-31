@@ -1069,6 +1069,10 @@ enum LoanPlace {
     /// The `int64` value of a dict entry, in the runtime value at the
     /// address (see `aura_direct_map_value_slot`).
     MapValue,
+    /// The tuple of scalars a dict entry holds, in the runtime value at
+    /// the address, which is read and written an element at a time (see
+    /// `native_codegen_scalar_tuples.rs`).
+    MapTuple,
 }
 
 impl NativeLoan {
@@ -1076,6 +1080,11 @@ impl NativeLoan {
     /// it only appends to.
     pub(super) fn entry_list(&self) -> Option<Var> {
         matches!(self.target, LoanTarget::EntryList).then_some(self.address)
+    }
+
+    /// The address of the entry's value when it is a tuple of scalars.
+    fn entry_tuple(&self) -> Option<Var> {
+        matches!(self.target, LoanTarget::Place(LoanPlace::MapTuple)).then_some(self.address)
     }
 }
 
@@ -1284,7 +1293,8 @@ impl FunctionCompiler<'_> {
         let list_box = self.load_loan_list(&list, slow_block)?;
         let index = self.builder.use_var(selector.variable);
         let place_address = match &target {
-            LoanTarget::Place(LoanPlace::MapValue) | LoanTarget::EntryList => {
+            LoanTarget::Place(LoanPlace::MapValue | LoanPlace::MapTuple)
+            | LoanTarget::EntryList => {
                 return Err(format!(
                     "direct backend followed list loan `{loan}` to a dict entry"
                 ));
@@ -1430,13 +1440,15 @@ impl FunctionCompiler<'_> {
         else {
             return Ok(None);
         };
+        let tuple = self.scalar_tuples.has_loan(&loan);
         if !mutable
+            && !tuple
             && self.entry_copy_loans.contains_key(&loan)
             && matches!(self.local_type(&loan)?, DirectType::Opaque(_))
         {
             return self.compile_fused_entry_copy(loan, *op, map, &args[0].value);
         }
-        // The `int64` entry loans below follow only a local dict.
+        // The entry loans below follow only a local dict.
         if lent || map.contains('.') {
             return Ok(None);
         }
@@ -1448,7 +1460,7 @@ impl FunctionCompiler<'_> {
             }
             _ => None,
         };
-        if self.local_type(&loan)? != DirectType::Scalar(ScalarKind::Int64)
+        if (!tuple && self.local_type(&loan)? != DirectType::Scalar(ScalarKind::Int64))
             || !matches!(self.loan_list(map, "dict")?, Some(LoanList::Local(_)))
             || (key_ty.is_none() && *op != DictOp::ContainsKeyInt64)
         {
@@ -1817,6 +1829,12 @@ impl FunctionCompiler<'_> {
         self.builder.def_var(variable, released);
     }
 
+    /// The variable with the address of the tuple of scalars `loan` was
+    /// followed to, which is 0 when the loan missed.
+    pub(super) fn native_tuple_loan(&self, loan: &str) -> Option<Var> {
+        self.native_loans.get(loan)?.entry_tuple()
+    }
+
     fn begin_native_entry_loan(
         &mut self,
         loan: &str,
@@ -1838,6 +1856,9 @@ impl FunctionCompiler<'_> {
             }
             DirectType::Opaque(Type::Named(name, _)) if pushes && name == "list" => {
                 LoanTarget::EntryList
+            }
+            DirectType::Opaque(Type::Tuple(_)) if self.scalar_tuples.has_loan(loan) => {
+                LoanTarget::Place(LoanPlace::MapTuple)
             }
             _ => return Ok(false),
         };
@@ -1977,7 +1998,9 @@ impl FunctionCompiler<'_> {
     ) -> std::result::Result<Option<LoanList>, String> {
         let root = root(place);
         // A local that may hold a box it does not own is never followed.
-        if self.lent_elements.contains_key(root)
+        // One in `viewed_elements` holds the list's box as long as it is
+        // read.
+        if (self.lent_elements.contains_key(root) && !self.viewed_elements.contains(root))
             || self.lent_temps.contains_key(root)
             || self.lookup_slots.contains(root)
             || self.lent_places.contains(root)
@@ -2506,6 +2529,9 @@ impl FunctionCompiler<'_> {
                     .call(self.runtime[RuntimeFn::ValueSlotInt64], &[address])
                     .results
             }
+            LoanPlace::MapTuple => {
+                return Err(format!("direct backend read tuple loan `{loan}` whole"));
+            }
         };
         self.builder.jump(join_block, &values);
 
@@ -2592,6 +2618,9 @@ impl FunctionCompiler<'_> {
                     self.runtime[RuntimeFn::ValueSlotSetInt64],
                     &[address, value.values[0]],
                 );
+            }
+            LoanPlace::MapTuple => {
+                return Err(format!("direct backend wrote tuple loan `{loan}` whole"));
             }
         }
         self.builder.jump(join_block, &[]);
