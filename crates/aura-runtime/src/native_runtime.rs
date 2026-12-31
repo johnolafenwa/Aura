@@ -19217,9 +19217,27 @@ fn direct_element_walk_mut<R>(
                 )));
             };
             let len = vector.elements.len();
-            let mut element = normalize_vec_index(index, len)
-                .and_then(|normalized| vector.elements.get_mut(normalized))
+            let position = normalize_vec_index(index, len)
+                .filter(|position| *position < len)
                 .ok_or(DirectElementPathError::OutOfBounds { index, len })?;
+            // A list that keeps its elements unboxed keeps doing so: the
+            // element is edited as a value and stored back. Moving the list
+            // to values here would send every later element loan through
+            // the runtime.
+            if vector.elements.keeps_plain_elements() {
+                let mut element = vector
+                    .elements
+                    .get(position)
+                    .expect("the position is in range")
+                    .into_owned();
+                let result = direct_element_walk_mut(&mut element, rest, selectors, edit)?;
+                vector.elements.replace(position, element);
+                return Ok(result);
+            }
+            let mut element = vector
+                .elements
+                .get_mut(position)
+                .expect("the position is in range");
             direct_element_walk_mut(&mut element, rest, selectors, edit)
         }
         DirectElementPathStep::Key => {

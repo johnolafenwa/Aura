@@ -35,8 +35,9 @@
 //!   Behind a trait object, an implementation for a plain class reads the
 //!   record in the slot's box and writes it back there.
 //!
-//! A read-only loan that selects inside another one, such as `row[i]` for
-//! `view row = rows[slot]`, selects from the list in its parent's slot.
+//! A loan that selects inside another one, such as `row[i]` for
+//! `view row = rows[slot]` or `contacts[c].points[k].impulse`, selects from
+//! the list in its parent's slot.
 //!
 //! A loan that may change its place also checks the position against the
 //! list's room, which only storage no other value shares has: after
@@ -54,6 +55,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::classes::{receives_lent_field, ClassSlot, FieldLend, SlotKind};
+use super::nested_reads::is_held_temp;
 use super::plain::{place_leaves, PlainLeaf, PlainRecord};
 use super::*;
 use crate::mir::{instruction_place_mentions, terminator_place_mentions};
@@ -72,7 +74,7 @@ pub(super) struct LoanUse {
     /// lent as it is.
     keeps: bool,
     mutable: bool,
-    /// The loan a read-only nested selection begins on.
+    /// The loan a nested selection begins on.
     parent: Option<String>,
 }
 
@@ -108,31 +110,67 @@ pub(super) fn native_element_loans<'f>(
             .filter(|(_, (source, _))| sources.contains_key(source))
             .map(|(loan, _)| loan.clone()),
     );
-    // A read-only nested selection names the list its parent selects from.
+    // A nested selection names the list its parent selects from.
     let mut parents = HashMap::new();
     for block in &function.blocks {
         for instruction in &block.instructions {
             if let Instruction::ReborrowElement {
                 loan,
                 parent,
-                mutable: false,
+                mutable,
                 ..
             } = instruction
             {
                 let Some((source, _)) = sources.get(parent).cloned() else {
                     continue;
                 };
-                if sources.insert(loan.clone(), (source, false)).is_some() {
+                if sources.insert(loan.clone(), (source, *mutable)).is_some() {
                     rejected.insert(loan.clone());
                 }
                 parents.insert(loan.clone(), parent.clone());
             }
         }
     }
+    // So does a list field of an element, which nested loans select from.
+    for (loan, parent, mutable) in selected_fields(function) {
+        let Some((source, _)) = sources.get(parent).cloned() else {
+            continue;
+        };
+        if sources
+            .insert(loan.to_string(), (source, mutable))
+            .is_some()
+        {
+            rejected.insert(loan.to_string());
+        }
+        parents.insert(loan.to_string(), parent.to_string());
+    }
+    for block in &function.blocks {
+        for instruction in &block.instructions {
+            let Instruction::ReborrowElement {
+                loan,
+                parent,
+                mutable,
+                ..
+            } = instruction
+            else {
+                continue;
+            };
+            if parents.contains_key(loan) || !parents.contains_key(parent) {
+                continue;
+            }
+            let (source, _) = sources[parent].clone();
+            if sources.insert(loan.clone(), (source, *mutable)).is_some() {
+                rejected.insert(loan.clone());
+            }
+            parents.insert(loan.clone(), parent.clone());
+        }
+    }
     let mut accesses = HashSet::new();
+    // The loans read or written whole, rather than a place inside them.
+    let mut whole = HashSet::new();
     let mut lends = HashSet::new();
-    // The loans passed to borrowing parameters or reborrowed, which must
-    // not change their place.
+    // The loans passed to borrowing parameters, which must not change
+    // their place.
     let mut reads = HashSet::new();
     let mut lend_temps = HashSet::new();
     // The loans lent to a method call, and the temporaries of those lends.
@@ -163,6 +201,9 @@ pub(super) fn native_element_loans<'f>(
                 .or_else(|| added_receiver_loan(instruction, &sources));
             let reborrowed = match instruction {
                 Instruction::ReborrowElement { parent, .. } => Some(parent.as_str()),
+                Instruction::Reborrow { loan, parent, .. } if parents.contains_key(loan) => {
+                    Some(parent.as_str())
+                }
                 _ => None,
             };
             let called = match passed {
@@ -220,6 +261,17 @@ pub(super) fn native_element_loans<'f>(
                     reads.insert(loan.to_string());
                     continue;
                 }
+                // So does a lend of a field of a mutable loan's element. The
+                // element's own box stays in its slot meanwhile.
+                let lent = allowed == Some(mention)
+                    && matches!(
+                        instruction,
+                        Instruction::Lend { .. } | Instruction::EndLend { .. }
+                    );
+                if *mutable && mention != loan && lent {
+                    lends.insert(loan.to_string());
+                    continue;
+                }
                 // A place inside a mutable loan's place is read and written
                 // where the loan's place lies.
                 let written = matches!(
@@ -250,6 +302,7 @@ pub(super) fn native_element_loans<'f>(
                 match instruction {
                     Instruction::ReadLoan { .. } | Instruction::WriteLoan { .. } => {
                         accesses.insert(loan.to_string());
+                        whole.insert(loan.to_string());
                     }
                     Instruction::Lend { temp, .. } => {
                         if lends_to_one_operation(&block.instructions, index, temp, loan, source) {
@@ -267,10 +320,13 @@ pub(super) fn native_element_loans<'f>(
                             rejected.insert(loan.to_string());
                         }
                     }
-                    // A nested selection takes the runtime walk from the
-                    // list's root, which an immutable loan leaves as it is.
-                    Instruction::ReborrowElement { .. } => {
-                        reads.insert(loan.to_string());
+                    // A nested selection a check fails for takes the
+                    // runtime walk from the list's root. That leaves the
+                    // box in the parent's slot where it is, whether it reads
+                    // or writes: the parent's own checks found the boxes on
+                    // the way to it unshared when it may change its place.
+                    Instruction::ReborrowElement { .. } | Instruction::Reborrow { .. } => {
+                        lends.insert(loan.to_string());
                     }
                     Instruction::Assign { .. } if called == Some(loan) => {
                         calls.insert(loan.to_string());
@@ -310,9 +366,11 @@ pub(super) fn native_element_loans<'f>(
         .filter(|(loan, _)| !rejected.contains(loan))
         .filter(|(loan, (_, mutable))| !(*mutable && reads.contains(loan)))
         // A loan lent only to method calls may also read and write its
-        // place: a record's words are copied out for the call.
+        // place: a record's words are copied out for the call. A place
+        // inside a lent one is read and written in the lent box.
         .filter(|(loan, _)| {
             accesses.contains(loan) != lends.contains(loan)
+                || (lends.contains(loan) && !whole.contains(loan))
                 || (calls.contains(loan) && !lends.contains(loan))
         })
         .map(|(loan, (_, mutable))| {
@@ -341,7 +399,7 @@ pub(super) fn native_element_loans<'f>(
                 usage.parent.as_ref().is_some_and(|parent| {
                     !uses
                         .get(parent)
-                        .is_some_and(|parent| parent.lends && !parent.mutable)
+                        .is_some_and(|parent| parent.lends && (parent.mutable || !usage.mutable))
                 })
             })
             .map(|(loan, _)| loan.clone())
@@ -365,6 +423,61 @@ pub(super) fn native_element_loans<'f>(
         }
     }
     (uses, lend_temps)
+}
+
+/// The reborrows of a field of a loan's place that only nested element
+/// loans select from, as `contact.points` is in `contact.points[k].x += 1`
+/// for `contact in mut contacts`: each loan, its parent, and whether it may
+/// change its place. So the field is a list, and nothing takes it out.
+fn selected_fields(function: &MirFunction) -> Vec<(&str, &str, bool)> {
+    let instructions = || function.blocks.iter().flat_map(|block| &block.instructions);
+    let mut found = instructions()
+        .filter_map(|instruction| match instruction {
+            Instruction::Reborrow {
+                loan,
+                parent,
+                projection,
+                mutable,
+                ..
+            } if !projection.is_empty() => Some((loan.as_str(), parent.as_str(), *mutable)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if found.is_empty() {
+        return found;
+    }
+    let mut selecting = HashSet::new();
+    let mut elsewhere = HashSet::new();
+    for instruction in instructions() {
+        let allowed = match instruction {
+            Instruction::ReborrowElement { parent, .. } => {
+                selecting.insert(parent.as_str());
+                Some(parent)
+            }
+            Instruction::EndLoan { loan } => Some(loan),
+            _ => None,
+        };
+        let mut mentions = Vec::new();
+        instruction_place_mentions(instruction, &mut mentions);
+        if let Instruction::Assign { target, .. } = instruction {
+            mentions.push(target);
+        }
+        elsewhere.extend(
+            mentions
+                .into_iter()
+                .filter(|mention| allowed.map(String::as_str) != Some(*mention))
+                .map(root),
+        );
+    }
+    for block in &function.blocks {
+        elsewhere.extend(
+            terminator_place_mentions(&block.terminator)
+                .into_iter()
+                .map(root),
+        );
+    }
+    found.retain(|(loan, ..)| selecting.contains(loan) && !elsewhere.contains(loan));
+    found
 }
 
 fn root(place: &str) -> &str {
@@ -425,7 +538,9 @@ pub(super) fn box_lending_loans(
         }
     }
     for instruction in instructions() {
-        if let Instruction::ReborrowElement { parent, .. } = instruction {
+        if let Instruction::ReborrowElement { parent, .. } | Instruction::Reborrow { parent, .. } =
+            instruction
+        {
             found.remove(parent);
         }
     }
@@ -778,9 +893,24 @@ fn lends_to_one_operation(
         return false;
     };
     let body = &instructions[index + 1..index + 1 + end];
+    // A call that keeps the box in its slot is one too.
+    let changes = |instruction: &Instruction| {
+        is_held_temp(temp)
+            && matches!(
+                instruction,
+                Instruction::Assign {
+                    value: Rvalue::Call {
+                        callee: CallTarget::Name(_),
+                        ..
+                    },
+                    ..
+                }
+            )
+    };
     let receives = |instruction: &Instruction| {
-        receives_lent_field(instruction, temp, loan)
-            && receives_lent_field(instruction, temp, source)
+        changes(instruction)
+            || (receives_lent_field(instruction, temp, loan)
+                && receives_lent_field(instruction, temp, source))
     };
     let calls = body
         .iter()
@@ -1395,6 +1525,63 @@ impl FunctionCompiler<'_> {
         self.native_loans
             .insert(loan.to_string(), NativeLoan { address, target });
         Ok(true)
+    }
+
+    /// Follows `loan`, the list field at `projection` of the element that
+    /// the followed loan `parent` reaches, to the field's box slot in the
+    /// element's block, for the nested loans that select from it (see
+    /// [`selected_fields`]). A loan that misses keeps no address, so those
+    /// take the runtime walk.
+    pub(super) fn begin_native_field_loan(
+        &mut self,
+        loan: &str,
+        parent: &str,
+        projection: &str,
+    ) -> std::result::Result<(), String> {
+        if !self
+            .native_loan_uses
+            .get(loan)
+            .is_some_and(|usage| usage.parent.as_deref() == Some(parent))
+        {
+            return Ok(());
+        }
+        let place = format!("{parent}.{projection}");
+        let Some((slot, _)) = self.native_loan_projection(&place)? else {
+            return Ok(());
+        };
+        if !matches!(slot.kind, SlotKind::Handle) {
+            return Ok(());
+        }
+        let address = self.declare_word_var();
+        let slow_block = self.builder.create_block();
+        let fast_block = self.builder.create_block();
+        let join_block = self.builder.create_block();
+        let element = self.native_loan_element(parent, slow_block)?;
+        self.emit_class_check(element, slot.access, slow_block, fast_block);
+
+        self.builder.switch_to_block(fast_block);
+        self.builder.seal_block(fast_block);
+        let block = self.class_block(element);
+        let field = self.builder.iadd_imm(block, i64::from(slot.offset));
+        self.builder.def_var(address, field);
+        self.builder.jump(join_block, &[]);
+
+        self.builder.switch_to_block(slow_block);
+        self.builder.seal_block(slow_block);
+        let missed = self.builder.iconst(types::I64, 0);
+        self.builder.def_var(address, missed);
+        self.builder.jump(join_block, &[]);
+
+        self.builder.switch_to_block(join_block);
+        self.builder.seal_block(join_block);
+        self.native_loans.insert(
+            loan.to_string(),
+            NativeLoan {
+                address,
+                target: LoanTarget::Slot,
+            },
+        );
+        Ok(())
     }
 
     /// Follows `loan`, which reads and writes the `int64` value of a dict

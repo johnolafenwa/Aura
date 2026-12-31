@@ -10889,6 +10889,15 @@ fn element_target_root(target: &Expr) -> Option<&str> {
     }
 }
 
+/// How many elements the place `target` names selects on the way to it.
+fn element_target_selections(target: &Expr) -> usize {
+    match &target.kind {
+        ExprKind::Member { object, .. } => element_target_selections(object),
+        ExprKind::Index { object, .. } => 1 + element_target_selections(object),
+        _ => 0,
+    }
+}
+
 pub(crate) fn instruction_place_mentions<'a>(
     instruction: &'a Instruction,
     mentions: &mut Vec<&'a str>,
@@ -16665,6 +16674,10 @@ impl<'a> Lowerer<'a> {
             }
         }
 
+        if let Some(split) = self.split_nested_element_assign(assign) {
+            self.lower_assign(&split);
+            return;
+        }
         if let Some((collection, selector, projection, span, target_expr)) =
             self.element_assign_target(&assign.target, assign.span)
         {
@@ -17083,6 +17096,120 @@ impl<'a> Lowerer<'a> {
             span,
         };
         Some((collection, selector, projection, index_span, target_expr))
+    }
+
+    /// `a[i].b[j].f = v` where `v` reads `a`: the write goes through a loan
+    /// of `a[i].b` that a nested loan selects from, and `v` could not read
+    /// `a` while either lives. So the selectors, then the current value of a
+    /// compound assignment, then `v` are lowered here, in that order, and
+    /// the statement left to lower names what they gave. A target inside a
+    /// view, as `item.b[j].f` is for `item in mut a`, is one of these too.
+    /// `None` for any other assignment.
+    fn split_nested_element_assign(&mut self, assign: &AssignStmt) -> Option<AssignStmt> {
+        let AssignTarget::Member { object, field } = &assign.target else {
+            return None;
+        };
+        let root = element_target_root(object)?;
+        let selections = element_target_selections(object);
+        let in_view = self
+            .view_sources
+            .contains_key(&self.render_local_name(root));
+        if selections + usize::from(in_view) < 2
+            || selections == 0
+            || !crate::sema::expr_references_name(&assign.value, root)
+        {
+            return None;
+        }
+        let object = Box::new(self.hold_target_selectors(object));
+        let place = Expr {
+            kind: ExprKind::Member {
+                object: object.clone(),
+                field: field.clone(),
+            },
+            span: assign.span,
+        };
+        let ty = self.infer_expr_type(&place);
+        let hold = |lowerer: &mut Self, expr: &Expr, ty: Option<&Type>| {
+            let held = match ty.cloned() {
+                Some(ty) => lowerer.new_typed_temp(ty),
+                None => lowerer.new_temp(),
+            };
+            let lent = lowerer.contextual_element_loans.clone();
+            let value = lowerer.lower_expr_for_owned_value(expr, ty);
+            lowerer.emit(Instruction::Assign {
+                target: held.clone(),
+                value: Rvalue::Use(value),
+            });
+            // The value is held, so what it was read through can end.
+            lowerer.end_contextual_element_loans_since(&lent);
+            Expr {
+                kind: ExprKind::Name(held),
+                span: expr.span,
+            }
+        };
+        let value = match assign.op {
+            Some(op) => {
+                let current = hold(self, &place, ty.as_ref());
+                let value_ty = self.infer_expr_type(&assign.value);
+                let right = hold(self, &assign.value, value_ty.as_ref());
+                Expr {
+                    kind: ExprKind::Binary {
+                        op,
+                        left: Box::new(current),
+                        right: Box::new(right),
+                    },
+                    span: assign.span,
+                }
+            }
+            None => hold(self, &assign.value, ty.as_ref()),
+        };
+        Some(AssignStmt {
+            target: AssignTarget::Member {
+                object,
+                field: field.clone(),
+            },
+            op: None,
+            value,
+            ..assign.clone()
+        })
+    }
+
+    /// `target` with each scalar selector evaluated into a temporary.
+    fn hold_target_selectors(&mut self, target: &Expr) -> Expr {
+        let kind = match &target.kind {
+            ExprKind::Member { object, field } => ExprKind::Member {
+                object: Box::new(self.hold_target_selectors(object)),
+                field: field.clone(),
+            },
+            ExprKind::Index { object, index } => {
+                let object = Box::new(self.hold_target_selectors(object));
+                let ty = self.infer_expr_type(index);
+                let held = match (&index.kind, ty) {
+                    (ExprKind::Int(_) | ExprKind::String(_), _) | (_, None) => (**index).clone(),
+                    (_, Some(ty)) => {
+                        let held = self.new_typed_temp(ty.clone());
+                        let value = self.lower_expr_for_owned_value(index, Some(&ty));
+                        self.emit(Instruction::Assign {
+                            target: held.clone(),
+                            value: Rvalue::Use(value),
+                        });
+                        Expr {
+                            kind: ExprKind::Name(held),
+                            span: index.span,
+                        }
+                    }
+                };
+                ExprKind::Index {
+                    object,
+                    index: Box::new(held),
+                }
+            }
+            kind => kind.clone(),
+        };
+        Expr {
+            kind,
+            span: target.span,
+        }
     }
 
     /// Writes through a mutable element loan that lives for the statement:

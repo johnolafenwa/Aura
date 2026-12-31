@@ -151,6 +151,7 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
     peeled_loops::peel_short_loops(&mut module);
     index_choices::forward(&mut module);
     caller_chains::delay_integer_captures(&mut module);
+    nested_reads::borrow_nested_reads(&mut module);
     inline_lends::lend_inline_objects(&mut module);
     Ok(module)
 }
@@ -8518,6 +8519,7 @@ impl<'a> FunctionCompiler<'a> {
                     }
                 }
                 self.view_places.insert(loan.clone(), source);
+                self.begin_native_field_loan(loan, parent, projection)?;
             }
             Instruction::ReadLoan { target, loan } => {
                 self.mark_emptied_store_root(target);
@@ -28048,6 +28050,8 @@ mod inline_lends;
 mod json_walks;
 #[path = "native_codegen_modular.rs"]
 mod modular;
+#[path = "native_codegen_nested_reads.rs"]
+mod nested_reads;
 #[path = "native_codegen_private_lists.rs"]
 mod private_lists;
 #[path = "native_codegen_private_rows.rs"]

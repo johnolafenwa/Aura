@@ -1,0 +1,36 @@
+copy class P:
+    x: int64
+    y: int64
+
+class C:
+    ps: list[P]
+    total: int64
+
+class H:
+    cs: list[C]
+
+    def bump(mut self, i: int64):
+        self.cs[i].ps[0].x = self.cs[i].ps[1].x + self.cs[i].ps.len()
+        self.cs[i].ps[1].y += self.cs[i].ps[0].x
+
+def mixed(contacts: mut list[C]):
+    for contact in mut contacts:
+        for k in range(contact.ps.len()):
+            old = contact.ps[k].x
+            contact.ps[k].x = old + contact.ps[k].y
+            contact.ps[k].y += contact.ps[0].x
+            contact.total += old
+
+def main():
+    mut h = H(cs=[C(ps=[P(x=1, y=2), P(x=3, y=4)], total=0)])
+    h.bump(0)
+    mixed(h.cs)
+    c = 0
+    k = 1
+    h.cs[c].ps[k].x = h.cs[c].ps[0].x * 10
+    h.cs[c].ps[k].x += h.cs[c].ps[0].y
+    print(h.cs[0].ps[0].x)
+    print(h.cs[0].ps[0].y)
+    print(h.cs[0].ps[1].x)
+    print(h.cs[0].ps[1].y)
+    print(h.cs[0].total)

@@ -76,19 +76,35 @@ pub(super) fn inline_lend_groups(function: &MirFunction) -> Vec<Vec<String>> {
 }
 
 /// A parameter of a function: its name, or `self`.
-type Slot = (String, String);
+pub(super) type Slot = (String, String);
 
 /// The classes, functions and borrowed parameters a planned lend depends on.
-struct Program<'m> {
+pub(super) struct Program<'m> {
     classes: HashMap<String, MirClass>,
-    functions: HashMap<&'m str, &'m MirFunction>,
+    pub(super) functions: HashMap<&'m str, &'m MirFunction>,
     borrowing: std::collections::BTreeMap<String, crate::mir::ownership::BorrowingCallee>,
 }
 
-impl Program<'_> {
+impl<'m> Program<'m> {
+    pub(super) fn of(module: &'m MirModule) -> Self {
+        Self {
+            classes: module
+                .classes
+                .iter()
+                .map(|class| (class.name.clone(), class.clone()))
+                .collect(),
+            functions: module
+                .functions
+                .iter()
+                .map(|function| (function.name.as_str(), function))
+                .collect(),
+            borrowing: crate::mir::ownership::kept_arguments(module),
+        }
+    }
+
     /// The class whose objects another class keeps inline: it is not Copy,
     /// takes no type arguments, and has no C layout.
-    fn inline_class(&self, ty: &Type) -> Option<&MirClass> {
+    pub(super) fn inline_class(&self, ty: &Type) -> Option<&MirClass> {
         let Type::Named(name, args) = ty else {
             return None;
         };
@@ -100,7 +116,7 @@ impl Program<'_> {
         })
     }
 
-    fn root_type(&self, function: &MirFunction, root: &str) -> Option<Type> {
+    pub(super) fn root_type(&self, function: &MirFunction, root: &str) -> Option<Type> {
         function
             .params
             .iter()
@@ -203,7 +219,7 @@ fn call_slots(value: &Rvalue) -> Option<CallSlots<'_>> {
 /// The `mut` receivers and parameters whose function hands back the box it
 /// was given and stores it nowhere: it names the whole parameter only to
 /// pass it on to a parameter of this kind, or to one its callee borrows.
-fn box_keepers(module: &MirModule, program: &Program<'_>) -> HashSet<Slot> {
+pub(super) fn box_keepers(module: &MirModule, program: &Program<'_>) -> HashSet<Slot> {
     // Each candidate, with the slots its function passes it on to.
     let mut keepers = HashMap::<Slot, Vec<Slot>>::new();
     for function in &module.functions {
@@ -564,19 +580,7 @@ pub(super) fn lend_inline_objects(module: &mut MirModule) {
         return;
     }
     let rewrites = {
-        let program = Program {
-            classes: module
-                .classes
-                .iter()
-                .map(|class| (class.name.clone(), class.clone()))
-                .collect(),
-            functions: module
-                .functions
-                .iter()
-                .map(|function| (function.name.as_str(), function))
-                .collect(),
-            borrowing: crate::mir::ownership::kept_arguments(module),
-        };
+        let program = Program::of(module);
         let keepers = box_keepers(module, &program);
         let planner = Planner {
             program: &program,

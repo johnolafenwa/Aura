@@ -1,0 +1,50 @@
+start
+  [0.0/0, 0.5/2] 0.0 [0, 1, 2] inner0
+  [1.0/1, 0.5/2] 0.0 [1, 2, 3] inner1
+  [2.0/2, 0.5/2] 0.0 [2, 3, 4] inner2
+[0.5, 1.0, 0.5]
+updated
+  [1.5/0, 0.5/2] 1.5 [0, 1, 2] inner0
+  [1.5/1, 0.5/3] 1.5 [1, 2, 3] inner1
+  [1.5/2, 0.5/4] 1.5 [2, 3, 4] inner2
+Array[float64](shape=[3], values=[1.5, 1.5, 1.5])
+2
+0.5
+3
+row2
+1
+1
+false
+true
+1
+1
+70
+[1.5, 0.5]
+[40.0, 41.0]
+[40.0, 41.0]
+[1.5, 0.5]
+[1.5, 0.5]
+looped
+  [80.0/0, 121.0/41, 7.0/7] 82.5 [0, 1, 2] inner0
+  [3.0/1, 3.5/3, 7.0/7] 3.5 [1, 70, 3] inner1
+  [3.0/2, 3.5/4, 7.0/7] 3.5 [2, 3, 4] inner2
+called
+  [9.0/9, 0.5/2] 0.0 [9, 10, 11] inner9
+  [4.25/1, 4.75/3, 8.25/7, 1.25/0, 1.0/0] 4.75 [1, 70, 3] inner1
+  [4.0/2, 4.5/4, 8.0/7, 1.0/0] 4.5 [2, 3, 4] inner2
+list index `9` is out of bounds for length `1`
+list index `9` is out of bounds for length `1`
+list index `9` is out of bounds for length `2`
+list index `9` is out of bounds for length `3`
+list index `-4` is out of bounds for length `1`
+list index `-4` is out of bounds for length `1`
+list index `-9` is out of bounds for length `2`
+list index `-9` is out of bounds for length `3`
+0.5
+5.0
+-1.0
+list index `5` is out of bounds for length `2`
+end
+  [9.0/9, 0.5/2] 0.0 [9, 10, 11] inner9
+  [4.25/1, 4.75/3, 8.25/7, 1.25/0, 1.0/0] 4.75 [1, 70, 3] inner1
+  [4.0/2, 4.5/4, 8.0/7, 1.0/0] 4.5 [2, 3, 4] inner2

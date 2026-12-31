@@ -1513,9 +1513,9 @@ impl FunctionCompiler<'_> {
             // the receiver's layout too.
             instance = self.instance_snapshot(&root);
             (self.load_root(&root)?.values[0], slot)
-        } else if mutable {
-            return Ok(false);
         } else {
+            // The operation takes a list whose storage is shared a copy of
+            // its own, as it does for a field of a local instance.
             match self.native_loan_projection(place)? {
                 Some((slot, _)) if matches!(slot.kind, SlotKind::Handle) => {
                     slow_block = self.builder.create_block();

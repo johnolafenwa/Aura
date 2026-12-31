@@ -1450,6 +1450,16 @@ impl ListElements {
         }
     }
 
+    /// Whether the elements are scalars or plain records kept in place,
+    /// which hold no box: copying one out and storing it back changes
+    /// nothing else.
+    pub fn keeps_plain_elements(&self) -> bool {
+        !matches!(
+            self,
+            Self::Values(_) | Self::Texts(_) | Self::Boxes(_) | Self::Instances(_)
+        )
+    }
+
     /// Element `index`, to edit inside it. A scalar or typed list moves to
     /// the `Value` form first, and a boxed list keeps its form.
     pub fn get_mut(&mut self, index: usize) -> Option<ElementRefMut<'_>> {
