@@ -56,6 +56,7 @@ fn analysis_resolves_canonical_enums_from_the_module_registry() {
             aliases: BTreeMap::new(),
             constants: BTreeMap::new(),
             all_constants: BTreeMap::new(),
+            imported_constants: BTreeMap::new(),
             name: "json".to_string(),
             path: "json".to_string(),
             source_path: None,
@@ -3873,6 +3874,7 @@ fn analysis_completion_and_inference_helpers_cover_builtin_collection_and_enum_s
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "tools".to_string(),
         path: "pkg.tools".to_string(),
         source_path: None,
@@ -3904,6 +3906,7 @@ fn analysis_completion_and_inference_helpers_cover_builtin_collection_and_enum_s
             aliases: BTreeMap::new(),
             constants: BTreeMap::new(),
             all_constants: BTreeMap::new(),
+            imported_constants: BTreeMap::new(),
             name: "inner".to_string(),
             path: "pkg.tools.inner".to_string(),
             source_path: None,
@@ -3936,6 +3939,7 @@ fn analysis_completion_and_inference_helpers_cover_builtin_collection_and_enum_s
             aliases: BTreeMap::new(),
             constants: BTreeMap::new(),
             all_constants: BTreeMap::new(),
+            imported_constants: BTreeMap::new(),
             name: "pkg".to_string(),
             path: "pkg".to_string(),
             source_path: None,
@@ -4383,6 +4387,19 @@ fn analysis_completion_and_inference_helpers_cover_builtin_collection_and_enum_s
         ),
     ]);
 
+    // `tasks + [1]`: a literal beside a list takes that list's type.
+    let name = |name: &str| expr(ExprKind::Name(name.to_string()));
+    assert_eq!(
+        builder.infer_expr_type(
+            &expr(ExprKind::Binary {
+                op: BinaryOp::Add,
+                left: Box::new(name("tasks")),
+                right: Box::new(expr(ExprKind::List(vec![expr(ExprKind::Int(1))]))),
+            }),
+            &scope,
+        ),
+        scope.get("tasks").map(|binding| binding.ty.clone())
+    );
     assert_eq!(
         builder.infer_expr_type(
             &expr(ExprKind::List(vec![
@@ -4877,6 +4894,7 @@ fn analysis_import_and_match_resolution_helpers_cover_fallbacks() {
             aliases: BTreeMap::new(),
             constants: BTreeMap::new(),
             all_constants: BTreeMap::new(),
+            imported_constants: BTreeMap::new(),
             name: "pkg".to_string(),
             path: "pkg".to_string(),
             source_path: None,
@@ -4892,6 +4910,7 @@ fn analysis_import_and_match_resolution_helpers_cover_fallbacks() {
                     aliases: BTreeMap::new(),
                     constants: BTreeMap::new(),
                     all_constants: BTreeMap::new(),
+                    imported_constants: BTreeMap::new(),
                     name: "types".to_string(),
                     path: "pkg.types".to_string(),
                     source_path: None,
@@ -5118,6 +5137,7 @@ fn analysis_completion_helpers_cover_top_level_module_and_enum_surfaces() {
         aliases: BTreeMap::new(),
         constants: BTreeMap::new(),
         all_constants: BTreeMap::new(),
+        imported_constants: BTreeMap::new(),
         name: "tools".to_string(),
         path: "pkg.tools".to_string(),
         source_path: None,
@@ -5149,6 +5169,7 @@ fn analysis_completion_helpers_cover_top_level_module_and_enum_surfaces() {
             aliases: BTreeMap::new(),
             constants: BTreeMap::new(),
             all_constants: BTreeMap::new(),
+            imported_constants: BTreeMap::new(),
             name: "pkg".to_string(),
             path: "pkg".to_string(),
             source_path: None,

@@ -80,6 +80,11 @@ path = "../cross_language/graph_paths/graph_paths.rs"
 required-features = ["cross-language"]
 
 [[bin]]
+name = "gunzip"
+path = "../cross_language/gunzip/gunzip.rs"
+required-features = ["cross-language"]
+
+[[bin]]
 name = "hashing"
 path = "../cross_language/hashing/hashing.rs"
 required-features = ["cross-language"]
@@ -142,6 +147,11 @@ required-features = ["cross-language"]
 [[bin]]
 name = "order_book"
 path = "../cross_language/order_book/order_book.rs"
+required-features = ["cross-language"]
+
+[[bin]]
+name = "payments_ledger"
+path = "../cross_language/payments_ledger/payments_ledger.rs"
 required-features = ["cross-language"]
 
 [[bin]]

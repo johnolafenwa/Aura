@@ -19,7 +19,8 @@ class CrossLanguageBenchmarkTests(unittest.TestCase):
         self.assertEqual(directories, set(programs))
         for name in programs:
             for suffix in ('au', 'py', 'rs'):
-                self.assertTrue((bench.BENCH_DIR / name / f'{name}.{suffix}').is_file(), (name, suffix))
+                source = bench.aura_source(name) if suffix == 'au' else bench.BENCH_DIR / name / f'{name}.{suffix}'
+                self.assertTrue(source.is_file(), (name, suffix))
 
     def test_every_program_is_a_rust_bin_behind_the_cross_language_feature(self):
         manifest = (bench.rust_baselines.PROJECT / 'Cargo.toml').read_text()
@@ -34,6 +35,14 @@ class CrossLanguageBenchmarkTests(unittest.TestCase):
             self.assertNotIn('\n', program['expected'])
             self.assertEqual(len(program['check']), len(program['bench']), name)
             self.assertEqual(program['check'].count(bench.WORKDIR), program['bench'].count(bench.WORKDIR))
+
+    def test_the_payments_ledger_is_the_proved_example(self):
+        def ledger(path):
+            source = path.read_text()
+            return source[source.index('class Payment:'):source.index('        return true\n')]
+
+        self.assertEqual(ledger(bench.BENCH_DIR / 'payments_ledger/payments_ledger.au'),
+                         ledger(bench.ROOT / 'examples/proofs/payments_ledger.au'))
 
     def test_measure_keeps_going_past_a_failed_program_only_when_given_a_failure_list(self):
         def measure_program(_programs, name, *_rest):

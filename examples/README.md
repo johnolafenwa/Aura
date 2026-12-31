@@ -299,6 +299,8 @@ package authorization.
 | `local_path_dependencies/app/` | `Aura.toml`, `src/`, a sibling path dependency, and a package-local helper module | `12` |
 | `workspace/app/` | A workspace-root `Aura.toml`, member packages, and a sibling path dependency resolved through the member package manifest | `8` |
 | `test_coverage/` | A test suite that covers both outcomes of a function in an imported package module | `2 passed; 0 failed` and file coverage totals |
+| `inflate/` | A gzip and zip decompressor proved never to crash or read out of bounds on any input ([what the proof covers](../docs/manual/proved-decompressor.md)) | the files it unpacks |
+| `inflate_check/` | Compares `inflate` with the library's `gzip` on seeded, mostly damaged input | `2000 rounds agree, 435 streams were whole` for `7 2000` |
 | `ffi_getpid/` | Selects the Windows `_getpid` or Unix `getpid` C function | `true` on both backends |
 | `ffi_blocking/` | Checks a path through a blocking C call | `true` on both backends |
 | `sqlite_notes/` | A binding of the system SQLite library: `[ffi] libraries`, `cstr` text, `mut Handle \| None` out-parameters, a row callback, and opaque handles with `drop` functions | three row ids, two notes, a row report, an SQLite error message, and `0` bytes still allocated |
@@ -311,6 +313,13 @@ Run commands:
 - `workspace/app/`:
   `cargo run -p aura -- run examples/packages/workspace/app/src/main.au`
 - `test_coverage/`: Run `aura test --coverage` from the example package root.
+- `inflate/`, with a gzip file of your own:
+  `cargo run -p aura -- run examples/packages/inflate/src/main.au -- file.gz output`.
+  `aura test` in the package runs its tests, which take a few minutes with a
+  debug build of the compiler.
+- `inflate_check/`, built first because the interpreter is slow at this:
+  `aura build -o inflate_check examples/packages/inflate_check/src/main.au`,
+  then `./inflate_check 7 2000`.
 - `ffi_getpid/` through both backends:
   - `cargo run -p aura -- run --backend mir examples/packages/ffi_getpid/src/main.au`
   - `cargo run -p aura -- run --backend direct examples/packages/ffi_getpid/src/main.au`
@@ -344,6 +353,12 @@ Sandboxes work on Linux and macOS. `time_budget.au` works everywhere.
 | `run_function.au` | `sandbox.run` with a CPU limit and no access to files, and the caller that goes on after a limit | `3 words`, `true`, `the search used all its CPU time`, `still running` |
 | `time_budget.au` | `control.budget`, a time limit on a call in the same task | `111 steps`, `AU4012: the call used more time than its budget of 100ms` |
 | `plugin/` | Limits for a whole program in `Aura.toml`. Run it with `aura run --sandbox --package-grants examples/sandbox/plugin/src/main.au`. | `3`, `false`, `false` |
+
+### `proofs/`
+
+| File | Shows | Prints |
+| --- | --- | --- |
+| `payments_ledger.au` | A ledger whose `pay` is proved never to create or lose money and never to take an account below its limit. Uses class invariants, a recursive `spec def`, and a `lemma def` proved by induction. Check it with `aura verify --strict examples/proofs/payments_ledger.au`. | `true`, `true`, `false`, `[37500, -5000, 37500]`, `70000` |
 
 ### `resources/`
 

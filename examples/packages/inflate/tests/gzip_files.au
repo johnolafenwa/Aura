@@ -1,0 +1,109 @@
+"""Checks the proved decoder's output, which its proof does not cover, against
+the library's `gzip` module."""
+
+import gzip
+import random
+from deflate import Error
+from gunzip import gunzip
+
+const LIMIT: int64 = 1 << 20
+
+
+def agree(packed: list[uint8]) -> bool:
+    """Both decoders take `packed` and give the same bytes, or both refuse it."""
+    match gzip.decompress(packed, max_bytes=LIMIT):
+        case Result.Ok(expected):
+            match gunzip(packed, LIMIT):
+                case Result.Ok(found):
+                    return found == expected
+                case Result.Err(error):
+                    print(error)
+                    return false
+        case Result.Err(_):
+            match gunzip(packed, LIMIT):
+                case Result.Ok(_):
+                    print("only the proved decoder takes this")
+                    return false
+                case Result.Err(_):
+                    return true
+
+
+def samples() -> list[list[uint8]]:
+    """Data of the kinds that lead to stored, fixed and dynamic blocks."""
+    mut rng = random.Rng(7)
+    mut words: list[uint8] = []
+    for _ in range(600):
+        words.append((97 + rng.next_int(0, 6) * rng.next_int(0, 5)) as uint8)
+    mut far: list[uint8] = [rng.next_int(0, 256) as uint8 for _ in range(900)]
+    first = far[0:300]
+    far.extend(first)
+    return [
+        [],
+        "a".to_bytes(),
+        "the same line again and again\n".repeat(60).to_bytes(),
+        "x".repeat(1000).to_bytes(),
+        [rng.next_int(0, 256) as uint8 for _ in range(300)],
+        words,
+        far,
+    ]
+
+
+def test_every_level_decodes_as_the_library_does():
+    for plain in samples():
+        for level in [0, 6]:
+            packed = gzip.compress(plain, level)
+            match gunzip(packed, LIMIT):
+                case Result.Ok(found):
+                    assert found == plain
+                case Result.Err(error):
+                    print(error)
+                    assert false
+
+
+def test_members_are_joined():
+    mut packed = gzip.compress("one ".to_bytes())
+    packed.extend(gzip.compress([]))
+    packed.extend(gzip.compress("two".to_bytes(), 0))
+    assert agree(packed)
+    match gunzip(packed, LIMIT):
+        case Result.Ok(found):
+            assert found == "one two".to_bytes()
+        case Result.Err(_):
+            assert false
+
+
+def test_a_cut_file_is_refused():
+    packed = gzip.compress("a line of text, a line of code\n".repeat(6).to_bytes())
+    for size in range(0, len(packed), 9):
+        match gunzip(packed[0:size], LIMIT):
+            case Result.Ok(_):
+                assert false
+            case Result.Err(_):
+                pass
+
+
+def test_the_limit_is_exact():
+    packed = gzip.compress("x".repeat(5000).to_bytes())
+    match gunzip(packed, 5000):
+        case Result.Ok(found):
+            assert len(found) == 5000
+        case Result.Err(_):
+            assert false
+    match gunzip(packed, 4999):
+        case Result.Ok(_):
+            assert false
+        case Result.Err(Error.TooLarge(limit)):
+            assert limit == 4999
+        case Result.Err(_):
+            assert false
+
+
+def test_damaged_files_are_taken_or_refused_as_the_library_does():
+    mut rng = random.Rng(11)
+    for plain in samples():
+        for level in [0, 6]:
+            packed = gzip.compress(plain, level)
+            mut damaged = packed.copy()
+            for _ in range(rng.next_int(1, 4)):
+                damaged[rng.next_int(0, len(damaged))] = rng.next_int(0, 256) as uint8
+            assert agree(damaged)

@@ -1,0 +1,117 @@
+"""The zip format around stored and DEFLATE entries, proved safe on any input.
+
+`entries` reads the central directory, and `extract` decompresses one entry.
+An `Entry` can be made by anyone, so `extract` checks all that it says.
+"""
+
+from checksum import crc32, table
+from deflate import Error, MAX_SIZE, SLACK, inflate_into
+from fields import read16, read32
+
+
+public class Entry:
+    """What the central directory says about one file."""
+    public name: list[uint8]
+    public header: int64
+    public packed: int64
+    public size: int64
+    public crc: int64
+    public method: int64
+    public encrypted: bool
+
+
+def directory_end(data: list[uint8]) -> Result[int64, Error]:
+    """Where the record that ends the central directory starts."""
+    ensures match result:
+        case Result.Ok(at): 0 <= at and at + 22 <= len(data)
+        case Result.Err(_): true
+    # The record has 22 bytes and a comment of up to 65535 after them.
+    for back in range(22, min(len(data), 65557) + 1):
+        at = len(data) - back
+        if read32(data, at) == 101010256 and read16(data, at + 20) == back - 22:
+            return Result.Ok(at)
+    return Result.Err(Error.BadHeader("this is not a zip file"))
+
+
+public def entries(data: list[uint8]) -> Result[list[Entry], Error]:
+    """The entries of a zip file, in the order of its central directory."""
+    ensures match result:
+        case Result.Ok(found): len(found) <= 65535
+        case Result.Err(_): true
+    if len(data) > MAX_SIZE:
+        return Result.Err(Error.TooLarge(MAX_SIZE))
+    end = try directory_end(data)
+    if read32(data, end + 4) != 0 or read16(data, end + 8) != read16(data, end + 10):
+        return Result.Err(Error.Unsupported("a zip file in several parts"))
+    count = read16(data, end + 10)
+    mut at = read32(data, end + 16)
+    if count == 65535 or at == 4294967295:
+        return Result.Err(Error.Unsupported("zip64"))
+    mut found: list[Entry] = []
+    for i in range(count):
+        invariant 0 <= at and len(found) == i
+        if at > end - 46:
+            return Result.Err(Error.Truncated)
+        if read32(data, at) != 33639248:
+            return Result.Err(Error.BadHeader("a zip directory entry has no signature"))
+        name = at + 46
+        after = name + read16(data, at + 28)
+        if after > end:
+            return Result.Err(Error.Truncated)
+        packed = read32(data, at + 20)
+        size = read32(data, at + 24)
+        header = read32(data, at + 42)
+        if packed == 4294967295 or size == 4294967295 or header == 4294967295:
+            return Result.Err(Error.Unsupported("zip64"))
+        found.append(Entry(
+            name=data[name:after],
+            header=header,
+            packed=packed,
+            size=size,
+            crc=read32(data, at + 16),
+            method=read16(data, at + 10),
+            encrypted=read16(data, at + 8) % 2 == 1,
+        ))
+        at = after + read16(data, at + 30) + read16(data, at + 32)
+    return Result.Ok(found)
+
+
+public def extract(data: list[uint8], entry: Entry, limit: int64) -> Result[list[uint8], Error]:
+    """The bytes of one entry, at most `limit` of them."""
+    requires 0 <= limit and limit <= MAX_SIZE
+    ensures match result:
+        case Result.Ok(bytes): len(bytes) <= limit
+        case Result.Err(_): true
+    if entry.encrypted:
+        return Result.Err(Error.Unsupported("an encrypted zip entry"))
+    if entry.size > limit or len(data) > MAX_SIZE:
+        return Result.Err(Error.TooLarge(limit))
+    header = entry.header
+    packed = entry.packed
+    if header < 0 or packed < 0 or header > len(data) - 30:
+        return Result.Err(Error.Truncated)
+    if read32(data, header) != 67324752:
+        return Result.Err(Error.BadHeader("a zip entry has no signature"))
+    start = header + 30 + read16(data, header + 26) + read16(data, header + 28)
+    if start > len(data) or packed > len(data) - start:
+        return Result.Err(Error.Truncated)
+    # The entry's own bytes, so that nothing after them can be read.
+    body = data[start:start + packed]
+    mut bytes: list[uint8] = []
+    if entry.method == 0:
+        if packed > limit:
+            return Result.Err(Error.TooLarge(limit))
+        bytes = body
+    elif entry.method == 8:
+        mut out: list[uint8] = []
+        end = try inflate_into(body, 0, out, 0, limit)
+        if (end.bit + 7) // 8 != packed:
+            return Result.Err(Error.BadLength)
+        bytes = out[0:end.at]
+    else:
+        return Result.Err(Error.Unsupported("a zip method other than stored or DEFLATE"))
+    if len(bytes) != entry.size:
+        return Result.Err(Error.BadLength)
+    if crc32(table(), bytes, 0, len(bytes)) != entry.crc:
+        return Result.Err(Error.BadChecksum)
+    return Result.Ok(bytes)

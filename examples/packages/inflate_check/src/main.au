@@ -1,0 +1,93 @@
+"""Compares the proved gzip decoder with the library's `gzip` module on damaged
+input. The proof says the decoder cannot crash; this looks for wrong output.
+
+    inflate_check seed rounds
+
+Each round compresses one sample, changes up to three bytes of the result, cuts
+some of them short, and asks both decoders. They must give the same bytes or
+both refuse. A difference is printed and the exit code is 1.
+"""
+
+import gzip
+import inflate.gunzip
+import random
+import sys
+
+const LIMIT: int64 = 1 << 20
+
+
+def sample(rng: mut random.Rng) -> list[uint8]:
+    """Up to 6000 bytes, from random to very repetitive."""
+    size = rng.next_int(0, 6000)
+    spread = rng.next_int(1, 257)
+    reach = rng.next_int(1, 5000)
+    copies = rng.next_int(0, 100)
+    mut data: list[uint8] = []
+    for i in range(size):
+        invariant len(data) == i
+        if i >= reach and rng.next_int(0, 100) < copies:
+            before = data[i - reach]
+            data.append(before)
+        else:
+            data.append(rng.next_int(0, spread) as uint8)
+    return data
+
+
+def damage(packed: mut list[uint8], rng: mut random.Rng):
+    """Changes up to three bytes."""
+    for _ in range(rng.next_int(0, 4)):
+        if len(packed) > 0:
+            at = rng.next_int(0, len(packed))
+            packed[at] = rng.next_int(0, 256) as uint8
+
+
+def agree(packed: list[uint8]) -> bool:
+    """Whether both decoders make the same of `packed`."""
+    match gzip.decompress(packed, max_bytes=LIMIT):
+        case Result.Ok(expected):
+            match inflate.gunzip.gunzip(packed, LIMIT):
+                case Result.Ok(found):
+                    return found == expected
+                case Result.Err(_):
+                    return false
+        case Result.Err(_):
+            match inflate.gunzip.gunzip(packed, LIMIT):
+                case Result.Ok(_):
+                    return false
+                case Result.Err(_):
+                    return true
+
+
+def number(text: str) -> int64:
+    """The number `text` holds, or 0."""
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return 0
+
+
+def main() -> int32:
+    args = sys.args()
+    if len(args) != 2:
+        print("usage: inflate_check seed rounds")
+        return 2
+    mut rng = random.Rng(number(args[0]))
+    mut taken = 0
+    rounds = number(args[1])
+    for i in range(rounds):
+        invariant 0 <= taken and taken <= i
+        mut packed = gzip.compress(sample(rng), rng.next_int(0, 10))
+        damage(packed, rng)
+        if len(packed) > 0 and rng.next_int(0, 10) == 0:
+            packed = packed[0:rng.next_int(0, len(packed))]
+        if not agree(packed):
+            print(f"round {i}: the decoders differ on {packed}")
+            return 1
+        match gzip.decompress(packed, max_bytes=LIMIT):
+            case Result.Ok(_):
+                taken += 1
+            case Result.Err(_):
+                pass
+    print(f"{rounds} rounds agree, {taken} streams were whole")
+    return 0
