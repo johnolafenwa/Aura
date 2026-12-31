@@ -2414,14 +2414,14 @@ fn string_payload(value: Value, label: &str) -> String {
 /// The present payload of a `T | None` union value.
 fn expect_optional_payload(value: Value) -> Value {
     match value {
-        Value::Union(union) if !matches!(union.payload, Value::Unit) => union.payload,
+        Value::Union(union) if !matches!(*union.payload, Value::Unit) => union.payload.into_value(),
         other => panic!("expected a present `T | None` value, found {:?}", other),
     }
 }
 
 fn expect_optional_absent_value(value: Value) {
     match value {
-        Value::Union(union) if matches!(union.payload, Value::Unit) => {}
+        Value::Union(union) if matches!(*union.payload, Value::Unit) => {}
         other => panic!("expected `None`, found {:?}", other),
     }
 }
@@ -3198,7 +3198,7 @@ fn direct_json_host_builtins_borrow_without_cloning_and_move_owned_payloads() {
     let extracted_string = direct_json_owned_host_builtin_call("json::into_string", owned_string);
     unsafe {
         super::with_value(extracted_string, |value| match value {
-            Value::Union(union) => match &union.payload {
+            Value::Union(union) => match &*union.payload {
                 Value::String(value) => {
                     assert_eq!(value, "aura");
                     assert_eq!(value.as_ptr(), string_allocation);
@@ -3222,7 +3222,7 @@ fn direct_json_host_builtins_borrow_without_cloning_and_move_owned_payloads() {
     let extracted_array = direct_json_owned_host_builtin_call("json::into_array", owned_array);
     unsafe {
         super::with_value(extracted_array, |value| match value {
-            Value::Union(union) => match &union.payload {
+            Value::Union(union) => match &*union.payload {
                 Value::Vec(value) => {
                     assert_eq!(value.elements.as_ptr(), array_allocation)
                 }
@@ -3248,7 +3248,7 @@ fn direct_json_host_builtins_borrow_without_cloning_and_move_owned_payloads() {
     let extracted_object = direct_json_owned_host_builtin_call("json::into_object", owned_object);
     unsafe {
         super::with_value(extracted_object, |value| match value {
-            Value::Union(union) => match &union.payload {
+            Value::Union(union) => match &*union.payload {
                 Value::Map(value) => assert_eq!(value.entries.as_ptr(), object_allocation),
                 other => panic!("expected extracted Map, found {other:?}"),
             },
@@ -24206,14 +24206,14 @@ fn coverage_union_value(
     Value::Union(Box::new(crate::runtime_value::UnionValue {
         union_type: Type::Union(Box::new(target.clone())).into(),
         member_index,
-        payload,
+        payload: payload.into(),
     }))
 }
 
 fn coverage_union_payload(ptr: *mut OpaqueValue) -> Value {
     unsafe {
         super::with_value(ptr, |value| match value {
-            Value::Union(union) => union.payload.clone(),
+            Value::Union(union) => (*union.payload).clone(),
             other => panic!("expected a union value, found {other:?}"),
         })
     }
@@ -25463,7 +25463,7 @@ fn coverage_unique_temp_path(label: &str) -> std::path::PathBuf {
 }
 
 fn coverage_is_none(value: Value) -> bool {
-    matches!(value, Value::Union(union) if matches!(union.payload, Value::Unit))
+    matches!(value, Value::Union(union) if matches!(*union.payload, Value::Unit))
 }
 
 #[test]
@@ -26875,7 +26875,7 @@ fn adr0061_direct_element_path_helpers_read_and_write_inside_elements() {
         elements: vec![Value::Union(Box::new(crate::runtime_value::UnionValue {
             union_type: Type::named("int64").into(),
             member_index: 0,
-            payload: Value::Int(IntegerValue::from_i64(7)),
+            payload: Value::Int(IntegerValue::from_i64(7)).into(),
         }))]
         .into(),
         str_view: Default::default(),
@@ -31399,7 +31399,7 @@ fn direct_union_boundaries_unwrap_collapsed_and_merge_erased_unions() {
                 union.member_index,
                 member_index(&target, &Type::named("str"))
             );
-            assert_eq!(union.payload, Value::String("x".into()));
+            assert_eq!(*union.payload, Value::String("x".into()));
         }
         other => panic!("expected a union, found {other:?}"),
     }

@@ -22,7 +22,7 @@ fn union_value(target: &UnionType, member: &Type, payload: Value) -> Value {
     Value::Union(Box::new(UnionValue {
         union_type: Type::Union(Box::new(target.clone())).into(),
         member_index: index_of(target, member),
-        payload,
+        payload: payload.into(),
     }))
 }
 
@@ -63,7 +63,7 @@ fn symbolic_values_retag_to_the_concrete_union_by_payload_type() {
     };
     assert_eq!(*aligned.union_type, Type::Union(Box::new(concrete.clone())));
     assert_eq!(aligned.member_index, expected);
-    assert_eq!(aligned.payload, int(4));
+    assert_eq!(*aligned.payload, int(4));
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn bare_member_values_lift_and_nonmembers_fail_closed() {
     );
     let mut lifted = int(4);
     align_union_value(&mut lifted, &concrete, "test").expect("lift");
-    assert!(matches!(&lifted, Value::Union(union) if union.payload == int(4)));
+    assert!(matches!(&lifted, Value::Union(union) if *union.payload == int(4)));
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn injecting_a_union_payload_behind_a_parameter_flattens() {
         Type::Union(Box::new(symbolic.clone()))
     );
     assert_eq!(injected.member_index, parameter);
-    assert_eq!(injected.payload, int(4), "no nested union wrapper");
+    assert_eq!(*injected.payload, int(4), "no nested union wrapper");
 
     let none_payload = union_value(&concrete, &Type::Unit, Value::Unit);
     let flattened = inject_union_member(&symbolic, parameter, none_payload).expect("flatten none");
@@ -171,7 +171,7 @@ fn boundaries_retag_lift_and_unwrap() {
     let Value::Union(lifted) = coerce_union_boundary(int(4), &concrete_type) else {
         panic!("a bare member lifts into an expected union");
     };
-    assert_eq!(lifted.payload, int(4));
+    assert_eq!(*lifted.payload, int(4));
 
     let none = union_value(&symbolic, &Type::Unit, Value::Unit);
     assert_eq!(coerce_union_boundary(none, &Type::Unit), Value::Unit);
@@ -425,7 +425,7 @@ fn forged_union_values_without_a_union_type_have_no_identity() {
     let forged = Value::Union(Box::new(UnionValue {
         union_type: Type::named("int64").into(),
         member_index: 0,
-        payload: int(1),
+        payload: int(1).into(),
     }));
     assert_eq!(member_identity(&forged), None);
     assert_eq!(runtime_member_type(&forged), None);

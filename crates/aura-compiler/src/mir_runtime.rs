@@ -2678,7 +2678,7 @@ fn mir_json_into_exact_payload(
 fn mir_json_indent(value: &Value) -> Result<Option<i64>> {
     let payload = match value {
         Value::Unit => return Ok(None),
-        Value::Union(union) => match &union.payload {
+        Value::Union(union) => match &*union.payload {
             Value::Unit => return Ok(None),
             payload => payload,
         },
@@ -3685,7 +3685,7 @@ impl MirRuntime {
             // A trait object holds the active member, never the union.
             Value::Union(union) => {
                 let member = crate::union_runtime::active_member_type(&union).cloned();
-                self.trait_object_value(union.payload, member)
+                self.trait_object_value(union.payload.into_value(), member)
             }
             value => {
                 // A value with no type to name cannot be dispatched on, and
@@ -5768,7 +5768,7 @@ impl MirRuntime {
                 let Value::Union(union) = env.take_place(place)? else {
                     unreachable!("checked union take")
                 };
-                Ok(RvalueOutcome::Value(union.payload))
+                Ok(RvalueOutcome::Value(union.payload.into_value()))
             }
             Rvalue::UnionInject {
                 value,
@@ -6685,7 +6685,7 @@ impl MirRuntime {
                         union_receiver_place = receiver_place
                             .as_deref()
                             .map(|place| format!("{place}.__union_payload_{}", union.member_index));
-                        receiver = union.payload;
+                        receiver = union.payload.into_value();
                     }
                     // A trait object says which type it holds. The method
                     // runs on the value, and a changed value goes back into
@@ -13237,7 +13237,7 @@ impl MirRuntime {
                     pending.extend(map.entries.into_vec().into_iter().map(|(_, entry)| entry));
                 }
                 Value::EnumVariant(variant) => pending.extend(variant.payloads.into_vec()),
-                Value::Union(union) => pending.push(union.payload),
+                Value::Union(union) => pending.push(union.payload.into_value()),
                 Value::TraitObject(object) => pending.push(object.value),
                 Value::Function(function) => {
                     if let Ok(function) = Arc::try_unwrap(function) {
@@ -13743,7 +13743,7 @@ fn expect_bool_value(value: &Value, label: &str) -> Result<bool> {
 fn expect_optional_string_value(value: &Value, label: &str) -> Result<Option<String>> {
     match value {
         Value::Unit => Ok(None),
-        Value::Union(union) => match &union.payload {
+        Value::Union(union) => match &*union.payload {
             Value::Unit => Ok(None),
             payload => Ok(Some(expect_string_value(payload, label)?)),
         },
@@ -13759,7 +13759,7 @@ fn expect_optional_string_value(value: &Value, label: &str) -> Result<Option<Str
 fn expect_owned_optional_string_value(value: Value, label: &str) -> Result<Option<String>> {
     match value {
         Value::Unit => Ok(None),
-        Value::Union(union) => match union.payload {
+        Value::Union(union) => match union.payload.into_value() {
             Value::Unit => Ok(None),
             payload => Ok(Some(expect_owned_string_value(payload, label)?)),
         },

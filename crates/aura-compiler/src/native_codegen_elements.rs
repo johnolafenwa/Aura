@@ -221,6 +221,7 @@ fn element_read_list(value: &Rvalue) -> Option<&str> {
 /// outlives.
 fn only_reads_list(instruction: &Instruction, list: &str) -> bool {
     match instruction {
+        _ if releases_on_error_only(instruction, list) => true,
         Instruction::IndexInRange { list: read, index } => read == list && root(index) != list,
         Instruction::Assign {
             target,
@@ -264,11 +265,46 @@ fn mentioned_roots(instruction: &Instruction) -> HashSet<&str> {
     roots
 }
 
+/// Whether `instruction` is a `try` that names the local `name` only to
+/// release it on its way out with an error. A `try` that goes on leaves the
+/// local as it is, and one that leaves reads no lent local again: the
+/// release of a lent local releases nothing.
+fn releases_on_error_only(instruction: &Instruction, name: &str) -> bool {
+    let (Instruction::Assign {
+        value: Rvalue::Try {
+            releases_on_error, ..
+        },
+        ..
+    }
+    | Instruction::WriteLoan {
+        value: Rvalue::Try {
+            releases_on_error, ..
+        },
+        ..
+    }) = instruction
+    else {
+        return false;
+    };
+    let mut mentions = Vec::new();
+    instruction_place_mentions(instruction, &mut mentions);
+    let named = mentions.iter().filter(|place| root(place) == name).count();
+    let released = releases_on_error
+        .iter()
+        .filter(|place| *place == name)
+        .count();
+    released > 0
+        && named == released
+        && instruction_accesses(instruction)
+            .iter()
+            .all(|(place, _)| root(place) != name)
+}
+
 /// Whether `instruction`, which names the lent local `temp`, only reads
 /// it or its parts, or is its own release. `borrowed` are the operands its
 /// callee borrows where they lie.
 fn reads_lent(instruction: &Instruction, temp: &str, borrowed: &[&Operand]) -> bool {
     match instruction {
+        _ if releases_on_error_only(instruction, temp) => true,
         Instruction::Release { place } => place == temp,
         // A copy of a part, which the consumer that follows owns.
         Instruction::Retain { place } => place != temp,
@@ -1451,6 +1487,7 @@ fn ends_payload_loan<'f>(
 /// it or its parts where they lie, which leaves its variant as it is.
 fn only_reads_scrutinee(instruction: &Instruction, source: &str, borrowed: &[&Operand]) -> bool {
     match instruction {
+        _ if releases_on_error_only(instruction, source) => true,
         Instruction::Retain { .. }
         | Instruction::Release { .. }
         | Instruction::Lend { .. }

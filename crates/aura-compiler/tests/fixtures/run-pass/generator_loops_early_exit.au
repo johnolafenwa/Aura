@@ -1,0 +1,18 @@
+class Point:
+    x: int64
+    name: str
+
+def noisy(i: int64) -> int64:
+    print(f"at {i}")
+    return i
+
+def label(p: Point) -> str:
+    return f"{p.name}:{p.x}"
+
+def main():
+    print(any(noisy(i) > 0 for i in range(4)))
+    print(all(noisy(i) > 0 for i in range(4)))
+    print(max(noisy(i) for i in range(3) if noisy(i) != 1))
+    points = [Point(x=1, name="a"), Point(x=2, name="b")]
+    print(list(label(p) for p in points))
+    print(sum(p.x for p in points))

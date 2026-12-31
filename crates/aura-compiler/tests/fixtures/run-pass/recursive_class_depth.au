@@ -1,0 +1,60 @@
+# A class that holds itself through an enum keeps working as deep as the
+# program builds it: reading, copying and dropping do not use a call per level.
+class Node:
+    expression: indirect Expr
+    tag: int64
+
+
+enum Expr:
+    Leaf(value: int64)
+    Not(operand: Node)
+    Both(left: Node, right: Node)
+
+
+class Seen:
+    tag: int64
+
+
+def deep(levels: int64) -> Node:
+    mut out = Expr.Leaf(value=1)
+    for i in range(levels):
+        next = Expr.Not(operand=Node(expression=out, tag=i))
+        out = next
+    return Node(expression=out, tag=-1)
+
+
+def balanced(levels: int64) -> Node:
+    if levels == 0:
+        return Node(expression=Expr.Leaf(value=1), tag=0)
+    return Node(expression=Expr.Both(left=balanced(levels - 1), right=balanced(levels - 1)), tag=levels)
+
+
+def total(expression: Expr) -> int64:
+    match expression:
+        case Expr.Leaf(value):
+            return value
+        case Expr.Not(operand):
+            return total(operand.expression)
+        case Expr.Both(left, right):
+            return total(left.expression) + total(right.expression)
+
+
+def look(expression: Expr, seen: mut Seen):
+    match expression:
+        case Expr.Leaf(value):
+            seen.tag = value
+        case Expr.Not(operand):
+            seen.tag = operand.tag
+        case Expr.Both(left, _):
+            seen.tag = left.tag
+
+
+def main():
+    print(total(balanced(10).expression))
+    print(total(deep(500).expression))
+    chain = deep(200000)
+    mut seen = Seen(tag=0)
+    look(chain.expression, seen)
+    print(seen.tag)
+    look(chain.expression, seen)
+    print(chain.tag)

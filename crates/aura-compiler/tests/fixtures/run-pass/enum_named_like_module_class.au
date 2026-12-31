@@ -1,0 +1,38 @@
+# An enum may take the short name a built-in module's class goes by: `Node`
+# of `tensor`, `File` of `fs`. The module's own class still works beside it.
+import fs
+
+
+enum Node:
+    Text(value: str)
+    Pair(left: Node, right: Node)
+
+
+enum File:
+    Name(value: str)
+    Unknown
+
+
+def render(node: Node) -> str:
+    match node:
+        case Node.Text(value):
+            return value.clone()
+        case Node.Pair(left, right):
+            return f"({render(left)} {render(right)})"
+
+
+def first(path: str) -> File:
+    match fs.open(path):
+        case Result.Ok(_):
+            return File.Name(value=path.clone())
+        case Result.Err(_):
+            return File.Unknown
+
+
+def main():
+    print(render(Node.Pair(left=Node.Text(value="a"), right=Node.Text(value="b"))))
+    match first("/no/such/file"):
+        case File.Name(value):
+            print(value)
+        case File.Unknown:
+            print("unknown")
