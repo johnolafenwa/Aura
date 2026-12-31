@@ -7,6 +7,17 @@ in this file.
 
 ## Unreleased
 
+- Compiled programs use an object where another object holds it. Calls on an
+  object in a field, inserts into a dictionary field, and reads and writes
+  such as `contacts[c].points[k].x += 1` no longer copy. Loops over them
+  that took quadratic time take linear time.
+- `wrapping_*` and `saturating_*` compute in generated code for every integer
+  type up to 64 bits.
+- `aura build` accepts four kinds of program that `aura check` accepted and
+  it refused: a conditional expression that clones a list element, a loop
+  whose body writes the list its `range` bound measures, an assignment to a
+  nested element that reads the same list, and literal arithmetic beside a
+  `float32`.
 - `aura build` leaves out the bounds, overflow, divisor, `assert` and
   contract checks it proves can never fail, and prints how many. Pass
   `--keep-proved-checks` to keep them all. `--debug`, `--no-verify`, level

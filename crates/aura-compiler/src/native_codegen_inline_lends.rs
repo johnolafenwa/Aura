@@ -46,6 +46,9 @@ use super::*;
 /// The lending pass numbers its own `%tN`.
 const TEMPORARY_PREFIX: &str = "%inline";
 
+/// The start of the names of the loans [`select_whole_elements`] begins.
+const ELEMENT_PREFIX: &str = "%element";
+
 /// Whether `local` is a temporary [`lend_inline_objects`] made.
 pub(super) fn is_inline_lend_temp(local: &str) -> bool {
     local.starts_with(TEMPORARY_PREFIX)
@@ -169,7 +172,12 @@ impl<'m> Program<'m> {
     /// instance at the place's root.
     fn inline_object_type(&self, function: &MirFunction, place: &str) -> Option<Type> {
         let (root, path) = place.split_once('.')?;
-        let mut ty = self.root_type(function, root)?;
+        self.inline_field_type(&self.root_type(function, root)?, path)
+    }
+
+    /// The type of the object that `path` reaches inline in a `ty` value.
+    fn inline_field_type(&self, ty: &Type, path: &str) -> Option<Type> {
+        let mut ty = ty.clone();
         for field in path.split('.') {
             let class = self.inline_class(&ty)?;
             ty = class
@@ -180,7 +188,16 @@ impl<'m> Program<'m> {
                 .clone();
         }
         self.inline_class(&ty)?;
-        Some(ty)
+        (!self.is_words(&ty)).then_some(ty)
+    }
+
+    /// Whether generated code keeps a `ty` value as the words of its
+    /// scalars, with no box: a call takes it as those words.
+    pub(super) fn is_words(&self, ty: &Type) -> bool {
+        matches!(
+            direct_type(ty, &self.classes),
+            Some(DirectType::PlainClass(_))
+        )
     }
 }
 
@@ -356,12 +373,12 @@ struct Planner<'p, 'm> {
 
 impl Planner<'_, '_> {
     /// The lends of the call `instruction` makes. `views` holds the names
-    /// of the function's loans: what one names is not known here, so
-    /// nothing is lent through it.
+    /// of the function's loans, and whether each selects an element. What any
+    /// other loan names is not known here, so nothing is lent through it.
     fn plan(
         &self,
         function: &MirFunction,
-        views: &HashSet<&str>,
+        views: &HashMap<&str, bool>,
         instruction: &Instruction,
     ) -> Vec<PlannedLend> {
         let Instruction::Assign { target, value } = instruction else {
@@ -387,7 +404,7 @@ impl Planner<'_, '_> {
     fn plan_held_receiver(
         &self,
         function: &MirFunction,
-        views: &HashSet<&str>,
+        views: &HashMap<&str, bool>,
         target: &str,
         value: &Rvalue,
     ) -> Option<PlannedLend> {
@@ -427,7 +444,7 @@ impl Planner<'_, '_> {
         let root = place.split('.').next().unwrap_or(place);
         let away = |other: &str| {
             let named = other.split(['.', '[']).next().unwrap_or(other);
-            named != root && !views.contains(named)
+            named != root && !views.contains_key(named)
         };
         let args_stay_away = args.iter().all(|arg| {
             arg.writeback_place.as_deref().is_none_or(away)
@@ -443,7 +460,11 @@ impl Planner<'_, '_> {
                     _ => true,
                 }
         });
-        if !changed || written != place || views.contains(root) || !away(target) || !args_stay_away
+        if !changed
+            || written != place
+            || views.contains_key(root)
+            || !away(target)
+            || !args_stay_away
         {
             return None;
         }
@@ -459,16 +480,15 @@ impl Planner<'_, '_> {
     fn plan_inline(
         &self,
         function: &MirFunction,
-        views: &HashSet<&str>,
+        views: &HashMap<&str, bool>,
         target: &str,
         call: &CallSlots<'_>,
     ) -> Vec<PlannedLend> {
-        let (Some(callee), Some(borrowed)) = (
-            self.program.functions.get(call.function),
-            self.program.borrowing.get(call.function),
-        ) else {
+        let Some(callee) = self.program.functions.get(call.function) else {
             return Vec::new();
         };
+        // Only a function that takes a shared argument is listed there.
+        let borrowed = self.program.borrowing.get(call.function);
         // What a callable captured could change the object while the call
         // only reads it.
         if call.args.len() != callee.params.len()
@@ -483,7 +503,10 @@ impl Planner<'_, '_> {
             let Operand::Place(place) = operand else {
                 return None;
             };
-            if views.contains(place.split('.').next().unwrap_or(place)) {
+            if matches!(
+                views.get(place.split('.').next().unwrap_or(place)),
+                Some(false)
+            ) {
                 return None;
             }
             let ty = self.program.inline_object_type(function, place)?;
@@ -493,7 +516,8 @@ impl Planner<'_, '_> {
         if let Some((operand, written)) = call.receiver {
             let mutable = match callee.receiver {
                 Some(MirReceiverKind::Borrow)
-                    if borrowed.receiver == Some(MirReceiverKind::Borrow) =>
+                    if borrowed
+                        .is_some_and(|callee| callee.receiver == Some(MirReceiverKind::Borrow)) =>
                 {
                     Some(false)
                 }
@@ -516,7 +540,9 @@ impl Planner<'_, '_> {
         for (index, (arg, param)) in call.args.iter().zip(&callee.params).enumerate() {
             let mutable = match (&arg.writeback_place, param.passing) {
                 (None, MirReceiverKind::Borrow)
-                    if borrowed.params.get(index) == Some(&MirReceiverKind::Borrow) =>
+                    if borrowed.is_some_and(|callee| {
+                        callee.params.get(index) == Some(&MirReceiverKind::Borrow)
+                    }) =>
                 {
                     false
                 }
@@ -556,14 +582,70 @@ impl Planner<'_, '_> {
                 _ => None,
             }))
             .collect::<Vec<_>>();
+        // Two places a call changes are apart: the checker saw to that. A
+        // target it assigns through a loan may still hold the object.
         lends.retain(|lend| {
             replaced.iter().all(|(place, slot)| {
+                let view = views.get(place.split(['.', '[']).next().unwrap_or(place));
                 *slot == Some(lend.slot)
                     || (!crate::mir::mir_place_paths_overlap(place, &lend.place)
-                        && !views.contains(place.split(['.', '[']).next().unwrap_or(place)))
+                        && (view.is_none() || (slot.is_some() && view == Some(&true))))
             })
         });
         lends
+    }
+
+    /// The type of the elements of the list `source` names.
+    fn element_type(&self, function: &MirFunction, source: &str) -> Option<Type> {
+        let (root, path) = source.split_once('.').unwrap_or((source, ""));
+        let mut ty = self.program.root_type(function, root)?;
+        for field in path.split('.').filter(|field| !field.is_empty()) {
+            let class = self.program.inline_class(&ty)?;
+            ty = class
+                .fields
+                .iter()
+                .find(|candidate| candidate.name == field)?
+                .ty
+                .clone();
+        }
+        match ty {
+            Type::Named(name, mut args) if name == "list" => args.pop(),
+            _ => None,
+        }
+    }
+
+    /// The call at the start of `instructions` that the lending pass gave an
+    /// object an element holds inline, `body.pos.add(v)` for `body in mut
+    /// bodies`, as a call on that place, with the inline lend for it.
+    fn lent_element_field(
+        &self,
+        function: &MirFunction,
+        views: &HashMap<&str, bool>,
+        instructions: &[Instruction],
+    ) -> Option<(Instruction, PlannedLend)> {
+        let [Instruction::Lend {
+            place,
+            temp,
+            mutable,
+        }, call, Instruction::EndLend { temp: ended, .. }, ..] = instructions
+        else {
+            return None;
+        };
+        if ended != temp || views.get(place.split('.').next()?) != Some(&true) {
+            return None;
+        }
+        self.program.inline_object_type(function, place)?;
+        let mut direct = call.clone();
+        let Instruction::Assign { value, .. } = &mut direct else {
+            return None;
+        };
+        if !replace_call_place(value, temp, place) {
+            return None;
+        }
+        let mut lends = self.plan(function, views, &direct);
+        let lend = lends.pop()?;
+        (lends.is_empty() && lend.place == *place && lend.mutable == *mutable)
+            .then_some((direct, lend))
     }
 
     fn keeps(&self, callee: &MirFunction, parameter: &str) -> bool {
@@ -613,24 +695,25 @@ fn lend_function(
     function: &MirFunction,
     planner: &Planner<'_, '_>,
 ) -> Option<(Vec<BasicBlock>, Vec<crate::mir::MirLocalType>)> {
-    let views = function
-        .blocks
-        .iter()
-        .flat_map(|block| &block.instructions)
-        .filter_map(|instruction| match instruction {
-            Instruction::BeginLoan { loan, .. }
-            | Instruction::BeginElementLoan { loan, .. }
-            | Instruction::BeginReturnedLoan { loan, .. }
-            | Instruction::Reborrow { loan, .. }
-            | Instruction::ReborrowElement { loan, .. } => Some(loan.as_str()),
-            _ => None,
-        })
-        .collect::<HashSet<_>>();
+    let selected = select_whole_elements(function, planner);
+    let function = selected.as_ref().unwrap_or(function);
+    let views = loans(function);
     let mut locals = Vec::new();
     let mut blocks = Vec::with_capacity(function.blocks.len());
     for block in &function.blocks {
         let mut instructions = Vec::<Instruction>::with_capacity(block.instructions.len());
+        let mut skipped = 0;
         for (position, instruction) in block.instructions.iter().enumerate() {
+            if position < skipped {
+                continue;
+            }
+            if let Some((call, lend)) =
+                planner.lent_element_field(function, &views, &block.instructions[position..])
+            {
+                skipped = position + 3;
+                push_lent_call(&mut instructions, &mut locals, call, vec![lend]);
+                continue;
+            }
             // A view the call returns may look into the object, past the
             // lend's end.
             let returns_view = matches!(
@@ -665,28 +748,7 @@ fn lend_function(
                 instructions.push(instruction.clone());
                 continue;
             }
-            let mut call = instruction.clone();
-            let mut ends = Vec::with_capacity(lends.len());
-            for lend in lends {
-                let temp = format!("{TEMPORARY_PREFIX}{}", locals.len());
-                locals.push(crate::mir::MirLocalType {
-                    name: temp.clone(),
-                    ty: lend.ty.clone(),
-                });
-                pass_temporary(&mut call, &lend, &temp);
-                instructions.push(Instruction::Lend {
-                    place: lend.place.clone(),
-                    temp: temp.clone(),
-                    mutable: lend.mutable,
-                });
-                ends.push(Instruction::EndLend {
-                    place: lend.place,
-                    temp,
-                    mutable: lend.mutable,
-                });
-            }
-            instructions.push(call);
-            instructions.extend(ends.into_iter().rev());
+            push_lent_call(&mut instructions, &mut locals, instruction.clone(), lends);
         }
         blocks.push(BasicBlock {
             label: block.label.clone(),
@@ -694,7 +756,288 @@ fn lend_function(
             terminator: block.terminator.clone(),
         });
     }
+    if let Some(selected) = &selected {
+        // The loans of whole elements have names of their own.
+        locals.extend(
+            selected
+                .local_types
+                .iter()
+                .filter(|local| local.name.starts_with(ELEMENT_PREFIX))
+                .cloned(),
+        );
+    }
     (!locals.is_empty()).then_some((blocks, locals))
+}
+
+/// The loans of `function`, and whether each selects an element or a place
+/// in one.
+fn loans(function: &MirFunction) -> HashMap<&str, bool> {
+    let mut loans = HashMap::new();
+    for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
+        match instruction {
+            Instruction::BeginLoan { loan, .. }
+            | Instruction::BeginReturnedLoan { loan, .. }
+            | Instruction::Reborrow { loan, .. } => {
+                loans.insert(loan.as_str(), false);
+            }
+            Instruction::BeginElementLoan { loan, .. }
+            | Instruction::ReborrowElement { loan, .. } => {
+                loans.insert(loan.as_str(), true);
+            }
+            _ => {}
+        }
+    }
+    loans
+}
+
+/// A loan of a place inside an element, `push(bodies[i].pos)`, that begins
+/// and ends in one block.
+struct FieldLoan<'f> {
+    block: usize,
+    begin: usize,
+    end: usize,
+    loan: &'f str,
+    source: &'f str,
+    projection: &'f str,
+    /// The name of the loan of the whole element.
+    whole: String,
+}
+
+fn field_loans(function: &MirFunction) -> Vec<FieldLoan<'_>> {
+    let mut found = Vec::new();
+    for (block, body) in function.blocks.iter().enumerate() {
+        for (begin, instruction) in body.instructions.iter().enumerate() {
+            let Instruction::BeginElementLoan {
+                loan,
+                source,
+                projection,
+                ..
+            } = instruction
+            else {
+                continue;
+            };
+            if projection.is_empty() || source.contains('[') {
+                continue;
+            }
+            let end = body.instructions[begin..].iter().position(
+                |instruction| matches!(instruction, Instruction::EndLoan { loan: ended } if ended == loan),
+            );
+            if let Some(length) = end {
+                found.push(FieldLoan {
+                    block,
+                    begin,
+                    end: begin + length,
+                    loan,
+                    source,
+                    projection,
+                    whole: format!("{ELEMENT_PREFIX}{block}_{begin}"),
+                });
+            }
+        }
+    }
+    found
+}
+
+/// How often `instructions` name each root.
+fn root_mentions<'i>(
+    instructions: impl IntoIterator<Item = &'i Instruction>,
+) -> HashMap<&'i str, usize> {
+    let mut names = Vec::new();
+    for instruction in instructions {
+        crate::mir::instruction_place_mentions(instruction, &mut names);
+        if let Instruction::Assign { target, .. } = instruction {
+            names.push(target);
+        }
+    }
+    let mut mentions = HashMap::new();
+    for name in names {
+        let root = name.split(['.', '[']).next().unwrap_or(name);
+        *mentions.entry(root).or_insert(0) += 1;
+    }
+    mentions
+}
+
+/// `function` with each loan of an object that an element holds inline, as
+/// `push(bodies[i].pos)` makes one, begun on the element instead, when every
+/// use of the loan is a call that can take the object on an inline lend.
+/// The element lies in a box, which generated code follows.
+fn select_whole_elements(function: &MirFunction, planner: &Planner<'_, '_>) -> Option<MirFunction> {
+    let mut candidates = field_loans(function);
+    candidates.retain(|candidate| {
+        planner
+            .element_type(function, candidate.source)
+            .is_some_and(|element| {
+                planner
+                    .program
+                    .inline_field_type(&element, candidate.projection)
+                    .is_some()
+            })
+    });
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut mentions = root_mentions(function.blocks.iter().flat_map(|block| &block.instructions));
+    for block in &function.blocks {
+        for name in crate::mir::terminator_place_mentions(&block.terminator) {
+            let root = name.split(['.', '[']).next().unwrap_or(name);
+            *mentions.entry(root).or_insert(0) += 1;
+        }
+    }
+    let mut views = loans(function);
+    for candidate in &candidates {
+        views.insert(&candidate.whole, true);
+    }
+    let mut selected = function.clone();
+    let mut changed = false;
+    for candidate in &candidates {
+        let FieldLoan {
+            block,
+            begin,
+            end,
+            loan,
+            ..
+        } = *candidate;
+        let mut body = selected.blocks[block].instructions[begin..=end].to_vec();
+        if root_mentions(&body).get(loan) != mentions.get(loan) {
+            continue;
+        }
+        let Some(ty) = planner.element_type(function, candidate.source) else {
+            continue;
+        };
+        selected.local_types.push(crate::mir::MirLocalType {
+            name: candidate.whole.clone(),
+            ty,
+        });
+        let place = format!("{}.{}", candidate.whole, candidate.projection);
+        let calls = select_whole_element(&mut body, candidate, &place);
+        let every_use_lends = !root_mentions(&body).contains_key(loan)
+            && body
+                .iter()
+                .enumerate()
+                .all(|(at, instruction)| match instruction {
+                    Instruction::Lend { place: held, .. } if *held == place => planner
+                        .lent_element_field(&selected, &views, &body[at..])
+                        .is_some(),
+                    instruction if calls.contains(&at) => planner
+                        .plan(&selected, &views, instruction)
+                        .iter()
+                        .any(|lend| lend.place == place),
+                    _ => true,
+                });
+        if every_use_lends {
+            selected.blocks[block]
+                .instructions
+                .splice(begin..=end, body);
+            changed = true;
+        } else {
+            selected.local_types.pop();
+        }
+    }
+    changed.then_some(selected)
+}
+
+/// Restates the uses of `candidate` in `body` as uses of `place`, which its
+/// loan of the whole element reaches. Returns the calls that name it.
+fn select_whole_element(
+    body: &mut [Instruction],
+    candidate: &FieldLoan<'_>,
+    place: &str,
+) -> Vec<usize> {
+    let mut calls = Vec::new();
+    for (at, instruction) in body.iter_mut().enumerate() {
+        match instruction {
+            Instruction::BeginElementLoan {
+                loan, projection, ..
+            } if loan == candidate.loan => {
+                loan.clone_from(&candidate.whole);
+                projection.clear();
+            }
+            Instruction::EndLoan { loan } if loan == candidate.loan => {
+                loan.clone_from(&candidate.whole);
+            }
+            Instruction::Retain { place: held }
+            | Instruction::Lend { place: held, .. }
+            | Instruction::EndLend { place: held, .. }
+                if held == candidate.loan =>
+            {
+                *held = place.to_string();
+            }
+            Instruction::Assign { value, .. } => {
+                if replace_call_place(value, candidate.loan, place) {
+                    calls.push(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    calls
+}
+
+/// Replaces `from`, as a value a call takes or a place it writes back, by
+/// `to`. Returns whether the call named it.
+pub(super) fn replace_call_place(value: &mut Rvalue, from: &str, to: &str) -> bool {
+    let Rvalue::Call { callee, args, .. } = value else {
+        return false;
+    };
+    let mut replaced = false;
+    let mut replace = |place: &mut String| {
+        if place == from {
+            *place = to.to_string();
+            replaced = true;
+        }
+    };
+    if let CallTarget::Member {
+        object,
+        receiver_place,
+        ..
+    } = callee
+    {
+        if let Operand::Place(place) = object {
+            replace(place);
+        }
+        if let Some(place) = receiver_place {
+            replace(place);
+        }
+    }
+    for arg in args {
+        if let Operand::Place(place) = &mut arg.value {
+            replace(place);
+        }
+        if let Some(place) = &mut arg.writeback_place {
+            replace(place);
+        }
+    }
+    replaced
+}
+
+/// Puts `call` between the lends of what it takes and their ends.
+fn push_lent_call(
+    instructions: &mut Vec<Instruction>,
+    locals: &mut Vec<crate::mir::MirLocalType>,
+    mut call: Instruction,
+    lends: Vec<PlannedLend>,
+) {
+    let mut ends = Vec::with_capacity(lends.len());
+    for lend in lends {
+        let temp = format!("{TEMPORARY_PREFIX}{}", locals.len());
+        locals.push(crate::mir::MirLocalType {
+            name: temp.clone(),
+            ty: lend.ty.clone(),
+        });
+        pass_temporary(&mut call, &lend, &temp);
+        instructions.push(Instruction::Lend {
+            place: lend.place.clone(),
+            temp: temp.clone(),
+            mutable: lend.mutable,
+        });
+        ends.push(Instruction::EndLend {
+            place: lend.place,
+            temp,
+            mutable: lend.mutable,
+        });
+    }
+    instructions.push(call);
+    instructions.extend(ends.into_iter().rev());
 }
 
 /// Makes `call` take the temporary `temp` where it took `lend`'s place.
@@ -745,8 +1088,9 @@ pub(super) struct InlineLend {
 
 #[derive(Clone, Debug)]
 struct LaidOutLend {
-    /// The instance that holds the object.
-    root: String,
+    /// The local instance that holds the object, or `None` for an element a
+    /// loan selects.
+    root: Option<String>,
     /// 1 while the temporary holds the lent box.
     lent: Var,
     /// The address of the inner object's bytes.
@@ -768,7 +1112,9 @@ impl FunctionCompiler<'_> {
         let Some((root, path)) = place.split_once('.') else {
             return Ok(None);
         };
-        if self.view_places.contains_key(root) {
+        // An element a loan selects lies in a box only when generated code
+        // follows the loan to its slot.
+        if self.view_places.contains_key(root) && !self.follows_box_slot(root) {
             return Ok(None);
         }
         let Some(DirectType::Opaque(Type::Named(outer, args))) = self.variable_types.get(root)
@@ -810,8 +1156,8 @@ impl FunctionCompiler<'_> {
         let Some(kept) = self.inline_lend_boxes.get(temp).copied() else {
             return Ok(false);
         };
-        self.lent_temps.insert(temp.to_string(), mutable);
         let Some((root, outer, inner, offset)) = self.inline_object(place)? else {
+            self.lent_temps.insert(temp.to_string(), mutable);
             self.lend_object_aside(place, temp, mutable)?;
             self.inline_lends.insert(
                 temp.to_string(),
@@ -822,7 +1168,7 @@ impl FunctionCompiler<'_> {
             );
             return Ok(true);
         };
-        let object = self.load_root(&root)?.values[0];
+        self.lent_temps.insert(temp.to_string(), mutable);
         let lent = self.declare_word_var();
         let block_var = self.declare_word_var();
         let temp_var = self.local_vars(temp)?[0];
@@ -833,6 +1179,12 @@ impl FunctionCompiler<'_> {
         let lent_block = self.builder.create_block();
         let join_block = self.builder.create_block();
         self.builder.append_block_param(lent_block, types::I64);
+        let selected = self.view_places.contains_key(&root);
+        let object = if selected {
+            self.native_loan_element(place, slow_block)?
+        } else {
+            self.load_root(&root)?.values[0]
+        };
         self.skip_class_check = self.confined_instances.contains(&root);
         self.class_check_snapshot = self.instance_snapshot(&root);
         self.emit_class_check(object, outer.access(), slow_block, fast_block);
@@ -903,7 +1255,7 @@ impl FunctionCompiler<'_> {
             InlineLend {
                 place: place.to_string(),
                 laid_out: Some(LaidOutLend {
-                    root,
+                    root: (!selected).then_some(root),
                     lent,
                     block: block_var,
                     access: inner.access(),
@@ -980,8 +1332,8 @@ impl FunctionCompiler<'_> {
         self.builder.seal_block(ended_block);
         // A cleanup that reads the holder sees the change, as it does when
         // the holder's field is stored.
-        if mutable {
-            self.publish_mutable_root_write_through(&lend.root)?;
+        if let Some(root) = lend.root.filter(|_| mutable) {
+            self.publish_mutable_root_write_through(&root)?;
         }
         self.builder.jump(join_block, &[]);
 
@@ -1008,7 +1360,7 @@ impl FunctionCompiler<'_> {
         mutable: bool,
     ) -> std::result::Result<(), String> {
         let root = place.split('.').next().unwrap_or(place);
-        if !mutable || !self.may_empty_place(place) {
+        if !mutable || self.view_places.contains_key(root) || !self.may_empty_place(place) {
             return self.lend_object_copy(place, temp);
         }
         let Some(index) = self.mutable_param_indices.get(root).copied() else {
@@ -1094,7 +1446,12 @@ impl FunctionCompiler<'_> {
     /// holder keeps it in, or a new one with a copy. The place keeps its
     /// value.
     fn lend_object_copy(&mut self, place: &str, temp: &str) -> std::result::Result<(), String> {
-        let value = self.load_static_place_slowly(place)?;
+        let root = place.split('.').next().unwrap_or(place);
+        let value = if self.view_places.contains_key(root) {
+            self.load_place(place)?
+        } else {
+            self.load_static_place_slowly(place)?
+        };
         let value = self.ensure_opaque(value)?;
         let value = if self.temporary_owns_opaque(&value) {
             value
@@ -1162,3 +1519,7 @@ fn collect_named_types<'t>(ty: &'t Type, names: &mut Vec<&'t str>) {
         _ => names.push(ANY_TYPE),
     }
 }
+
+#[cfg(test)]
+#[path = "native_codegen_inline_lends_tests.rs"]
+mod tests;

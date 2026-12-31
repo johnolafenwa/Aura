@@ -14158,6 +14158,50 @@ fn element_loan_mut<'a>(module: &'a mut MirModule, name: &str) -> &'a mut Instru
 }
 
 #[test]
+fn two_fields_of_one_element_may_be_lent_at_once() {
+    let source = r#"
+class Point:
+    x: int64
+
+class Body:
+    pos: Point
+    vel: Point
+
+def push(a: mut Point, b: mut Point):
+    a.x += b.x
+    b.x += a.x
+
+def main():
+    mut bodies = [Body(pos=Point(x=1), vel=Point(x=2))]
+    push(bodies[0].pos, bodies[0].vel)
+    print(bodies[0].pos.x)
+    print(bodies[0].vel.x)
+"#;
+    let module = crate::lower_source_to_mir(source).expect("two fields of an element are apart");
+    assert_eq!(crate::run_mir(&module).unwrap().stdout, "3\n5\n");
+    crate::emit_host_native_object(&module).expect("the loans should not overlap");
+
+    // One field lent twice, or a field and the whole element, overlap.
+    for overlapping in ["pos", ""] {
+        let mut invalid = module.clone();
+        let second = invalid
+            .functions
+            .iter_mut()
+            .flat_map(|function| &mut function.blocks)
+            .flat_map(|block| &mut block.instructions)
+            .find_map(|instruction| match instruction {
+                Instruction::BeginElementLoan { projection, .. } if projection == "vel" => {
+                    Some(projection)
+                }
+                _ => None,
+            })
+            .expect("the call lends the second field");
+        *second = overlapping.to_string();
+        assert!(crate::emit_host_native_object(&invalid).is_err());
+    }
+}
+
+#[test]
 fn adr0061_element_loan_contracts_are_refused_at_every_public_boundary() {
     let source = r#"
 class Profile:

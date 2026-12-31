@@ -7091,9 +7091,10 @@ fn validate_new_loan_overlap(
 
 /// The overlap-rule footprint of an element or entry loan of `collection`: a
 /// literal selector names one slot as a bracketed segment no place can
-/// spell, a place selector names the whole collection.
-fn element_loan_footprint(collection: &str, selector: &Operand) -> String {
-    match selector {
+/// spell, and the loan's place inside that slot follows it, so two fields of
+/// one element are apart. A place selector names the whole collection.
+fn element_loan_footprint(collection: &str, selector: &Operand, projection: &str) -> String {
+    let slot = match selector {
         Operand::Int(value) => format!("{collection}.[sel:i:{value}]"),
         Operand::Bool(value) => format!("{collection}.[sel:b:{value}]"),
         Operand::String(value) => {
@@ -7103,7 +7104,12 @@ fn element_loan_footprint(collection: &str, selector: &Operand) -> String {
                 .collect::<String>();
             format!("{collection}.[sel:s:{hex}]")
         }
-        _ => collection.to_string(),
+        _ => return collection.to_string(),
+    };
+    if projection.is_empty() {
+        slot
+    } else {
+        format!("{slot}.{projection}")
     }
 }
 
@@ -8997,7 +9003,7 @@ fn validate_loan_instruction(
             // conflicts); its footprint for the overlap rule is the one
             // selected slot when the selector is a literal.
             let sources = vec![source.clone()];
-            let footprints = vec![element_loan_footprint(source, selector)];
+            let footprints = vec![element_loan_footprint(source, selector, projection)];
             let typed_sources =
                 with_element_step(validated_typed_sources(source, &state.loans), projection);
             context.validate_element_loan_type(function, loan, source, projection)?;
@@ -9082,7 +9088,7 @@ fn validate_loan_instruction(
                 .as_deref()
                 .unwrap_or(&parent_loan.sources)
                 .iter()
-                .map(|footprint| element_loan_footprint(footprint, selector))
+                .map(|footprint| element_loan_footprint(footprint, selector, projection))
                 .collect::<Vec<_>>();
             let expanded_path_bytes = sources.iter().map(String::len).sum::<usize>();
             budget.reserve(function, loan, expanded_path_bytes)?;

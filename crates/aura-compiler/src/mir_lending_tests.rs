@@ -345,7 +345,7 @@ fn the_interpreter_runs_lends() {
     for (source, expected) in [
         (STORE, "8\n6\n8\n4\n"),
         (REGISTRY, "2\n"),
-        (RECURSIVE, "2\n1\n1\n"),
+        (RECURSIVE, "2\n2\n1\n2\n"),
     ] {
         let module = lowered(source);
         let output = crate::mir_runtime::run(&module).expect("the lent module should run");

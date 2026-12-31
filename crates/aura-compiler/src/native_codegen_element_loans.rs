@@ -55,6 +55,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::classes::{receives_lent_field, ClassSlot, FieldLend, SlotKind};
+use super::inline_lends::is_inline_lend_temp;
 use super::nested_reads::is_held_temp;
 use super::plain::{place_leaves, PlainLeaf, PlainRecord};
 use super::*;
@@ -266,7 +267,8 @@ pub(super) fn native_element_loans<'f>(
                 let lent = allowed == Some(mention)
                     && matches!(
                         instruction,
-                        Instruction::Lend { .. } | Instruction::EndLend { .. }
+                        Instruction::Lend { temp, .. } | Instruction::EndLend { temp, .. }
+                            if lends_in_place(function, temp)
                     );
                 if *mutable && mention != loan && lent {
                     lends.insert(loan.to_string());
@@ -423,6 +425,21 @@ pub(super) fn native_element_loans<'f>(
         }
     }
     (uses, lend_temps)
+}
+
+/// Whether a lend to `temp` leaves what it lends in its place: a collection
+/// is in a box of its own, and an inline lend names the object's bytes. The
+/// runtime takes any other value out, which may move the element.
+fn lends_in_place(function: &MirFunction, temp: &str) -> bool {
+    is_inline_lend_temp(temp)
+        || function.local_types.iter().any(|local| {
+            local.name == temp
+                && matches!(
+                    &local.ty,
+                    Type::Named(name, _)
+                        if matches!(name.as_str(), "list" | "dict" | "set" | "Array")
+                )
+        })
 }
 
 /// The reborrows of a field of a loan's place that only nested element
