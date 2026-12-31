@@ -264,10 +264,45 @@ fn is_float_literal_expr(expr: &Expr) -> bool {
     }
 }
 
+/// Whether `expr` is arithmetic on numeric literals alone, such as
+/// `(1.0 - 0.75)`. In a context that gives it a type, the checker gives its
+/// literals that type.
+fn is_literal_arithmetic_expr(expr: &Expr) -> bool {
+    fn literals(expr: &Expr) -> bool {
+        is_integer_literal_expr(expr)
+            || is_float_literal_expr(expr)
+            || is_literal_arithmetic_expr(expr)
+    }
+    match &expr.kind {
+        ExprKind::Group(inner)
+        | ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => is_literal_arithmetic_expr(inner),
+        ExprKind::Binary {
+            op:
+                BinaryOp::Add
+                | BinaryOp::Sub
+                | BinaryOp::Mul
+                | BinaryOp::Div
+                | BinaryOp::FloorDiv
+                | BinaryOp::Mod,
+            left,
+            right,
+        } => literals(left) && literals(right),
+        _ => false,
+    }
+}
+
+fn is_numeric_type(ty: &Type) -> bool {
+    is_float_type(ty) || crate::sema::integer_type_bounds(ty).is_some()
+}
+
 fn sibling_literal_expected<'a>(expr: &Expr, sibling_ty: &'a Type) -> Option<&'a Type> {
     if (is_integer_literal_expr(expr)
         && (is_float_type(sibling_ty) || crate::sema::integer_type_bounds(sibling_ty).is_some()))
         || (is_float_literal_expr(expr) && is_float_type(sibling_ty))
+        || (is_literal_arithmetic_expr(expr) && is_numeric_type(sibling_ty))
     {
         Some(sibling_ty)
     } else {
@@ -463,6 +498,10 @@ fn adjusted_binary_operand_types(
         } else if is_integer_literal_expr(left_expr) || is_float_literal_expr(left_expr) {
             left_ty = right_ty.clone();
         } else if is_integer_literal_expr(right_expr) || is_float_literal_expr(right_expr) {
+            right_ty = left_ty.clone();
+        } else if is_literal_arithmetic_expr(left_expr) && is_numeric_type(&right_ty) {
+            left_ty = right_ty.clone();
+        } else if is_literal_arithmetic_expr(right_expr) && is_numeric_type(&left_ty) {
             right_ty = left_ty.clone();
         }
     }
@@ -20823,7 +20862,11 @@ impl<'a> Lowerer<'a> {
         } else if let Some(range_args) = counted_range_args(for_stmt, iterable_ty.as_ref()) {
             // A loop over a `range(...)` call counts on int64 locals; no Range
             // value is ever built.
+            // The endpoints are read once, so what they borrow, such as the
+            // list in `range(rows[0].cells.len())`, is free in the body.
+            self.loan_scopes.push(Vec::new());
             counted_range = Some(self.lower_counted_range_endpoints(range_args));
+            self.end_innermost_loan_scope();
             Operand::Unit
         } else if for_stmt.borrow_mode == Some(ReceiverKind::Value) {
             let source = self.lower_expr_for_owned_value(&for_stmt.iterable, iterable_ty.as_ref());
@@ -25058,6 +25101,26 @@ impl<'a> Lowerer<'a> {
                     return Operand::Place(temp);
                 }
                 self.lower_expr(expr)
+            }
+            // Arithmetic on literals takes the context's type literal by
+            // literal, as the checker typed it.
+            ExprKind::Binary { op, left, right }
+                if expected.is_some_and(is_numeric_type) && is_literal_arithmetic_expr(expr) =>
+            {
+                let left = self.lower_expr_with_expected(left, expected);
+                let right = self.lower_expr_with_expected(right, expected);
+                let temp = self.new_typed_temp(expected.expect("the guard checked it").clone());
+                self.emit(Instruction::Assign {
+                    target: temp.clone(),
+                    value: Rvalue::Binary {
+                        op: *op,
+                        left,
+                        right,
+                        span: expr.span,
+                        trap: ArithmeticTrap::None,
+                    },
+                });
+                Operand::Place(temp)
             }
             // A float literal in a `float32` context is rounded where it is
             // written, so `aura run` stores the value native code stores.

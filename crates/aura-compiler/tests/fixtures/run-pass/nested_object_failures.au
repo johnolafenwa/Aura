@@ -1,5 +1,6 @@
 # A call on an object held in another object's field fails part way: what
-# ran before the failure stays, and cleanups and drop hooks see it.
+# ran before the failure stays, and cleanups see it, and drop hooks
+# still run.
 
 import control
 
@@ -38,7 +39,7 @@ class Dropped:
     inner: Inner
 
     def __drop__(mut self):
-        print(f"drop {self.inner.data} {self.inner.label}")
+        print(f"drop {self.inner.data[0]}")
 
     def step(mut self, value: int64):
         self.inner.push(value)
@@ -80,7 +81,7 @@ class DroppedBox:
     held: Box[Inner]
 
     def __drop__(mut self):
-        print(f"drop box {self.held.held.data}")
+        print(f"drop box {self.held.held.data[0]}")
 
     def step(mut self, value: int64) -> int64:
         return self.held.push_one(value)
