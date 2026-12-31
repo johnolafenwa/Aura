@@ -11,6 +11,13 @@ in this file.
   object in a field, inserts into a dictionary field, and reads and writes
   such as `contacts[c].points[k].x += 1` no longer copy. Loops over them
   that took quadratic time take linear time.
+- A class field such as `left: indirect Node | None` is one pointer, and a
+  function that returns a tuple such as `(Node | None, Node | None)` to a
+  caller that takes it apart returns it without a box. Programs that split,
+  join or walk trees no longer make boxes at each step.
+- `aura build` no longer compiles functions of an imported module that the
+  program never reaches. A program that imports `tensor` builds in about half
+  the time.
 - Tuples of numbers and booleans are kept unboxed in lists, class fields,
   parameters and returns, as copy classes are.
 - `sort` with `key=` or `compare=`, trait methods on a list of several classes,

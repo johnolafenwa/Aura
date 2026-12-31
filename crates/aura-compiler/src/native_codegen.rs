@@ -2722,7 +2722,7 @@ impl<'a> NativeCodegen<'a> {
                 .view_twins
                 .get(&function.name)
                 .is_some_and(|twin| twin.result == Some(func_id)))
-        .then(|| result_slots::slot_parts(&function.return_type, &self.classes))
+        .then(|| result_slots::TwinShape::of(&function.return_type, &self.classes))
         .flatten();
         let mut sinkless_refs = HashMap::new();
         let mut sinkless_functions = self.sinkless_functions.iter().collect::<Vec<_>>();
@@ -2840,6 +2840,19 @@ impl<'a> NativeCodegen<'a> {
 
         let result_slots = match self.result_slot_plan.slots.get(&function.name) {
             Some(names) => result_slots::declare_slots(
+                builder,
+                names,
+                &self.classes,
+                &mut variable_index,
+                &mut variables,
+                &mut variable_types,
+                &mut explicit_locals.tracked,
+            ),
+            None => HashMap::new(),
+        };
+
+        let tuple_slots = match self.result_slot_plan.tuples.get(&function.name) {
+            Some(names) => tuple_slots::declare_slots(
                 builder,
                 names,
                 &self.classes,
@@ -3850,6 +3863,7 @@ impl<'a> NativeCodegen<'a> {
             result_twin_refs,
             result_twin_body,
             result_slots,
+            tuple_slots,
             result_twin_request: None,
             result_twin_called: false,
             result_twin_words: None,
@@ -4133,6 +4147,7 @@ impl<'a> NativeCodegen<'a> {
         }
         compiler.retain_str_element_slots(|compiler, local, list| {
             compiler.result_slots.contains_key(local)
+                || compiler.tuple_slots.contains_key(local)
                 || compiler.lent_places.contains(local)
                 || compiler.lookup_slots.contains(local)
                 || compiler.recovery_slots.contains_key(local)
@@ -5619,9 +5634,11 @@ struct FunctionCompiler<'a> {
     result_twin_refs: HashMap<String, FuncRef>,
     /// The payload types of the `Result` this body returns as words, when
     /// it is a twin.
-    result_twin_body: Option<(DirectType, DirectType)>,
+    result_twin_body: Option<result_slots::TwinShape>,
     /// The locals kept as result slots.
     result_slots: HashMap<String, result_slots::ResultSlot>,
+    /// The element roots of each tuple slot (see `tuple_slots`).
+    tuple_slots: HashMap<String, Vec<String>>,
     /// The function whose call, now compiling, enters its twin.
     result_twin_request: Option<String>,
     /// Set between the call of a twin and the read of its results.
@@ -8400,6 +8417,7 @@ impl<'a> FunctionCompiler<'a> {
             Instruction::Release { place } if self.text_byte_slices.contains(place) => {}
             Instruction::Release { place } if self.release_deferred_bytes(place) => {}
             Instruction::Release { place } if self.release_result_slot(place)? => {}
+            Instruction::Release { place } if self.release_tuple_slot(place)? => {}
             // A found int64 kept as a word is in no box.
             Instruction::Release { place } if self.map_word_slots.contains_key(place) => {}
             Instruction::Release { place } => {
@@ -8865,6 +8883,8 @@ impl<'a> FunctionCompiler<'a> {
                 self.mark_emptied_store_root(target);
                 if self.result_slots.contains_key(target.as_str()) {
                     self.compile_result_slot_assign(target, value)?;
+                } else if self.tuple_slots.contains_key(target.as_str()) {
+                    self.compile_tuple_slot_assign(target, value)?;
                 } else if let Rvalue::Try {
                     value: try_value,
                     releases_on_error,
@@ -8935,10 +8955,11 @@ impl<'a> FunctionCompiler<'a> {
             // A discarded result slot is released where the module says.
             Instruction::Eval {
                 value: Operand::Place(place),
-            } if self.result_slots.contains_key(place.as_str()) => {}
+            } if self.result_slots.contains_key(place.as_str())
+                || self.tuple_slots.contains_key(place.as_str()) => {}
             Instruction::Eval {
                 value: Operand::MovePlace(place),
-            } if self.release_result_slot(place)? => {}
+            } if self.release_result_slot(place)? || self.release_tuple_slot(place)? => {}
             Instruction::Eval { value } => {
                 let baseline = self.layout_scratch.clone();
                 let _ = self.load_operand(value)?;
@@ -8980,6 +9001,7 @@ impl<'a> FunctionCompiler<'a> {
         self.shaped_boxes.clear();
         self.fresh_str_copies.clear();
         match terminator {
+            Terminator::Return(operand) if self.compile_tuple_slot_return(operand)? => {}
             Terminator::Return(operand) if self.compile_result_slot_return(operand)? => {}
             Terminator::Match {
                 scrutinee,
@@ -9436,7 +9458,7 @@ impl<'a> FunctionCompiler<'a> {
             // A box field of an instance kept in place is read where it
             // lies: the match or the payload read is done with the box
             // before anything can change the field.
-            if self.boxed_class_place(place)?.is_some() {
+            if self.boxed_class_place(place)?.is_some() || self.is_optional_field(place)? {
                 let ty = self.type_of_place(place)?;
                 return self.load_borrowed_field_argument(operand, &ty);
             }
@@ -16511,19 +16533,11 @@ impl<'a> FunctionCompiler<'a> {
 
         let moved_ty = self.type_of_place(place)?;
         if matches!(&root_ty, DirectType::Opaque(_)) {
-            let root_value = self.load_root(root)?;
-            let path = segments[1..].join(".");
-            let (field_ptr, field_len) = self.string_constant(path.as_bytes())?;
-            let inst = self.builder.call(
-                self.runtime[RuntimeFn::InstanceTakeField],
-                &[root_value.values[0], field_ptr, field_len],
-            );
-            let moved = ValueRef {
-                values: inst.results,
-                ty: DirectType::Opaque(direct_type_to_type(&moved_ty)),
-            };
-            self.mark_temporary_opaque_owned(&moved);
-            return self.coerce_value(moved, &moved_ty);
+            if let Some(moved) = self.take_class_place(place)? {
+                return Ok(moved);
+            }
+            let object = self.load_root(root)?.values[0];
+            return self.emit_take_field(object, &segments[1..].join("."), &moved_ty);
         }
 
         let vars = self.local_vars(root)?;
@@ -19204,6 +19218,10 @@ impl<'a> FunctionCompiler<'a> {
             if let Some(list) = self.entry_loop_tuples.get(place).cloned() {
                 return self.load_walked_entry(&list, index == 0, element_type);
             }
+            if let Some(element) = self.read_tuple_slot(place, index, false)? {
+                let direct_type = ensure_direct_type(element_type, &self.classes, "tuple element")?;
+                return self.coerce_value(element, &direct_type);
+            }
             if let Some(element) = self.take_word_tuple_element(place, index) {
                 let direct_type = ensure_direct_type(element_type, &self.classes, "tuple element")?;
                 return self.coerce_value(element, &direct_type);
@@ -19236,6 +19254,10 @@ impl<'a> FunctionCompiler<'a> {
         element_type: &Type,
     ) -> std::result::Result<ValueRef, String> {
         validate_tuple_take_place(place)?;
+        if let Some(element) = self.read_tuple_slot(place, index, true)? {
+            let direct_type = ensure_direct_type(element_type, &self.classes, "tuple element")?;
+            return self.coerce_value(element, &direct_type);
+        }
         if let Some(element) = self.take_word_tuple_element(place, index) {
             let direct_type = ensure_direct_type(element_type, &self.classes, "tuple element")?;
             return self.coerce_value(element, &direct_type);
@@ -26436,11 +26458,9 @@ fn result_twin_signature(
     classes: &HashMap<String, MirClass>,
 ) -> std::result::Result<Signature, String> {
     let mut signature = signature_for(function, classes)?;
-    let (ok, err) = result_slots::slot_parts(&function.return_type, classes)
-        .expect("a function with a twin returns a `Result` a slot can hold");
-    signature
-        .returns
-        .splice(0..1, result_slots::twin_results(&ok, &err));
+    let shape = result_slots::TwinShape::of(&function.return_type, classes)
+        .expect("a function with a twin returns a value a slot can hold");
+    signature.returns.splice(0..1, shape.results());
     Ok(signature)
 }
 
@@ -28663,6 +28683,8 @@ mod scalar_tuples;
 mod series;
 #[path = "native_codegen_sorted.rs"]
 mod sorted;
+#[path = "native_codegen_tuple_slots.rs"]
+mod tuple_slots;
 
 #[path = "native_codegen_spare_lists.rs"]
 mod spare_lists;

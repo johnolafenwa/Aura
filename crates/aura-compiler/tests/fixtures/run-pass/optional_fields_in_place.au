@@ -1,0 +1,193 @@
+# Fields of `None` or one member that lies in a box: read, matched, moved
+# out, replaced, changed in place, compared, printed and dropped.
+
+
+enum Shape:
+    Circle(radius: int64)
+    Named(name: str)
+    Point
+
+
+class Pair[T]:
+    first: T | None
+    second: T | None
+
+
+class Leaf:
+    label: str | None
+    items: list[int64] | None
+    shape: Shape | None
+    counts: dict[str, int64] | None
+
+
+class Holder:
+    id: int64
+    leaf: Leaf
+    extra: Leaf | None
+
+
+class Link:
+    value: int64
+    next: indirect Link | None
+
+
+def empty() -> Leaf:
+    return Leaf(label=None, items=None, shape=None, counts=None)
+
+
+def full(name: str) -> Leaf:
+    return Leaf(
+        label=name.clone(),
+        items=[1, 2, 3],
+        shape=Shape.Named(name.clone()),
+        counts={"a": 1, "b": 2},
+    )
+
+
+def describe(leaf: Leaf) -> str:
+    mut out = ""
+    match leaf.label:
+        case str as label:
+            out += label
+        case None:
+            out += "-"
+    if leaf.items is None:
+        out += " no items"
+    else:
+        out += f" {leaf.items.len()} items"
+    match leaf.shape:
+        case Shape as shape:
+            match shape:
+                case Shape.Circle(radius):
+                    out += f" circle {radius}"
+                case Shape.Named(name):
+                    out += f" named {name}"
+                case Shape.Point:
+                    out += " point"
+        case None:
+            out += " no shape"
+    return out
+
+
+def length(value: str | None) -> int64:
+    match value:
+        case str as text:
+            return text.len()
+        case None:
+            return -1
+
+
+def grow(items: mut list[int64] | None):
+    match mut items:
+        case list[int64] as found:
+            count = found.len()
+            found.append(count * 10)
+        case None:
+            pass
+
+
+def push(chain: own Link | None, value: int64) -> Link | None:
+    return Link(value=value, next=chain)
+
+
+def reverse(chain: own Link | None) -> Link | None:
+    mut left = chain
+    mut done: Link | None = None
+    while left is not None:
+        mut node = left
+        left = node.next
+        node.next = done
+        done = node
+    return done
+
+
+def total(chain: Link | None) -> int64:
+    match chain:
+        case Link as link:
+            return link.value + total(link.next)
+        case None:
+            return 0
+
+
+def main():
+    mut leaf = empty()
+    print(describe(leaf))
+    print(leaf)
+    leaf = full("oak")
+    print(describe(leaf))
+    print(leaf)
+    print(f"{length(leaf.label)} {length(None)}")
+
+    # Assigned, emptied and filled again.
+    leaf.label = None
+    leaf.shape = Shape.Circle(4)
+    print(describe(leaf))
+    leaf.label = "elm"
+    leaf.shape = Shape.Point
+    leaf.items = None
+    print(describe(leaf))
+    leaf.items = [7]
+    grow(leaf.items)
+    grow(leaf.items)
+    print(leaf.items)
+
+    # An equal value has boxes of its own.
+    mut other = Leaf(label="elm", items=[7, 10, 20], shape=Shape.Point, counts={"b": 2, "a": 1})
+    print(other == leaf)
+    grow(other.items)
+    other.label = "ash"
+    print(f"{other == leaf} {describe(leaf)} {describe(other)}")
+    print(f"{leaf.items} {other.items}")
+
+    # Inside a class held in place, and inside another optional field.
+    mut holder = Holder(id=1, leaf=full("fir"), extra=None)
+    print(f"{describe(holder.leaf)} {holder.extra is None}")
+    holder.leaf.label = "yew"
+    holder.extra = full("bay")
+    match mut holder.extra:
+        case Leaf as extra:
+            extra.label = None
+            extra.items = [9, 9]
+        case None:
+            print("lost")
+    print(holder)
+    holder.leaf = empty()
+    print(describe(holder.leaf))
+    match holder.extra:
+        case Leaf as extra:
+            print(f"{describe(extra)} {length(extra.label)}")
+        case None:
+            print("lost")
+
+    # Every use of a generic class has its own fields.
+    texts = Pair[str](first="one", second=None)
+    lists = Pair[list[int64]](first=None, second=[1, 2])
+    print(f"{texts} {lists}")
+
+    # In lists and dicts.
+    mut leaves = [empty(), full("a"), full("b")]
+    leaves[0].label = "first"
+    leaves[1].items = None
+    for each in leaves:
+        print(describe(each))
+    mut by_name = {"x": full("x")}
+    by_name["y"] = empty()
+    print(by_name["x"].shape)
+    print(by_name["y"].shape)
+
+    # Moved from field to field, a chain at a time.
+    mut chain: Link | None = None
+    for value in range(5):
+        chain = push(chain, value)
+    print(chain)
+    chain = reverse(chain)
+    print(f"{chain} {total(chain)}")
+    mut long: Link | None = None
+    for value in range(100000):
+        long = push(long, value)
+    long = reverse(long)
+    match long:
+        case Link as link:
+            print(link.value)
+        case None:
+            print("lost")

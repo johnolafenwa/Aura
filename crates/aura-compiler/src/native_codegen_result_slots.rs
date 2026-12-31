@@ -33,6 +33,9 @@ use super::*;
 pub(super) struct ResultSlotPlan {
     /// The result slots of each function that has any, in name order.
     pub(super) slots: HashMap<String, Vec<String>>,
+    /// The tuple slots of each function that has any, in name order (see
+    /// `tuple_slots`).
+    pub(super) tuples: HashMap<String, Vec<String>>,
     /// The functions that get a twin.
     pub(super) twins: HashSet<String>,
     /// The functions that get a view twin, each with the `str` parameters
@@ -61,7 +64,7 @@ pub(super) struct ResultSlot {
 /// plain class whose fields are such words, which a slot keeps as they are,
 /// as a local keeps them, instead of boxing the instance for a boxed
 /// `Result` to hold.
-fn plain_words(ty: &DirectType) -> bool {
+pub(super) fn plain_words(ty: &DirectType) -> bool {
     match ty {
         DirectType::Scalar(_) => true,
         DirectType::PlainClass(class) => class.fields.iter().all(|field| plain_words(&field.ty)),
@@ -104,7 +107,7 @@ pub(super) fn slot_parts(
 
 /// The words of a payload of type `ty` in a twin's results: none for
 /// `None`.
-fn part_abi(ty: &DirectType) -> Vec<ScalarType> {
+pub(super) fn part_abi(ty: &DirectType) -> Vec<ScalarType> {
     if matches!(ty, DirectType::Scalar(ScalarKind::Unit)) {
         Vec::new()
     } else {
@@ -132,8 +135,35 @@ pub(super) fn twin_results(ok: &DirectType, err: &DirectType) -> Vec<ScalarType>
     results
 }
 
+/// What a twin returns as words.
+#[derive(Clone, Debug)]
+pub(super) enum TwinShape {
+    /// A `Result`, with the direct types of its `Ok` and `Err` payloads.
+    Result(DirectType, DirectType),
+    /// A tuple, with the direct types of its elements.
+    Tuple(Vec<DirectType>),
+}
+
+impl TwinShape {
+    /// The shape of the return type `ty` of a function with a twin.
+    pub(super) fn of(ty: &Type, classes: &HashMap<String, MirClass>) -> Option<Self> {
+        match ty {
+            Type::Tuple(_) => tuple_slots::slot_elements(ty, classes).map(Self::Tuple),
+            _ => slot_parts(ty, classes).map(|(ok, err)| Self::Result(ok, err)),
+        }
+    }
+
+    /// The results of the twin.
+    pub(super) fn results(&self) -> Vec<ScalarType> {
+        match self {
+            Self::Result(ok, err) => twin_results(ok, err),
+            Self::Tuple(elements) => elements.iter().flat_map(part_abi).collect(),
+        }
+    }
+}
+
 /// The function a call runs when the call names it.
-fn static_callee(callee: &CallTarget) -> Option<&str> {
+pub(super) fn static_callee(callee: &CallTarget) -> Option<&str> {
     match callee {
         CallTarget::Name(name) => Some(name),
         CallTarget::Member {
@@ -152,7 +182,7 @@ fn called_function(value: &Rvalue) -> Option<&str> {
     }
 }
 
-fn root_of(place: &str) -> &str {
+pub(super) fn root_of(place: &str) -> &str {
     place.split('.').next().unwrap_or(place)
 }
 
@@ -384,6 +414,7 @@ pub(super) fn plan(
         .filter(|name| called.contains(name))
         .map(str::to_string)
         .collect();
+    tuple_slots::add_to_plan(module, classes, explicit_locals, &mut plan);
     plan
 }
 
@@ -448,7 +479,10 @@ impl FunctionCompiler<'_> {
 
     /// The words a value of a payload's type goes into a slot as: the
     /// scalar, or a box the slot owns.
-    fn result_part_words(&mut self, value: ValueRef) -> std::result::Result<Vec<Val>, String> {
+    pub(super) fn result_part_words(
+        &mut self,
+        value: ValueRef,
+    ) -> std::result::Result<Vec<Val>, String> {
         if value.ty.owned_union().is_some() {
             return Ok(self.transfer_union_words(&value));
         }
@@ -460,13 +494,13 @@ impl FunctionCompiler<'_> {
     }
 
     /// The variables of `root`, a root a slot declared.
-    fn part_vars(&self, root: &str) -> Vec<Var> {
+    pub(super) fn part_vars(&self, root: &str) -> Vec<Var> {
         self.local_vars(root)
             .expect("a slot declares its payload roots")
     }
 
     /// The type of `root`, a root a slot declared.
-    fn part_type(&self, root: &str) -> DirectType {
+    pub(super) fn part_type(&self, root: &str) -> DirectType {
         self.local_type(root)
             .expect("a slot declares its payload roots")
     }
@@ -551,18 +585,9 @@ impl FunctionCompiler<'_> {
             // The plan leaves only a call.
             call => {
                 let ty = self.type_of_place(target)?;
-                self.result_twin_request = called_function(call)
-                    .filter(|name| self.result_twin_refs.contains_key(*name))
-                    .map(str::to_string);
-                let compiled = self.compile_rvalue_for_target(value, &ty);
-                self.result_twin_request = None;
-                let words = self.result_twin_words.take();
-                let compiled = compiled?;
+                let (compiled, words) = self.compile_call_for_slot(call, &ty)?;
                 match words {
                     Some(words) => {
-                        // The call's own result is the null the twin's
-                        // words went in place of.
-                        self.clear_temporary_opaque_owned(&compiled);
                         self.fill_result_slot_from_twin(&slot, &words);
                         Ok(())
                     }
@@ -570,6 +595,29 @@ impl FunctionCompiler<'_> {
                 }
             }
         }
+    }
+
+    /// Compiles `call`, whose result of type `ty` goes into a slot: the
+    /// words of the result when the call entered a twin, and otherwise the
+    /// result itself.
+    pub(super) fn compile_call_for_slot(
+        &mut self,
+        call: &Rvalue,
+        ty: &DirectType,
+    ) -> std::result::Result<(ValueRef, Option<Vec<Val>>), String> {
+        self.result_twin_request = called_function(call)
+            .filter(|name| self.result_twin_refs.contains_key(*name))
+            .map(str::to_string);
+        let compiled = self.compile_rvalue_for_target(call, ty);
+        self.result_twin_request = None;
+        let words = self.result_twin_words.take();
+        let compiled = compiled?;
+        if words.is_some() {
+            // The call's own result is the null the twin's words went in
+            // place of.
+            self.clear_temporary_opaque_owned(&compiled);
+        }
+        Ok((compiled, words))
     }
 
     /// Makes `slot` hold the `Result` a twin returned as `words`.
@@ -643,12 +691,14 @@ impl FunctionCompiler<'_> {
         if !std::mem::take(&mut self.result_twin_called) {
             return results;
         }
-        let parts = self
+        let shape = self
             .function_return_types
             .get(name)
-            .and_then(|ty| slot_parts(&direct_type_to_type(ty), &self.classes));
-        let (ok, err) = parts.expect("a twin returns a `Result` a slot can hold");
-        let count = twin_results(&ok, &err).len();
+            .and_then(|ty| TwinShape::of(&direct_type_to_type(ty), &self.classes));
+        let count = shape
+            .expect("a twin returns a value a slot can hold")
+            .results()
+            .len();
         let rest = results.split_off(count);
         self.result_twin_words = Some(results);
         let mut results = vec![self.builder.iconst(types::I64, 0)];
@@ -741,38 +791,44 @@ impl FunctionCompiler<'_> {
             return Ok(false);
         };
         for root in [&slot.ok, &slot.err] {
-            let ty = self.part_type(root);
-            if !layout_owns_handles(&ty) {
-                continue;
-            }
-            if ty.owned_union().is_some() {
-                // The tag of the union names its active member, and the
-                // empty words of the variant the slot does not hold hold a
-                // null handle, which releases nothing.
-                self.release_root_words(root)?;
-                let zeros = ty.zero_values(&mut *self.builder);
-                for (var, zero) in self.part_vars(root).into_iter().zip(zeros) {
-                    self.builder.def_var(var, zero);
-                }
-                continue;
-            }
-            // Only one of the two holds a box, and which one is known only
-            // when the program runs.
-            let var = self.part_vars(root)[0];
-            let held = self.builder.use_var(var);
-            let release_block = self.builder.create_block();
-            let done_block = self.builder.create_block();
-            self.builder.brif(held, release_block, &[], done_block, &[]);
-            self.builder.switch_to_block(release_block);
-            self.builder.seal_block(release_block);
-            self.release_opaque_handle(held);
-            self.builder.jump(done_block, &[]);
-            self.builder.switch_to_block(done_block);
-            self.builder.seal_block(done_block);
-            let null = self.builder.iconst(types::I64, 0);
-            self.builder.def_var(var, null);
+            self.release_slot_root(root)?;
         }
         Ok(true)
+    }
+
+    /// Releases the box `root`, a root a slot declared, holds, if it holds
+    /// one, and leaves the root empty.
+    pub(super) fn release_slot_root(&mut self, root: &str) -> std::result::Result<(), String> {
+        let ty = self.part_type(root);
+        if !layout_owns_handles(&ty) {
+            return Ok(());
+        }
+        if ty.owned_union().is_some() {
+            // The tag of the union names its active member, and the empty
+            // words of a payload the slot does not hold hold a null handle,
+            // which releases nothing.
+            self.release_root_words(root)?;
+            let zeros = ty.zero_values(&mut *self.builder);
+            for (var, zero) in self.part_vars(root).into_iter().zip(zeros) {
+                self.builder.def_var(var, zero);
+            }
+            return Ok(());
+        }
+        // Whether the root holds a box is known only when the program runs.
+        let var = self.part_vars(root)[0];
+        let held = self.builder.use_var(var);
+        let release_block = self.builder.create_block();
+        let done_block = self.builder.create_block();
+        self.builder.brif(held, release_block, &[], done_block, &[]);
+        self.builder.switch_to_block(release_block);
+        self.builder.seal_block(release_block);
+        self.release_opaque_handle(held);
+        self.builder.jump(done_block, &[]);
+        self.builder.switch_to_block(done_block);
+        self.builder.seal_block(done_block);
+        let null = self.builder.iconst(types::I64, 0);
+        self.builder.def_var(var, null);
+        Ok(())
     }
 
     /// The `try` of a result slot: `Ok`'s payload moves into `target`, and
@@ -864,7 +920,7 @@ impl FunctionCompiler<'_> {
             let from = from.ok_or("direct backend `try` names no `From` conversion")?;
             self.convert_try_error_via_from(error, from, source_error_ty)?
         };
-        let Some((ok_ty, err_ty)) = self.result_twin_body.clone() else {
+        let Some(TwinShape::Result(ok_ty, err_ty)) = self.result_twin_body.clone() else {
             let built = self.box_returned_result("Err", error)?;
             return self.emit_return_value(built, releases_on_error);
         };
