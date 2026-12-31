@@ -1385,3 +1385,35 @@ fn a_generic_body_nothing_calls_dispatches_nothing() {
     });
     assert!(!super::uncalled_generics(&module).contains("unused"));
 }
+
+#[test]
+fn a_function_with_trait_objects_is_no_generic_body() {
+    let module = crate::lower_source_to_mir(
+        r#"
+trait Scorer:
+    def score(self, word: str) -> int64
+
+class Length:
+    bonus: int64
+
+impl Scorer for Length:
+    def score(self, word: str) -> int64:
+        return len(word) + self.bonus
+
+def total(scorers: list[dyn Scorer], word: str) -> int64:
+    mut sum = 0
+    for scorer in scorers:
+        sum += scorer.score(word)
+    return sum
+
+def main() -> None:
+    scorers: list[dyn Scorer] = [Length(bonus=1)]
+    print(total(scorers, "apple"))
+"#,
+    )
+    .expect("the program should lower");
+    // Nothing calls `main`, whose locals hold trait objects, and a method
+    // such an object picks owns its arguments.
+    let uncalled = super::uncalled_generics(&module);
+    assert!(!uncalled.contains("main") && !uncalled.contains("total"));
+}

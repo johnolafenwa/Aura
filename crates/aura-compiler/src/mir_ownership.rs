@@ -472,17 +472,17 @@ fn candidate_dispatched(module: &MirModule) -> BTreeSet<&str> {
 /// call, function value, closure, conversion or cleanup of one names them,
 /// and no trait implementation lists them.
 fn uncalled_generics(module: &MirModule) -> BTreeSet<&str> {
-    use aura_core::layout::names_type_param;
+    use aura_core::layout::names_generic_param;
 
     let generic = |function: &MirFunction| {
         function
             .local_types
             .iter()
-            .any(|local| names_type_param(&local.ty))
+            .any(|local| names_generic_param(&local.ty))
             || function
                 .params
                 .iter()
-                .any(|param| names_type_param(&param.ty))
+                .any(|param| names_generic_param(&param.ty))
     };
     let mut uncalled = module
         .functions
