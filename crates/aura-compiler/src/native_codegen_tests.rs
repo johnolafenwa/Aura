@@ -1170,7 +1170,7 @@ def main():
 }
 
 #[test]
-fn direct_fixed_width_integer_methods_relocate_to_the_width_arithmetic_kernel() {
+fn only_the_widest_integer_methods_call_the_width_arithmetic_kernel() {
     let source = r#"
 def main():
     signed: int32 = 2147483647
@@ -1191,15 +1191,29 @@ def main():
     print(signed.saturating_shr(signed_rhs))
 "#;
     let mir = lower_source_to_mir(source).expect("fixed-width methods should lower to MIR");
-    let object =
-        emit_host_object(&mir).expect("fixed-width methods should emit direct native code");
-    let referenced = object_referenced_symbols(&object);
-
-    assert!(
-        referenced
+    let kernel = |mir: &crate::mir::MirModule| {
+        let object =
+            emit_host_object(mir).expect("fixed-width methods should emit direct native code");
+        object_referenced_symbols(&object)
             .iter()
-            .any(|symbol| symbol.contains("aura_direct_integer_width_binary")),
-        "fixed-width methods should reference the typed width-arithmetic kernel: {referenced:?}"
+            .any(|symbol| symbol.contains("aura_direct_integer_width_binary"))
+    };
+    assert!(
+        !kernel(&mir),
+        "widths up to 64 bits should compute in generated code"
+    );
+    let wide = lower_source_to_mir(
+        "\
+def main():
+    left: uint128 = 7
+    right: uint128 = 9
+    print(left.wrapping_sub(right))
+",
+    )
+    .expect("a 128-bit method should lower to MIR");
+    assert!(
+        kernel(&wide),
+        "a 128-bit method should reference the width-arithmetic kernel"
     );
 }
 

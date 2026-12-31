@@ -138,7 +138,14 @@ impl PlainRecords {
         // the field's bytes.
         let mut builder = LayoutBuilder::new(&self.env);
         let root = builder
-            .boxed_class_layout(&ty, |field| self.field_lies_inline(field))
+            .boxed_class_layout(
+                &ty,
+                |field| self.field_lies_inline(field),
+                |field| match field {
+                    Type::Named(name, args) => args.is_empty() && !self.copy_classes.contains(name),
+                    _ => false,
+                },
+            )
             .ok()??;
         Some((builder.into_table(), root))
     }
@@ -432,6 +439,29 @@ impl ClassRecord {
         self.access
     }
 
+    /// The offset of the object `segments` reach through fields of classes
+    /// and tuples held inline, when its bytes there are those of an instance
+    /// of `inner` in a box of its own.
+    pub(super) fn inline_object_offset(
+        &self,
+        segments: &[&str],
+        inner: &ClassRecord,
+    ) -> Option<i64> {
+        let mut offset = 0u64;
+        let mut id = self.root;
+        for segment in segments {
+            let LayoutKind::Struct { fields, .. } = &self.table.get(id).kind else {
+                return None;
+            };
+            let field = fields.iter().find(|field| field.name == *segment)?;
+            offset += field.offset;
+            id = field.layout;
+        }
+        self.table
+            .same_bytes(id, &inner.table, inner.root)
+            .then(|| i64::try_from(offset).ok())?
+    }
+
     /// The place `segments` reach through fields of classes and tuples held
     /// inline, as `meta.count` reaches `count` inside `meta`, and the
     /// generated-code form of a place of direct type `ty` there.
@@ -590,7 +620,7 @@ fn place_root(place: &str) -> &str {
     place.split('.').next().unwrap_or(place)
 }
 
-fn names_root(place: &str, temp: &str, root: &str) -> bool {
+pub(super) fn names_root(place: &str, temp: &str, root: &str) -> bool {
     let named = place_root(place);
     named == temp || named == root
 }
@@ -1483,9 +1513,9 @@ impl FunctionCompiler<'_> {
             // the receiver's layout too.
             instance = self.instance_snapshot(&root);
             (self.load_root(&root)?.values[0], slot)
-        } else if mutable {
-            return Ok(false);
         } else {
+            // The operation takes a list whose storage is shared a copy of
+            // its own, as it does for a field of a local instance.
             match self.native_loan_projection(place)? {
                 Some((slot, _)) if matches!(slot.kind, SlotKind::Handle) => {
                     slow_block = self.builder.create_block();
