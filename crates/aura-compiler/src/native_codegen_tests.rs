@@ -526,11 +526,16 @@ fn adr0038_direct_tuple_place_errors_reach_codegen_after_constructor_setup() {
         }],
     };
 
-    for (projection, expected) in [
-        ("not_an_index", "is not a fixed position"),
-        ("9", "has no element at index 9"),
+    // A tuple of numbers is a record, so its positions are fields. A tuple
+    // with a `str` is a box, read by position.
+    for (second, projection, expected) in [
+        ("bool", "not_an_index", "does not know field `not_an_index`"),
+        ("bool", "9", "does not know field `9`"),
+        ("str", "not_an_index", "is not a fixed position"),
+        ("str", "9", "has no element at index 9"),
     ] {
         let mut function = base.clone();
+        function.params[0].ty = Type::Tuple(vec![Type::named("int64"), Type::named(second)]);
         function.blocks[0].instructions = vec![Instruction::Assign {
             target: "result".to_string(),
             value: Rvalue::Use(Operand::Place(format!("pair.{projection}"))),
@@ -15218,10 +15223,10 @@ def main():
         r#"
 class Spot:
     name: str
-    pos: (int64, int64)
+    pos: (int64, str)
 
 def spot(name: own str) -> Spot:
-    return Spot(name=name, pos=(4, 5))
+    return Spot(name=name, pos=(4, "n"))
 
 def main():
     print(spot("s"))
@@ -15307,11 +15312,11 @@ def main():
         r#"
 class Spot:
     name: str
-    pos: (int64, int64)
+    pos: (int64, str)
     tags: list[str]
 
 def spot(name: own str) -> Spot:
-    return Spot(name=name, pos=(1, 2), tags=[])
+    return Spot(name=name, pos=(1, "n"), tags=[])
 
 def main():
     print(spot("s").name)

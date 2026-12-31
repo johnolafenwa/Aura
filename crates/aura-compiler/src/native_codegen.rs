@@ -2966,15 +2966,33 @@ impl<'a> NativeCodegen<'a> {
                 .chain(decoded_locals.keys()),
             &mut variable_index,
         ));
+        let callable_locals = function
+            .params
+            .iter()
+            .map(|param| (param.name.as_str(), &param.ty))
+            .chain(
+                function
+                    .local_types
+                    .iter()
+                    .map(|local| (local.name.as_str(), &local.ty)),
+            )
+            .filter(|(_, ty)| matches!(ty, Type::Function { .. } | Type::Closure { .. }))
+            .collect::<HashMap<_, _>>();
         let (native_loan_uses, element_lend_temps) = element_loans::native_element_loans(
             function,
             |instruction| {
                 if let Some(receiver) = self.dispatched_shared_receiver(instruction) {
                     return vec![receiver];
                 }
-                crate::mir::ownership::callee_borrowed_operands(instruction, |name| {
-                    self.borrowing.get(name)
-                })
+                let mut borrowed =
+                    crate::mir::ownership::callee_borrowed_operands(instruction, |name| {
+                        self.borrowing.get(name)
+                    });
+                borrowed.extend(element_loans::value_borrowed_operands(
+                    instruction,
+                    |name| callable_locals.get(name).copied(),
+                ));
+                borrowed
             },
             |method| match self.method_receivers.get(method).copied().flatten() {
                 Some(MirReceiverKind::Borrow) => true,
@@ -7635,6 +7653,9 @@ impl<'a> FunctionCompiler<'a> {
         if let Instruction::Retain { place } = instruction {
             if self.defers_native_element_retain(place) {
                 self.deferred_element_retain = Some(place.clone());
+                return Ok(());
+            }
+            if self.value_call_retains(place) {
                 return Ok(());
             }
             if self.lent_places.contains(place.as_str()) {
@@ -12445,7 +12466,21 @@ impl<'a> FunctionCompiler<'a> {
         for (argument, index) in args.iter().zip(&binding.source_slots) {
             let index = *index;
             let expected = &param_types[index];
-            let loaded_value = self.load_operand_for_target(&argument.value, expected)?;
+            // A followed loan passes the box its list keeps, which the
+            // callable takes its own reference to.
+            let passed = match &argument.value {
+                Operand::Place(place)
+                    if params[index].passing == ReceiverKind::Borrow
+                        && argument.writeback_place.is_none() =>
+                {
+                    self.pass_native_element(place)?
+                }
+                _ => None,
+            };
+            let loaded_value = match passed {
+                Some(passed) => passed,
+                None => self.load_operand_for_target(&argument.value, expected)?,
+            };
             let value = self.coerce_value(loaded_value, expected)?;
             let transferred = self.transfer_values(&value);
             supplied[index] = Some(transferred);

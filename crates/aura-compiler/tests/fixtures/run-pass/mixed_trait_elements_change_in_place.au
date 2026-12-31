@@ -1,0 +1,88 @@
+# Trait methods that read and change the elements of a list of several classes.
+trait Shape:
+    def area(self) -> float64
+    def name(self) -> str
+    def grow(mut self, k: float64)
+    def label(mut self, text: str) -> str
+
+class Circle:
+    r: float64
+    tag: str
+
+class Rect:
+    w: float64
+    h: float64
+
+copy class Dot:
+    x: float64
+
+impl Shape for Circle:
+    def area(self) -> float64:
+        return self.r * self.r * 3.0
+    def name(self) -> str:
+        return self.tag.clone()
+    def grow(mut self, k: float64):
+        self.r *= k
+    def label(mut self, text: str) -> str:
+        self.tag = self.tag + text
+        return self.tag.clone()
+
+impl Shape for Rect:
+    def area(self) -> float64:
+        return self.w * self.h
+    def name(self) -> str:
+        return "rect"
+    def grow(mut self, k: float64):
+        self.w *= k
+        self.h *= k
+    def label(mut self, text: str) -> str:
+        self = Rect(w=self.h, h=self.w + 1.0)
+        return f"{text}{self.w}"
+
+impl Shape for Dot:
+    def area(self) -> float64:
+        return self.x
+    def name(self) -> str:
+        return "dot"
+    def grow(mut self, k: float64):
+        self.x += k
+    def label(mut self, text: str) -> str:
+        self.x += 1.0
+        return text.clone()
+
+def total(shapes: list[dyn Shape]) -> float64:
+    mut sum = 0.0
+    for shape in shapes:
+        sum += shape.area()
+    return sum
+
+def grow_all(shapes: mut list[dyn Shape], k: float64):
+    for shape in mut shapes:
+        shape.grow(k)
+        if shape.area() > 100.0:
+            shape.grow(0.5)
+
+@trusted("test")
+def main():
+    mut shapes: list[dyn Shape] = []
+    shapes.append(Circle(r=2.0, tag="c"))
+    shapes.append(Rect(w=2.0, h=3.0))
+    shapes.append(Dot(x=4.0))
+    for _ in range(4):
+        grow_all(shapes, 1.5)
+        print(total(shapes))
+    for i in range(len(shapes)):
+        shapes[i].grow(2.0)
+        print(shapes[i].area())
+        print(shapes[i].name())
+    for shape in mut shapes:
+        print(shape.label("x"))
+        print(f"{shape.label("y")} {shape.name()} {shape.area()}")
+    print(total(shapes))
+    mut best = 0
+    for i in range(1, len(shapes)):
+        if shapes[i].area() > shapes[best].area():
+            best = i
+    print(best)
+    shapes.sort(key=lambda s: s.area())
+    print([s.name() for s in shapes])

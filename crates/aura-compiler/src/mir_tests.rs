@@ -17291,3 +17291,100 @@ fn host_contracts_of_modules_a_program_never_imports_are_not_lowered() {
     .expect("the program lowers");
     assert!(clauses_in(&with, "image::__aura_encode") > 0);
 }
+
+fn known_callable(function: &str, returns: &str) -> ValidatedCallable {
+    ValidatedCallable {
+        function: Some(function.to_string()),
+        adapted: false,
+        signature: Type::Function {
+            params: Vec::new(),
+            return_type: Box::new(Type::named(returns)),
+        },
+    }
+}
+
+#[test]
+fn containers_that_name_different_elements_name_them_together() {
+    let map = |entries: &[(&str, &str)]| {
+        entries
+            .iter()
+            .map(|(place, function)| (place.to_string(), known_callable(function, "int64")))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let places = |map: &BTreeMap<String, ValidatedCallable>| {
+        map.iter()
+            .map(|(place, callable)| (place.clone(), callable.function.clone()))
+            .collect::<Vec<_>>()
+    };
+    let entry =
+        |place: &str, function: Option<&str>| (place.to_string(), function.map(str::to_string));
+    // A list written with its first elements meets the one its loop grew.
+    let written = map(&[("xs.0.f", "even"), ("xs.1.f", "even"), ("pair.0", "even")]);
+    let grown = map(&[("xs.__any_element.f", "odd"), ("pair.0", "even")]);
+    assert_eq!(
+        places(&merge_authoritative_callable_maps(&written, &grown)),
+        [
+            entry("pair.0", Some("even")),
+            entry("xs.__any_element.f", None),
+        ]
+    );
+    // A list inside an element is named after the element's new name.
+    let left = map(&[("xs.0.fs.0", "even"), ("xs.0.fs.1", "even")]);
+    let right = map(&[("xs.0.fs.0", "even"), ("xs.1.fs.0", "even")]);
+    assert_eq!(
+        places(&merge_authoritative_callable_maps(&left, &right)),
+        [entry("xs.__any_element.fs.__any_element", Some("even"))]
+    );
+    // Contracts that differ still have no single contract.
+    let other = [(
+        "xs.__any_element.f".to_string(),
+        known_callable("name", "str"),
+    )]
+    .into_iter()
+    .collect();
+    let merged = merge_authoritative_callable_maps(&written, &other);
+    assert_eq!(
+        merged["xs.__any_element.f"].signature,
+        Type::named("Unknown")
+    );
+}
+
+#[test]
+fn a_function_in_a_field_is_called_where_the_field_keeps_it() {
+    let module = crate::lower_source_to_mir(
+        r#"
+class Rule:
+    price: def(int64) -> int64
+    base: int64
+
+def total(rules: list[Rule], one: Rule, i: int64) -> int64:
+    return one.price(i) + rules[i].price(1) + one.price(one.base)
+"#,
+    )
+    .expect("the program lowers");
+    let callees = module
+        .functions
+        .iter()
+        .filter(|function| function.name == "total")
+        .flat_map(|function| &function.blocks)
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match instruction {
+            Instruction::Assign {
+                value:
+                    Rvalue::Call {
+                        callee: CallTarget::Value(Operand::Place(place)),
+                        ..
+                    },
+                ..
+            } => Some(place.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [first, second, third] = callees[..] else {
+        panic!("three calls of a value: {callees:?}");
+    };
+    assert_eq!(first, "one.price");
+    assert!(second.starts_with('%') && second.ends_with(".price"));
+    // An argument names the object, so the function is read out first.
+    assert!(third.starts_with('%') && !third.contains('.'));
+}

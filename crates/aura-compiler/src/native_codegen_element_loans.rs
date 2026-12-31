@@ -221,7 +221,18 @@ pub(super) fn native_element_loans<'f>(
                     .instructions
                     .get(index + 1)
                     .and_then(|next| called_on_loan(next, &sources))
-                    .filter(|loan| loan == place),
+                    .filter(|loan| loan == place)
+                    .or_else(|| {
+                        // A callable value takes its own reference to each
+                        // argument, which its call adds.
+                        let call = block.instructions[index + 1..]
+                            .iter()
+                            .find(|next| !matches!(next, Instruction::Retain { .. }))?;
+                        calls_value(call)
+                            .then(|| passed_loans(call, &borrowed, &sources))?
+                            .into_iter()
+                            .find(|loan| loan == place)
+                    }),
                 _ => None,
             };
             let allowed = allowed.or(passed).or(reborrowed).or(called).or(retained);
@@ -783,6 +794,61 @@ pub(super) fn block_passed_loans(
     fields
 }
 
+/// The arguments of `instruction`'s call of a callable value that its
+/// contract borrows. `local_type` gives the type of a local. A callable
+/// that changes what it captures is left out.
+pub(super) fn value_borrowed_operands<'f>(
+    instruction: &'f Instruction,
+    local_type: impl Fn(&str) -> Option<&'f Type>,
+) -> Vec<&'f Operand> {
+    let Instruction::Assign {
+        value:
+            Rvalue::Call {
+                callee: CallTarget::Value(Operand::Place(callee)),
+                args,
+                ..
+            },
+        ..
+    } = instruction
+    else {
+        return Vec::new();
+    };
+    let params = match local_type(callee) {
+        Some(Type::Function { params, .. }) => params.as_slice(),
+        Some(Type::Closure {
+            params,
+            call_kind: crate::sema::ClosureCallKind::Repeatable,
+            ..
+        }) => params.as_slice(),
+        _ => return Vec::new(),
+    };
+    if params.len() != args.len() || args.iter().any(|arg| arg.name.is_some()) {
+        return Vec::new();
+    }
+    params
+        .iter()
+        .zip(args)
+        .filter(|(param, arg)| {
+            param.passing == ReceiverKind::Borrow && arg.writeback_place.is_none()
+        })
+        .map(|(_, arg)| &arg.value)
+        .collect()
+}
+
+/// Whether `instruction` calls a callable value.
+fn calls_value(instruction: &Instruction) -> bool {
+    matches!(
+        instruction,
+        Instruction::Assign {
+            value: Rvalue::Call {
+                callee: CallTarget::Value(_),
+                ..
+            },
+            ..
+        }
+    )
+}
+
 /// The loans `instruction` passes whole to parameters a function borrows,
 /// when the call names nothing else a loan's list lies in: the callee
 /// reaches the list only through what it is passed, so it cannot change
@@ -799,6 +865,7 @@ fn passed_loans<'f>(
             Rvalue::Call {
                 callee:
                     callee @ (CallTarget::Name(_)
+                    | CallTarget::Value(_)
                     | CallTarget::Member {
                         dispatch: Some(MethodDispatch::Static { .. }),
                         ..
@@ -2921,10 +2988,16 @@ impl FunctionCompiler<'_> {
         Ok(true)
     }
 
-    /// Whether a `Retain` of `place` waits for the call that follows it:
-    /// `place` is a followed mutable loan of a box slot, which only a `mut
-    /// self` call on the loan retains (see [`native_element_loans`]).
-    pub(super) fn defers_native_element_retain(&self, place: &str) -> bool {
+    /// Whether a `Retain` of `place` is left to the call of a callable
+    /// value that follows it: `place` is a followed read-only loan of a box
+    /// slot, which nothing else retains (see [`native_element_loans`]), and
+    /// the call takes its own reference to the box it is passed.
+    pub(super) fn value_call_retains(&self, place: &str) -> bool {
+        self.lends_box_slot(place, false)
+    }
+
+    /// Whether `place` is a followed loan of a box slot, `mutable` or not.
+    fn lends_box_slot(&self, place: &str, mutable: bool) -> bool {
         matches!(
             self.native_loans.get(place),
             Some(NativeLoan {
@@ -2934,7 +3007,14 @@ impl FunctionCompiler<'_> {
         ) && self
             .native_loan_uses
             .get(place)
-            .is_some_and(|usage| usage.mutable)
+            .is_some_and(|usage| usage.mutable == mutable)
+    }
+
+    /// Whether a `Retain` of `place` waits for the call that follows it:
+    /// `place` is a followed mutable loan of a box slot, which only a `mut
+    /// self` call on the loan retains (see [`native_element_loans`]).
+    pub(super) fn defers_native_element_retain(&self, place: &str) -> bool {
+        self.lends_box_slot(place, true)
     }
 
     /// The receiver of a `mut self` method call on `place`, a followed

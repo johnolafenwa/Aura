@@ -1,0 +1,56 @@
+# Sorting by key, by compare and by an Ord impl reads each element in its list.
+class Order:
+    a: str
+    b: int64
+class Ver:
+    major: int64
+    name: str
+impl Ord[Ver] for Ver:
+    def lt(self, other: Ver) -> bool:
+        return self.major < other.major
+    def le(self, other: Ver) -> bool:
+        return self.major <= other.major
+    def gt(self, other: Ver) -> bool:
+        return self.major > other.major
+    def ge(self, other: Ver) -> bool:
+        return self.major >= other.major
+def by(x: Order, y: Order) -> int64:
+    return x.b - y.b
+def key(x: Order) -> str:
+    return x.a.clone()
+def biggest[T: Ord[T]](values: mut list[T]):
+    values.sort(reverse=true)
+class Box:
+    items: list[Order]
+def sort_view(view_items: mut list[Order]):
+    view_items.sort(key=lambda o: o.b)
+def main():
+    mut xs: list[Order] = [Order(a="q", b=3), Order(a="r", b=0), Order(a="c", b=0), Order(a="b", b=2)]
+    offset = 5
+    xs.sort(key=lambda o: o.b + offset)
+    print([o.a.clone() for o in xs])
+    xs.sort(key=key, reverse=true)
+    print([o.a.clone() for o in xs])
+    xs.sort(compare=by)
+    print([o.a.clone() for o in xs])
+    xs.sort(compare=lambda x, y: y.b - x.b)
+    print([o.a.clone() for o in xs])
+    mut vs: list[Ver] = [Ver(major=2, name="x"), Ver(major=9, name="y"), Ver(major=2, name="z"), Ver(major=1, name="w")]
+    vs.sort()
+    print([v.name.clone() for v in vs])
+    biggest(vs)
+    print([v.name.clone() for v in vs])
+    mut box = Box(items=[Order(a="q", b=3), Order(a="r", b=0)])
+    box.items.sort(key=lambda o: o.b)
+    print(box.items[0].a.clone())
+    sort_view(xs)
+    print([o.a.clone() for o in xs])
+    mut rows: list[list[Order]] = [[Order(a="z", b=3), Order(a="k", b=0)]]
+    rows[0].sort(key=lambda o: o.b)
+    print(rows[0][0].a.clone())
+    mut pairs = [(3, 1.5), (1, 2.5), (3, 0.5)]
+    pairs.sort(key=lambda p: p[0])
+    print(pairs)
+    pairs.sort()
+    print(pairs)
+    print(sorted(pairs, key=lambda p: p[1], reverse=true))
