@@ -264,6 +264,7 @@ runtime_functions! {
     ),
     VecPushStrView => ("aura_direct_vec_push_str_view", [I64, I64, I64], None),
     VecPushBytesOr => ("aura_direct_vec_push_bytes_or", [I64, I64, I64, I64, I64], None),
+    VecPushByteSlice => ("aura_direct_vec_push_byte_slice", [I64, I64, I64, I64, I64, I64, I64, I64], Some(I64)),
     VecExtendUtf8 => ("aura_direct_vec_extend_utf8", [I64, I64, I64], None),
     VecLen => ("aura_direct_vec_len", [I64], Some(I64)),
     VecIsEmpty => ("aura_direct_vec_is_empty", [I64], Some(I64)),

@@ -154,7 +154,7 @@ nothing about its result.
 
 ### Host Functions
 
-160 host functions in 18 modules.
+161 host functions in 18 modules.
 
 ::: details bytes: 9
 
@@ -321,12 +321,13 @@ nothing about its result.
 
 :::
 
-::: details regex: 6
+::: details regex: 7
 
 | Function | Why it is trusted |
 | --- | --- |
 | `__aura_count` | the runtime counts non-overlapping matches |
 | `__aura_split` | the splitter always yields the final piece, even when empty |
+| `__aura_split_lengths` | each split piece contributes a length, including the final piece |
 | `__aura_matches` | each match contributes its start and end offsets |
 | `__aura_captures` | a match lists each group's text and then one marker per group, group 0 included; no match gives an empty list |
 | `__aura_group_index` | the runtime returns the position of the named group or -1 |
@@ -444,7 +445,7 @@ nothing about its result.
 
 ### Library Functions Written in Aura
 
-122 library functions in 16 modules.
+123 library functions in 16 modules.
 
 ::: details collections: 23
 
@@ -476,11 +477,12 @@ nothing about its result.
 
 :::
 
-::: details csv: 5
+::: details csv: 6
 
 | Function | Why it is trusted |
 | --- | --- |
 | `decode_field` | `str.from_bytes` reports an invalid UTF-8 index inside `field`, so each position is in range, and line and column count bytes of one input, far below 2^63 |
+| `scan_record` | `at` only grows and each read of `data` is behind a test against `size`; the byte after a field was tested when the field ended |
 | `Reader.read_byte` | `fs.File.read_chunk` returns `None` at the end of the file and a non-empty chunk otherwise, so the offset is inside the chunk at the read |
 | `Reader.record` | line, column and the record's byte count grow by one per byte read from one input, so they stay far below 2^63 |
 | `format_record` | size counts the output bytes and stops at the 64 MiB limit, so the sums and concatenations stay far below the integer and string limits |

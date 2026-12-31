@@ -3114,6 +3114,7 @@ impl<'a> NativeCodegen<'a> {
                 || element_lend_temps.contains(local)
                 || field_lend_temps.contains(local)
         });
+        let viewed_elements = lent_element_reads.viewed.clone();
         let mut lent_elements = HashMap::new();
         let mut lent_names = lent_element_reads
             .lists
@@ -3851,6 +3852,7 @@ impl<'a> NativeCodegen<'a> {
             in_place_callees: HashMap::new(),
             lend_lookup: false,
             lent_elements,
+            viewed_elements,
             lent_payloads: lent_element_reads.payloads.into_keys().collect(),
             take_payload: false,
             shaped_lent_payloads: HashSet::new(),
@@ -3962,6 +3964,9 @@ impl<'a> NativeCodegen<'a> {
             private_lists: HashMap::new(),
             private_rows: private_rows::Rows::default(),
             scalar_tuples: scalar_tuples::ScalarTuples::default(),
+            entry_reads: entry_reads::EntryReads::default(),
+            cut_appends: HashMap::new(),
+            cut_append_arms: HashMap::new(),
             recursive_leaves: None,
             private_joins: HashMap::new(),
             has_map_joins: false,
@@ -4028,6 +4033,8 @@ impl<'a> NativeCodegen<'a> {
             // or value shared with another task is changed.
             compiler.plan_private_lists(function);
             compiler.plan_scalar_tuples(function);
+            compiler.plan_entry_reads(function);
+            compiler.plan_cut_appends(function);
             compiler.plan_joins(function, &self.join_plan);
             if !self.safepoints_enabled {
                 compiler.plan_map_joins(function);
@@ -5639,6 +5646,11 @@ struct FunctionCompiler<'a> {
     sorted_walks: HashMap<String, Var>,
     private_rows: private_rows::Rows,
     scalar_tuples: scalar_tuples::ScalarTuples,
+    entry_reads: entry_reads::EntryReads,
+    /// The appends one call checks and makes, by the `Result` each fills,
+    /// and the compiled ones by the payload their arm takes.
+    cut_appends: HashMap<String, cut_appends::CutAppend>,
+    cut_append_arms: HashMap<String, cut_appends::CutAppend>,
     recursive_leaves: Option<recursive_leaves::Plan>,
     /// Locally destructured optional pairs produced by split_once.
     split_pairs: HashMap<String, split_pairs::Pair>,
@@ -5728,6 +5740,9 @@ struct FunctionCompiler<'a> {
     /// the variable that is 1 while the box is lent and 0 while the local
     /// owns its box. See `elements::lent_element_reads`.
     lent_elements: HashMap<String, Var>,
+    /// The locals of `lent_elements` that never take a box of their own (see
+    /// `LentElements::viewed`).
+    viewed_elements: HashSet<String>,
     /// The locals of `lent_elements` that hold a lent payload, which take
     /// a reference to the box where a lent element copies it. See
     /// `elements::lent_payload_reads`.
@@ -8154,6 +8169,9 @@ impl<'a> FunctionCompiler<'a> {
         if !self.scalar_tuples.is_empty() && self.compile_scalar_tuple(instruction)? {
             return Ok(());
         }
+        if !self.cut_append_arms.is_empty() && self.skip_cut_append(instruction)? {
+            return Ok(());
+        }
         if self.store_fixed_element_in_place(instruction)? {
             return Ok(());
         }
@@ -8760,6 +8778,10 @@ impl<'a> FunctionCompiler<'a> {
                 } else if let Some(scalar) = self.compile_scalar_variant_payload(target, value)? {
                     self.store_place(target, scalar)?;
                 } else if let Some(found) = self.compile_fused_entry_probe(target, value)? {
+                    self.store_place(target, found)?;
+                } else if let Some(found) = self.compile_entry_read_test(target, value)? {
+                    self.store_place(target, found)?;
+                } else if let Some(found) = self.found_entry_word(target) {
                     self.store_place(target, found)?;
                 } else if let Some(appended) = self.compile_str_append(value)? {
                     self.store_place(target, appended)?;
@@ -19227,6 +19249,9 @@ impl<'a> FunctionCompiler<'a> {
                 );
             }
         }
+        if self.compile_cut_append(target)? {
+            return Ok(());
+        }
         self.lookup_payload = Some(false);
         self.lend_lookup = self.lent_places.contains(target);
         self.drop_removed = self.dropped_removes.contains(target);
@@ -28133,6 +28158,10 @@ mod joins;
 
 #[path = "native_codegen_byte_search.rs"]
 mod byte_search;
+#[path = "native_codegen_cut_appends.rs"]
+mod cut_appends;
+#[path = "native_codegen_entry_reads.rs"]
+mod entry_reads;
 #[path = "native_codegen_json_walks.rs"]
 mod json_walks;
 #[path = "native_codegen_modular.rs"]
@@ -28141,8 +28170,6 @@ mod modular;
 mod private_lists;
 #[path = "native_codegen_private_rows.rs"]
 mod private_rows;
-#[path = "native_codegen_scalar_tuples.rs"]
-mod scalar_tuples;
 #[path = "native_codegen_reachability.rs"]
 mod reachability;
 #[path = "native_codegen_recursive_leaves.rs"]
@@ -28151,6 +28178,8 @@ mod recursive_leaves;
 mod replacements;
 #[path = "native_codegen_result_slots.rs"]
 mod result_slots;
+#[path = "native_codegen_scalar_tuples.rs"]
+mod scalar_tuples;
 #[path = "native_codegen_series.rs"]
 mod series;
 #[path = "native_codegen_sorted.rs"]

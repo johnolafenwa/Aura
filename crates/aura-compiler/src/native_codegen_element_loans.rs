@@ -1998,7 +1998,9 @@ impl FunctionCompiler<'_> {
     ) -> std::result::Result<Option<LoanList>, String> {
         let root = root(place);
         // A local that may hold a box it does not own is never followed.
-        if self.lent_elements.contains_key(root)
+        // One in `viewed_elements` holds the list's box as long as it is
+        // read.
+        if (self.lent_elements.contains_key(root) && !self.viewed_elements.contains(root))
             || self.lent_temps.contains_key(root)
             || self.lookup_slots.contains(root)
             || self.lent_places.contains(root)

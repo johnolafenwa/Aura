@@ -12970,6 +12970,49 @@ pub unsafe extern "C-unwind" fn aura_direct_vec_push_bytes_or(
     })
 }
 
+/// Appends the text of `data[start:end]` to the list of texts `vec` and
+/// returns 1, or returns 0, with the list as it was, for bytes that are not
+/// UTF-8. The slice is as [`aura_direct_str_from_byte_slice`] takes it.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_push_byte_slice(
+    vec: *mut OpaqueValue,
+    data: *mut OpaqueValue,
+    start: i64,
+    has_start: i64,
+    end: i64,
+    has_end: i64,
+    line: i64,
+    column: i64,
+) -> i64 {
+    let pushed = task_runtime_boundary(|| {
+        let text = with_vector(data, |vector| {
+            let ListElements::Uint8(bytes) = &vector.elements else {
+                return None;
+            };
+            let start = (has_start != 0).then_some(i128::from(start));
+            let end = (has_end != 0).then_some(i128::from(end));
+            let bounds = crate::runtime_value::normalize_slice_bounds(start, end, bytes.len());
+            let (start, end) = bounds.ok()?;
+            Some(crate::text::Text::from_utf8(&bytes[start..end]))
+        })?;
+        Some(text.map(|text| push_copied_text(vec, text)).is_some())
+    });
+    match pushed {
+        Some(pushed) => i64::from(pushed),
+        // Bytes in another form, or a slice that traps, take both steps.
+        None => {
+            let text = aura_direct_str_from_byte_slice(
+                data, start, has_start, end, has_end, line, column, 1,
+            );
+            if text.is_null() {
+                return 0;
+            }
+            aura_direct_vec_push_in_place(vec, text);
+            1
+        }
+    }
+}
+
 #[inline(always)]
 fn push_copied_text(vec: *mut OpaqueValue, text: crate::text::Text) {
     // SAFETY: generated code passes null or a live list.
@@ -18298,7 +18341,10 @@ pub extern "C-unwind" fn aura_direct_map_contains_key(
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_map_contains_int64(map: *mut OpaqueValue, key: i64) -> i64 {
     task_runtime_boundary(|| {
-        i64::from(with_map(map, |map| map.entries.position_i64(key).is_some()))
+        i64::from(with_map(map, |map| match map.entries.get_word_pair(key) {
+            Some(found) => found.is_some(),
+            None => map.entries.position_i64(key).is_some(),
+        }))
     })
 }
 
@@ -18313,7 +18359,10 @@ pub extern "C-unwind" fn aura_direct_map_contains_view(
 ) -> i64 {
     task_runtime_boundary(|| {
         let key = literal_str(key_ptr, key_len);
-        i64::from(with_map(map, |map| map.entries.position_str(key).is_some()))
+        i64::from(with_map(map, |map| match map.entries.get_text_word(key) {
+            Some(found) => found.is_some(),
+            None => map.entries.position_str(key).is_some(),
+        }))
     })
 }
 
@@ -20010,7 +20059,7 @@ fn tuple_int64(value: &Value, index: usize) -> Option<i64> {
     };
     match integer.representation() {
         IntegerRepresentation::Signed(wide) => i64::try_from(wide).ok(),
-        IntegerRepresentation::Unsigned(_) => None,
+        IntegerRepresentation::Unsigned(wide) => i64::try_from(wide).ok(),
     }
 }
 

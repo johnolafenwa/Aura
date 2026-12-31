@@ -2549,3 +2549,29 @@ fn a_cached_integer_index_forgets_deleted_offsets_on_detach() {
     assert_eq!(entries.value_of_i64(255), Some(&int(-255)));
     assert_eq!(entries.value_of_str("field"), Some(&int(47)));
 }
+
+#[test]
+fn a_large_word_dict_reads_the_value_its_last_write_stored() {
+    // Past the bounded tables, the keyed index answers reads by itself.
+    let count = 1_i64 << 17;
+    let mut entries = DictEntries::new();
+    for i in 0..count {
+        entries.set_word_pair(i * 7919, i);
+    }
+    let snapshot = entries.clone();
+    for i in (0..count).step_by(3) {
+        entries.set_word_pair(i * 7919, -i);
+    }
+    entries.discard_word(7919);
+    for i in 0..count {
+        let expected = match i {
+            1 => None,
+            i if i % 3 == 0 => Some(-i),
+            i => Some(i),
+        };
+        assert_eq!(entries.get_word_pair(i * 7919), Some(expected));
+        assert_eq!(snapshot.get_word_pair(i * 7919), Some(Some(i)));
+        assert_eq!(entries.get_word_pair(i * 7919 + 1), Some(None));
+    }
+    assert_eq!(entries.len(), usize::try_from(count).unwrap() - 1);
+}

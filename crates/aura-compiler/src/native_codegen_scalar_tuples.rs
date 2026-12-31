@@ -14,7 +14,11 @@
 //! `begin_native_entry_loan`): each element is read and written where the
 //! dict keeps it. A loan of any other tuple still moves a box, which is
 //! taken apart or made at the read or write.
+//!
+//! `entry = totals[key]` and `totals[key] = (count + 1, amount)` of a dict
+//! held in a local go to the entry the same way.
 
+use super::entry_reads::entry_read;
 use super::*;
 use crate::mir::{instruction_place_mentions, terminator_place_mentions};
 
@@ -34,11 +38,18 @@ pub(super) struct ScalarTuples {
     /// The loans of whole tuples that only `locals` are read from and
     /// written to.
     loans: HashSet<String>,
+    /// The dicts whose entries are read into `locals`. A tuple stored in one
+    /// most likely replaces an entry, so it is written in place when it does.
+    updated: HashSet<String>,
 }
 
 impl ScalarTuples {
     pub(super) fn is_empty(&self) -> bool {
         self.locals.is_empty()
+    }
+
+    pub(super) fn has_local(&self, name: &str) -> bool {
+        self.locals.contains_key(name)
     }
 
     /// Whether `loan` is read and written only as words.
@@ -53,6 +64,44 @@ fn copied(value: &Rvalue) -> Option<&str> {
         Rvalue::Use(Operand::Place(source) | Operand::MovePlace(source)) => Some(source),
         _ => None,
     }
+}
+
+/// The store of a whole tuple in a dict held in a local.
+struct EntryStore<'a> {
+    map: &'a str,
+    key: &'a Operand,
+    value: &'a str,
+    line: &'a MirArg,
+    column: &'a MirArg,
+}
+
+fn entry_store(value: &Rvalue) -> Option<EntryStore<'_>> {
+    let Rvalue::Call {
+        callee:
+            CallTarget::Runtime {
+                op: RuntimeOp::Dict(DictOp::SetIndex),
+                receiver: Some(Operand::Place(map)),
+                receiver_place: Some(place),
+            },
+        args,
+        ..
+    } = value
+    else {
+        return None;
+    };
+    let [key, stored, line, column] = args.as_slice() else {
+        return None;
+    };
+    let (Operand::Place(value) | Operand::MovePlace(value)) = &stored.value else {
+        return None;
+    };
+    (map == place && !map.contains('.')).then_some(EntryStore {
+        map,
+        key: &key.value,
+        value,
+        line,
+        column,
+    })
 }
 
 /// The locals among `candidates`, with the arity of each, that `function`
@@ -89,7 +138,22 @@ pub(super) fn plan(
                         index,
                         ..
                     } => candidates.get(tuple).is_some_and(|arity| index < arity) && !known(target),
-                    _ => copied(value).is_some_and(|source| known(source) && known(target)),
+                    _ => {
+                        let names = |operand: &Operand| {
+                            matches!(operand, Operand::Place(place) | Operand::MovePlace(place)
+                                if known(root(place)))
+                        };
+                        if let Some((map, key)) = entry_read(value) {
+                            known(target) && !known(map) && !names(key)
+                        } else if let Some(store) = entry_store(value) {
+                            known(store.value)
+                                && !known(target)
+                                && !known(store.map)
+                                && !names(store.key)
+                        } else {
+                            copied(value).is_some_and(|source| known(source) && known(target))
+                        }
+                    }
                 },
                 Instruction::ReadLoan { target, loan } => known(target) && !known(loan),
                 Instruction::WriteLoan { loan, value } => {
@@ -134,21 +198,31 @@ pub(super) fn plan(
                         },
                     ..
                 } => match reads.get(tuple) {
-                    Some(read) => (tuple, (0..read.len()).map(|at| at == *index).collect()),
+                    Some(read) => (
+                        tuple.as_str(),
+                        (0..read.len()).map(|at| at == *index).collect(),
+                    ),
                     None => continue,
                 },
                 Instruction::Assign {
                     target,
                     value: Rvalue::Use(Operand::Place(source) | Operand::MovePlace(source)),
                 } => match reads.get(target) {
-                    Some(read) => (source, read.clone()),
+                    Some(read) => (source.as_str(), read.clone()),
                     None => continue,
                 },
                 Instruction::WriteLoan {
                     value: Rvalue::Use(Operand::Place(source) | Operand::MovePlace(source)),
                     ..
                 } => match reads.get(source) {
-                    Some(read) => (source, vec![true; read.len()]),
+                    Some(read) => (source.as_str(), vec![true; read.len()]),
+                    None => continue,
+                },
+                Instruction::Assign { value, .. } => match entry_store(value) {
+                    Some(EntryStore { value: source, .. }) => match reads.get(source) {
+                        Some(read) => (source, vec![true; read.len()]),
+                        None => continue,
+                    },
                     None => continue,
                 },
                 _ => continue,
@@ -251,6 +325,16 @@ impl FunctionCompiler<'_> {
             self.scalar_tuples.locals.insert(name, elements);
         }
         self.scalar_tuples.loans = loans;
+        for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
+            let Instruction::Assign { target, value } = instruction else {
+                continue;
+            };
+            if let Some((map, _)) = entry_read(value) {
+                if self.scalar_tuples.has_local(target) {
+                    self.scalar_tuples.updated.insert(map.to_string());
+                }
+            }
+        }
     }
 
     fn declare_scalar_var(&mut self, kind: ScalarKind) -> Var {
@@ -289,9 +373,29 @@ impl FunctionCompiler<'_> {
                     self.store_place(target, word)?;
                     return Ok(true);
                 }
+                if let Some(store) = entry_store(value) {
+                    let Some(elements) = self.scalar_tuples.locals.get(store.value).cloned() else {
+                        return Ok(false);
+                    };
+                    self.store_scalar_tuple_entry(&elements, &store)?;
+                    let unit = unit_value(&mut *self.builder);
+                    self.store_place(target, unit)?;
+                    return Ok(true);
+                }
                 let Some(elements) = self.scalar_tuples.locals.get(target).cloned() else {
                     return Ok(false);
                 };
+                if let Some((map, key)) = entry_read(value) {
+                    let slot = match self.found_entry_slot(target) {
+                        Some(slot) => Some(slot),
+                        None => self.probe_entry(map, key, false)?,
+                    };
+                    self.read_scalar_tuple_from(&elements, slot, |compiler| {
+                        let ty = compiler.type_of_place(target)?;
+                        compiler.compile_rvalue_for_target(value, &ty)
+                    })?;
+                    return Ok(true);
+                }
                 let words = match value {
                     Rvalue::TupleLiteral {
                         elements: operands, ..
@@ -399,46 +503,177 @@ impl FunctionCompiler<'_> {
         elements: &[Element],
         loan: &str,
     ) -> std::result::Result<(), String> {
-        let Some(address) = self.native_tuple_loan(loan) else {
-            let baseline = self.layout_scratch.clone();
-            let tuple = self.load_place(loan)?;
-            let tuple = self.ensure_opaque(tuple)?;
-            let words = self.scalar_tuple_words(elements, RuntimeFn::TupleWord, tuple.values[0]);
-            self.release_temporary_owned_since(&baseline);
-            self.layout_scratch = baseline;
-            self.store_scalar_tuple(elements, &words);
-            return Ok(());
-        };
-        let fast_block = self.builder.create_block();
-        let slow_block = self.builder.create_block();
-        let join_block = self.builder.create_block();
-        for element in elements {
-            let ty = DirectType::Scalar(element.kind).abi_types()[0];
-            self.builder.append_block_param(join_block, ty);
+        match self.native_tuple_loan(loan) {
+            Some(address) => {
+                let address = self.builder.use_var(address);
+                self.read_scalar_tuple_from(elements, Some(address), |compiler| {
+                    compiler.load_view_place(loan)
+                })
+            }
+            None => {
+                self.read_scalar_tuple_from(elements, None, |compiler| compiler.load_place(loan))
+            }
         }
-        let address = self.builder.use_var(address);
-        self.builder.brif(address, fast_block, &[], slow_block, &[]);
+    }
 
-        self.builder.switch_to_block(fast_block);
-        self.builder.seal_block(fast_block);
-        let words = self.scalar_tuple_words(elements, RuntimeFn::ValueSlotTupleWord, address);
-        self.builder.jump(join_block, &words);
-
-        self.builder.switch_to_block(slow_block);
-        self.builder.seal_block(slow_block);
+    /// Reads the tuple at the address `slot` into `elements`, or the box
+    /// `boxed` makes when there is no slot, or the slot is 0 or 1, which are
+    /// no address: the entry is missing, or it must not be followed.
+    fn read_scalar_tuple_from(
+        &mut self,
+        elements: &[Element],
+        slot: Option<Val>,
+        boxed: impl FnOnce(&mut Self) -> std::result::Result<ValueRef, String>,
+    ) -> std::result::Result<(), String> {
+        let join = slot.map(|slot| {
+            let fast_block = self.builder.create_block();
+            let slow_block = self.builder.create_block();
+            let join_block = self.builder.create_block();
+            for element in elements {
+                let ty = DirectType::Scalar(element.kind).abi_types()[0];
+                self.builder.append_block_param(join_block, ty);
+            }
+            self.branch_on_entry(slot, fast_block, slow_block);
+            self.builder.switch_to_block(fast_block);
+            self.builder.seal_block(fast_block);
+            let words = self.scalar_tuple_words(elements, RuntimeFn::ValueSlotTupleWord, slot);
+            self.builder.jump(join_block, &words);
+            self.builder.switch_to_block(slow_block);
+            self.builder.seal_block(slow_block);
+            join_block
+        });
         let baseline = self.layout_scratch.clone();
-        let tuple = self.load_view_place(loan)?;
+        let tuple = boxed(self)?;
         let tuple = self.ensure_opaque(tuple)?;
-        let words = self.scalar_tuple_words(elements, RuntimeFn::TupleWord, tuple.values[0]);
+        let mut words = self.scalar_tuple_words(elements, RuntimeFn::TupleWord, tuple.values[0]);
         self.release_temporary_owned_since(&baseline);
         self.layout_scratch = baseline;
-        self.builder.jump(join_block, &words);
-
-        self.builder.switch_to_block(join_block);
-        self.builder.seal_block(join_block);
-        let words = self.builder.block_params(join_block).to_vec();
+        if let Some(join_block) = join {
+            self.builder.jump(join_block, &words);
+            self.builder.switch_to_block(join_block);
+            self.builder.seal_block(join_block);
+            words = self.builder.block_params(join_block).to_vec();
+        }
         self.store_scalar_tuple(elements, &words);
         Ok(())
+    }
+
+    /// Goes to `fast_block` when `slot` is an address (see
+    /// [`FunctionCompiler::probe_entry`]), and to `slow_block` otherwise.
+    fn branch_on_entry(&mut self, slot: Val, fast_block: Blk, slow_block: Blk) {
+        let address = self.builder.icmp_imm(IntCC::UnsignedGreaterThan, slot, 1);
+        self.builder.brif(address, fast_block, &[], slow_block, &[]);
+    }
+
+    /// Writes `elements` to the tuple at the address `slot`.
+    fn write_scalar_tuple_slot(&mut self, elements: &[Element], slot: Val) {
+        for (index, element) in elements.iter().enumerate() {
+            let word = self.scalar_tuple_word(*element).values[0];
+            let bits = if element.kind.is_float() {
+                self.builder.bitcast(types::I64, word)
+            } else {
+                word
+            };
+            let index = self.builder.iconst(types::I64, index as i64);
+            let kind = self
+                .builder
+                .iconst(types::I64, element.kind.direct_kind_word());
+            self.builder.call(
+                self.runtime[RuntimeFn::ValueSlotSetTupleWord],
+                &[slot, index, kind, bits],
+            );
+        }
+    }
+
+    /// Stores `elements` under a key of a dict: in place when the dict holds
+    /// the key and is one this function also reads such entries of, and as a
+    /// new box otherwise.
+    fn store_scalar_tuple_entry(
+        &mut self,
+        elements: &[Element],
+        store: &EntryStore,
+    ) -> std::result::Result<(), String> {
+        let object = self.load_root(store.map)?;
+        let map = object.values[0];
+        let Type::Named(_, types) = direct_type_to_type(&object.ty) else {
+            return Err(format!(
+                "direct backend has no dict type for `{}`",
+                store.map
+            ));
+        };
+        let [key_ty, value_ty] = types.as_slice() else {
+            return Err(format!(
+                "direct backend has no entry type for `{}`",
+                store.map
+            ));
+        };
+        let key_ty = ensure_direct_type(key_ty, &self.classes, "dict key")?;
+        let baseline = self.layout_scratch.clone();
+        let int64 = key_ty == DirectType::Scalar(ScalarKind::Int64);
+        // The dict takes the box of any other key when the key is new.
+        let key = if int64 {
+            let key = self.load_operand_for_target(store.key, &key_ty)?;
+            self.coerce_value(key, &key_ty)?.values[0]
+        } else {
+            let key = self.load_operand_as_opaque_direct(store.key, &key_ty)?;
+            self.transfer_owned_opaque_value(&key)
+        };
+        let join = self.scalar_tuples.updated.contains(store.map).then(|| {
+            let fast_block = self.builder.create_block();
+            let slow_block = self.builder.create_block();
+            let join_block = self.builder.create_block();
+            let mutable = self.builder.iconst(types::I64, 1);
+            let probe = if int64 {
+                RuntimeFn::MapProbeSlotInt64
+            } else {
+                RuntimeFn::MapProbeSlot
+            };
+            let slot = self
+                .builder
+                .call(self.runtime[probe], &[map, key, mutable])
+                .results[0];
+            self.branch_on_entry(slot, fast_block, slow_block);
+            self.builder.switch_to_block(fast_block);
+            self.builder.seal_block(fast_block);
+            self.write_scalar_tuple_slot(elements, slot);
+            if !int64 {
+                self.release_opaque_handle(key);
+            }
+            self.builder.jump(join_block, &[]);
+            self.builder.switch_to_block(slow_block);
+            self.builder.seal_block(slow_block);
+            join_block
+        });
+        let tuple = self.box_tuple(elements.len(), value_ty.clone(), |compiler, index| {
+            Ok(compiler.scalar_tuple_word(elements[index]))
+        })?;
+        let tuple = self.transfer_owned_opaque_value(&tuple);
+        if int64 {
+            self.builder.call(
+                self.runtime[RuntimeFn::MapSetIndexInt64Key],
+                &[map, key, tuple],
+            );
+        } else {
+            let line = self.load_word(store.line, ScalarKind::Int32, false)?;
+            let column = self.load_word(store.column, ScalarKind::Int32, false)?;
+            let call = RuntimeOp::Dict(DictOp::SetIndex).runtime_call();
+            let result = self
+                .builder
+                .call(
+                    self.runtime[call.function],
+                    &[map, key, tuple, line, column],
+                )
+                .results[0];
+            self.release_opaque_handle(result);
+        }
+        self.release_temporary_owned_since(&baseline);
+        self.layout_scratch = baseline;
+        if let Some(join_block) = join {
+            self.builder.jump(join_block, &[]);
+            self.builder.switch_to_block(join_block);
+            self.builder.seal_block(join_block);
+        }
+        self.store_receiver_back(Some(store.map), &object)
     }
 
     /// Writes `elements` to the tuple `loan` reaches.
@@ -459,22 +694,7 @@ impl FunctionCompiler<'_> {
 
         self.builder.switch_to_block(fast_block);
         self.builder.seal_block(fast_block);
-        for (index, element) in elements.iter().enumerate() {
-            let word = self.scalar_tuple_word(*element).values[0];
-            let bits = if element.kind.is_float() {
-                self.builder.bitcast(types::I64, word)
-            } else {
-                word
-            };
-            let index = self.builder.iconst(types::I64, index as i64);
-            let kind = self
-                .builder
-                .iconst(types::I64, element.kind.direct_kind_word());
-            self.builder.call(
-                self.runtime[RuntimeFn::ValueSlotSetTupleWord],
-                &[address, index, kind, bits],
-            );
-        }
+        self.write_scalar_tuple_slot(elements, address);
         self.builder.jump(join_block, &[]);
 
         self.builder.switch_to_block(slow_block);
@@ -503,3 +723,7 @@ impl FunctionCompiler<'_> {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "native_codegen_scalar_tuples_tests.rs"]
+mod tests;
