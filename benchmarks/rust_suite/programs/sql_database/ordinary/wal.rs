@@ -148,10 +148,10 @@ impl Wal {
 
 /// The CRC-32 of a frame without its checksum field.
 fn frame_checksum(frame: &[u8]) -> u32 {
-    let mut hasher = crc32fast::Hasher::new();
-    hasher.update(&frame[..12]);
-    hasher.update(&frame[16..]);
-    hasher.finalize()
+    let mut crc = Crc32::new();
+    crc.update(&frame[..12]);
+    crc.update(&frame[16..]);
+    crc.finish()
 }
 
 /// Fills `buffer`, or returns false when the input ends first.
@@ -160,5 +160,41 @@ fn read_whole(reader: &mut impl Read, buffer: &mut [u8]) -> Result<bool> {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
         Err(error) => Err(error.into()),
+    }
+}
+
+/// The CRC-32 that SPEC.md describes, one table lookup a byte.
+#[derive(Clone, Copy)]
+struct Crc32(u32);
+
+impl Crc32 {
+    const TABLE: [u32; 256] = {
+        let mut table = [0; 256];
+        let mut byte = 0;
+        while byte < 256 {
+            let mut value = byte as u32;
+            let mut bit = 0;
+            while bit < 8 {
+                value = if value & 1 == 1 { (value >> 1) ^ 0xEDB8_8320 } else { value >> 1 };
+                bit += 1;
+            }
+            table[byte] = value;
+            byte += 1;
+        }
+        table
+    };
+
+    fn new() -> Self {
+        Crc32(u32::MAX)
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = (self.0 >> 8) ^ Self::TABLE[((self.0 ^ u32::from(byte)) & 0xFF) as usize];
+        }
+    }
+
+    fn finish(self) -> u32 {
+        !self.0
     }
 }

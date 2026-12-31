@@ -5,7 +5,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range as Rows;
 use std::path::{Path, PathBuf};
 
-use crate::bytes::{pack, packed_len, put_text, put_varint, unpack, ByteReader};
+use crate::bytes::{crc32, pack, packed_len, put_text, put_varint, unpack, ByteReader};
 use crate::compress::{compress, decompress};
 use crate::date;
 use crate::encoding::{decode_ints, decode_texts, encode_ints, encode_texts, BITS, PLAIN};
@@ -103,7 +103,7 @@ pub fn write_table(table: &Table, path: &Path, group_rows: usize) -> Result<Writ
 
     file.extend_from_slice(&footer);
     file.extend_from_slice(&(footer.len() as u32).to_le_bytes());
-    file.extend_from_slice(&crc32fast::hash(&footer).to_le_bytes());
+    file.extend_from_slice(&crc32(&footer).to_le_bytes());
     file.extend_from_slice(END_MAGIC);
     write_file(path, &file)?;
     Ok(Written { bytes: file.len(), groups })
@@ -167,7 +167,7 @@ fn write_chunk(column: &Column, rows: Rows<usize>, file: &mut Vec<u8>) -> ChunkI
         encoding,
         compressed,
         nulls: (rows.len() - count) as u32,
-        crc: crc32fast::hash(stored),
+        crc: crc32(stored),
         range,
     }
 }
@@ -241,7 +241,7 @@ impl StoredTable {
 
         let footer_start = length - TAIL_LEN - u64::from(footer_len);
         let footer = read_at(&mut file, footer_start, footer_len as usize)?;
-        check(crc32fast::hash(&footer) == footer_crc)?;
+        check(crc32(&footer) == footer_crc)?;
 
         let mut reader = ByteReader::new(&footer);
         let mut schema = Schema::new();
@@ -336,7 +336,7 @@ fn read_chunk(
     column: &mut Column,
 ) -> Result<()> {
     let stored = read_at(file, chunk.offset, chunk.stored_len as usize)?;
-    check(crc32fast::hash(&stored) == chunk.crc)?;
+    check(crc32(&stored) == chunk.crc)?;
     let body = if chunk.compressed {
         decompress(&stored, chunk.body_len as usize)?
     } else {

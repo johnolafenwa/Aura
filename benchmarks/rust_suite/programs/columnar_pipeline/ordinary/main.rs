@@ -13,6 +13,7 @@ mod encoding;
 mod error;
 mod exec;
 mod expr;
+mod groups;
 mod lexer;
 mod parser;
 mod plan;

@@ -1,17 +1,17 @@
 //! Runs the steps of a plan over whole tables.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::aggregate::aggregate;
 use crate::ast::JoinKind;
 use crate::error::Result;
-use crate::expr::{Expr, ExprKind};
+use crate::expr::{Expr, Rows};
+use crate::groups::Groups;
 use crate::plan::{Join, Key, Plan, Step, TableRef};
 use crate::storage::StoredTable;
-use crate::value::{Column, Table, Value};
-use crate::window::window_column;
+use crate::value::{Column, Table};
+use crate::window::{window_column, Frame};
 
 /// What pipelines have read from opened tables since the program started.
 #[derive(Debug, Default)]
@@ -33,59 +33,51 @@ impl Batch {
         Batch { columns, rows: rows.len() }
     }
 
-    fn set_column(&mut self, index: usize, column: Column) {
+    fn set_column(&mut self, index: usize, column: Rc<Column>) {
         if index == self.columns.len() {
-            self.columns.push(Rc::new(column));
+            self.columns.push(column);
         } else {
-            self.columns[index] = Rc::new(column);
+            self.columns[index] = column;
         }
     }
 
-    pub fn evaluate(&self, expr: &Expr) -> Result<Column> {
-        let mut column = Column::with_capacity(expr.ty, self.rows);
-        for row in 0..self.rows {
-            column.push(expr.eval(&self.columns, row)?);
+    pub fn evaluate(&self, expr: &Expr) -> Result<Rc<Column>> {
+        expr.eval(&self.columns, Rows::All(self.rows))
+    }
+
+    /// The rows in the order of the keys. Every sort is stable, so sorting by
+    /// the last key first leaves the rows ordered by the first.
+    pub fn sorted(&self, keys: &[Key]) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.rows).collect();
+        for key in keys.iter().rev() {
+            sort_rows(&mut order, &self.columns[key.column], key.descending);
         }
-        Ok(column)
+        order
     }
+}
 
-    /// Puts the values of a row's keys into `key`.
-    fn read_key(&self, keys: &[usize], row: usize, key: &mut Vec<Value>) {
-        key.clear();
-        key.extend(keys.iter().map(|&column| self.columns[column].get(row)));
-    }
-
-    /// Orders two rows by the keys.
-    pub fn compare(&self, keys: &[Key], a: usize, b: usize) -> Ordering {
-        keys.iter()
-            .map(|key| {
-                let ordering = self.columns[key.column].compare(a, b);
-                if key.descending { ordering.reverse() } else { ordering }
-            })
-            .find(|ordering| ordering.is_ne())
-            .unwrap_or(Ordering::Equal)
-    }
-
-    /// Numbers the combinations of keys in order of first appearance. Gives
-    /// the number of each row, and the first row of each number.
-    fn number_groups(&self, keys: &[usize]) -> (Vec<usize>, Vec<usize>) {
-        let mut numbers: HashMap<Vec<Value>, usize> = HashMap::new();
-        let mut first_rows = Vec::new();
-        let mut key = Vec::with_capacity(keys.len());
-        let mut group_of = Vec::with_capacity(self.rows);
-        for row in 0..self.rows {
-            self.read_key(keys, row, &mut key);
-            let number = match numbers.get(&key) {
-                Some(&number) => number,
-                None => {
-                    numbers.insert(key.clone(), first_rows.len());
-                    first_rows.push(row);
-                    first_rows.len() - 1
-                }
-            };
-            group_of.push(number);
+/// Sorts rows by one column. A null comes before every value.
+fn sort_rows(order: &mut [usize], column: &Column, descending: bool) {
+    fn sort<T>(
+        order: &mut [usize],
+        values: &[Option<T>],
+        descending: bool,
+        compare: impl Fn(&Option<T>, &Option<T>) -> Ordering,
+    ) {
+        if descending {
+            order.sort_by(|&a, &b| compare(&values[b], &values[a]));
+        } else {
+            order.sort_by(|&a, &b| compare(&values[a], &values[b]));
         }
-        (group_of, first_rows)
+    }
+    match column {
+        Column::Int(v) => sort(order, v, descending, Ord::cmp),
+        Column::Bool(v) => sort(order, v, descending, Ord::cmp),
+        Column::Str(v) => sort(order, v, descending, Ord::cmp),
+        Column::Float(v) => {
+            sort(order, v, descending, |a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+        }
+        Column::Unread => unreachable!("the plan reads every column that a stage uses"),
     }
 }
 
@@ -137,20 +129,14 @@ pub fn stored_batch(table: &StoredTable) -> Result<Batch> {
 fn run_step(step: &Step, mut batch: Batch, counters: &mut Counters) -> Result<Batch> {
     match step {
         Step::Filter(condition) => {
-            let mut kept = Vec::new();
-            for row in 0..batch.rows {
-                if let Value::Bool(true) = condition.eval(&batch.columns, row)? {
-                    kept.push(row);
-                }
-            }
+            let passes = batch.evaluate(condition)?;
+            let rows = passes.bools().iter().enumerate();
+            let kept: Vec<usize> =
+                rows.filter(|(_, passes)| **passes == Some(true)).map(|(row, _)| row).collect();
             Ok(if kept.len() == batch.rows { batch } else { batch.take(&kept) })
         }
         Step::Select(exprs) => {
-            let column = |expr: &Expr| match expr.kind {
-                ExprKind::Column(index) => Ok(batch.columns[index].clone()),
-                _ => batch.evaluate(expr).map(Rc::new),
-            };
-            let columns = exprs.iter().map(column).collect::<Result<_>>()?;
+            let columns = exprs.iter().map(|expr| batch.evaluate(expr)).collect::<Result<_>>()?;
             Ok(Batch { columns, rows: batch.rows })
         }
         Step::Derive(items) => {
@@ -165,57 +151,31 @@ fn run_step(step: &Step, mut batch: Batch, counters: &mut Counters) -> Result<Ba
             Ok(run_join(join, &batch, &right))
         }
         Step::Group { keys, aggregates } => {
-            let (group_of, first_rows) = if keys.is_empty() {
-                (vec![0; batch.rows], vec![0])
-            } else {
-                batch.number_groups(keys)
-            };
-            let keys = keys.iter().map(|&key| Ok(batch.columns[key].take(&first_rows)));
-            let values = aggregates
-                .iter()
-                .map(|item| aggregate(item, &batch, &group_of, first_rows.len()));
+            let groups = Groups::of_rows(&batch.columns, keys, batch.rows);
+            let keys = keys.iter().map(|&key| Ok(batch.columns[key].take(&groups.first_rows)));
+            let values = aggregates.iter().map(|item| aggregate(item, &batch, &groups));
             let columns = keys.chain(values).map(|column| column.map(Rc::new));
-            Ok(Batch { columns: columns.collect::<Result<_>>()?, rows: first_rows.len() })
+            Ok(Batch { columns: columns.collect::<Result<_>>()?, rows: groups.first_rows.len() })
         }
-        Step::Sort(keys) => {
-            let mut order: Vec<usize> = (0..batch.rows).collect();
-            order.sort_by(|&a, &b| batch.compare(keys, a, b));
-            Ok(batch.take(&order))
-        }
+        Step::Sort(keys) => Ok(batch.take(&batch.sorted(keys))),
         Step::Limit { count, offset } => {
             let start = (*offset).min(batch.rows);
             let end = start.saturating_add(*count).min(batch.rows);
             Ok(batch.take(&(start..end).collect::<Vec<_>>()))
         }
         Step::Distinct(keys) => {
-            let mut seen = HashSet::new();
-            let mut key = Vec::with_capacity(keys.len());
-            let mut kept = Vec::new();
-            for row in 0..batch.rows {
-                batch.read_key(keys, row, &mut key);
-                if !seen.contains(&key) {
-                    seen.insert(key.clone());
-                    kept.push(row);
-                }
-            }
-            Ok(batch.take(&kept))
+            let groups = Groups::of_rows(&batch.columns, keys, batch.rows);
+            Ok(batch.take(&groups.first_rows))
         }
         Step::Window { by, order, derive } => {
-            let (group_of, first_rows) = batch.number_groups(by);
-            let mut partitions = vec![Vec::new(); first_rows.len()];
-            for (row, group) in group_of.into_iter().enumerate() {
-                partitions[group].push(row);
-            }
-            for partition in &mut partitions {
-                partition.sort_by(|&a, &b| batch.compare(order, a, b));
-            }
+            let frame = Frame::new(&batch, by, order);
             // Every function sees the columns before the stage.
             let columns = derive
                 .iter()
-                .map(|(_, function)| window_column(function, &batch, &partitions, order))
+                .map(|(_, function)| window_column(function, &batch, &frame))
                 .collect::<Result<Vec<_>>>()?;
             for ((index, _), column) in derive.iter().zip(columns) {
-                batch.set_column(*index, column);
+                batch.set_column(*index, Rc::new(column));
             }
             Ok(batch)
         }
@@ -231,25 +191,41 @@ fn run_step(step: &Step, mut batch: Batch, counters: &mut Counters) -> Result<Ba
 }
 
 fn run_join(join: &Join, left: &Batch, right: &Batch) -> Batch {
-    let mut matches: HashMap<Vec<Value>, Vec<usize>> = HashMap::new();
-    for row in 0..right.rows {
-        let mut key = Vec::with_capacity(join.right_keys.len());
-        right.read_key(&join.right_keys, row, &mut key);
-        if !key.iter().any(Value::is_null) {
-            matches.entry(key).or_default().push(row);
+    // The keys of both tables are numbered as one column, left rows first.
+    let both_keys = |(&left_key, &right_key): (&usize, &usize)| {
+        let mut both = (*left.columns[left_key]).clone();
+        both.extend(&right.columns[right_key]);
+        Groups::of_column(&both)
+    };
+    let keys = join.left_keys.iter().zip(&join.right_keys);
+    let groups = keys.map(both_keys).reduce(|groups, more| groups.combined(&more));
+    let groups = groups.expect("a join has at least one pair of keys");
+    let (left_groups, right_groups) = groups.group_of.split_at(left.rows);
+
+    // The right rows of each group, one group after the other. A row with a
+    // null key matches nothing.
+    let usable = without_nulls(right, &join.right_keys);
+    let mut starts = vec![0; groups.first_rows.len() + 1];
+    for (&group, _) in right_groups.iter().zip(&usable).filter(|(_, usable)| **usable) {
+        starts[group + 1] += 1;
+    }
+    for group in 1..starts.len() {
+        starts[group] += starts[group - 1];
+    }
+    let mut next = starts.clone();
+    let mut rows = vec![0; starts[starts.len() - 1]];
+    for (row, &group) in right_groups.iter().enumerate() {
+        if usable[row] {
+            rows[next[group]] = row;
+            next[group] += 1;
         }
     }
 
-    // A null key finds nothing, because the map holds none.
-    let mut key = Vec::with_capacity(join.left_keys.len());
-    let mut find = |row: usize| {
-        left.read_key(&join.left_keys, row, &mut key);
-        matches.get(&key).map_or(&[][..], Vec::as_slice)
-    };
+    let usable = without_nulls(left, &join.left_keys);
     let mut left_rows = Vec::with_capacity(left.rows);
     let mut right_rows = Vec::with_capacity(left.rows);
-    for row in 0..left.rows {
-        let found = find(row);
+    for (row, &group) in left_groups.iter().enumerate() {
+        let found = if usable[row] { &rows[starts[group]..starts[group + 1]] } else { &[] };
         match join.kind {
             JoinKind::Semi | JoinKind::Anti => {
                 if found.is_empty() == (join.kind == JoinKind::Anti) {
@@ -274,3 +250,13 @@ fn run_join(join: &Join, left: &Batch, right: &Batch) -> Batch {
     result
 }
 
+/// Whether each row has a value in every key.
+fn without_nulls(batch: &Batch, keys: &[usize]) -> Vec<bool> {
+    let mut usable = vec![true; batch.rows];
+    for &key in keys {
+        for (usable, present) in usable.iter_mut().zip(batch.columns[key].present()) {
+            *usable &= present;
+        }
+    }
+    usable
+}

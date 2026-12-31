@@ -172,13 +172,41 @@ impl Column {
         }
     }
 
-    pub fn compare(&self, a: usize, b: usize) -> Ordering {
+    /// One value in every row.
+    pub fn repeated(ty: Type, value: &Value, rows: usize) -> Self {
+        let mut column = Column::with_capacity(ty, rows);
+        for _ in 0..rows {
+            column.push(value.clone());
+        }
+        column
+    }
+
+    pub fn len(&self) -> usize {
         match self {
-            Column::Int(v) => v[a].cmp(&v[b]),
-            Column::Bool(v) => v[a].cmp(&v[b]),
-            Column::Str(v) => v[a].cmp(&v[b]),
-            Column::Float(v) => v[a].partial_cmp(&v[b]).unwrap_or(Ordering::Equal),
-            Column::Unread => unreachable!("the plan reads every column that a stage uses"),
+            Column::Int(v) => v.len(),
+            Column::Bool(v) => v.len(),
+            Column::Str(v) => v.len(),
+            Column::Float(v) => v.len(),
+            Column::Unread => 0,
+        }
+    }
+
+    /// Whether each row has a value.
+    pub fn present(&self) -> Box<dyn Iterator<Item = bool> + '_> {
+        match self {
+            Column::Int(v) => Box::new(v.iter().map(Option::is_some)),
+            Column::Bool(v) => Box::new(v.iter().map(Option::is_some)),
+            Column::Str(v) => Box::new(v.iter().map(Option::is_some)),
+            Column::Float(v) => Box::new(v.iter().map(Option::is_some)),
+            Column::Unread => Box::new(std::iter::empty()),
+        }
+    }
+
+    /// The values of a `bool` column.
+    pub fn bools(&self) -> &[Option<bool>] {
+        match self {
+            Column::Bool(v) => v,
+            _ => unreachable!("conditions are checked to be bool before any row is read"),
         }
     }
 

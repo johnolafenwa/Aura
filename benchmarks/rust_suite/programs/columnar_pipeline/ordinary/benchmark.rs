@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use crate::bytes::Crc32;
 use crate::date;
 use crate::session::Session;
 use crate::value::{Text, Type, Value};
@@ -120,7 +121,7 @@ pub fn run(rows: u64, dir: &Path) -> io::Result<String> {
     let output = session.run_script(SCRIPT);
 
     let mut stored = 0;
-    let mut files = crc32fast::Hasher::new();
+    let mut files = Crc32::new();
     for name in ["events.acol", "customers.acol", "monthly.csv", "sorted.csv"] {
         let bytes = fs::read(dir.join(name))?;
         if name == "events.acol" {
@@ -131,7 +132,7 @@ pub fn run(rows: u64, dir: &Path) -> io::Result<String> {
     Ok(format!(
         "columnar_pipeline rows={rows} rejected={} stored={stored} files={} checksum={}",
         session.last_rejected,
-        files.finalize(),
+        files.finish(),
         fnv1a(output.as_bytes())
     ))
 }
