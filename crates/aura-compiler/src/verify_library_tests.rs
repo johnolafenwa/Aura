@@ -457,14 +457,14 @@ fn data_host_program(module: &str, source: &str) -> crate::sema::Program {
         .expect("host namespace");
     crate::host_contracts::attach(&mut namespace);
     let mut registry = crate::builtin_modules::builtin_registry_for_imports(false);
-    registry.insert(module.to_string(), namespace.clone());
+    registry.insert(module.to_string(), namespace.clone().into());
     crate::sema::check_with_context(
         parsed,
         crate::sema::ModuleContext {
             module_name: "<main>".to_string(),
             imported_bindings: std::collections::BTreeMap::from([(
                 module.to_string(),
-                crate::sema::ImportedBinding::Module(namespace),
+                crate::sema::ImportedBinding::Module(namespace.into()),
             )]),
             module_registry: registry,
             is_entry_module: true,

@@ -49,9 +49,9 @@ impl FunctionCompiler<'_> {
         let owner = self.load_root(place)?;
         let thunk = self
             .function_thunk_refs
-            .get(function)
+            .get(function, &mut *self.builder)
             .ok_or_else(|| format!("missing drop hook `{function}`"))?;
-        let thunk = self.builder.func_addr(types::I64, *thunk);
+        let thunk = self.builder.func_addr(types::I64, thunk);
         let id = declare_runtime_function(
             self.builder.module(),
             "aura_direct_arm_class_drop",

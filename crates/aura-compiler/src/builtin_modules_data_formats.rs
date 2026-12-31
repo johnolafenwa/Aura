@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::ast::{ExternOpaqueClassDecl, TypeRef};
-use crate::sema::{ImportedBinding, ModuleNamespace, OpaqueHandleInfo};
+use crate::sema::{ImportedBinding, ModuleNamespace, OpaqueHandleInfo, SharedNamespace};
 
 use super::{
     builtin_enum_info, builtin_span, class_info, function_info, function_only_namespace,
@@ -153,7 +153,7 @@ fn xml_namespace() -> ModuleNamespace {
 pub(crate) fn xml_source_imports(
     name: &str,
     mut imports: BTreeMap<String, ImportedBinding>,
-    registry: &mut BTreeMap<String, ModuleNamespace>,
+    registry: &mut BTreeMap<String, SharedNamespace>,
 ) -> BTreeMap<String, ImportedBinding> {
     if name == "xml" {
         if let Some(ImportedBinding::Module(namespace)) = imports.get_mut("xml") {

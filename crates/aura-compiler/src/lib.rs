@@ -50,8 +50,10 @@ pub mod union_layout;
 pub mod verify;
 pub(crate) use aura_runtime::union_runtime;
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::{collections::BTreeMap, collections::BTreeSet, collections::HashMap};
 
 pub use analysis::{
@@ -148,7 +150,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     }
     hex
 }
-pub use sema::{ImportedBinding, ModuleContext, ModuleNamespace, Program};
+pub use sema::{ImportedBinding, ModuleContext, ModuleNamespace, Program, SharedNamespace};
 
 use ast::{ImportKind, Item};
 use package::PackageGraph;
@@ -352,7 +354,7 @@ fn builtin_imports_with(
                 let namespace = if with_source_parts {
                     builtin_sources::importable_builtin_namespace(path)
                 } else {
-                    builtin_modules::builtin_module_namespace(path)
+                    builtin_modules::builtin_module_namespace(path).map(Into::into)
                 };
                 if let Some(namespace) = namespace {
                     if let Some(alias) = alias {
@@ -391,21 +393,10 @@ fn builtin_imports_with(
     Ok(bindings)
 }
 
-fn builtin_module_registry_with_user(
-    source_parts: &BTreeSet<String>,
-    user_modules: impl IntoIterator<Item = (String, ModuleNamespace)>,
-) -> BTreeMap<String, ModuleNamespace> {
-    let mut registry = builtin_sources::builtin_registry(source_parts);
-    registry.extend(user_modules);
-    registry
-}
-
 fn check_module_with_builtin_imports(module: ast::Module) -> Result<Program> {
     let imported_bindings = builtin_imports(&module)?;
-    let module_registry = builtin_module_registry_with_user(
-        &builtin_sources::imported_source_parts(&module),
-        BTreeMap::new(),
-    );
+    let module_registry =
+        builtin_sources::builtin_registry(&builtin_sources::imported_source_parts(&module));
     let mut program = sema::check_with_context(
         module,
         ModuleContext {
@@ -583,7 +574,7 @@ pub fn check_freestanding_path(path: &Path, source: Option<&str>) -> Result<Prog
     let _config = loader.package_config();
     let program = loader.load_program_internal(path, source)?;
     loader.write_lockfile()?;
-    Ok(program)
+    Ok(Rc::unwrap_or_clone(program))
 }
 
 thread_local! {
@@ -760,9 +751,35 @@ pub fn update_git_dependencies_in_working_dir(
     package::update_git_dependencies_in_working_dir(path, target_package)
 }
 
-#[derive(Clone)]
 struct LoadedModule {
-    program: Program,
+    program: Rc<Program>,
+    /// The namespace each import path gives this module. Every importer
+    /// shares the one built for the first import.
+    exports: RefCell<BTreeMap<String, SharedNamespace>>,
+}
+
+impl LoadedModule {
+    fn new(program: Rc<Program>) -> Self {
+        Self {
+            program,
+            exports: RefCell::default(),
+        }
+    }
+
+    fn namespace(&self, path: &[String]) -> SharedNamespace {
+        self.exports
+            .borrow_mut()
+            .entry(path.join("."))
+            .or_insert_with(|| exported_namespace(path, &self.program).into())
+            .clone()
+    }
+}
+
+/// The builtin part of the module registry and the inputs that decide it.
+struct BuiltinRegistry {
+    source_parts: BTreeSet<String>,
+    config: BuildConfig,
+    namespaces: BTreeMap<String, SharedNamespace>,
 }
 
 struct ModuleLoader {
@@ -776,6 +793,7 @@ struct ModuleLoader {
     /// The builtin modules with an Aura-source part that a loaded module
     /// imports, so the registry must carry those parts.
     source_parts: BTreeSet<String>,
+    builtin_registry: RefCell<Option<BuiltinRegistry>>,
 }
 
 impl ModuleLoader {
@@ -800,6 +818,7 @@ impl ModuleLoader {
             cache: HashMap::new(),
             stack: Vec::new(),
             source_parts: BTreeSet::new(),
+            builtin_registry: RefCell::default(),
         })
     }
 
@@ -814,21 +833,23 @@ impl ModuleLoader {
     fn load_program(&mut self, path: &Path) -> Result<Program> {
         let _config = self.package_config();
         self.load_program_internal(path, None)
+            .map(Rc::unwrap_or_clone)
     }
 
     fn load_program_with_source(&mut self, path: &Path, source: &str) -> Result<Program> {
         let _config = self.package_config();
         self.load_program_internal(path, Some(source))
+            .map(Rc::unwrap_or_clone)
     }
 
     fn load_program_internal(
         &mut self,
         path: &Path,
         source_override: Option<&str>,
-    ) -> Result<Program> {
+    ) -> Result<Rc<Program>> {
         let path = absolutize(path);
         if let Some(loaded) = self.cache.get(&path) {
-            return Ok(loaded.program.clone());
+            return Ok(Rc::clone(&loaded.program));
         }
         if self.stack.contains(&path) {
             return Err(Diagnostic::new(format!(
@@ -973,20 +994,13 @@ impl ModuleLoader {
         self.qualify_program_imported_modules(&path, &mut program);
         program.source_path = Some(path.display().to_string());
 
-        self.cache.insert(
-            path.clone(),
-            LoadedModule {
-                program: program.clone(),
-            },
-        );
+        let mut program = Rc::new(program);
+        self.cache
+            .insert(path.clone(), LoadedModule::new(Rc::clone(&program)));
         if is_entry_module && self.diagnostics.is_none() {
-            self.prepare_entry(&path, &mut program)?;
-            self.cache.insert(
-                path.clone(),
-                LoadedModule {
-                    program: program.clone(),
-                },
-            );
+            self.prepare_entry(&path, Rc::make_mut(&mut program))?;
+            self.cache
+                .insert(path.clone(), LoadedModule::new(Rc::clone(&program)));
         }
         self.stack.pop();
         Ok(program)
@@ -1189,8 +1203,8 @@ impl ModuleLoader {
                         }
                         continue;
                     }
-                    let imported = self.load_imported_module(current_path, path, import.span)?;
-                    let leaf = exported_namespace(path, &imported);
+                    let file = self.load_module_file(current_path, path, import.span)?;
+                    let leaf = self.cache[&file].namespace(path);
                     if let Some(alias) = alias {
                         insert_aliased_namespace_import(bindings, alias, leaf, import.span)?;
                     } else {
@@ -1202,22 +1216,32 @@ impl ModuleLoader {
         Ok(())
     }
 
-    fn build_module_registry(&self) -> BTreeMap<String, ModuleNamespace> {
-        builtin_module_registry_with_user(
-            &self.source_parts,
-            self.cache.values().map(|loaded| {
-                let path = loaded
-                    .program
-                    .module_name
-                    .split('.')
-                    .map(|segment| segment.to_string())
-                    .collect::<Vec<_>>();
-                (
-                    loaded.program.module_name.clone(),
-                    exported_namespace(&path, &loaded.program),
-                )
-            }),
-        )
+    fn build_module_registry(&self) -> BTreeMap<String, SharedNamespace> {
+        let config = current_build_config();
+        let mut builtin = self.builtin_registry.borrow_mut();
+        if builtin.as_ref().is_none_or(|builtin| {
+            builtin.source_parts != self.source_parts || builtin.config != config
+        }) {
+            *builtin = Some(BuiltinRegistry {
+                source_parts: self.source_parts.clone(),
+                namespaces: builtin_sources::builtin_registry(&self.source_parts),
+                config,
+            });
+        }
+        let mut registry = builtin
+            .as_ref()
+            .map(|builtin| builtin.namespaces.clone())
+            .unwrap_or_default();
+        registry.extend(self.cache.values().map(|loaded| {
+            let path = loaded
+                .program
+                .module_name
+                .split('.')
+                .map(|segment| segment.to_string())
+                .collect::<Vec<_>>();
+            (loaded.program.module_name.clone(), loaded.namespace(&path))
+        }));
+        registry
     }
 
     fn load_imported_module(
@@ -1225,7 +1249,18 @@ impl ModuleLoader {
         current_path: &Path,
         module_path: &[String],
         span: Span,
-    ) -> Result<Program> {
+    ) -> Result<Rc<Program>> {
+        let file = self.load_module_file(current_path, module_path, span)?;
+        Ok(Rc::clone(&self.cache[&file].program))
+    }
+
+    /// Loads the module an import names and returns its key in the cache.
+    fn load_module_file(
+        &mut self,
+        current_path: &Path,
+        module_path: &[String],
+        span: Span,
+    ) -> Result<PathBuf> {
         let path = self.resolve_import_path(current_path, module_path)?;
         if !path.exists() {
             return Err(Diagnostic::at(
@@ -1237,7 +1272,9 @@ impl ModuleLoader {
                 ),
             ));
         }
-        self.load_program(&path)
+        let _config = self.package_config();
+        self.load_program_internal(&path, None)?;
+        Ok(absolutize(&path))
     }
 
     fn resolve_import_path(&self, current_path: &Path, module_path: &[String]) -> Result<PathBuf> {
@@ -1425,7 +1462,7 @@ fn canonicalize_if_exists(path: &Path) -> Result<PathBuf> {
 }
 
 fn qualify_imported_module_namespaces(
-    modules: &mut BTreeMap<String, ModuleNamespace>,
+    modules: &mut BTreeMap<String, SharedNamespace>,
     prefix: &str,
     dependency_aliases: &BTreeSet<String>,
 ) {
@@ -1491,7 +1528,7 @@ fn is_builtin_export_type(name: &str) -> bool {
 }
 
 fn find_type_namespace_path(
-    modules: &BTreeMap<String, ModuleNamespace>,
+    modules: &BTreeMap<String, SharedNamespace>,
     name: &str,
     found: &mut Option<String>,
     ambiguous: &mut bool,
@@ -2344,7 +2381,7 @@ fn exported_namespace(path: &[String], program: &Program) -> ModuleNamespace {
 fn insert_namespace_import(
     bindings: &mut BTreeMap<String, ImportedBinding>,
     path: &[String],
-    leaf: ModuleNamespace,
+    leaf: SharedNamespace,
     span: Span,
 ) -> Result<()> {
     if path.is_empty() {
@@ -2352,7 +2389,7 @@ fn insert_namespace_import(
     }
     let root_name = path[0].clone();
     let root = bindings.entry(root_name.clone()).or_insert_with(|| {
-        ImportedBinding::Module(ModuleNamespace {
+        ImportedBinding::Module(SharedNamespace::from(ModuleNamespace {
             union_injections: Default::default(),
             narrowed_reads: Default::default(),
             type_param_calls: Default::default(),
@@ -2381,7 +2418,7 @@ fn insert_namespace_import(
             imported_modules: BTreeMap::new(),
             closures: BTreeMap::new(),
             comprehensions: BTreeMap::new(),
-        })
+        }))
     });
     let ImportedBinding::Module(root_namespace) = root else {
         return Err(Diagnostic::at(
@@ -2399,10 +2436,8 @@ fn insert_namespace_import(
     let mut prefix = root_name.clone();
     for segment in &path[1..path.len() - 1] {
         prefix = format!("{}.{}", prefix, segment);
-        current = current
-            .modules
-            .entry(segment.clone())
-            .or_insert_with(|| ModuleNamespace {
+        current = current.modules.entry(segment.clone()).or_insert_with(|| {
+            SharedNamespace::from(ModuleNamespace {
                 union_injections: Default::default(),
                 narrowed_reads: Default::default(),
                 type_param_calls: Default::default(),
@@ -2431,7 +2466,8 @@ fn insert_namespace_import(
                 imported_modules: BTreeMap::new(),
                 closures: BTreeMap::new(),
                 comprehensions: BTreeMap::new(),
-            });
+            })
+        });
     }
     let last = path[path.len() - 1].clone();
     current.modules.insert(last, leaf);
@@ -2441,7 +2477,7 @@ fn insert_namespace_import(
 fn insert_aliased_namespace_import(
     bindings: &mut BTreeMap<String, ImportedBinding>,
     alias: &str,
-    namespace: ModuleNamespace,
+    namespace: SharedNamespace,
     span: Span,
 ) -> Result<()> {
     if bindings
@@ -2463,6 +2499,10 @@ mod tests;
 #[cfg(test)]
 #[path = "compile_limits_tests.rs"]
 mod compile_limits_tests;
+
+#[cfg(test)]
+#[path = "shared_imports_tests.rs"]
+mod shared_imports_tests;
 
 #[cfg(test)]
 use aura_runtime::array_kernel_corpus;
