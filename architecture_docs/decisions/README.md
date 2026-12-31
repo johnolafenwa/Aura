@@ -217,3 +217,5 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 396. [ADR-0396: Reads and writes inside list elements stay in place](0396-reads-and-writes-inside-list-elements.md) — Accepted; nested element loans that write, `borrow_nested_reads`, `Array` fields, unboxed lists keep their form
 397. [ADR-0397: Wrapping and saturating arithmetic in generated code](0397-width-arithmetic-in-generated-code.md) — Accepted; every integer width up to 64 bits
 398. [ADR-0398: A loan of a statement ends with its use](0398-loans-of-a-statement-end-with-their-use.md) — Accepted; conditional arms, loop bounds, nested element assignments, literal arithmetic
+417. [ADR-0417: What a match arm and a loop hold](0417-what-a-match-and-a-loop-hold.md) — Accepted; `match mut` on an element, union member views, views in loop headers, elements inside elements
+418. [ADR-0418: Programs the checker accepts are built from random seeds](0418-generated-programs-must-build.md) — Accepted; `scripts/generated_programs.py`, six fixed seeds in CI

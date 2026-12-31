@@ -2,6 +2,14 @@
 
 Last updated: 2026-12-31
 
+## Programs that check but do not build (in review)
+
+- Target: `aura build` accepts every program `aura check` accepts.
+- Done: ADR-0417 and ADR-0418, six defects from the Rust comparison suite,
+  the ones generated programs found, and a CI step that builds six seeds.
+  [Work note](2026-12-31-check-but-not-build.md)
+- Remaining: CI on the PR, which lands after objects inside objects.
+
 ## Objects inside objects (in review)
 
 - Target: calls, reads and writes on an object that another object or a list

@@ -11,6 +11,15 @@ in this file.
   object in a field, inserts into a dictionary field, and reads and writes
   such as `contacts[c].points[k].x += 1` no longer copy. Loops over them
   that took quadratic time take linear time.
+- `aura build` accepts more programs that `aura check` accepted and it
+  refused: `try` and early exits inside `match` arms and loops with open
+  views, `match mut` on a field of a `mut` parameter or beside other uses of
+  its list, calls that lend one element and read another, module constants
+  read through an import, and an optional tested twice.
+- `aura check` reports the programs of this kind that are errors: a `match
+  mut` arm that uses the list element it matched, a changed element inside
+  another element beside a view of the same list, and a view selected with an
+  index of the wrong type.
 - `wrapping_*` and `saturating_*` compute in generated code for every integer
   type up to 64 bits.
 - `aura build` accepts five kinds of program that `aura check` accepted and
