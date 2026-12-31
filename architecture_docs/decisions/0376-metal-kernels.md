@@ -20,7 +20,7 @@ waits for each graph. The steps of a language model ran on the CPU.
 - The kernels need an M1 or a later chip. Other Macs run these plans on the
   CPU, and so does a plan that needs more than 31 buffers in one kernel.
 - `AURA_TENSOR_METAL_KERNELS=0` turns the kernels off, and `all` runs every
-  plan on them. Both are for measuring and testing.
+  plan on them, whatever the chip. Both are for measuring and testing.
 
 ## Consequences
 

@@ -29,7 +29,7 @@ struct Launch {
 }
 
 extern "C" {
-    fn aura_metal_kernels() -> i32;
+    fn aura_metal_kernels(untested: i32) -> i32;
     fn aura_metal_library(source: *const c_char, text: *mut c_char, room: usize) -> *mut c_void;
     fn aura_metal_pipeline(
         library: *mut c_void,
@@ -53,14 +53,14 @@ extern "C" {
 }
 
 /// Whether the device runs Aura's own kernels: an M1 or a later chip.
-/// `AURA_TENSOR_METAL_KERNELS=0` leaves their operations to the CPU.
+/// `AURA_TENSOR_METAL_KERNELS=0` leaves their operations to the CPU, and
+/// `all` does not ask which chip it is.
 pub(crate) fn has_kernels() -> bool {
     static KERNELS: OnceLock<bool> = OnceLock::new();
     *KERNELS.get_or_init(|| {
-        let off = std::env::var("AURA_TENSOR_METAL_KERNELS").is_ok_and(|setting| setting == "0");
-        // SAFETY: the shim call takes no arguments and may run on any
-        // thread.
-        !off && unsafe { aura_metal_kernels() } == 1
+        let setting = std::env::var("AURA_TENSOR_METAL_KERNELS").unwrap_or_default();
+        // SAFETY: the shim call takes a number and may run on any thread.
+        setting != "0" && unsafe { aura_metal_kernels(i32::from(setting == "all")) } == 1
     })
 }
 

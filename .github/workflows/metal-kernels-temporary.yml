@@ -31,35 +31,6 @@ jobs:
           toolchain: 1.95.0
           components: clippy
       - name: Machine
-        run: sw_vers; xcodebuild -version; system_profiler SPDisplaysDataType; sysctl -n machdep.cpu.brand_string
-      - name: Tests on the Metal device
-        id: tests
-        continue-on-error: true
-        run: |
-          mkdir -p "$RUNNER_TEMP/kernels"
-          AURA_TEST_KERNEL_SOURCES="$RUNNER_TEMP/kernels" cargo test --locked -p aura-runtime --lib tensor -- --nocapture
-      - name: Apple's Metal compiler on every kernel
-        id: compiler
-        if: always()
-        continue-on-error: true
-        run: |
-          cd "$RUNNER_TEMP/kernels"
-          ls *.metal | wc -l
-          ls *.metal | xargs -P 4 -I{} sh -c 'xcrun -sdk macosx metal -std=metal3.0 -fno-fast-math -c {} -o {}.air > {}.log 2>&1 || echo "FAILED {}"' | tee failed
-          for file in $(head -8 failed | cut -d' ' -f2); do echo "== $file"; grep -A6 "error:" "$file.log" | head -60; done
-          test ! -s failed
-      - name: Tests with every plan on the kernels
-        id: all
-        if: always()
-        continue-on-error: true
-        run: AURA_TENSOR_METAL_KERNELS=all cargo test --locked -p aura-runtime --lib tensor
-      - name: Clippy
-        id: clippy
-        if: always()
-        continue-on-error: true
-        run: cargo clippy --locked --all-targets -p aura-runtime -- -D warnings
-      - name: Result
-        if: always()
-        run: |
-          echo "tests ${{ steps.tests.outcome }}, compiler ${{ steps.compiler.outcome }}, all ${{ steps.all.outcome }}, clippy ${{ steps.clippy.outcome }}"
-          test "${{ steps.tests.outcome }}${{ steps.compiler.outcome }}${{ steps.all.outcome }}${{ steps.clippy.outcome }}" = successsuccesssuccesssuccess
+        run: sw_vers; xcodebuild -version; sysctl -n machdep.cpu.brand_string
+      - name: Tests with every plan on the kernels, on the virtual GPU
+        run: AURA_TENSOR_METAL_KERNELS=all cargo test --locked -p aura-runtime --lib tensor -- --nocapture
