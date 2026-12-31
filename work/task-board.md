@@ -1,6 +1,15 @@
 # Task Board
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
+
+## Inference comparison runs (in review)
+
+- Target: compare Aura's inference engine with vLLM and llama.cpp on one GPU,
+  with the same models, prompts and answer lengths.
+- Done: load generator, setup and run scripts, report.
+  [Work note](2026-12-31-inference-comparison.md)
+- Remaining: the vLLM and llama.cpp baselines on the A40, then Aura's rows
+  once its server runs.
 
 ## Release 0.19.0-preview (in progress)
 
