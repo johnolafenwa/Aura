@@ -144,3 +144,45 @@ fn a_loan_with_other_uses_keeps_its_own_place() {
         );
     }
 }
+
+#[test]
+fn a_generic_object_is_lent_when_its_type_arguments_are_known() {
+    const GENERIC: &str = "\
+class Line[T]:
+    items: list[T]
+    head: int64
+
+    def push(mut self, value: own T):
+        self.items.append(value)
+        self.head += 1
+
+class Owner[T]:
+    queue: Line[T]
+
+    def push(mut self, value: own T):
+        self.queue.push(value)
+
+class Room:
+    numbers: Line[int64]
+    owner: Owner[str]
+
+";
+    let lent = |body: &str| {
+        lends(
+            &format!("{GENERIC}{body}\n\ndef main():\n    print(1)\n"),
+            "go",
+        )
+    };
+    for body in [
+        "def go(room: mut Room):\n    room.numbers.push(1)",
+        "def go(room: mut Room):\n    room.owner.queue.push(\"a\")",
+        "def go(owner: mut Owner[str]):\n    owner.queue.push(\"a\")",
+        "def go(rooms: mut list[Room], i: int64):\n    rooms[i].numbers.push(1)",
+    ] {
+        let lent = lent(body);
+        assert_eq!(lent.len(), 1, "{body}: {lent:?}");
+    }
+    // `T` stands for no one type here, so the object has no known layout.
+    let body = "def go[T](owner: mut Owner[T], value: own T):\n    owner.queue.push(value)";
+    assert!(lent(body).is_empty(), "{:?}", lent(body));
+}

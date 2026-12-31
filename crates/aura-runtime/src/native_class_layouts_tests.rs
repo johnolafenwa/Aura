@@ -2017,3 +2017,42 @@ fn a_lend_reports_what_it_cannot_put_in_place() {
         assert!(message.contains("null field value"), "{message}");
     }
 }
+
+#[test]
+fn an_object_of_a_generic_class_in_a_field_reads_in_the_layout_of_its_own_type() {
+    let class = |params: &[&str], fields: Vec<(&str, Type)>| ClassDefinition {
+        type_params: params.iter().map(|name| name.to_string()).collect(),
+        fields: fields
+            .into_iter()
+            .map(|(name, ty)| (name.to_string(), ty))
+            .collect(),
+    };
+    let cell = |argument: &str| Type::Named("UseCell".to_string(), vec![Type::named(argument)]);
+    let env = LayoutEnv {
+        classes: [
+            (
+                "UseCell".to_string(),
+                class(&["T"], vec![("value", Type::TypeParam("T".to_string()))]),
+            ),
+            (
+                "UsePair".to_string(),
+                class(&[], vec![("number", cell("int64")), ("label", cell("str"))]),
+            ),
+        ]
+        .into(),
+        enums: Default::default(),
+    };
+    let register = |ty: &Type, access: u32| {
+        let descriptor = encode_descriptor(ty, &env).expect("a layout");
+        register_class_layout(&descriptor, FIRST_TEST_ACCESS + access).expect("a class layout")
+    };
+    // Both uses have the class name `UseCell`; only the type tells them apart.
+    let number = register(&cell("int64"), 950);
+    let label = register(&cell("str"), 951);
+    let pair = register(&Type::named("UsePair"), 952);
+    for (field, own) in [("number", number), ("label", label)] {
+        let (_, id) = pair.path(&[field]).expect("the pair has the field");
+        let nested = pair.nested_class(id).expect("the use has a layout");
+        assert!(std::ptr::eq(nested, own), "{field}");
+    }
+}

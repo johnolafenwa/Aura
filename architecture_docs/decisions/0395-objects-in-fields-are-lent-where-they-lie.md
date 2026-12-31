@@ -10,7 +10,8 @@ of the outer one's block. A call takes an object as a box. So
 a `mut` call copied it back. The copy shared the lists inside, so the first
 write to one copied that list too. A loop over such calls took quadratic time.
 
-A generic class has no inline layout, but a `mut` call on an object in one,
+A generic class whose type still names a type parameter has no inline layout,
+but a `mut` call on an object in one,
 such as `self.source.next()` in an iterator adapter, shared the lists the same
 way. So did an insert into a dictionary field when an argument held an object.
 
@@ -24,8 +25,11 @@ way. So did an insert into a dictionary field when an argument held an object.
   that assigns or swaps the whole parameter would leave a box of bytes that
   are not its own. `box_keepers` finds the parameters that qualify.
 - An outer object out of its layout is copied from and to, as before.
-- A `mut` method on an object in a generic class takes the object out of its
-  field for the call. If a cleanup or a drop hook could see the empty field
+- A use of a generic class with its type arguments, such as `Deque[int64]`,
+  has a layout and is lent like any other class. The runtime finds the layout
+  of an object held inline by its type, not by its class name.
+- Where a type parameter leaves the layout unknown, a `mut` method on an
+  object in a generic class takes the object out of its field for the call. If a cleanup or a drop hook could see the empty field
   after a failure, it copies instead.
 - The lending pass allows a `mut` lend when another argument holds an object.
   A `mut` borrow is exclusive, so only a callable could reach the place.

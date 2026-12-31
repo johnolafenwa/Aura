@@ -181,10 +181,11 @@ impl ClassLayout {
             table
                 .ids()
                 .map(|id| match &table.get(id).kind {
-                    LayoutKind::Struct {
-                        class: Some(name), ..
-                    } => registered_class_named(name)
-                        .filter(|class| table.same_bytes(id, class.table(), class.layout.root())),
+                    LayoutKind::Struct { class: Some(_), .. } => {
+                        registered_class(&table.get(id).ty).filter(|class| {
+                            table.same_bytes(id, class.table(), class.layout.root())
+                        })
+                    }
                     _ => None,
                 })
                 .collect()
@@ -492,8 +493,9 @@ impl ClassLayout {
 
 static CLASS_REGISTRY: OnceLock<RwLock<typed_layout::LayoutRegistry>> = OnceLock::new();
 
-/// The registered layout of class `name`.
-fn registered_class_named(name: &str) -> Option<&'static ClassLayout> {
+/// The registered layout of the class type `ty`, which names the type
+/// arguments of a generic class.
+fn registered_class(ty: &Type) -> Option<&'static ClassLayout> {
     let registry = CLASS_REGISTRY
         .get()?
         .read()
@@ -501,7 +503,7 @@ fn registered_class_named(name: &str) -> Option<&'static ClassLayout> {
     let found = registry
         .layouts()
         .filter_map(|layout| layout.downcast_ref::<ClassLayout>())
-        .find(|layout| layout.class_name == name);
+        .find(|layout| layout.table().get(layout.layout.root()).ty == *ty);
     found
 }
 

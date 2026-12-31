@@ -10,7 +10,8 @@ in this file.
 - Compiled programs use an object where another object holds it. Calls on an
   object in a field, inserts into a dictionary field, and reads and writes
   such as `contacts[c].points[k].x += 1` no longer copy. Loops over them
-  that took quadratic time take linear time.
+  that took quadratic time take linear time. This includes objects of generic
+  classes, such as a `Deque` or a `SortedMap` in a field.
 - `aura build` accepts more programs that `aura check` accepted and it
   refused: `try` and early exits inside `match` arms and loops with open
   views, `match mut` on a field of a `mut` parameter or beside other uses of
