@@ -8941,6 +8941,11 @@ def main():
 The function keeps a copy of the value, so `expr` must have a Copy type or
 be a `str`, list, dict, set, or `Array`. `old` anywhere else is `AU2048`.
 
+A clause that reads only the length, such as `len(old(xs))` for a `str`,
+list, dict or set, keeps the length and copies nothing. Any other read of
+`old(xs)` copies the whole value on each call, unless a build proves the
+clause and leaves it out.
+
 ## Quantifiers
 
 `forall(x in collection, condition)` is true when `condition` holds for

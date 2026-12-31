@@ -387,6 +387,32 @@ fn a_solver_that_fails_on_the_proofs_does_not_stop_a_build() {
 }
 
 #[test]
+fn a_function_imported_as_len_reads_the_whole_old_value() {
+    let temp = TempDir::new("old-len");
+    temp.write(
+        "sizes.au",
+        "public spec def first(xs: list[int64]) -> int64:\n    return xs[0]\n",
+    );
+    temp.write(
+        "main.au",
+        r#"from sizes import first as len
+
+def push(xs: mut list[int64], x: int64):
+    ensures len(old(xs)) == 5
+    ensures old(xs).len() == 3
+    xs.append(x)
+
+def main():
+    mut xs = [5, 6, 7]
+    push(xs, 1)
+    print(xs)
+"#,
+    );
+    let ran = aura(&temp.0, &["run", "--no-verify", "main.au"]);
+    assert_eq!(ran.stdout, "[5, 6, 7, 1]\n", "{}", ran.stderr);
+}
+
+#[test]
 fn a_bad_verify_section_is_au2151() {
     let temp = TempDir::new("bad-level");
     temp.write(

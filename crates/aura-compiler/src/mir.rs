@@ -13213,8 +13213,8 @@ fn lower_extern_contract_wrapper(
         }
     }
     lowerer.lower_contract_checks(contract_decl, crate::ast::ContractKind::Requires);
-    let olds = contract_decl
-        .contracts
+    let contracts = lowerer.keep_old_lengths(&contract_decl.contracts);
+    let olds = contracts
         .iter()
         .flat_map(|clause| clause.olds.iter())
         .map(|old| (old.name.clone(), lowerer.lower_old_value(&old.expr)))
@@ -13258,7 +13258,7 @@ fn lower_extern_contract_wrapper(
             crate::sema::CONTRACT_RESULT_NAME.to_string(),
             return_place.clone(),
         )]));
-        lowerer.lower_contract_checks(contract_decl, crate::ast::ContractKind::Ensures);
+        lowerer.lower_clause_checks(&contracts, crate::ast::ContractKind::Ensures);
         lowerer.scoped_names.pop();
     }
     if has_olds {
@@ -16255,6 +16255,7 @@ impl<'a> Lowerer<'a> {
             return;
         }
         // Each `old(expr)` is a copy of `expr` taken after the entry checks.
+        let contracts = &*self.keep_old_lengths(contracts);
         let olds = contracts
             .iter()
             .flat_map(|clause| clause.olds.iter())
@@ -34991,6 +34992,9 @@ mod infer_cache;
 
 #[path = "mir_simd.rs"]
 mod simd;
+
+#[path = "mir_old_lengths.rs"]
+mod old_lengths;
 
 #[path = "mir_sort.rs"]
 mod sort;
