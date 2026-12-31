@@ -769,6 +769,7 @@ runs Qwen3 and Llama models with them.
 | `RotaryTable.rotate(x, positions)` | The `[tokens, heads, width]` vectors of `x` turned by their positions. |
 | `sample(scores, limits, choices)` | One token for each row of `scores`. |
 | `start(tensors)` | Starts the work of the tensors and does not wait for it. |
+| `Replay` | Runs a step again over new tensors without describing it again. |
 | `compiled_plans() -> int64` | How many pieces of work the program has made kernels for. |
 
 A text may hold its pages in any order, and several texts may read the same
@@ -802,6 +803,43 @@ one. The next step can use a tensor of the running one, such as the tokens it
 picks. Reading a started tensor waits for that tensor and not for work that
 was started after it. On the CPU and Metal devices the work is done when
 `start` returns.
+
+A model asks for thousands of operations in each step, and they are the same
+ones every time. Describing them again can take the program longer than the
+GPU needs to run them. A `Replay` keeps a step and runs it again over new
+tensors:
+
+```aura fragment
+mut replay = Replay()
+
+replay.give(cache)
+replay.give(tokens.clone())
+if not replay.run(0):
+    # The step is not known yet, so describe it.
+    (last, cache) = step(replay.take_bfloat16(), tokens)
+    replay.give(last)
+    replay.give(cache)
+    replay.record(0, 1)
+last = replay.take_int64()
+cache = replay.take_bfloat16()
+```
+
+- `give` hands over each tensor that the step reads, and `give_table` a page
+  table. Give the caches themselves and not clones of them, so that the step
+  can write into their memory.
+- `run(key)` runs the step that is kept for tensors of these shapes. When it
+  is false, `take_int64`, `take_float32`, `take_float16` and `take_bfloat16`
+  give the tensors back in order. Then describe the step and `give` its
+  results.
+- `record(key, read)` starts that step and keeps it. The program reads the
+  elements of the first `read` results.
+- The step must depend on the given tensors alone. Whatever else it reads
+  must be the same tensors every time, such as weights.
+
+A step runs without its description once it was described the same way twice
+in a row. A step is not kept when it reads an element on the way, when it has
+gradients, or on the CPU, which runs each operation at once. The results are
+the same either way.
 
 The paged operations and `sample` run on CUDA and on the CPU. A Metal tensor
 computes them on the CPU.

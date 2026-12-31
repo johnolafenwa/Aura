@@ -45,9 +45,23 @@ order, and the stretched rates as a tensor.
 `tests/data/tiny.gguf` is a made-up Qwen3 model with `Q8_0` and `Q4_0`
 matrices, written with llama.cpp's `gguf` package.
 
+## Time Before Each Step
+
+The program's own time for a step of Qwen3-0.6B was 10 ms: 2,721 operations
+were described, collected and hashed again each time. The engine now keeps a
+step in a `tensor.Replay` and `prepare` runs each shape twice, so that no
+later step is described. With stand-ins for the CUDA libraries that do
+nothing, a step went from 10.4 ms to 1.2 ms, with 623 kernel launches and no
+copy of the cache. A real driver adds its own time for each launch, which was
+not measured.
+
+The replayed steps were checked by making the CPU device wait like a GPU: the
+three parts of a step (guesses, ids, draft rows) ran by replay 59 times in the
+tiny-model tests, and the tokens and guesses still equal the reference.
+
 ## Proofs
 
-`aura verify --std tensor --strict` proves 406 of 406 checks. The package is
+`aura verify --std tensor --strict` proves 422 of 422 checks. The package is
 `strict`: the step code that turns a scheduler's step into device input is
 proved. The functions that only join tensor operations are `@trusted`, because
 the verifier does not model `index_select`, `expand`, or tensors held in a

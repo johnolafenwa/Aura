@@ -507,6 +507,87 @@ public def compiled_plans() -> int64:
     return Tensor[int64](node=tensor.__aura_node_op(one.node, 21, list[int64]())).item()
 
 
+public class Replay:
+    """Work that a program asks for again and again over new tensors of the
+    same shapes, such as the steps of a language model. Describing such
+    work can take a program longer than the work takes a GPU. A `Replay`
+    keeps it, and runs it again without the description:
+
+    1. `give` it the tensors the step reads.
+    2. When `run` is false, take those tensors back, describe the step,
+       `give` it the tensors the step makes, and call `record`.
+    3. Take the results, in the order they were given.
+
+    The step must depend on the given tensors alone. The other tensors it
+    reads, such as weights, must be the same ones every time. A step runs
+    without its description once it was described the same way twice in a
+    row, with no element read on the way. On the CPU, and for work with
+    gradients, every step is described."""
+    node: tensor.Node
+
+    public def __init__(self):
+        one = Tensor[int64].zeros([1], Device.cpu())
+        self.node = tensor.__aura_node_op(one.node, 22, list[int64]())
+
+    # no-contract: the tensor goes to the host, and no value a clause can read changes
+    @allow("missing-contract")
+    public def give[T](mut self, given: own Tensor[T]) -> None:
+        """Hands the next tensor over. When nothing else holds it, the step
+        may write over its memory."""
+        tensor.__aura_node_op(given.node, 23, list[int64]())
+
+    # no-contract: the table goes to the host, and no value a clause can read changes
+    @allow("missing-contract")
+    public def give_table(mut self, table: PageTable) -> None:
+        """Hands a step's page table over, after the tensors that the step
+        needs back: no `take` gives a table."""
+        tensor.__aura_node_op(table.node, 23, list[int64]())
+
+    # no-contract: whether the host has kept the step is not a value a clause can name
+    @allow("missing-contract")
+    public def run(mut self, key: int64) -> bool:
+        """Runs the step kept under `key` over the tensors handed over.
+        The next `take` then gives its first result. When there is no such
+        step for tensors like these, the result is false, and `take` gives
+        the tensors back, and those that are not taken stay with the
+        caller. Steps that are described in different ways need different
+        keys. Tensors of other shapes make another step by themselves."""
+        return Tensor[bool](node=tensor.__aura_node_op(self.node, 24, [key])).item()
+
+    # no-contract: it only runs pending device work and keeps it in the host
+    @allow("missing-contract")
+    public def record(mut self, key: int64, read: int64) -> None:
+        """Starts the step that made the tensors handed over, as `start`
+        does, and keeps it under `key`. The program reads the elements of
+        the first `read` of them. `take` gives them back."""
+        tensor.__aura_node_op(self.node, 25, [key, read])
+
+    # no-contract: the next tensor is known to the host alone
+    @allow("missing-contract")
+    public def take_int64(mut self) -> Tensor[int64]:
+        """The next tensor. It is an error when it has another dtype, or
+        when there is none."""
+        return Tensor[int64](node=tensor.__aura_node_op(self.node, 26, [1]))
+
+    # no-contract: the next tensor is known to the host alone
+    @allow("missing-contract")
+    public def take_float32(mut self) -> Tensor[float32]:
+        """`take_int64`, for a tensor of `float32`."""
+        return Tensor[float32](node=tensor.__aura_node_op(self.node, 26, [2]))
+
+    # no-contract: the next tensor is known to the host alone
+    @allow("missing-contract")
+    public def take_float16(mut self) -> Tensor[float16]:
+        """`take_int64`, for a tensor of `float16`."""
+        return Tensor[float16](node=tensor.__aura_node_op(self.node, 26, [5]))
+
+    # no-contract: the next tensor is known to the host alone
+    @allow("missing-contract")
+    public def take_bfloat16(mut self) -> Tensor[bfloat16]:
+        """`take_int64`, for a tensor of `bfloat16`."""
+        return Tensor[bfloat16](node=tensor.__aura_node_op(self.node, 26, [6]))
+
+
 # no-contract: it only runs pending device work; it returns nothing and changes no value a clause can read
 @allow("missing-contract")
 public def evaluate[T](tensors: list[Tensor[T]]) -> None:

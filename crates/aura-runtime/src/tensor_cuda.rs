@@ -619,7 +619,8 @@ impl Drop for RunGuard<'_> {
 struct Compiled {
     _module: Module,
     program: Program,
-    functions: HashMap<String, usize>,
+    /// The kernel each action launches, or zero.
+    launches: Vec<usize>,
     /// For each action, the buffers no later action reads and the run
     /// does not give back: the run lets go of them once the action is
     /// launched, so a later action can use their memory.
@@ -1524,7 +1525,8 @@ impl Compiled {
                 module
             }
         };
-        let mut functions = HashMap::new();
+        let mut functions: HashMap<&str, usize> = HashMap::new();
+        let mut launches = Vec::with_capacity(program.actions.len());
         for action in &program.actions {
             let name = match action {
                 Action::Kernel { name, .. } => Some(name.as_str()),
@@ -1533,22 +1535,29 @@ impl Compiled {
                 }
                 _ => None,
             };
-            if let Some(name) = name {
-                let symbol = CString::new(name).expect("a kernel name has no NUL byte");
-                let mut function = std::ptr::null_mut();
-                // SAFETY: `module.handle` is loaded and `symbol` is NUL-terminated.
-                let status = unsafe {
-                    (api.cuModuleGetFunction)(&mut function, module.handle, symbol.as_ptr())
-                };
-                check(status, "find a compiled kernel")?;
-                functions.insert(name.to_string(), function as usize);
-            }
+            let known = name.and_then(|name| functions.get(name).copied());
+            launches.push(match (name, known) {
+                (None, _) => 0,
+                (_, Some(function)) => function,
+                (Some(name), None) => {
+                    let symbol = CString::new(name).expect("a kernel name has no NUL byte");
+                    let mut function = std::ptr::null_mut();
+                    // SAFETY: `module.handle` is loaded and `symbol` is
+                    // NUL-terminated.
+                    let status = unsafe {
+                        (api.cuModuleGetFunction)(&mut function, module.handle, symbol.as_ptr())
+                    };
+                    check(status, "find a compiled kernel")?;
+                    functions.insert(name, function as usize);
+                    function as usize
+                }
+            });
         }
         let finished = tensor_codegen::finished_buffers(&program, plan);
         Ok(Self {
             _module: module,
             program,
-            functions,
+            launches,
             finished,
         })
     }
@@ -1683,7 +1692,8 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage], spent: &[bool]) -> Result<Vec
         .compiled
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let known = compiled.contains_key(plan);
+    let found = compiled.get(plan);
+    let known = found.is_some();
     if !known {
         if compiled.len() >= MAX_COMPILED_PLANS {
             // Ensure no in-flight kernels still reference modules being evicted.
@@ -1777,7 +1787,6 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage], spent: &[bool]) -> Result<Vec
         let action_began = std::time::Instant::now();
         outcome = match action {
             Action::Kernel {
-                name,
                 output,
                 bytes,
                 threads,
@@ -1785,6 +1794,7 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage], spent: &[bool]) -> Result<Vec
                 clear,
                 more,
                 onto,
+                ..
             } => start_output(runtime, *bytes, *onto, &mut buffers, &owned).and_then(|made| {
                 if *clear {
                     // SAFETY: the buffer holds `bytes` bytes.
@@ -1809,7 +1819,7 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage], spent: &[bool]) -> Result<Vec
                 // for the shapes the plan compiled in.
                 let status = unsafe {
                     (api.cuLaunchKernel)(
-                        compiled.functions[name] as *mut c_void,
+                        compiled.launches[index] as *mut c_void,
                         blocks,
                         1,
                         1,
@@ -1932,7 +1942,7 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage], spent: &[bool]) -> Result<Vec
                         // entries.
                         let status = unsafe {
                             (api.cuLaunchKernel)(
-                                compiled.functions[tensor_codegen::ADDRESSES_KERNEL] as *mut c_void,
+                                compiled.launches[index] as *mut c_void,
                                 table_params.address_blocks,
                                 1,
                                 1,

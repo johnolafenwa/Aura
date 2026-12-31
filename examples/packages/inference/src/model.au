@@ -3,7 +3,7 @@ import json
 import config
 import tensor
 from config import Config
-from tensor import Device, PackedTensor, PageTable, RotaryTable, Tensor, bfloat16
+from tensor import Device, PackedTensor, PageTable, Replay, RotaryTable, Tensor, bfloat16
 
 
 public class Weight:
@@ -78,6 +78,31 @@ public class Cache:
 
     keys: list[Tensor[bfloat16]]
     values: list[Tensor[bfloat16]]
+
+
+public def give_cache(replay: mut Replay, cache: mut Cache) -> int64:
+    """Hands every tensor of `cache` over, so that a step can write into its
+    memory. The result is the number of layers. The cache is empty until
+    `take_cache`."""
+    ensures result >= 0 and len(cache.keys) == 0
+    layers = len(cache.keys)
+    while len(cache.keys) > 0:
+        invariant layers >= 0
+        replay.give(cache.keys.pop(0))
+    while len(cache.values) > 0:
+        invariant layers >= 0 and len(cache.keys) == 0
+        replay.give(cache.values.pop(0))
+    return layers
+
+
+# no-contract: the tensors come from the host, which alone knows them
+@allow("missing-contract")
+public def take_cache(replay: mut Replay, cache: mut Cache, layers: int64) -> None:
+    """Fills an empty cache of `layers` layers from the next tensors."""
+    for _ in range(layers):
+        cache.keys.append(replay.take_bfloat16())
+    for _ in range(layers):
+        cache.values.append(replay.take_bfloat16())
 
 
 @trusted(
