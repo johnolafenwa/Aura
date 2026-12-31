@@ -17,6 +17,8 @@ in this file.
   its list, calls that lend one element or two parts of one view and read
   another, a match arm that changes the element it read a number from, module
   constants read through an import, and an optional tested twice.
+- Optimized builds of functions with three or more nested loops over lists or
+  dictionaries take less than half the time.
 - `aura check` reports the programs of this kind that are errors: a `match
   mut` arm that uses the list element it matched, a `match` arm that changes
   an element while it views its member, a changed element inside another

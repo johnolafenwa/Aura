@@ -22,9 +22,14 @@ the generator in
   view.
 - A bare `match` arm that changes the list element whose optional it matched.
 
-## Known and Not Fixed
+## Slow Builds of Nested Loops
 
-LLVM's loop unswitching grows some small functions with three nested loops
-over dictionary entries to 148,000 lines of IR, so a release build of a
-12-line function takes about 25 seconds. The Codex speed branch has it too.
-`aura build --dev` is not affected.
+A 12-line function with three nested loops over dictionary entries took about
+30 seconds to build with a debug compiler. The compiler copies a loop for
+while its lists qualify for the fast path, inner loops first, so each loop
+around another doubled the copies: eight of the innermost body, which LLVM
+grew to 148,000 lines. It now stops at four, and the build takes 12 seconds.
+
+Of 90 benchmark programs, 88 build to the same loops as before.
+`regex_match` runs 1.6% more instructions and `spreadsheet` 0.2%, and neither
+takes measurably longer.
