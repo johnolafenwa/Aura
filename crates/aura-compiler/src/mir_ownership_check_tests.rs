@@ -444,9 +444,14 @@ fn a_release_names_a_root_whose_value_needs_drop() {
 #[test]
 fn returns_leave_every_root_empty_but_mut_parameters() {
     let encoded = lowered();
-    let release_text = |instruction: &Value| instruction["Release"]["place"] == "s";
+    // The loop steps a temporary, which `steps` moved into.
+    let release_range = |instruction: &Value| {
+        instruction["Release"]["place"]
+            .as_str()
+            .is_some_and(|place| place.starts_with("%t"))
+    };
     assert_rejected(
-        replaced(encoded.clone(), "repeat", release_text, Vec::new()),
+        replaced(encoded.clone(), "repeat", release_range, Vec::new()),
         "still holds a value",
     );
     let mut forged = encoded;
