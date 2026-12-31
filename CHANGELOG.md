@@ -128,6 +128,17 @@ in this file.
   or loses money and never takes an account below its limit. The program is
   `examples/proofs/payments_ledger.au`.
 
+- Matching an enum or a union no longer copies what it holds. A `match mut`
+  arm that appends to a list inside an enum, a call that reads an optional
+  field of a tree, and a comparison of classes with a derived order in a heap
+  use the value where it is. Loops over them that took quadratic time take
+  linear time.
+- A program may name an enum or class `Node`, `File` or another name a
+  built-in module uses. Builds of enums that hold themselves several times no
+  longer double in time with each variant, and their proofs finish.
+- `match mut` works on a whole parameter and on an element that is passed on
+  as `mut`.
+
 ## VS Code extension 0.19.0 — 2026-12-30
 
 - Bundles language server 0.19.0. The semantic interface version stays 20.

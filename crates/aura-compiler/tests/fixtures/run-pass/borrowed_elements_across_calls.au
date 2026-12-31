@@ -1,0 +1,94 @@
+# A list element or a payload that is only read stays readable while calls
+# and `try` run between its reads, whatever they change, and a list changed
+# or replaced meanwhile leaves the element as it was.
+enum Step:
+    Add(amounts: list[int64])
+    Repeat(times: int64, body: list[Step])
+    Fail(message: str)
+
+
+class Machine:
+    bonus: int64
+
+    def run(self, step: Step, log: mut list[int64]) -> Result[int64, str]:
+        match step:
+            case Step.Add(amounts):
+                mut sum = self.bonus
+                for amount in amounts:
+                    sum += amount
+                log.append(sum)
+                return Result.Ok(sum)
+            case Step.Repeat(times, body):
+                mut sum = 0
+                for _ in range(times):
+                    sum += try self.all(body, log)
+                return Result.Ok(sum + body.len())
+            case Step.Fail(message):
+                return Result.Err(message.clone())
+
+    def all(self, steps: list[Step], log: mut list[int64]) -> Result[int64, str]:
+        mut sum = 0
+        for step in steps:
+            sum += try self.run(step, log)
+        return Result.Ok(sum)
+
+
+class Holder:
+    step: Step
+    log: list[int64]
+
+
+def size(step: Step) -> int64:
+    match step:
+        case Step.Add(amounts):
+            return amounts.len()
+        case Step.Repeat(_, body):
+            return body.len()
+        case Step.Fail(message):
+            return message.len()
+
+
+def drain(steps: mut list[Step]) -> Result[int64, str]:
+    mut count = 0
+    while steps.len() > 0:
+        _ = steps.pop()
+        count += 1
+    return Result.Ok(count)
+
+
+def read_after_change() -> Result[int64, str]:
+    mut steps = [Step.Add(amounts=[1, 2, 3]), Step.Fail(message="late")]
+    mut sizes = 0
+    for step in [Step.Add(amounts=[4]), Step.Repeat(times=1, body=[])]:
+        sizes += size(step)
+        sizes += try drain(steps)
+        sizes += size(step)
+        steps.append(Step.Fail(message="again"))
+    return Result.Ok(sizes)
+
+
+def show(result: Result[int64, str]):
+    match result:
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(message):
+            print(message)
+
+
+def main():
+    machine = Machine(bonus=1)
+    mut log: list[int64] = []
+    steps = [
+        Step.Add(amounts=[1, 2]),
+        Step.Repeat(times=3, body=[Step.Add(amounts=[5]), Step.Add(amounts=[])]),
+    ]
+    show(machine.all(steps, log))
+    show(machine.all(steps, log))
+    failing = [Step.Add(amounts=[9]), Step.Repeat(times=2, body=[Step.Fail(message="stopped")]), Step.Add(amounts=[1])]
+    show(machine.all(failing, log))
+    print(log.len())
+    mut holder = Holder(step=Step.Add(amounts=[10, 20]), log=[])
+    show(machine.run(holder.step, holder.log))
+    show(machine.run(holder.step, holder.log))
+    print(holder.log.len())
+    show(read_after_change())

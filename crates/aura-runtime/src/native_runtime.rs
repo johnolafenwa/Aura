@@ -136,10 +136,14 @@ pub mod foreign_calls;
 mod frame_stack;
 #[path = "native_library.rs"]
 pub mod library;
+#[path = "native_nested_boxes.rs"]
+mod nested_boxes;
 #[path = "native_owned_values.rs"]
 mod owned_values;
 #[path = "native_str_views.rs"]
 pub mod str_views;
+#[path = "native_union_payloads.rs"]
+mod union_payloads;
 // Generated code reaches typed layouts through plain layouts (step 2c of
 // the typed-layout work); the rest of the converters only tests use until
 // values with handles live in layouts.
@@ -177,6 +181,7 @@ use frame_stack::{
 };
 use owned_values::DirectOwnedValues;
 pub use owned_values::{direct_ownership_layout, DirectOwnershipLayout};
+pub use union_payloads::{aura_direct_union_payload_lend, UnionPayload};
 
 struct DirectCleanupRegistration {
     id: i64,
@@ -2988,6 +2993,9 @@ fn embedded_runtime_type_name(value: &Value) -> Option<String> {
             vec![Type::clone(&map.key_type), Type::clone(&map.value_type)],
         ))),
         Value::Instance(instance) => {
+            if let Some(typed) = instance.fields.typed() {
+                return typed.layout().generic_type_name().map(str::to_string);
+            }
             instance
                 .fields
                 .get(DIRECT_RUNTIME_TYPE_FIELD)
@@ -3883,8 +3891,9 @@ fn retag_value(value: &mut Value, tag: &RuntimeTypeTag) {
                 instance.fields.get(DIRECT_RUNTIME_TYPE_FIELD).as_deref(),
                 Some(Value::String(existing)) if existing == runtime_type_name
             );
-            // A generic class keeps its fields in a map.
-            if !already_tagged {
+            // An instance in a layout names its type through the layout,
+            // which its fields were built for.
+            if !already_tagged && instance.fields.typed().is_none() {
                 instance.fields.map_mut().insert(
                     DIRECT_RUNTIME_TYPE_FIELD.to_string(),
                     Value::String(runtime_type_name.to_string().into()),
@@ -5390,7 +5399,7 @@ fn direct_json_into_exact_payload(
 fn direct_json_indent(value: &Value) -> std::result::Result<Option<i64>, Diagnostic> {
     let payload = match value {
         Value::Unit => return Ok(None),
-        Value::Union(union) => match &union.payload {
+        Value::Union(union) => match &*union.payload {
             Value::Unit => return Ok(None),
             payload => payload,
         },
@@ -6168,7 +6177,7 @@ fn expect_command_vec(value: &Value, label: &str) -> Vec<String> {
 fn expect_optional_string_value(value: &Value, label: &str) -> Option<String> {
     match value {
         Value::Unit => None,
-        Value::Union(union) => match &union.payload {
+        Value::Union(union) => match &*union.payload {
             Value::Unit => None,
             payload => Some(expect_string_value(payload, label)),
         },
@@ -20383,6 +20392,10 @@ pub extern "C-unwind" fn aura_direct_clone_value(value: *mut OpaqueValue) -> *mu
         if let Some(text) = text {
             return boxed_value(Value::String(text));
         }
+        // SAFETY: generated code passes a live box.
+        if let Some(shared) = unsafe { shared_unit_variant(value) } {
+            return shared;
+        }
         let runtime_type_name = unsafe { explicit_runtime_type_tag(value) };
         let cloned = unsafe { with_value(value, try_clone_array_containing_value) };
         boxed_value_with_type(direct_array_result(cloned, 0, 0), runtime_type_name)
@@ -20880,6 +20893,64 @@ fn direct_comparison_bit(
     }
 }
 
+/// The enum layout and index of the variant in `boxed`, when the variant
+/// takes no payloads and the box can be read without a lock. A layout and an
+/// index are all there is to such a variant.
+///
+/// # Safety
+///
+/// `boxed` is null or a live box.
+#[inline]
+unsafe fn unit_variant<'a>(
+    boxed: *mut OpaqueValue,
+) -> Option<(
+    &'a EnumVariantValue,
+    &'static enum_layouts::EnumLayout,
+    usize,
+)> {
+    // SAFETY: the caller's contract.
+    let header = unsafe { boxed.as_ref() }?;
+    if !header.shared_lock.load(Ordering::Acquire).is_null() && !header.is_frozen() {
+        return None;
+    }
+    // SAFETY: the box is confined to this thread, where no access is in
+    // progress, or frozen, and then nothing writes it.
+    let Value::EnumVariant(variant) = (unsafe { &*header.value.get() }) else {
+        return None;
+    };
+    let (layout, index) = variant.payloads.typed()?.unit()?;
+    Some((variant, layout, index))
+}
+
+/// The frozen box every holder of the variant in `boxed` can share, when the
+/// variant takes no payloads and the program has made that box.
+///
+/// # Safety
+///
+/// `boxed` is null or a live box.
+unsafe fn shared_unit_variant(boxed: *mut OpaqueValue) -> Option<*mut OpaqueValue> {
+    // SAFETY: the caller's contract.
+    let (variant, layout, index) = unsafe { unit_variant(boxed) }?;
+    let shared = layout.unit_box(index)? as *mut OpaqueValue;
+    // SAFETY: the layout keeps the box until the program ends.
+    let (kept, ..) = unsafe { unit_variant(shared) }?;
+    // A box tagged with another type name keeps that name in a copy.
+    // SAFETY: `unit_variant` found both boxes readable without a lock.
+    let (name, kept_name) = unsafe {
+        (
+            &*(*boxed).runtime_type_name.get(),
+            &*(*shared).runtime_type_name.get(),
+        )
+    };
+    let same = |left: &RuntimeName, right: &RuntimeName| left.is_same(right) || left == right;
+    let same_name = match (name, kept_name) {
+        (None, _) => true,
+        (Some(name), Some(kept)) => same(name, kept),
+        (Some(_), None) => false,
+    };
+    (same_name && same(&variant.enum_name, &kept.enum_name)).then_some(shared)
+}
+
 /// Compares two values and returns the `bool` result as 0 or 1, so no box
 /// is built for the result.
 #[cfg_attr(not(coverage), no_mangle)]
@@ -20890,6 +20961,19 @@ pub extern "C-unwind" fn aura_direct_compare_values(
     line: i64,
     column: i64,
 ) -> i64 {
+    // Two variants without payloads differ only in which they are.
+    // SAFETY: the caller passes null or live boxes.
+    if let (Some((_, layout, index)), Some((_, other_layout, other_index))) =
+        unsafe { (unit_variant(left), unit_variant(right)) }
+    {
+        if std::ptr::eq(layout, other_layout) {
+            match direct_comparison_op(op) {
+                BinaryOp::Eq => return i64::from(index == other_index),
+                BinaryOp::NotEq => return i64::from(index != other_index),
+                _ => {}
+            }
+        }
+    }
     task_runtime_boundary(|| {
         let op = direct_comparison_op(op);
         let compared = unsafe {
@@ -21385,7 +21469,7 @@ pub extern "C-unwind" fn aura_direct_union_active_payload(
                     runtime_error("union member dispatch requires an active union");
                 };
                 if consume != 0 {
-                    std::mem::replace(&mut union.payload, Value::Unit)
+                    std::mem::replace(&mut *union.payload, Value::Unit)
                 } else {
                     try_clone_array_containing_value(&union.payload)
                         .unwrap_or_else(|error| runtime_error(error.message))
@@ -21542,7 +21626,7 @@ pub extern "C-unwind" fn aura_direct_union_take_payload(
                 let Value::Union(union) = std::mem::replace(value, Value::Unit) else {
                     unreachable!()
                 };
-                union.payload
+                union.payload.into_value()
             })
         };
         boxed_value(payload)
@@ -21595,9 +21679,25 @@ pub extern "C-unwind" fn aura_direct_union_payload_take(
             .as_ref()
             .is_some_and(|held| held.ref_count.load(Ordering::Acquire) > 1);
         if !shared {
+            // A payload in a box of its own moves out with it.
+            let boxed = value_mut(value, |held| match held {
+                Value::Union(union)
+                    if union.member_index == member_index
+                        && matches!(union.payload, UnionPayload::Boxed(_)) =>
+                {
+                    let payload =
+                        mem::replace(&mut union.payload, UnionPayload::Plain(Value::Unit));
+                    payload.into_owned_box().ok()
+                }
+                _ => None,
+            });
+            if let Some(boxed) = boxed {
+                aura_direct_release_value(value);
+                return boxed;
+            }
             let unwrapped = value_mut(value, |held| match held {
                 Value::Union(union) if union.member_index == member_index => {
-                    *held = mem::replace(&mut union.payload, Value::Unit);
+                    *held = mem::replace(&mut *union.payload, Value::Unit);
                     // The union's tag does not name the payload.
                     *(*value).runtime_type_name.get() = None;
                     (*value)
@@ -21706,7 +21806,8 @@ pub extern "C-unwind" fn aura_direct_union_inject(
         }
         // Immediate owned calls pass a registered handle. Unlike an argument
         // buffer, this boundary has not already detached its registration.
-        let payload = unsafe { consume_owned_value(payload) };
+        // SAFETY: the caller hands the payload over.
+        let payload = unsafe { UnionPayload::adopt(payload) };
         let injected =
             crate::union_runtime::inject_shared_union_member(&tag.parsed, member_index, payload)
                 .unwrap_or_else(|message| runtime_error(message));
@@ -21735,7 +21836,7 @@ pub unsafe extern "C-unwind" fn aura_direct_union_inject_cell(
         let tag = unsafe { union_injection_tag(cell, type_ptr, type_len, member_index) };
         // Immediate owned calls pass a registered handle, as for
         // `aura_direct_union_inject`.
-        let payload = unsafe { consume_owned_value(payload) };
+        let payload = unsafe { UnionPayload::adopt(payload) };
         inject_with_tag(tag, member_index, payload)
     })
 }
@@ -21794,7 +21895,11 @@ unsafe fn union_injection_tag<'a>(
 
 /// The box of `payload` injected as member `member_index` of the union
 /// `tag` names.
-fn inject_with_tag(tag: &RuntimeTypeTag, member_index: usize, payload: Value) -> *mut OpaqueValue {
+fn inject_with_tag(
+    tag: &RuntimeTypeTag,
+    member_index: usize,
+    payload: impl Into<UnionPayload>,
+) -> *mut OpaqueValue {
     let injected =
         crate::union_runtime::inject_shared_union_member(&tag.parsed, member_index, payload)
             .unwrap_or_else(|message| runtime_error(message));
@@ -23258,6 +23363,18 @@ pub unsafe extern "C-unwind" fn aura_direct_instance_end_inline(
 pub extern "C-unwind" fn aura_direct_instance_copy_field(
     field: *mut OpaqueValue,
 ) -> *mut OpaqueValue {
+    // Variants without payloads are shared, as `Kind.A` itself is.
+    // SAFETY: the caller passes null or a live box.
+    if let Some(shared) = unsafe { shared_unit_variant(field) } {
+        return shared;
+    }
+    copy_field_box(field)
+}
+
+/// The copy [`aura_direct_instance_copy_field`] makes of a field its holder
+/// may not share, out of line so a shared field costs no large frame.
+#[inline(never)]
+fn copy_field_box(field: *mut OpaqueValue) -> *mut OpaqueValue {
     task_runtime_boundary(|| {
         let runtime_type_name = unsafe { explicit_runtime_type_tag(field) };
         let copied = unsafe { with_value(field, try_clone_array_containing_value) };
@@ -23292,6 +23409,38 @@ pub unsafe extern "C-unwind" fn aura_direct_own_lent_payload(
         let copied = unsafe { with_value(payload, try_clone_array_containing_value) };
         boxed_value_with_type(direct_array_result(copied, 0, 0), runtime_type_name)
     })
+}
+
+/// A box the running task owns for `payload`, the box the variant in
+/// `scrutinee` keeps a payload in, for a `match mut` arm that changes the
+/// payload and then writes the variant back. When nothing else holds the
+/// variant, the result is the payload's own box with a reference of the
+/// task's own, so the arm changes the payload where it lies instead of
+/// first copying a collection it shares with the variant. Any other
+/// payload is copied, as [`aura_direct_instance_copy_field`] copies one.
+///
+/// # Safety
+///
+/// `payload` is a live box a typed variant in the live box `scrutinee`
+/// holds. Until the variant is written back or dropped, generated code
+/// reads it only to test it and to read its other payloads.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_share_payload(
+    payload: *mut OpaqueValue,
+    scrutinee: *mut OpaqueValue,
+) -> *mut OpaqueValue {
+    // SAFETY: the caller passes live boxes.
+    let (held, holder) = unsafe { (&*payload, &*scrutinee) };
+    let alone = |header: &OpaqueValue| {
+        header.ref_count.load(Ordering::Acquire) == 1
+            && header.shared_lock().is_none()
+            && !header.is_frozen()
+    };
+    if !alone(holder) || !alone(held) {
+        return aura_direct_instance_copy_field(payload);
+    }
+    // SAFETY: the payload's box is live and confined to this thread.
+    unsafe { aura_direct_retain_value(payload) }
 }
 
 /// Moves `payload` out of the typed variant in `scrutinee` that holds it,
@@ -23589,7 +23738,7 @@ fn set_direct_instance_field_owned(
                 );
             }
             if rest.is_empty() {
-                union.payload = new_value;
+                union.payload = new_value.into();
                 Ok(())
             } else {
                 set_direct_instance_field_owned(&mut union.payload, rest, full_path, new_value)

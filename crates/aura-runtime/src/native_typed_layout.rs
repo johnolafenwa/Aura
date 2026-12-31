@@ -24,11 +24,11 @@ use aura_core::layout::{
 };
 use aura_core::types::Type;
 
+use super::nested_boxes::{copy_nested_box, release_nested_box};
 use super::{
     canonical_runtime_type_name, consume_owned_untracked_value, element_boxed_value,
-    is_unknown_runtime_type, release_untracked_value, retag_value, runtime_error,
-    set_explicit_runtime_type_tag, shared_runtime_type_tag, value_type_name, ElementBox,
-    OpaqueValue, RuntimeTypeTag,
+    is_unknown_runtime_type, retag_value, runtime_error, set_explicit_runtime_type_tag,
+    shared_runtime_type_tag, value_type_name, ElementBox, OpaqueValue, RuntimeTypeTag,
 };
 use crate::runtime_value::{
     nominal_runtime_base_name, union_value, EnumVariantValue, InstanceFields, InstanceValue,
@@ -1122,7 +1122,7 @@ unsafe fn write(table: &LayoutTable, id: LayoutId, value: Value, dst: *mut u8) {
                 write(
                     table,
                     field.layout,
-                    union.payload,
+                    union.payload.into_value(),
                     dst.add(field.offset as usize),
                 );
             }
@@ -1294,7 +1294,7 @@ unsafe fn drop_in_place(table: &LayoutTable, id: LayoutId, ptr: *mut u8) {
     unsafe {
         match &layout.kind {
             LayoutKind::Unit | LayoutKind::Scalar(_) => {}
-            LayoutKind::Handle => release_untracked_value(ptr.cast::<*mut OpaqueValue>().read()),
+            LayoutKind::Handle => release_nested_box(ptr.cast::<*mut OpaqueValue>().read()),
             LayoutKind::Indirect(target) => {
                 let block = ptr.cast::<*mut u8>().read();
                 drop_in_place(table, *target, block);
@@ -1327,16 +1327,9 @@ unsafe fn drop_in_place(table: &LayoutTable, id: LayoutId, ptr: *mut u8) {
 /// `boxed` is null or a live box the holder of its block covers, so
 /// neither read takes an access of its own.
 pub(super) unsafe fn clone_handle(boxed: *mut OpaqueValue) -> *mut OpaqueValue {
-    if boxed.is_null() {
-        return boxed;
-    }
-    unsafe {
-        let copy = element_boxed_value((*boxed).held_value().clone());
-        let tag = (*(*boxed).runtime_type_name.get()).clone();
-        // SAFETY: the copy is new and confined to this thread.
-        *(*copy).runtime_type_name.get() = tag;
-        copy
-    }
+    // SAFETY: the caller's contract. A block's boxes are only read once its
+    // copy is whole.
+    unsafe { copy_nested_box(boxed) }
 }
 
 /// # Safety

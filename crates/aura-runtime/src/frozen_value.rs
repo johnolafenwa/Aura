@@ -157,7 +157,7 @@ impl FrozenValue {
             Self::Union(ty, index, payload) => Value::Union(Box::new(UnionValue {
                 union_type: ty.clone().into(),
                 member_index: *index,
-                payload: payload.thaw(),
+                payload: payload.thaw().into(),
             })),
         }
     }

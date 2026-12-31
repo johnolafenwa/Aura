@@ -1,0 +1,133 @@
+use super::*;
+use crate::integer::IntegerValue;
+use crate::native_runtime::{
+    aura_direct_release_value, aura_direct_retain_value, aura_direct_union_payload_copy,
+    aura_direct_union_payload_take, boxed_value, share_direct_value, value_ref,
+};
+use crate::runtime_value::TupleValue;
+use aura_core::types::Type;
+use std::collections::BTreeMap;
+
+fn int(value: i64) -> Value {
+    Value::Int(IntegerValue::from_i64(value))
+}
+
+fn pair(value: i64) -> Value {
+    Value::Tuple(TupleValue {
+        element_types: vec![Type::named("int64"), Type::named("str")],
+        elements: vec![int(value), Value::string("text")],
+    })
+}
+
+/// A boxed `T | None` that holds `payload`.
+fn held(payload: impl Into<UnionPayload>) -> *mut OpaqueValue {
+    let members = vec![Type::named("int64"), Type::Unit];
+    let ty = Type::normalize_union(members, "main", &BTreeMap::new()).expect("a valid union");
+    boxed_value(crate::runtime_value::shared_union_value(
+        std::sync::Arc::new(ty),
+        0,
+        payload,
+    ))
+}
+
+#[test]
+fn a_read_borrows_the_box_a_union_keeps_its_payload_in() {
+    let payload = boxed_value(pair(1));
+    // SAFETY: the box is live, and this thread owns its one reference.
+    let union = held(unsafe { UnionPayload::adopt(payload) });
+    unsafe {
+        let lent = aura_direct_union_payload_lend(union, 0);
+        assert_eq!(lent, payload, "the union keeps the box it was given");
+        assert_eq!((*lent).ref_count.load(Ordering::Relaxed), 1);
+        assert_eq!(value_ref(lent), pair(1));
+        assert_eq!(aura_direct_union_payload_lend(union, 0), lent);
+        // A member that is not active lends nothing, so the caller's copy
+        // reports it. Neither does a null box, or a value that is no union.
+        assert!(aura_direct_union_payload_lend(union, 1).is_null());
+        assert!(aura_direct_union_payload_lend(std::ptr::null_mut(), 0).is_null());
+        assert!(aura_direct_union_payload_lend(lent, 0).is_null());
+
+        // A copy of the union keeps a payload of its own.
+        let copy = boxed_value(value_ref(union));
+        let copied = aura_direct_union_payload_lend(copy, 0);
+        assert_ne!(copied, lent);
+        assert_eq!(value_ref(copied), pair(1));
+        aura_direct_release_value(copy);
+
+        // The last owner takes the box itself.
+        let taken = aura_direct_union_payload_take(union, 0);
+        assert_eq!(taken, payload);
+        aura_direct_release_value(taken);
+    }
+}
+
+#[test]
+fn a_payload_changed_in_place_is_borrowed_from_a_new_box() {
+    let union = held(pair(1));
+    unsafe {
+        super::super::value_mut(union, |value| {
+            let Value::Union(union) = value else {
+                panic!("a union");
+            };
+            assert!(matches!(union.payload, UnionPayload::Boxed(_)));
+            *union.payload = pair(2);
+            assert!(matches!(union.payload, UnionPayload::Plain(_)));
+        });
+        // Another holder may read the plain payload meanwhile, so it stays.
+        aura_direct_retain_value(union);
+        assert!(aura_direct_union_payload_lend(union, 0).is_null());
+        aura_direct_release_value(union);
+        let lent = aura_direct_union_payload_lend(union, 0);
+        assert_eq!(value_ref(lent), pair(2));
+        assert_eq!(aura_direct_union_payload_lend(union, 0), lent);
+        aura_direct_release_value(union);
+    }
+}
+
+#[test]
+fn a_scalar_or_shared_payload_is_copied() {
+    unsafe {
+        // SAFETY: each box is new and owned by this thread.
+        let scalar = held(UnionPayload::adopt(boxed_value(int(5))));
+        assert!(aura_direct_union_payload_lend(scalar, 0).is_null());
+        let copy = aura_direct_union_payload_copy(scalar, 0);
+        assert_eq!(value_ref(copy), int(5));
+        aura_direct_release_value(copy);
+        aura_direct_release_value(scalar);
+
+        // Another thread may change a shared union while this one reads.
+        let shared = held(pair(3));
+        share_direct_value(shared);
+        assert!(aura_direct_union_payload_lend(shared, 0).is_null());
+        let copy = aura_direct_union_payload_copy(shared, 0);
+        assert_eq!(value_ref(copy), pair(3));
+        aura_direct_release_value(copy);
+        aura_direct_release_value(shared);
+
+        // A payload someone else also holds is copied into the union.
+        let payload = boxed_value(pair(4));
+        aura_direct_retain_value(payload);
+        let union = held(UnionPayload::adopt(payload));
+        assert_ne!(aura_direct_union_payload_lend(union, 0), payload);
+        aura_direct_release_value(union);
+        assert_eq!(value_ref(payload), pair(4));
+        aura_direct_release_value(payload);
+    }
+}
+
+#[test]
+fn a_payload_reads_compares_and_prints_as_its_value() {
+    let boxed = UnionPayload::from(pair(1));
+    let plain = UnionPayload::Plain(pair(1));
+    assert!(matches!(boxed, UnionPayload::Boxed(_)));
+    assert!(matches!(UnionPayload::from(int(1)), UnionPayload::Plain(_)));
+    assert!(matches!(
+        UnionPayload::from(Value::string("a")),
+        UnionPayload::Plain(_)
+    ));
+    assert_eq!(boxed, plain);
+    assert_eq!(format!("{boxed:?}"), format!("{:?}", pair(1)));
+    assert_eq!(boxed.clone().into_value(), pair(1));
+    assert_eq!(plain.clone(), boxed);
+    assert_eq!(plain.into_value(), pair(1));
+}
