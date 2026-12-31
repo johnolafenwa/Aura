@@ -1,0 +1,92 @@
+# Writes through an optional a test proved is not `None`. They keep the proof
+# when they change an element, and reach the value the optional holds.
+class Row:
+    cells: list[str] | None
+    by: dict[str, list[int64]] | None
+
+    def set(mut self, at: int64):
+        if self.cells is not None and self.by is not None:
+            self.cells[at] = "zz"
+            self.by["b"] = [4]
+            self.by["b"][0] = 3
+            self.by["b"][0] += 3
+
+
+class Count:
+    n: int64
+
+    def bump(mut self, by: int64) -> int64:
+        self.n += by
+        return self.n
+
+
+class Holder:
+    count: Count | None
+    n: int64 | None
+
+
+def rename(rows: mut list[Row]):
+    for row in mut rows:
+        if row.cells is not None:
+            row.cells[0] = "q"
+    view mut first = rows[0]
+    if first.by is not None:
+        first.by["c"] = [1]
+        first.by["c"].append(2)
+
+
+def push(n: int64, xs: mut list[int64]) -> int64:
+    xs.append(n)
+    return n
+
+
+def step(count: mut Count) -> int64:
+    count.n += 1
+    return count.n
+
+
+def five(n: mut int64):
+    n = n + 5
+
+
+def clear(xs: mut list[int64] | None):
+    xs = None
+
+
+def main():
+    mut row = Row(cells=["a", "b"], by={"a": [1]})
+    row.set(0)
+    mut rows = [row]
+    rename(rows)
+    print(rows)
+    mut xs: list[int64] | None = [1, 2]
+    if xs is None:
+        return
+    xs[0] = 7
+    n = xs[0] + xs.len()
+    xs[1] = n
+    for i in range(2):
+        xs[i] += 1
+    print(xs.len())
+    print(push(n=2, xs=xs))
+    if xs is not None:
+        call = push
+        print(call(3, xs))
+    print(xs)
+    if xs is not None:
+        clear(xs)
+    print(xs)
+    mut holder = Holder(count=Count(n=1), n=1)
+    if holder.count is not None:
+        print(step(holder.count))
+    if holder.count is not None:
+        print(holder.count.bump(3))
+    if holder.n is not None:
+        five(holder.n)
+    print(holder)
+    mut grid: Array[float64] | None = Array[float64].zeros([2, 2])
+    if grid is not None:
+        grid[0, 1] = 2.0
+        grid[1, :] = 3.0
+        grid[0, 1] += 1.0
+        print(grid[0, 1])

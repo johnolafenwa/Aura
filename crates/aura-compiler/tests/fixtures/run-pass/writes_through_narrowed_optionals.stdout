@@ -1,0 +1,10 @@
+[Row(by={a: [1], b: [6], c: [1, 2]}, cells=[q, b])]
+2
+2
+3
+[8, 10, 2, 3]
+None
+2
+5
+Holder(count=Count(n=5), n=6)
+3.0

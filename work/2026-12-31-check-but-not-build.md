@@ -51,6 +51,17 @@ the generator in
 - Statements after a `match` or `if` whose arms all leave. The checker gives
   them no types, so the build no longer lowers them.
 
+## Found While Fixing Those
+
+- `cells[0] = value` and `counts["a"] += 1` on an optional collection proved
+  not `None`. The checker dropped the proof before it looked at the write. The
+  write is inside the payload, so the proof now stays, as the manual says.
+- `push(cells)` with such a list and a `mut` parameter. `aura run` ran it, and
+  the build refused it.
+- `names[1].starts_with("b") and longer(names) == 4`, and the same with a
+  conditional or `match` expression. The first operand's loan ends before the
+  branch when a call in it changes the list.
+
 ## The Build That Did Not End
 
 LLVM inlines a function the compiler marked at every call, whatever its size,
@@ -68,13 +79,19 @@ in 14 seconds with a debug compiler.
   The build still holds all of `whole` there.
 - `take(parts[0].copy(), parts)` with two owned parameters is refused by the
   checker, which reserves `parts` for the whole call. Name the copy first.
-- `n[1].starts_with("b") and longer(n) == 4`, and the same with a conditional
-  expression on the right: the loan the first operand took is held until both
-  paths meet.
-- `NAMES[kind].len()` with an upper-case constant and a plain name as index is
-  read as a type (AU2001). `NAMES[kind + 0]` works.
-- `cells[0] = value` on an optional list proved not `None` is refused (AU2999).
-- `clone()` on a `Result` passes the checker and does not build.
+- `p.n = clear(p)`, where `p` was proved not `None` and `clear` may set it to
+  `None`. The checker should refuse it with AU2014. The build refuses it with
+  AU2999, and `aura run` stops at the write.
+
+## Refused by a Rule of the Language
+
+- `NAMES[kind].len()` with an upper-case constant is AU2001. Brackets before a
+  `.` are type arguments when the name before them starts with an upper-case
+  letter (Grammar, "Explicit Specialization"). `NAMES[kind + 0]`, or naming the
+  element first, works.
+- `clone()` on a `Result` or any other enum is refused by the checker. Enums
+  have no `clone`. An earlier version of this note said that the checker
+  accepted it, which was wrong.
 
 ## Slow Builds of Nested Loops
 
