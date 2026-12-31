@@ -1,0 +1,184 @@
+"""Who holds which page of the cache.
+
+A page has room for the keys and values of 16 tokens. The pool gives pages to
+rows, one row for each running request. A page is always in one of three
+states, and `owner` says which:
+
+- `-1`, free: nobody uses it, and it waits in `free`.
+- a row number, private: that row alone reads and writes it.
+- `-2`, shared: its 16 tokens are fixed. Any number of rows may read it, and
+  no row writes it.
+
+The class invariants tie the lists together. They say that a page a row
+writes is in no other row, and that no page is ever lost: a page is free, or
+in the row that owns it, or shared.
+"""
+
+
+spec def shaped(pages: Pages) -> bool:
+    """The lengths of the lists fit together."""
+    return 0 < len(pages.owner) and len(pages.owner) <= 0x10000000 and 0 < len(pages.used) and len(pages.used) <= 0x10000 and len(pages.place) == len(pages.owner) and len(pages.fixed) == len(pages.used) and len(pages.table) == 4096 * len(pages.used) and 0 < pages.most and pages.most <= 4096
+
+
+opaque spec def sound(pages: Pages) -> bool:
+    """Every list of the pool agrees with the others."""
+    return forall(p in range(len(pages.owner)), -2 <= pages.owner[p] and pages.owner[p] < len(pages.used) and 0 <= pages.place[p]) and forall(k in range(len(pages.free)), 0 <= pages.free[k] and pages.free[k] < len(pages.owner) and pages.owner[pages.free[k]] == -1 and pages.place[pages.free[k]] == k) and forall(p in range(len(pages.owner)), pages.owner[p] != -1 or pages.place[p] < 0 or (pages.place[p] < len(pages.free) and pages.free[pages.place[p]] == p)) and forall(r in range(len(pages.used)), 0 <= pages.fixed[r] and pages.fixed[r] <= pages.used[r] and pages.used[r] <= pages.most) and forall(t in range(len(pages.table)), t % 4096 < pages.used[t // 4096] or pages.table[t] == -1) and forall(t in range(len(pages.table)), t % 4096 >= pages.used[t // 4096] or (0 <= pages.table[t] and pages.table[t] < len(pages.owner) and pages.place[pages.table[t]] == t % 4096 and pages.owner[pages.table[t]] == (-2 if t % 4096 < pages.fixed[t // 4096] else t // 4096))) and forall(p in range(len(pages.owner)), pages.owner[p] < 0 or pages.owner[p] >= len(pages.used) or pages.place[p] < 0 or (pages.place[p] < 4096 and pages.place[p] < pages.used[pages.owner[p]] and pages.table[4096 * pages.owner[p] + pages.place[p]] == p))
+
+
+public class Pages:
+    """The pages of one cache and the rows that hold them."""
+
+    # For each page, its state and its place: in `free` when it is free, in
+    # its row otherwise. A shared page has the same place in every row.
+    owner: list[int64]
+    place: list[int64]
+    free: list[int64]
+    # The pages of row `r` are at `4096 * r` and after, in order. The rest of
+    # a row holds -1.
+    table: list[int64]
+    # For each row, how many pages it holds, and how many of them, from the
+    # front, are shared.
+    used: list[int64]
+    fixed: list[int64]
+    # The most pages one row may hold.
+    most: int64
+
+    invariant shaped(self) and sound(self)
+
+    public def grow(mut self, row: int64) -> bool:
+        """Gives `row` one more page to write. Returns false when no page is
+        free."""
+        requires 0 <= row and row < len(self.used)
+        requires self.used[row] < self.most
+        ensures self.used[row] == old(self.used)[row] + (1 if result else 0)
+        ensures len(self.used) == len(old(self.used))
+        ensures result == (len(old(self.free)) > 0)
+        reveal sound
+        if len(self.free) == 0:
+            return false
+        page = self.free.pop()
+        at = self.used[row]
+        self.owner[page] = row
+        self.place[page] = at
+        self.table[4096 * row + at] = page
+        self.used[row] = at + 1
+        return true
+
+    public def share(mut self, row: int64):
+        """Fixes the first page `row` still writes, so other rows can read
+        it."""
+        requires 0 <= row and row < len(self.used)
+        requires self.fixed[row] < self.used[row]
+        ensures self.fixed[row] == old(self.fixed)[row] + 1
+        reveal sound
+        page = self.table[4096 * row + self.fixed[row]]
+        self.owner[page] = -2
+        self.fixed[row] += 1
+
+    public def join(mut self, row: int64, page: int64):
+        """Lets `row` read the shared `page` as its next page."""
+        requires 0 <= row and row < len(self.used)
+        requires 0 <= page and page < len(self.owner)
+        requires self.owner[page] == -2 and self.place[page] == self.used[row]
+        requires self.fixed[row] == self.used[row] and self.used[row] < self.most
+        ensures self.used[row] == old(self.used)[row] + 1
+        ensures len(self.used) == len(old(self.used))
+        ensures self.fixed[row] == self.used[row]
+        reveal sound
+        at = self.used[row]
+        self.table[4096 * row + at] = page
+        self.used[row] = at + 1
+        self.fixed[row] = at + 1
+
+    public def shrink(mut self, row: int64):
+        """Takes the last page from `row`. A page only this row held is free
+        again. A shared page stays shared, so the next request with the same
+        opening can use it."""
+        requires 0 <= row and row < len(self.used)
+        requires 0 < self.used[row]
+        ensures self.used[row] == old(self.used)[row] - 1
+        ensures len(self.used) == len(old(self.used))
+        reveal sound
+        at = self.used[row] - 1
+        page = self.table[4096 * row + at]
+        self.table[4096 * row + at] = -1
+        self.used[row] = at
+        if at < self.fixed[row]:
+            self.fixed[row] = at
+        else:
+            self.owner[page] = -1
+            self.place[page] = len(self.free)
+            self.free.append(page)
+
+    public def unread(self, page: int64) -> bool:
+        """Whether no row holds the shared `page`. One look at each row is
+        enough, because a page has the same place in every row."""
+        requires 0 <= page and page < len(self.owner)
+        ensures not result or forall(t in range(len(self.table)), self.table[t] != page)
+        reveal sound
+        at = self.place[page]
+        if at >= 4096:
+            return true
+        for r in range(len(self.used)):
+            invariant forall(q in range(r), self.table[4096 * q + at] != page)
+            if self.table[4096 * r + at] == page:
+                return false
+        return true
+
+    public def evict(mut self, page: int64):
+        """Frees a shared page that no row holds."""
+        requires 0 <= page and page < len(self.owner)
+        requires self.owner[page] == -2
+        requires forall(t in range(len(self.table)), self.table[t] != page)
+        ensures len(self.free) == len(old(self.free)) + 1
+        reveal sound
+        self.owner[page] = -1
+        self.place[page] = len(self.free)
+        self.free.append(page)
+
+
+public def pool(pages: int64, rows: int64, most: int64) -> Pages:
+    """A pool where every page is free and every row is empty."""
+    requires 0 < pages and pages <= 0x10000000
+    requires 0 < rows and rows <= 0x10000
+    requires 0 < most and most <= 4096
+    ensures len(result.owner) == pages and len(result.free) == pages
+    ensures len(result.used) == rows and result.most == most
+    ensures forall(r in range(rows), result.used[r] == 0)
+    reveal sound
+    return Pages(
+        owner=[-1 for _ in range(pages)],
+        place=[p for p in range(pages)],
+        free=[p for p in range(pages)],
+        table=[-1 for _ in range(4096 * rows)],
+        used=[0 for _ in range(rows)],
+        fixed=[0 for _ in range(rows)],
+        most=most,
+    )
+
+
+public def release(pages: mut Pages, row: int64):
+    """Takes every page from `row`."""
+    requires 0 <= row and row < len(pages.used)
+    ensures pages.used[row] == 0
+    ensures len(pages.used) == len(old(pages.used))
+    rows = len(pages.used)
+    while pages.used[row] > 0:
+        invariant shaped(pages) and len(pages.used) == rows and sound(pages)
+        decreases pages.used[row]
+        pages.shrink(row)
+
+
+lemma def private_page_is_in_one_row(pages: Pages, a: int64, b: int64):
+    """A page two rows hold is shared in both, so neither writes it."""
+    requires 0 <= a and a < len(pages.table) and 0 <= b and b < len(pages.table)
+    requires a // 4096 != b // 4096
+    requires a % 4096 < pages.used[a // 4096] and b % 4096 < pages.used[b // 4096]
+    requires pages.table[a] == pages.table[b]
+    ensures a % 4096 < pages.fixed[a // 4096] and b % 4096 < pages.fixed[b // 4096]
+    reveal sound
+    assert pages.owner[pages.table[a]] == pages.owner[pages.table[b]]
+
+
+def main():
+    print("ok")

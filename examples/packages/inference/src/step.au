@@ -1,0 +1,79 @@
+"""What the scheduler asks of a model: one step at a time.
+
+A step is one flat list of tokens from many requests. Prompts and running
+requests share it, and there is no padding between them. The scheduler starts
+a step with `begin`, prepares the next one while the model works, and reads
+the ids with `finish`.
+"""
+
+
+public class Sampling:
+    """How to pick a token from the scores of one place."""
+
+    # Zero takes the token with the best score.
+    temperature: float32
+    # Keep the best tokens until their chances add up to this.
+    top_p: float32
+    # Keep this many of the best tokens, or all of them when it is zero.
+    top_k: int64
+    # Together with the position, decides the random draw.
+    seed: int64
+
+
+public class Limits:
+    """The sizes a model was loaded with. They never change while it runs, and
+    the runner prepares exactly these shapes before the first request."""
+
+    # Every id is below this.
+    vocabulary: int64
+    # The pages of the cache, and the tokens one page holds.
+    page_count: int64
+    page_tokens: int64
+    # The most tokens a request and its answer may have together.
+    longest_context: int64
+    # The ids that end an answer.
+    ends: list[int64]
+    # The numbers of tokens and of wanted places a step may have, smallest
+    # first.
+    token_sizes: list[int64]
+    wanted_sizes: list[int64]
+    # The shape of `Step.pages`: the requests that run at once, and the pages
+    # one of them may hold.
+    row_count: int64
+    pages_per_row: int64
+
+
+public class Step:
+    """One step. `tokens`, `rows` and `positions` have the same length, one of
+    `Limits.token_sizes`."""
+
+    # Token ids. `-1 - j` stands for the id that place `j` of `wanted` gave
+    # in the step before, which the scheduler has not read yet.
+    tokens: list[int64]
+    # The row of `pages` each token uses, or -1 for a filler token, which has
+    # id 0 and writes nothing.
+    rows: list[int64]
+    # The place of each token in its own request.
+    positions: list[int64]
+    # The cache pages of every row, one row after the other, or -1 past the
+    # end of a row.
+    pages: list[int64]
+    # The places in `tokens` whose next token is needed. Its length is one of
+    # `Limits.wanted_sizes`, and extra entries are 0.
+    wanted: list[int64]
+    # How to pick each wanted token.
+    sampling: list[Sampling]
+
+
+public trait Runner:
+    """A model that runs steps. At most two steps are unfinished at once, and
+    an error means that the runner cannot be used again."""
+
+    def limits(self) -> Limits
+    # Starts a step and returns without waiting for it.
+    def begin(mut self, step: Step) -> Result[None, str]
+    # Waits for the oldest unfinished step. Gives one id for each entry of its
+    # `wanted`.
+    def finish(mut self) -> Result[list[int64], str]
+    # The kernels compiled since the runner was made.
+    def compiles(self) -> int64
