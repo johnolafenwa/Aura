@@ -15,7 +15,11 @@ in this file.
   refused: `try` and early exits inside `match` arms and loops with open
   views, `match mut` on a field of a `mut` parameter or beside other uses of
   its list, calls that lend one element or two parts of one view and read
-  another, a match arm that changes the element it read a number from, module
+  another, a match arm that changes the element it read a number from, a tuple,
+  list, or object made from an element's result and the list itself, as in
+  `(parts[0].copy(), parts)`, `add(parts[1], parts[1].copy())` with a `mut`
+  parameter, a view that only leads to another one, a loop over a list whose
+  object is also viewed, module
   constants read through an import, and an optional tested twice.
 - Optimized builds of functions with three or more nested loops over lists or
   dictionaries take less than half the time.

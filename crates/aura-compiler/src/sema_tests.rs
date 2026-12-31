@@ -35240,6 +35240,16 @@ def main():
             "overlaps mutable borrow for parameter `left`",
         ),
         (
+            r#"def view_walked(rows: mut list[list[int64]]):
+    for row in mut rows:
+        view all = rows
+
+def main():
+    pass
+"#,
+            "cannot read `rows` while `for ... in mut rows` holds mutable access to it",
+        ),
+        (
             r#"class Leaf:
     n: int64
 

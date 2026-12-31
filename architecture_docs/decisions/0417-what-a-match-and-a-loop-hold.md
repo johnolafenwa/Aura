@@ -30,6 +30,10 @@ and the lowering disagreed on how long a loan lasts:
 - Under a bare `match`, a Copy union member is read when the arm begins and
   holds nothing. A bare `match` on an element holds a non-Copy member until its
   last use.
+- A value made from an element holds nothing of the element, so what follows
+  in the same expression may move the list.
+- A view that only leads to another view, or to a matched place, ends there.
+  The second holds its own part of the object alone.
 - A place reached through a mutable view stays usable beside a loan of another
   part of it. Parts of one viewed list lent in one call share one loan.
 - An element inside another element is lent with its whole collection. The
