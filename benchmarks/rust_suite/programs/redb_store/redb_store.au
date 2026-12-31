@@ -1,0 +1,402 @@
+# An ordered key-value store in one file: a copy-on-write B+tree of 4 KiB pages
+# with durable commits, the design redb uses. It loads random keys in twenty
+# commits, updates and deletes some, opens the file again, and then reads single
+# keys and ranges.
+#
+# Pages are only ever added to the end of the file, because an Aura file handle
+# cannot both read and write at a position. So the file does not reuse the space
+# of old pages as redb's does. The program changes only a store that it has just
+# made, so changes find every page in memory; reads load pages when needed. Each
+# commit ends with a page that names the root and carries a checksum.
+import fs
+import io
+import sys
+
+PAGE = 4096
+FANOUT = 200
+COMMITS = 20
+MAGIC = 7310031
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# A leaf has values, and a branch has one more child than it has keys.
+class Node:
+    leaf: bool
+    keys: list[int64] = []
+    values: list[list[uint8]] = []
+    children: list[int64] = []
+    bytes: int64 = 0
+
+
+class Split:
+    key: int64
+    right: Node
+
+
+class Inserted:
+    page: int64
+    split: Split | None
+    added: int64
+
+
+def put_int(out: mut list[uint8], value: int64, size: int64):
+    for place in range(size):
+        out.append(((value >> (8 * place)) & 255) as uint8)
+
+
+def get_int(bytes: Span[uint8], at: int64, size: int64) -> int64:
+    mut value = 0
+    for place in range(size):
+        value |= (bytes[at + place] as int64) << (8 * place)
+    return value
+
+
+# The index of the first key that is not less than `key`.
+def lower_bound(keys: list[int64], key: int64) -> int64:
+    mut low = 0
+    mut high = keys.len()
+    while low < high:
+        middle = (low + high) // 2
+        if keys[middle] < key:
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+
+# The child whose subtree holds `key`. A key in a branch is the least key of the
+# subtree to its right.
+def child_index(keys: list[int64], key: int64) -> int64:
+    at = lower_bound(keys, key)
+    if at < keys.len() and keys[at] == key:
+        return at + 1
+    return at
+
+
+def put_in_leaf(node: mut Node, key: int64, value: own list[uint8]) -> int64:
+    at = lower_bound(node.keys, key)
+    if at < node.keys.len() and node.keys[at] == key:
+        node.bytes += value.len() - node.values[at].len()
+        _ = node.values.set(at, value)
+        return 0
+    node.bytes += value.len() + 10
+    node.keys.insert(at, key)
+    node.values.insert(at, value)
+    return 1
+
+
+def split_leaf(node: mut Node) -> Split:
+    mut right = Node(leaf=true)
+    half = node.bytes // 2
+    while right.bytes < half and node.keys.len() > 1:
+        value = node.values.pop()
+        size = value.len() + 10
+        node.bytes -= size
+        right.bytes += size
+        right.keys.append(node.keys.pop())
+        right.values.append(value)
+    right.keys.reverse()
+    right.values.reverse()
+    return Split(key=right.keys[0], right=right)
+
+
+def split_branch(node: mut Node) -> Split:
+    mut right = Node(leaf=false)
+    half = node.keys.len() // 2
+    while node.keys.len() > half + 1:
+        right.keys.append(node.keys.pop())
+        right.children.append(node.children.pop())
+    right.children.append(node.children.pop())
+    right.keys.reverse()
+    right.children.reverse()
+    return Split(key=node.keys.pop(), right=right)
+
+
+def encode(node: Node) -> list[uint8]:
+    mut out = list[uint8].with_capacity(PAGE)
+    out.append(1 if node.leaf else 0)
+    put_int(out, node.keys.len(), 2)
+    if node.leaf:
+        for i in range(node.keys.len()):
+            put_int(out, node.keys[i], 8)
+            put_int(out, node.values[i].len(), 2)
+            for byte in node.values[i]:
+                out.append(byte)
+    else:
+        for key in node.keys:
+            put_int(out, key, 8)
+        for child in node.children:
+            put_int(out, child, 8)
+    while out.len() < PAGE:
+        out.append(0)
+    return out
+
+
+def decode(page: Span[uint8]) -> Node:
+    mut node = Node(leaf=page[0] == 1)
+    count = get_int(page, 1, 2)
+    mut at = 3
+    if node.leaf:
+        for _ in range(count):
+            node.keys.append(get_int(page, at, 8))
+            size = get_int(page, at + 8, 2)
+            node.values.append(page[at + 10 : at + 10 + size])
+            at += 10 + size
+    else:
+        for i in range(count):
+            node.keys.append(get_int(page, at + 8 * i, 8))
+        at += 8 * count
+        for i in range(count + 1):
+            node.children.append(get_int(page, at + 8 * i, 8))
+    return node
+
+
+# The sum of a commit page's three numbers, so that a torn page is noticed.
+def commit_sum(root: int64, count: int64, page: int64) -> int64:
+    return (root * 31 + count) % 1000000007 * 31 + page + MAGIC
+
+
+class Tree:
+    nodes: dict[int64, Node]
+    root: int64
+    count: int64
+    next_page: int64
+    committed: int64
+
+    def create() -> Tree:
+        return Tree(nodes={0: Node(leaf=true)}, root=0, count=0, next_page=1, committed=0)
+
+    # Moves a page that is already in the file to a new place before a change.
+    def writable(mut self, page: int64) -> int64:
+        if page >= self.committed:
+            return page
+        match own self.nodes.remove(page):
+            case Lookup.Found(node):
+                return self.add(node)
+            case Lookup.Missing:
+                # Does not happen; reading the page would stop the program.
+                return page
+
+    def add(mut self, node: own Node) -> int64:
+        page = self.next_page
+        self.nodes[page] = node
+        self.next_page += 1
+        return page
+
+    def insert_at(mut self, start: int64, key: int64, value: own list[uint8]) -> Inserted:
+        page = self.writable(start)
+        if self.nodes[page].leaf:
+            match mut self.nodes.lookup(page):
+                case Lookup.Found(node):
+                    added = put_in_leaf(node, key, value)
+                    if node.bytes + 3 <= PAGE:
+                        return Inserted(page=page, split=None, added=added)
+                    return Inserted(page=page, split=split_leaf(node), added=added)
+                case Lookup.Missing:
+                    pass
+            return Inserted(page=page, split=None, added=0)
+        index = child_index(self.nodes[page].keys, key)
+        next = self.nodes[page].children[index]
+        below = self.insert_at(next, key, value)
+        added = below.added
+        child = below.page
+        mut separator = 0
+        mut right_page = -1
+        match own below.split:
+            case Split as split:
+                separator = split.key
+                right_page = self.add(split.right)
+            case None:
+                pass
+        match mut self.nodes.lookup(page):
+            case Lookup.Found(node):
+                node.children[index] = child
+                if right_page >= 0:
+                    node.keys.insert(index, separator)
+                    node.children.insert(index + 1, right_page)
+                    if node.keys.len() > FANOUT:
+                        return Inserted(page=page, split=split_branch(node), added=added)
+            case Lookup.Missing:
+                pass
+        return Inserted(page=page, split=None, added=added)
+
+    def insert(mut self, key: int64, value: own list[uint8]):
+        start = self.root
+        done = self.insert_at(start, key, value)
+        self.root = done.page
+        self.count += done.added
+        match own done.split:
+            case Split as split:
+                right = self.add(split.right)
+                mut root = Node(leaf=false)
+                root.keys.append(split.key)
+                root.children.append(self.root)
+                root.children.append(right)
+                self.root = self.add(root)
+            case None:
+                pass
+
+    # Leaves may become small or empty; they are not joined.
+    def remove(mut self, key: int64) -> bool:
+        start = self.root
+        mut page = self.writable(start)
+        self.root = page
+        while not self.nodes[page].leaf:
+            index = child_index(self.nodes[page].keys, key)
+            next = self.nodes[page].children[index]
+            child = self.writable(next)
+            self.nodes[page].children[index] = child
+            page = child
+        at = lower_bound(self.nodes[page].keys, key)
+        if at == self.nodes[page].keys.len() or self.nodes[page].keys[at] != key:
+            return false
+        _ = self.nodes[page].keys.pop(at)
+        value = self.nodes[page].values.pop(at)
+        self.nodes[page].bytes -= value.len() + 10
+        self.count -= 1
+        return true
+
+    # Appends the changed pages and then the page that makes them count.
+    def commit(mut self, file: mut fs.File) -> Result[None, io.Error]:
+        for page in range(self.committed, self.next_page):
+            try file.write_bytes(encode(self.nodes[page]))
+        try file.sync()
+        mut last: list[uint8] = []
+        put_int(last, MAGIC, 8)
+        put_int(last, self.root, 8)
+        put_int(last, self.count, 8)
+        put_int(last, commit_sum(self.root, self.count, self.next_page), 8)
+        while last.len() < PAGE:
+            last.append(0)
+        try file.write_bytes(last)
+        try file.sync()
+        self.nodes[self.next_page] = Node(leaf=true)
+        self.next_page += 1
+        self.committed = self.next_page
+        return Result.Ok(None)
+
+    # Finds the last whole commit in the file.
+    def open(map: fs.Mmap) -> Result[Tree, io.Error]:
+        mut page = map.len() // PAGE - 1
+        while page >= 0:
+            view last = map[page * PAGE : (page + 1) * PAGE]
+            root = get_int(last, 8, 8)
+            count = get_int(last, 16, 8)
+            if get_int(last, 0, 8) == MAGIC and root < page:
+                if get_int(last, 24, 8) == commit_sum(root, count, page):
+                    return Result.Ok(
+                        Tree(nodes={}, root=root, count=count, next_page=page + 1, committed=page + 1)
+                    )
+            page -= 1
+        return Result.Err(io.Error.InvalidData)
+
+    def load(mut self, map: fs.Mmap, page: int64):
+        if not (page in self.nodes):
+            self.nodes[page] = decode(map[page * PAGE : (page + 1) * PAGE])
+
+    # The leaf that would hold `key`, and the least key of the next leaf or -1.
+    def find_leaf(mut self, map: fs.Mmap, key: int64) -> (int64, int64):
+        mut page = self.root
+        mut following = -1
+        self.load(map, page)
+        while not self.nodes[page].leaf:
+            index = child_index(self.nodes[page].keys, key)
+            if index < self.nodes[page].keys.len():
+                following = self.nodes[page].keys[index]
+            page = self.nodes[page].children[index]
+            self.load(map, page)
+        return (page, following)
+
+
+def value_for(seed: int64) -> list[uint8]:
+    return f"{seed:020}".repeat(1 + seed % 7).to_bytes()
+
+
+def write_store(path: str, n: int64) -> Result[None, io.Error]:
+    mut tree = Tree.create()
+    with file = try fs.create(path):
+        mut rng = Rng(state=101)
+        for commit in range(COMMITS):
+            for _ in range(n * commit // COMMITS, n * (commit + 1) // COMMITS):
+                key = rng.next()
+                tree.insert(key, value_for(rng.next()))
+            try tree.commit(file)
+        mut again = Rng(state=101)
+        for i in range(n):
+            key = again.next()
+            seed = again.next()
+            if i % 4 == 0:
+                _ = tree.remove(key)
+            elif i % 4 == 1:
+                tree.insert(key, value_for(seed // 2))
+        try tree.commit(file)
+    return Result.Ok(None)
+
+
+def read_store(path: str, n: int64) -> Result[str, io.Error]:
+    with map = try fs.mmap_read(path):
+        mut tree = try Tree.open(map)
+        mut found = 0
+        mut bytes = 0
+        mut sum = 0
+        mut rng = Rng(state=101)
+        for _ in range(n):
+            key = rng.next()
+            _ = rng.next()
+            page, _following = tree.find_leaf(map, key)
+            view node = tree.nodes[page]
+            at = lower_bound(node.keys, key)
+            if at < node.keys.len() and node.keys[at] == key:
+                view value = node.values[at]
+                found += 1
+                bytes += value.len()
+                sum += value[value.len() - 1] as int64
+        mut scanned = 0
+        mut scan_sum = 0
+        for _ in range(n // 100):
+            mut key = rng.next()
+            mut left = 100
+            while left > 0 and key >= 0:
+                page, following = tree.find_leaf(map, key)
+                view node = tree.nodes[page]
+                for i in range(lower_bound(node.keys, key), node.keys.len()):
+                    if left == 0:
+                        break
+                    left -= 1
+                    scanned += 1
+                    scan_sum += node.keys[i] % 1000 + node.values[i].len()
+                key = following
+        return Result.Ok(
+            f"keys={tree.count} found={found} bytes={bytes} sum={sum} scanned={scanned} scan_sum={scan_sum}"
+        )
+
+
+def run(path: str, n: int64) -> Result[str, io.Error]:
+    try write_store(path, n)
+    return read_store(path, n)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+def main() -> int32:
+    n = to_int(sys.args()[1])
+    match run(sys.args()[0] + "/store.db", n):
+        case Result.Ok(line):
+            print(f"redb_store inserts={n} {line}")
+            return 0
+        case Result.Err(error):
+            eprint(f"{error}")
+            return 1

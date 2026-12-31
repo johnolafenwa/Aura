@@ -1,0 +1,203 @@
+# Full-text search: indexes made-up documents in memory and answers one-word, "or"
+# and "and" queries with the ten best documents, scored with BM25 as tantivy does.
+#
+# The index holds document numbers and word counts as plain lists. tantivy packs
+# them into blocks and can skip blocks that cannot reach the ten best.
+import math
+import sys
+
+WORDS = 5000
+BEST = 10
+K1: float32 = 1.2
+B: float32 = 0.75
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # Low numbers come up much more often than high ones, as in real text.
+    def word(mut self) -> int64:
+        return self.next() % WORDS * (self.next() % WORDS) // WORDS
+
+
+class Postings:
+    documents: list[int64]
+    counts: list[int64]
+
+
+class Index:
+    words: dict[str, Postings]
+    lengths: list[int64]
+    total_length: int64
+
+    def add(mut self, text: str):
+        document = self.lengths.len()
+        mut length = 0
+        for word in text.split(" "):
+            length += 1
+            match mut self.words.lookup(word):
+                case Lookup.Found(postings):
+                    if postings.documents[-1] == document:
+                        postings.counts[-1] += 1
+                    else:
+                        postings.documents.append(document)
+                        postings.counts.append(1)
+                case Lookup.Missing:
+                    self.words[word.clone()] = Postings(documents=[document], counts=[1])
+        self.lengths.append(length)
+        self.total_length += length
+
+
+copy class Hit:
+    score: float32
+    document: int64
+
+
+# The ten best hits, best first. Equal scores keep the lower document first.
+class Best:
+    hits: list[Hit]
+
+    def offer(mut self, score: float32, document: int64):
+        if self.hits.len() == BEST and score <= self.hits[BEST - 1].score:
+            return
+        mut at = self.hits.len()
+        while at > 0 and self.hits[at - 1].score < score:
+            at -= 1
+        self.hits.insert(at, Hit(score=score, document=document))
+        if self.hits.len() > BEST:
+            _ = self.hits.pop()
+
+
+# How BM25 scores one word: a weight, and a part that depends on the length.
+class Scorer:
+    weight: float32
+    norms: list[float32]
+
+    def score(self, count: int64, length: int64) -> float32:
+        value = count as float32
+        return self.weight * (value / (value + self.norms[length]))
+
+
+def scorer(index: Index, postings: Postings) -> Scorer:
+    documents = index.lengths.len() as float32
+    found = postings.documents.len() as float32
+    ratio = (documents - found + 0.5) / (found + 0.5)
+    rarity = math.log((1.0 + ratio) as float64) as float32
+    average = (index.total_length as float32) / documents
+    mut norms: list[float32] = []
+    for length in range(41):
+        norms.append(K1 * (1.0 - B + B * (length as float32) / average))
+    return Scorer(weight=rarity * (1.0 + K1), norms=norms)
+
+
+class Common:
+    matches: int64
+    best: Best
+
+
+def search_one(index: Index, word: str) -> Best:
+    mut best = Best(hits=[])
+    match index.words.lookup(word):
+        case Lookup.Found(postings):
+            how = scorer(index, postings)
+            for i in range(postings.documents.len()):
+                document = postings.documents[i]
+                best.offer(how.score(postings.counts[i], index.lengths[document]), document)
+        case Lookup.Missing:
+            pass
+    return best
+
+
+# Documents with either word.
+def search_either(index: Index, first: str, second: str) -> Best:
+    if not (first in index.words):
+        return search_one(index, second)
+    if not (second in index.words):
+        return search_one(index, first)
+    view a = index.words[first]
+    view b = index.words[second]
+    how_a = scorer(index, a)
+    how_b = scorer(index, b)
+    mut best = Best(hits=[])
+    mut i = 0
+    mut j = 0
+    while i < a.documents.len() or j < b.documents.len():
+        left = a.documents[i] if i < a.documents.len() else index.lengths.len()
+        right = b.documents[j] if j < b.documents.len() else index.lengths.len()
+        document = min(left, right)
+        mut score: float32 = 0.0
+        if left == document:
+            score += how_a.score(a.counts[i], index.lengths[document])
+            i += 1
+        if right == document:
+            score += how_b.score(b.counts[j], index.lengths[document])
+            j += 1
+        best.offer(score, document)
+    return best
+
+
+# Documents with both words, and how many there are.
+def search_both(index: Index, first: str, second: str) -> Common:
+    mut common = Common(matches=0, best=Best(hits=[]))
+    if not (first in index.words) or not (second in index.words):
+        return common
+    view a = index.words[first]
+    view b = index.words[second]
+    how_a = scorer(index, a)
+    how_b = scorer(index, b)
+    mut i = 0
+    mut j = 0
+    while i < a.documents.len() and j < b.documents.len():
+        document = a.documents[i]
+        if document < b.documents[j]:
+            i += 1
+        elif document > b.documents[j]:
+            j += 1
+        else:
+            length = index.lengths[document]
+            score = how_a.score(a.counts[i], length) + how_b.score(b.counts[j], length)
+            common.matches += 1
+            common.best.offer(score, document)
+            i += 1
+            j += 1
+    return common
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+def main():
+    documents = to_int(sys.args()[0])
+    queries = to_int(sys.args()[1])
+    mut rng = Rng(state=113)
+    mut index = Index(words={}, lengths=[], total_length=0)
+    for _ in range(documents):
+        mut words: list[str] = []
+        for _word in range(5 + rng.next() % 36):
+            words.append(f"w{rng.word()}")
+        index.add(" ".join(words))
+    mut matches = 0
+    mut checksum = 0
+    for _ in range(queries):
+        first = f"w{rng.word()}"
+        second = f"w{WORDS // 2 + rng.next() % (WORDS // 2)}"
+        third = f"w{rng.next() % 100}"
+        one = search_one(index, first)
+        either = search_either(index, first, second)
+        both = search_both(index, first, third)
+        matches += both.matches
+        for best in [one, either, both.best]:
+            for hit in best.hits:
+                checksum = (checksum * 31 + hit.document) % 1000000007
+    print(
+        f"tantivy_search documents={documents} queries={queries * 3} matches={matches} checksum={checksum}"
+    )
