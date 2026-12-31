@@ -106,3 +106,25 @@ fn a_debug_build_keeps_every_call() {
     let kept = keeping_small_calls(|| lower(&program));
     assert_eq!(method_calls(&kept, "small").len(), 5);
 }
+
+#[test]
+fn an_empty_enter_method_is_called() {
+    let module = crate::lower_source_to_mir(
+        r#"
+class Guard:
+    name: str
+
+    def __enter__(mut self):
+        pass
+
+    def __exit__(mut self):
+        print(self.name)
+
+def main():
+    with guard = Guard("g"):
+        print("inside")
+"#,
+    )
+    .expect("the source lowers");
+    assert!(method_calls(&module, "main").contains(&"__enter__".to_string()));
+}

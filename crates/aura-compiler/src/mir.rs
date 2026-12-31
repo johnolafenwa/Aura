@@ -11390,6 +11390,8 @@ thread_local! {
     static VERIFICATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Set by [`keeping_small_calls`].
     static KEEP_SMALL_CALLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by [`lower_source_keeping_calls`].
+    static KEEP_RETURNED_VIEWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Runs `lower` with every call of a one-line method kept, as a debug build
@@ -11479,6 +11481,17 @@ pub(crate) fn is_ghost_label(label: &str) -> bool {
         .is_some_and(|suffix| suffix >= GHOST_NUMBERING)
 }
 
+/// Lowers `source` with every call of a one-line method or of a function
+/// that returns a view as the program wrote it, for tests of the MIR that
+/// other calls of the kind still have.
+#[cfg(test)]
+pub(crate) fn lower_source_keeping_calls(source: &str) -> crate::Result<MirModule> {
+    let keep = KEEP_RETURNED_VIEWS.with(|keep| keep.replace(true));
+    let module = keeping_small_calls(|| crate::lower_source_to_mir(source));
+    KEEP_RETURNED_VIEWS.with(|cell| cell.set(keep));
+    module
+}
+
 pub fn lower_with_proved_checks<E>(
     program: &Program,
     debug: bool,
@@ -11506,7 +11519,9 @@ pub fn lower_with_proved_checks<E>(
     regex_offsets::specialize(&mut module);
     regex_lengths::specialize(&mut module);
     array_maps::expand(&mut module);
-    returned_views::expand(&mut module);
+    if !KEEP_RETURNED_VIEWS.with(std::cell::Cell::get) {
+        returned_views::expand(&mut module);
+    }
     loop_entry_loans::hoist(&mut module);
     static_callables::specialize(&mut module);
     if !SOURCE_LOCATIONS.with(std::cell::Cell::get) && !KEEP_SMALL_CALLS.with(std::cell::Cell::get)
@@ -11527,7 +11542,9 @@ fn make_explicit(program: &Program, mut module: MirModule) -> MirModule {
     regex_offsets::specialize(&mut module);
     regex_lengths::specialize(&mut module);
     array_maps::expand(&mut module);
-    returned_views::expand(&mut module);
+    if !KEEP_RETURNED_VIEWS.with(std::cell::Cell::get) {
+        returned_views::expand(&mut module);
+    }
     loop_entry_loans::hoist(&mut module);
     static_callables::specialize(&mut module);
     if !SOURCE_LOCATIONS.with(std::cell::Cell::get) && !KEEP_SMALL_CALLS.with(std::cell::Cell::get)

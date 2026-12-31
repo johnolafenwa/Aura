@@ -69,10 +69,18 @@ fn small(function: &MirFunction) -> Option<Small> {
     let Terminator::Return(result) = &block.terminator else {
         return None;
     };
-    if !matches!(
-        function.receiver,
-        Some(MirReceiverKind::Borrow | MirReceiverKind::BorrowMut)
-    ) || !(function.return_type == Type::Unit || is_plain(&function.return_type))
+    // Entering and leaving a `with` and dropping a value name their methods.
+    let special = function
+        .name
+        .rsplit('.')
+        .next()
+        .is_some_and(|name| name.starts_with("__"));
+    if special
+        || !matches!(
+            function.receiver,
+            Some(MirReceiverKind::Borrow | MirReceiverKind::BorrowMut)
+        )
+        || !(function.return_type == Type::Unit || is_plain(&function.return_type))
     {
         return None;
     }
