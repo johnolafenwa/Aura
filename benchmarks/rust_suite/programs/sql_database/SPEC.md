@@ -211,7 +211,7 @@ from its old values. `INSERT ... query` finishes the query before it inserts.
 
 ## 6. Tables And Constraints
 
-A table has at most one `PRIMARY KEY`. An `INTEGER PRIMARY KEY` column is the
+A table has at most one `PRIMARY KEY`; a second is error `syntax`. An `INTEGER PRIMARY KEY` column is the
 rowid. Inserting `NULL` there takes the largest rowid plus one, or 1 in an
 empty table. A `PRIMARY KEY` on another type is `NOT NULL UNIQUE`. Other
 tables get a hidden rowid by the same rule.
@@ -487,7 +487,7 @@ statements are skipped.
 | Directive | Effect |
 | --- | --- |
 | `.reopen` | forget everything in memory, without a commit, and open again |
-| `.cut <bytes>` | remove that many bytes from the end of the log, then `.reopen` |
+| `.cut <bytes>` | remove that many bytes from the end of the log, or all of it when it is shorter, then `.reopen` |
 | `.stats` | print `pages=<pages> free=<free pages> frames=<frames in the log>` |
 | `.check` | print `ok` if every tree is sound and every index matches its table, else `error: corrupt` |
 

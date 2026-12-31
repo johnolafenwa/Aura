@@ -1,0 +1,65 @@
+ok
+ok
+ok
+ok
+row
+scan a
+rowid a eq
+rowid a range
+index a a_x eq=1 range=0
+index a a_xy eq=1 range=1
+index a a_xy eq=2 range=0
+index a a_z eq=1 range=0
+index a a_x eq=0 range=1
+rowid a range
+scan a
+index a a_x eq=1 range=0
+scan b
+rowid a eq
+index a a_x eq=0 range=1
+hash b keys=1
+sort
+limit
+scan a
+hash q keys=2 left
+scan a
+scan b left
+scan a
+group
+distinct
+scan a
+scan b
+union
+sort
+scan a
+group
+scan t
+rowid b eq
+scan b
+scan a
+hash t keys=1
+ok 4
+ok 4
+3
+1
+2
+1
+2
+1
+2
+1
+2
+3
+3
+1
+2
+1
+2
+2|r
+2|s
+1|q
+2|q
+3|NULL
+4|NULL
+2|1
+2|2

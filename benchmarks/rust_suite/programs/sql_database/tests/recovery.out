@@ -1,0 +1,48 @@
+pages=2 free=0 frames=2
+ok
+pages=3 free=0 frames=5
+ok 2
+ok 1
+pages=3 free=0 frames=7
+1|a
+2|b
+3|c
+ok
+ok 1
+4
+3
+error: transaction
+ok 1
+1|a
+2|b
+3|c
+pages=3 free=0 frames=7
+ok 1
+1|a
+2|b
+3|c
+6|after the cut
+ok
+pages=3 free=0 frames=0
+4
+pages=3 free=0 frames=0
+ok 1
+pages=3 free=0 frames=1
+ok 0
+ok 1
+pages=3 free=0 frames=2
+1
+2
+3
+6
+ok
+pages=4 free=0 frames=3
+ok
+pages=4 free=1 frames=6
+ok
+pages=5 free=0 frames=10
+ok
+pages=5 free=1 frames=13
+pages=3 free=0 frames=0
+4
+ok

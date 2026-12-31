@@ -1,0 +1,48 @@
+7|3|-3|-1|NULL|NULL
+2.50|6.25|0.03|-0.03|3.33|0.33|NULL
+1|0|NULL|1|1|1|1
+0|NULL|1|NULL|NULL|1|0
+0|1
+1|0|NULL|0
+1|NULL|1|NULL|NULL
+1|1|0|1|0|1|NULL
+a12.50|NULL|12|-1
+54|-51
+error: type
+two|NULL|2
+12|-3.50|-3|3.00|1.50|NULL
+3|3.10|5|Àbc|STRAßE|a b
+a|bc|ï||a
+ba|abc|3|0|4
+3|NULL|NULL|1|NULL
+it's||0.50|7
+9223372036854775807
+error: overflow
+error: overflow
+-9223372036854775808|0
+error: overflow
+error: overflow
+error: overflow
+1|1
+error: type
+NULL
+error: syntax
+error: type
+error: type
+error: type
+error: type
+error: type
+error: type
+error: no such function
+error: no such function
+error: no such column
+error: syntax
+error: syntax
+error: syntax
+error: syntax
+1|2
+5|NULL|1|0|1
+error: columns
+1|0|1
+1|1
+1|1|7

@@ -1,0 +1,183 @@
+rows=6 rejected=5
+rows=4 rejected=0
+error: io
+error: type
+error: duplicate
+id,name,when,price,ok
+1,ann,2024-02-29,1.50,true
+2,"b, ""q""",2023-12-31,-0.05,false
+3,,,,
+4,"",2024-01-01,10.00,true
+5,"two
+lines",1969-12-31,7.25,false
+10,ann,2024-03-01,99.99,true
+id,name,when,price,ok
+5,"two
+lines",1969-12-31,7.25,false
+id
+1
+3
+4
+10
+id,y,m,d,w,s
+1,2024,2,29,3,2024-02-01
+2,2023,12,31,6,2023-12-01
+3,,,,,
+4,2024,1,1,0,2024-01-01
+5,1969,12,31,2,1969-12-01
+10,2024,3,1,4,2024-03-01
+id,price,twice,half
+1,3.00,4.00,
+2,-0.10,0.90,
+3,,,
+4,20.00,21.00,
+5,14.50,15.50,
+10,199.98,200.98,
+id,next,days,q,r,n
+1,2024-03-01,59,0.375000,1,-1
+2,2024-01-01,-1,-0.012500,2,-2
+3,,,,3,-3
+4,2024-01-02,0,2.500000,0,0
+5,1970-01-01,-19724,1.812500,1,-1
+10,2024-03-02,60,24.997500,2,-2
+l,u,s,c,r
+0,"","",false,""
+9,"TWO
+LINES","wo
+",true,"two
+li--es"
+id,p,s,l,g
+1,1.50,lo,1.00,3
+2,-0.05,lo,-0.05,3
+3,0.00,lo,,3
+4,10.00,hi,4.00,4
+x,i,f,r
+2024-02-29|1.50|true,1,1.500000,1.224745
+2023-12-31|-0.05|false,0,-0.050000,
+,,,
+2024-01-01|10.00|true,10,10.000000,3.162278
+1969-12-31|7.25|false,7,7.250000,2.692582
+2024-03-01|99.99|true,99,99.990000,9.999500
+id,a,b,c,d
+1,true,true,false,true
+2,false,false,true,true
+3,false,,,false
+4,false,true,true,true
+5,true,true,true,true
+10,false,false,true,true
+id,name,when,price,ok,team
+1,ann,2024-02-29,1.50,true,red
+1,ann,2024-02-29,1.50,true,green
+10,ann,2024-03-01,99.99,true,red
+10,ann,2024-03-01,99.99,true,green
+id,team
+1,red
+1,green
+2,
+3,
+4,
+5,
+10,red
+10,green
+id
+1
+10
+id
+2
+3
+4
+5
+id,name,when,price,ok,name_right,when_right,price_right,ok_right
+1,ann,2024-02-29,1.50,true,ann,2024-02-29,1.50,true
+ok,n,v,d,s,a,lo,hi,f,l
+true,3,3,2,111.49,37.163333,2024-01-01,ann,1.50,99.99
+false,2,2,2,7.20,3.600000,1969-12-31,"two
+lines",-0.05,7.25
+,1,0,0,,,,,,
+n,s,a
+0,,
+ok,n
+id,ok,price
+1,true,1.50
+4,true,10.00
+10,true,99.99
+2,false,-0.05
+5,false,7.25
+3,,
+id,price
+10,99.99
+4,10.00
+5,7.25
+id
+1
+2
+3
+4
+5
+id,ok,n,r,s,p,q,z
+1,true,3,3,111.49,4,,15
+2,false,2,2,7.20,5,,7
+3,,1,1,,,,3
+4,true,2,2,109.99,10,1,15
+5,false,1,1,7.25,,2,7
+10,true,1,1,99.99,,4,15
+who,team
+ann,red
+bob,blue
+ann,green
+,none
+rows=4
+who,team
+ann,redred
+bob,blueblue
+ann,greengreen
+,nonenone
+rows=6
+rows=6 rejected=0
+name,id
+,3
+"",4
+bytes=327 groups=1
+rows=6
+id,name,when,price,ok
+5,"two
+lines",1969-12-31,7.25,false
+10,ann,2024-03-01,99.99,true
+id int nulls=0 stored=12 raw=12 encodings=1
+name str nulls=1 stored=27 raw=27 encodings=6
+when date nulls=1 stored=19 raw=19 encodings=1
+price dec nulls=1 stored=16 raw=16 encodings=1
+ok bool nulls=1 stored=2 raw=2 encodings=4
+id int nulls=0
+name str nulls=1
+when date nulls=1
+price dec nulls=1
+ok bool nulls=1
+groups_read=1 groups_skipped=0 chunks_read=5
+id
+id
+1
+groups_read=2 groups_skipped=1 chunks_read=8
+error: type
+error: no such column
+error: no such table
+error: duplicate
+error: type
+error: type
+error: no such function
+error: no such function
+error: overflow
+error: overflow
+error: overflow
+error: syntax
+error: syntax
+error: syntax
+error: type
+rows=6
+error: type
+error: corrupt
+error: io
+n
+0
+n
+6
