@@ -1,0 +1,36 @@
+# A Llama config, a tokenizer with gaps and keys from rules.
+convert "t.safetensors" to "llama.gguf" config "llama/config.json" tokenizer "llama/tokenizer.json" pre "smaug" rules "extra.rules"
+check "llama.gguf"
+convert "t.safetensors" to "plain.gguf" config "llama/config.json"
+check "plain.gguf"
+convert "t.safetensors" to "mixtral.gguf" config "mixtral.json" name "mix" type f16
+check "mixtral.gguf"
+convert "t.safetensors" to "qwen.gguf" config "qwen.json" type bf16
+check "qwen.gguf"
+convert "t.safetensors" to "gpt2.gguf" config "gpt2/config.json" tokenizer "gpt2/tokenizer.json"
+check "gpt2.gguf"
+convert "t.safetensors" to "int8.gguf" type i8 arch "own" name "n"
+check "int8.gguf"
+
+# Configs that cannot be used.
+plan "t.safetensors" to "x.gguf" config "cfg0.json"
+plan "t.safetensors" to "x.gguf" config "cfg1.json"
+plan "t.safetensors" to "x.gguf" config "cfg2.json"
+plan "t.safetensors" to "x.gguf" config "cfg3.json"
+plan "t.safetensors" to "x.gguf" config "cfg4.json"
+plan "t.safetensors" to "x.gguf" config "cfg5.json"
+plan "t.safetensors" to "x.gguf" config "cfg6.json"
+plan "t.safetensors" to "x.gguf" config "cfg7.json"
+plan "t.safetensors" to "x.gguf" config "cfg8.json"
+plan "t.safetensors" to "x.gguf" config "broken.json"
+plan "t.safetensors" to "x.gguf" config "list.json"
+
+# Tokenizers that cannot be used.
+plan "t.safetensors" to "x.gguf" tokenizer "words0/tokenizer.json"
+plan "t.safetensors" to "x.gguf" tokenizer "words1/tokenizer.json"
+plan "t.safetensors" to "x.gguf" tokenizer "words2/tokenizer.json"
+plan "t.safetensors" to "x.gguf" tokenizer "words3/tokenizer.json"
+plan "t.safetensors" to "x.gguf" tokenizer "words4/tokenizer.json"
+plan "t.safetensors" to "x.gguf" tokenizer "words5/tokenizer.json"
+plan "t.safetensors" to "x.gguf" tokenizer "words6/tokenizer.json"
+plan "t.safetensors" to "x.gguf" config "small.json" tokenizer "llama/tokenizer.json"

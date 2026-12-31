@@ -1,0 +1,130 @@
+# The three models of the benchmark, made small.
+program
+dim batch = 4, input = 5, hidden = 6, inner = hidden, classes = 4, layers = 2;
+
+fn layer(h: [batch, hidden], w: [hidden, inner], b: [hidden]) -> [batch, hidden] {
+    return h + relu(rename(h @ w, [batch, hidden]) + b);
+}
+
+fn loss(x: [batch, input], labels: [batch], first: [input, hidden], w: [layers, hidden, inner], b: [layers, hidden], last: [hidden, classes]) -> [] {
+    var h = tanh(x @ first);
+    for i in 0..layers {
+        h = layer(h, w[layers = i] / 4.0, b[layers = i]);
+    }
+    let scores = log_softmax(h @ last, classes);
+    return -mean(sum(scores * one_hot(labels, classes), classes));
+}
+end
+lower loss
+differentiate first w b last
+graph
+fill x 3 -1 1
+set labels 0 3 1 1
+fill first 4 -1 1
+fill w 5 -1 1
+fill b 6 -0.5 0.5
+fill last 7 -1 1
+run
+check first
+check w
+check b
+check last
+optimize
+graph
+plan
+run
+train 20 0.1
+
+program
+dim batch = 2, seq = 5, keys = seq, vocab = 7, model = 8, model_out = model, heads = 2, head = model / heads, wide = 2 * model;
+const tiny = 0.00001;
+
+fn norm(x: [batch, seq, model], gain: [model]) -> [batch, seq, model] {
+    let centered = x - mean(x, model);
+    return centered / sqrt(mean(square(centered), model) + tiny) * (1.0 + gain);
+}
+
+fn split(x: [batch, seq, model]) -> [batch, heads, seq, head] {
+    return permute(reshape(x, [batch, seq, heads, head]), batch, heads, seq, head);
+}
+
+fn attention(x: [batch, seq, model], wq: [model, model_out], wk: [model, model_out], wv: [model, model_out], wo: [model, model_out]) -> [batch, seq, model] {
+    let q = split(rename(x @ wq, [batch, seq, model]));
+    let k = rename(split(rename(x @ wk, [batch, seq, model])), [batch, heads, keys, head]);
+    let v = rename(split(rename(x @ wv, [batch, seq, model])), [batch, heads, keys, head]);
+    let later = greater(expand(index(keys), [seq, keys]), index(seq));
+    let scores = q @ permute(k, batch, heads, head, keys) / sqrt(head) - later * 1000.0;
+    let mixed = permute(softmax(scores, keys) @ v, batch, seq, heads, head);
+    return rename(reshape(mixed, [batch, seq, model]) @ wo, [batch, seq, model]);
+}
+
+fn loss(tokens: [batch, seq], targets: [batch, seq], embed: [vocab, model], place: [seq, model], wq: [model, model_out], wk: [model, model_out], wv: [model, model_out], wo: [model, model_out], g1: [model], g2: [model], up: [model, wide], down: [wide, model], out: [model, vocab]) -> [] {
+    var h = gather(embed, tokens) + place;
+    h = h + attention(norm(h, g1), wq, wk, wv, wo);
+    h = h + silu(norm(h, g2) @ up) @ down;
+    let scores = log_softmax(h @ out, vocab);
+    return -mean(sum(scores * one_hot(targets, vocab), vocab));
+}
+end
+types attention
+tree attention
+lower loss
+differentiate embed place wq wk wv wo g1 g2 up down out
+set tokens 0 3 1 6 2 5 5 4 3 2
+set targets 3 1 6 2 0 5 4 3 2 1
+fill embed 11 -0.5 0.5
+fill place 12 -0.5 0.5
+fill wq 13 -0.5 0.5
+fill wk 14 -0.5 0.5
+fill wv 15 -0.5 0.5
+fill wo 16 -0.5 0.5
+fill g1 17 -0.5 0.5
+fill g2 18 -0.5 0.5
+fill up 19 -0.5 0.5
+fill down 20 -0.5 0.5
+fill out 21 -0.5 0.5
+run
+optimize
+graph
+plan
+run
+check wq
+check g1
+check embed
+check place
+train 20 0.1
+
+program
+dim batch = 2, one = 1, rows = 8, cols = 8, first = 2, second = 3, size = 3, side = 3;
+dim halfrows = rows / 2, halfcols = cols / 2, down = 2, across = 2;
+dim quarterrows = 2, quartercols = 2, flat = second * quarterrows * quartercols, classes = 4;
+
+fn loss(images: [batch, one, rows, cols], labels: [batch], k1: [first, one, size, side], b1: [first], k2: [second, first, size, side], b2: [second], w: [flat, classes]) -> [] {
+    let a = relu(conv(images, k1, rows, cols, 1, 1) + b1);
+    let p = max_over(reshape(a, [batch, first, halfrows, down, halfcols, across]), down, across);
+    let c = relu(conv(p, k2, quarterrows, quartercols, 2, 1) + b2);
+    let scores = log_softmax(reshape(c, [batch, flat]) @ w, classes);
+    return -mean(sum(scores * one_hot(labels, classes), classes));
+}
+end
+tree loss
+types loss
+lower loss
+differentiate k1 b1 k2 b2 w
+fill images 3 0 1
+set labels 2 0
+fill k1 21 -0.5 0.5
+fill b1 22 -0.5 0.5
+fill k2 23 -0.5 0.5
+fill b2 24 -0.5 0.5
+fill w 25 -0.5 0.5
+run
+optimize
+graph
+plan
+run
+check k1
+check b1
+check k2
+check w
+train 20 0.1

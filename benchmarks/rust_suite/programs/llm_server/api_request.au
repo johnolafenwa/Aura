@@ -1,0 +1,193 @@
+# Reads the body of a request to the model and checks every field, SPEC.md
+# section 8.
+import json
+import fields
+import problems
+from fields import Fields
+from problems import Problem
+from sampler import Options
+from tokenizer import Role
+
+MOST_TOKENS = 1000000
+MOST_STOPS = 4
+
+COMMON: list[str] = [
+    "model",
+    "max_tokens",
+    "temperature",
+    "top_k",
+    "top_p",
+    "repetition_penalty",
+    "seed",
+    "stop",
+    "stream",
+    "stream_options",
+    "user",
+]
+
+
+public class Message:
+    public role: Role
+    public text: str
+
+
+public enum Input:
+    Chat(messages: list[Message])
+    Text(prompt: str)
+
+
+public class Ask:
+    """A request whose fields are all in order."""
+    public model: str
+    public input: Input
+    public max_tokens: int64
+    public options: Options
+    public seed: int64
+    public stops: list[str]
+    public is_streamed: bool
+    public with_usage: bool
+    public user: str
+    invariant self.seed >= 0
+    invariant 1 <= self.max_tokens and self.max_tokens <= MOST_TOKENS
+
+
+public def read_ask(body: list[uint8], is_chat: bool) -> Result[Ask, Problem]:
+    mut found = try fields.read_body(body)
+    input_name = "messages" if is_chat else "prompt"
+    try found.allow_only(COMMON + [input_name.clone()])
+    model = try found.needed_text("model")
+    input = try read_input(found, is_chat)
+    max_tokens = try found.whole("max_tokens", 64)
+    if max_tokens < 1 or max_tokens > MOST_TOKENS:
+        return Result.Err(problems.out_of_range("max_tokens", "between 1 and 1000000"))
+    options = try read_options(found)
+    seed = try found.whole("seed", 0)
+    if seed < 0:
+        return Result.Err(problems.out_of_range("seed", "at least 0"))
+    stops = try read_stops(found)
+    is_streamed = try found.flag("stream", false)
+    with_usage = try read_stream_options(found)
+    user = try found.text("user", "")
+    return Result.Ok(
+        Ask(
+            model=model,
+            input=input,
+            max_tokens=max_tokens,
+            options=options,
+            seed=seed,
+            stops=stops,
+            is_streamed=is_streamed,
+            with_usage=with_usage,
+            user=user,
+        )
+    )
+
+
+def read_input(found: mut Fields, is_chat: bool) -> Result[Input, Problem]:
+    if is_chat:
+        return Result.Ok(Input.Chat(try read_messages(found)))
+    return Result.Ok(Input.Text(try found.needed_text("prompt")))
+
+
+def read_options(found: mut Fields) -> Result[Options, Problem]:
+    temperature = try found.real("temperature", 1.0)
+    is_warm = temperature >= 0.0 and temperature <= 2.0
+    try found.check(is_warm, "temperature", "between 0 and 2")
+    top_k = try found.whole("top_k", 0)
+    is_count = top_k >= 0 and top_k <= 1000000
+    try found.check(is_count, "top_k", "between 0 and 1000000")
+    top_p = try found.real("top_p", 1.0)
+    try found.check(top_p > 0.0 and top_p <= 1.0, "top_p", "above 0 and at most 1")
+    penalty = try found.real("repetition_penalty", 1.0)
+    is_mild = penalty >= 0.01 and penalty <= 2.0
+    try found.check(is_mild, "repetition_penalty", "between 0.01 and 2")
+    return Result.Ok(
+        Options(temperature=temperature, top_k=top_k, top_p=top_p, penalty=penalty)
+    )
+
+
+def read_messages(found: mut Fields) -> Result[list[Message], Problem]:
+    items = try fields.items_of(try found.needed("messages"), "messages")
+    try found.check(len(items) > 0, "messages", "at least one message")
+    mut messages: list[Message] = []
+    for item in own items:
+        place = f"messages[{len(messages)}]"
+        messages.append(try read_message(item, place))
+    return Result.Ok(messages)
+
+
+def read_message(item: own json.Value, place: str) -> Result[Message, Problem]:
+    mut found = try fields.object_at(item, place)
+    try found.allow_only(["role", "content"])
+    role = try read_role(try found.needed_text("role"), found.place("role"))
+    content = try found.needed("content")
+    text = try read_content(content, found.place("content"))
+    return Result.Ok(Message(role=role, text=text))
+
+
+def read_role(name: str, place: str) -> Result[Role, Problem]:
+    if name == "system":
+        return Result.Ok(Role.System)
+    if name == "user":
+        return Result.Ok(Role.User)
+    if name == "assistant":
+        return Result.Ok(Role.Assistant)
+    return Result.Err(problems.out_of_range(place, "one of system, user, assistant"))
+
+
+def read_content(content: own json.Value, place: str) -> Result[str, Problem]:
+    """The text of a message, which can come in parts."""
+    match own content:
+        case json.Value.String(text):
+            return Result.Ok(text)
+        case json.Value.Array(parts):
+            mut text = ""
+            mut count = 0
+            for part in own parts:
+                text += try read_part(part, f"{place}[{count}]")
+                count += 1
+            return Result.Ok(text)
+        case _:
+            type = "a string or an array of parts"
+            return Result.Err(problems.wrong_type(place, type))
+
+
+def read_part(part: own json.Value, place: str) -> Result[str, Problem]:
+    mut found = try fields.object_at(part, place)
+    try found.allow_only(["type", "text"])
+    type = try found.needed_text("type")
+    try found.check(type == "text", "type", "text")
+    return found.needed_text("text")
+
+
+def read_stops(found: mut Fields) -> Result[list[str], Problem]:
+    """The stop strings: one string or a list of them."""
+    mut stops: list[str] = []
+    match own found.take("stop"):
+        case json.Value as value:
+            match own value:
+                case json.Value.String(text):
+                    stops.append(text)
+                case json.Value.Array(items):
+                    for item in own items:
+                        place = f"stop[{len(stops)}]"
+                        stops.append(try fields.text_of(item, place))
+                case _:
+                    type = "a string or an array of strings"
+                    return Result.Err(problems.wrong_type("stop", type))
+        case None:
+            pass
+    is_good = len(stops) <= MOST_STOPS and "" not in stops
+    try found.check(is_good, "stop", "at most 4 non-empty strings")
+    return Result.Ok(stops)
+
+
+def read_stream_options(found: mut Fields) -> Result[bool, Problem]:
+    """Whether a stream ends with the token counts."""
+    match own found.take("stream_options"):
+        case json.Value as value:
+            mut options = try fields.object_at(value, "stream_options")
+            try options.allow_only(["include_usage"])
+            return options.flag("include_usage", false)
+        case None:
+            return Result.Ok(false)

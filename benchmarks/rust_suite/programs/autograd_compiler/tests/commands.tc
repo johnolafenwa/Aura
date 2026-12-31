@@ -1,0 +1,133 @@
+# Commands that cannot be done, and what they leave behind.
+graph
+lower f
+types f
+nonsense
+end
+   # a comment after spaces
+program
+dim n = 2;
+fn f(x: [n], y: [n]) -> [] { return sum(x * y); }
+fn g(x: [n]) -> [n] { return exp(x); }
+fn swap(x: [n], y: [n]) -> [] { return sum(x * y); }
+end
+graph
+plan
+run
+optimize
+pass fold
+show x
+differentiate
+train 1 0.1
+lower h
+lower
+lower f g
+tree
+types f f
+tokens
+tokens -1
+tokens x
+tokens 1.5
+tokens 1000000001
+tokens 2
+lower f
+differentiate z
+differentiate x x
+differentiate x z
+set
+set z 1 2
+set x 1
+set x
+set x 1 2 3
+set x 1 b
+set x 1 1e40
+set x 1 5000000000
+set x 1 --2
+set x 1 .5
+set x 1 +2
+	  set   x  -1    2.5e0  
+show x
+show q
+show
+show x y
+fill x 0 1 2
+fill x 2147483647 1 2
+fill x 1.0 1 2
+fill x -1 1 2
+fill x 1 a 2
+fill x 1 2
+fill q 1 0 1
+fill y 1 0 1
+show y
+fill y 2147483646 1 -1
+show y
+run now
+run
+train 1 0.1
+check x
+pass
+pass nonsense
+pass fold fold
+optimize now
+graph f
+plan f
+differentiate y
+differentiate
+check x
+check y
+check q
+check
+train 0 0.1
+train 1000001 0.1
+train 1
+train 1 b
+train 1.0 1
+set x 1 1
+set y 3 4
+train 3 0.5
+show x
+show y
+# A step that takes all gradients before it changes an input.
+lower swap
+differentiate
+set x 1 2
+set y 10 20
+train 1 1
+show x
+show y
+pass simplify
+differentiate x
+lower f
+pass dead
+differentiate
+lower f
+optimize
+differentiate
+# A failed command keeps the graph, but not a failed program or lower.
+nonsense
+graph
+lower missing
+graph
+program
+dim n = ;
+end
+graph
+lower f
+tokens 1
+program
+fn f() -> [] { return 1; }
+end
+lower f
+differentiate
+run
+train 11 1
+program
+dim $
+end
+tokens 1
+program
+  dim a = 1;
+fn f(x: [a]) -> [] {
+	return x;
+}
+end

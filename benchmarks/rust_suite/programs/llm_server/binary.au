@@ -1,0 +1,93 @@
+# Numbers in files, float32 bits and the FNV hash, SPEC.md sections 2 and 4.
+import math
+
+HASH_START: uint64 = 14695981039346656037
+HASH_STEP: uint64 = 1099511628211
+HEX = "0123456789abcdef"
+
+
+public class Hash:
+    """A 64-bit FNV-1a hash that grows with the bytes it is given."""
+    value: uint64
+
+    public def add(mut self, data: list[uint8]):
+        mut value = self.value
+        for byte in data:
+            value = (value ^ (byte as uint64)).wrapping_mul(HASH_STEP)
+        self.value = value
+
+    public def text(self) -> str:
+        """The hash as 16 hexadecimal digits."""
+        return f"{self.value:016x}"
+
+
+public def new_hash() -> Hash:
+    return Hash(value=HASH_START)
+
+
+public def hash_of(data: list[uint8]) -> str:
+    mut hash = new_hash()
+    hash.add(data)
+    return hash.text()
+
+
+public def append_number(data: mut list[uint8], number: int64, size: int64):
+    """Adds the low `size` bytes of a number, the lowest first."""
+    requires 0 <= size and size <= 8
+    for i in range(size):
+        data.append((number >> (8 * i) & 255) as uint8)
+
+
+public def number_at(data: list[uint8], at: int64, size: int64) -> int64:
+    """Reads a number of up to 7 bytes. The caller checks that it is there."""
+    requires 0 <= at and 0 <= size and size <= 7
+    requires at + size <= len(data)
+    mut number = 0
+    for i in range(size):
+        number |= (data[at + i] as int64) << (8 * i)
+    return number
+
+
+# A float32 has a sign bit, 8 bits of exponent and 23 of fraction. Aura has no
+# cast between a float and its bits, so these two do it with arithmetic.
+
+
+public def bits_of(number: int64, places: int64) -> int64:
+    """The bits of the float32 `number * 2^-places`, which must be exact."""
+    requires -16777216 <= number and number <= 16777216
+    requires 0 <= places and places <= 100
+    if number == 0:
+        return 0
+    mut size = abs(number)
+    mut exponent = 150 - places
+    while size < 8388608:
+        size *= 2
+        exponent -= 1
+    while size >= 16777216:
+        size = size // 2
+        exponent += 1
+    sign = 1 if number < 0 else 0
+    return sign << 31 | exponent << 23 | (size & 8388607)
+
+
+public def powers_of_two() -> list[float64]:
+    """What the last bit of a float32 is worth, for each exponent."""
+    ensures len(result) == 255
+    mut powers: list[float64] = []
+    for exponent in range(255):
+        invariant len(powers) == exponent
+        powers.append(math.pow(2.0, max(exponent, 1).to_float() - 150.0))
+    return powers
+
+
+public def float_of(bits: int64, powers: list[float64]) -> float32 | None:
+    """The float32 with these 32 bits, or None if it is not a finite number."""
+    requires 0 <= bits and bits < 4294967296
+    exponent = bits >> 23 & 255
+    if exponent == 255:
+        return None
+    mut fraction = bits & 8388607
+    if exponent > 0:
+        fraction += 8388608
+    size = fraction.to_float() * powers[exponent]
+    return (-size if bits >> 31 == 1 else size) as float32

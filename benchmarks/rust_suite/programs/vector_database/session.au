@@ -1,0 +1,327 @@
+# Runs the statements of a script and gives their output, SPEC.md section 6.
+import binder
+import filters
+import fs
+import journal
+import operations
+import output
+import parser
+import planner
+import search
+import tokens
+from collection import Collection
+from faults import Fault
+from faults import code
+from operations import Change
+from operations import IndexKind
+from operations import Operation
+from points import Point
+from search import Settings
+from store import Store
+from store import log_path
+from store import open_store
+from syntax import Condition
+from syntax import NamedValue
+from syntax import NewIndex
+from syntax import NewPoint
+from syntax import OldIndex
+from syntax import Search
+from syntax import Statement
+from syntax import Target
+from tokens import Chunk
+
+
+public class Session:
+    """A store that is open, and the statements that work on it."""
+    directory: str
+    # None after a `reopen` that failed.
+    store: Store | None
+
+    public def run_script(mut self, script: own list[uint8]) -> str:
+        """The output of every statement in a row. One that fails prints its
+        error, and the others still run."""
+        mut printed: list[str] = []
+        for chunk in own tokens.split(script):
+            match own self.run_chunk(chunk):
+                case Result.Ok(lines):
+                    printed.append(lines)
+                case Result.Err(fault):
+                    printed.append(f"error: {code(fault)}\n")
+        return "".join(printed)
+
+    def run_chunk(mut self, chunk: own Chunk) -> Result[str, Fault]:
+        fault = chunk.fault
+        if fault is not None:
+            return Result.Err(fault)
+        statement = try parser.parse(chunk.tokens)
+        match statement:
+            case Statement.Reopen:
+                return self.reopen()
+            case Statement.Tear(bytes):
+                return tear(log_path(self.directory), bytes)
+            case Statement.Damage(file, at):
+                return damage(f"{self.directory}/{file}", at)
+            case _:
+                match mut self.store:
+                    case Store as store:
+                        return run_statement(store, statement)
+                    case None:
+                        return Result.Err(Fault.Closed)
+
+    public def reopen(mut self) -> Result[str, Fault]:
+        """Opens the store again from its files."""
+        if self.store is not None:
+            self.store.close()
+        self.store = None
+        again = try open_store(self.directory)
+        opened = again.opened
+        self.store = again.store
+        return Result.Ok(f"records={opened.records} dropped={opened.dropped}\n")
+
+    public def live_points(self) -> int64:
+        """The points of all collections."""
+        mut count = 0
+        view store = self.store
+        if store is not None:
+            for name in store.collections.keys():
+                count += store.collections[name].points.live()
+        return count
+
+
+public def open_session(directory: str) -> Result[Session, Fault]:
+    mut session = Session(directory=directory.clone(), store=None)
+    _ = try session.reopen()
+    return Result.Ok(session)
+
+
+# Statements that change files behind the back of the store, for tests.
+
+
+def tear(path: str, bytes: int64) -> Result[str, Fault]:
+    """Cuts bytes off the end of a file."""
+    size = (try journal.stored(fs.metadata(path))).size
+    try journal.stored(fs.truncate(path, max(size - bytes, 0)))
+    return Result.Ok("ok\n")
+
+
+def damage(path: str, at: int64) -> Result[str, Fault]:
+    """Turns the bits of one byte of a file around."""
+    mut data = try journal.stored(fs.read_bytes(path))
+    if at < 0 or at >= len(data):
+        return Result.Err(Fault.Io)
+    changed = data[at] ^ 0xFF
+    data[at] = changed
+    try journal.stored(fs.write_bytes(path, data))
+    return Result.Ok("ok\n")
+
+
+# Statements.
+
+
+def run_statement(store: mut Store, statement: Statement) -> Result[str, Fault]:
+    match statement:
+        case Statement.CreateCollection(name, dim, metric, fields):
+            made = try binder.bind_schema(dim, metric, fields)
+            return commit(store, name, Change.Create(made))
+        case Statement.DropCollection(name):
+            return commit(store, name, Change.Drop)
+        case Statement.CreateIndex(name, index):
+            change = try new_index(store, name, index)
+            return commit(store, name, change)
+        case Statement.DropIndex(name, index):
+            kind = try old_index(store, name, index)
+            return commit(store, name, Change.DropIndex(kind))
+        case Statement.Insert(name, points):
+            return put(store, name, points, false)
+        case Statement.Upsert(name, points):
+            return put(store, name, points, true)
+        case Statement.Update(name, assigned, condition):
+            return update(store, name, assigned, condition)
+        case Statement.Delete(name, condition):
+            ids = try matching_ids(store, name, condition)
+            count = len(ids)
+            if count > 0:
+                _ = try commit(store, name, Change.Delete(ids))
+            return Result.Ok(f"deleted={count}\n")
+        case Statement.Compact(name):
+            _ = try commit(store, name, Change.Compact)
+            return Result.Ok(f"slots={store.collections[name].points.slots()}\n")
+        case Statement.Checkpoint:
+            return Result.Ok(f"bytes={try store.checkpoint()}\n")
+        case _:
+            return read_statement(store, statement)
+
+
+def read_statement(store: Store, statement: Statement) -> Result[str, Fault]:
+    """The statements that change nothing."""
+    match statement:
+        case Statement.Get(name, id):
+            view collection = store.collections[try known(store, name)]
+            slot = try collection.points.find(id)
+            return Result.Ok(output.point_text(collection, slot))
+        case Statement.Count(name, condition):
+            return Result.Ok(f"count={len(try matching_ids(store, name, condition))}\n")
+        case Statement.Search(wanted):
+            view collection = store.collections[try known(store, wanted.collection)]
+            return run_search(collection, wanted)
+        case Statement.Explain(wanted):
+            view collection = store.collections[try known(store, wanted.collection)]
+            return explain(collection, wanted)
+        case Statement.Stats(name):
+            view collection = store.collections[try known(store, name)]
+            return Result.Ok(output.stats_text(name, collection))
+        case Statement.Collections:
+            if store.collections.is_empty():
+                return Result.Ok("no collections\n")
+            mut lines = ""
+            for name in sorted(store.collections.keys()):
+                lines += f"{name} points={store.collections[name].points.live()}\n"
+            return Result.Ok(lines)
+        case _:
+            return Result.Err(Fault.Syntax)
+
+
+def known(store: Store, name: str) -> Result[str, Fault]:
+    """The name of a collection that is there."""
+    if name not in store.collections:
+        return Result.Err(Fault.NoCollection)
+    return Result.Ok(name.clone())
+
+
+# Changes.
+
+
+def commit(store: mut Store, name: str, change: own Change) -> Result[str, Fault]:
+    try store.commit(Operation(collection=name.clone(), change=change))
+    return Result.Ok("ok\n")
+
+
+def new_index(store: Store, name: str, index: NewIndex) -> Result[Change, Fault]:
+    view collection = store.collections[try known(store, name)]
+    match index:
+        case NewIndex.Field(field):
+            return Result.Ok(Change.IndexField(try collection.schema.find(field)))
+        case NewIndex.Hnsw(links, width, seed):
+            options = try operations.hnsw_options(links, width, seed)
+            return Result.Ok(Change.IndexHnsw(options))
+        case NewIndex.Ivf(lists, rounds):
+            return Result.Ok(Change.IndexIvf(try operations.ivf_options(lists, rounds)))
+        case NewIndex.Quantized:
+            return Result.Ok(Change.IndexQuantized)
+
+
+def old_index(store: Store, name: str, index: OldIndex) -> Result[IndexKind, Fault]:
+    view collection = store.collections[try known(store, name)]
+    match index:
+        case OldIndex.Field(field):
+            return Result.Ok(IndexKind.Field(try collection.schema.find(field)))
+        case OldIndex.Hnsw:
+            return Result.Ok(IndexKind.Hnsw)
+        case OldIndex.Ivf:
+            return Result.Ok(IndexKind.Ivf)
+        case OldIndex.Quantized:
+            return Result.Ok(IndexKind.Quantized)
+
+
+def put(
+    store: mut Store,
+    name: str,
+    written: list[NewPoint],
+    replaces: bool,
+) -> Result[str, Fault]:
+    """`insert` and `upsert`."""
+    view collection = store.collections[try known(store, name)]
+    mut ids: set[int64] = {}
+    mut points: list[Point] = []
+    mut updated = 0
+    for item in written:
+        if item.id in ids:
+            return Result.Err(Fault.DuplicateId)
+        ids.add(item.id)
+        if item.id in collection.points.places:
+            if not replaces:
+                return Result.Err(Fault.DuplicateId)
+            updated += 1
+        points.append(try binder.bind_point(collection.schema, item))
+    inserted = len(points) - updated
+    _ = try commit(store, name, Change.Put(points))
+    if replaces:
+        return Result.Ok(f"inserted={inserted} updated={updated}\n")
+    return Result.Ok(f"inserted={inserted}\n")
+
+
+def update(
+    store: mut Store,
+    name: str,
+    written: list[NamedValue],
+    condition: Condition | None,
+) -> Result[str, Fault]:
+    ids = try matching_ids(store, name, condition)
+    assignments = try binder.bind_assignments(store.collections[name].schema, written)
+    count = len(ids)
+    if count > 0:
+        _ = try commit(store, name, Change.Set(assignments, ids))
+    return Result.Ok(f"updated={count}\n")
+
+
+def matching_ids(
+    store: Store,
+    name: str,
+    condition: Condition | None,
+) -> Result[list[int64], Fault]:
+    """The ids of the points that pass a filter, in ascending order."""
+    view collection = store.collections[try known(store, name)]
+    filter = try binder.bind_filter(collection.schema, condition)
+    view points = collection.points
+    mut ids: list[int64] = []
+    for slot in range(points.slots()):
+        if filters.passes(filter, points, slot):
+            ids.append(points.ids[slot])
+    ids.sort()
+    return Result.Ok(ids)
+
+
+# Searches.
+
+
+def explain(collection: Collection, wanted: Search) -> Result[str, Fault]:
+    try binder.check_ranges(wanted)
+    filter = try binder.bind_filter(collection.schema, wanted.condition)
+    _ = try binder.bind_selection(collection.schema, wanted.selection)
+    for target in wanted.targets:
+        _ = try target_vector(collection, target)
+    plan = try planner.make_plan(collection, filter, wanted.limit, wanted.method)
+    return Result.Ok(output.plan_text(collection, plan))
+
+
+def run_search(collection: Collection, wanted: Search) -> Result[str, Fault]:
+    try binder.check_ranges(wanted)
+    filter = try binder.bind_filter(collection.schema, wanted.condition)
+    fields = try binder.bind_selection(collection.schema, wanted.selection)
+    mut vectors: list[list[int32]] = []
+    for target in wanted.targets:
+        vectors.append(try target_vector(collection, target))
+    plan = try planner.make_plan(collection, filter, wanted.limit, wanted.method)
+    settings = Settings(
+        limit=wanted.limit,
+        width=wanted.width,
+        probe=wanted.probe,
+        oversample=wanted.oversample,
+    )
+    mut printed: list[str] = []
+    for i, vector in enumerate(vectors):
+        if len(vectors) > 1:
+            printed.append(f"query {i}\n")
+        found = search.run(collection, plan.method, vector, filter, settings)
+        printed.append(output.found_text(collection, found, fields))
+    return Result.Ok("".join(printed))
+
+
+def target_vector(collection: Collection, target: Target) -> Result[list[int32], Fault]:
+    """The stored form of what a search looks for."""
+    match target:
+        case Target.Vector(numbers):
+            return binder.bind_vector(collection.schema, numbers)
+        case Target.Point(id):
+            slot = try collection.points.find(id)
+            return Result.Ok(collection.points.vectors.row(slot))

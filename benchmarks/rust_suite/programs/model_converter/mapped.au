@@ -1,0 +1,105 @@
+# Input files. Each is mapped into memory, so that a file larger than memory
+# can be read in any order. Also file operations with this program's errors.
+import crc
+import decode
+import fs
+import io
+from decode import Run
+from faults import Code
+from faults import Fault
+from faults import corrupt
+from faults import fault
+from kinds import Kind
+
+# How much of a file is copied or hashed at a time.
+public PIECE: int64 = 1048576
+
+
+public def stored[T](result: own Result[T, io.Error], name: str) -> Result[T, Fault]:
+    """A file operation's result, with an error that names the file."""
+    match own result:
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err(fault(Code.Io, name.clone()))
+
+
+public class Mapped:
+    """A file that was opened for reading, by the name the user gave it."""
+    public name: str
+    public size: int64
+    public map: fs.Mmap
+
+    public def number(self, at: int64, width: int64) -> uint64:
+        """A little-endian integer of `width` bytes that lies in the file."""
+        requires 1 <= width and width <= 8
+        mut value: uint64 = 0
+        for i in range(width):
+            value = value | (self.map.get(at + i) as uint64).wrapping_shl(
+                (8 * i) as uint64
+            )
+        return value
+
+    public def bytes(self, start: int64, end: int64) -> Result[list[uint8], Fault]:
+        """A copy of a part of the file."""
+        return stored(self.map.read_slice(start, end), self.name)
+
+    public def text(self, start: int64, end: int64) -> Result[str, Fault]:
+        """A part of the file that must be UTF-8."""
+        match own str.from_bytes(try self.bytes(start, end)):
+            case Result.Ok(text):
+                return Result.Ok(text)
+            case Result.Err(_):
+                return Result.Err(corrupt(self.name, "text is not utf-8"))
+
+    public def read_run(
+        self,
+        start: int64,
+        size: int64,
+        kind: Kind,
+        run: Run,
+        out: mut list[int64],
+    ):
+        """Adds numbers of the tensor at `start` to `out`."""
+        decode.read_run(self.map[start:start + size], kind, run, out)
+
+    public def has_bad_scale(self, start: int64, size: int64, kind: Kind) -> bool:
+        return decode.has_bad_scale(self.map[start:start + size], kind)
+
+    public def checksum(self) -> uint32:
+        """The CRC-32 of the whole file."""
+        mut state: uint32 = 0
+        mut at = 0
+        while at < self.size:
+            end = min(at + PIECE, self.size)
+            state = crc.crc32(self.map[at:end], state)
+            at = end
+        return state
+
+
+public def open_mapped(directory: str, name: str) -> Result[Mapped, Fault]:
+    """Opens a file of the working directory."""
+    map = try stored(fs.mmap_read(f"{directory}/{name}"), name)
+    return Result.Ok(Mapped(name=name.clone(), size=map.len(), map=map))
+
+
+public def read_text(directory: str, name: str) -> Result[str, Fault]:
+    """A whole text file."""
+    return stored(fs.read_to_string(f"{directory}/{name}"), name)
+
+
+public def write_text(directory: str, name: str, text: str) -> Result[None, Fault]:
+    return stored(fs.write_string(f"{directory}/{name}", text), name)
+
+
+public def exists(directory: str, name: str) -> bool:
+    return fs.exists(f"{directory}/{name}")
+
+
+public def folder_of(name: str) -> str:
+    """The part of a name up to its last `/`, or nothing."""
+    parts = name.rsplit_once("/")
+    if parts is None:
+        return ""
+    folder, _ = parts
+    return folder + "/"

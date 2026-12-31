@@ -1,0 +1,166 @@
+# Writes the answers of the model as JSON: whole ones, and the events of streams,
+# SPEC.md section 8.
+import json
+from jobs import Made
+from jobs import Reason
+from jobs import Usage
+
+DONE = "data: [DONE]\n\n"
+
+
+public class Exchange:
+    """One request to the model, as the client sees it."""
+    public number: int64
+    public is_chat: bool
+    public is_streamed: bool
+    public with_usage: bool
+    # When the server started, and the name of its model.
+    created: int64
+    model: str
+    # The answer so far, for a plain answer.
+    text: str
+
+    public def events(self, made: Made) -> list[str]:
+        """The events of a stream for one new token."""
+        mut found: list[str] = []
+        if made.is_first and self.is_chat:
+            role: dict[str, json.Value] = {
+                "content": json.Value.String(""),
+                "role": json.Value.String("assistant"),
+            }
+            found.append(self.event([chat_choice(role, json.Value.Null)], None))
+        if made.text.byte_len() > 0:
+            found.append(self.event([self.text_choice(made.text)], None))
+        match made.reason:
+            case Reason as reason:
+                end = json.Value.String(reason_name(reason))
+                if self.is_chat:
+                    found.append(self.event([chat_choice({}, end)], None))
+                else:
+                    found.append(self.event([completion_choice("", end)], None))
+                if self.with_usage:
+                    found.append(self.event([], made.usage))
+                found.append(DONE.clone())
+            case None:
+                pass
+        return found
+
+    public def add(mut self, text: str):
+        self.text += text
+
+    public def body(self, reason: Reason, usage: Usage) -> str:
+        """The whole answer."""
+        end = json.Value.String(reason_name(reason))
+        mut choice: json.Value = json.Value.Null
+        mut object = "text_completion"
+        if self.is_chat:
+            object = "chat.completion"
+            choice = message_choice(self.text, end)
+        else:
+            choice = completion_choice(self.text, end)
+        return json.dumps(self.frame([choice], object, usage))
+
+    def text_choice(self, text: str) -> json.Value:
+        if self.is_chat:
+            content: dict[str, json.Value] = {
+                "content": json.Value.String(text.clone())
+            }
+            return chat_choice(content, json.Value.Null)
+        return completion_choice(text, json.Value.Null)
+
+    def event(self, choices: own list[json.Value], usage: Usage | None) -> str:
+        object = "chat.completion.chunk" if self.is_chat else "text_completion"
+        return f"data: {json.dumps(self.frame(choices, object, usage))}\n\n"
+
+    def frame(
+        self,
+        choices: own list[json.Value],
+        object: str,
+        usage: Usage | None,
+    ) -> json.Value:
+        """What every answer has around its choices."""
+        prefix = "chatcmpl" if self.is_chat else "cmpl"
+        mut found: dict[str, json.Value] = {
+            "choices": json.Value.Array(choices),
+            "created": json.Value.Int(self.created),
+            "id": json.Value.String(f"{prefix}-{self.number}"),
+            "model": json.Value.String(self.model.clone()),
+            "object": json.Value.String(object.clone()),
+        }
+        match usage:
+            case Usage as counts:
+                found["usage"] = usage_value(counts)
+            case None:
+                pass
+        return json.Value.Object(found)
+
+
+public def new_exchange(
+    number: int64,
+    is_chat: bool,
+    is_streamed: bool,
+    with_usage: bool,
+    created: int64,
+    model: str,
+) -> Exchange:
+    return Exchange(
+        number=number,
+        is_chat=is_chat,
+        is_streamed=is_streamed,
+        with_usage=with_usage,
+        created=created,
+        model=model.clone(),
+        text="",
+    )
+
+
+def reason_name(reason: Reason) -> str:
+    return match reason:
+        case Reason.Stop: "stop"
+        case Reason.Length: "length"
+
+
+def chat_choice(delta: own dict[str, json.Value], end: own json.Value) -> json.Value:
+    return json.Value.Object(
+        {
+            "delta": json.Value.Object(delta),
+            "finish_reason": end,
+            "index": json.Value.Int(0),
+        }
+    )
+
+
+def completion_choice(text: str, end: own json.Value) -> json.Value:
+    return json.Value.Object(
+        {
+            "finish_reason": end,
+            "index": json.Value.Int(0),
+            "text": json.Value.String(text.clone()),
+        }
+    )
+
+
+def message_choice(text: str, end: own json.Value) -> json.Value:
+    message: dict[str, json.Value] = {
+        "content": json.Value.String(text.clone()),
+        "role": json.Value.String("assistant"),
+    }
+    return json.Value.Object(
+        {
+            "finish_reason": end,
+            "index": json.Value.Int(0),
+            "message": json.Value.Object(message),
+        }
+    )
+
+
+def usage_value(usage: Usage) -> json.Value:
+    details: dict[str, json.Value] = {"cached_tokens": json.Value.Int(usage.cached)}
+    return json.Value.Object(
+        {
+            "completion_tokens": json.Value.Int(usage.generated),
+            "prompt_tokens": json.Value.Int(usage.prompt),
+            "prompt_tokens_details": json.Value.Object(details),
+            "total_tokens": json.Value.Int(usage.prompt + usage.generated),
+        }
+    )

@@ -1,0 +1,35 @@
+diff "left.safetensors" "right.safetensors"
+diff "left.safetensors" "right.safetensors" within 0.25
+diff "left.safetensors" "keyed.safetensors"
+diff "worse.safetensors" "better.safetensors" within 100
+stats "right.safetensors" like "a", "n" against "left.safetensors"
+stats "right.safetensors" against "left.safetensors"
+stats "left.safetensors" like "nothing"
+stats "nan.safetensors" against "nan.safetensors"
+
+# Lines of a script that break the grammar. The others still run.
+list
+list left.safetensors
+list "a" like
+list "a" like "{"
+keys "a" "b"
+diff "a"
+diff "a" "b" within -1
+diff "a" "b" within "1"
+convert "a" "b"
+convert "a" to "b" type f64
+convert "a" to "b" shard 0
+convert "a" to "b" align 3
+convert "a" to "b" align 131072
+convert "a" to "b" shard 5 shard 6
+convert "a" to "b" size 5
+make "a" layers 0 width 32 seed 1
+make "a" layers 1 width 48 seed 1
+make "a" layers 1 width 32 seed 1 type q8_0
+make "a" width 32 layers 1 seed 1
+show "a"
+list "a
+stats "a" against
+make "m.gguf" layers 1 width 32 seed 1
+list "none.safetensors" # with a comment
+list "none.bin"

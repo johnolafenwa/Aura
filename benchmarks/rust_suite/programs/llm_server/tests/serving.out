@@ -1,0 +1,586 @@
+ranks=600 bytes=6546 hash=0691ec167cfdf33c
+tensors=21 parameters=54240 bytes=219256 hash=280c46fea0ff6825
+loaded small
+error: state
+error: state
+error: state
+error: state
+error: state
+error: settings
+error: settings
+error: settings
+error: settings
+error: settings
+error: settings
+error: state
+error: usage
+engine
+running=- waiting=- used=0 cached=0 free=6
+engine
+#1 queued
+#1 data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-1","model":"small","object":"chat.completion.chunk"}
+#1 data: {"choices":[{"delta":{"content":" bea"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-1","model":"small","object":"chat.completion.chunk"}
+#2 queued
+running=1 waiting=2 used=1 cached=0 free=11
+user "a" 8
+user "b" 8
+#1 data: {"choices":[{"delta":{"content":" vé"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-1","model":"small","object":"chat.completion.chunk"}
+running=1,2 waiting=- used=4 cached=0 free=8
+user "a" 10
+user "b" 44
+#1 data: {"choices":[{"delta":{"content":" mügr"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-1","model":"small","object":"chat.completion.chunk"}
+running=1,2 waiting=- used=4 cached=0 free=8
+user "a" 12
+user "b" 44
+#1 data: {"choices":[{"delta":{"content":"vou"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-1","model":"small","object":"chat.completion.chunk"}
+#1 data: {"choices":[{"delta":{},"finish_reason":"length","index":0}],"created":0,"id":"chatcmpl-1","model":"small","object":"chat.completion.chunk"}
+#1 data: [DONE]
+#2 data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-2","model":"small","object":"chat.completion.chunk"}
+#2 data: {"choices":[{"delta":{"content":" bea"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-2","model":"small","object":"chat.completion.chunk"}
+running=2 waiting=- used=3 cached=0 free=9
+user "a" 14
+user "b" 46
+#2 data: {"choices":[{"delta":{"content":" naiw"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-2","model":"small","object":"chat.completion.chunk"}
+#2 data: {"choices":[{"delta":{},"finish_reason":"length","index":0}],"created":0,"id":"chatcmpl-2","model":"small","object":"chat.completion.chunk"}
+#2 data: [DONE]
+running=- waiting=- used=0 cached=2 free=10
+user "a" 14
+user "b" 48
+running=- waiting=- used=0 cached=2 free=10
+user "a" 14
+user "b" 48
+running=- waiting=- used=0 cached=2 free=10
+user "a" 14
+user "b" 48
+running=- waiting=- used=0 cached=2 free=10
+user "a" 14
+user "b" 48
+engine
+#1 queued
+#1 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea naiw","role":"assistant"}}],"created":0,"id":"chatcmpl-1","model":"small","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":36,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":38}}
+steps=2
+running=- waiting=- used=0 cached=2 free=10
+user "a" 40
+#2 queued
+running=2 waiting=- used=3 cached=0 free=9
+user "a" 46
+#2 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea naiw","role":"assistant"}}],"created":0,"id":"chatcmpl-2","model":"small","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":36,"prompt_tokens_details":{"cached_tokens":32},"total_tokens":38}}
+steps=1
+#3 queued
+#3 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea naiw","role":"assistant"}}],"created":0,"id":"chatcmpl-3","model":"small","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":41,"prompt_tokens_details":{"cached_tokens":32},"total_tokens":43}}
+steps=2
+running=- waiting=- used=0 cached=2 free=10
+user "a" 48
+user "b" 13
+#4 queued
+#4 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea naiw","role":"assistant"}}],"created":0,"id":"chatcmpl-4","model":"small","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":40,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":42}}
+steps=2
+running=- waiting=- used=0 cached=4 free=8
+user "a" 48
+user "b" 57
+#5 queued
+#6 queued
+#7 queued
+#5 200 {"choices":[{"finish_reason":"length","index":0,"text":"és"}],"created":0,"id":"cmpl-5","model":"small","object":"text_completion","usage":{"completion_tokens":1,"prompt_tokens":29,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":30}}
+#6 200 {"choices":[{"finish_reason":"length","index":0,"text":"és"}],"created":0,"id":"cmpl-6","model":"small","object":"text_completion","usage":{"completion_tokens":1,"prompt_tokens":32,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":33}}
+#7 200 {"choices":[{"finish_reason":"length","index":0,"text":"és"}],"created":0,"id":"cmpl-7","model":"small","object":"text_completion","usage":{"completion_tokens":1,"prompt_tokens":33,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":34}}
+steps=2
+running=- waiting=- used=0 cached=6 free=6
+user "a" 48
+user "b" 57
+user "c" 100
+#8 queued
+#9 queued
+#10 queued
+#8 200 {"choices":[{"finish_reason":"length","index":0,"text":"és"}],"created":0,"id":"cmpl-8","model":"small","object":"text_completion","usage":{"completion_tokens":1,"prompt_tokens":32,"prompt_tokens_details":{"cached_tokens":16},"total_tokens":33}}
+#9 200 {"choices":[{"finish_reason":"length","index":0,"text":"és"}],"created":0,"id":"cmpl-9","model":"small","object":"text_completion","usage":{"completion_tokens":1,"prompt_tokens":33,"prompt_tokens_details":{"cached_tokens":32},"total_tokens":34}}
+#10 200 {"choices":[{"finish_reason":"length","index":0,"text":"és"}],"created":0,"id":"cmpl-10","model":"small","object":"text_completion","usage":{"completion_tokens":1,"prompt_tokens":16,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":17}}
+steps=1
+running=- waiting=- used=0 cached=6 free=6
+user "a" 48
+user "b" 57
+user "c" 100
+user "d" 39
+engine
+#1 queued
+#2 queued
+running=1,2 waiting=- used=4 cached=0 free=8
+user "a" 40
+user "b" 44
+#1 200 {"choices":[{"finish_reason":"stop","index":0,"message":{"content":" bea naiw fegraitioneat","role":"assistant"}}],"created":0,"id":"chatcmpl-1","model":"small","object":"chat.completion","usage":{"completion_tokens":5,"prompt_tokens":36,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":41}}
+#2 200 {"choices":[{"finish_reason":"stop","index":0,"message":{"content":" bea naiw fegraitioneat","role":"assistant"}}],"created":0,"id":"chatcmpl-2","model":"small","object":"chat.completion","usage":{"completion_tokens":5,"prompt_tokens":36,"prompt_tokens_details":{"cached_tokens":32},"total_tokens":41}}
+steps=4
+running=- waiting=- used=0 cached=2 free=10
+user "a" 46
+user "b" 52
+engine
+#1 queued
+#1 200 {"choices":[{"finish_reason":"length","index":0,"text":" hügreamer"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion","usage":{"completion_tokens":1,"prompt_tokens":41,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":42}}
+steps=1
+running=- waiting=- used=0 cached=2 free=4
+user "" 43
+#2 queued
+#2 200 {"choices":[{"finish_reason":"length","index":0,"text":" moqu"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion","usage":{"completion_tokens":1,"prompt_tokens":41,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":42}}
+steps=1
+running=- waiting=- used=0 cached=4 free=2
+user "" 86
+#3 queued
+#3 200 {"choices":[{"finish_reason":"length","index":0,"text":" wuhuvoument"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion","usage":{"completion_tokens":1,"prompt_tokens":41,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":42}}
+steps=1
+running=- waiting=- used=0 cached=5 free=1
+user "" 129
+#4 queued
+#4 200 {"choices":[{"finish_reason":"length","index":0,"text":" moqu"}],"created":0,"id":"cmpl-4","model":"small","object":"text_completion","usage":{"completion_tokens":1,"prompt_tokens":41,"prompt_tokens_details":{"cached_tokens":32},"total_tokens":42}}
+steps=1
+running=- waiting=- used=0 cached=5 free=1
+user "" 140
+#5 queued
+#5 200 {"choices":[{"finish_reason":"length","index":0,"text":" hügreamer"}],"created":0,"id":"cmpl-5","model":"small","object":"text_completion","usage":{"completion_tokens":1,"prompt_tokens":41,"prompt_tokens_details":{"cached_tokens":16},"total_tokens":42}}
+steps=1
+running=- waiting=- used=0 cached=5 free=1
+user "" 167
+engine
+#1 queued
+#2 queued
+#3 queued
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"ily"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"ily"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":" trüsaition"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"ily"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#2 data: {"choices":[{"finish_reason":null,"index":0,"text":" peawü"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":" pir"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"ily"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#2 data: {"choices":[{"finish_reason":null,"index":0,"text":"ec"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":" mulopir"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+running=1,2,3 waiting=- used=6 cached=0 free=0
+user "a" 26
+user "b" 24
+user "c" 23
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"ily"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#2 data: {"choices":[{"finish_reason":null,"index":0,"text":"es"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":" hifatén"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"ily"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#2 data: {"choices":[{"finish_reason":null,"index":0,"text":"es"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":" cip"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"ily"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#2 data: {"choices":[{"finish_reason":null,"index":0,"text":"es"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":"holy"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"ily"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#2 data: {"choices":[{"finish_reason":null,"index":0,"text":"es"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":" poukuvouck"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"ily"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":" fair"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"ily"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#2 data: {"choices":[{"finish_reason":null,"index":0,"text":" peawü"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":"ec"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+running=1,2,3 waiting=- used=6 cached=0 free=0
+user "a" 38
+user "b" 36
+user "c" 35
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"ily"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":"es"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"ily"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#2 data: {"choices":[{"finish_reason":null,"index":0,"text":" wacéng"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":" mulopir"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"ily"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#2 data: {"choices":[{"finish_reason":null,"index":0,"text":" heaw"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":"eawü"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":" gréng"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":"mif"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"aigroun"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#2 data: {"choices":[{"finish_reason":null,"index":0,"text":" peawü"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":"ec"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"übeng"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":" gréng"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#2 data: {"choices":[{"finish_reason":null,"index":0,"text":" peawü"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"aigroun"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"übeng"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#2 data: {"choices":[{"finish_reason":null,"index":0,"text":" peawü"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":" gréng"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+running=1,2 waiting=3 used=6 cached=0 free=0
+user "a" 58
+user "b" 56
+user "c" 45
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"aigroun"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#2 data: {"choices":[{"finish_reason":null,"index":0,"text":" peawü"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"übeng"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":" gréng"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#2 data: {"choices":[{"finish_reason":null,"index":0,"text":" peawü"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"aigroun"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"übeng"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#2 data: {"choices":[{"finish_reason":null,"index":0,"text":" peawü"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":" gréng"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"aigroun"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#2 data: {"choices":[{"finish_reason":null,"index":0,"text":" peawü"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"übeng"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":" gréng"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#2 data: {"choices":[{"finish_reason":null,"index":0,"text":" peawü"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":null,"index":0,"text":"aigroun"}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#1 data: {"choices":[{"finish_reason":"length","index":0,"text":""}],"created":0,"id":"cmpl-1","model":"small","object":"text_completion"}
+#1 data: [DONE]
+#2 data: {"choices":[{"finish_reason":null,"index":0,"text":" peawü"}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#2 data: {"choices":[{"finish_reason":"length","index":0,"text":""}],"created":0,"id":"cmpl-2","model":"small","object":"text_completion"}
+#2 data: [DONE]
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":" quü"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":"kuvou"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+running=3 waiting=- used=2 cached=3 free=1
+user "a" 78
+user "b" 78
+user "c" 49
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":"ü"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":"oubr"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":"es"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":" mulopir"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":" tipoutr"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":"tea"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":" pou"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":" hifatén"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":" cip"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":" tipoutr"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":" kéloment"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":"ér"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":"ouv"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":null,"index":0,"text":"ong"}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#3 data: {"choices":[{"finish_reason":"length","index":0,"text":""}],"created":0,"id":"cmpl-3","model":"small","object":"text_completion"}
+#3 data: [DONE]
+steps=14
+running=- waiting=- used=0 cached=5 free=1
+user "a" 78
+user "b" 78
+user "c" 77
+#4 200 # HELP llm_requests_total Answered requests by status code.
+# TYPE llm_requests_total counter
+llm_requests_total{code="200"} 3
+# HELP llm_tokens_total Tokens by kind.
+# TYPE llm_tokens_total counter
+llm_tokens_total{kind="prompt"} 53
+llm_tokens_total{kind="cached"} 0
+llm_tokens_total{kind="generated"} 90
+# HELP llm_user_tokens_total Prompt and generated tokens by user.
+# TYPE llm_user_tokens_total counter
+llm_user_tokens_total{user="a"} 48
+llm_user_tokens_total{user="b"} 48
+llm_user_tokens_total{user="c"} 47
+# HELP llm_preemptions_total Requests stopped to make room.
+# TYPE llm_preemptions_total counter
+llm_preemptions_total 1
+# HELP llm_requests_running Requests in the batch.
+# TYPE llm_requests_running gauge
+llm_requests_running 0
+# HELP llm_requests_waiting Requests that wait.
+# TYPE llm_requests_waiting gauge
+llm_requests_waiting 0
+# HELP llm_cache_pages Pages of the key/value cache by state.
+# TYPE llm_cache_pages gauge
+llm_cache_pages{state="used"} 0
+llm_cache_pages{state="cached"} 5
+llm_cache_pages{state="free"} 1
+# HELP llm_step_tokens Tokens in a step.
+# TYPE llm_step_tokens histogram
+llm_step_tokens_bucket{le="1"} 15
+llm_step_tokens_bucket{le="2"} 30
+llm_step_tokens_bucket{le="4"} 43
+llm_step_tokens_bucket{le="8"} 43
+llm_step_tokens_bucket{le="16"} 43
+llm_step_tokens_bucket{le="32"} 46
+llm_step_tokens_bucket{le="64"} 46
+llm_step_tokens_bucket{le="128"} 46
+llm_step_tokens_bucket{le="+Inf"} 46
+llm_step_tokens_sum 170
+llm_step_tokens_count 46
+# HELP llm_first_token_seconds Time to the first token.
+# TYPE llm_first_token_seconds histogram
+llm_first_token_seconds_bucket{le="0.005"} 0
+llm_first_token_seconds_bucket{le="0.01"} 1
+llm_first_token_seconds_bucket{le="0.025"} 3
+llm_first_token_seconds_bucket{le="0.05"} 3
+llm_first_token_seconds_bucket{le="0.1"} 3
+llm_first_token_seconds_bucket{le="0.25"} 3
+llm_first_token_seconds_bucket{le="0.5"} 3
+llm_first_token_seconds_bucket{le="1"} 3
+llm_first_token_seconds_bucket{le="2.5"} 3
+llm_first_token_seconds_bucket{le="+Inf"} 3
+llm_first_token_seconds_sum 0.050
+llm_first_token_seconds_count 3
+engine
+#1 queued
+#2 queued
+#3 queued
+#4 queued
+#5 queued
+#6 queued
+running=- waiting=1,2,3,4,5,6 used=0 cached=0 free=12
+user "a" 0
+user "b" 0
+user "c" 0
+#1 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea vé mügr","role":"assistant"}}],"created":0,"id":"chatcmpl-1","model":"small","object":"chat.completion","usage":{"completion_tokens":3,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":9}}
+running=- waiting=2,3,4,5,6 used=0 cached=0 free=12
+user "a" 12
+user "b" 0
+user "c" 0
+#4 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea vé mügr","role":"assistant"}}],"created":0,"id":"chatcmpl-4","model":"small","object":"chat.completion","usage":{"completion_tokens":3,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":9}}
+running=- waiting=2,3,5,6 used=0 cached=0 free=12
+user "a" 12
+user "b" 12
+user "c" 0
+#5 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea naiw fegraition","role":"assistant"}}],"created":0,"id":"chatcmpl-5","model":"small","object":"chat.completion","usage":{"completion_tokens":3,"prompt_tokens":36,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":39}}
+running=- waiting=2,3,6 used=0 cached=2 free=10
+user "a" 12
+user "b" 12
+user "c" 42
+#2 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea vé mügr","role":"assistant"}}],"created":0,"id":"chatcmpl-2","model":"small","object":"chat.completion","usage":{"completion_tokens":3,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":9}}
+running=- waiting=3,6 used=0 cached=2 free=10
+user "a" 24
+user "b" 12
+user "c" 42
+#6 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea vé mügr","role":"assistant"}}],"created":0,"id":"chatcmpl-6","model":"small","object":"chat.completion","usage":{"completion_tokens":3,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":9}}
+running=- waiting=3 used=0 cached=2 free=10
+user "a" 24
+user "b" 24
+user "c" 42
+#3 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea vé mügr","role":"assistant"}}],"created":0,"id":"chatcmpl-3","model":"small","object":"chat.completion","usage":{"completion_tokens":3,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":9}}
+running=- waiting=- used=0 cached=2 free=10
+user "a" 36
+user "b" 24
+user "c" 42
+steps=0
+running=- waiting=- used=0 cached=2 free=10
+user "a" 36
+user "b" 24
+user "c" 42
+#7 queued
+#8 queued
+running=- waiting=7,8 used=0 cached=2 free=10
+user "a" 36
+user "b" 24
+user "c" 42
+user "d" 0
+#7 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea","role":"assistant"}}],"created":0,"id":"chatcmpl-7","model":"small","object":"chat.completion","usage":{"completion_tokens":1,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":7}}
+#8 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea","role":"assistant"}}],"created":0,"id":"chatcmpl-8","model":"small","object":"chat.completion","usage":{"completion_tokens":1,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":7}}
+steps=2
+running=- waiting=- used=0 cached=2 free=10
+user "a" 44
+user "b" 24
+user "c" 42
+user "d" 8
+engine
+#1 queued
+#2 queued
+#3 429 {"error":{"code":"user_queue_full","message":"this user has too many waiting requests","param":null,"type":"rate_limit_error"}}
+#4 queued
+#5 queued
+#6 429 {"error":{"code":"queue_full","message":"the server has too many waiting requests","param":null,"type":"rate_limit_error"}}
+#7 429 {"error":{"code":"queue_full","message":"the server has too many waiting requests","param":null,"type":"rate_limit_error"}}
+#8 queued
+#9 429 {"error":{"code":"queue_full","message":"the server has too many waiting requests","param":null,"type":"rate_limit_error"}}
+running=1 waiting=2,4,5,8 used=1 cached=0 free=5
+user "a" 8
+user "b" 0
+user "c" 0
+#1 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea vé","role":"assistant"}}],"created":0,"id":"chatcmpl-1","model":"small","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":8}}
+#4 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea vé","role":"assistant"}}],"created":0,"id":"chatcmpl-4","model":"small","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":8}}
+#8 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea vé","role":"assistant"}}],"created":0,"id":"chatcmpl-8","model":"small","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":8}}
+#2 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea vé","role":"assistant"}}],"created":0,"id":"chatcmpl-2","model":"small","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":8}}
+#5 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea vé","role":"assistant"}}],"created":0,"id":"chatcmpl-5","model":"small","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":8}}
+steps=9
+#10 200 # HELP llm_requests_total Answered requests by status code.
+# TYPE llm_requests_total counter
+llm_requests_total{code="200"} 5
+llm_requests_total{code="429"} 4
+# HELP llm_tokens_total Tokens by kind.
+# TYPE llm_tokens_total counter
+llm_tokens_total{kind="prompt"} 30
+llm_tokens_total{kind="cached"} 0
+llm_tokens_total{kind="generated"} 10
+# HELP llm_user_tokens_total Prompt and generated tokens by user.
+# TYPE llm_user_tokens_total counter
+llm_user_tokens_total{user="a"} 16
+llm_user_tokens_total{user="b"} 16
+llm_user_tokens_total{user="c"} 8
+# HELP llm_preemptions_total Requests stopped to make room.
+# TYPE llm_preemptions_total counter
+llm_preemptions_total 0
+# HELP llm_requests_running Requests in the batch.
+# TYPE llm_requests_running gauge
+llm_requests_running 0
+# HELP llm_requests_waiting Requests that wait.
+# TYPE llm_requests_waiting gauge
+llm_requests_waiting 0
+# HELP llm_cache_pages Pages of the key/value cache by state.
+# TYPE llm_cache_pages gauge
+llm_cache_pages{state="used"} 0
+llm_cache_pages{state="cached"} 0
+llm_cache_pages{state="free"} 6
+# HELP llm_step_tokens Tokens in a step.
+# TYPE llm_step_tokens histogram
+llm_step_tokens_bucket{le="1"} 5
+llm_step_tokens_bucket{le="2"} 5
+llm_step_tokens_bucket{le="4"} 5
+llm_step_tokens_bucket{le="8"} 10
+llm_step_tokens_bucket{le="16"} 10
+llm_step_tokens_bucket{le="32"} 10
+llm_step_tokens_bucket{le="64"} 10
+llm_step_tokens_bucket{le="128"} 10
+llm_step_tokens_bucket{le="+Inf"} 10
+llm_step_tokens_sum 35
+llm_step_tokens_count 10
+# HELP llm_first_token_seconds Time to the first token.
+# TYPE llm_first_token_seconds histogram
+llm_first_token_seconds_bucket{le="0.005"} 0
+llm_first_token_seconds_bucket{le="0.01"} 1
+llm_first_token_seconds_bucket{le="0.025"} 1
+llm_first_token_seconds_bucket{le="0.05"} 3
+llm_first_token_seconds_bucket{le="0.1"} 5
+llm_first_token_seconds_bucket{le="0.25"} 5
+llm_first_token_seconds_bucket{le="0.5"} 5
+llm_first_token_seconds_bucket{le="1"} 5
+llm_first_token_seconds_bucket{le="2.5"} 5
+llm_first_token_seconds_bucket{le="+Inf"} 5
+llm_first_token_seconds_sum 0.240
+llm_first_token_seconds_count 5
+engine
+#1 queued
+#2 queued
+cancelled
+error: request
+error: request
+error: usage
+error: usage
+#1 data: {"choices":[{"delta":{"content":"","role":"assistant"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-1","model":"small","object":"chat.completion.chunk"}
+#1 data: {"choices":[{"delta":{"content":" bea"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-1","model":"small","object":"chat.completion.chunk"}
+#1 data: {"choices":[{"delta":{"content":" naiw"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-1","model":"small","object":"chat.completion.chunk"}
+#1 data: {"choices":[{"delta":{"content":" fegraition"},"finish_reason":null,"index":0}],"created":0,"id":"chatcmpl-1","model":"small","object":"chat.completion.chunk"}
+running=1 waiting=- used=3 cached=0 free=5
+user "a" 42
+user "b" 0
+cancelled
+running=- waiting=- used=0 cached=2 free=6
+user "a" 42
+user "b" 0
+steps=0
+#3 queued
+#3 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea vé","role":"assistant"}}],"created":0,"id":"chatcmpl-3","model":"small","object":"chat.completion","usage":{"completion_tokens":2,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":8}}
+steps=2
+#4 200 # HELP llm_requests_total Answered requests by status code.
+# TYPE llm_requests_total counter
+llm_requests_total{code="200"} 1
+llm_requests_total{code="499"} 2
+# HELP llm_tokens_total Tokens by kind.
+# TYPE llm_tokens_total counter
+llm_tokens_total{kind="prompt"} 42
+llm_tokens_total{kind="cached"} 0
+llm_tokens_total{kind="generated"} 5
+# HELP llm_user_tokens_total Prompt and generated tokens by user.
+# TYPE llm_user_tokens_total counter
+llm_user_tokens_total{user="a"} 39
+llm_user_tokens_total{user="b"} 8
+# HELP llm_preemptions_total Requests stopped to make room.
+# TYPE llm_preemptions_total counter
+llm_preemptions_total 0
+# HELP llm_requests_running Requests in the batch.
+# TYPE llm_requests_running gauge
+llm_requests_running 0
+# HELP llm_requests_waiting Requests that wait.
+# TYPE llm_requests_waiting gauge
+llm_requests_waiting 0
+# HELP llm_cache_pages Pages of the key/value cache by state.
+# TYPE llm_cache_pages gauge
+llm_cache_pages{state="used"} 0
+llm_cache_pages{state="cached"} 2
+llm_cache_pages{state="free"} 6
+# HELP llm_step_tokens Tokens in a step.
+# TYPE llm_step_tokens histogram
+llm_step_tokens_bucket{le="1"} 3
+llm_step_tokens_bucket{le="2"} 3
+llm_step_tokens_bucket{le="4"} 4
+llm_step_tokens_bucket{le="8"} 5
+llm_step_tokens_bucket{le="16"} 7
+llm_step_tokens_bucket{le="32"} 7
+llm_step_tokens_bucket{le="64"} 7
+llm_step_tokens_bucket{le="128"} 7
+llm_step_tokens_bucket{le="+Inf"} 7
+llm_step_tokens_sum 45
+llm_step_tokens_count 7
+# HELP llm_first_token_seconds Time to the first token.
+# TYPE llm_first_token_seconds histogram
+llm_first_token_seconds_bucket{le="0.005"} 0
+llm_first_token_seconds_bucket{le="0.01"} 1
+llm_first_token_seconds_bucket{le="0.025"} 1
+llm_first_token_seconds_bucket{le="0.05"} 2
+llm_first_token_seconds_bucket{le="0.1"} 2
+llm_first_token_seconds_bucket{le="0.25"} 2
+llm_first_token_seconds_bucket{le="0.5"} 2
+llm_first_token_seconds_bucket{le="1"} 2
+llm_first_token_seconds_bucket{le="2.5"} 2
+llm_first_token_seconds_bucket{le="+Inf"} 2
+llm_first_token_seconds_sum 0.040
+llm_first_token_seconds_count 2
+engine
+#1 queued
+#2 queued
+#3 queued
+error: usage
+#1 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea","role":"assistant"}}],"created":0,"id":"chatcmpl-1","model":"small","object":"chat.completion","usage":{"completion_tokens":1,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":7}}
+#2 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea","role":"assistant"}}],"created":0,"id":"chatcmpl-2","model":"small","object":"chat.completion","usage":{"completion_tokens":1,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":7}}
+#3 200 {"choices":[{"finish_reason":"length","index":0,"message":{"content":" bea","role":"assistant"}}],"created":0,"id":"chatcmpl-3","model":"small","object":"chat.completion","usage":{"completion_tokens":1,"prompt_tokens":6,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":7}}
+running=- waiting=- used=0 cached=0 free=6
+user "" 8
+user "x\"y\\z\nq" 8
+user "ü" 8
+#4 200 # HELP llm_requests_total Answered requests by status code.
+# TYPE llm_requests_total counter
+llm_requests_total{code="200"} 3
+# HELP llm_tokens_total Tokens by kind.
+# TYPE llm_tokens_total counter
+llm_tokens_total{kind="prompt"} 18
+llm_tokens_total{kind="cached"} 0
+llm_tokens_total{kind="generated"} 3
+# HELP llm_user_tokens_total Prompt and generated tokens by user.
+# TYPE llm_user_tokens_total counter
+llm_user_tokens_total{user=""} 7
+llm_user_tokens_total{user="x\"y\\z\nq"} 7
+llm_user_tokens_total{user="ü"} 7
+# HELP llm_preemptions_total Requests stopped to make room.
+# TYPE llm_preemptions_total counter
+llm_preemptions_total 0
+# HELP llm_requests_running Requests in the batch.
+# TYPE llm_requests_running gauge
+llm_requests_running 0
+# HELP llm_requests_waiting Requests that wait.
+# TYPE llm_requests_waiting gauge
+llm_requests_waiting 0
+# HELP llm_cache_pages Pages of the key/value cache by state.
+# TYPE llm_cache_pages gauge
+llm_cache_pages{state="used"} 0
+llm_cache_pages{state="cached"} 0
+llm_cache_pages{state="free"} 6
+# HELP llm_step_tokens Tokens in a step.
+# TYPE llm_step_tokens histogram
+llm_step_tokens_bucket{le="1"} 0
+llm_step_tokens_bucket{le="2"} 0
+llm_step_tokens_bucket{le="4"} 0
+llm_step_tokens_bucket{le="8"} 1
+llm_step_tokens_bucket{le="16"} 2
+llm_step_tokens_bucket{le="32"} 2
+llm_step_tokens_bucket{le="64"} 2
+llm_step_tokens_bucket{le="128"} 2
+llm_step_tokens_bucket{le="+Inf"} 2
+llm_step_tokens_sum 18
+llm_step_tokens_count 2
+# HELP llm_first_token_seconds Time to the first token.
+# TYPE llm_first_token_seconds histogram
+llm_first_token_seconds_bucket{le="0.005"} 0
+llm_first_token_seconds_bucket{le="0.01"} 2
+llm_first_token_seconds_bucket{le="0.025"} 3
+llm_first_token_seconds_bucket{le="0.05"} 3
+llm_first_token_seconds_bucket{le="0.1"} 3
+llm_first_token_seconds_bucket{le="0.25"} 3
+llm_first_token_seconds_bucket{le="0.5"} 3
+llm_first_token_seconds_bucket{le="1"} 3
+llm_first_token_seconds_bucket{le="2.5"} 3
+llm_first_token_seconds_bucket{le="+Inf"} 3
+llm_first_token_seconds_sum 0.040
+llm_first_token_seconds_count 3
+loaded small
+error: state
+error: state

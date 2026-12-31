@@ -1,0 +1,93 @@
+# Tables read and written by position, and softmax.
+import figures
+import math
+from elementwise import fill
+from elements import larger
+from elements import logarithm
+
+
+def position(value: float32, rows: int64) -> Result[int64, str]:
+    """The row that a value names."""
+    exact = value as float64
+    if exact >= 0.0 and exact < rows.to_float():
+        row = math.floor(exact)
+        if row.to_float() == exact:
+            return Result.Ok(row)
+    where = f"outside a table of {rows} rows"
+    return Result.Err(f"position {figures.fixed(value, 4)} is {where}")
+
+
+public def gather(
+    memory: mut list[float32],
+    table: int64,
+    rows: int64,
+    width: int64,
+    positions: int64,
+    count: int64,
+    to: int64,
+) -> Result[None, str]:
+    """Copies the row that each position names."""
+    for i in range(count):
+        row = try position(memory[positions + i], rows)
+        for j in range(width):
+            value = memory[table + row * width + j]
+            memory[to + i * width + j] = value
+    return Result.Ok(None)
+
+
+public def scatter(
+    memory: mut list[float32],
+    positions: int64,
+    count: int64,
+    values: int64,
+    rows: int64,
+    width: int64,
+    to: int64,
+) -> Result[None, str]:
+    """Adds each row of values to the row that its position names."""
+    fill(memory, to, rows * width, 0.0)
+    for i in range(count):
+        row = try position(memory[positions + i], rows)
+        for j in range(width):
+            part = memory[values + i * width + j]
+            memory[to + row * width + j] += part
+    return Result.Ok(None)
+
+
+def largest(memory: list[float32], start: int64, count: int64) -> float32:
+    mut most = memory[start]
+    for i in range(start + 1, start + count):
+        most = larger(memory[i], most)
+    return most
+
+
+public def softmax(
+    memory: mut list[float32],
+    x: int64,
+    to: int64,
+    count: int64,
+    width: int64,
+    is_log: bool,
+):
+    """The softmax or its logarithm of each row of `width` elements."""
+    requires width >= 1
+    for row in range(count // width):
+        start = x + row * width
+        target = to + row * width
+        most = largest(memory, start, width)
+        mut total: float32 = 0.0
+        for i in range(width):
+            shifted = memory[start + i] - most
+            power = math.exp(shifted as float64) as float32
+            total += power
+            if is_log:
+                memory[target + i] = shifted
+            else:
+                memory[target + i] = power
+        if is_log:
+            rest = logarithm(total as float64) as float32
+            for i in range(target, target + width):
+                memory[i] -= rest
+        else:
+            for i in range(target, target + width):
+                memory[i] /= total

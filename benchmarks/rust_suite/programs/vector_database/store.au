@@ -1,0 +1,181 @@
+# A store on disk: its collections in memory, the log and the snapshot,
+# SPEC.md section 9.
+import fs
+import journal
+import operations
+import snapshot
+from binary import Cursor
+from collection import Collection
+from collection import new_collection
+from faults import Fault
+from journal import Log
+from operations import Change
+from operations import Operation
+
+
+public class Opened:
+    """What the opening of a store found in the log."""
+    public records: int64
+    public dropped: int64
+
+
+public class Store:
+    directory: str
+    epoch: int64
+    public collections: dict[str, Collection]
+    log: Log
+
+    # Changes.
+
+    def check(self, operation: Operation) -> Result[None, Fault]:
+        """Whether an operation can be done."""
+        name = operation.collection.clone()
+        match operation.change:
+            case Change.Create(_):
+                if name in self.collections:
+                    return Result.Err(Fault.Exists)
+                return Result.Ok(None)
+            case Change.Drop:
+                if name not in self.collections:
+                    return Result.Err(Fault.NoCollection)
+                return Result.Ok(None)
+            case _:
+                match self.collections.lookup(name):
+                    case Lookup.Found(collection):
+                        return collection.check(operation.change)
+                    case Lookup.Missing:
+                        return Result.Err(Fault.NoCollection)
+
+    public def commit(mut self, operation: Operation) -> Result[None, Fault]:
+        """Logs a change and makes it. After an error nothing has changed."""
+        try self.check(operation)
+        try self.log.append(operations.encode(operation))
+        apply(self.collections, operation)
+        return Result.Ok(None)
+
+    # Snapshots.
+
+    public def checkpoint(mut self) -> Result[int64, Fault]:
+        """Writes everything to a new snapshot, starts an empty log and gives
+        the size of the snapshot."""
+        for name in self.collections.keys():
+            view mut collection = self.collections[name]
+            if collection.dead() * 4 > collection.points.slots():
+                collection.compact()
+        data = snapshot.encode(self.epoch + 1, self.collections)
+        temporary = temporary_path(self.directory)
+        with file = try journal.stored(fs.create(temporary)):
+            try journal.stored(file.write_bytes(data))
+            try journal.stored(file.sync())
+        try journal.stored(fs.rename(temporary, snapshot_path(self.directory)))
+        self.epoch += 1
+        self.log.close()
+        self.log = try journal.new_log(log_path(self.directory), self.epoch)
+        return Result.Ok(len(data))
+
+    public def close(mut self):
+        self.log.close()
+
+
+def apply(collections: mut dict[str, Collection], operation: Operation):
+    """Makes a change that can be made."""
+    match operation.change:
+        case Change.Create(schema):
+            collections[operation.collection.clone()] = new_collection(schema.copied())
+        case Change.Drop:
+            _ = collections.remove(operation.collection)
+        case _:
+            match mut collections.lookup(operation.collection):
+                case Lookup.Found(collection):
+                    collection.apply(operation.change)
+                case Lookup.Missing:
+                    pass
+
+
+# Files.
+
+
+def temporary_path(directory: str) -> str:
+    return f"{directory}/snapshot.tmp"
+
+
+public def snapshot_path(directory: str) -> str:
+    return f"{directory}/snapshot.vdb"
+
+
+public def log_path(directory: str) -> str:
+    return f"{directory}/wal.log"
+
+
+# Opening.
+
+
+public class Reopened:
+    public store: Store
+    public opened: Opened
+
+
+public def open_store(directory: str) -> Result[Reopened, Fault]:
+    """Reads the snapshot and then the log."""
+    temporary = temporary_path(directory)
+    if fs.exists(temporary):
+        try journal.stored(fs.remove_file(temporary))
+    mut epoch = 0
+    mut collections: dict[str, Collection] = {}
+    path = snapshot_path(directory)
+    if fs.exists(path):
+        found = try snapshot.decode(try journal.stored(fs.read_bytes(path)))
+        epoch = found.epoch
+        collections = found.collections
+    recovered = try journal.read_log(log_path(directory))
+    if recovered is None or recovered.epoch < epoch:
+        # The snapshot has everything that an older log could add.
+        fresh = try journal.new_log(log_path(directory), epoch)
+        store = Store(
+            directory=directory.clone(),
+            epoch=epoch,
+            collections=collections,
+            log=fresh,
+        )
+        return Result.Ok(Reopened(store=store, opened=Opened(records=0, dropped=0)))
+    if recovered.epoch > epoch:
+        return Result.Err(Fault.Corrupt)
+    if recovered.dropped > 0:
+        try journal.stored(fs.truncate(log_path(directory), recovered.size))
+    mut store = Store(
+        directory=directory.clone(),
+        epoch=epoch,
+        collections=collections,
+        log=try journal.open_log(log_path(directory)),
+    )
+    for body in recovered.bodies:
+        try replay(store, body)
+    opened = Opened(records=len(recovered.bodies), dropped=recovered.dropped)
+    return Result.Ok(Reopened(store=store, opened=opened))
+
+
+def replay(store: mut Store, body: list[uint8]) -> Result[None, Fault]:
+    """Does what a record says. One that cannot be done is `Corrupt`."""
+    operation = try read_operation(store, body)
+    if store.check(operation).is_err():
+        return Result.Err(Fault.Corrupt)
+    apply(store.collections, operation)
+    return Result.Ok(None)
+
+
+def read_operation(store: Store, body: list[uint8]) -> Result[Operation, Fault]:
+    """The operation in a record. The points in it need the schema of their
+    collection."""
+    mut cursor = Cursor(data=body.copy(), at=0)
+    header = try operations.read_header(cursor)
+    match store.collections.lookup(header.collection):
+        case Lookup.Found(collection):
+            change = try operations.read_change(cursor, header.code, collection.schema)
+            return Result.Ok(
+                Operation(collection=header.collection.clone(), change=change)
+            )
+        case Lookup.Missing:
+            change = try operations.read_change(cursor, header.code, None)
+            return Result.Ok(
+                Operation(collection=header.collection.clone(), change=change)
+            )

@@ -1,0 +1,33 @@
+# The CRC-32 of files: reflected polynomial EDB88320, initial value and final
+# XOR all ones.
+
+
+def crc_table() -> list[uint32]:
+    ensures len(result) == 256
+    mut table: list[uint32] = []
+    for byte in range(256):
+        invariant len(table) == byte
+        mut value = byte as uint32
+        for _ in range(8):
+            if value & 1 == 1:
+                value = (value >> 1) ^ 0xEDB88320
+            else:
+                value = value >> 1
+        table.append(value)
+    return table
+
+
+CRC_TABLE: list[uint32] = crc_table()
+
+
+public def crc32(data: Span[uint8], seed: uint32) -> uint32:
+    """The CRC-32 of `data`, continued from `seed`, which is 0 at the start."""
+    mut state = seed ^ 0xFFFFFFFF
+    for byte in data:
+        state = (state >> 8) ^ CRC_TABLE[((state ^ (byte as uint32)) & 0xFF) as int64]
+    return state ^ 0xFFFFFFFF
+
+
+public def crc_text(value: uint32) -> str:
+    """Eight hexadecimal digits."""
+    return f"{value:08x}"

@@ -1,0 +1,84 @@
+# The memory plan of small graphs, worked out by hand in the comments.
+program
+dim a = 2, b = 3, c = 20, d = 40, e = 5, f = 120, g = 24;
+fn chain(x: [c]) -> [c] { return tanh(exp(-x)); }
+fn keeps(x: [c], y: [d]) -> [d] {
+    let p = expand(sum(x), [d]) * y;
+    let q = expand(sum(y), [c]) + x;
+    return p * sum(q) + max_over(p);
+}
+fn views(x: [a, b, c]) -> [f] {
+    let y = reshape(x, [f]);
+    let z = reshape(y * y, [d, b]);
+    let w = reshape(-z, [e, g]) + 1;
+    return y * 2 + reshape(w, [f]);
+}
+fn gaps(x: [c], y: [d], z: [f]) -> [] {
+    let big = expand(x[c = 0], [f]);
+    let small = expand(y[d = 0], [c]);
+    let middle = expand(z[f = 0], [d]);
+    let s1 = sum(big);
+    let s2 = sum(middle);
+    let s3 = sum(small);
+    return s1 + s2 + s3 + sum(expand(s1, [c])) + sum(expand(s2, [d])) + sum(expand(s3, [f]));
+}
+fn unused(x: [c], y: [c]) -> [] {
+    let gone = exp(expand(x[c = 1], [d]));
+    let also = y + y;
+    return sum(exp(expand(x[c = 2], [d])));
+}
+fn same(x: [c]) -> [c] { return x; }
+fn view(x: [d]) -> [d] { return reshape(reshape(x, [d]), [d]); }
+fn layer(x: [c, b], w: [b, a], v: [c, a]) -> [] { return sum(square(tanh(x @ w) - v)); }
+end
+# Each step overwrites the one before: one place of 32 after the input.
+lower chain
+plan
+lower keeps
+plan
+fill x 1 -1 1
+fill y 2 -1 1
+run
+optimize
+plan
+run
+lower views
+plan
+fill x 1 -1 1
+run
+optimize
+plan
+run
+# Free blocks of several sizes: the smallest that fits is taken and cut.
+lower gaps
+plan
+fill x 1 -1 1
+fill y 2 -1 1
+fill z 3 -1 1
+run
+optimize
+plan
+run
+lower unused
+plan
+fill x 1 -1 1
+run
+lower same
+plan
+lower view
+plan
+optimize
+plan
+lower layer
+differentiate w x
+plan
+fill x 1 -1 1
+fill w 2 -1 1
+fill v 3 -1 1
+run
+optimize
+graph
+plan
+run
+train 12 0.01
+show w

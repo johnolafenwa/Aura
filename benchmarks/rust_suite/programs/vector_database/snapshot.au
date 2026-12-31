@@ -1,0 +1,247 @@
+# The file with a whole store, SPEC.md section 9.
+import binary
+import columns
+import ivf
+import operations
+import quantizer
+import schema
+import vectors
+from binary import Cursor
+from collection import Collection
+from collection import new_collection
+from faults import Fault
+from generator import Generator
+from generator import MODULUS
+from hnsw import Hnsw
+from ivf import Ivf
+from points import Points
+from schema import Schema
+from vectors import Vectors
+
+OPENING: str = "VDBSNAP1"
+CLOSING: str = "VDBDONE1"
+
+
+public class Snapshot:
+    public epoch: int64
+    public collections: dict[str, Collection]
+
+
+# Writing.
+
+
+public def encode(epoch: int64, collections: dict[str, Collection]) -> list[uint8]:
+    """The bytes of the file."""
+    mut data = OPENING.to_bytes()
+    binary.append_u32(data, epoch)
+    binary.append_u32(data, len(collections))
+    for name in sorted(collections.keys()):
+        body = encode_collection(name, collections[name])
+        binary.append_u32(data, len(body))
+        binary.append_u32(data, binary.crc32(body, 0) as int64)
+        data.extend(body)
+    data.extend(CLOSING.to_bytes())
+    return data
+
+
+def encode_collection(name: str, collection: Collection) -> list[uint8]:
+    """The body of a section."""
+    mut data: list[uint8] = []
+    binary.append_string(data, name)
+    schema.append_schema(data, collection.schema)
+    write_points(data, collection.points)
+    for index in collection.indexes:
+        data.append(1 if index is not None else 0)
+    view codes = collection.quantizer
+    if codes is None:
+        data.append(0)
+    else:
+        data.append(1)
+        binary.append_u32(data, codes.scale)
+    view lists = collection.ivf
+    if lists is None:
+        data.append(0)
+    else:
+        data.append(1)
+        write_ivf(data, lists)
+    view graph = collection.hnsw
+    if graph is None:
+        data.append(0)
+    else:
+        data.append(1)
+        write_hnsw(data, graph, collection.points.slots())
+    return data
+
+
+def append_number(data: mut list[uint8], number: int64):
+    binary.append_varint(data, binary.bits_of(number))
+
+
+def write_points(data: mut list[uint8], points: Points):
+    append_number(data, points.slots())
+    binary.append_bits(data, points.is_live)
+    mut before = 0
+    for id in points.ids:
+        binary.append_varint(data, binary.zigzag(id - before))
+        before = id
+    vectors.append_vector(data, points.vectors.data)
+    for column in points.columns:
+        columns.write_column(data, column)
+
+
+def write_ivf(data: mut list[uint8], index: Ivf):
+    append_number(data, index.options.lists)
+    append_number(data, index.options.rounds)
+    append_number(data, len(index.lists))
+    vectors.append_vector(data, index.centers.data)
+    for slots in index.lists:
+        operations.append_ascending(data, slots)
+
+
+def write_hnsw(data: mut list[uint8], graph: Hnsw, slots: int64):
+    append_number(data, graph.options.links)
+    append_number(data, graph.options.width)
+    append_number(data, graph.options.seed)
+    append_number(data, graph.generator.state)
+    append_number(data, graph.entry + 1)
+    append_number(data, graph.top)
+    for layers in graph.layers:
+        append_number(data, len(layers))
+        for links in layers:
+            append_number(data, len(links))
+            for link in links:
+                append_number(data, link)
+    # The last slots, if they are not nodes.
+    for _ in range(slots - len(graph.layers)):
+        data.append(0)
+
+
+# Reading.
+
+
+public def decode(data: own list[uint8]) -> Result[Snapshot, Fault]:
+    """The store in a file. Anything that does not fit is `Corrupt`."""
+    mut cursor = Cursor(data=data, at=0)
+    if try cursor.take(8) != OPENING.to_bytes():
+        return Result.Err(Fault.Corrupt)
+    epoch = try cursor.u32()
+    count = try cursor.u32()
+    mut collections: dict[str, Collection] = {}
+    for _ in range(count):
+        size = try cursor.u32()
+        checksum = try cursor.u32()
+        body = try cursor.take(size)
+        if (binary.crc32(body, 0) as int64) != checksum:
+            return Result.Err(Fault.Corrupt)
+        mut section = Cursor(data=body, at=0)
+        name = try section.string()
+        if name in collections:
+            return Result.Err(Fault.Corrupt)
+        collections[name] = try decode_collection(section)
+    if try cursor.take(8) != CLOSING.to_bytes() or cursor.left() != 0:
+        return Result.Err(Fault.Corrupt)
+    return Result.Ok(Snapshot(epoch=epoch, collections=collections))
+
+
+def decode_collection(cursor: mut Cursor) -> Result[Collection, Fault]:
+    """The rest of a section, after the name."""
+    mut found = new_collection(try schema.read_schema(cursor))
+    try read_points(cursor, found.schema, found.points)
+    for field in range(len(found.schema.fields)):
+        if try cursor.flag():
+            index = found.built_index(field)
+            found.indexes[field] = index
+    if try cursor.flag():
+        scale = try cursor.u32()
+        if scale < 1:
+            return Result.Err(Fault.Corrupt)
+        found.quantizer = quantizer.quantizer_with(scale, found.points)
+    if try cursor.flag():
+        found.ivf = try read_ivf(cursor, found.points)
+    if try cursor.flag():
+        found.hnsw = try read_hnsw(cursor, found.points.slots())
+    if cursor.left() != 0:
+        return Result.Err(Fault.Corrupt)
+    return Result.Ok(found)
+
+
+def read_points(
+    cursor: mut Cursor,
+    known: Schema,
+    points: mut Points,
+) -> Result[None, Fault]:
+    """Fills the points of a new collection."""
+    count = try cursor.size()
+    points.is_live = try cursor.bits(count)
+    mut before = 0
+    for slot in range(count):
+        step = try cursor.zigzag()
+        # An id is never negative, so a good step does not overflow.
+        id = before.wrapping_add(step)
+        if id < 0:
+            return Result.Err(Fault.Corrupt)
+        points.ids.append(id)
+        if points.is_live[slot]:
+            if id in points.places:
+                return Result.Err(Fault.Corrupt)
+            points.places[id] = slot
+        before = id
+    points.vectors.data = try vectors.read_vector(cursor, count * known.dim)
+    for i in range(len(known.fields)):
+        column = try columns.read_column(cursor, known.fields[i].type, count)
+        points.columns[i] = column
+    return Result.Ok(None)
+
+
+def read_ivf(cursor: mut Cursor, points: Points) -> Result[Ivf, Fault]:
+    options = try operations.read_ivf_options(cursor)
+    count = try cursor.size()
+    dim = points.vectors.dim
+    data = try vectors.read_vector(cursor, count * dim)
+    centers = Vectors(dim=dim, metric=points.vectors.metric, data=data)
+    mut lists: list[list[int64]] = []
+    for _ in range(count):
+        slots = try operations.read_ascending(cursor)
+        if not slots.is_empty() and slots[len(slots) - 1] >= points.slots():
+            return Result.Err(Fault.Corrupt)
+        lists.append(slots)
+    return Result.Ok(Ivf(options=options, centers=centers, lists=lists))
+
+
+def read_hnsw(cursor: mut Cursor, slots: int64) -> Result[Hnsw, Fault]:
+    options = try operations.read_hnsw_options(cursor)
+    state = try cursor.count()
+    entry = (try cursor.count()) - 1
+    top = try cursor.count()
+    if state >= MODULUS or entry >= slots:
+        return Result.Err(Fault.Corrupt)
+    mut layers: list[list[list[int64]]] = []
+    for _ in range(slots):
+        layers.append(try read_layers(cursor, slots))
+    if entry >= 0 and len(layers[entry]) != top + 1:
+        return Result.Err(Fault.Corrupt)
+    return Result.Ok(
+        Hnsw(
+            options=options,
+            generator=Generator(state=state),
+            entry=entry,
+            top=top,
+            layers=layers,
+        )
+    )
+
+
+def read_layers(cursor: mut Cursor, slots: int64) -> Result[list[list[int64]], Fault]:
+    """The links of one slot."""
+    count = try cursor.size()
+    mut layers: list[list[int64]] = []
+    for _ in range(count):
+        size = try cursor.size()
+        mut links: list[int64] = []
+        for _i in range(size):
+            link = try cursor.count()
+            if link >= slots:
+                return Result.Err(Fault.Corrupt)
+            links.append(link)
+        layers.append(links)
+    return Result.Ok(layers)

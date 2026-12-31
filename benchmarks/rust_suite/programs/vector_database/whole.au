@@ -1,0 +1,38 @@
+# Integer arithmetic that every version rounds in the same way, and the text of
+# numbers with a fixed point. SPEC.md section 3.
+
+# No number that is printed with a fixed point is larger.
+public WIDEST: int64 = 4000000000000000000
+
+
+public def rounded_quotient(value: int64, divisor: int64) -> int64:
+    """`value / divisor` as the nearest integer, halves away from zero."""
+    requires divisor > 0
+    ensures value < 0 or (0 <= result and result <= value)
+    ensures value > 0 or (value <= result and result <= 0)
+    if value >= 0:
+        return (value + divisor // 2) // divisor
+    return -((divisor // 2 - value) // divisor)
+
+
+public def clamped(value: int64, low: int64, high: int64) -> int64:
+    """`value`, cut to the range from `low` to `high`."""
+    requires low <= high
+    ensures low <= result and result <= high
+    if value < low:
+        return low
+    if value > high:
+        return high
+    return value
+
+
+public def fixed_text(value: int64, places: int64) -> str:
+    """A count of thousandths or millionths as a decimal number."""
+    requires places == 3 or places == 6
+    requires -WIDEST <= value and value <= WIDEST
+    unit = 1000 if places == 3 else 1000000
+    size = abs(value)
+    fraction = (size % unit).to_string()
+    zeros = "000000"[0:max(places - len(fraction), 0)]
+    sign = "-" if value < 0 else ""
+    return f"{sign}{size // unit}.{zeros}{fraction}"

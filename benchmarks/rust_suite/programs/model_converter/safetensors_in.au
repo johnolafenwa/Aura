@@ -1,0 +1,143 @@
+# Reads safetensors files, SPEC.md section 4: a length, a JSON header and the
+# numbers of the tensors without gaps.
+import json_text
+from faults import Fault
+from faults import corrupt
+from faults import unsupported
+from json_text import Form
+from json_text import Json
+from kinds import element_count
+from kinds import from_safetensors
+from kinds import size_of
+from mapped import Mapped
+from model import Tensor
+from values import Entry
+from values import text_value
+
+public LARGEST_HEADER: int64 = 100000000
+
+
+public class Contents:
+    """What the header of one file says."""
+    public tensors: list[Tensor]
+    public entries: list[Entry]
+
+
+public def read_contents(file: Mapped, place: int64) -> Result[Contents, Fault]:
+    """Checks the header and gives the tensors in the order of their bytes.
+    `place` is the file's place in its model."""
+    if file.size < 8:
+        return Result.Err(corrupt(file.name, "ends too early"))
+    length = file.number(0, 8)
+    if length > (LARGEST_HEADER as uint64):
+        return Result.Err(corrupt(file.name, "header is too large"))
+    start = 8 + length as int64
+    if start > file.size:
+        return Result.Err(corrupt(file.name, "ends too early"))
+    text = try file.text(8, start)
+    if not text.starts_with("{"):
+        return Result.Err(corrupt(file.name, "bad header"))
+    header = json_text.parse(text)
+    if header is None:
+        return Result.Err(corrupt(file.name, "bad header"))
+    mut contents = Contents(tensors=[], entries=[])
+    for i in range(len(header.items)):
+        name = header.names[i].clone()
+        if name == "__metadata__":
+            contents.entries = try read_metadata(file, header.items[i])
+        else:
+            tensor = try read_entry(file, place, name, header.items[i], start)
+            contents.tensors.append(tensor)
+    try check_places(file, contents.tensors, start)
+    return Result.Ok(contents)
+
+
+def read_metadata(file: Mapped, value: Json) -> Result[list[Entry], Fault]:
+    """The texts under `__metadata__`, by the bytes of their names."""
+    if value.form != Form.Members:
+        return Result.Err(corrupt(file.name, "bad metadata"))
+    mut found: list[Entry] = []
+    for name in sorted(value.names):
+        at = value.find(name)
+        if at is None:
+            continue
+        text = value.items[at].as_text()
+        if text is None:
+            return Result.Err(corrupt(file.name, "bad metadata"))
+        found.append(Entry(key=name.clone(), value=text_value(text)))
+    return Result.Ok(found)
+
+
+def whole_items(value: Json) -> list[int64] | None:
+    """A list of integers."""
+    if value.form != Form.Items:
+        return None
+    mut found: list[int64] = []
+    for item in value.items:
+        number = item.as_whole()
+        if number is None:
+            return None
+        found.append(number)
+    return found
+
+
+def read_entry(
+    file: Mapped,
+    place: int64,
+    name: str,
+    value: Json,
+    start: int64,
+) -> Result[Tensor, Fault]:
+    """One tensor of the header. The data begins at `start`."""
+    type_at = value.find("dtype")
+    shape_at = value.find("shape")
+    offsets_at = value.find("data_offsets")
+    if type_at is None or shape_at is None or offsets_at is None:
+        return Result.Err(corrupt(file.name, f"bad entry {name}"))
+    dtype = value.items[type_at].as_text()
+    shape = whole_items(value.items[shape_at])
+    offsets = whole_items(value.items[offsets_at])
+    if dtype is None or shape is None or offsets is None or len(offsets) != 2:
+        return Result.Err(corrupt(file.name, f"bad entry {name}"))
+    kind = from_safetensors(dtype)
+    if kind is None:
+        return Result.Err(unsupported(file.name, f"type {dtype} of {name}"))
+    count = element_count(shape)
+    if count is None:
+        return Result.Err(corrupt(file.name, f"bad shape of {name}"))
+    size = size_of(kind, count)
+    # The first test keeps the subtraction in range.
+    if offsets[0] < 0 or offsets[1] < offsets[0] or offsets[1] - offsets[0] != size:
+        return Result.Err(corrupt(file.name, f"bad offset of {name}"))
+    if offsets[0] > file.size:
+        return Result.Err(corrupt(file.name, "ends too early"))
+    return Result.Ok(
+        Tensor(
+            name=name.clone(),
+            kind=kind,
+            shape=shape,
+            file=place,
+            start=start + offsets[0],
+            size=size,
+        )
+    )
+
+
+def check_places(
+    file: Mapped,
+    tensors: mut list[Tensor],
+    start: int64,
+) -> Result[None, Fault]:
+    """Puts the tensors in the order of their bytes, which must cover the rest
+    of the file."""
+    tensors.sort(key=lambda tensor: (tensor.start, tensor.size))
+    mut end = start
+    for tensor in tensors:
+        if tensor.start != end:
+            return Result.Err(corrupt(file.name, f"bad offset of {tensor.name}"))
+        end = tensor.start + tensor.size
+    if end > file.size:
+        return Result.Err(corrupt(file.name, "ends too early"))
+    if end < file.size:
+        return Result.Err(corrupt(file.name, "has bytes after the data"))
+    return Result.Ok(None)

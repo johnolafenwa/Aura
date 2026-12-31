@@ -1,0 +1,211 @@
+# Copies, sums and maxima along the axes of a tensor. All of them walk over
+# the same positions of two tensors whose steps may differ.
+import math
+import shapes
+from elementwise import fill
+from elements import larger
+
+
+enum Action:
+    """What to do with each element of the source and the target."""
+    Copy
+    Add
+    Larger
+
+
+class Walk:
+    """Goes over all positions of all axes but the last."""
+    sizes: list[int64]
+    from_steps: list[int64]
+    to_steps: list[int64]
+    # The present position, and where it is in both tensors.
+    position: list[int64]
+    source: int64
+    target: int64
+
+    def advance(mut self) -> bool:
+        """Goes to the next position. False after the last one."""
+        mut axis = len(self.sizes) - 1
+        while axis > 0:
+            decreases axis
+            axis -= 1
+            self.position[axis] += 1
+            self.source += self.from_steps[axis]
+            self.target += self.to_steps[axis]
+            if self.position[axis] < self.sizes[axis]:
+                return true
+            self.source -= self.sizes[axis] * self.from_steps[axis]
+            self.target -= self.sizes[axis] * self.to_steps[axis]
+            self.position[axis] = 0
+        return false
+
+
+def line(
+    memory: mut list[float32],
+    action: Action,
+    count: int64,
+    source: int64,
+    from_step: int64,
+    target: int64,
+    to_step: int64,
+):
+    """The work along the last axis."""
+    match action:
+        case Action.Copy:
+            for i in range(count):
+                value = memory[source + i * from_step]
+                memory[target + i * to_step] = value
+        case Action.Add:
+            for i in range(count):
+                part = memory[source + i * from_step]
+                memory[target + i * to_step] += part
+        case Action.Larger:
+            for i in range(count):
+                to = target + i * to_step
+                value = larger(memory[source + i * from_step], memory[to])
+                memory[to] = value
+
+
+def walk(
+    memory: mut list[float32],
+    action: Action,
+    sizes: list[int64],
+    source: int64,
+    from_steps: list[int64],
+    target: int64,
+    to_steps: list[int64],
+):
+    """Does the action at every position of a shape."""
+    if sizes.is_empty():
+        line(memory, action, 1, source, 0, target, 0)
+        return
+    mut present = Walk(
+        sizes=sizes.copy(),
+        from_steps=from_steps.copy(),
+        to_steps=to_steps.copy(),
+        position=[0] * len(sizes),
+        source=source,
+        target=target,
+    )
+    last = len(sizes) - 1
+    count = sizes[last]
+    from_step = from_steps[last]
+    to_step = to_steps[last]
+    mut is_left = true
+    while is_left:
+        line(memory, action, count, present.source, from_step, present.target, to_step)
+        is_left = present.advance()
+
+
+def spread(count: int64, axes: list[int64], steps: list[int64]) -> list[int64]:
+    """The steps of a tensor with only these axes, for one with all. Along
+    the others it stays where it is."""
+    mut all = [0] * count
+    for i in range(len(axes)):
+        all[axes[i]] = steps[i]
+    return all
+
+
+public def permute(
+    memory: mut list[float32],
+    x: int64,
+    sizes: list[int64],
+    order: list[int64],
+    to: int64,
+):
+    """`sizes` is the shape of the input."""
+    from_steps = shapes.picked(shapes.steps_of(sizes), order)
+    result = shapes.picked(sizes, order)
+    walk(memory, Action.Copy, result, x, from_steps, to, shapes.steps_of(result))
+
+
+public def broadcast(
+    memory: mut list[float32],
+    x: int64,
+    keep: list[int64],
+    sizes: list[int64],
+    to: int64,
+):
+    """`sizes` is the shape of the result."""
+    steps = shapes.steps_of(shapes.picked(sizes, keep))
+    from_steps = spread(len(sizes), keep, steps)
+    walk(memory, Action.Copy, sizes, x, from_steps, to, shapes.steps_of(sizes))
+
+
+def reduce(
+    memory: mut list[float32],
+    action: Action,
+    x: int64,
+    sizes: list[int64],
+    axes: list[int64],
+    to: int64,
+):
+    keep = shapes.others(len(sizes), axes)
+    steps = shapes.steps_of(shapes.picked(sizes, keep))
+    to_steps = spread(len(sizes), keep, steps)
+    walk(memory, action, sizes, x, shapes.steps_of(sizes), to, to_steps)
+
+
+public def sum_over(
+    memory: mut list[float32],
+    x: int64,
+    sizes: list[int64],
+    axes: list[int64],
+    to: int64,
+    count: int64,
+):
+    """Adds up the axes. `sizes` is the shape of the input and `count` the
+    number of elements of the result."""
+    fill(memory, to, count, 0.0)
+    reduce(memory, Action.Add, x, sizes, axes, to)
+
+
+public def max_over(
+    memory: mut list[float32],
+    x: int64,
+    sizes: list[int64],
+    axes: list[int64],
+    to: int64,
+    count: int64,
+):
+    """The largest elements, with the arguments of `sum_over`."""
+    fill(memory, to, count, (-math.inf) as float32)
+    reduce(memory, Action.Larger, x, sizes, axes, to)
+
+
+def without(sizes: list[int64], axis: int64) -> list[int64]:
+    return [sizes[other] for other in range(len(sizes)) if other != axis]
+
+
+public def pick(
+    memory: mut list[float32],
+    x: int64,
+    sizes: list[int64],
+    axis: int64,
+    at: int64,
+    to: int64,
+):
+    """Copies one position of an axis. `sizes` is the shape of the input."""
+    steps = shapes.steps_of(sizes)
+    result = without(sizes, axis)
+    start = x + at * steps[axis]
+    to_steps = shapes.steps_of(result)
+    walk(memory, Action.Copy, result, start, without(steps, axis), to, to_steps)
+
+
+public def place(
+    memory: mut list[float32],
+    x: int64,
+    sizes: list[int64],
+    axis: int64,
+    at: int64,
+    to: int64,
+):
+    """Copies to one position of an axis, with zeros at the others. `sizes`
+    is the shape of the result."""
+    fill(memory, to, shapes.count_of(sizes), 0.0)
+    steps = shapes.steps_of(sizes)
+    part = without(sizes, axis)
+    start = to + at * steps[axis]
+    from_steps = shapes.steps_of(part)
+    walk(memory, Action.Copy, part, x, from_steps, start, without(steps, axis))

@@ -1,0 +1,167 @@
+# The numbers of a model in memory, read from its weight file.
+import math
+import binary
+import config
+import safetensors
+import shapes
+from config import Config
+from faults import Fault
+from safetensors import Entry
+from safetensors import WeightFile
+from shapes import layer_name
+
+
+# Matrices are kept with a row for each input, so that many tokens can be worked
+# out at once as `rows.matmul(matrix)`. In the file, a row is an output.
+
+
+public class Layer:
+    public attention_norm: Array[float32]
+    public query: Array[float32]
+    public key: Array[float32]
+    public value: Array[float32]
+    public output: Array[float32]
+    public feed_norm: Array[float32]
+    public gate: Array[float32]
+    public up: Array[float32]
+    public down: Array[float32]
+
+
+public class Turns:
+    """The cosine and sine of each position's angles, SPEC.md section 5."""
+    public cosines: Array[float32]
+    public sines: Array[float32]
+
+
+public class Weights:
+    public config: Config
+    public embedding: Array[float32]
+    public layers: list[Layer]
+    public final_norm: Array[float32]
+    public head: Array[float32]
+    public turns: Turns
+
+
+class Loader:
+    """Takes tensors out of a file that has been checked."""
+    file: WeightFile
+    # The position of each tensor's entry.
+    places: dict[str, int64]
+    powers: list[float64]
+
+    public def vector(self, name: str) -> Result[Array[float32], Fault]:
+        view entry = self.file.entries[self.places[name]]
+        values = try self.numbers(entry)
+        return Result.Ok(Array[float32].from_list(values, entry.shape))
+
+    public def matrix(self, name: str) -> Result[Array[float32], Fault]:
+        """A matrix with rows and columns changed over."""
+        view entry = self.file.entries[self.places[name]]
+        rows = entry.shape[0]
+        columns = entry.shape[1]
+        values = try self.numbers(entry)
+        mut turned = list[float32].with_capacity(rows * columns)
+        for column in range(columns):
+            for row in range(rows):
+                turned.append(values[row * columns + column])
+        return Result.Ok(Array[float32].from_list(turned, [columns, rows]))
+
+    def numbers(self, entry: Entry) -> Result[list[float32], Fault]:
+        """The float32 numbers of a tensor. All must be finite."""
+        count = safetensors.element_count(entry.shape)
+        start = self.file.first + entry.start
+        mut found = list[float32].with_capacity(count)
+        for i in range(count):
+            match binary.float_of(word_at(self.file.data, start + i * 4), self.powers):
+                case float32 as number:
+                    found.append(number)
+                case None:
+                    return Result.Err(Fault.Tensor)
+        return Result.Ok(found)
+
+
+def word_at(data: list[uint8], at: int64) -> int64:
+    """Four bytes as a number without a sign."""
+    ensures 0 <= result and result < 4294967296
+    low = (data[at] as int64) + (data[at + 1] as int64) * 256
+    high = (data[at + 2] as int64) + (data[at + 3] as int64) * 256
+    return low + high * 65536
+
+
+public def load_weights(path: str) -> Result[Weights, Fault]:
+    """Reads a weight file and checks that it holds exactly one model."""
+    file = try safetensors.read_file(path)
+    shape = try config.read_config(file.metadata)
+    mut places: dict[str, int64] = {}
+    for i, entry in enumerate(file.entries):
+        places[entry.name.clone()] = i
+    try check_tensors(shape, file, places)
+    loader = Loader(file=file, places=places, powers=binary.powers_of_two())
+    mut layers: list[Layer] = []
+    for layer in range(shape.layers):
+        layers.append(try load_layer(loader, layer))
+    embedding = try loader.vector("model.embed_tokens.weight")
+    final_norm = try loader.vector("model.norm.weight")
+    head = try loader.matrix("lm_head.weight")
+    turns = make_turns(shape)
+    return Result.Ok(
+        Weights(
+            config=shape,
+            embedding=embedding,
+            layers=layers,
+            final_norm=final_norm,
+            head=head,
+            turns=turns,
+        )
+    )
+
+
+def check_tensors(
+    shape: Config,
+    file: WeightFile,
+    places: dict[str, int64],
+) -> Result[None, Fault]:
+    # A huge number of layers must not make a huge list first.
+    if shape.layers > len(file.entries):
+        return Result.Err(Fault.Tensor)
+    wanted = shapes.tensors_of(shape)
+    if len(wanted) != len(file.entries):
+        return Result.Err(Fault.Tensor)
+    for tensor in wanted:
+        match places.lookup(tensor.name):
+            case Lookup.Found(place):
+                if file.entries[place].shape != tensor.shape:
+                    return Result.Err(Fault.Tensor)
+            case Lookup.Missing:
+                return Result.Err(Fault.Tensor)
+    return Result.Ok(None)
+
+
+def load_layer(loader: Loader, layer: int64) -> Result[Layer, Fault]:
+    return Result.Ok(
+        Layer(
+            attention_norm=try loader.vector(layer_name(layer, "input_layernorm")),
+            query=try loader.matrix(layer_name(layer, "self_attn.q_proj")),
+            key=try loader.matrix(layer_name(layer, "self_attn.k_proj")),
+            value=try loader.matrix(layer_name(layer, "self_attn.v_proj")),
+            output=try loader.matrix(layer_name(layer, "self_attn.o_proj")),
+            feed_norm=try loader.vector(layer_name(layer, "post_attention_layernorm")),
+            gate=try loader.matrix(layer_name(layer, "mlp.gate_proj")),
+            up=try loader.matrix(layer_name(layer, "mlp.up_proj")),
+            down=try loader.matrix(layer_name(layer, "mlp.down_proj")),
+        )
+    )
+
+
+def make_turns(shape: Config) -> Turns:
+    """One row for each position that a request can reach."""
+    pairs = shape.head_size() // 2
+    mut cosines = Array[float32].zeros([shape.context, pairs])
+    mut sines = Array[float32].zeros([shape.context, pairs])
+    for pair in range(pairs):
+        speed = math.pow(shape.rope_base, -(pair.to_float()) / pairs.to_float())
+        for position in range(shape.context):
+            angle = position.to_float() * speed
+            cosines[position, pair] = math.cos(angle) as float32
+            sines[position, pair] = math.sin(angle) as float32
+    return Turns(cosines=cosines, sines=sines)

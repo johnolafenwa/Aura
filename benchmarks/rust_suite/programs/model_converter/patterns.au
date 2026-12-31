@@ -1,0 +1,328 @@
+# Patterns for tensor names and the templates of new names, SPEC.md section 7.
+from faults import Fault
+from faults import syntax
+from words import text_of
+
+
+public enum Part:
+    """A piece of a pattern."""
+    Fixed(text: str)
+    # `*`: any characters, or none.
+    Any
+    # `?`: one character.
+    One
+    # `{name}`: characters without a point, at least one.
+    Word(name: str)
+    # `{name:d}`: digits, at least one.
+    Digits(name: str)
+
+
+public class Pattern:
+    public source: str
+    public parts: list[Part]
+
+
+public class Piece:
+    """A piece of a template: fixed text, or a capture and a number to add to
+    it. `name` is empty for fixed text."""
+    text: str
+    name: str
+    added: int64
+
+
+public class Template:
+    public source: str
+    pieces: list[Piece]
+
+    public def names(self) -> list[str]:
+        """The captures that the template uses."""
+        return [piece.name.clone() for piece in self.pieces if len(piece.name) > 0]
+
+
+# Reading patterns and templates.
+
+
+public def is_name(text: str) -> bool:
+    """Whether a text is a letter or `_` and then letters, digits and `_`."""
+    bytes = text.to_bytes()
+    for i in range(len(bytes)):
+        byte = bytes[i]
+        is_letter = (byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90)
+        is_digit = byte >= 48 and byte <= 57
+        if not is_letter and byte != 95 and (i == 0 or not is_digit):
+            return false
+    return len(bytes) > 0
+
+
+public def parse_pattern(source: str, place: str) -> Result[Pattern, Fault]:
+    """The parts of a pattern, with the place for an error."""
+    mut parts: list[Part] = []
+    mut fixed = ""
+    mut rest = source.chars()
+    mut at = 0
+    while at < len(rest):
+        invariant 0 <= at
+        letter = rest[at].clone()
+        at += 1
+        if letter == "\\":
+            if at >= len(rest):
+                return Result.Err(syntax(place))
+            fixed += rest[at]
+            at += 1
+            continue
+        if letter == "}":
+            return Result.Err(syntax(place))
+        if letter != "*" and letter != "?" and letter != "{":
+            fixed += letter
+            continue
+        if len(fixed) > 0:
+            parts.append(Part.Fixed(fixed))
+            fixed = ""
+        if letter == "*":
+            parts.append(Part.Any)
+        elif letter == "?":
+            parts.append(Part.One)
+        else:
+            end = closing(rest, at)
+            if end is None:
+                return Result.Err(syntax(place))
+            inside = "".join(rest[at:end])
+            at = end + 1
+            name = inside.strip_suffix(":d")
+            if name is not None and is_name(name):
+                parts.append(Part.Digits(name))
+            elif is_name(inside):
+                parts.append(Part.Word(inside))
+            else:
+                return Result.Err(syntax(place))
+    if len(fixed) > 0:
+        parts.append(Part.Fixed(fixed))
+    return Result.Ok(Pattern(source=source.clone(), parts=parts))
+
+
+def closing(letters: list[str], start: int64) -> int64 | None:
+    """The place of the next `}`."""
+    requires 0 <= start
+    ensures result is None or (start <= result and result < len(letters))
+    for i in range(start, len(letters)):
+        if letters[i] == "}":
+            return i
+    return None
+
+
+public def parse_template(source: str, place: str) -> Result[Template, Fault]:
+    """The pieces of a template: text, `{name}`, `{name+2}` and `{name-1}`."""
+    mut pieces: list[Piece] = []
+    mut fixed = ""
+    letters = source.chars()
+    mut at = 0
+    while at < len(letters):
+        invariant 0 <= at
+        letter = letters[at].clone()
+        at += 1
+        if letter == "\\":
+            if at >= len(letters):
+                return Result.Err(syntax(place))
+            fixed += letters[at]
+            at += 1
+        elif letter == "{":
+            end = closing(letters, at)
+            if end is None:
+                return Result.Err(syntax(place))
+            piece = try parse_piece("".join(letters[at:end]), place)
+            pieces.append(Piece(text=fixed, name="", added=0))
+            pieces.append(piece)
+            fixed = ""
+            at = end + 1
+        elif letter == "}":
+            return Result.Err(syntax(place))
+        else:
+            fixed += letter
+    pieces.append(Piece(text=fixed, name="", added=0))
+    return Result.Ok(Template(source=source.clone(), pieces=pieces))
+
+
+def parse_piece(inside: str, place: str) -> Result[Piece, Fault]:
+    """What is between the braces of a template."""
+    mut name = inside.clone()
+    mut added = 0
+    for sign in ["+", "-"]:
+        sides = inside.split_once(sign)
+        if sides is not None:
+            left, right = sides
+            digits = small_number(right)
+            if digits is None:
+                return Result.Err(syntax(place))
+            name = left
+            added = digits if sign == "+" else -digits
+            break
+    if not is_name(name):
+        return Result.Err(syntax(place))
+    return Result.Ok(Piece(text="", name=name, added=added))
+
+
+public def small_number(text: str) -> int64 | None:
+    """One to nine digits."""
+    ensures result is None or (0 <= result and result <= 999999999)
+    return digits_value(text.to_bytes())
+
+
+def digits_value(digits: list[uint8]) -> int64 | None:
+    ensures result is None or (0 <= result and result <= 999999999)
+    if len(digits) < 1 or len(digits) > 9:
+        return None
+    mut value = 0
+    for byte in digits:
+        invariant 0 <= value and value <= 999999999
+        if byte < 48 or byte > 57 or value > 99999999:
+            return None
+        value = value * 10 + (byte - 48) as int64
+    return value
+
+
+# Matching.
+
+
+public class Captures:
+    """The texts that the named parts of a pattern matched."""
+    public names: list[str]
+    public texts: list[str]
+
+    public def find(self, name: str) -> str | None:
+        for i in range(len(self.names)):
+            if self.names[i] == name:
+                return self.texts[i].clone()
+        return None
+
+    public def set(mut self, name: str, text: str):
+        """Adds a capture. The name is new."""
+        self.names.append(name.clone())
+        self.texts.append(text.clone())
+
+    public def copied(self) -> Captures:
+        return Captures(names=self.names.copy(), texts=self.texts.copy())
+
+    def drop_last(mut self):
+        _ = self.names.pop()
+        _ = self.texts.pop()
+
+
+public def no_captures() -> Captures:
+    return Captures(names=[], texts=[])
+
+
+public def match_name(pattern: Pattern, name: str) -> Captures | None:
+    """What the pattern captures when it matches the whole name. Each part
+    takes the fewest characters that let the rest match, from the left."""
+    mut captures = no_captures()
+    if match_from(pattern.parts, 0, name.to_bytes(), 0, captures):
+        return captures
+    return None
+
+
+public def matches(pattern: Pattern, name: str) -> bool:
+    return match_name(pattern, name) is not None
+
+
+def match_from(
+    parts: list[Part],
+    index: int64,
+    name: list[uint8],
+    start: int64,
+    captures: mut Captures,
+) -> bool:
+    """Matches the parts from `index` with the bytes from `start`."""
+    requires 0 <= start
+    if index >= len(parts):
+        return start == len(name)
+    match parts[index]:
+        case Part.Fixed(text):
+            bytes = text.to_bytes()
+            end = start + len(bytes)
+            if end > len(name) or name[start:end] != bytes:
+                return false
+            return match_from(parts, index + 1, name, end, captures)
+        case Part.Any:
+            for end in range(start, len(name) + 1):
+                if match_from(parts, index + 1, name, end, captures):
+                    return true
+            return false
+        case Part.One:
+            if start >= len(name):
+                return false
+            end = character_end(name, start)
+            return match_from(parts, index + 1, name, end, captures)
+        case Part.Word(word):
+            return match_named(parts, index, word, false, name, start, captures)
+        case Part.Digits(word):
+            return match_named(parts, index, word, true, name, start, captures)
+
+
+def character_end(name: list[uint8], start: int64) -> int64:
+    """The end of the UTF-8 character at `start`."""
+    requires 0 <= start and start < len(name)
+    ensures start < result and result <= len(name)
+    mut end = start + 1
+    while end < len(name) and name[end] >= 128 and name[end] < 192:
+        invariant start < end and end <= len(name)
+        end += 1
+    return end
+
+
+def match_named(
+    parts: list[Part],
+    index: int64,
+    word: str,
+    digits: bool,
+    name: list[uint8],
+    start: int64,
+    captures: mut Captures,
+) -> bool:
+    """Matches a named part with one or more bytes. A name that was captured
+    before must match the same text again."""
+    requires 0 <= start
+    known = captures.find(word)
+    mut end = start
+    while end < len(name):
+        invariant start <= end
+        byte = name[end]
+        if byte == 46 or (digits and (byte < 48 or byte > 57)):
+            return false
+        end += 1
+        # A character may not be cut.
+        if end < len(name) and name[end] >= 128 and name[end] < 192:
+            continue
+        text = text_of(name[start:end])
+        if known is not None:
+            if known == text and match_from(parts, index + 1, name, end, captures):
+                return true
+        else:
+            captures.set(word, text)
+            if match_from(parts, index + 1, name, end, captures):
+                return true
+            captures.drop_last()
+    return false
+
+
+# Filling templates.
+
+
+public def fill(template: Template, captures: Captures) -> str | None:
+    """The name that a template makes. `None` when a capture is missing, or when
+    a number is added to one that is not a small number or falls below 0."""
+    mut made = ""
+    for piece in template.pieces:
+        if len(piece.name) == 0:
+            made += piece.text
+            continue
+        text = captures.find(piece.name)
+        if text is None:
+            return None
+        if piece.added == 0:
+            made += text
+            continue
+        number = small_number(text)
+        if number is None or number + piece.added < 0:
+            return None
+        made += (number + piece.added).to_string()
+    return made

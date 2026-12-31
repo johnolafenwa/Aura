@@ -1,0 +1,3 @@
+keep "layers.0.q"
+rotary "*" heads 2
+rotary "*" heads 2 undo

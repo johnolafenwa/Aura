@@ -1,0 +1,199 @@
+# The pass `simplify`: the rules of algebra, SPEC.md section 8. Each function
+# gives the node that stands for another, or None when no rule fits.
+import math
+import shapes
+from elements import Binary
+from elements import Unary
+from graph import Graph
+from graph import Node
+from graph import Op
+from rewrite import Rewritten
+from rewrite import rebuilt
+
+
+def simplified(graph: mut Graph, node: Node) -> int64 | None:
+    match node.op:
+        case Op.One(operation):
+            return unary(graph, operation, node.inputs[0])
+        case Op.Two(operation):
+            a = node.inputs[0]
+            b = node.inputs[1]
+            match operation:
+                case Binary.Add:
+                    return add(graph, a, b)
+                case Binary.Sub:
+                    return subtract(graph, a, b)
+                case Binary.Mul:
+                    return multiply(graph, a, b)
+                case Binary.Div:
+                    return divide(graph, a, b)
+                case Binary.Max | Binary.Min:
+                    if a == b:
+                        return a
+                    return None
+                case Binary.Greater | Binary.Equal:
+                    return None
+        case Op.Sum(axes):
+            return reduce(graph, node.inputs[0], axes)
+        case _:
+            return None
+
+
+def under(graph: Graph, id: int64, wanted: Unary) -> int64 | None:
+    """The input of a node that is this operation."""
+    view node = graph.nodes[id]
+    match node.op:
+        case Op.One(operation):
+            if operation == wanted:
+                return node.inputs[0]
+            return None
+        case _:
+            return None
+
+
+copy class Scaled:
+    """A node that is an operation of another one and a constant."""
+    node: int64
+    value: float32
+
+
+def with_constant(graph: Graph, id: int64, wanted: Binary) -> Scaled | None:
+    """The parts of a node that is this operation with a constant second."""
+    view node = graph.nodes[id]
+    match node.op:
+        case Op.Two(operation):
+            if operation != wanted:
+                return None
+            value = graph.value_of(node.inputs[1])
+            if value is None:
+                return None
+            return Scaled(node=node.inputs[0], value=value)
+        case _:
+            return None
+
+
+def add(graph: mut Graph, a: int64, b: int64) -> int64 | None:
+    if graph.is_value(b, 0.0):
+        return a
+    if graph.is_value(a, 0.0):
+        return b
+    second = graph.value_of(b)
+    if graph.value_of(a) is not None and second is None:
+        return graph.two(Binary.Add, b, a)
+    if a == b:
+        two = graph.constant_like(2.0, a)
+        return graph.two(Binary.Mul, a, two)
+    negative = under(graph, b, Unary.Neg)
+    if negative is not None:
+        return graph.two(Binary.Sub, a, negative)
+    other = under(graph, a, Unary.Neg)
+    if other is not None:
+        return graph.two(Binary.Sub, b, other)
+    if second is not None:
+        inner = with_constant(graph, a, Binary.Add)
+        if inner is not None:
+            constant = graph.constant_like(inner.value + second, a)
+            return graph.two(Binary.Add, inner.node, constant)
+    return None
+
+
+def subtract(graph: mut Graph, a: int64, b: int64) -> int64 | None:
+    if graph.is_value(b, 0.0):
+        return a
+    if graph.is_value(a, 0.0):
+        return graph.one(Unary.Neg, b)
+    if a == b:
+        return graph.constant_like(0.0, a)
+    negative = under(graph, b, Unary.Neg)
+    if negative is not None:
+        return graph.two(Binary.Add, a, negative)
+    return None
+
+
+def multiply(graph: mut Graph, a: int64, b: int64) -> int64 | None:
+    if graph.is_value(b, 1.0):
+        return a
+    if graph.is_value(a, 1.0):
+        return b
+    if graph.is_value(a, 0.0) or graph.is_value(b, 0.0):
+        return graph.constant_like(0.0, a)
+    second = graph.value_of(b)
+    if graph.value_of(a) is not None and second is None:
+        return graph.two(Binary.Mul, b, a)
+    if graph.is_value(b, -1.0):
+        return graph.one(Unary.Neg, a)
+    left = under(graph, a, Unary.Neg)
+    right = under(graph, b, Unary.Neg)
+    if left is not None and right is not None:
+        return graph.two(Binary.Mul, left, right)
+    if second is not None:
+        inner = with_constant(graph, a, Binary.Mul)
+        if inner is not None:
+            constant = graph.constant_like(inner.value * second, a)
+            return graph.two(Binary.Mul, inner.node, constant)
+    return None
+
+
+def divide(graph: mut Graph, a: int64, b: int64) -> int64 | None:
+    if graph.is_value(b, 1.0):
+        return a
+    if graph.is_value(a, 0.0):
+        return graph.constant_like(0.0, a)
+    second = graph.value_of(b)
+    if second is None or second == 0.0:
+        return None
+    one: float32 = 1.0
+    share = one / second
+    if not math.is_finite(share as float64):
+        return None
+    constant = graph.constant_like(share, a)
+    return graph.two(Binary.Mul, a, constant)
+
+
+def unary(graph: mut Graph, operation: Unary, a: int64) -> int64 | None:
+    match operation:
+        case Unary.Neg:
+            inner = under(graph, a, Unary.Neg)
+            if inner is not None:
+                return inner
+            if graph.nodes[a].op == Op.Two(Binary.Sub):
+                left = graph.nodes[a].inputs[0]
+                right = graph.nodes[a].inputs[1]
+                return graph.two(Binary.Sub, right, left)
+            return None
+        case Unary.Log:
+            return under(graph, a, Unary.Exp)
+        case Unary.Relu:
+            if under(graph, a, Unary.Relu) is None:
+                return None
+            return a
+        case Unary.Abs:
+            if under(graph, a, Unary.Abs) is not None:
+                return a
+            inner = under(graph, a, Unary.Neg)
+            if inner is None:
+                return None
+            return graph.one(Unary.Abs, inner)
+        case _:
+            return None
+
+
+def reduce(graph: mut Graph, a: int64, axes: list[int64]) -> int64 | None:
+    """The sum over axes along which a node only repeats."""
+    whole = graph.shape(a)
+    mut inner = -1
+    match graph.nodes[a].op:
+        case Op.Broadcast(keep):
+            if shapes.others(len(whole), keep) == axes:
+                inner = graph.nodes[a].inputs[0]
+        case _:
+            pass
+    if inner < 0:
+        return None
+    count = shapes.count_of(shapes.picked(whole, axes)).to_float() as float32
+    constant = graph.constant_like(count, inner)
+    return graph.two(Binary.Mul, inner, constant)
+
+
+public def simplify(graph: own Graph) -> Rewritten:
+    return rebuilt(graph, simplified)

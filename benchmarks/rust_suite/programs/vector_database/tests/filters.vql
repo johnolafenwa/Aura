@@ -1,0 +1,104 @@
+# Filters, nulls and the choice of a plan.
+create collection c dim 1 metric l2 fields (n int, on bool, name text, tags tags);
+insert into c 1 [1] {n: 5, on: true, name: "ab", tags: ["x", "y"]},
+  2 [2] {n: 7, on: false, name: "abc", tags: ["y"]},
+  3 [3] {n: 5, name: "B", tags: []},
+  4 [4] {on: true, name: ""},
+  5 [5],
+  6 [6] {n: -7, on: false, name: "é", tags: ["é", "x"]};
+count c;
+# A test of a null is false, also `!=`, and `not` turns it around.
+count c where n == 5; count c where n != 5; count c where not n == 5; count c where not n != 5;
+count c where n is null; count c where n is not null; count c where not n is null;
+count c where n < 7; count c where n <= 7; count c where n > 5; count c where n >= 5;
+count c where n in (5, 7, 5); count c where n not in (5, 7);
+count c where n between 5 and 7; count c where n not between 5 and 7; count c where n between 7 and 5;
+count c where on == true; count c where on != true; count c where on in (true, false); count c where on is null;
+# Text compares by bytes: "" < "B" < "ab" < "abc" < "é".
+count c where name < "ab"; count c where name <= "ab"; count c where name > "abc"; count c where name between "B" and "abc";
+count c where tags has "x"; count c where not tags has "x"; count c where tags is null; count c where tags has "";
+count c where id > 2 and id <= 5; count c where id in (2, 4, 99); count c where id is null; count c where id != 1;
+# `and` before `or`, and brackets.
+count c where n == 5 or on == true and name == ""; count c where (n == 5 or on == true) and name == "";
+count c where not n == 5 and on == true; count c where not (n == 5 and on == true); count c where not not n == 5;
+
+# Without indexes only ids have an estimate.
+explain search c near [0] limit 1 where n == 5;
+explain search c near [0] limit 1 where id == 5;
+explain search c near [0] limit 1 where id in (5, 6, 99, 5);
+explain search c near [0] limit 1 where id > 5;
+explain search c near [0] limit 1;
+create index on c (n); create index on c (on); create index on c (name); create index on c (tags);
+create index on c (n);
+stats c;
+explain search c near [0] limit 1 where n == 5;
+explain search c near [0] limit 1 where n == 6;
+explain search c near [0] limit 1 where n != 5;
+explain search c near [0] limit 1 where n < 5;
+explain search c near [0] limit 1 where n <= 5;
+explain search c near [0] limit 1 where n > 5;
+explain search c near [0] limit 1 where n >= 5;
+explain search c near [0] limit 1 where n in (5, 7, 5);
+explain search c near [0] limit 1 where n not in (5, 7);
+explain search c near [0] limit 1 where n between -7 and 5;
+explain search c near [0] limit 1 where n between 5 and -7;
+explain search c near [0] limit 1 where n is null;
+explain search c near [0] limit 1 where on == true;
+explain search c near [0] limit 1 where on != true;
+explain search c near [0] limit 1 where on in (true, false);
+explain search c near [0] limit 1 where name > "B";
+explain search c near [0] limit 1 where name between "" and "ab";
+explain search c near [0] limit 1 where tags has "x";
+explain search c near [0] limit 1 where not tags has "x";
+explain search c near [0] limit 1 where n == 5 and tags has "x";
+explain search c near [0] limit 1 where n == 5 and tags is null;
+explain search c near [0] limit 1 where tags is null and on == true;
+explain search c near [0] limit 1 where tags is null and on is null;
+explain search c near [0] limit 1 where n == 5 or tags has "x";
+explain search c near [0] limit 1 where n == 5 or tags is null;
+explain search c near [0] limit 1 where (n == 5 or n == 7) and (tags is null or id == 3);
+search c near [0] limit 9 using filter where n == 5;
+search c near [0] limit 9 where n == 5 using filter select n;
+search c near [0] limit 9 where n == 5 or n == 5 or tags has "x" using filter;
+search c near [0] limit 9 where n == 5 and tags is null using filter;
+search c near [0] limit 9 where (n == 5 or n == 7) and (tags is null or id == 3) using filter;
+search c near [0] limit 9 where n != 5 using filter;
+search c near [0] limit 9 using filter;
+search c near [0] limit 9 where n != 5;
+explain search c near [0] limit 0;
+explain search c near [0, 0] limit 1;
+explain search c near id 99 limit 1;
+
+# Indexes follow every change.
+update c set n = 5, tags = ["new", "x"] where id >= 5;
+update c set name = null where on is null;
+delete from c where id == 1;
+upsert into c 2 [2] {n: 8}, 9 [9] {n: 5, on: true};
+stats c;
+explain search c near [0] limit 1 where n == 5;
+explain search c near [0] limit 1 where tags has "x";
+explain search c near [0] limit 1 where tags has "y";
+search c near [0] limit 9 where tags has "x" using filter select *;
+drop index on c (n);
+drop index on c (n);
+explain search c near [0] limit 1 where n == 5;
+
+# The bound is 10 for each point asked for: 11 matches are too many for 1.
+create collection many dim 1 metric dot fields (k int);
+create index on many (k);
+insert into many 1 [1] {k: 1}, 2 [2] {k: 1}, 3 [3] {k: 1}, 4 [4] {k: 1}, 5 [5] {k: 1}, 6 [6] {k: 1},
+  7 [7] {k: 1}, 8 [8] {k: 1}, 9 [9] {k: 1}, 10 [10] {k: 1}, 11 [11] {k: 2}, 12 [12] {k: 3};
+explain search many near [1] limit 1 where k == 1;
+explain search many near [1] limit 1 where k <= 2;
+explain search many near [1] limit 2 where k <= 2;
+create index on many using quantized;
+explain search many near [1] limit 1 where k <= 2;
+create index on many using ivf;
+explain search many near [1] limit 1 where k <= 2;
+create index on many using hnsw;
+explain search many near [1] limit 1 where k <= 2;
+explain search many near [1] limit 1 where k <= 2 using exact;
+explain search many near [1] limit 1 where k == 2;
+explain search many near [1] limit 1;
+search many near [1] limit 3 where k == 1;
+search many near [1] limit 1 where k <= 2;

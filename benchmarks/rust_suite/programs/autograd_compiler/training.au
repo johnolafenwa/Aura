@@ -1,0 +1,89 @@
+# Training and the check of gradients by differences, SPEC.md section 10.
+from executor import Machine
+from graph import Graph
+
+
+# How far the gradient check moves an element.
+STEP: float64 = 0.01
+
+
+public class Slope:
+    """An input and the node with its gradient."""
+    public input: int64
+    public node: int64
+
+
+public def slopes(graph: Graph) -> list[Slope]:
+    """The gradients that a differentiated graph has, in order."""
+    names = graph.input_names()
+    mut found: list[Slope] = []
+    for output in graph.outputs:
+        for i in range(len(names)):
+            if output.label == f"grad {names[i]}":
+                found.append(Slope(input=i, node=output.node))
+    return found
+
+
+public def train_step(
+    machine: mut Machine,
+    graph: Graph,
+    slopes: list[Slope],
+    rate: float32,
+) -> Result[float32, str]:
+    """Runs once and moves the inputs against their gradients. Gives the
+    value from before."""
+    _ = try machine.run(graph)
+    value = machine.scalar(graph.outputs[0].node)
+    # A gradient may be another input itself, so all are read first.
+    gradients = [machine.values(slope.node) for slope in slopes]
+    for i in range(len(slopes)):
+        machine.descend(slopes[i].input, gradients[i], rate)
+    return Result.Ok(value)
+
+
+public class Checked:
+    public elements: int64
+    public bad: int64
+
+
+public def check_gradient(
+    machine: mut Machine,
+    graph: Graph,
+    slope: Slope,
+) -> Result[Checked, str]:
+    """Compares a gradient with the slope between two values near by, for
+    each element."""
+    _ = try machine.run(graph)
+    gradient = machine.values(slope.node)
+    mut bad = 0
+    for i in range(len(gradient)):
+        kept = machine.element(slope.input, i)
+        above = ((kept as float64) + STEP) as float32
+        below = ((kept as float64) - STEP) as float32
+        high = value_with(machine, graph, slope.input, i, above)
+        low = value_with(machine, graph, slope.input, i, below)
+        machine.set_element(slope.input, i, kept)
+        rise = (try high) - (try low)
+        width = (above as float64) - (below as float64)
+        if not is_close(gradient[i] as float64, rise / width):
+            bad += 1
+    return Result.Ok(Checked(elements=len(gradient), bad=bad))
+
+
+def value_with(
+    machine: mut Machine,
+    graph: Graph,
+    input: int64,
+    at: int64,
+    element: float32,
+) -> Result[float64, str]:
+    """The value of the graph with one element replaced."""
+    machine.set_element(input, at, element)
+    _ = try machine.run(graph)
+    return Result.Ok(machine.scalar(graph.outputs[0].node) as float64)
+
+
+def is_close(a: float64, n: float64) -> bool:
+    """Whether a gradient agrees with a slope. False for NaN."""
+    largest = max(1.0, max(abs(a), abs(n)))
+    return abs(a - n) <= 0.01 * largest

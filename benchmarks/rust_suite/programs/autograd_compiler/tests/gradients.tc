@@ -1,0 +1,174 @@
+# The gradient rule of each operation, alone, with its check.
+program
+dim a = 2, b = 3, c = 4, vocab = 5, one = 1, rows = 4, cols = 5, high = 3, wide = 2, small = 2, tall = 3, out = 2, layers = 2;
+fn neg(x: [b]) -> [] { return sum(-x); }
+fn curves(x: [b]) -> [] { return sum(exp(x) * log(x)); }
+fn roots(x: [b]) -> [] { return sum(sqrt(x)); }
+fn tanhs(x: [b]) -> [] { return sum(tanh(x)); }
+fn bends(x: [b]) -> [] { return sum(relu(x) + 2 * abs(x)); }
+fn four(x: [b], y: [b]) -> [] { return sum((x + y) * (x - y) / y); }
+fn most(x: [b], y: [b]) -> [] { return sum(max(x, y) * min(x, y) * 2 + max(y, 1)); }
+fn sums(x: [a, b], y: [a]) -> [] { return sum(sum(x, b) * y); }
+fn tops(x: [a, b], y: [b]) -> [] { return sum(max_over(x, a) * y) + max_over(x); }
+fn moves(x: [a, b, c], y: [c, a]) -> [] { return sum(permute(x, c, a, b)[b = 1] * reshape(sum(x, b), [c, a]) * y); }
+fn products(x: [a, b], w: [b, c]) -> [] { return sum(square(x @ w)); }
+fn batches(x: [a, b, c], w: [a, c, one], v: [one, small]) -> [] { return sum(tanh(x @ w @ v)); }
+fn tables(t: [vocab, b], x: [a, c]) -> [] { return sum(square(gather(t, x))); }
+fn softs(x: [a, b], y: [a, b]) -> [] { return sum(softmax(x, b) * y) + sum(log_softmax(x, a) * y); }
+fn pictures(x: [a, one, rows, cols], k: [out, one, high, wide]) -> [] {
+    return sum(square(conv(x, k, small, tall, 2, 1)));
+}
+fn swish(x: [b]) -> [] { return mean(silu(x)); }
+fn layered(x: [b], w: [layers, b]) -> [] {
+    var h = x;
+    for i in 0..layers { h = h * w[layers = i]; }
+    return sum(h * w[layers = 0]);
+}
+fn unused(x: [b], y: [a], z: [b]) -> [] { return sum(x * greater(z, 0) + equal(x, z) * 0); }
+fn itself(x: []) -> [] { return x; }
+fn nothing(x: [b]) -> [] { return 2; }
+fn wide_value(x: [b]) -> [b] { return x; }
+end
+lower neg
+differentiate
+graph
+run
+lower curves
+differentiate
+graph
+set x 1 2 0.5
+run
+check x
+lower roots
+differentiate x
+graph
+set x 1 4 0.25
+run
+check x
+lower tanhs
+differentiate
+graph
+set x 0 0.5 -2
+run
+check x
+lower bends
+differentiate
+graph
+set x 1 -2 0.5
+run
+check x
+lower four
+differentiate
+graph
+set x 1 2 3
+set y 2 -1 4
+run
+check x
+check y
+lower most
+differentiate
+graph
+set x 1 2 3
+set y 2 -1 4
+run
+check x
+check y
+lower sums
+differentiate
+graph
+set x 1 2 3 4 5 6
+set y 2 -1
+run
+lower tops
+differentiate
+graph
+set x 1 5 3 4 2 6
+set y 2 -1 3
+run
+check x
+lower moves
+differentiate
+graph
+fill x 5 -1 1
+fill y 6 -1 1
+run
+check x
+check y
+lower products
+differentiate
+graph
+fill x 5 -1 1
+fill w 6 -1 1
+run
+check x
+check w
+lower batches
+differentiate
+graph
+fill x 5 -1 1
+fill w 6 -1 1
+fill v 7 -1 1
+run
+check x
+check w
+check v
+lower tables
+differentiate t
+graph
+fill t 5 -1 1
+set x 0 1 2 1 4 4 0 1
+run
+check t
+check x
+lower softs
+differentiate
+graph
+fill x 5 -1 1
+fill y 6 -1 1
+run
+check x
+check y
+lower pictures
+differentiate
+graph
+fill x 5 -1 1
+fill k 6 -1 1
+run
+check x
+check k
+lower swish
+differentiate
+graph
+fill x 5 -1 1
+run
+check x
+lower layered
+differentiate w
+graph
+fill x 5 -1 1
+fill w 6 -1 1
+run
+check w
+lower unused
+differentiate z y x
+graph
+set x 1 2 3
+set z 1 -1 2
+run
+lower itself
+differentiate
+graph
+set x 3
+run
+check x
+lower nothing
+differentiate
+graph
+run
+lower wide_value
+differentiate
+# A wrong slope is found where the function has a corner.
+lower bends
+differentiate
+set x 0 1 0.001
+check x

@@ -1,0 +1,6 @@
+type "t" q8_0
+set "extra.x" f32 -2.5e-1
+set "extra.y" i16 -300
+set "extra.z" bool true
+set "extra.gone" str "x"
+unset "extra.gone"

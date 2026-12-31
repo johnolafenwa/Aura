@@ -1,0 +1,6 @@
+keep "layers.*"
+rename "layers.{n:d}.{part}" to "{part}/{n+10}.{n}"
+rename "k/{a}.0" to "a\\*{a}"
+drop "a\\**"
+drop "v/*"
+rename "q/1?.{n:d}" to "\"{n}\""

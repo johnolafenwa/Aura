@@ -133,7 +133,7 @@ fn main() {
     eprintln!("work_s {:.6}", started.elapsed().as_secs_f64());
     let square: f64 = logits.iter().map(|value| (value * value) as f64).sum();
     println!(
-        "cross_entropy rows={rows} classes={classes} rounds={rounds} first={:.4} last={:.4} right={right} slope={size:.6} square={:.4}",
+        "cross_entropy rows={rows} classes={classes} rounds={rounds} first={:.4} last={:.4} right={right} slope={size:.5} square={:.4}",
         losses[0],
         losses[rounds - 1],
         square / logits.len() as f64

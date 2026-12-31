@@ -1,0 +1,100 @@
+# Serves a small language model over an OpenAI-style HTTP API, to many clients at
+# once on one CPU machine. SPEC.md describes it.
+#
+#     llm_server <requests> <dir>
+#     llm_server script <file> <dir>
+#     llm_server serve <dir> <address>
+import benchmark
+import fs
+import io
+import server
+import service
+import sync
+import sys
+import time
+from faults import code
+from script import new_script
+
+
+def run_benchmark(size: str, directory: str) -> int32:
+    """Runs the benchmark and returns the exit status."""
+    match parse_int64(size):
+        case Result.Ok(count):
+            if count < 1 or count > 1000000:
+                return fail("the number of requests must be between 1 and 1000000")
+            match benchmark.run_benchmark(count, directory):
+                case Result.Ok(outcome):
+                    counts = f"answered={outcome.answered} errors={outcome.errors} streamed={outcome.streamed}"
+                    tokens = f"prompt_tokens={outcome.prompt_tokens} completion_tokens={outcome.completion_tokens}"
+                    sums = f"files={outcome.files} checksum={outcome.checksum}"
+                    print(f"llm_server requests={count} {counts} {tokens} {sums}")
+                    eprint(benchmark.latency_text(outcome.latencies))
+                    eprint(f"work_s {outcome.work.to_ms() / 1000.0:.6f}")
+                    return 0
+                case Result.Err(reason):
+                    return fail(reason)
+        case Result.Err(_):
+            return fail("the number of requests must be a whole number")
+
+
+def run_file(path: str, directory: str) -> int32:
+    """Runs a script. The faults it prints do not change the status."""
+    match fs.read_to_string(path):
+        case Result.Ok(text):
+            mut script = new_script(directory)
+            script.run(text)
+            return 0
+        case Result.Err(_):
+            return fail("io")
+
+
+def run_server(directory: str, address: str) -> int32:
+    """Serves until the program is stopped."""
+    if not service.has_files(directory):
+        match service.write_files(directory):
+            case Result.Ok(_):
+                pass
+            case Result.Err(fault):
+                return fail(code(fault))
+    match own service.load_app(directory, time.now().unix()):
+        case Result.Ok(app):
+            addresses = Queue[str]()
+            stop = sync.AtomicBool(false)
+            with group = TaskGroup():
+                _ = group.start(announce, addresses)
+                match server.serve(app, address, addresses, stop):
+                    case Result.Ok(_):
+                        return 0
+                    case Result.Err(error):
+                        addresses.close()
+                        return fail(f"{error}")
+        case Result.Err(fault):
+            return fail(code(fault))
+
+
+def announce(addresses: Queue[str]):
+    """Prints the address once the server has one."""
+    match addresses.get():
+        case QueueReceive.Item(address):
+            print(f"listening on {address}")
+            _ = io.flush()
+        case _:
+            pass
+
+
+def fail(reason: str) -> int32:
+    print(f"error: {reason}")
+    return 1
+
+
+def main() -> int32:
+    arguments = sys.args()
+    if len(arguments) == 2:
+        return run_benchmark(arguments[0], arguments[1])
+    if len(arguments) == 3 and arguments[0] == "script":
+        return run_file(arguments[1], arguments[2])
+    if len(arguments) == 3 and arguments[0] == "serve":
+        return run_server(arguments[1], arguments[2])
+    return fail(
+        "usage: llm_server <requests> <dir> | script <file> <dir> | serve <dir> <address>"
+    )

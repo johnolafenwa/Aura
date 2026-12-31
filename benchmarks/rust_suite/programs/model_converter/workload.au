@@ -1,0 +1,97 @@
+# The benchmark, SPEC.md section 14: makes a model, converts it through all
+# formats and back, and compares the results.
+import crc
+import presets
+from faults import Fault
+from mapped import read_text
+from mapped import write_text
+from session import new_session
+
+HASH_START: uint64 = 14695981039346656037
+HASH_STEP: uint64 = 1099511628211
+
+LLAMA: str = "config \"hf/config.json\" tokenizer \"hf/tokenizer.json\" pre \"llama-bpe\""
+
+# The models whose checksums are in the result, in the order of the script.
+MODELS: list[str] = [
+    "hf/model.safetensors.index.json",
+    "half.gguf",
+    "q8.gguf",
+    "q4.gguf",
+    "brain.safetensors.index.json",
+    "back.safetensors",
+    "fused.safetensors",
+    "separate.safetensors",
+]
+
+
+public class Totals:
+    public tensors: int64
+    public bytes: int64
+    public files: str
+    public checksum: str
+
+
+def script(layers: int64, width: int64) -> str:
+    """The commands of the benchmark."""
+    # About a third of the model as 32-bit floats.
+    shard = (layers * 12 + 8) * width * width * 4 // 3
+    hf = MODELS[0]
+    mut lines = [
+        f"make \"hf/model.safetensors\" layers {layers} width {width} seed 77 shard {shard}",
+        f"plan \"{hf}\" to \"half.gguf\" rules \"to_gguf.rules\" {LLAMA} type f16",
+        f"convert \"{hf}\" to \"half.gguf\" rules \"to_gguf.rules\" {LLAMA} type f16",
+        "keys \"half.gguf\"",
+        "convert \"half.gguf\" to \"q8.gguf\" type q8_0",
+        f"convert \"{hf}\" to \"q4.gguf\" rules \"to_gguf.rules\" {LLAMA} type q4_0 align 64",
+        f"convert \"half.gguf\" to \"brain.safetensors\" type bf16 shard {shard // 2}",
+        "convert \"q8.gguf\" to \"back.safetensors\" rules \"to_hf.rules\" config \"hf/config.json\"",
+        f"convert \"{hf}\" to \"fused.safetensors\" rules \"fuse.rules\"",
+        "convert \"fused.safetensors\" to \"separate.safetensors\" rules \"separate.rules\" config \"hf/config.json\"",
+    ]
+    for name in MODELS:
+        lines.append(f"seal \"{name}\"")
+    lines.append("list \"q4.gguf\"")
+    lines.append(f"stats \"{hf}\"")
+    lines.append("stats \"q8.gguf\" against \"half.gguf\"")
+    lines.append("stats \"q4.gguf\" like \"blk.*\" against \"half.gguf\"")
+    lines.append("diff \"brain.safetensors.index.json\" \"half.gguf\" within 0.0005")
+    lines.append(f"diff \"back.safetensors\" \"{hf}\" within 0.004")
+    lines.append(f"diff \"separate.safetensors\" \"{hf}\"")
+    lines.append("check \"q8.gguf\"")
+    return "\n".join(lines)
+
+
+def hash_of(text: str) -> uint64:
+    """The 64-bit FNV-1a hash of a text's bytes."""
+    mut hash = HASH_START
+    for byte in text.to_bytes():
+        hash = (hash ^ (byte as uint64)).wrapping_mul(HASH_STEP)
+    return hash
+
+
+public def run_workload(
+    layers: int64,
+    width: int64,
+    directory: str,
+) -> Result[Totals, Fault]:
+    """Runs the whole benchmark in a directory."""
+    requires 1 <= layers and layers <= 1000 and 32 <= width and width <= 16384
+    try write_text(directory, "to_gguf.rules", presets.TO_GGUF)
+    try write_text(directory, "to_hf.rules", presets.TO_HF)
+    try write_text(directory, "fuse.rules", presets.FUSE)
+    try write_text(directory, "separate.rules", presets.SEPARATE)
+    mut session = new_session(directory)
+    printed = session.run_script(script(layers, width))
+    # The recorded checksums stand for the files.
+    mut sums: list[str] = []
+    for name in MODELS:
+        sums.append(try read_text(directory, name + ".sums"))
+    return Result.Ok(
+        Totals(
+            tensors=layers * 9 + 3,
+            bytes=session.written,
+            files=crc.crc_text(crc.crc32("".join(sums).to_bytes(), 0)),
+            checksum=f"{hash_of(printed):016x}",
+        )
+    )

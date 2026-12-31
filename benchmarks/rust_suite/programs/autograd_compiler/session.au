@@ -1,0 +1,310 @@
+# Runs scripts of commands, SPEC.md section 11.
+import checker
+import figures
+import lower
+import optimizer
+import parser
+import source_text
+import words
+import workbench
+from faults import Fault
+from faults import report
+from figures import MODULUS
+from typed import Program
+from words import kind_name
+from workbench import Workbench
+
+MOST_STEPS: int64 = 1000000
+
+
+public def compile(source: str) -> Result[Program, Fault]:
+    """Reads and checks a source text."""
+    tokens = try words.split(source)
+    items = try parser.parse(tokens)
+    return checker.check(items)
+
+
+class Session:
+    # The last source, whether or not it was right.
+    source: str | None
+    program: Program | None
+    # The present graph, or nothing.
+    benches: list[Workbench]
+
+    def set_program(mut self, source: own str) -> str:
+        """Reads a new program and forgets the graph."""
+        self.benches.clear()
+        self.program = None
+        self.source = source.clone()
+        match own compile(source):
+            case Result.Ok(program):
+                dims = len(program.dimensions.names)
+                functions = len(program.functions)
+                counts = f"constants={program.constants} functions={functions}"
+                self.program = program
+                return f"ok dims={dims} {counts}\n"
+            case Result.Err(fault):
+                return report(fault, source)
+
+    def command(mut self, line: list[str]) -> Result[str, str]:
+        """Does what the words of a line say and gives the output."""
+        requires len(line) > 0
+        arguments = line[1:]
+        match line[0]:
+            case "tokens":
+                _ = try expect(arguments, 1)
+                return self.tokens(arguments[0])
+            case "tree":
+                _ = try expect(arguments, 1)
+                return self.tree(arguments[0])
+            case "types":
+                _ = try expect(arguments, 1)
+                return self.types(arguments[0])
+            case "lower":
+                _ = try expect(arguments, 1)
+                return self.lower(arguments[0])
+            case "differentiate":
+                return self.differentiate(arguments)
+            case "pass":
+                _ = try expect(arguments, 1)
+                return self.run_pass(arguments[0])
+            case "optimize":
+                _ = try expect(arguments, 0)
+                _ = try self.need_graph()
+                bench = self.benches.pop()
+                return self.keep(workbench.optimized(bench))
+            case "graph":
+                _ = try expect(arguments, 0)
+                _ = try self.need_graph()
+                return Result.Ok(self.benches[0].text())
+            case "plan":
+                _ = try expect(arguments, 0)
+                _ = try self.need_graph()
+                return Result.Ok(self.benches[0].plan_text())
+            case "set":
+                return self.set(arguments)
+            case "fill":
+                _ = try expect(arguments, 4)
+                return self.fill(arguments)
+            case "show":
+                _ = try expect(arguments, 1)
+                _ = try self.need_graph()
+                return self.benches[0].show(arguments[0])
+            case "run":
+                _ = try expect(arguments, 0)
+                _ = try self.need_graph()
+                return self.benches[0].run()
+            case "train":
+                _ = try expect(arguments, 2)
+                return self.train(arguments)
+            case "check":
+                _ = try expect(arguments, 1)
+                _ = try self.need_graph()
+                return self.benches[0].check(arguments[0])
+            case _:
+                return Result.Err("unknown command")
+
+    def need_graph(self) -> Result[None, str]:
+        ensures result.is_err() or len(self.benches) > 0
+        if self.benches.is_empty():
+            return Result.Err("no graph")
+        return Result.Ok(None)
+
+    def keep(mut self, changed: own workbench.Changed) -> Result[str, str]:
+        """Goes on with a changed graph."""
+        self.benches.append(changed.workbench)
+        return Result.Ok(changed.report)
+
+    # The program.
+
+    def tokens(self, argument: str) -> Result[str, str]:
+        line = try whole(argument, 0, figures.LARGEST_WHOLE)
+        source = self.source
+        if source is None:
+            return Result.Err("no program")
+        mut text = ""
+        match words.split(source):
+            case Result.Ok(tokens):
+                for token in tokens:
+                    if token.place.line == line and token.kind != words.Kind.End:
+                        place = f"{token.place.line}:{token.place.column}"
+                        text += f"{place} {kind_name(token.kind)} {token.text}\n"
+            case Result.Err(_):
+                pass
+        return Result.Ok(text)
+
+    def tree(self, name: str) -> Result[str, str]:
+        view program = self.program
+        if program is None:
+            return Result.Err("no program")
+        number = try find(program, name)
+        return Result.Ok(source_text.tree(program.sources[number]))
+
+    def types(self, name: str) -> Result[str, str]:
+        view program = self.program
+        if program is None:
+            return Result.Err("no program")
+        number = try find(program, name)
+        view function = program.functions[number]
+        return Result.Ok(source_text.types(function, program.dimensions))
+
+    def lower(mut self, name: str) -> Result[str, str]:
+        """Makes the graph of a function. Its error has a place in the source."""
+        view program = self.program
+        if program is None:
+            return Result.Err("no program")
+        number = program.find(name)
+        if number is None:
+            return Result.Err(f"unknown function `{name}`")
+        self.benches.clear()
+        match own lower.lower(program, number):
+            case Result.Ok(graph):
+                count = len(graph.nodes)
+                self.benches.append(workbench.new_workbench(graph))
+                return Result.Ok(f"lowered {name} nodes={count}\n")
+            case Result.Err(fault):
+                view source = self.source
+                if source is None:
+                    return Result.Err("no program")
+                return Result.Ok(report(fault, source))
+
+    # The graph.
+
+    def differentiate(mut self, names: list[str]) -> Result[str, str]:
+        for i in range(1, len(names)):
+            if names[:i].contains(names[i]):
+                return bad_arguments()
+        _ = try self.need_graph()
+        _ = try self.benches[0].can_differentiate(names)
+        bench = self.benches.pop()
+        self.benches.append(workbench.differentiated(bench, names))
+        return Result.Ok(f"differentiated nodes={self.benches[0].size()}\n")
+
+    def run_pass(mut self, name: str) -> Result[str, str]:
+        if not optimizer.is_pass(name):
+            return bad_arguments()
+        _ = try self.need_graph()
+        bench = self.benches.pop()
+        return self.keep(workbench.passed(bench, name))
+
+    def set(mut self, arguments: list[str]) -> Result[str, str]:
+        if arguments.is_empty():
+            return bad_arguments()
+        mut values: list[float32] = []
+        for word in arguments[1:]:
+            values.append((try number(word)) as float32)
+        _ = try self.need_graph()
+        return self.benches[0].set(arguments[0], values)
+
+    def fill(mut self, arguments: list[str]) -> Result[str, str]:
+        seed = figures.word_whole(arguments[1], 1, MODULUS - 1)
+        if seed is None:
+            return bad_arguments()
+        low = try number(arguments[2])
+        high = try number(arguments[3])
+        _ = try self.need_graph()
+        return self.benches[0].fill(arguments[0], seed, low, high)
+
+    def train(mut self, arguments: list[str]) -> Result[str, str]:
+        steps = try whole(arguments[0], 1, MOST_STEPS)
+        rate = try number(arguments[1])
+        _ = try self.need_graph()
+        return self.benches[0].train(steps, rate as float32)
+
+
+# The words of a command.
+
+
+def bad_arguments() -> Result[str, str]:
+    return Result.Err("bad arguments")
+
+
+def expect(arguments: list[str], count: int64) -> Result[None, str]:
+    """Fails for another number of words."""
+    ensures result.is_err() or len(arguments) == count
+    if len(arguments) != count:
+        return Result.Err("bad arguments")
+    return Result.Ok(None)
+
+
+def whole(word: str, low: int64, high: int64) -> Result[int64, str]:
+    value = figures.word_whole(word, low, high)
+    if value is None:
+        return Result.Err("bad arguments")
+    return Result.Ok(value)
+
+
+def number(word: str) -> Result[float64, str]:
+    value = figures.word_number(word)
+    if value is None:
+        return Result.Err("bad arguments")
+    return Result.Ok(value)
+
+
+def find(program: Program, name: str) -> Result[int64, str]:
+    """The number of a function."""
+    found = program.find(name)
+    if found is None:
+        return Result.Err(f"unknown function `{name}`")
+    return Result.Ok(found)
+
+
+# Scripts.
+
+
+def is_blank(byte: uint8) -> bool:
+    return byte == 32 or byte == 9 or byte == 13
+
+
+def trimmed(line: str) -> str:
+    """A line without blanks at both ends."""
+    data = line.to_bytes()
+    mut start = 0
+    mut end = len(data)
+    while start < end and is_blank(data[start]):
+        invariant 0 <= start and start <= end and end == len(data)
+        decreases end - start
+        start += 1
+    while end > start and is_blank(data[end - 1]):
+        invariant 0 <= start and start <= end and end <= len(data)
+        decreases end
+        end -= 1
+    match own str.from_bytes(data[start:end]):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            return ""
+
+
+public def run_script(script: str) -> str:
+    """Runs every line and gives all that they print."""
+    mut lines = script.split("\n")
+    if len(lines) > 0 and lines[-1] == "":
+        _ = lines.pop()
+    mut session = Session(source=None, program=None, benches=[])
+    mut output: list[str] = []
+    mut at = 0
+    while at < len(lines):
+        invariant 0 <= at
+        line = trimmed(lines[at])
+        at += 1
+        if line == "" or line.starts_with("#"):
+            continue
+        output.append(f"> {line}\n")
+        if line == "program":
+            mut source: list[str] = []
+            while at < len(lines) and trimmed(lines[at]) != "end":
+                source.append(lines[at] + "\n")
+                at += 1
+            at += 1
+            output.append(session.set_program("".join(source)))
+            continue
+        arguments = [word.clone() for word in line.split(" ") if word != ""]
+        if arguments.is_empty():
+            continue
+        match session.command(arguments):
+            case Result.Ok(text):
+                output.append(text.clone())
+            case Result.Err(message):
+                output.append(f"error: {message}\n")
+    return "".join(output)

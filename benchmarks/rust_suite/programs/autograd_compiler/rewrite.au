@@ -1,0 +1,44 @@
+# What the passes share: a new graph is made from an old one, node by node,
+# SPEC.md section 8.
+from graph import Graph
+from graph import Node
+from graph import Output
+from graph import new_graph
+
+
+public class Rewritten:
+    """The graph that a pass makes, and how much it changed."""
+    public graph: Graph
+    public changed: int64
+
+
+public def moved_outputs(outputs: list[Output], places: list[int64]) -> list[Output]:
+    """The outputs of an old graph, for the nodes that stand for its nodes."""
+    mut moved: list[Output] = []
+    for output in outputs:
+        moved.append(Output(label=output.label.clone(), node=places[output.node]))
+    return moved
+
+
+public def rebuilt(
+    graph: own Graph,
+    rule: def(mut Graph, Node) -> (int64 | None),
+) -> Rewritten:
+    """Applies a rule to each node once. It gives the node that stands for
+    this one, or None to keep it."""
+    mut result = new_graph(graph.name)
+    mut places = list[int64].with_capacity(len(graph.nodes))
+    mut changed = 0
+    outputs = graph.outputs
+    for old in own graph.nodes:
+        inputs = [places[input] for input in old.inputs]
+        node = Node(op=old.op, inputs=inputs, shape=old.shape)
+        found = rule(result, node)
+        if found is None:
+            result.nodes.append(node)
+            places.append(len(result.nodes) - 1)
+        else:
+            places.append(found)
+            changed += 1
+    result.outputs = moved_outputs(outputs, places)
+    return Rewritten(graph=result, changed=changed)

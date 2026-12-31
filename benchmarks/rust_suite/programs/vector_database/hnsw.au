@@ -1,0 +1,225 @@
+# The HNSW index: points linked to close points in layers, so that a walk
+# along the links finds the closest ones. SPEC.md section 5.
+import filters
+from collections import Heap
+from filters import Filter
+from generator import Generator
+from nearest import Near
+from nearest import closest_of
+from points import Points
+
+# The most layers above the lowest.
+HIGHEST: int64 = 15
+
+
+public copy class HnswOptions:
+    # Links of a point in an upper layer, 2 to 64. The lowest has twice as many.
+    public links: int64
+    # How many close points a walk keeps while the index is built, 1 to 1,000.
+    public width: int64
+    public seed: int64
+
+
+public class Hnsw:
+    public options: HnswOptions
+    public generator: Generator
+    # Where every walk starts, or -1 without nodes.
+    public entry: int64
+    public top: int64
+    # For each slot the links on each of its layers, the lowest first. A slot
+    # that is not a node has no layers.
+    public layers: list[list[list[int64]]]
+
+    # Adding points.
+
+    def height(mut self) -> int64:
+        """How many layers a new node has above the lowest."""
+        ensures 0 <= result and result <= HIGHEST
+        links = self.options.links
+        mut height = 0
+        while height < HIGHEST:
+            invariant 0 <= height and height <= HIGHEST
+            decreases HIGHEST - height
+            if self.generator.next() % links != 0:
+                break
+            height += 1
+        return height
+
+    public def add(mut self, points: Points, slot: int64):
+        """Links a slot to the nodes that are there."""
+        height = self.height()
+        while len(self.layers) < slot:
+            decreases slot - len(self.layers)
+            self.layers.append([])
+        self.layers.append([[] for _ in range(height + 1)])
+        if self.entry < 0:
+            self.entry = slot
+            self.top = height
+            return
+        vector = points.vectors.row(slot)
+        width = max(self.options.width, 1)
+        mut at = points.near(self.entry, vector)
+        for layer in range(self.top, height, -1):
+            at = self.greedy(points, vector, at, layer)
+        for layer in range(min(height, self.top), -1, -1):
+            found = self.walk(
+                points,
+                vector,
+                at,
+                width,
+                layer,
+                None,
+                false,
+            )
+            for near in choose(points, found, self.options.links):
+                self.layers[slot][layer].append(near.slot)
+                self.layers[near.slot][layer].append(slot)
+                self.trim(points, near.slot, layer)
+            if not found.is_empty():
+                at = found[0]
+        if height > self.top:
+            self.top = height
+            self.entry = slot
+
+    def limit(self, layer: int64) -> int64:
+        """The most links that a node keeps on a layer."""
+        return self.options.links * 2 if layer == 0 else self.options.links
+
+    def trim(mut self, points: Points, slot: int64, layer: int64):
+        """Drops links of a node that has too many."""
+        if len(self.layers[slot][layer]) <= self.limit(layer):
+            return
+        vector = points.vectors.row(slot)
+        mut linked: list[Near] = []
+        for other in self.layers[slot][layer]:
+            linked.append(points.near(other, vector))
+        linked.sort()
+        kept = [near.slot for near in choose(points, linked, self.limit(layer))]
+        self.layers[slot][layer] = kept
+
+    # Walking along the links.
+
+    def greedy(
+        self,
+        points: Points,
+        vector: list[int32],
+        start: Near,
+        layer: int64,
+    ) -> Near:
+        """Goes from node to node, always to the closest link, as long as that
+        is closer."""
+        mut at = start
+        while true:
+            mut best = at
+            for other in self.layers[at.slot][layer]:
+                near = points.near(other, vector)
+                if near < best:
+                    best = near
+            if best == at:
+                return at
+            at = best
+
+    def walk(
+        self,
+        points: Points,
+        vector: list[int32],
+        start: Near,
+        width: int64,
+        layer: int64,
+        filter: Filter | None,
+        is_search: bool,
+    ) -> list[Near]:
+        """The closest nodes, best first. A search only wants live points that
+        pass its filter, but other nodes still lead it on. It follows links
+        until no waiting node can improve the result."""
+        requires width >= 1
+        ensures len(result) <= width
+        mut seen: set[int64] = {start.slot}
+        mut waiting = Heap[Near]()
+        waiting.push(start)
+        mut best = closest_of(width)
+        if not is_search or filters.passes(filter, points, start.slot):
+            best.offer(start)
+        while waiting.len() > 0:
+            invariant best.limit == width and len(best.found) <= width
+            near = waiting.pop()
+            if best.is_beyond(near):
+                break
+            for other in self.layers[near.slot][layer]:
+                invariant best.limit == width and len(best.found) <= width
+                if other in seen:
+                    continue
+                seen.add(other)
+                next = points.near(other, vector)
+                if best.accepts(next):
+                    waiting.push(next)
+                    if not is_search or filters.passes(filter, points, other):
+                        best.offer(next)
+        return best.found.copy()
+
+    public def search(
+        self,
+        points: Points,
+        vector: list[int32],
+        width: int64,
+        filter: Filter | None,
+    ) -> list[Near]:
+        """Close points that pass the filter, best first, at most `width`."""
+        requires width >= 1
+        if self.entry < 0:
+            return []
+        mut at = points.near(self.entry, vector)
+        for layer in range(self.top, 0, -1):
+            at = self.greedy(points, vector, at, layer)
+        return self.walk(points, vector, at, width, 0, filter, true)
+
+    # Numbers for `stats`.
+
+    public def nodes(self) -> int64:
+        return len([true for layers in self.layers if not layers.is_empty()])
+
+    public def links(self) -> int64:
+        """The links of the lowest layer."""
+        mut count = 0
+        for layers in self.layers:
+            if not layers.is_empty():
+                count += len(layers[0])
+        return count
+
+
+def choose(points: Points, found: list[Near], count: int64) -> list[Near]:
+    """Picks close nodes in different directions: none that is closer to one
+    that was picked before it."""
+    mut chosen: list[Near] = []
+    for near in found:
+        if len(chosen) >= count:
+            break
+        vector = points.vectors.row(near.slot)
+        mut is_new_direction = true
+        for other in chosen:
+            if points.vectors.key(other.slot, vector) < near.key:
+                is_new_direction = false
+                break
+        if is_new_direction:
+            chosen.append(near)
+    return chosen
+
+
+public def new_hnsw(options: own HnswOptions) -> Hnsw:
+    """An index without nodes."""
+    seed = options.seed
+    return Hnsw(
+        options=options,
+        generator=Generator(state=seed),
+        entry=-1,
+        top=0,
+        layers=[],
+    )
+
+
+public def build_hnsw(points: Points, options: own HnswOptions) -> Hnsw:
+    """An index of the live points, added in the order of their slots."""
+    mut made = new_hnsw(options)
+    for slot in points.live_slots():
+        made.add(points, slot)
+    return made

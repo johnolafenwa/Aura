@@ -1,0 +1,82 @@
+# Which tensors a model has, their shapes, and how large their made-up numbers
+# are, SPEC.md section 4.
+from config import Config
+
+
+public enum Scale:
+    """How a made-up number is worked out."""
+    # Close to one, for the norms.
+    Norm
+    # The numbers of the output layer depend on the row.
+    Head
+    # Shifted down by a number of bits.
+    Shift(bits: int64)
+
+
+public class Tensor:
+    public name: str
+    public shape: list[int64]
+    public scale: Scale
+
+
+public def shift_for(inputs: int64) -> int64:
+    """The shift that keeps sums over this many inputs about as large as the
+    inputs are: the smallest `s` with `4 * 4^s >= inputs`."""
+    ensures 0 <= result and result <= 12
+    mut reach = 4
+    for shift in range(12):
+        invariant 4 <= reach and reach <= 4 * 4 ** shift
+        if reach >= inputs:
+            return shift
+        reach *= 4
+    return 12
+
+
+public def layer_name(layer: int64, part: str) -> str:
+    return f"model.layers.{layer}.{part}.weight"
+
+
+public def tensors_of(config: Config) -> list[Tensor]:
+    """All tensors, in the order in which their numbers are made."""
+    dim = config.dim
+    kv = config.kv_size()
+    hidden = config.hidden
+    mut found: list[Tensor] = []
+    found.append(
+        Tensor(
+            name="model.embed_tokens.weight",
+            shape=[config.vocab, dim],
+            scale=Scale.Shift(0),
+        )
+    )
+    for layer in range(config.layers):
+        found.append(norm(layer_name(layer, "input_layernorm"), dim))
+        found.append(matrix(layer_name(layer, "self_attn.q_proj"), dim, dim))
+        found.append(matrix(layer_name(layer, "self_attn.k_proj"), kv, dim))
+        found.append(matrix(layer_name(layer, "self_attn.v_proj"), kv, dim))
+        found.append(matrix(layer_name(layer, "self_attn.o_proj"), dim, dim))
+        found.append(norm(layer_name(layer, "post_attention_layernorm"), dim))
+        found.append(matrix(layer_name(layer, "mlp.gate_proj"), hidden, dim))
+        found.append(matrix(layer_name(layer, "mlp.up_proj"), hidden, dim))
+        found.append(matrix(layer_name(layer, "mlp.down_proj"), dim, hidden))
+    found.append(norm("model.norm.weight", dim))
+    found.append(
+        Tensor(
+            name="lm_head.weight",
+            shape=[config.vocab, dim],
+            scale=Scale.Head,
+        )
+    )
+    return found
+
+
+def norm(name: str, size: int64) -> Tensor:
+    return Tensor(name=name.clone(), shape=[size], scale=Scale.Norm)
+
+
+def matrix(name: str, rows: int64, columns: int64) -> Tensor:
+    return Tensor(
+        name=name.clone(),
+        shape=[rows, columns],
+        scale=Scale.Shift(shift_for(columns)),
+    )

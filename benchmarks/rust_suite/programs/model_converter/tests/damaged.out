@@ -1,0 +1,123 @@
+> list "d00.safetensors"
+error: corrupt: d00.safetensors: ends too early
+> list "d01.safetensors"
+error: corrupt: d01.safetensors: has bytes after the data
+> list "d02.safetensors"
+error: corrupt: d02.safetensors: ends too early
+> list "d03.safetensors"
+error: corrupt: d03.safetensors: header is too large
+> list "d04.safetensors"
+error: corrupt: d04.safetensors: header is too large
+> list "d05.safetensors"
+error: corrupt: d05.safetensors: bad header
+> list "d06.safetensors"
+error: corrupt: d06.safetensors: bad header
+> list "d07.safetensors"
+error: corrupt: d07.safetensors: text is not utf-8
+> list "d08.safetensors"
+error: corrupt: d08.safetensors: bad header
+> list "d09.safetensors"
+error: corrupt: d09.safetensors: bad entry a
+> list "d10.safetensors"
+error: corrupt: d10.safetensors: bad entry a
+> list "d11.safetensors"
+error: corrupt: d11.safetensors: bad entry a
+> list "d12.safetensors"
+error: corrupt: d12.safetensors: bad entry a
+> list "d13.safetensors"
+error: corrupt: d13.safetensors: bad shape of a
+> list "d14.safetensors"
+error: corrupt: d14.safetensors: bad shape of a
+> list "d15.safetensors"
+error: corrupt: d15.safetensors: bad offset of a
+> list "d16.safetensors"
+error: corrupt: d16.safetensors: bad offset of a
+> list "d17.safetensors"
+error: corrupt: d17.safetensors: bad offset of b
+> list "d18.safetensors"
+error: corrupt: d18.safetensors: bad offset of b
+> list "d19.safetensors"
+error: corrupt: d19.safetensors: bad metadata
+> list "d20.safetensors"
+error: corrupt: d20.safetensors: bad metadata
+> list "short.safetensors"
+error: corrupt: short.safetensors: ends too early
+> list "empty.safetensors"
+error: corrupt: empty.safetensors: ends too early
+> list "f64.safetensors"
+error: unsupported: f64.safetensors: type F64 of a
+> list "spaced.safetensors"
+format=safetensors files=1 tensors=2 elements=4 bytes=16
+a f32 2 8
+b f32 2 8
+> list "d00.gguf"
+error: corrupt: d00.gguf: bad magic
+> list "d01.gguf"
+error: unsupported: d01.gguf: version 1
+> list "d02.gguf"
+error: unsupported: d02.gguf: version 50331648
+> list "d03.gguf"
+error: corrupt: d03.gguf: ends too early
+> list "d04.gguf"
+error: corrupt: d04.gguf: ends too early
+> list "d05.gguf"
+error: corrupt: d05.gguf: ends too early
+> list "d06.gguf"
+error: corrupt: d06.gguf: has bytes after the data
+> list "d07.gguf"
+error: corrupt: d07.gguf: ends too early
+> list "d08.gguf"
+error: corrupt: d08.gguf: ends too early
+> list "d09.gguf"
+error: corrupt: d09.gguf: repeated key k
+> list "d10.gguf"
+error: corrupt: d10.gguf: repeated tensor a
+> list "d11.gguf"
+error: corrupt: d11.gguf: bad type 13 of k
+> list "d12.gguf"
+error: corrupt: d12.gguf: bad bool in k
+> list "d13.gguf"
+error: unsupported: d13.gguf: nested array in k
+> list "d14.gguf"
+error: corrupt: d14.gguf: ends too early
+> list "d15.gguf"
+error: corrupt: d15.gguf: text is not utf-8
+> list "d16.gguf"
+error: corrupt: d16.gguf: bad alignment
+> list "d17.gguf"
+error: corrupt: d17.gguf: bad alignment
+> list "d18.gguf"
+error: unsupported: d18.gguf: type 26 of a
+> list "d19.gguf"
+error: corrupt: d19.gguf: bad shape of a
+> list "d20.gguf"
+error: corrupt: d20.gguf: bad shape of a
+> list "d21.gguf"
+error: corrupt: d21.gguf: bad shape of a
+> list "d22.gguf"
+error: corrupt: d22.gguf: bad shape of a
+> list "d23.gguf"
+error: corrupt: d23.gguf: bad offset of a
+> list "d24.gguf"
+error: corrupt: d24.gguf: bad offset of b
+> list "d25.gguf"
+error: corrupt: d25.gguf: bad offset of b
+> list "d26.gguf"
+error: corrupt: d26.gguf: bad split
+> list "scale.gguf"
+format=gguf files=1 tensors=1 elements=32 bytes=34
+a q8_0 32 34
+> check "scale.gguf"
+error: corrupt: scale.gguf: bad scale in a
+> stats "scale.gguf"
+error: corrupt: scale.gguf: bad scale in a
+> convert "scale.gguf" to "x.safetensors"
+error: corrupt: scale.gguf: bad scale in a
+> convert "scale.gguf" to "x.gguf"
+error: corrupt: scale.gguf: bad scale in a
+> diff "scale.gguf" "scale.gguf"
+error: corrupt: scale.gguf: bad scale in a
+> list "x.gguf"
+error: io: x.gguf
+> list "two.gguf"
+error: unsupported: two.gguf: version 2

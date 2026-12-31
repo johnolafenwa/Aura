@@ -1,0 +1,61 @@
+# Runs the passes by name and in order, SPEC.md section 8.
+import cleanup
+import folding
+import fusion
+import layout
+import simplify
+from graph import Graph
+from rewrite import Rewritten
+
+MOST_ROUNDS: int64 = 10
+
+# The passes of a round.
+ROUND: list[str] = ["fold", "simplify", "layout", "cse", "dead"]
+
+
+public class Optimized:
+    public graph: Graph
+    # What each round did.
+    public report: str
+
+
+public def is_pass(name: str) -> bool:
+    return name == "fuse" or ROUND.contains(name)
+
+
+public def run_pass(name: str, graph: own Graph) -> Rewritten:
+    """Runs a pass that `is_pass` knows."""
+    match name:
+        case "fold":
+            return folding.fold(graph)
+        case "simplify":
+            return simplify.simplify(graph)
+        case "layout":
+            return layout.arrange(graph)
+        case "cse":
+            return cleanup.share(graph)
+        case "fuse":
+            return fusion.fuse(graph)
+        case _:
+            return cleanup.drop_dead(graph)
+
+
+public def optimize(graph: own Graph) -> Optimized:
+    """Repeats the passes until they find nothing, and then fuses."""
+    mut report = ""
+    mut present = graph
+    for round in range(1, MOST_ROUNDS + 1):
+        report += f"round {round}"
+        mut total = 0
+        for name in ROUND:
+            done = run_pass(name, present)
+            present = done.graph
+            report += f" {name}={done.changed}"
+            total += done.changed
+        report += f" nodes={len(present.nodes)}\n"
+        if total == 0:
+            break
+    fused = fusion.fuse(present)
+    clean = cleanup.drop_dead(fused.graph)
+    report += f"fuse={fused.changed} nodes={len(clean.graph.nodes)}\n"
+    return Optimized(graph=clean.graph, report=report)

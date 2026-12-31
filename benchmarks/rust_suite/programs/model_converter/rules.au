@@ -1,0 +1,305 @@
+# The rule language, SPEC.md section 7: a line for each change of the tensors
+# or the metadata.
+import patterns
+import words
+from faults import Fault
+from faults import syntax
+from kinds import Kind
+from kinds import all_kinds
+from kinds import kind_name
+from patterns import Pattern
+from patterns import Template
+from values import Value
+from values import ValueKind
+from values import all_value_kinds
+from values import fits
+from values import flag_value
+from values import kind_word
+from values import real_value
+from values import text_value
+from values import whole_value
+from words import Line
+
+
+public enum Amount:
+    """A number in a rule: written there, or a key of the config."""
+    Fixed(value: int64)
+    Config(key: str)
+
+
+public class SplitPart:
+    """A part of a split tensor. Without a size all parts are equal."""
+    public target: Template
+    public size: Amount | None
+
+
+public enum Action:
+    Rename(pattern: Pattern, target: Template)
+    Drop(pattern: Pattern)
+    Keep(choices: list[Pattern])
+    # An empty order turns all axes around.
+    Transpose(pattern: Pattern, order: list[int64])
+    Slice(pattern: Pattern, axis: int64, start: Amount, end: Amount)
+    Split(pattern: Pattern, axis: int64, parts: list[SplitPart])
+    Join(pattern: Pattern, others: list[Template], axis: int64, target: Template)
+    Stack(pattern: Pattern, by: str, target: Template)
+    Unstack(pattern: Pattern, target: Template)
+    Rotary(pattern: Pattern, heads: Amount, undo: bool)
+    Type(pattern: Pattern, kind: Kind)
+    Set(key: str, value: Value)
+    Unset(key: str)
+
+
+public class Rule:
+    public line: int64
+    # Whether the rule may match nothing.
+    public is_optional: bool
+    public action: Action
+
+
+# The capture that an `unstack` rule makes for its target.
+public INDEX: str = "index"
+
+HIGHEST_AXIS: int64 = 7
+
+
+public def parse_rules(file: str, text: str) -> Result[list[Rule], Fault]:
+    """The rules of a file. An error names the line."""
+    mut found: list[Rule] = []
+    mut number = 0
+    for source in text.split("\n"):
+        number += 1
+        mut line = try words.read_line(source, f"{file} line {number}")
+        if line.is_done():
+            continue
+        is_optional = line.accept("maybe")
+        action = try read_action(line)
+        try line.finish()
+        found.append(Rule(line=number, is_optional=is_optional, action=action))
+    return Result.Ok(found)
+
+
+# Each function reads what follows the first word of a rule.
+
+
+def read_action(line: mut Line) -> Result[Action, Fault]:
+    match try line.word():
+        case "rename":
+            pattern = try read_pattern(line)
+            try line.expect("to")
+            target = try read_template(line, pattern_names(pattern))
+            return Result.Ok(Action.Rename(pattern, target))
+        case "drop":
+            return Result.Ok(Action.Drop(try read_pattern(line)))
+        case "keep":
+            return read_keep(line)
+        case "transpose":
+            return read_transpose(line)
+        case "slice":
+            return read_slice(line)
+        case "split":
+            return read_split(line)
+        case "join":
+            return read_join(line)
+        case "stack":
+            return read_stack(line)
+        case "unstack":
+            return read_unstack(line)
+        case "rotary":
+            pattern = try read_pattern(line)
+            try line.expect("heads")
+            heads = try read_amount(line)
+            return Result.Ok(Action.Rotary(pattern, heads, line.accept("undo")))
+        case "type":
+            pattern = try read_pattern(line)
+            return Result.Ok(Action.Type(pattern, try read_kind(line)))
+        case "set":
+            return read_set(line)
+        case "unset":
+            return Result.Ok(Action.Unset(try line.text()))
+        case _:
+            return Result.Err(syntax(line.place))
+
+
+public def read_pattern(line: mut Line) -> Result[Pattern, Fault]:
+    text = try line.text()
+    return patterns.parse_pattern(text, line.place)
+
+
+def pattern_names(pattern: Pattern) -> list[str]:
+    """The captures that a pattern makes."""
+    mut names: list[str] = []
+    for part in pattern.parts:
+        match part:
+            case patterns.Part.Word(name):
+                names.append(name.clone())
+            case patterns.Part.Digits(name):
+                names.append(name.clone())
+            case _:
+                pass
+    return names
+
+
+def read_template(line: mut Line, names: list[str]) -> Result[Template, Fault]:
+    """A template that uses no other captures than these."""
+    text = try line.text()
+    template = try patterns.parse_template(text, line.place)
+    for name in template.names():
+        if not names.contains(name):
+            return Result.Err(syntax(line.place))
+    return Result.Ok(template)
+
+
+public def read_kind(line: mut Line) -> Result[Kind, Fault]:
+    name = try line.word()
+    for kind in all_kinds():
+        if kind_name(kind) == name:
+            return Result.Ok(kind)
+    return Result.Err(syntax(line.place))
+
+
+def read_amount(line: mut Line) -> Result[Amount, Fault]:
+    """A number, or `config` and a key."""
+    if line.accept("config"):
+        return Result.Ok(Amount.Config(try line.text()))
+    return Result.Ok(Amount.Fixed(try line.whole()))
+
+
+def read_axis(line: mut Line) -> Result[int64, Fault]:
+    """`axis` and its number."""
+    try line.expect("axis")
+    axis = try line.whole()
+    if axis > HIGHEST_AXIS:
+        return Result.Err(syntax(line.place))
+    return Result.Ok(axis)
+
+
+def read_keep(line: mut Line) -> Result[Action, Fault]:
+    mut choices = [try read_pattern(line)]
+    while line.accept_comma():
+        choices.append(try read_pattern(line))
+    return Result.Ok(Action.Keep(choices))
+
+
+def read_transpose(line: mut Line) -> Result[Action, Fault]:
+    pattern = try read_pattern(line)
+    mut order: list[int64] = []
+    if line.accept("order"):
+        order.append(try line.whole())
+        while line.accept_comma():
+            order.append(try line.whole())
+        # Every axis is named once.
+        for axis in range(len(order)):
+            if not order.contains(axis):
+                return Result.Err(syntax(line.place))
+    return Result.Ok(Action.Transpose(pattern, order))
+
+
+def read_slice(line: mut Line) -> Result[Action, Fault]:
+    pattern = try read_pattern(line)
+    axis = try read_axis(line)
+    try line.expect("from")
+    start = try read_amount(line)
+    try line.expect("to")
+    end = try read_amount(line)
+    return Result.Ok(Action.Slice(pattern, axis, start, end))
+
+
+def read_split(line: mut Line) -> Result[Action, Fault]:
+    """Every part has a size, or none has."""
+    pattern = try read_pattern(line)
+    axis = try read_axis(line)
+    try line.expect("into")
+    names = pattern_names(pattern)
+    mut parts = [try read_part(line, names)]
+    while line.accept_comma():
+        parts.append(try read_part(line, names))
+    sized = sum([1 for part in parts if part.size is not None])
+    if sized != 0 and sized != len(parts):
+        return Result.Err(syntax(line.place))
+    return Result.Ok(Action.Split(pattern, axis, parts))
+
+
+def read_part(line: mut Line, names: list[str]) -> Result[SplitPart, Fault]:
+    target = try read_template(line, names)
+    if line.accept("size"):
+        return Result.Ok(SplitPart(target=target, size=try read_amount(line)))
+    return Result.Ok(SplitPart(target=target, size=None))
+
+
+def read_join(line: mut Line) -> Result[Action, Fault]:
+    pattern = try read_pattern(line)
+    names = pattern_names(pattern)
+    mut others: list[Template] = []
+    while line.accept_comma():
+        others.append(try read_template(line, names))
+    if others.is_empty():
+        return Result.Err(syntax(line.place))
+    axis = try read_axis(line)
+    try line.expect("into")
+    target = try read_template(line, names)
+    return Result.Ok(Action.Join(pattern, others, axis, target))
+
+
+def read_stack(line: mut Line) -> Result[Action, Fault]:
+    """The target cannot use the capture that numbers the tensors."""
+    pattern = try read_pattern(line)
+    try line.expect("by")
+    by = try line.word()
+    names = pattern_names(pattern)
+    if not names.contains(by):
+        return Result.Err(syntax(line.place))
+    try line.expect("into")
+    others = [name.clone() for name in names if name != by]
+    target = try read_template(line, others)
+    return Result.Ok(Action.Stack(pattern, by, target))
+
+
+def read_unstack(line: mut Line) -> Result[Action, Fault]:
+    """The target can use `index`, the place in the first axis."""
+    pattern = try read_pattern(line)
+    try line.expect("into")
+    mut names = pattern_names(pattern)
+    if names.contains(INDEX):
+        return Result.Err(syntax(line.place))
+    names.append(INDEX.clone())
+    target = try read_template(line, names)
+    return Result.Ok(Action.Unstack(pattern, target))
+
+
+def read_set(line: mut Line) -> Result[Action, Fault]:
+    """`set "key" type value`."""
+    key = try line.text()
+    word = try line.word()
+    for kind in all_value_kinds():
+        if kind_word(kind) == word:
+            return Result.Ok(Action.Set(key, try read_value(line, kind)))
+    return Result.Err(syntax(line.place))
+
+
+def read_value(line: mut Line, kind: ValueKind) -> Result[Value, Fault]:
+    match kind:
+        case ValueKind.Text:
+            return Result.Ok(text_value(try line.text()))
+        case ValueKind.Bool:
+            if line.accept("true"):
+                return Result.Ok(flag_value(true))
+            try line.expect("false")
+            return Result.Ok(flag_value(false))
+        case ValueKind.F32:
+            match parse_float64(try line.number()):
+                case Result.Ok(number):
+                    return Result.Ok(real_value(number))
+                case Result.Err(_):
+                    return Result.Err(syntax(line.place))
+        case ValueKind.F64:
+            # Only a copy of another file can hold one.
+            return Result.Err(syntax(line.place))
+        case _:
+            match parse_int64(try line.number()):
+                case Result.Ok(number):
+                    if fits(kind, number):
+                        return Result.Ok(whole_value(kind, number))
+                case Result.Err(_):
+                    pass
+            return Result.Err(syntax(line.place))

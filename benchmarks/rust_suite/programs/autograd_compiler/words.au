@@ -1,0 +1,169 @@
+# Splits a source into tokens, SPEC.md section 3.
+import figures
+from faults import Fault
+from faults import Place
+from faults import fail
+
+
+public enum Kind:
+    Name
+    Keyword
+    Number
+    Symbol
+    # After the last token.
+    End
+
+
+public class Token:
+    public kind: Kind
+    public text: str
+    public place: Place
+    # The value of a number.
+    public value: float32
+    # The value of a number without point and exponent, and else -1.
+    public whole: int64
+
+
+KEYWORDS: list[str] = ["dim", "const", "fn", "let", "var", "for", "in", "return"]
+SYMBOLS: list[uint8] = b"()[]{},;:=+-*/@"
+
+NEWLINE: uint8 = 10
+
+
+public def kind_name(kind: Kind) -> str:
+    return match kind:
+        case Kind.Name: "name"
+        case Kind.Keyword: "keyword"
+        case Kind.Number: "number"
+        case Kind.Symbol: "symbol"
+        case Kind.End: "end"
+
+
+def starts_name(byte: uint8) -> bool:
+    return (byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90) or byte == 95
+
+
+class Scanner:
+    """A position in the bytes of a source."""
+    data: list[uint8]
+    at: int64
+    line: int64
+    # Where the present line starts.
+    line_start: int64
+    invariant 0 <= self.at and self.at <= len(self.data)
+
+    public def place(self) -> Place:
+        return Place(line=self.line, column=self.at - self.line_start + 1)
+
+    public def is_pair(self, first: uint8, second: uint8) -> bool:
+        """Whether these two bytes are next."""
+        ensures not result or self.at + 2 <= len(self.data)
+        if self.at + 1 >= len(self.data):
+            return false
+        return self.data[self.at] == first and self.data[self.at + 1] == second
+
+    public def skip_space(mut self):
+        """Moves past white space and comments."""
+        while self.at < len(self.data):
+            invariant 0 <= self.at and self.at <= len(self.data)
+            byte = self.data[self.at]
+            if byte == 35:
+                while self.at < len(self.data) and self.data[self.at] != NEWLINE:
+                    invariant 0 <= self.at and self.at <= len(self.data)
+                    self.at += 1
+            elif byte == NEWLINE:
+                self.at += 1
+                self.line += 1
+                self.line_start = self.at
+            elif byte == 32 or byte == 9 or byte == 13:
+                self.at += 1
+            else:
+                return
+
+    public def take(mut self, end: int64) -> str:
+        """The text up to `end`, which holds ASCII only."""
+        requires self.at <= end and end <= len(self.data)
+        ensures self.at == end
+        start = self.at
+        self.at = end
+        match own str.from_bytes(self.data[start:end]):
+            case Result.Ok(text):
+                return text
+            case Result.Err(_):
+                return ""
+
+    public def name_end(self) -> int64:
+        ensures self.at <= result and result <= len(self.data)
+        mut end = self.at
+        while end < len(self.data):
+            invariant 0 <= self.at and self.at <= end
+            invariant end <= len(self.data)
+            decreases len(self.data) - end
+            byte = self.data[end]
+            if not starts_name(byte) and not figures.is_digit(byte):
+                break
+            end += 1
+        return end
+
+    public def read_number(mut self) -> Result[Token, Fault]:
+        place = self.place()
+        extent = figures.number_end(self.data, self.at)
+        text = self.take(extent.end)
+        value = figures.real(text)
+        mut size = -1
+        if extent.is_whole:
+            found = figures.whole(text)
+            if found is None or found > figures.LARGEST_WHOLE:
+                return fail(place, "number is too large")
+            size = found
+        elif figures.is_too_large(value):
+            return fail(place, "number is too large")
+        single = value as float32
+        return Result.Ok(
+            Token(kind=Kind.Number, text=text, place=place, value=single, whole=size)
+        )
+
+    public def read_token(mut self) -> Result[Token, Fault]:
+        """The token at the position, which is not white space."""
+        requires self.at < len(self.data)
+        place = self.place()
+        byte = self.data[self.at]
+        if figures.is_digit(byte):
+            return self.read_number()
+        if starts_name(byte):
+            end = self.name_end()
+            text = self.take(end)
+            if KEYWORDS.contains(text):
+                return Result.Ok(plain(Kind.Keyword, text, place))
+            return Result.Ok(plain(Kind.Name, text, place))
+        next = self.at + 1
+        if self.is_pair(45, 62) or self.is_pair(46, 46):
+            text = self.take(next + 1)
+            return Result.Ok(plain(Kind.Symbol, text, place))
+        if SYMBOLS.contains(byte):
+            text = self.take(next)
+            return Result.Ok(plain(Kind.Symbol, text, place))
+        if byte >= 33 and byte <= 126:
+            text = self.take(next)
+            return fail(place, f"unexpected character `{text}`")
+        return fail(place, "unexpected character")
+
+
+def plain(kind: Kind, text: own str, place: Place) -> Token:
+    """A token that is no number."""
+    return Token(kind=kind, text=text, place=place, value=0.0, whole=-1)
+
+
+public def split(source: str) -> Result[list[Token], Fault]:
+    """The tokens of a source, and an `End` just after the last."""
+    mut scanner = Scanner(data=source.to_bytes(), at=0, line=1, line_start=0)
+    mut tokens: list[Token] = []
+    mut end = Place(line=1, column=1)
+    scanner.skip_space()
+    while scanner.at < len(scanner.data):
+        invariant 0 <= scanner.at and scanner.at <= len(scanner.data)
+        tokens.append(try scanner.read_token())
+        end = scanner.place()
+        scanner.skip_space()
+    tokens.append(plain(Kind.End, "", end))
+    return Result.Ok(tokens)

@@ -1,0 +1,167 @@
+# Makes the headers of new files, SPEC.md sections 4 and 5. The bytes are those
+# that the `safetensors` and `gguf` packages write for the same model.
+import json_text
+from kinds import Kind
+from kinds import gguf_code
+from kinds import safetensors_name
+from kinds import safetensors_rank
+from model import Format
+from numbers_out import append_code
+from numbers_out import append_count
+from numbers_out import append_number
+from numbers_out import append_text
+from numbers_out import append_zeros
+from numbers_out import padding
+from values import ARRAY_CODE
+from values import Entry
+from values import Value
+from values import kind_code
+from values import width_of
+
+
+public class Item:
+    """A tensor to write."""
+    public name: str
+    public kind: Kind
+    public shape: list[int64]
+    public size: int64
+
+    public def copied(self) -> Item:
+        return Item(
+            name=self.name.clone(),
+            kind=self.kind,
+            shape=self.shape.copy(),
+            size=self.size,
+        )
+
+
+public class Laid:
+    """The header of a new file, the order in which the tensors follow it, and
+    the alignment of each."""
+    public head: list[uint8]
+    public order: list[int64]
+    public alignment: int64
+    # The bytes of the whole file.
+    public size: int64
+
+
+public def lay_out(
+    format: Format,
+    items: list[Item],
+    entries: list[Entry],
+    alignment: int64,
+) -> Laid:
+    """The header of a file with these tensors. Only GGUF uses `alignment`."""
+    requires alignment >= 1
+    match format:
+        case Format.Safetensors:
+            return safetensors_header(items, entries)
+        case Format.Gguf:
+            return gguf_header(items, entries, alignment)
+
+
+# Safetensors.
+
+
+def safetensors_header(items: list[Item], entries: list[Entry]) -> Laid:
+    mut keys: list[(int64, str, int64)] = []
+    for i in range(len(items)):
+        rank = safetensors_rank(items[i].kind)
+        keys.append((rank, items[i].name.clone(), i))
+    keys.sort()
+    mut order: list[int64] = []
+    mut parts: list[str] = []
+    if not entries.is_empty():
+        parts.append(f"\"__metadata__\":{{{metadata_text(entries)}}}")
+    mut start = 0
+    for key in keys:
+        at = key[2]
+        order.append(at)
+        view item = items[at]
+        end = start + item.size
+        name = json_text.quoted(item.name)
+        shape = ",".join([size.to_string() for size in item.shape])
+        dtype = safetensors_name(item.kind)
+        if dtype is not None:
+            kind = f"\"dtype\":\"{dtype}\""
+            place = f"\"shape\":[{shape}],\"data_offsets\":[{start},{end}]"
+            parts.append(f"{name}:{{{kind},{place}}}")
+        start = end
+    mut text = ("{" + ",".join(parts) + "}").to_bytes()
+    # Spaces after the header align the numbers.
+    for _ in range(padding(len(text), 8)):
+        text.append(32)
+    mut head: list[uint8] = []
+    append_count(head, len(text))
+    head.extend(text)
+    size = len(head) + start
+    return Laid(head=head, order=order, alignment=1, size=size)
+
+
+def metadata_text(entries: list[Entry]) -> str:
+    """The members of `__metadata__` by the bytes of their names."""
+    mut texts: list[(str, str)] = []
+    for entry in entries:
+        for text in entry.value.texts:
+            texts.append((entry.key.clone(), text.clone()))
+    texts.sort()
+    mut parts: list[str] = []
+    for key, text in texts:
+        parts.append(f"{json_text.quoted(key)}:{json_text.quoted(text)}")
+    return ",".join(parts)
+
+
+public def index_text(size: int64, places: list[(str, str)]) -> str:
+    """The index of a model in several files, from the name and the file of each
+    tensor and the bytes of all of them."""
+    mut lines: list[str] = []
+    for tensor, file in sorted(places):
+        lines.append(f"    {json_text.quoted(tensor)}: {json_text.quoted(file)}")
+    head = f"{{\n  \"metadata\": {{\n    \"total_size\": {size}\n  }},\n"
+    listed = ",\n".join(lines)
+    return f"{head}  \"weight_map\": {{\n{listed}\n  }}\n}}\n"
+
+
+# GGUF.
+
+
+def gguf_header(items: list[Item], entries: list[Entry], alignment: int64) -> Laid:
+    requires alignment >= 1
+    mut head = b"GGUF"
+    append_code(head, 3)
+    append_count(head, len(items))
+    append_count(head, len(entries))
+    for entry in entries:
+        append_text(head, entry.key)
+        append_value(head, entry.value)
+    mut offset = 0
+    for item in items:
+        append_text(head, item.name)
+        append_number(head, len(item.shape) as uint64, 4)
+        for size in reversed(item.shape):
+            append_number(head, size as uint64, 8)
+        append_code(head, gguf_code(item.kind))
+        append_number(head, offset as uint64, 8)
+        offset += item.size + padding(item.size, alignment)
+    rest = padding(len(head), alignment)
+    append_zeros(head, rest)
+    size = len(head) + offset
+    order = list(range(len(items)))
+    return Laid(head=head, order=order, alignment=alignment, size=size)
+
+
+def append_value(head: mut list[uint8], value: Value):
+    """The type and the value of a key. An array has a type, the type of its
+    items and their count."""
+    code = kind_code(value.kind)
+    if value.is_array:
+        append_code(head, ARRAY_CODE)
+        append_code(head, code)
+        append_count(head, len(value.numbers) + len(value.texts))
+    else:
+        append_code(head, code)
+    width = width_of(value.kind)
+    for bits in value.numbers:
+        append_number(head, bits, width)
+    for text in value.texts:
+        append_text(head, text)

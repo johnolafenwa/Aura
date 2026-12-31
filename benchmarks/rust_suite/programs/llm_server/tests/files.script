@@ -1,0 +1,238 @@
+# Making, reading and breaking the two files.
+make-tokenizer t.tiktoken ranks=300 seed=5
+make-tokenizer t.tiktoken seed=5 ranks=300
+make-tokenizer plain.tiktoken ranks=256 seed=1
+make-tokenizer all.tiktoken ranks=100000 seed=77
+make-tokenizer t.tiktoken ranks=255 seed=5
+make-tokenizer t.tiktoken ranks=300 seed=0
+make-tokenizer t.tiktoken ranks=300
+make-tokenizer t.tiktoken ranks=300 seed=5 seed=6
+make-tokenizer t.tiktoken ranks=+300 seed=5
+make-tokenizer missing/t.tiktoken ranks=300 seed=5
+make-tokenizer
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+inspect m.st
+inspect nothing.st
+inspect t.tiktoken
+inspect
+
+# Configurations that do not work.
+make-model x.st name=x vocab=305 dim=16 layers=1 heads=3 kv_heads=2 hidden=8 context=32 seed=1
+make-model x.st name=x vocab=305 dim=16 layers=1 heads=4 kv_heads=3 hidden=8 context=32 seed=1
+make-model x.st name=x vocab=305 dim=16 layers=1 heads=16 kv_heads=2 hidden=8 context=32 seed=1
+make-model x.st name=x vocab=305 dim=0 layers=1 heads=4 kv_heads=2 hidden=8 context=32 seed=1
+make-model x.st name=x vocab=305 dim=16 layers=1 heads=4 kv_heads=2 hidden=1000001 context=32 seed=1
+make-model x.st name=x vocab=305 dim=16 layers=1 heads=4 kv_heads=2 hidden=8 context=32 seed=0
+make-model x.st name=x vocab=305 dim=16 layers=two heads=4 kv_heads=2 hidden=8 context=32 seed=1
+make-model x.st name=x vocab=305 dim=16 layers=1 heads=4 kv_heads=2 hidden=8 context= seed=1
+make-model x.st name=two"names vocab=6 dim=2 layers=1 heads=1 kv_heads=1 hidden=1 context=1 seed=1
+inspect x.st
+
+# Loading.
+encode "a"
+engine pages=8 batch=1 tokens=1 waiting=1 user_waiting=1
+load m.st t.tiktoken
+load m.st plain.tiktoken
+load m.st m.st
+load t.tiktoken t.tiktoken
+load m.st nothing
+load nothing t.tiktoken
+load x.st t.tiktoken
+encode "a"
+
+# Another spelling of the header is as good.
+patch m.st 51 225c7530303636223a22707422
+inspect m.st
+load m.st t.tiktoken
+
+# A header that is longer than the file
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 0 ffffffffffffffff
+load m.st t.tiktoken
+
+# A header that is one space too short, so that the data starts too early
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 0 bf08000000000000
+load m.st t.tiktoken
+
+# Not JSON
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 8 5b
+load m.st t.tiktoken
+
+# Not UTF-8
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 127 ff
+load m.st t.tiktoken
+
+# Metadata that is not text
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 126 31323334353637
+load m.st t.tiktoken
+
+# A config that does not work
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 74 33
+load m.st t.tiktoken
+
+# A config with a word for a number
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 74 78
+load m.st t.tiktoken
+
+# A config without a name
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 120 6d
+load m.st t.tiktoken
+
+# A negative epsilon
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 146 2d
+load m.st t.tiktoken
+
+# Another type of number
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 244 49
+load m.st t.tiktoken
+
+# A shape with a word
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 258 22
+load m.st t.tiktoken
+
+# A shape with a zero
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 262 2030
+load m.st t.tiktoken
+
+# A shape that does not fit its offsets
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 262 3137
+load m.st t.tiktoken
+
+# An entry without a type
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 236 44
+load m.st t.tiktoken
+
+# Offsets that go backwards
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 225 5b392c30303030355d
+load m.st t.tiktoken
+
+# Offsets that leave a gap
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 311 5b31393532342c33393034345d
+load m.st t.tiktoken
+
+# Offsets that overlap
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 311 5b31393531362c33393033365d
+load m.st t.tiktoken
+
+# A tensor with another name
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 2170 6d30
+load m.st t.tiktoken
+
+# A tensor with the right size and the wrong shape
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 545 5b32342c31365d
+load m.st t.tiktoken
+
+# A model with more layers than its tensors
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 116 33
+load m.st t.tiktoken
+
+# A model with fewer layers than its tensors
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 116 31
+load m.st t.tiktoken
+
+# An infinite number
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 41288 0000807f
+load m.st t.tiktoken
+
+# Not a number
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 41288 0100c0ff
+load m.st t.tiktoken
+
+# The largest finite number, and one so small that it has no leading bit
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 2252 ffff7f7f
+patch m.st 2256 01000080
+load m.st t.tiktoken
+
+# Data that is too short
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+truncate m.st 56964
+inspect m.st
+truncate m.st 7
+inspect m.st
+truncate m.st 7
+truncate m.st 0
+inspect m.st
+truncate nothing 0
+
+# Patches that do not fit
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+patch m.st 56965 00000000
+patch m.st 56964 00000000
+patch m.st 0 0
+patch m.st 0 0g
+patch m.st
+patch m.st x 00
+patch nothing 0 00
+
+# Faults in the tokenizer file.
+make-model m.st name=small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96 seed=9
+
+# Not base64
+make-tokenizer t.tiktoken ranks=300 seed=5
+patch t.tiktoken 0 21
+load m.st t.tiktoken
+
+# A double token
+make-tokenizer t.tiktoken ranks=300 seed=5
+patch t.tiktoken 7 41413d3d
+load m.st t.tiktoken
+
+# Ranks out of order
+make-tokenizer t.tiktoken ranks=300 seed=5
+patch t.tiktoken 5 31
+load m.st t.tiktoken
+
+# No space
+make-tokenizer t.tiktoken ranks=300 seed=5
+patch t.tiktoken 4 30
+load m.st t.tiktoken
+
+# No last line end
+make-tokenizer t.tiktoken ranks=300 seed=5
+patch t.tiktoken 2597 20
+load m.st t.tiktoken
+
+# A missing single byte
+make-tokenizer t.tiktoken ranks=300 seed=5
+patch t.tiktoken 0 516b493d
+load m.st t.tiktoken
+
+# An empty line at the end, and a file that ends too early.
+make-tokenizer t.tiktoken ranks=300 seed=5
+truncate t.tiktoken 2597
+load m.st t.tiktoken
+make-tokenizer t.tiktoken ranks=300 seed=5
+truncate t.tiktoken 2589
+load m.st t.tiktoken
+truncate t.tiktoken 0
+load m.st t.tiktoken
+
+# Commands that do not exist.
+
+explode
+make
+Load m.st t.tiktoken
+ load m.st t.tiktoken

@@ -1,0 +1,9 @@
+keep "layers.0.?", "cube"
+rotary "layers.0.q" heads config "heads"
+join "layers.0.k", "layers.0.v" axis 0 into "kv"
+rotary "kv" heads 2
+slice "kv" axis 0 from 1 to 7
+transpose "kv"
+split "kv" axis 1 into "left", "right"
+unstack "cube" into "cube.{index}"
+slice "cube.1" axis 1 from 1 to 3

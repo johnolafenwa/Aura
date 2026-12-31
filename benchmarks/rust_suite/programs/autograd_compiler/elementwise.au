@@ -1,0 +1,176 @@
+# Operations on each element of a part of memory. SPEC.md section 2 says what
+# they do to one value.
+from elements import Binary
+from elements import Unary
+from elements import apply_unary
+from elements import larger
+from elements import smaller
+from elements import truth
+from graph import Operand
+from graph import Step
+
+# How many elements a fused node works on at a time.
+public BLOCK: int64 = 256
+
+
+public def fill(memory: mut list[float32], start: int64, count: int64, value: float32):
+    for i in range(start, start + count):
+        memory[i] = value
+
+
+public def unary(
+    memory: mut list[float32],
+    operation: Unary,
+    x: int64,
+    to: int64,
+    count: int64,
+):
+    """Applies an operation to the elements that begin at `x`."""
+    match operation:
+        case Unary.Neg:
+            for i in range(count):
+                value = -memory[x + i]
+                memory[to + i] = value
+        case Unary.Relu:
+            for i in range(count):
+                value = larger(memory[x + i], 0.0)
+                memory[to + i] = value
+        case _:
+            for i in range(count):
+                value = apply_unary(operation, memory[x + i])
+                memory[to + i] = value
+
+
+public def binary(
+    memory: mut list[float32],
+    operation: Binary,
+    a: int64,
+    b: int64,
+    to: int64,
+    count: int64,
+):
+    """Applies an operation to the elements that begin at `a` and `b`."""
+    match operation:
+        case Binary.Add:
+            for i in range(count):
+                value = memory[a + i] + memory[b + i]
+                memory[to + i] = value
+        case Binary.Sub:
+            for i in range(count):
+                value = memory[a + i] - memory[b + i]
+                memory[to + i] = value
+        case Binary.Mul:
+            for i in range(count):
+                value = memory[a + i] * memory[b + i]
+                memory[to + i] = value
+        case Binary.Div:
+            for i in range(count):
+                value = memory[a + i] / memory[b + i]
+                memory[to + i] = value
+        case Binary.Max:
+            for i in range(count):
+                value = larger(memory[a + i], memory[b + i])
+                memory[to + i] = value
+        case Binary.Min:
+            for i in range(count):
+                value = smaller(memory[a + i], memory[b + i])
+                memory[to + i] = value
+        case Binary.Greater:
+            for i in range(count):
+                value = truth(memory[a + i] > memory[b + i])
+                memory[to + i] = value
+        case Binary.Equal:
+            for i in range(count):
+                value = truth(memory[a + i] == memory[b + i])
+                memory[to + i] = value
+
+
+# Fused nodes. Each step but the last has a block of scratch memory for its
+# results, and so has each constant.
+
+
+def constants_of(steps: list[Step]) -> list[float32]:
+    """The constants in the order in which the steps name them."""
+    mut constants: list[float32] = []
+    for step in steps:
+        match step:
+            case Step.One(_, operand):
+                note_constant(constants, operand)
+            case Step.Two(_, left, right):
+                note_constant(constants, left)
+                note_constant(constants, right)
+    return constants
+
+
+def note_constant(constants: mut list[float32], operand: Operand):
+    match operand:
+        case Operand.Value(value):
+            constants.append(value)
+        case _:
+            pass
+
+
+public def scratch_size(steps: list[Step]) -> int64:
+    """How many elements of scratch memory the steps need."""
+    return (len(steps) + len(constants_of(steps))) * BLOCK
+
+
+class Sources:
+    """Where the operands of the steps are for one block."""
+    # The starts of the node's inputs.
+    inputs: list[int64]
+    # Where the block is within them.
+    offset: int64
+    scratch: int64
+    # The next constant's block.
+    constant: int64
+
+    def place(mut self, operand: Operand) -> int64:
+        match operand:
+            case Operand.Input(number):
+                return self.inputs[number] + self.offset
+            case Operand.Step(number):
+                return self.scratch + number * BLOCK
+            case Operand.Value(_):
+                place = self.constant
+                self.constant += BLOCK
+                return place
+
+
+public def fused(
+    memory: mut list[float32],
+    steps: list[Step],
+    inputs: list[int64],
+    to: int64,
+    count: int64,
+    scratch: int64,
+):
+    """Runs the steps of a fused node, one block of elements after another."""
+    constants = constants_of(steps)
+    first_constant = scratch + len(steps) * BLOCK
+    for i in range(len(constants)):
+        fill(memory, first_constant + i * BLOCK, BLOCK, constants[i])
+    mut offset = 0
+    while offset < count:
+        invariant 0 <= offset
+        decreases count - offset
+        length = min(BLOCK, count - offset)
+        mut sources = Sources(
+            inputs=inputs.copy(),
+            offset=offset,
+            scratch=scratch,
+            constant=first_constant,
+        )
+        for i in range(len(steps)):
+            mut target = scratch + i * BLOCK
+            if i == len(steps) - 1:
+                target = to + offset
+            match steps[i]:
+                case Step.One(operation, operand):
+                    x = sources.place(operand)
+                    unary(memory, operation, x, target, length)
+                case Step.Two(operation, left, right):
+                    a = sources.place(left)
+                    b = sources.place(right)
+                    binary(memory, operation, a, b, target, length)
+        offset += length

@@ -1,0 +1,153 @@
+# Opens a model of either format in one file or in several, SPEC.md sections 4 to 6.
+import gguf_in
+import json_text
+import safetensors_in
+import shards
+from faults import Code
+from faults import Fault
+from faults import corrupt
+from faults import fault
+from json_text import Form
+from mapped import Mapped
+from mapped import folder_of
+from mapped import open_mapped
+from mapped import read_text
+from model import Format
+from model import Model
+from model import format_of
+from safetensors_in import Contents
+from values import whole_at
+
+INDEX_ENDING: str = ".safetensors.index.json"
+SPLIT_NUMBER: str = "split.no"
+SPLIT_COUNT: str = "split.count"
+SPLIT_TENSORS: str = "split.tensors.count"
+
+
+public def open_model(directory: str, name: str) -> Result[Model, Fault]:
+    """Reads the headers of a model. The name says the format."""
+    if name.ends_with(INDEX_ENDING):
+        return open_index(directory, name)
+    format = format_of(name)
+    if format is None:
+        return Result.Err(fault(Code.Unsupported, f"{name}: unknown format"))
+    mut opened = empty_model(name, format)
+    file = try open_mapped(directory, name)
+    match format:
+        case Format.Safetensors:
+            contents = try safetensors_in.read_contents(file, 0)
+            try add_file(opened, file, contents)
+        case Format.Gguf:
+            contents = try gguf_in.read_contents(file, 0)
+            try add_file(opened, file, contents)
+            try open_parts(opened, directory)
+    return Result.Ok(opened)
+
+
+def empty_model(name: str, format: Format) -> Model:
+    return Model(name=name.clone(), format=format, files=[], tensors=[], entries=[])
+
+
+def add_file(
+    opened: mut Model,
+    file: own Mapped,
+    contents: own Contents,
+) -> Result[None, Fault]:
+    """Adds a file and its tensors. The metadata is that of the first file."""
+    if opened.files.is_empty():
+        opened.entries = contents.entries
+    else:
+        known = opened.places()
+        for tensor in contents.tensors:
+            if tensor.name in known:
+                reason = f"repeated tensor {tensor.name}"
+                return Result.Err(corrupt(file.name, reason))
+    opened.tensors.extend(contents.tensors)
+    opened.files.append(file)
+    return Result.Ok(None)
+
+
+# GGUF parts.
+
+
+def open_parts(opened: mut Model, directory: str) -> Result[None, Fault]:
+    """Opens the other parts when the first file says that there are some."""
+    count = whole_at(opened.entries, SPLIT_COUNT)
+    if count is None or count == 1:
+        return Result.Ok(None)
+    name = opened.name.clone()
+    ending = shards.part_name("", 1, count, ".gguf")
+    number = whole_at(opened.entries, SPLIT_NUMBER)
+    if count < 1 or number != 0 or not name.ends_with(ending):
+        return Result.Err(corrupt(name, "bad split"))
+    stem = shards.stem_of(name, ending)
+    for i in range(1, count):
+        part = shards.part_name(stem, i + 1, count, ".gguf")
+        file = try open_mapped(directory, part)
+        contents = try gguf_in.read_contents(file, i)
+        if whole_at(contents.entries, SPLIT_NUMBER) != i:
+            return Result.Err(corrupt(part, "bad split"))
+        if whole_at(contents.entries, SPLIT_COUNT) != count:
+            return Result.Err(corrupt(part, "bad split"))
+        try add_file(opened, file, contents)
+    if whole_at(opened.entries, SPLIT_TENSORS) != len(opened.tensors):
+        return Result.Err(corrupt(name, "bad split"))
+    return Result.Ok(None)
+
+
+# Safetensors with an index.
+
+
+class Listing:
+    """What an index says: the file of each tensor."""
+    names: list[str]
+    files: dict[str, str]
+
+
+def read_index(directory: str, name: str) -> Result[Listing, Fault]:
+    value = json_text.parse(try read_text(directory, name))
+    if value is None:
+        return Result.Err(corrupt(name, "bad index"))
+    at = value.find("weight_map")
+    if at is None or value.items[at].form != Form.Members:
+        return Result.Err(corrupt(name, "bad index"))
+    view weights = value.items[at]
+    mut listing = Listing(names=[], files={})
+    for i in range(len(weights.items)):
+        file = weights.items[i].as_text()
+        # The files are next to the index.
+        if file is None or file.contains("/"):
+            return Result.Err(corrupt(name, "bad index"))
+        listing.names.append(weights.names[i].clone())
+        listing.files[weights.names[i].clone()] = file
+    return Result.Ok(listing)
+
+
+def open_index(directory: str, name: str) -> Result[Model, Fault]:
+    """Opens every file of an index, by the bytes of their names. The index and
+    the files must agree on every tensor."""
+    listing = try read_index(directory, name)
+    folder = folder_of(name)
+    mut opened = empty_model(name, Format.Safetensors)
+    mut parts: set[str] = {}
+    for file in listing.files.values():
+        parts.add(file.clone())
+    for part in sorted(parts):
+        file = try open_mapped(directory, folder + part)
+        contents = try safetensors_in.read_contents(file, len(opened.files))
+        for tensor in contents.tensors:
+            match listing.files.get(tensor.name):
+                case Lookup.Found(listed):
+                    if listed != part:
+                        reason = f"tensor {tensor.name} is not listed in {part}"
+                        return Result.Err(corrupt(name, reason))
+                case Lookup.Missing:
+                    reason = f"tensor {tensor.name} is not listed in {part}"
+                    return Result.Err(corrupt(name, reason))
+        try add_file(opened, file, contents)
+    # Every tensor of the files is listed, so only missing ones are left.
+    known = opened.places()
+    for tensor in listing.names:
+        if tensor not in known:
+            return Result.Err(corrupt(name, f"no tensor {tensor}"))
+    return Result.Ok(opened)

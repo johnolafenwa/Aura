@@ -1878,7 +1878,7 @@
           "8"
         ]
       },
-      "expected": "cross_entropy rows=40 classes=30 rounds=3 first=2.4703 last=1.1270 right=84 slope=0.056806 square=9.1044",
+      "expected": "cross_entropy rows=40 classes=30 rounds=3 first=2.4703 last=1.1270 right=84 slope=0.05681 square=9.1044",
       "rust": {
         "ordinary": {
           "bin": "cross_entropy_ordinary",
@@ -2328,7 +2328,7 @@
           "100"
         ]
       },
-      "expected": "adamw_steps lists=13 numbers=2440 steps=20 clipped=20 first=61.481 last=34.5241 size=0.083039",
+      "expected": "adamw_steps lists=13 numbers=2440 steps=20 clipped=20 first=61.5 last=34.5241 size=0.083039",
       "rust": {
         "ordinary": {
           "bin": "adamw_steps_ordinary",

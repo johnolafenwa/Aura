@@ -1,0 +1,73 @@
+# Cuts text into the pieces that are encoded one by one, SPEC.md section 3.
+
+
+enum Class:
+    Letter
+    Digit
+    Space
+    Newline
+    Other
+
+
+impl Eq for Class
+
+
+def class_of(byte: uint8) -> Class:
+    """The class of a byte. Every byte of a character outside ASCII counts as a
+    letter, so such a character is never cut."""
+    if byte >= 128 or (byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90):
+        return Class.Letter
+    if byte >= 48 and byte <= 57:
+        return Class.Digit
+    if byte == 32:
+        return Class.Space
+    if byte == 10:
+        return Class.Newline
+    return Class.Other
+
+
+public def piece_end(text: list[uint8], start: int64) -> int64:
+    """Where the piece that starts at `start` ends."""
+    requires 0 <= start and start < len(text)
+    ensures start < result and result <= len(text)
+    first = class_of(text[start])
+    if first == Class.Newline:
+        return run_end(text, start, Class.Newline, len(text))
+    mut at = start
+    mut kind = first
+    if first == Class.Space:
+        at += 1
+        if at == len(text):
+            return at
+        kind = class_of(text[at])
+        if kind == Class.Space or kind == Class.Newline:
+            # The space stands alone.
+            return at
+    if kind == Class.Digit:
+        return run_end(text, at, kind, min(at + 3, len(text)))
+    return run_end(text, at, kind, len(text))
+
+
+def run_end(text: list[uint8], start: int64, kind: Class, limit: int64) -> int64:
+    """The end of the run of a class that starts at `start`, at most `limit`."""
+    requires 0 <= start and start < limit and limit <= len(text)
+    ensures start < result and result <= limit
+    mut at = start + 1
+    while at < limit and class_of(text[at]) == kind:
+        invariant start < at and at <= limit
+        decreases limit - at
+        at += 1
+    return at
+
+
+public def pieces_of(text: list[uint8]) -> list[list[uint8]]:
+    """All pieces of a text. Together they are the text."""
+    mut found: list[list[uint8]] = []
+    mut start = 0
+    while start < len(text):
+        invariant 0 <= start and start <= len(text)
+        decreases len(text) - start
+        end = piece_end(text, start)
+        found.append(text[start:end])
+        start = end
+    return found

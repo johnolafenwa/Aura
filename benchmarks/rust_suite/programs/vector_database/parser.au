@@ -1,0 +1,450 @@
+# Tokens to statements, SPEC.md section 6. Each method reads one rule of the
+# language and leaves the reader at the token after it.
+import values
+from faults import Fault
+from filters import Relation
+from planner import Method
+from reader import Reader
+from reader import new_reader
+from syntax import Condition
+from syntax import NamedType
+from syntax import NamedValue
+from syntax import NewIndex
+from syntax import NewPoint
+from syntax import OldIndex
+from syntax import Pair
+from syntax import Search
+from syntax import Selection
+from syntax import Statement
+from syntax import Target
+from tokens import Kind
+from tokens import Token
+from values import Value
+
+
+class Option:
+    """`name = number`, or a name and a number."""
+    name: str
+    number: int64
+
+
+class Parser:
+    input: Reader
+
+    # Filters, from the loosest operator to the tightest.
+
+    def condition(mut self) -> Result[Condition, Fault]:
+        mut left = try self.conjunction()
+        while self.input.accept(Kind.Or):
+            right = try self.conjunction()
+            left = Condition.Or(Pair(left=left, right=right))
+        return Result.Ok(left)
+
+    def conjunction(mut self) -> Result[Condition, Fault]:
+        mut left = try self.negation()
+        while self.input.accept(Kind.And):
+            right = try self.negation()
+            left = Condition.And(Pair(left=left, right=right))
+        return Result.Ok(left)
+
+    def negation(mut self) -> Result[Condition, Fault]:
+        if self.input.accept(Kind.Not):
+            return Result.Ok(Condition.Not(try self.negation()))
+        if self.input.accept(Kind.Open):
+            inner = try self.condition()
+            try self.input.expect(Kind.Close)
+            return Result.Ok(inner)
+        return self.test()
+
+    def test(mut self) -> Result[Condition, Fault]:
+        """One test of a field."""
+        name = try self.input.name()
+        relation = relation_of(self.input.peek())
+        if relation is not None:
+            self.input.step()
+            return Result.Ok(Condition.Compare(name, relation, try self.choice()))
+        if self.input.accept(Kind.Is):
+            is_negated = self.input.accept(Kind.Not)
+            try self.input.expect(Kind.Null)
+            return Result.Ok(negated_if(is_negated, Condition.IsNull(name)))
+        if self.input.accept(Kind.Has):
+            return Result.Ok(Condition.Has(name, try self.input.text()))
+        is_negated = self.input.accept(Kind.Not)
+        if self.input.accept(Kind.In):
+            choices = try self.choices()
+            return Result.Ok(negated_if(is_negated, Condition.In(name, choices)))
+        if self.input.accept(Kind.Between):
+            low = try self.choice()
+            try self.input.expect(Kind.And)
+            high = try self.choice()
+            return Result.Ok(negated_if(is_negated, Condition.Between(name, low, high)))
+        return Result.Err(Fault.Syntax)
+
+    def choices(mut self) -> Result[list[Value], Fault]:
+        """`(value, ...)`."""
+        try self.input.expect(Kind.Open)
+        mut found: list[Value] = []
+        while true:
+            found.append(try self.choice())
+            if not self.input.accept(Kind.Comma):
+                break
+        try self.input.expect(Kind.Close)
+        return Result.Ok(found)
+
+    def choice(mut self) -> Result[Value, Fault]:
+        """A value to compare with, which cannot be null."""
+        if self.input.peek() == Kind.Null:
+            return Result.Err(Fault.Syntax)
+        return self.value()
+
+    def filter(mut self) -> Result[Condition | None, Fault]:
+        """`where ...`, if it is there."""
+        if not self.input.accept_word("where"):
+            return Result.Ok(None)
+        return Result.Ok(try self.condition())
+
+    # Values and points.
+
+    def value(mut self) -> Result[Value, Fault]:
+        match self.input.peek():
+            case Kind.Minus | Kind.Whole:
+                return Result.Ok(Value.Int(try self.input.signed()))
+            case Kind.True:
+                self.input.step()
+                return Result.Ok(Value.Bool(true))
+            case Kind.False:
+                self.input.step()
+                return Result.Ok(Value.Bool(false))
+            case Kind.Null:
+                self.input.step()
+                return Result.Ok(Value.Null)
+            case Kind.Text:
+                return Result.Ok(Value.Text(try self.input.text()))
+            case Kind.OpenSquare:
+                return Result.Ok(Value.Tags(try self.tags()))
+            case _:
+                return Result.Err(Fault.Syntax)
+
+    def tags(mut self) -> Result[list[str], Fault]:
+        """`["text", ...]`, which may be empty."""
+        try self.input.expect(Kind.OpenSquare)
+        mut found: list[str] = []
+        if self.input.accept(Kind.CloseSquare):
+            return Result.Ok(found)
+        while true:
+            found.append(try self.input.text())
+            if not self.input.accept(Kind.Comma):
+                break
+        try self.input.expect(Kind.CloseSquare)
+        return Result.Ok(values.tag_set(found))
+
+    def vector(mut self) -> Result[list[int64], Fault]:
+        """`[number, ...]`, in thousandths."""
+        try self.input.expect(Kind.OpenSquare)
+        mut found: list[int64] = []
+        while true:
+            found.append(try self.input.component())
+            if not self.input.accept(Kind.Comma):
+                break
+        try self.input.expect(Kind.CloseSquare)
+        return Result.Ok(found)
+
+    def point(mut self) -> Result[NewPoint, Fault]:
+        id = try self.input.whole()
+        vector = try self.vector()
+        mut named: list[NamedValue] = []
+        if self.input.accept(Kind.OpenCurly):
+            if not self.input.accept(Kind.CloseCurly):
+                named = try self.named_values(Kind.Colon)
+                try self.input.expect(Kind.CloseCurly)
+        return Result.Ok(NewPoint(id=id, vector=vector, values=named))
+
+    def points(mut self) -> Result[list[NewPoint], Fault]:
+        mut found: list[NewPoint] = []
+        while true:
+            found.append(try self.point())
+            if not self.input.accept(Kind.Comma):
+                return Result.Ok(found)
+
+    def named_values(mut self, between: Kind) -> Result[list[NamedValue], Fault]:
+        """Names and values with `:` or `=` between the two."""
+        mut found: list[NamedValue] = []
+        while true:
+            name = try self.input.name()
+            try self.input.expect(between)
+            found.append(NamedValue(name=name, value=try self.value()))
+            if not self.input.accept(Kind.Comma):
+                return Result.Ok(found)
+
+    # Collections and indexes.
+
+    def collection(mut self) -> Result[Statement, Fault]:
+        """`create collection`, from its name on."""
+        name = try self.input.name()
+        try self.input.expect_word("dim")
+        dim = try self.input.whole()
+        try self.input.expect_word("metric")
+        metric = try self.input.name()
+        mut fields: list[NamedType] = []
+        if self.input.accept_word("fields"):
+            try self.input.expect(Kind.Open)
+            while true:
+                field = try self.input.name()
+                fields.append(NamedType(name=field, type=try self.input.name()))
+                if not self.input.accept(Kind.Comma):
+                    break
+            try self.input.expect(Kind.Close)
+        return Result.Ok(Statement.CreateCollection(name, dim, metric, fields))
+
+    def indexed_field(mut self) -> Result[str | None, Fault]:
+        """`(name)`, or the word `using` that stands for something else."""
+        if self.input.accept_word("using"):
+            return Result.Ok(None)
+        try self.input.expect(Kind.Open)
+        field = try self.input.name()
+        try self.input.expect(Kind.Close)
+        return Result.Ok(field)
+
+    def new_index(mut self) -> Result[Statement, Fault]:
+        """`create index`, from its `on`."""
+        try self.input.expect_word("on")
+        name = try self.input.name()
+        field = try self.indexed_field()
+        if field is not None:
+            return Result.Ok(Statement.CreateIndex(name, NewIndex.Field(field)))
+        kind = try self.input.name()
+        match kind:
+            case "hnsw":
+                found = try self.options(["m", "ef", "seed"], [8, 40, 1])
+                index = NewIndex.Hnsw(found[0], found[1], found[2])
+                return Result.Ok(Statement.CreateIndex(name, index))
+            case "ivf":
+                found = try self.options(["lists", "rounds"], [16, 4])
+                index = NewIndex.Ivf(found[0], found[1])
+                return Result.Ok(Statement.CreateIndex(name, index))
+            case "quantized":
+                return Result.Ok(Statement.CreateIndex(name, NewIndex.Quantized))
+            case _:
+                return Result.Err(Fault.Syntax)
+
+    def old_index(mut self) -> Result[Statement, Fault]:
+        """`drop index`, from its `on`."""
+        try self.input.expect_word("on")
+        name = try self.input.name()
+        field = try self.indexed_field()
+        if field is not None:
+            return Result.Ok(Statement.DropIndex(name, OldIndex.Field(field)))
+        kind = try self.input.name()
+        match kind:
+            case "hnsw":
+                return Result.Ok(Statement.DropIndex(name, OldIndex.Hnsw))
+            case "ivf":
+                return Result.Ok(Statement.DropIndex(name, OldIndex.Ivf))
+            case "quantized":
+                return Result.Ok(Statement.DropIndex(name, OldIndex.Quantized))
+            case _:
+                return Result.Err(Fault.Syntax)
+
+    def options(
+        mut self,
+        names: list[str],
+        defaults: list[int64],
+    ) -> Result[list[int64], Fault]:
+        """`(name = number, ...)`, if it is there. The result has a number for
+        each of the names."""
+        requires len(names) == len(defaults)
+        mut given: list[Option] = []
+        if self.input.accept(Kind.Open):
+            while true:
+                name = try self.input.name()
+                try self.input.expect(Kind.Assign)
+                given.append(Option(name=name, number=try self.input.whole()))
+                if not self.input.accept(Kind.Comma):
+                    break
+            try self.input.expect(Kind.Close)
+        return numbers_of(given, names, defaults)
+
+    # Searches.
+
+    def search(mut self) -> Result[Search, Fault]:
+        """`search`, from the name of the collection on."""
+        collection = try self.input.name()
+        try self.input.expect_word("near")
+        mut targets: list[Target] = []
+        while true:
+            targets.append(try self.target())
+            if not self.input.accept(Kind.Comma):
+                break
+        try self.input.expect_word("limit")
+        limit = try self.input.whole()
+        condition = try self.filter()
+        method = try self.method()
+        mut given: list[Option] = []
+        while self.input.peek() == Kind.Name and not self.input.is_word("select"):
+            name = try self.input.name()
+            given.append(Option(name=name, number=try self.input.whole()))
+        numbers = try numbers_of(given, ["ef", "probe", "oversample"], [64, 4, 4])
+        return Result.Ok(
+            Search(
+                collection=collection,
+                targets=targets,
+                limit=limit,
+                condition=condition,
+                method=method,
+                width=numbers[0],
+                probe=numbers[1],
+                oversample=numbers[2],
+                selection=try self.selection(),
+            )
+        )
+
+    def target(mut self) -> Result[Target, Fault]:
+        if self.input.accept_word("id"):
+            return Result.Ok(Target.Point(try self.input.whole()))
+        return Result.Ok(Target.Vector(try self.vector()))
+
+    def method(mut self) -> Result[Method | None, Fault]:
+        """`using ...`, if it is there."""
+        if not self.input.accept_word("using"):
+            return Result.Ok(None)
+        name = try self.input.name()
+        match name:
+            case "exact":
+                return Result.Ok(Method.Exact)
+            case "quantized":
+                return Result.Ok(Method.Quantized)
+            case "ivf":
+                return Result.Ok(Method.Ivf)
+            case "hnsw":
+                return Result.Ok(Method.Hnsw)
+            case "filter":
+                return Result.Ok(Method.Filter)
+            case _:
+                return Result.Err(Fault.Syntax)
+
+    def selection(mut self) -> Result[Selection, Fault]:
+        if not self.input.accept_word("select"):
+            return Result.Ok(Selection.Nothing)
+        if self.input.accept(Kind.Star):
+            return Result.Ok(Selection.All)
+        return Result.Ok(Selection.Names(try self.input.names()))
+
+    # Statements.
+
+    def statement(mut self) -> Result[Statement, Fault]:
+        word = try self.input.name()
+        match word:
+            case "create":
+                if self.input.accept_word("index"):
+                    return self.new_index()
+                try self.input.expect_word("collection")
+                return self.collection()
+            case "drop":
+                if self.input.accept_word("index"):
+                    return self.old_index()
+                try self.input.expect_word("collection")
+                return Result.Ok(Statement.DropCollection(try self.input.name()))
+            case "insert":
+                try self.input.expect_word("into")
+                name = try self.input.name()
+                return Result.Ok(Statement.Insert(name, try self.points()))
+            case "upsert":
+                try self.input.expect_word("into")
+                name = try self.input.name()
+                return Result.Ok(Statement.Upsert(name, try self.points()))
+            case "update":
+                name = try self.input.name()
+                try self.input.expect_word("set")
+                assigned = try self.named_values(Kind.Assign)
+                return Result.Ok(Statement.Update(name, assigned, try self.filter()))
+            case "delete":
+                try self.input.expect_word("from")
+                name = try self.input.name()
+                return Result.Ok(Statement.Delete(name, try self.filter()))
+            case "get":
+                name = try self.input.name()
+                return Result.Ok(Statement.Get(name, try self.input.whole()))
+            case "count":
+                name = try self.input.name()
+                return Result.Ok(Statement.Count(name, try self.filter()))
+            case "search":
+                return Result.Ok(Statement.Search(try self.search()))
+            case "explain":
+                try self.input.expect_word("search")
+                return Result.Ok(Statement.Explain(try self.search()))
+            case _:
+                return self.upkeep(word)
+
+    def upkeep(mut self, word: str) -> Result[Statement, Fault]:
+        """The statements that look after a store."""
+        match word:
+            case "stats":
+                return Result.Ok(Statement.Stats(try self.input.name()))
+            case "collections":
+                return Result.Ok(Statement.Collections)
+            case "compact":
+                return Result.Ok(Statement.Compact(try self.input.name()))
+            case "checkpoint":
+                return Result.Ok(Statement.Checkpoint)
+            case "reopen":
+                return Result.Ok(Statement.Reopen)
+            case "tear":
+                return Result.Ok(Statement.Tear(try self.input.whole()))
+            case "damage":
+                file = try self.input.text()
+                return Result.Ok(Statement.Damage(file, try self.input.whole()))
+            case _:
+                return Result.Err(Fault.Syntax)
+
+
+def numbers_of(
+    given: list[Option],
+    names: list[str],
+    defaults: list[int64],
+) -> Result[list[int64], Fault]:
+    """The numbers of options, with a default for each that is not given."""
+    requires len(names) == len(defaults)
+    ensures match result:
+        case Result.Ok(numbers): len(numbers) == len(names)
+        case Result.Err(_): true
+    for i in range(len(given)):
+        if given[i].name not in names:
+            return Result.Err(Fault.Syntax)
+        for k in range(i):
+            if given[k].name == given[i].name:
+                return Result.Err(Fault.Duplicate)
+    mut numbers: list[int64] = []
+    for i in range(len(names)):
+        invariant len(numbers) == i
+        mut number = defaults[i]
+        for option in given:
+            if option.name == names[i]:
+                number = option.number
+        numbers.append(number)
+    return Result.Ok(numbers)
+
+
+def negated_if(is_negated: bool, test: own Condition) -> Condition:
+    """`test`, or its opposite after a `not` inside it."""
+    if is_negated:
+        return Condition.Not(test)
+    return test
+
+
+def relation_of(kind: Kind) -> Relation | None:
+    return match kind:
+        case Kind.Equal: Relation.Equal
+        case Kind.Unequal: Relation.Unequal
+        case Kind.Less: Relation.Less
+        case Kind.LessEqual: Relation.LessEqual
+        case Kind.Greater: Relation.Greater
+        case Kind.GreaterEqual: Relation.GreaterEqual
+        case _: None
+
+
+public def parse(tokens: own list[Token]) -> Result[Statement, Fault]:
+    """The statement that the tokens make."""
+    mut parser = Parser(input=try new_reader(tokens))
+    statement = try parser.statement()
+    try parser.input.expect(Kind.End)
+    return Result.Ok(statement)

@@ -1,0 +1,281 @@
+# The numbers of a Hugging Face `config.json`, for rules and for the metadata
+# of a GGUF file, SPEC.md sections 7 and 8.
+import json_text
+from faults import Code
+from faults import Fault
+from faults import corrupt
+from faults import fault
+from json_text import Form
+from json_text import Json
+from mapped import read_text
+from rules import Amount
+from values import Entry
+from values import Value
+from values import ValueKind
+from values import real_value
+from values import text_value
+from values import fits
+from values import whole_value
+
+
+public class Config:
+    """The members of the file, or none when no file was given."""
+    public members: Json
+
+
+public def no_config() -> Config:
+    empty = Json(form=Form.Members, text="", names=[], items=[])
+    return Config(members=empty)
+
+
+public def read_config(directory: str, name: str) -> Result[Config, Fault]:
+    value = json_text.parse(try read_text(directory, name))
+    if value is None or value.form != Form.Members:
+        return Result.Err(corrupt(name, "bad json"))
+    return Result.Ok(Config(members=value))
+
+
+# Single values. `null` counts as absent.
+
+
+def place_of(config: Config, key: str) -> int64 | None:
+    at = config.members.find(key)
+    if at is None or config.members.items[at].form == Form.Null:
+        return None
+    return at
+
+
+def wrong(key: str) -> Fault:
+    """A key that is missing or has the wrong type."""
+    return fault(Code.Config, key.clone())
+
+
+def whole_member(config: Config, key: str) -> Result[int64 | None, Fault]:
+    """An integer that is not negative, or `None` when the key is absent."""
+    at = place_of(config, key)
+    if at is None:
+        return Result.Ok(None)
+    number = config.members.items[at].as_whole()
+    if number is None or number < 0:
+        return Result.Err(wrong(key))
+    return Result.Ok(number)
+
+
+def needed(config: Config, key: str) -> Result[int64, Fault]:
+    number = try whole_member(config, key)
+    if number is None:
+        return Result.Err(wrong(key))
+    return Result.Ok(number)
+
+
+def text_member(config: Config, key: str) -> Result[str | None, Fault]:
+    at = place_of(config, key)
+    if at is None:
+        return Result.Ok(None)
+    text = config.members.items[at].as_text()
+    if text is None:
+        return Result.Err(wrong(key))
+    return Result.Ok(text)
+
+
+public def resolve(amount: Amount, config: Config) -> Result[int64, Fault]:
+    """The number of a rule."""
+    match amount:
+        case Amount.Fixed(value):
+            return Result.Ok(value)
+        case Amount.Config(key):
+            return needed(config, key)
+
+
+# GGUF metadata.
+
+
+class Mapping:
+    """The metadata of one model while it is made."""
+    architecture: str
+    entries: list[Entry]
+
+    def add(mut self, key: str, value: own Value):
+        self.entries.append(Entry(key=f"{self.architecture}.{key}", value=value))
+
+    def add_whole(mut self, key: str, number: int64) -> Result[None, Fault]:
+        """An unsigned 32-bit number."""
+        if not fits(ValueKind.U32, number):
+            return Result.Err(wrong(key))
+        self.add(key, whole_value(ValueKind.U32, number))
+        return Result.Ok(None)
+
+    def copy_whole(
+        mut self,
+        config: Config,
+        source: str,
+        key: str,
+    ) -> Result[None, Fault]:
+        """A number that the config must have."""
+        number = try needed(config, source)
+        if number > 4294967295:
+            return Result.Err(wrong(source))
+        return self.add_whole(key, number)
+
+    def copy_optional(
+        mut self,
+        config: Config,
+        source: str,
+        key: str,
+    ) -> Result[None, Fault]:
+        if (try whole_member(config, source)) is None:
+            return Result.Ok(None)
+        return self.copy_whole(config, source, key)
+
+    def copy_real(
+        mut self,
+        config: Config,
+        source: str,
+        key: str,
+        is_needed: bool,
+    ) -> Result[None, Fault]:
+        at = place_of(config, source)
+        if at is None:
+            if is_needed:
+                return Result.Err(wrong(source))
+            return Result.Ok(None)
+        number = config.members.items[at].as_real()
+        if number is None:
+            return Result.Err(wrong(source))
+        self.add(key, real_value(number))
+        return Result.Ok(None)
+
+
+public class Naming:
+    """What the user wants the metadata to say."""
+    public architecture: str | None
+    public name: str | None
+
+
+public def general_entries(architecture: str, name: str | None) -> list[Entry]:
+    """The keys that every new file has."""
+    mut found = [
+        entry("general.architecture", architecture),
+        entry("general.type", "model"),
+    ]
+    if name is not None and len(name) > 0:
+        found.append(entry("general.name", name))
+    return found
+
+
+def entry(key: str, text: str) -> Entry:
+    return Entry(key=key.clone(), value=text_value(text.clone()))
+
+
+public def config_entries(config: Config, naming: Naming) -> Result[list[Entry], Fault]:
+    """The metadata of a model with this config."""
+    type = try text_member(config, "model_type")
+    if type is None:
+        return Result.Err(wrong("model_type"))
+    mut architecture = type.clone()
+    if architecture == "mistral" or architecture == "mixtral":
+        architecture = "llama"
+    is_llama = architecture == "llama"
+    is_gpt2 = architecture == "gpt2"
+    if not is_llama and not is_gpt2 and architecture != "qwen2":
+        return Result.Err(fault(Code.Unsupported, f"model type {type}"))
+    chosen = naming.architecture
+    if chosen is not None:
+        architecture = chosen.clone()
+    mut name = try text_member(config, "_name_or_path")
+    given = naming.name
+    if given is not None:
+        name = given.clone()
+    entries = general_entries(architecture, name)
+    mut made = Mapping(architecture=architecture, entries=entries)
+    if is_gpt2:
+        try add_gpt2(made, config)
+    else:
+        try add_llama(made, config, is_llama)
+    return Result.Ok(made.entries)
+
+
+def add_llama(made: mut Mapping, config: Config, is_llama: bool) -> Result[None, Fault]:
+    """Llama and the models that share its config."""
+    try made.copy_whole(config, "num_hidden_layers", "block_count")
+    try made.copy_whole(config, "max_position_embeddings", "context_length")
+    try made.copy_whole(config, "hidden_size", "embedding_length")
+    try made.copy_whole(config, "intermediate_size", "feed_forward_length")
+    heads = try needed(config, "num_attention_heads")
+    try made.copy_whole(config, "num_attention_heads", "attention.head_count")
+    if (try whole_member(config, "num_key_value_heads")) is None:
+        try made.add_whole("attention.head_count_kv", heads)
+    else:
+        try made.copy_whole(config, "num_key_value_heads", "attention.head_count_kv")
+    try made.copy_real(config, "rope_theta", "rope.freq_base", false)
+    epsilon = "attention.layer_norm_rms_epsilon"
+    try made.copy_real(config, "rms_norm_eps", epsilon, true)
+    try made.copy_optional(config, "num_local_experts", "expert_count")
+    try made.copy_optional(config, "num_experts_per_tok", "expert_used_count")
+    try made.copy_whole(config, "vocab_size", "vocab_size")
+    if is_llama:
+        mut size = try whole_member(config, "head_dim")
+        if size is None:
+            if heads == 0:
+                return Result.Err(wrong("num_attention_heads"))
+            size = (try needed(config, "hidden_size")) // heads
+        if size is not None:
+            try made.add_whole("rope.dimension_count", size)
+    return add_scaling(made, config)
+
+
+def add_scaling(made: mut Mapping, config: Config) -> Result[None, Fault]:
+    """A linear stretch of the positions. Other kinds need more than keys."""
+    at = place_of(config, "rope_scaling")
+    if at is None:
+        return Result.Ok(None)
+    view scaling = config.members.items[at]
+    mut type_at = scaling.find("rope_type")
+    if type_at is None:
+        type_at = scaling.find("type")
+    factor_at = scaling.find("factor")
+    if type_at is None or factor_at is None:
+        return Result.Err(wrong("rope_scaling"))
+    type = scaling.items[type_at].as_text()
+    factor = scaling.items[factor_at].as_real()
+    if type is None or factor is None:
+        return Result.Err(wrong("rope_scaling"))
+    if type != "linear":
+        return Result.Err(fault(Code.Unsupported, f"rope scaling {type}"))
+    made.add("rope.scaling.type", text_value("linear"))
+    made.add("rope.scaling.factor", real_value(factor))
+    return Result.Ok(None)
+
+
+def add_gpt2(made: mut Mapping, config: Config) -> Result[None, Fault]:
+    try made.copy_whole(config, "n_layer", "block_count")
+    try made.copy_whole(config, "n_positions", "context_length")
+    try made.copy_whole(config, "n_embd", "embedding_length")
+    width = try needed(config, "n_embd")
+    mut inner = try whole_member(config, "n_inner")
+    if inner is None:
+        inner = width * 4
+    if inner is not None:
+        try made.add_whole("feed_forward_length", inner)
+    try made.copy_whole(config, "n_head", "attention.head_count")
+    epsilon = "attention.layer_norm_epsilon"
+    return made.copy_real(config, "layer_norm_epsilon", epsilon, true)
+
+
+public def vocabulary_size(config: Config) -> Result[int64 | None, Fault]:
+    """The rows of the embedding, which may be more than the tokens."""
+    return whole_member(config, "vocab_size")
+
+
+public def token_id(config: Config, key: str) -> Result[int64 | None, Fault]:
+    """A token number such as `bos_token_id`. A list gives its first one."""
+    at = place_of(config, key)
+    if at is None:
+        return Result.Ok(None)
+    view value = config.members.items[at]
+    mut number = value.as_whole()
+    if value.form == Form.Items and len(value.items) > 0:
+        number = value.items[0].as_whole()
+    if number is None or number < 0 or number > 4294967295:
+        return Result.Err(wrong(key))
+    return Result.Ok(number)

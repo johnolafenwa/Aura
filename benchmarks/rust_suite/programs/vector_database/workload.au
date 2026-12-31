@@ -1,0 +1,276 @@
+# The benchmark of SPEC.md section 11: fills a store, searches and changes it,
+# opens it again and compares approximate searches with exact ones.
+import binary
+import fs
+import journal
+import whole
+from faults import Fault
+from generator import Generator
+from session import Session
+from session import open_session
+from store import log_path
+from store import snapshot_path
+
+HASH_START: uint64 = 14695981039346656037
+HASH_STEP: uint64 = 1099511628211
+TOPICS: int64 = 64
+
+CATEGORIES: list[str] = [
+    "lamp",
+    "desk",
+    "chair",
+    "shelf",
+    "clock",
+    "mirror",
+    "carpet",
+    "stool",
+    "vase",
+    "frame",
+    "rug",
+    "bench",
+]
+TAGS: list[str] = ["new", "sale", "gift", "bulk", "rare", "heavy", "green", "local"]
+COLLECTIONS: list[str] = ["items", "docs", "ads"]
+FIELDS: str = "(category text, price int, stock bool, tags tags)"
+
+
+public class Totals:
+    """The result line's numbers. A recall counts ten-thousandths."""
+    public points: int64
+    public hnsw_recall: int64
+    public ivf_recall: int64
+    public stored: int64
+    public files: uint32
+    public checksum: uint64
+
+
+class Recall:
+    """How many of the closest points a search found."""
+    wanted: int64
+    found: int64
+
+    def add(mut self, approximate: str, exact: str):
+        """Compares the output of two searches for one vector."""
+        mut ids: set[str] = {}
+        for line in approximate.lines():
+            ids.add(id_of(line))
+        for line in exact.lines():
+            self.wanted += 1
+            if id_of(line) in ids:
+                self.found += 1
+
+    def share(self) -> int64:
+        if self.wanted <= 0:
+            return 0
+        return self.found * 10000 // self.wanted
+
+
+def id_of(line: str) -> str:
+    """The first word of a result."""
+    return line.split(" ")[0].clone()
+
+
+class Workload:
+    """The random data, the store and a hash of what it printed."""
+    dims: int64
+    random: Generator
+    # The middles of the clouds in which all vectors lie.
+    topics: list[int64]
+    session: Session
+    checksum: uint64
+
+    def run(mut self, statement: str) -> str:
+        """Runs one or more statements and adds their output to the hash."""
+        printed = self.session.run_script(statement.to_bytes())
+        mut hash = self.checksum
+        for byte in printed.to_bytes():
+            hash = (hash ^ (byte as uint64)).wrapping_mul(HASH_STEP)
+        self.checksum = hash
+        return printed
+
+    # Data.
+
+    def vector(mut self) -> str:
+        """A vector close to one of the topics."""
+        topic = self.random.next() % TOPICS
+        mut parts: list[str] = []
+        for i in range(self.dims):
+            count = self.topics[topic * self.dims + i] + self.random.step(450)
+            parts.append(whole.fixed_text(whole.clamped(count, -1050, 1050), 3))
+        return f"[{", ".join(parts)}]"
+
+    def point(mut self, id: int64) -> str:
+        vector = self.vector()
+        r = self.random.next()
+        category = CATEGORIES[r % 12].clone()
+        price = "null" if r % 17 == 0 else (r // 12 % 10000).to_string()
+        stock = r // 7 % 3 != 0
+        mut tags = f"\"{TAGS[r // 1000 % 8]}\""
+        if r % 2 != 0:
+            tags += f", \"{TAGS[r // 8000 % 8]}\""
+        payload = f"category: \"{category}\", price: {price}, stock: {stock}, tags: [{tags}]"
+        return f"{id} {vector} {{{payload}}}"
+
+    def points(mut self, name: str, verb: str, first: int64, count: int64):
+        """Adds points in statements of 50."""
+        mut next = first
+        end = first + count
+        while next < end:
+            decreases end - next
+            last = min(next + 50, end)
+            mut parts: list[str] = []
+            for id in range(next, last):
+                parts.append(self.point(id))
+            _ = self.run(f"{verb} into {name} {", ".join(parts)};")
+            next = last
+
+    # Searches.
+
+    def filter(mut self, number: int64) -> str:
+        r = self.random.next()
+        category = CATEGORIES[r % 12].clone()
+        match number % 5:
+            case 1:
+                return f" where category == \"{category}\""
+            case 2:
+                return f" where price < {r % 3000 + 200} and stock == true"
+            case 3:
+                tag = TAGS[r % 8].clone()
+                other = CATEGORIES[r // 12 % 12].clone()
+                return f" where tags has \"{tag}\" or category in (\"{category}\", \"{other}\")"
+            case 4:
+                low = r % 9000
+                return f" where price between {low} and {low + 60} and not stock == false"
+            case _:
+                return ""
+
+    def searches(mut self, name: str, count: int64, options: str):
+        """Makes `count` queries, 8 in a statement."""
+        mut made = 0
+        mut number = 0
+        while made < count:
+            decreases count - made
+            size = min(8, count - made)
+            mut targets: list[str] = []
+            for _ in range(size):
+                targets.append(self.vector())
+            filter = self.filter(number)
+            near = ", ".join(targets)
+            _ = self.run(
+                f"search {name} near {near} limit 10{filter}{options} select category, price;"
+            )
+            made += size
+            number += 1
+
+    def compare(mut self, name: str, options: str, vector: str, recall: mut Recall):
+        """Searches in two ways for one vector."""
+        start = f"search {name} near {vector} limit 10 using"
+        approximate = self.run(f"{start} {options};")
+        recall.add(approximate, self.run(f"{start} exact;"))
+
+
+def create_statements(dims: int64) -> str:
+    mut lines = ""
+    for name, metric in [("items", "cosine"), ("docs", "l2"), ("ads", "dot")]:
+        lines += f"create collection {name} dim {dims} metric {metric} fields {FIELDS};\n"
+    lines += "create index on items (category);\n"
+    lines += "create index on items (price);\n"
+    return lines
+
+
+def fill(work: mut Workload, points: int64):
+    """Steps 1 to 4: collections, points and indexes."""
+    requires points >= 0
+    dims = work.dims
+    _ = work.run(create_statements(dims))
+    half = points // 2
+    work.points("items", "insert", 0, half)
+    _ = work.run("create index on items using hnsw (m = 12, ef = 60, seed = 77);")
+    work.points("items", "insert", half, points - half)
+    work.points("docs", "insert", 0, points)
+    _ = work.run(
+        f"create index on docs using ivf (lists = {max(4, points // 100)}, rounds = 5);"
+    )
+    _ = work.run("create index on docs using quantized;")
+    _ = work.run("create index on docs (tags);")
+    work.points("ads", "insert", 0, points // 4)
+    _ = work.run("create index on ads using quantized;")
+
+
+def change(work: mut Workload, points: int64):
+    """Step 7: changes that are only in the log."""
+    requires points >= 0
+    work.points("items", "upsert", points - points // 20, points // 10)
+    _ = work.run("delete from items where price between 1000 and 1500;")
+    _ = work.run(
+        "update items set price = 77, tags = [\"moved\"] where category == \"vase\" and stock == true;"
+    )
+    _ = work.run("delete from docs where tags has \"rare\" and not price > 5000;")
+    _ = work.run("update docs set category = \"none\" where price is null;")
+    work.points("docs", "insert", points, points // 20)
+    _ = work.run("drop index on items (category);")
+
+
+def look_around(work: mut Workload, points: int64):
+    """The statements at the end of step 10."""
+    for name in COLLECTIONS:
+        _ = work.run(f"stats {name};")
+    _ = work.run(
+        "explain search items near id 1 limit 10 where price < 50 and stock == true;"
+    )
+    _ = work.run(f"explain search docs near id {points} limit 10 where price < 50;")
+    _ = work.run("count items where category == \"vase\" and tags has \"moved\";")
+
+
+public def run_workload(
+    points: int64,
+    dims: int64,
+    queries: int64,
+    directory: str,
+) -> Result[Totals, Fault]:
+    """Runs the whole benchmark in a directory."""
+    requires points >= 1 and points <= 10000000
+    requires dims >= 2 and dims <= 2048
+    requires queries >= 1 and queries <= 1000000
+    for name in ["snapshot.vdb", "snapshot.tmp", "wal.log"]:
+        path = f"{directory}/{name}"
+        if fs.exists(path):
+            try journal.stored(fs.remove_file(path))
+    mut random = Generator(state=4099)
+    topics = [random.step(600) for _ in range(TOPICS * dims)]
+    mut work = Workload(
+        dims=dims,
+        random=random,
+        topics=topics,
+        session=try open_session(directory),
+        checksum=HASH_START,
+    )
+    fill(work, points)
+    work.searches("items", queries, "")
+    work.searches("docs", queries, " probe 6")
+    work.searches("ads", queries // 4, "")
+    _ = work.run("checkpoint;")
+    change(work, points)
+    _ = work.run("tear 3; reopen;")
+    work.searches("items", queries, " ef 100")
+    work.searches("docs", queries, " probe 6 oversample 6")
+    _ = work.run("compact docs; checkpoint; reopen;")
+    look_around(work, points)
+    mut graph = Recall(wanted=0, found=0)
+    mut lists = Recall(wanted=0, found=0)
+    for _ in range(max(1, queries // 8)):
+        vector = work.vector()
+        work.compare("items", "hnsw ef 100", vector, graph)
+        work.compare("docs", "ivf probe 6", vector, lists)
+    snapshot = try journal.stored(fs.read_bytes(snapshot_path(directory)))
+    log = try journal.stored(fs.read_bytes(log_path(directory)))
+    return Result.Ok(
+        Totals(
+            points=work.session.live_points(),
+            hnsw_recall=graph.share(),
+            ivf_recall=lists.share(),
+            stored=len(snapshot),
+            files=binary.crc32(log, binary.crc32(snapshot, 0)),
+            checksum=work.checksum,
+        )
+    )

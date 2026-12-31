@@ -1,0 +1,143 @@
+# Stores float32 values as any type, SPEC.md section 3. The values come and go
+# as bits.
+from floats import BF16_INFINITY
+from floats import F16_INFINITY
+from floats import bits_of
+from floats import is_finite
+from floats import to_bf16
+from floats import to_f16
+from floats import to_float
+from floats import to_i8
+from kinds import BLOCK
+from kinds import Kind
+
+
+public enum Trouble:
+    """Why numbers cannot be stored in blocks."""
+    # One is infinite or not a number.
+    NotFinite
+    # The scale is too large for a float16.
+    TooLarge
+
+
+public class Encoder:
+    """Collects the bytes of one tensor. `clipped` counts the numbers that the
+    type cannot hold, for which the nearest one was stored."""
+    public kind: Kind
+    public data: list[uint8]
+    public clipped: int64
+
+    public def add(mut self, bits: Span[int64]) -> Result[None, Trouble]:
+        """Stores numbers, whole blocks of them for a block type."""
+        kind = self.kind
+        match kind:
+            case Kind.F32:
+                for value in bits:
+                    self.append_two(value & 0xFFFF)
+                    self.append_two(value >> 16)
+            case Kind.F16:
+                for value in bits:
+                    half = to_f16(value)
+                    if half & 0x7FFF == F16_INFINITY:
+                        if is_finite(value):
+                            self.clipped += 1
+                    self.append_two(half)
+            case Kind.BF16:
+                for value in bits:
+                    half = to_bf16(value)
+                    if half & 0x7FFF == BF16_INFINITY:
+                        if is_finite(value):
+                            self.clipped += 1
+                    self.append_two(half)
+            case Kind.I8:
+                for value in bits:
+                    if is_outside_i8(value):
+                        self.clipped += 1
+                    self.data.append((to_i8(value) & 255) as uint8)
+            case Kind.Q8_0 | Kind.Q4_0:
+                for start in range(0, len(bits), BLOCK):
+                    view block = bits[start:start + BLOCK]
+                    try append_block(kind, block, self.data)
+        return Result.Ok(None)
+
+    def append_two(mut self, value: int64):
+        """The two bytes of a 16-bit number."""
+        self.data.append((value & 255) as uint8)
+        self.data.append((value >> 8) as uint8)
+
+
+def is_outside_i8(bits: int64) -> bool:
+    """Whether the nearest integer is not from -128 to 127, or there is none."""
+    size = bits & 0x7FFFFFFF
+    if bits >> 31 == 1:
+        # 128.5, which goes to 128.
+        return size > 0x43008000
+    # 127.5, which goes to 128.
+    return size >= 0x42FF0000
+
+
+# Blocks.
+
+
+def append_block(
+    kind: Kind,
+    bits: Span[int64],
+    out: mut list[uint8],
+) -> Result[None, Trouble]:
+    """Stores 32 numbers with one scale."""
+    mut values = list[float32].with_capacity(BLOCK)
+    for value in bits:
+        if not is_finite(value):
+            return Result.Err(Trouble.NotFinite)
+        values.append(to_float(value))
+    # The first of the numbers that are furthest from zero.
+    mut furthest: float32 = 0.0
+    mut place = 0
+    for i in range(len(values)):
+        if abs(values[i]) > abs(furthest):
+            furthest = values[i]
+            place = i
+    mut scale = abs(furthest) / 127.0
+    if kind == Kind.Q4_0:
+        scale = furthest / -8.0
+    mut scale_bits = bits_of(scale)
+    # The scale of zeros is a negative zero for a positive one.
+    if kind == Kind.Q4_0 and scale == 0.0 and bits[place] < 0x80000000:
+        scale_bits = 0x80000000
+    half = to_f16(scale_bits)
+    if half & 0x7FFF == F16_INFINITY:
+        return Result.Err(Trouble.TooLarge)
+    out.append((half & 255) as uint8)
+    out.append((half >> 8) as uint8)
+    inverse = inverse_of(scale)
+    if kind == Kind.Q8_0:
+        for value in values:
+            out.append((rounded_away(value * inverse) & 255) as uint8)
+        return Result.Ok(None)
+    for i in range(16):
+        low = half_code(values[i] * inverse)
+        high = half_code(values[i + 16] * inverse)
+        out.append((low + high * 16) as uint8)
+    return Result.Ok(None)
+
+
+def inverse_of(scale: float32) -> float32:
+    """One divided by the scale, or 0 when that is no finite number."""
+    # The largest scale without a finite inverse is two to the -128.
+    if abs(scale) as float64 <= 2.938735877055719e-39:
+        return 0.0
+    return 1.0 / scale
+
+
+def rounded_away(value: float32) -> int64:
+    """The nearest integer, and of two the one further from zero."""
+    size = abs(value)
+    mut whole = size as int64
+    if size - whole as float32 >= 0.5:
+        whole += 1
+    return -whole if value < 0.0 else whole
+
+
+def half_code(value: float32) -> int64:
+    """The code from 0 to 15 of a number from -8 to 8."""
+    return min((value + 8.5) as int64, 15)

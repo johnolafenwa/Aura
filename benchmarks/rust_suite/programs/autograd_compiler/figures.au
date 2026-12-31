@@ -1,0 +1,194 @@
+# The text of numbers and the random numbers, SPEC.md section 2.
+import math
+
+public LARGEST_WHOLE: int64 = 1000000000
+
+# The random numbers are below this.
+public MODULUS: int64 = 2147483647
+
+ZERO: uint8 = 48
+NINE: uint8 = 57
+POINT: uint8 = 46
+
+
+public def fixed(value: float32, digits: int64) -> str:
+    """The text of a tensor's value. A zero never has a sign."""
+    exact = value as float64
+    if math.is_nan(exact):
+        return "nan"
+    if math.is_inf(exact):
+        if exact > 0.0:
+            return "inf"
+        return "-inf"
+    return fixed_sum(exact, digits)
+
+
+public def fixed_sum(value: float64, digits: int64) -> str:
+    """The same for a finite number of double precision, with two, three or
+    four digits."""
+    text = match digits:
+        case 2: f"{value:.2f}"
+        case 3: f"{value:.3f}"
+        case _: f"{value:.4f}"
+    if text == "-0.0000" or text == "-0.000" or text == "-0.00":
+        return text[1:]
+    return text
+
+
+public def constant(value: float32) -> str:
+    """The shortest text that reads back as the same number."""
+    return f"{value}"
+
+
+# Reading.
+
+
+public def is_digit(byte: uint8) -> bool:
+    ensures result == (byte >= 48 and byte <= 57)
+    return byte >= ZERO and byte <= NINE
+
+
+def digits_end(data: list[uint8], start: int64) -> int64:
+    """Where the digits that begin at `start` end."""
+    requires 0 <= start and start <= len(data)
+    ensures start <= result and result <= len(data)
+    mut at = start
+    while at < len(data) and is_digit(data[at]):
+        invariant start <= at and at <= len(data)
+        decreases len(data) - at
+        at += 1
+    return at
+
+
+public copy class Extent:
+    """Where a number ends, and whether it has no point and no exponent."""
+    public end: int64
+    public is_whole: bool
+
+
+public def number_end(data: list[uint8], start: int64) -> Extent:
+    """The extent of the number that begins at `start`. It is empty when there
+    is no digit there."""
+    requires 0 <= start and start <= len(data)
+    ensures start <= result.end and result.end <= len(data)
+    mut end = digits_end(data, start)
+    if end == start:
+        return Extent(end=start, is_whole=false)
+    mut is_whole = true
+    if end + 1 < len(data) and data[end] == POINT and is_digit(data[end + 1]):
+        end = digits_end(data, end + 1)
+        is_whole = false
+    if end < len(data) and (data[end] == 101 or data[end] == 69):
+        mut power = end + 1
+        if power < len(data) and (data[power] == 43 or data[power] == 45):
+            power += 1
+        if power < len(data) and is_digit(data[power]):
+            end = digits_end(data, power)
+            is_whole = false
+    return Extent(end=end, is_whole=is_whole)
+
+
+public def whole(text: str) -> int64 | None:
+    """The value of a text of digits, or None when it is too long."""
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return None
+
+
+public def real(text: str) -> float64:
+    """The value of a text that `number_end` accepts."""
+    match parse_float64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return math.nan
+
+
+public def is_too_large(value: float64) -> bool:
+    """Whether a number is infinite in single precision."""
+    return math.is_inf((value as float32) as float64)
+
+
+public def word_number(word: str) -> float64 | None:
+    """The value of a word of a command, which may have a `-` in front."""
+    data = word.to_bytes()
+    mut start = 0
+    if len(data) > 0 and data[0] == 45:
+        start = 1
+    extent = number_end(data, start)
+    if extent.end == start or extent.end != len(data):
+        return None
+    if extent.is_whole:
+        size = whole(word[start:])
+        if size is None or size > LARGEST_WHOLE:
+            return None
+    value = real(word)
+    if is_too_large(value):
+        return None
+    return value
+
+
+public def word_whole(word: str, low: int64, high: int64) -> int64 | None:
+    """The value of a word of digits only, if it is in the range."""
+    ensures result is None or (low <= result and result <= high)
+    data = word.to_bytes()
+    for byte in data:
+        if not is_digit(byte):
+            return None
+    value = whole(word)
+    if value is None or value < low or value > high:
+        return None
+    return value
+
+
+# Random numbers and the hash.
+
+
+public class Generator:
+    public state: int64
+    invariant 0 <= self.state and self.state < MODULUS
+
+    public def next(mut self) -> int64:
+        ensures 0 <= result and result < MODULUS
+        self.state = self.state * 48271 % MODULUS
+        return self.state
+
+    public def pick(mut self, count: int64) -> int64:
+        """A number below `count`."""
+        requires count >= 1
+        ensures 0 <= result and result < count
+        return self.next() % count
+
+
+public def new_generator(seed: int64) -> Generator:
+    requires 0 <= seed and seed < MODULUS
+    return Generator(state=seed)
+
+
+public def filled(
+    count: int64,
+    seed: int64,
+    low: float64,
+    high: float64,
+) -> list[float32]:
+    """Evenly spread values, as the command `fill` makes them."""
+    requires count >= 0
+    requires 0 <= seed and seed < MODULUS
+    mut random = new_generator(seed)
+    mut values = list[float32].with_capacity(count)
+    for _ in range(count):
+        invariant 0 <= random.state and random.state < MODULUS
+        step = (random.next() % 257).to_float()
+        values.append((low + (high - low) * step / 256.0) as float32)
+    return values
+
+
+public def hash_of(text: str) -> uint64:
+    """The 64-bit FNV-1a hash of a text's bytes."""
+    mut hash: uint64 = 14695981039346656037
+    step: uint64 = 1099511628211
+    for byte in text.to_bytes():
+        hash = (hash ^ (byte as uint64)).wrapping_mul(step)
+    return hash

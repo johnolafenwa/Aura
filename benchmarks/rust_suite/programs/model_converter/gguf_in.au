@@ -1,0 +1,232 @@
+# Reads GGUF version 3 files, SPEC.md section 5: metadata, a table of tensors
+# and their aligned numbers.
+from faults import Fault
+from faults import corrupt
+from faults import unsupported
+from kinds import BLOCK
+from kinds import Kind
+from kinds import MOST_ELEMENTS
+from kinds import element_count
+from kinds import from_gguf
+from kinds import is_block
+from kinds import size_of
+from mapped import Mapped
+from model import Tensor
+from numbers_out import padding
+from safetensors_in import Contents
+from values import ARRAY_CODE
+from values import Entry
+from values import Value
+from values import ValueKind
+from values import find_entry
+from values import kind_of_code
+from values import whole_of
+from values import width_of
+
+public DEFAULT_ALIGNMENT: int64 = 32
+public ALIGNMENT_KEY: str = "general.alignment"
+public LONGEST_NAME: int64 = 63
+public MOST_DIMENSIONS: int64 = 4
+LARGEST_ALIGNMENT: int64 = 65536
+
+
+class Cursor:
+    """A position in a file that may be damaged. A read past the end is an
+    error."""
+    at: int64
+    invariant 0 <= self.at
+
+    def number(mut self, file: Mapped, width: int64) -> Result[uint64, Fault]:
+        requires 1 <= width and width <= 8
+        if width > file.size - self.at:
+            return Result.Err(corrupt(file.name, "ends too early"))
+        value = file.number(self.at, width)
+        self.at += width
+        return Result.Ok(value)
+
+    def code(mut self, file: Mapped) -> Result[int64, Fault]:
+        """A 32-bit number."""
+        return Result.Ok((try self.number(file, 4)) as int64)
+
+    def count(mut self, file: Mapped) -> Result[int64, Fault]:
+        """A number of things that must follow, each of a byte or more."""
+        value = try self.number(file, 8)
+        left = file.size - self.at
+        if left < 0 or value > (left as uint64):
+            return Result.Err(corrupt(file.name, "ends too early"))
+        return Result.Ok(value as int64)
+
+    def text(mut self, file: Mapped) -> Result[str, Fault]:
+        size = try self.count(file)
+        start = self.at
+        self.at += size
+        return file.text(start, start + size)
+
+    def item(
+        mut self,
+        file: Mapped,
+        value: mut Value,
+        key: str,
+    ) -> Result[None, Fault]:
+        """Reads one number or text and adds it to `value`."""
+        if value.kind == ValueKind.Text:
+            value.texts.append(try self.text(file))
+            return Result.Ok(None)
+        bits = try self.number(file, width_of(value.kind))
+        if value.kind == ValueKind.Bool and bits > 1:
+            return Result.Err(corrupt(file.name, f"bad bool in {key}"))
+        value.numbers.append(bits)
+        return Result.Ok(None)
+
+    def value_kind(mut self, file: Mapped, key: str) -> Result[ValueKind, Fault]:
+        code = try self.code(file)
+        kind = kind_of_code(code)
+        if kind is None:
+            return Result.Err(corrupt(file.name, f"bad type {code} of {key}"))
+        return Result.Ok(kind)
+
+    def value(mut self, file: Mapped, key: str) -> Result[Value, Fault]:
+        """The type and the value of a key."""
+        # An array gives the type of its items after its own.
+        is_array = try self.is_array_next(file)
+        if is_array:
+            self.at += 4
+            if try self.is_array_next(file):
+                return Result.Err(unsupported(file.name, f"nested array in {key}"))
+        kind = try self.value_kind(file, key)
+        mut value = Value(kind=kind, is_array=is_array, numbers=[], texts=[])
+        mut count = 1
+        if is_array:
+            count = try self.count(file)
+        for _ in range(count):
+            try self.item(file, value, key)
+        return Result.Ok(value)
+
+    def is_array_next(mut self, file: Mapped) -> Result[bool, Fault]:
+        """Whether the next type number is that of an array. The position
+        stays."""
+        start = self.at
+        code = try self.code(file)
+        self.at = start
+        return Result.Ok(code == ARRAY_CODE)
+
+    def tensor(mut self, file: Mapped, place: int64) -> Result[Tensor, Fault]:
+        """An entry of the tensor table. Its `start` is still the distance from
+        the start of the numbers."""
+        name = try self.text(file)
+        dimensions = try self.code(file)
+        if dimensions > MOST_DIMENSIONS:
+            return Result.Err(corrupt(file.name, f"bad shape of {name}"))
+        mut shape: list[int64] = []
+        for _ in range(dimensions):
+            size = try self.number(file, 8)
+            if size > (MOST_ELEMENTS as uint64):
+                return Result.Err(corrupt(file.name, f"bad shape of {name}"))
+            shape.insert(0, size as int64)
+        code = try self.code(file)
+        offset = try self.number(file, 8)
+        kind = from_gguf(code)
+        if kind is None:
+            return Result.Err(unsupported(file.name, f"type {code} of {name}"))
+        count = element_count(shape)
+        if count is None or not has_whole_blocks(kind, shape):
+            return Result.Err(corrupt(file.name, f"bad shape of {name}"))
+        if offset > (file.size as uint64):
+            return Result.Err(corrupt(file.name, "ends too early"))
+        return Result.Ok(
+            Tensor(
+                name=name,
+                kind=kind,
+                shape=shape,
+                file=place,
+                start=offset as int64,
+                size=size_of(kind, count),
+            )
+        )
+
+
+public def has_whole_blocks(kind: Kind, shape: list[int64]) -> bool:
+    """Whether each row of a tensor can be stored in blocks of `kind`."""
+    if not is_block(kind):
+        return true
+    return len(shape) > 0 and shape[len(shape) - 1] % BLOCK == 0
+
+
+public def is_alignment(value: int64) -> bool:
+    """Whether a value is a power of two that files may use."""
+    if value < 1 or value > LARGEST_ALIGNMENT:
+        return false
+    return value & (value - 1) == 0
+
+
+def alignment_of(file: Mapped, entries: list[Entry]) -> Result[int64, Fault]:
+    ensures match result:
+        case Result.Ok(found): found >= 1
+        case Result.Err(_): true
+    at = find_entry(entries, ALIGNMENT_KEY)
+    if at is None:
+        return Result.Ok(DEFAULT_ALIGNMENT)
+    found = whole_of(entries[at].value)
+    if found is None or entries[at].value.kind != ValueKind.U32 or found < 1:
+        return Result.Err(corrupt(file.name, "bad alignment"))
+    if not is_alignment(found):
+        return Result.Err(corrupt(file.name, "bad alignment"))
+    return Result.Ok(found)
+
+
+public def read_contents(file: Mapped, place: int64) -> Result[Contents, Fault]:
+    """Reads and checks everything but the numbers. `place` is the file's place
+    in its model."""
+    mut cursor = Cursor(at=0)
+    if (try cursor.code(file)) != 0x46554747:
+        return Result.Err(corrupt(file.name, "bad magic"))
+    version = try cursor.code(file)
+    if version != 3:
+        return Result.Err(unsupported(file.name, f"version {version}"))
+    tensor_count = try cursor.count(file)
+    key_count = try cursor.count(file)
+    mut contents = Contents(tensors=[], entries=[])
+    mut seen = set[str]()
+    for _ in range(key_count):
+        key = try cursor.text(file)
+        if key in seen:
+            return Result.Err(corrupt(file.name, f"repeated key {key}"))
+        value = try cursor.value(file, key)
+        seen.add(key.clone())
+        contents.entries.append(Entry(key=key, value=value))
+    alignment = try alignment_of(file, contents.entries)
+    seen.clear()
+    for _ in range(tensor_count):
+        tensor = try cursor.tensor(file, place)
+        if tensor.name in seen:
+            return Result.Err(corrupt(file.name, f"repeated tensor {tensor.name}"))
+        seen.add(tensor.name.clone())
+        contents.tensors.append(tensor)
+    start = cursor.at + padding(cursor.at, alignment)
+    try place_tensors(file, contents.tensors, start, alignment)
+    return Result.Ok(contents)
+
+
+def place_tensors(
+    file: Mapped,
+    tensors: mut list[Tensor],
+    start: int64,
+    alignment: int64,
+) -> Result[None, Fault]:
+    """Checks that the tensors follow each other and fill the file, and turns
+    their offsets into places in the file."""
+    requires alignment >= 1
+    mut next = 0
+    for tensor in mut tensors:
+        if tensor.start != next:
+            return Result.Err(corrupt(file.name, f"bad offset of {tensor.name}"))
+        tensor.start = start + next
+        if tensor.start > file.size - tensor.size:
+            return Result.Err(corrupt(file.name, "ends too early"))
+        size = tensor.size
+        if size >= 0:
+            next += size + padding(size, alignment)
+    # The padding after the last tensor may be missing.
+    if file.size > start + next:
+        return Result.Err(corrupt(file.name, "has bytes after the data"))
+    return Result.Ok(None)

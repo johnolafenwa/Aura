@@ -1,0 +1,37 @@
+# Numbers next to every border, infinities and NaN.
+convert "edges.safetensors" to "f16.safetensors" type f16
+check "f16.safetensors"
+convert "f16.safetensors" to "f16_back.safetensors" type f32
+check "f16_back.safetensors"
+stats "f16.safetensors"
+convert "edges.safetensors" to "bf16.safetensors" type bf16
+check "bf16.safetensors"
+convert "bf16.safetensors" to "bf16_back.safetensors" type f32
+check "bf16_back.safetensors"
+stats "bf16.safetensors"
+stats "edges.safetensors"
+convert "nan_block.safetensors" to "bad.gguf" type q8_0
+list "bad.gguf"
+
+# To int8: the nearest, ties to even, clamped. NaN gives 0.
+convert "codes.safetensors" to "whole8.safetensors" type i8
+check "whole8.safetensors"
+
+# Blocks: random numbers, equal furthest numbers, zeros and tiny numbers.
+convert "blocks.safetensors" to "q8_0.gguf" type q8_0
+check "q8_0.gguf"
+stats "q8_0.gguf" against "blocks.safetensors"
+convert "q8_0.gguf" to "q8_0.safetensors" type f32
+check "q8_0.safetensors"
+convert "blocks.safetensors" to "q4_0.gguf" type q4_0
+check "q4_0.gguf"
+stats "q4_0.gguf" against "blocks.safetensors"
+convert "q4_0.gguf" to "q4_0.safetensors" type f32
+check "q4_0.safetensors"
+
+# A scale without a finite inverse: the package leaves these codes open, SPEC.md says 0.
+convert "small.safetensors" to "small.gguf" type q8_0
+check "small.gguf"
+convert "small.safetensors" to "small.gguf" type q4_0
+check "small.gguf"
+convert "large.safetensors" to "large.gguf" type q4_0

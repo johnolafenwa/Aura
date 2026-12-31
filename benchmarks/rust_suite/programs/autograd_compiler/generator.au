@@ -1,0 +1,38 @@
+# Makes random programs for the benchmark, SPEC.md section 12.
+from figures import Generator
+from figures import MODULUS
+
+
+public def new_source(random: mut Generator) -> str:
+    """A program with a function `loss`."""
+    batch = 2 + random.pick(4)
+    width = 4 * (1 + random.pick(4))
+    other = 4 + random.pick(8)
+    steps = 2 + random.pick(3)
+    sizes = f"dim batch = {batch}, width = {width}, other = {other}, steps = {steps};"
+    inputs = "x: [batch, width], y: [batch, width], w: [width, other]"
+    more = "u: [other, width], s: [steps, width], b: [width]"
+    mut source = f"{sizes}\n"
+    source += f"fn loss({inputs}, {more}) -> [] {{\n"
+    source += "    var h = x;\n"
+    lines = 4 + random.pick(5)
+    for number in range(lines):
+        invariant 0 <= random.state and random.state < MODULUS
+        source += f"    {statement(random.pick(8), number)}\n"
+    source += "    return mean(square(h - y));\n"
+    source += "}\n"
+    return source
+
+
+def statement(choice: int64, number: int64) -> str:
+    """One line, which changes `h`. The passes have work with most of them."""
+    let_part = f"let p{number} = softmax(h, width);"
+    return match choice:
+        case 0: "h = tanh(h @ w) @ u + b;"
+        case 1: "h = h * 1.0 + 0.0 * x;"
+        case 2: "h = permute(permute(h, width, batch) * 2.0, batch, width) / 2.0;"
+        case 3: "for i in 0..steps { h = h + s[steps = i] * 0.1; }"
+        case 4: "h = h + relu(h + b) * 0.5 - relu(b + h) * 0.25;"
+        case 5: f"{let_part} h = h + p{number} * mean(h, width);"
+        case 6: "h = tanh(exp(log(abs(h) + 1.0)) * (3.0 - 2.0) - (1.0 + 1.0));"
+        case _: "h = reshape(reshape(h, [width, batch]), [batch, width]) - max(h, -h) * 0.125;"

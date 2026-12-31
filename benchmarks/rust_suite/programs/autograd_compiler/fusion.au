@@ -1,0 +1,133 @@
+# The pass `fuse`: joins operations on each element into one node, SPEC.md
+# section 8.
+from graph import Graph
+from graph import Op
+from graph import Operand
+from graph import Step
+from graph import new_graph
+from rewrite import Rewritten
+from rewrite import moved_outputs
+
+NOBODY: int64 = -1
+SEVERAL: int64 = -2
+
+
+def readers_of(graph: Graph) -> list[int64]:
+    """The only node that reads each node. An output has several readers."""
+    ensures len(result) == len(graph.nodes)
+    count = len(graph.nodes)
+    mut readers = [NOBODY] * count
+    for i in range(count):
+        invariant len(readers) == count
+        for input in graph.nodes[i].inputs:
+            invariant len(readers) == count
+            if readers[input] == NOBODY:
+                readers[input] = i
+            elif readers[input] != i:
+                readers[input] = SEVERAL
+    for output in graph.outputs:
+        invariant len(readers) == count
+        readers[output.node] = SEVERAL
+    return readers
+
+
+def roots_of(graph: Graph) -> list[int64]:
+    """The last node of the group of each node."""
+    ensures len(result) == len(graph.nodes)
+    count = len(graph.nodes)
+    readers = readers_of(graph)
+    mut roots = [i for i in range(count)]
+    mut id = count
+    while id > 0:
+        invariant 0 <= id and id <= count
+        invariant len(roots) == count
+        decreases id
+        id -= 1
+        reader = readers[id]
+        if reader >= 0 and graph.nodes[id].is_simple():
+            if graph.nodes[reader].is_simple():
+                root = roots[reader]
+                roots[id] = root
+    return roots
+
+
+class Group:
+    """The parts of a fused node while its steps are collected."""
+    # The nodes of the steps so far.
+    members: list[int64]
+    # Old nodes outside the group.
+    inputs: list[int64]
+    steps: list[Step]
+
+    def operand(mut self, graph: Graph, id: int64) -> Operand:
+        """How a step names an old node."""
+        value = graph.value_of(id)
+        if value is not None:
+            return Operand.Value(value)
+        for i in range(len(self.members)):
+            if self.members[i] == id:
+                return Operand.Step(i)
+        for i in range(len(self.inputs)):
+            if self.inputs[i] == id:
+                return Operand.Input(i)
+        self.inputs.append(id)
+        return Operand.Input(len(self.inputs) - 1)
+
+    def add(mut self, graph: Graph, id: int64):
+        """Adds a member as the next step."""
+        inputs = graph.nodes[id].inputs.copy()
+        match graph.nodes[id].op:
+            case Op.One(operation):
+                operand = self.operand(graph, inputs[0])
+                self.steps.append(Step.One(operation, operand))
+            case Op.Two(operation):
+                left = self.operand(graph, inputs[0])
+                right = self.operand(graph, inputs[1])
+                self.steps.append(Step.Two(operation, left, right))
+            case _:
+                return
+        self.members.append(id)
+
+
+def reads_constant(graph: Graph, id: int64) -> bool:
+    for input in graph.nodes[id].inputs:
+        if graph.value_of(input) is not None:
+            return true
+    return false
+
+
+public def fuse(graph: own Graph) -> Rewritten:
+    """Puts a fused node in the place of the last node of each group."""
+    count = len(graph.nodes)
+    roots = roots_of(graph)
+    mut members: list[list[int64]] = [[] for _ in range(count)]
+    for id in range(count):
+        members[roots[id]].append(id)
+    mut fused: list[Group | None] = []
+    for id in range(count):
+        is_root = roots[id] == id and graph.nodes[id].is_simple()
+        if is_root and (len(members[id]) > 1 or reads_constant(graph, id)):
+            mut group = Group(members=[], inputs=[], steps=[])
+            for member in members[id]:
+                group.add(graph, member)
+            fused.append(group)
+        else:
+            fused.append(None)
+    mut result = new_graph(graph.name)
+    mut places = [NOBODY] * count
+    mut id = 0
+    mut changed = 0
+    outputs = graph.outputs
+    for old in own graph.nodes:
+        match own fused.set(id, None):
+            case Group as group:
+                inputs = [places[input] for input in group.inputs]
+                places[id] = result.add(Op.Fused(group.steps), inputs, old.shape)
+                changed += 1
+            case None:
+                if roots[id] == id:
+                    inputs = [places[input] for input in old.inputs]
+                    places[id] = result.add(old.op, inputs, old.shape)
+        id += 1
+    result.outputs = moved_outputs(outputs, places)
+    return Rewritten(graph=result, changed=changed)

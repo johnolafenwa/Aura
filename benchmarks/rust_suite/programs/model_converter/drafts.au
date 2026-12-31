@@ -1,0 +1,509 @@
+# Applies the rules to the list of tensors, SPEC.md section 7. A draft is a
+# tensor of the new model whose final type is not settled.
+import layout
+import patterns
+import rules
+from config import Config
+from config import resolve
+from faults import Code
+from faults import Fault
+from faults import fault
+from kinds import Kind
+from kinds import MOST_ELEMENTS
+from kinds import is_block
+from layout import Layout
+from model import Model
+from patterns import Captures
+from patterns import Pattern
+from patterns import Template
+from rules import Action
+from rules import Rule
+from rules import SplitPart
+from values import Value
+
+
+public class Draft:
+    public name: str
+    # The type before a conversion, and the one that a rule asked for.
+    public kind: Kind
+    public asked: Kind | None
+    public layout: Layout
+    # How the tensor is made, for the user.
+    public origin: str
+    # The place of the source tensor if no rule changed more than the name.
+    public source: int64 | None
+
+    public def shape(self) -> list[int64]:
+        return layout.shape_of(self.layout)
+
+    def changed(self, name: own str, made: own Layout, origin: own str) -> Draft:
+        """A draft made from this one. A block type cannot be rearranged, so its
+        numbers become float32."""
+        return Draft(
+            name=name,
+            kind=loose(self.kind),
+            asked=self.asked,
+            layout=made,
+            origin=origin,
+            source=None,
+        )
+
+
+public class Edit:
+    """A change of the metadata: a new value, or none to remove the key."""
+    public key: str
+    public value: Value | None
+
+
+public class Changes:
+    """What the rules made of a model."""
+    public drafts: list[Draft]
+    public edits: list[Edit]
+
+
+def loose(kind: Kind) -> Kind:
+    if is_block(kind):
+        return Kind.F32
+    return kind
+
+
+def common(left: Kind, right: Kind) -> Kind:
+    """The type of a tensor made from two."""
+    if left == right:
+        return left
+    return Kind.F32
+
+
+public def first_drafts(model: Model) -> list[Draft]:
+    """The tensors of a model as they are."""
+    mut found: list[Draft] = []
+    for i in range(len(model.tensors)):
+        view tensor = model.tensors[i]
+        found.append(
+            Draft(
+                name=tensor.name.clone(),
+                kind=tensor.kind,
+                asked=None,
+                layout=layout.whole(i, tensor.shape),
+                origin=tensor.name.clone(),
+                source=i,
+            )
+        )
+    return found
+
+
+public def apply_rules(
+    model: Model,
+    file: str,
+    found: list[Rule],
+    numbers: Config,
+) -> Result[Changes, Fault]:
+    """Applies the rules of a file one after the other."""
+    mut drafts = first_drafts(model)
+    mut edits: list[Edit] = []
+    for rule in found:
+        mut work = Work(place=f"{file} line {rule.line}", matched=false, made=[])
+        match rule.action:
+            case Action.Set(key, value):
+                edits.append(Edit(key=key.clone(), value=value.copied()))
+            case Action.Unset(key):
+                edits.append(Edit(key=key.clone(), value=None))
+            case _:
+                try work.apply(rule.action, drafts, numbers)
+                if not work.matched and not rule.is_optional:
+                    return Result.Err(work.wrong("matches nothing"))
+                try work.check_names()
+                drafts = work.made
+    return Result.Ok(Changes(drafts=drafts, edits=edits))
+
+
+class Work:
+    """One rule at work: the new list of tensors while it grows."""
+    place: str
+    matched: bool
+    made: list[Draft]
+
+    def wrong(self, reason: str) -> Fault:
+        return fault(Code.Rule, f"{self.place}: {reason}")
+
+    def check_names(self) -> Result[None, Fault]:
+        """Two tensors cannot have one name."""
+        mut seen = set[str]()
+        for draft in self.made:
+            if draft.name in seen:
+                return Result.Err(self.wrong(f"repeated tensor {draft.name}"))
+            seen.add(draft.name.clone())
+        return Result.Ok(None)
+
+    def filled(
+        self,
+        target: Template,
+        captures: Captures,
+        name: str,
+    ) -> Result[str, Fault]:
+        """The name that a template makes for a tensor."""
+        made = patterns.fill(target, captures)
+        if made is None:
+            return Result.Err(self.wrong(f"bad name for {name}"))
+        return Result.Ok(made)
+
+    def all_filled(
+        self,
+        targets: list[Template],
+        captures: Captures,
+        name: str,
+    ) -> Result[list[str], Fault]:
+        mut made: list[str] = []
+        for target in targets:
+            made.append(try self.filled(target, captures, name))
+        return Result.Ok(made)
+
+    def size_at(self, draft: Draft, axis: int64) -> Result[int64, Fault]:
+        """The size of an axis that must exist."""
+        shape = draft.shape()
+        if axis < 0 or axis >= len(shape):
+            return Result.Err(self.wrong(f"no axis {axis} in {draft.name}"))
+        return Result.Ok(shape[axis])
+
+    def apply(
+        mut self,
+        action: Action,
+        drafts: own list[Draft],
+        numbers: Config,
+    ) -> Result[None, Fault]:
+        """Makes the new list from the old one."""
+        match action:
+            case Action.Join(pattern, others, axis, target):
+                return self.join(pattern, others, axis, target, drafts)
+            case Action.Stack(pattern, by, target):
+                return self.stack(pattern, by, target, drafts)
+            case Action.Keep(choices):
+                for draft in own drafts:
+                    mut is_kept = false
+                    for choice in choices:
+                        if patterns.matches(choice, draft.name):
+                            is_kept = true
+                    if is_kept:
+                        self.matched = true
+                        self.made.append(draft)
+                return Result.Ok(None)
+            case _:
+                pass
+        for draft in own drafts:
+            captures = match_action(action, draft.name)
+            if captures is None:
+                self.made.append(draft)
+                continue
+            self.matched = true
+            try self.change(action, draft, captures, numbers)
+        return Result.Ok(None)
+
+    def change(
+        mut self,
+        action: Action,
+        draft: own Draft,
+        captures: Captures,
+        numbers: Config,
+    ) -> Result[None, Fault]:
+        """Applies a rule that takes one tensor to a tensor that it matches."""
+        match action:
+            case Action.Rename(_, target):
+                mut renamed = draft
+                name = try self.filled(target, captures, renamed.name)
+                renamed.name = name
+                self.made.append(renamed)
+            case Action.Type(_, kind):
+                mut typed = draft
+                typed.asked = kind
+                self.made.append(typed)
+            case Action.Transpose(_, order):
+                turned = try self.transpose(draft, order)
+                self.made.append(turned)
+            case Action.Slice(_, axis, start, end):
+                first = try resolve(start, numbers)
+                last = try resolve(end, numbers)
+                size = try self.size_at(draft, axis)
+                if first > last or last > size:
+                    return Result.Err(self.wrong(f"bad range for {draft.name}"))
+                name = draft.name.clone()
+                self.made.append(sliced(draft, name, axis, first, last))
+            case Action.Split(_, axis, parts):
+                return self.split(draft, captures, axis, parts, numbers)
+            case Action.Unstack(_, target):
+                return self.unstack(draft, captures, target)
+            case Action.Rotary(_, heads, undo):
+                count = try resolve(heads, numbers)
+                rotated = try self.rotate(draft, count, undo)
+                self.made.append(rotated)
+            case _:
+                # `drop` leaves the tensor out.
+                pass
+        return Result.Ok(None)
+
+    def transpose(self, draft: Draft, order: list[int64]) -> Result[Draft, Fault]:
+        rank = len(draft.shape())
+        mut axes = order.copy()
+        if axes.is_empty():
+            axes = reversed(list(range(rank)))
+        if len(axes) != rank:
+            return Result.Err(self.wrong(f"bad order for {draft.name}"))
+        made = layout.transposed(draft.layout, axes)
+        name = draft.name.clone()
+        return Result.Ok(draft.changed(name, made, f"transpose({draft.origin})"))
+
+    def split(
+        mut self,
+        draft: Draft,
+        captures: Captures,
+        axis: int64,
+        parts: list[SplitPart],
+        numbers: Config,
+    ) -> Result[None, Fault]:
+        """Cuts a tensor along an axis. The parts must cover it."""
+        size = try self.size_at(draft, axis)
+        mut start = 0
+        mut found: list[Draft] = []
+        for part in parts:
+            mut length = size // len(parts)
+            view amount = part.size
+            if amount is not None:
+                length = try resolve(amount, numbers)
+            if length > size - start:
+                return Result.Err(self.wrong(f"{draft.name} cannot be split"))
+            name = try self.filled(part.target, captures, draft.name)
+            found.append(sliced(draft, name, axis, start, start + length))
+            start += length
+        if start != size:
+            return Result.Err(self.wrong(f"{draft.name} cannot be split"))
+        self.made.extend(found)
+        return Result.Ok(None)
+
+    def unstack(
+        mut self,
+        draft: Draft,
+        captures: Captures,
+        target: Template,
+    ) -> Result[None, Fault]:
+        """A tensor for each position of the first axis, without that axis."""
+        size = try self.size_at(draft, 0)
+        for i in range(size):
+            mut names = captures.copied()
+            names.set(rules.INDEX, i.to_string())
+            name = try self.filled(target, names, draft.name)
+            made = layout.narrowed(draft.layout, i)
+            self.made.append(draft.changed(name, made, f"pick({draft.origin}, {i})"))
+        return Result.Ok(None)
+
+    def rotate(self, draft: Draft, heads: int64, undo: bool) -> Result[Draft, Fault]:
+        """Reorders the rows of each head."""
+        size = try self.size_at(draft, 0)
+        if heads < 1 or heads > 1000000 or size < 0 or size > MOST_ELEMENTS:
+            return Result.Err(self.wrong(f"{draft.name} cannot be rotated"))
+        if size % (2 * heads) != 0:
+            return Result.Err(self.wrong(f"{draft.name} cannot be rotated"))
+        picks = layout.rotary_picks(size, heads, undo)
+        made = layout.chosen(draft.layout, 0, picks)
+        word = "unrotary" if undo else "rotary"
+        name = draft.name.clone()
+        origin = f"{word}({draft.origin}, {heads})"
+        return Result.Ok(draft.changed(name, made, origin))
+
+    def join(
+        mut self,
+        pattern: Pattern,
+        others: list[Template],
+        axis: int64,
+        target: Template,
+        drafts: own list[Draft],
+    ) -> Result[None, Fault]:
+        """Joins each tensor that the pattern matches with the others of its
+        group. The result takes the first one's place."""
+        mut places: dict[str, int64] = {}
+        for i in range(len(drafts)):
+            places[drafts[i].name.clone()] = i
+        mut used = [false] * len(drafts)
+        mut results: dict[int64, Draft] = {}
+        for i in range(len(drafts)):
+            if used[i]:
+                continue
+            captures = patterns.match_name(pattern, drafts[i].name)
+            if captures is None:
+                continue
+            names = try self.all_filled(others, captures, drafts[i].name)
+            name = try self.filled(target, captures, drafts[i].name)
+            used[i] = true
+            mut group = [i]
+            for other in names:
+                match places.get(other):
+                    case Lookup.Found(at):
+                        if used[at]:
+                            return Result.Err(self.wrong(f"no tensor {other}"))
+                        used[at] = true
+                        group.append(at)
+                    case Lookup.Missing:
+                        return Result.Err(self.wrong(f"no tensor {other}"))
+            results[i] = try self.join_group(drafts, group, axis, name)
+        mut next = 0
+        for draft in own drafts:
+            i = next
+            next += 1
+            if not used[i]:
+                self.made.append(draft)
+            elif i in results:
+                self.matched = true
+                match own results.remove(i):
+                    case Lookup.Found(joined):
+                        self.made.append(joined)
+                    case Lookup.Missing:
+                        pass
+        return Result.Ok(None)
+
+    def join_group(
+        self,
+        drafts: list[Draft],
+        group: list[int64],
+        axis: int64,
+        name: str,
+    ) -> Result[Draft, Fault]:
+        """One tensor from several that fit along an axis."""
+        view first = drafts[group[0]]
+        _ = try self.size_at(first, axis)
+        mut parts: list[Layout] = []
+        mut origins: list[str] = []
+        mut kind = loose(first.kind)
+        for at in group:
+            view draft = drafts[at]
+            if not fits(first.shape(), draft.shape(), axis):
+                reason = f"{draft.name} does not fit {first.name}"
+                return Result.Err(self.wrong(reason))
+            kind = common(kind, loose(draft.kind))
+            parts.append(layout.copied(draft.layout))
+            origins.append(draft.origin.clone())
+        mut made = first.changed(
+            name.clone(),
+            layout.joined(parts, axis),
+            f"join({axis}, {", ".join(origins)})",
+        )
+        made.kind = kind
+        return Result.Ok(made)
+
+    def stack(
+        mut self,
+        pattern: Pattern,
+        by: str,
+        target: Template,
+        drafts: own list[Draft],
+    ) -> Result[None, Fault]:
+        """Puts the tensors with one target name under each other on a new
+        first axis, in the order of a capture. The result takes the place of
+        the first of them."""
+        mut groups: list[Group] = []
+        mut places: dict[str, int64] = {}
+        # The group of each tensor, or -1.
+        mut owners: list[int64] = []
+        for i in range(len(drafts)):
+            captures = patterns.match_name(pattern, drafts[i].name)
+            if captures is None:
+                owners.append(-1)
+                continue
+            name = try self.filled(target, captures, drafts[i].name)
+            mut number = -1
+            text = captures.find(by)
+            if text is not None:
+                small = patterns.small_number(text)
+                if small is not None:
+                    number = small
+            if name not in places:
+                places[name.clone()] = len(groups)
+                groups.append(Group(name=name.clone(), members=[]))
+            owner = places[name]
+            owners.append(owner)
+            groups[owner].members.append((number, i))
+        mut results: list[Draft] = []
+        for group in groups:
+            self.matched = true
+            results.append(try self.stack_group(drafts, group))
+        results.reverse()
+        mut shown = 0
+        mut next = 0
+        for draft in own drafts:
+            i = next
+            next += 1
+            if owners[i] == -1:
+                self.made.append(draft)
+            elif owners[i] == shown:
+                # Groups are numbered by their first tensors.
+                shown += 1
+                self.made.append(results.pop())
+        return Result.Ok(None)
+
+    def stack_group(self, drafts: list[Draft], group: Group) -> Result[Draft, Fault]:
+        mut members = group.members.copy()
+        members.sort()
+        mut parts: list[Layout] = []
+        mut origins: list[str] = []
+        view first = drafts[members[0][1]]
+        mut kind = loose(first.kind)
+        for i in range(len(members)):
+            number, at = members[i]
+            if number != i:
+                return Result.Err(self.wrong(f"bad numbers for {group.name}"))
+            view draft = drafts[at]
+            if draft.shape() != first.shape():
+                reason = f"{draft.name} does not fit {first.name}"
+                return Result.Err(self.wrong(reason))
+            kind = common(kind, loose(draft.kind))
+            parts.append(layout.widened(draft.layout))
+            origins.append(draft.origin.clone())
+        mut made = first.changed(
+            group.name.clone(),
+            layout.joined(parts, 0),
+            f"stack({", ".join(origins)})",
+        )
+        made.kind = kind
+        return Result.Ok(made)
+
+
+class Group:
+    """The tensors of one stack, each as its number and its place."""
+    name: str
+    members: list[(int64, int64)]
+
+
+def match_action(action: Action, name: str) -> Captures | None:
+    """What the pattern of a rule for single tensors captures."""
+    match action:
+        case Action.Rename(pattern, _):
+            return patterns.match_name(pattern, name)
+        case Action.Drop(pattern):
+            return patterns.match_name(pattern, name)
+        case Action.Transpose(pattern, _):
+            return patterns.match_name(pattern, name)
+        case Action.Slice(pattern, _, _, _):
+            return patterns.match_name(pattern, name)
+        case Action.Split(pattern, _, _):
+            return patterns.match_name(pattern, name)
+        case Action.Unstack(pattern, _):
+            return patterns.match_name(pattern, name)
+        case Action.Rotary(pattern, _, _):
+            return patterns.match_name(pattern, name)
+        case Action.Type(pattern, _):
+            return patterns.match_name(pattern, name)
+        case _:
+            return None
+
+
+def sliced(draft: Draft, name: own str, axis: int64, start: int64, end: int64) -> Draft:
+    """The positions from `start` to `end` of an axis."""
+    made = layout.chosen(draft.layout, axis, list(range(start, end)))
+    return draft.changed(name, made, f"slice({draft.origin}, {axis}, {start}:{end})")
+
+
+def fits(left: list[int64], right: list[int64], axis: int64) -> bool:
+    """Whether two shapes differ at most in the size of an axis."""
+    if len(left) != len(right):
+        return false
+    for i in range(len(left)):
+        if i != axis and left[i] != right[i]:
+            return false
+    return true

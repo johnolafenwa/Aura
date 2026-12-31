@@ -1,0 +1,281 @@
+> tree f
+error: no program
+> tokens 1
+error: no program
+> program
+ok dims=0 constants=0 functions=0
+> program
+ok dims=4 constants=1 functions=2
+> tokens 1
+1:1 keyword dim
+1:5 name batch
+1:11 symbol =
+1:13 number 2
+1:14 symbol ,
+1:16 name input
+1:22 symbol =
+1:24 number 3
+1:25 symbol ,
+1:27 name hidden
+1:34 symbol =
+1:36 name input
+1:42 symbol +
+1:44 number 1
+1:45 symbol ,
+1:47 name layers
+1:54 symbol =
+1:56 number 2
+1:57 symbol ;
+> tokens 11
+11:9 name h
+11:11 symbol =
+11:13 name h
+11:15 symbol *
+11:17 name g
+11:18 symbol [
+11:19 name layers
+11:26 symbol =
+11:28 name i
+11:29 symbol ]
+11:30 symbol ;
+> tokens 3
+> tokens 99
+> tree dense
+fn dense(x: [batch, input], w: [input, hidden], b: [hidden]) -> [batch, hidden]
+  return relu(((x @ w) + b))
+> tree loss
+fn loss(x: [batch, input], w: [input, hidden], b: [hidden], g: [layers, hidden]) -> []
+  var h = (dense(x, w, b) * scale)
+  for i in 0..layers
+    h = (h * g[layers = i])
+  return mean(square(h))
+> types dense
+x: [batch, input]
+w: [input, hidden]
+b: [hidden]
+returns [batch, hidden]
+> types loss
+x: [batch, input]
+w: [input, hidden]
+b: [hidden]
+g: [layers, hidden]
+h: [batch, hidden]
+returns []
+> tree missing
+error: unknown function `missing`
+> types mean
+error: unknown function `mean`
+> program
+ok dims=11 constants=1 functions=3
+> tree shapes
+fn shapes(x: [a, b], y: [b, a], z: [a, b, c], v: [b], w2: [a, c, wide], cube: [wide, b, c], images: [a, c, rows, cols], filters: [out, c, two, three]) -> [a, b]
+  let matched = (x + y)
+  let left = (v * x)
+  let right = (x * v)
+  let scalar = (2 - x)
+  let both = max(v, z)
+  let turned = permute(z, c, a, b)
+  let flat = reshape(z, [c, b, wide])
+  let named = rename(x, [wide, three])
+  let wider = expand(v, [c, b, a])
+  let total = sum(z)
+  let part = sum(z, b)
+  let parts = mean(z, c, a)
+  let top = max_over(z, a, b, c)
+  let soft = softmax(z, b)
+  let step = index(c)
+  let hot = one_hot(v, c)
+  let first = z[c = 1][a = (a - 1)]
+  let product = (z @ w2)
+  let picture = conv(images, filters, outrows, outcols, 2, 1)
+  let long = sum(((x @ -cube[wide = (((2 * 1) - 1) + (2 / 3))]) * 2), c)[a = 0]
+  return x
+> types shapes
+x: [a, b]
+y: [b, a]
+z: [a, b, c]
+v: [b]
+w2: [a, c, wide]
+cube: [wide, b, c]
+images: [a, c, rows, cols]
+filters: [out, c, two, three]
+matched: [a, b]
+left: [a, b]
+right: [a, b]
+scalar: [a, b]
+both: [a, b, c]
+turned: [c, a, b]
+flat: [c, b, wide]
+named: [wide, three]
+wider: [c, b, a]
+total: []
+part: [a, c]
+parts: [b]
+top: []
+soft: [a, b, c]
+step: [c]
+hot: [b, c]
+first: [b]
+product: [a, b, wide]
+picture: [a, out, outrows, outcols]
+long: []
+returns [a, b]
+> tree numbers
+fn numbers() -> []
+  return ((((1 + ((2.50 * 3e2) / 4E-1)) - (-5 * low)) + a) - (6 - 7))
+> types numbers
+returns []
+> tree loops
+fn loops(x: [a]) -> [a]
+  var y = x
+  for i in 0..3
+    for j in i..(i + (1 * b))
+      let z = (y * i)
+      y = (z + j)
+    let z = y
+    y = z
+  return y
+> types loops
+x: [a]
+y: [a]
+z: [a]
+z: [a]
+returns [a]
+> lower loops
+lowered loops nodes=55
+> graph
+graph loops nodes=55
+%0 = input x : [2]
+%1 = const 0.0 : []
+%2 = broadcast %1 keep=[] : [2]
+%3 = mul %0 %2 : [2]
+%4 = const 0.0 : []
+%5 = broadcast %4 keep=[] : [2]
+%6 = add %3 %5 : [2]
+%7 = const 0.0 : []
+%8 = broadcast %7 keep=[] : [2]
+%9 = mul %6 %8 : [2]
+%10 = const 1.0 : []
+%11 = broadcast %10 keep=[] : [2]
+%12 = add %9 %11 : [2]
+%13 = const 0.0 : []
+%14 = broadcast %13 keep=[] : [2]
+%15 = mul %12 %14 : [2]
+%16 = const 2.0 : []
+%17 = broadcast %16 keep=[] : [2]
+%18 = add %15 %17 : [2]
+%19 = const 1.0 : []
+%20 = broadcast %19 keep=[] : [2]
+%21 = mul %18 %20 : [2]
+%22 = const 1.0 : []
+%23 = broadcast %22 keep=[] : [2]
+%24 = add %21 %23 : [2]
+%25 = const 1.0 : []
+%26 = broadcast %25 keep=[] : [2]
+%27 = mul %24 %26 : [2]
+%28 = const 2.0 : []
+%29 = broadcast %28 keep=[] : [2]
+%30 = add %27 %29 : [2]
+%31 = const 1.0 : []
+%32 = broadcast %31 keep=[] : [2]
+%33 = mul %30 %32 : [2]
+%34 = const 3.0 : []
+%35 = broadcast %34 keep=[] : [2]
+%36 = add %33 %35 : [2]
+%37 = const 2.0 : []
+%38 = broadcast %37 keep=[] : [2]
+%39 = mul %36 %38 : [2]
+%40 = const 2.0 : []
+%41 = broadcast %40 keep=[] : [2]
+%42 = add %39 %41 : [2]
+%43 = const 2.0 : []
+%44 = broadcast %43 keep=[] : [2]
+%45 = mul %42 %44 : [2]
+%46 = const 3.0 : []
+%47 = broadcast %46 keep=[] : [2]
+%48 = add %45 %47 : [2]
+%49 = const 2.0 : []
+%50 = broadcast %49 keep=[] : [2]
+%51 = mul %48 %50 : [2]
+%52 = const 4.0 : []
+%53 = broadcast %52 keep=[] : [2]
+%54 = add %51 %53 : [2]
+output value %54
+> lower shapes
+lowered shapes nodes=48
+> graph
+graph shapes nodes=48
+%0 = input x : [2, 3]
+%1 = input y : [3, 2]
+%2 = input z : [2, 3, 4]
+%3 = input v : [3]
+%4 = input w2 : [2, 4, 2]
+%5 = input cube : [2, 3, 4]
+%6 = input images : [2, 4, 5, 6]
+%7 = input filters : [7, 4, 2, 3]
+%8 = permute %1 order=[1, 0] : [2, 3]
+%9 = add %0 %8 : [2, 3]
+%10 = broadcast %3 keep=[1] : [2, 3]
+%11 = mul %10 %0 : [2, 3]
+%12 = broadcast %3 keep=[1] : [2, 3]
+%13 = mul %0 %12 : [2, 3]
+%14 = const 2.0 : []
+%15 = broadcast %14 keep=[] : [2, 3]
+%16 = sub %15 %0 : [2, 3]
+%17 = broadcast %3 keep=[1] : [2, 3, 4]
+%18 = max %17 %2 : [2, 3, 4]
+%19 = permute %2 order=[2, 0, 1] : [4, 2, 3]
+%20 = reshape %2 : [4, 3, 2]
+%21 = broadcast %3 keep=[1] : [4, 3, 2]
+%22 = sum %2 axes=[0, 1, 2] : []
+%23 = sum %2 axes=[1] : [2, 4]
+%24 = sum %2 axes=[0, 2] : [3]
+%25 = const 0.125 : [3]
+%26 = mul %24 %25 : [3]
+%27 = max_over %2 axes=[0, 1, 2] : []
+%28 = permute %2 order=[0, 2, 1] : [2, 4, 3]
+%29 = softmax %28 : [2, 4, 3]
+%30 = permute %29 order=[0, 2, 1] : [2, 3, 4]
+%31 = index : [4]
+%32 = broadcast %3 keep=[0] : [3, 4]
+%33 = index : [4]
+%34 = broadcast %33 keep=[1] : [3, 4]
+%35 = equal %32 %34 : [3, 4]
+%36 = pick %2 axis=2 at=1 : [2, 3]
+%37 = pick %36 axis=0 at=1 : [3]
+%38 = matmul %2 %4 : [2, 3, 2]
+%39 = conv %6 %7 stride=2 pad=1 : [2, 7, 3, 3]
+%40 = pick %5 axis=0 at=1 : [3, 4]
+%41 = neg %40 : [3, 4]
+%42 = matmul %0 %41 : [2, 4]
+%43 = const 2.0 : []
+%44 = broadcast %43 keep=[] : [2, 4]
+%45 = mul %42 %44 : [2, 4]
+%46 = sum %45 axes=[1] : [2]
+%47 = pick %46 axis=0 at=0 : []
+output value %0
+> lower numbers
+lowered numbers nodes=18
+> graph
+graph numbers nodes=18
+%0 = const 1.0 : []
+%1 = const 2.5 : []
+%2 = const 300.0 : []
+%3 = mul %1 %2 : []
+%4 = const 0.4 : []
+%5 = div %3 %4 : []
+%6 = add %0 %5 : []
+%7 = const 5.0 : []
+%8 = neg %7 : []
+%9 = const -0.0025 : []
+%10 = mul %8 %9 : []
+%11 = sub %6 %10 : []
+%12 = const 2.0 : []
+%13 = add %11 %12 : []
+%14 = const 6.0 : []
+%15 = const 7.0 : []
+%16 = sub %14 %15 : []
+%17 = sub %13 %16 : []
+output value %17
+> program
+ok dims=1 constants=0 functions=0

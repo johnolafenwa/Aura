@@ -1,0 +1,93 @@
+# Prints a parsed function and its types, SPEC.md section 11.
+from syntax import Expr
+from syntax import Function
+from syntax import Name
+from syntax import Statement
+from syntax import Whole
+from syntax import symbol
+from typed import Dimensions
+from typed import TypedFunction
+
+
+public def tree(function: Function) -> str:
+    """The source of a function with all of its parentheses."""
+    mut parameters: list[str] = []
+    for parameter in function.parameters:
+        parameters.append(f"{parameter.name.text}: {names_text(parameter.dims)}")
+    inner = ", ".join(parameters)
+    head = f"fn {function.name.text}({inner}) -> {names_text(function.result)}"
+    mut lines = [head]
+    add_block(lines, function.body, "  ")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def names_text(names: list[Name]) -> str:
+    inner = ", ".join([name.text.clone() for name in names])
+    return f"[{inner}]"
+
+
+def add_block(lines: mut list[str], body: list[Statement], indent: str):
+    for statement in body:
+        match statement:
+            case Statement.Let(name, value, _):
+                lines.append(f"{indent}let {name.text} = {expression(value)}")
+            case Statement.Var(name, value, _):
+                lines.append(f"{indent}var {name.text} = {expression(value)}")
+            case Statement.Assign(name, value):
+                lines.append(f"{indent}{name.text} = {expression(value)}")
+            case Statement.For(loop):
+                bounds = f"{whole(loop.low)}..{whole(loop.high)}"
+                lines.append(f"{indent}for {loop.name.text} in {bounds}")
+                add_block(lines, loop.body, indent + "  ")
+            case Statement.Return(value, _):
+                lines.append(f"{indent}return {expression(value)}")
+
+
+def expression(expr: Expr) -> str:
+    match expr:
+        case Expr.Number(number):
+            return number.text.clone()
+        case Expr.Name(name):
+            return name.text.clone()
+        case Expr.Negate(operand, _):
+            return f"-{expression(operand)}"
+        case Expr.Operation(operation):
+            left = expression(operation.left)
+            right = expression(operation.right)
+            return f"({left} {symbol(operation.operator)} {right})"
+        case Expr.Select(selection):
+            operand = expression(selection.operand)
+            position = whole(selection.position)
+            return f"{operand}[{selection.dimension.text} = {position}]"
+        case Expr.Call(call):
+            mut arguments: list[str] = []
+            for argument in call.arguments:
+                arguments.append(expression(argument))
+            inner = ", ".join(arguments)
+            return f"{call.name.text}({inner})"
+        case Expr.Dims(names, _):
+            return names_text(names)
+
+
+def whole(value: Whole) -> str:
+    match value:
+        case Whole.Number(number):
+            return number.to_string()
+        case Whole.Name(name):
+            return name.text.clone()
+        case Whole.Operation(operation):
+            left = whole(operation.left)
+            right = whole(operation.right)
+            return f"({left} {symbol(operation.operator)} {right})"
+
+
+public def types(function: TypedFunction, dimensions: Dimensions) -> str:
+    """A line for each value of a function, and one for its result."""
+    mut lines: list[str] = []
+    for binding in function.parameters:
+        lines.append(f"{binding.name}: {dimensions.text(binding.dims)}\n")
+    for binding in function.locals:
+        lines.append(f"{binding.name}: {dimensions.text(binding.dims)}\n")
+    lines.append(f"returns {dimensions.text(function.result.dims)}\n")
+    return "".join(lines)

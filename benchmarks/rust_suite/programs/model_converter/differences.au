@@ -1,0 +1,125 @@
+# Compares two models tensor by tensor, SPEC.md section 12.
+from decode import Run
+from faults import Fault
+from floats import is_finite
+from floats import is_nan
+from floats import to_float
+from kinds import kind_name
+from kinds import shape_text
+from model import Model
+from statistics import STEP
+from statistics import shown
+from values import equal_values
+from values import find_entry
+
+
+class Gap:
+    """How the numbers of two tensors differ. The worst distance is over pairs
+    of finite numbers."""
+    count: int64
+    worst: float64
+
+    def add(mut self, left: list[int64], right: list[int64], tolerance: float64):
+        """Compares two lists of one length."""
+        for i in range(len(left)):
+            if left[i] == right[i]:
+                continue
+            is_finite = is_finite(left[i]) and is_finite(right[i])
+            if is_finite:
+                first = to_float(left[i]) as float64
+                distance = abs(first - to_float(right[i]) as float64)
+                self.worst = max(self.worst, distance)
+                if distance > tolerance:
+                    self.count += 1
+            elif not (is_nan(left[i]) and is_nan(right[i])):
+                self.count += 1
+
+
+public def compare(
+    left: Model,
+    right: Model,
+    tolerance: float64 | None,
+) -> Result[str, Fault]:
+    """A line for each difference and one with the counts. With a tolerance the
+    types may differ."""
+    mut lines: list[str] = []
+    mut same = 0
+    mut different = 0
+    mut only_left = 0
+    mut only_right = 0
+    known = right.places()
+    for at in range(len(left.tensors)):
+        view tensor = left.tensors[at]
+        match known.get(tensor.name):
+            case Lookup.Missing:
+                lines.append(f"only in first: {tensor.name}\n")
+                only_left += 1
+            case Lookup.Found(other):
+                notes = try compare_tensors(left, at, right, other, tolerance)
+                if notes.is_empty():
+                    same += 1
+                else:
+                    lines.append(f"{tensor.name} {" ".join(notes)}\n")
+                    different += 1
+    known_left = left.places()
+    for tensor in right.tensors:
+        if tensor.name not in known_left:
+            lines.append(f"only in second: {tensor.name}\n")
+            only_right += 1
+    keys = compare_keys(left, right, lines)
+    only = f"only_first={only_left} only_second={only_right}"
+    lines.append(f"same={same} different={different} {only} keys={keys}\n")
+    return Result.Ok("".join(lines))
+
+
+def compare_tensors(
+    left: Model,
+    at: int64,
+    right: Model,
+    other: int64,
+    tolerance: float64 | None,
+) -> Result[list[str], Fault]:
+    """What differs between two tensors of one name."""
+    mut notes: list[str] = []
+    view first = left.tensors[at]
+    view second = right.tensors[other]
+    if first.kind != second.kind and tolerance is None:
+        names = f"{kind_name(first.kind)}/{kind_name(second.kind)}"
+        notes.append(f"type={names}")
+    if first.shape != second.shape:
+        shapes = f"{shape_text(first.shape)}/{shape_text(second.shape)}"
+        notes.append(f"shape={shapes}")
+        return Result.Ok(notes)
+    try left.check_scales(at)
+    try right.check_scales(other)
+    mut gap = Gap(count=0, worst=0.0)
+    limit = 0.0 if tolerance is None else tolerance
+    count = first.elements()
+    for start in range(0, count, STEP):
+        size = min(STEP, count - start)
+        mut left_bits: list[int64] = []
+        mut right_bits: list[int64] = []
+        left.read_run(Run(tensor=at, first=start, step=1, count=size), left_bits)
+        right.read_run(Run(tensor=other, first=start, step=1, count=size), right_bits)
+        gap.add(left_bits, right_bits, limit)
+    if gap.count > 0:
+        notes.append(f"differ={gap.count} worst={shown(gap.worst)}")
+    return Result.Ok(notes)
+
+
+def compare_keys(left: Model, right: Model, lines: mut list[str]) -> int64:
+    """Adds a line for each key that differs and gives their number."""
+    mut found = 0
+    for entry in left.entries:
+        at = find_entry(right.entries, entry.key)
+        if at is None:
+            lines.append(f"key only in first: {entry.key}\n")
+            found += 1
+        elif not equal_values(entry.value, right.entries[at].value):
+            lines.append(f"key differs: {entry.key}\n")
+            found += 1
+    for entry in right.entries:
+        if find_entry(left.entries, entry.key) is None:
+            lines.append(f"key only in second: {entry.key}\n")
+            found += 1
+    return found

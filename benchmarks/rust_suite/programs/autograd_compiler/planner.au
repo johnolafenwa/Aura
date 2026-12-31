@@ -1,0 +1,164 @@
+# Decides where in memory each node keeps its result, SPEC.md section 9.
+from graph import Graph
+from graph import Op
+from graph_text import op_name
+from places import new_arena
+from places import rounded
+
+# The last use of what an output needs.
+NEVER: int64 = 1000000000000
+
+
+enum Choice:
+    """How a node got its place."""
+    Own
+    Shares(node: int64)
+    Reuses(node: int64)
+
+
+public class Plan:
+    # Where each node's result starts.
+    public starts: list[int64]
+    # The number of elements of each node.
+    public counts: list[int64]
+    choices: list[Choice]
+    # The sizes of the memory with and without sharing.
+    public arena: int64
+    public unshared: int64
+
+
+def last_uses(graph: Graph) -> list[int64]:
+    """The last node that needs each node's result."""
+    ensures len(result) == len(graph.nodes)
+    count = len(graph.nodes)
+    mut last = [0] * count
+    for i in range(count):
+        invariant len(last) == count
+        last[i] = i
+        for input in graph.nodes[i].inputs:
+            invariant len(last) == count
+            last[input] = i
+    for output in graph.outputs:
+        invariant len(last) == count
+        last[output.node] = NEVER
+    # The input of a reshape is needed for as long as the reshape.
+    mut id = count
+    while id > 0:
+        invariant 0 <= id and id <= count
+        invariant len(last) == count
+        decreases id
+        id -= 1
+        if graph.nodes[id].op == Op.Reshape:
+            input = graph.nodes[id].inputs[0]
+            use = max(last[input], last[id])
+            last[input] = use
+    return last
+
+
+def block_sizes(counts: list[int64]) -> list[int64]:
+    """What each node takes in memory."""
+    ensures len(result) == len(counts)
+    ensures forall(size in result, size >= 0)
+    mut sizes: list[int64] = []
+    for i in range(len(counts)):
+        invariant len(sizes) == i
+        invariant forall(size in sizes, size >= 0)
+        sizes.append(rounded(counts[i]))
+    return sizes
+
+
+def is_elementwise(op: Op) -> bool:
+    """Whether a result may take the place of an input."""
+    match op:
+        case Op.One(_) | Op.Two(_) | Op.Fused(_):
+            return true
+        case _:
+            return false
+
+
+public def plan(graph: Graph) -> Plan:
+    count = len(graph.nodes)
+    last = last_uses(graph)
+    counts = [node.size() for node in graph.nodes]
+    sizes = block_sizes(counts)
+    mut arena = new_arena()
+    mut starts = [0] * count
+    mut choices: list[Choice] = []
+    # The node that got the place of each node first, and for such a node the
+    # last use of its place.
+    mut owners = [i for i in range(count)]
+    mut ends = [NEVER] * count
+    # The owners of places that are in use and are not of an input.
+    mut live: list[int64] = []
+    for id in range(count):
+        invariant arena.top >= 0 and len(starts) == count
+        match graph.nodes[id].op:
+            case Op.Input(_):
+                starts[id] = arena.take(sizes[id])
+            case _:
+                pass
+    for id in range(count):
+        invariant arena.top >= 0
+        invariant len(starts) == count and len(owners) == count
+        invariant len(ends) == count
+        view node = graph.nodes[id]
+        match node.op:
+            case Op.Input(_):
+                choices.append(Choice.Own)
+            case Op.Reshape:
+                input = node.inputs[0]
+                owner = owners[input]
+                start = starts[input]
+                owners[id] = owner
+                starts[id] = start
+                choices.append(Choice.Shares(input))
+            case _:
+                mut reused = -1
+                if is_elementwise(node.op):
+                    for input in node.inputs:
+                        if ends[owners[input]] == id:
+                            reused = input
+                            break
+                if reused >= 0:
+                    owner = owners[reused]
+                    start = starts[reused]
+                    owners[id] = owner
+                    starts[id] = start
+                    ends[owner] = last[id]
+                    choices.append(Choice.Reuses(reused))
+                else:
+                    starts[id] = arena.take(sizes[id])
+                    ends[id] = last[id]
+                    live.append(id)
+                    choices.append(Choice.Own)
+        mut still: list[int64] = []
+        for owner in live:
+            invariant arena.top >= 0
+            if ends[owner] == id:
+                arena.give(starts[owner], sizes[owner])
+            else:
+                still.append(owner)
+        live = still
+    return Plan(
+        starts=starts,
+        counts=counts,
+        choices=choices,
+        arena=arena.top,
+        unshared=sum(sizes),
+    )
+
+
+public def text(plan: Plan, graph: Graph) -> str:
+    """The plan with a line for each node."""
+    mut lines = [f"plan arena={plan.arena} unshared={plan.unshared}\n"]
+    for id in range(len(graph.nodes)):
+        head = f"%{id} {op_name(graph.nodes[id].op)}"
+        match plan.choices[id]:
+            case Choice.Own:
+                place = f"at {plan.starts[id]} size {plan.counts[id]}"
+                lines.append(f"{head} {place}\n")
+            case Choice.Shares(node):
+                lines.append(f"{head} shares %{node}\n")
+            case Choice.Reuses(node):
+                lines.append(f"{head} reuses %{node}\n")
+    return "".join(lines)

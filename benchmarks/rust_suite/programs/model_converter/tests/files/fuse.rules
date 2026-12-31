@@ -1,0 +1,7 @@
+# Fused weights, with numbers that start at 1.
+join "layers.{n:d}.q", "layers.{n}.k", "layers.{n}.v" axis 0 into "h.{n+1}.qkv"
+transpose "h.*"   # all axes
+stack "norm.{i:d}" by i into "norms"
+transpose "cube" order 2, 0, 1
+drop "extra"
+maybe drop "nothing.*"

@@ -1,0 +1,86 @@
+> plan "whole.safetensors" to "out/m.safetensors" shard 512
+file out/m-00001-of-00003.safetensors 672
+  t0 f32 2x32 <- t0
+  t1 f32 2x32 <- t1
+file out/m-00002-of-00003.safetensors 672
+  t2 f32 2x32 <- t2
+  t3 f32 2x32 <- t3
+file out/m-00003-of-00003.safetensors 428
+  t4 f32 2x32 <- t4
+  tiny f32 3 <- tiny
+tensors=6 files=3 bytes=1772 fallback=0
+> convert "whole.safetensors" to "out/m.safetensors" shard 512
+tensors=6 files=3 bytes=1772 clipped=0 fallback=0
+> list "out/m.safetensors.index.json"
+format=safetensors files=3 tensors=6 elements=323 bytes=1292
+t0 f32 2x32 256
+t1 f32 2x32 256
+t2 f32 2x32 256
+t3 f32 2x32 256
+t4 f32 2x32 256
+tiny f32 3 12
+> check "out/m.safetensors.index.json"
+out/m-00001-of-00003.safetensors bytes=672 crc32=e13a4b8e
+out/m-00002-of-00003.safetensors bytes=672 crc32=8318cdad
+out/m-00003-of-00003.safetensors bytes=428 crc32=7928fe50
+ok tensors=6 files=3 sealed=no
+> diff "out/m.safetensors.index.json" "whole.safetensors"
+same=6 different=0 only_first=0 only_second=0 keys=0
+> convert "out/m.safetensors.index.json" to "again.safetensors"
+tensors=6 files=1 bytes=1700 clipped=0 fallback=0
+> check "again.safetensors"
+again.safetensors bytes=1700 crc32=734d6c70
+ok tensors=6 files=1 sealed=no
+> convert "whole.safetensors" to "g.gguf" shard 512
+tensors=6 files=3 bytes=2016 clipped=0 fallback=0
+> check "g-00001-of-00003.gguf"
+g-00001-of-00003.gguf bytes=832 crc32=49e2853a
+g-00002-of-00003.gguf bytes=704 crc32=101bcb75
+g-00003-of-00003.gguf bytes=480 crc32=bc0d9611
+ok tensors=6 files=3 sealed=no
+> list "g-00001-of-00003.gguf"
+format=gguf files=3 tensors=6 elements=323 bytes=1292
+t0 f32 2x32 256
+t1 f32 2x32 256
+t2 f32 2x32 256
+t3 f32 2x32 256
+t4 f32 2x32 256
+tiny f32 3 12
+> convert "g-00001-of-00003.gguf" to "joined.gguf"
+tensors=6 files=1 bytes=1728 clipped=0 fallback=0
+> check "joined.gguf"
+joined.gguf bytes=1728 crc32=6c5c4c68
+ok tensors=6 files=1 sealed=no
+> list "g-00002-of-00003.gguf"
+error: corrupt: g-00002-of-00003.gguf: bad split
+> list "part/p-00001-of-00003.gguf"
+error: io: part/p-00002-of-00003.gguf
+> list "part/p.gguf"
+error: corrupt: part/p.gguf: bad split
+> convert "whole.safetensors" to "alone.safetensors" shard 1
+tensors=6 files=6 bytes=1916 clipped=0 fallback=0
+> list "ix/i0.safetensors.index.json"
+error: corrupt: ix/i0.safetensors.index.json: no tensor b
+> list "ix/i1.safetensors.index.json"
+error: corrupt: ix/i1.safetensors.index.json: tensor b is not listed in b.safetensors
+> list "ix/i2.safetensors.index.json"
+error: io: ix/missing.safetensors
+> list "ix/i3.safetensors.index.json"
+error: corrupt: ix/i3.safetensors.index.json: bad index
+> list "ix/i4.safetensors.index.json"
+error: corrupt: ix/i4.safetensors.index.json: bad index
+> list "ix/i5.safetensors.index.json"
+error: corrupt: ix/i5.safetensors.index.json: tensor a is not listed in twice.safetensors
+> seal "out/m.safetensors.index.json"
+sealed files=3
+> check "out/m.safetensors.index.json"
+out/m-00001-of-00003.safetensors bytes=672 crc32=e13a4b8e
+out/m-00002-of-00003.safetensors bytes=672 crc32=8318cdad
+out/m-00003-of-00003.safetensors bytes=428 crc32=7928fe50
+ok tensors=6 files=3 sealed=yes
+> check "changed.safetensors"
+error: checksum: changed.safetensors
+> check "longer.safetensors"
+error: checksum: other.safetensors
+> check "unread.safetensors"
+error: corrupt: unread.safetensors.sums: bad line

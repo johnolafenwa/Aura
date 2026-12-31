@@ -1,0 +1,49 @@
+# The errors that a statement can report, SPEC.md section 6.
+
+
+public enum Fault:
+    Syntax
+    NoCollection
+    NoField
+    NoIndex
+    NoPoint
+    Exists
+    Duplicate
+    DuplicateId
+    Dimension
+    ZeroVector
+    Type
+    Range
+    Corrupt
+    Io
+    Closed
+
+
+public def damaged[T](result: own Result[T, Fault]) -> Result[T, Fault]:
+    """What was read from a file, with every error as `Corrupt`."""
+    match own result:
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err(Fault.Corrupt)
+
+
+public def code(fault: Fault) -> str:
+    """The text after `error: `."""
+    ensures len(result) > 0
+    return match fault:
+        case Fault.Syntax: "syntax"
+        case Fault.NoCollection: "no such collection"
+        case Fault.NoField: "no such field"
+        case Fault.NoIndex: "no such index"
+        case Fault.NoPoint: "no such point"
+        case Fault.Exists: "exists"
+        case Fault.Duplicate: "duplicate"
+        case Fault.DuplicateId: "duplicate id"
+        case Fault.Dimension: "dimension"
+        case Fault.ZeroVector: "zero vector"
+        case Fault.Type: "type"
+        case Fault.Range: "range"
+        case Fault.Corrupt: "corrupt"
+        case Fault.Io: "io"
+        case Fault.Closed: "closed"

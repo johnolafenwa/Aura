@@ -1,0 +1,94 @@
+# Tokens, the tree and the types of programs that are right.
+tree f
+tokens 1
+program
+# A comment, and no functions.
+end
+program
+dim batch = 2, input = 3, hidden = input + 1, layers = 2;
+const scale = 0.5;
+
+fn dense(x: [batch, input], w: [input, hidden], b: [hidden]) -> [batch, hidden] {
+    return relu(x @ w + b);
+}
+
+fn loss(x: [batch, input], w: [input, hidden], b: [hidden], g: [layers, hidden]) -> [] {
+    var h = dense(x, w, b) * scale;
+    for i in 0..layers {
+        h = h * g[layers = i];   # one part for each step
+    }
+    return mean(square(h));
+}
+end
+tokens 1
+tokens 11
+tokens 3
+tokens 99
+tree dense
+tree loss
+types dense
+types loss
+tree missing
+types mean
+
+# Every kind of expression.
+program
+dim a = 2, b = 3, c = 4, wide = 2;
+dim rows = 5, cols = 6, two = 2, three = 3, out = 7;
+dim outrows = (rows + 2 - two) / 2 + 1, outcols = (cols + 2 - three) / 2 + 1;
+const low = -2.5e-3;
+fn shapes(x: [a, b], y: [b, a], z: [a, b, c], v: [b], w2: [a, c, wide], cube: [wide, b, c], images: [a, c, rows, cols], filters: [out, c, two, three]) -> [a, b] {
+    let matched = x + y;
+    let left = v * x;
+    let right = x * v;
+    let scalar = 2 - x;
+    let both = max(v, z);
+    let turned = permute(z, c, a, b);
+    let flat = reshape(z, [c, b, wide]);
+    let named = rename(x, [wide, three]);
+    let wider = expand(v, [c, b, a]);
+    let total = sum(z);
+    let part = sum(z, b);
+    let parts = mean(z, c, a);
+    let top = max_over(z, a, b, c);
+    let soft = softmax(z, b);
+    let step = index(c);
+    let hot = one_hot(v, c);
+    let first = z[c = 1][a = a - 1];
+    let product = z @ w2;
+    let picture = conv(images, filters, outrows, outcols, 2, 1);
+    let long = (sum(((x) @ (-cube[wide = 2 * 1 - 1 + 2 / 3]) * 2), c)[a = 0]);
+    return x;
+}
+fn numbers() -> [] {
+    return 1 + 2.50 * 3e2 / 4E-1 - -5 * low + a - (6 - 7);
+}
+fn loops(x: [a]) -> [a] {
+    var y = x;
+    for i in 0..3 {
+        for j in i..i + 1 * b {
+            let z = y * i;
+            y = z + j;
+        }
+        let z = y;
+        y = z;
+    }
+    return y;
+}
+end
+tree shapes
+types shapes
+tree numbers
+types numbers
+tree loops
+types loops
+lower loops
+graph
+lower shapes
+graph
+lower numbers
+graph
+
+# A program without its end takes the rest of the file.
+program
+dim last = 1;

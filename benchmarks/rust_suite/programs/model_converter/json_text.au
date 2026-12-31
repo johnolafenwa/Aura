@@ -1,0 +1,346 @@
+# A strict JSON reader, SPEC.md section 9. It keeps the order of an object's
+# members and the exact text of numbers, and it refuses a name that appears
+# twice, since a header with two tensors of one name is damaged.
+
+
+public enum Form:
+    """What a JSON value is."""
+    Null
+    Flag
+    Number
+    Text
+    Items
+    Members
+
+
+public class Json:
+    """A JSON value. `text` is a text, or a number or flag as it was written.
+    `items` are the values of an array or an object, and `names` the names of
+    an object's members, in order."""
+    public form: Form
+    public text: str
+    public names: list[str]
+    public items: indirect list[Json]
+
+    public def find(self, name: str) -> int64 | None:
+        """Where a member's value is in `items`."""
+        ensures result is None or (0 <= result and result < len(self.names))
+        for i in range(len(self.names)):
+            if self.names[i] == name:
+                return i
+        return None
+
+    public def as_text(self) -> str | None:
+        if self.form == Form.Text:
+            return self.text.clone()
+        return None
+
+    public def as_flag(self) -> bool | None:
+        if self.form == Form.Flag:
+            return self.text == "true"
+        return None
+
+    public def as_whole(self) -> int64 | None:
+        """An integer without a point or an exponent that fits 64 bits."""
+        if self.form == Form.Number:
+            match parse_int64(self.text):
+                case Result.Ok(number):
+                    return number
+                case Result.Err(_):
+                    return None
+        return None
+
+    public def as_real(self) -> float64 | None:
+        """Any number as the nearest float64."""
+        if self.form == Form.Number:
+            match parse_float64(self.text):
+                case Result.Ok(number):
+                    return number
+                case Result.Err(_):
+                    return None
+        return None
+
+
+def simple(form: Form, text: own str) -> Json:
+    """A value without parts."""
+    return Json(form=form, text=text, names=[], items=[])
+
+
+# Objects and arrays may be nested this deeply.
+DEEPEST: int64 = 100
+
+QUOTE: uint8 = 34
+BACKSLASH: uint8 = 92
+
+
+def is_space(byte: uint8) -> bool:
+    return byte == 32 or byte == 9 or byte == 10 or byte == 13
+
+
+def is_digit(byte: uint8) -> bool:
+    return byte >= 48 and byte <= 57
+
+
+def hex_digit(byte: uint8) -> int64 | None:
+    ensures result is None or (0 <= result and result <= 15)
+    if byte >= 48 and byte <= 57:
+        return (byte - 48) as int64
+    if byte >= 97 and byte <= 102:
+        return (byte - 87) as int64
+    if byte >= 65 and byte <= 70:
+        return (byte - 55) as int64
+    return None
+
+
+class Scanner:
+    """A position in the bytes of a JSON text. Every method gives `None` when
+    the text breaks a rule."""
+    data: list[uint8]
+    at: int64
+    invariant 0 <= self.at
+
+    def peek(self) -> uint8:
+        """The byte at the position, or 0 at the end."""
+        if self.at < len(self.data):
+            return self.data[self.at]
+        return 0
+
+    def skip_space(mut self):
+        while self.at < len(self.data) and is_space(self.data[self.at]):
+            self.at += 1
+
+    def take(mut self, byte: uint8) -> bool:
+        """Moves past `byte` if it is next."""
+        if self.at < len(self.data) and self.data[self.at] == byte:
+            self.at += 1
+            return true
+        return false
+
+    def literal(mut self, form: Form, word: str) -> Json | None:
+        """A word such as `true`."""
+        for byte in word.to_bytes():
+            if not self.take(byte):
+                return None
+        return simple(form, word.clone())
+
+    def value(mut self, depth: int64) -> Json | None:
+        """The value at the position."""
+        self.skip_space()
+        match self.peek():
+            case 123:
+                return self.members(depth + 1)
+            case 91:
+                return self.items(depth + 1)
+            case 34:
+                text = self.string()
+                if text is None:
+                    return None
+                return simple(Form.Text, text)
+            case 116:
+                return self.literal(Form.Flag, "true")
+            case 102:
+                return self.literal(Form.Flag, "false")
+            case 110:
+                return self.literal(Form.Null, "null")
+            case _:
+                return self.number()
+
+    def members(mut self, depth: int64) -> Json | None:
+        if depth > DEEPEST or not self.take(123):
+            return None
+        mut found = simple(Form.Members, "")
+        mut names = set[str]()
+        self.skip_space()
+        if self.take(125):
+            return found
+        while true:
+            self.skip_space()
+            name = self.string()
+            if name is None or name in names:
+                return None
+            self.skip_space()
+            if not self.take(58):
+                return None
+            value = self.value(depth)
+            if value is None:
+                return None
+            names.add(name.clone())
+            found.names.append(name)
+            found.items.append(value)
+            self.skip_space()
+            if self.take(125):
+                return found
+            if not self.take(44):
+                return None
+
+    def items(mut self, depth: int64) -> Json | None:
+        if depth > DEEPEST or not self.take(91):
+            return None
+        mut found = simple(Form.Items, "")
+        self.skip_space()
+        if self.take(93):
+            return found
+        while true:
+            value = self.value(depth)
+            if value is None:
+                return None
+            found.items.append(value)
+            self.skip_space()
+            if self.take(93):
+                return found
+            if not self.take(44):
+                return None
+
+    def digits(mut self) -> bool:
+        """Moves past at least one digit."""
+        start = self.at
+        while self.at < len(self.data) and is_digit(self.data[self.at]):
+            self.at += 1
+        return self.at > start
+
+    def number(mut self) -> Json | None:
+        start = self.at
+        _ = self.take(45)
+        # No other digit may follow a zero at the start.
+        if not self.take(48) and not self.digits():
+            return None
+        if self.take(46) and not self.digits():
+            return None
+        if self.take(101) or self.take(69):
+            if not self.take(43):
+                _ = self.take(45)
+            if not self.digits():
+                return None
+        match own str.from_bytes(self.data[start:self.at]):
+            case Result.Ok(text):
+                return simple(Form.Number, text)
+            case Result.Err(_):
+                return None
+
+    def string(mut self) -> str | None:
+        """The text that starts at a quote, with its escapes replaced."""
+        if not self.take(QUOTE):
+            return None
+        mut bytes: list[uint8] = []
+        while self.at < len(self.data):
+            byte = self.data[self.at]
+            self.at += 1
+            if byte == QUOTE:
+                match own str.from_bytes(bytes):
+                    case Result.Ok(text):
+                        return text
+                    case Result.Err(_):
+                        return None
+            if byte < 32:
+                return None
+            if byte != BACKSLASH:
+                bytes.append(byte)
+                continue
+            letter = self.peek()
+            self.at += 1
+            match letter:
+                case 34:
+                    bytes.append(34)
+                case 92:
+                    bytes.append(92)
+                case 47:
+                    bytes.append(47)
+                case 98:
+                    bytes.append(8)
+                case 102:
+                    bytes.append(12)
+                case 110:
+                    bytes.append(10)
+                case 114:
+                    bytes.append(13)
+                case 116:
+                    bytes.append(9)
+                case 117:
+                    scalar = self.escaped()
+                    if scalar is None:
+                        return None
+                    bytes.extend(chr(scalar).to_bytes())
+                case _:
+                    return None
+        return None
+
+    def escaped(mut self) -> int64 | None:
+        """The character after a backslash and a `u`. One outside the basic plane is written as
+        two escapes in a row."""
+        first = self.unit()
+        if first is None:
+            return None
+        if first < 0xD800 or first > 0xDFFF:
+            return first
+        if first > 0xDBFF or not self.take(BACKSLASH) or not self.take(117):
+            return None
+        second = self.unit()
+        if second is None or second < 0xDC00 or second > 0xDFFF:
+            return None
+        return 0x10000 + (first - 0xD800) * 1024 + second - 0xDC00
+
+    def unit(mut self) -> int64 | None:
+        """Four hexadecimal digits."""
+        ensures result is None or (0 <= result and result <= 65535)
+        a = hex_digit(self.next())
+        b = hex_digit(self.next())
+        c = hex_digit(self.next())
+        d = hex_digit(self.next())
+        if a is None or b is None or c is None or d is None:
+            return None
+        return a * 4096 + b * 256 + c * 16 + d
+
+    def next(mut self) -> uint8:
+        """The byte at the position, which moves on. At the end it is 0."""
+        byte = self.peek()
+        if self.at < len(self.data):
+            self.at += 1
+        return byte
+
+
+public def parse(text: str) -> Json | None:
+    """The one value of a JSON text."""
+    mut scanner = Scanner(data=text.to_bytes(), at=0)
+    value = scanner.value(0)
+    scanner.skip_space()
+    if scanner.at != len(scanner.data):
+        return None
+    return value
+
+
+# Writing.
+
+
+public def quoted(text: str) -> str:
+    """A text as JSON. Only what JSON requires is escaped, and other control
+    characters become a `u` escape."""
+    mut bytes: list[uint8] = [QUOTE]
+    for byte in text.to_bytes():
+        match own byte:
+            case 34:
+                bytes.extend(b"\\\"")
+            case 92:
+                bytes.extend(b"\\\\")
+            case 8:
+                bytes.extend(b"\\b")
+            case 9:
+                bytes.extend(b"\\t")
+            case 10:
+                bytes.extend(b"\\n")
+            case 12:
+                bytes.extend(b"\\f")
+            case 13:
+                bytes.extend(b"\\r")
+            case _:
+                if byte < 32:
+                    bytes.extend(b"\\u00")
+                    bytes.extend(f"{byte:02x}".to_bytes())
+                else:
+                    bytes.append(byte)
+    bytes.append(QUOTE)
+    match own str.from_bytes(bytes):
+        case Result.Ok(made):
+            return made
+        case Result.Err(_):
+            # Whole UTF-8 characters stay whole.
+            return "\"\""

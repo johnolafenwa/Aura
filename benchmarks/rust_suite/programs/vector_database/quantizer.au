@@ -1,0 +1,79 @@
+# Codes of 8 bits for the components of vectors, which rank points roughly in
+# a fourth of the memory. SPEC.md section 5.
+import whole
+from nearest import Near
+from points import Points
+from vectors import Metric
+
+
+public class Quantizer:
+    # The size of a component whose code is 127, at least 1.
+    public scale: int64
+    dim: int64
+    # The codes of every slot, one vector after the other.
+    codes: list[int8]
+
+    public def codes_of(self, vector: list[int32]) -> list[int8]:
+        ensures len(result) == len(vector)
+        scale = max(self.scale, 1)
+        mut found: list[int8] = []
+        for i in range(len(vector)):
+            invariant len(found) == i
+            code = whole.rounded_quotient((vector[i] as int64) * 127, scale)
+            found.append(whole.clamped(code, -127, 127) as int8)
+        return found
+
+    public def add(mut self, vector: list[int32]):
+        """Notes the codes of the next slot."""
+        codes = self.codes_of(vector)
+        self.codes.extend(codes)
+
+    public def near(self, points: Points, slot: int64, query: list[int8]) -> Near:
+        """A slot as it is ranked by codes."""
+        mut key = 0
+        start = slot * self.dim
+        if points.vectors.metric == Metric.L2:
+            key = code_distance(self.codes, start, query)
+        else:
+            key = -code_product(self.codes, start, query)
+        return Near(key=key, id=points.ids[slot], slot=slot)
+
+
+def code_distance(codes: list[int8], start: int64, query: list[int8]) -> int64:
+    """The sum of the squared differences."""
+    mut total = 0
+    for i in range(len(query)):
+        gap = (codes[start + i] as int64) - (query[i] as int64)
+        total += gap * gap
+    return total
+
+
+def code_product(codes: list[int8], start: int64, query: list[int8]) -> int64:
+    mut total = 0
+    for i in range(len(query)):
+        total += (codes[start + i] as int64) * (query[i] as int64)
+    return total
+
+
+def largest_component(points: Points) -> int64:
+    """The largest size of a component of a live point, at least 1."""
+    ensures result >= 1
+    dim = points.vectors.dim
+    mut largest = 1
+    for slot in points.live_slots():
+        invariant largest >= 1
+        for i in range(slot * dim, slot * dim + dim):
+            invariant largest >= 1
+            largest = max(largest, abs(points.vectors.data[i] as int64))
+    return largest
+
+
+public def quantizer_with(scale: int64, points: Points) -> Quantizer:
+    """A quantizer with a known scale and the codes of every slot."""
+    mut made = Quantizer(scale=scale, dim=points.vectors.dim, codes=[])
+    made.codes = made.codes_of(points.vectors.data)
+    return made
+
+
+public def build_quantizer(points: Points) -> Quantizer:
+    return quantizer_with(largest_component(points), points)

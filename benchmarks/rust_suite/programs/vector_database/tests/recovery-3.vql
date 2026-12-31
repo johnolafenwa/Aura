@@ -1,0 +1,5 @@
+# The `delete` was torn, so 8 is still there.
+collections;
+reopen;
+get a 8;
+damage "snapshot.vdb" 9;

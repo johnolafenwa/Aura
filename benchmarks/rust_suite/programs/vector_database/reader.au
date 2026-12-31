@@ -1,0 +1,124 @@
+# The tokens of one statement, read from left to right by the parser.
+from faults import Fault
+from tokens import Kind
+from tokens import Token
+
+SMALLEST: int64 = -9223372036854775807 - 1
+
+
+public class Reader:
+    found: list[Token]
+    # Always below `len(found)`.
+    at: int64
+
+    public def peek(self) -> Kind:
+        return self.found[self.at].kind
+
+    public def is_after(self, kind: Kind) -> bool:
+        """Whether the token after the next one is of this kind."""
+        return self.at + 1 < len(self.found) and self.found[self.at + 1].kind == kind
+
+    public def step(mut self):
+        """Moves past a token. The last one, `End`, stays."""
+        if self.at + 1 < len(self.found):
+            self.at += 1
+
+    public def accept(mut self, kind: Kind) -> bool:
+        """Takes the next token if it is of this kind."""
+        if self.peek() != kind:
+            return false
+        self.step()
+        return true
+
+    public def expect(mut self, kind: Kind) -> Result[None, Fault]:
+        if self.accept(kind):
+            return Result.Ok(None)
+        return Result.Err(Fault.Syntax)
+
+    public def is_word(self, word: str) -> bool:
+        """Whether the next token is this name. The words of statements are
+        names like any other."""
+        return self.peek() == Kind.Name and self.found[self.at].text == word
+
+    public def accept_word(mut self, word: str) -> bool:
+        if not self.is_word(word):
+            return false
+        self.step()
+        return true
+
+    public def expect_word(mut self, word: str) -> Result[None, Fault]:
+        if self.accept_word(word):
+            return Result.Ok(None)
+        return Result.Err(Fault.Syntax)
+
+    def taken_text(mut self, kind: Kind) -> Result[str, Fault]:
+        if self.peek() != kind:
+            return Result.Err(Fault.Syntax)
+        found = self.found[self.at].text.clone()
+        self.step()
+        return Result.Ok(found)
+
+    public def name(mut self) -> Result[str, Fault]:
+        return self.taken_text(Kind.Name)
+
+    public def text(mut self) -> Result[str, Fault]:
+        return self.taken_text(Kind.Text)
+
+    public def names(mut self) -> Result[list[str], Fault]:
+        """One or more names with commas between them."""
+        mut found: list[str] = []
+        while true:
+            found.append(try self.name())
+            if not self.accept(Kind.Comma):
+                break
+        return Result.Ok(found)
+
+    public def whole(mut self) -> Result[int64, Fault]:
+        """An integer without a sign."""
+        ensures match result:
+            case Result.Ok(number): number >= 0
+            case Result.Err(_): true
+        if self.peek() != Kind.Whole:
+            return Result.Err(Fault.Syntax)
+        number = self.found[self.at].number
+        self.step()
+        if number == SMALLEST:
+            return Result.Err(Fault.Range)
+        return Result.Ok(abs(number))
+
+    public def signed(mut self) -> Result[int64, Fault]:
+        """An integer that may have a `-` in front."""
+        if not self.accept(Kind.Minus):
+            return self.whole()
+        if self.peek() != Kind.Whole:
+            return Result.Err(Fault.Syntax)
+        number = self.found[self.at].number
+        self.step()
+        return Result.Ok(number)
+
+    public def component(mut self) -> Result[int64, Fault]:
+        """A number of a vector, in thousandths."""
+        ensures match result:
+            case Result.Ok(number): -1000000 <= number and number <= 1000000
+            case Result.Err(_): true
+        is_negative = self.accept(Kind.Minus)
+        kind = self.peek()
+        mut number = self.found[self.at].number
+        if kind == Kind.Whole:
+            if number < -1000:
+                return Result.Err(Fault.Range)
+            number *= 1000
+        elif kind != Kind.Decimal:
+            return Result.Err(Fault.Syntax)
+        self.step()
+        if number < -1000000 or number > 0:
+            return Result.Err(Fault.Range)
+        if is_negative:
+            return Result.Ok(number)
+        return Result.Ok(-number)
+
+
+public def new_reader(tokens: own list[Token]) -> Result[Reader, Fault]:
+    if tokens.is_empty():
+        return Result.Err(Fault.Syntax)
+    return Result.Ok(Reader(found=tokens, at=0))

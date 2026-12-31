@@ -1,0 +1,462 @@
+# The plan of a conversion, SPEC.md section 10. Everything that can be wrong
+# is found here, before a file is written.
+import drafts
+import gguf_in
+import headers_out
+import rules
+import shards
+import tokenizer
+from config import Config
+from config import Naming
+from config import config_entries
+from config import general_entries
+from config import no_config
+from config import read_config
+from drafts import Changes
+from drafts import Draft
+from drafts import Edit
+from faults import Code
+from faults import Fault
+from faults import fault
+from headers_out import Item
+from headers_out import Laid
+from kinds import Kind
+from kinds import all_kinds
+from kinds import element_count
+from kinds import file_type
+from kinds import is_block
+from kinds import kind_name
+from kinds import shape_text
+from kinds import size_of
+from layout import Layout
+from mapped import folder_of
+from mapped import read_text
+from model import Format
+from model import Model
+from model import format_name
+from model import format_of
+from opening import open_model
+from values import Entry
+from values import ValueKind
+from values import find_entry
+from values import number_value
+from values import set_entry
+from values import text_value
+from values import without
+
+
+# The number of files is a 16-bit number in GGUF.
+MOST_FILES: int64 = 65535
+
+
+public class Options:
+    """What a command asks for besides the names of the two models."""
+    public rules: str | None
+    public config: str | None
+    public tokenizer: str | None
+    public pre: str | None
+    public architecture: str | None
+    public name: str | None
+    public type: Kind | None
+    public shard: int64 | None
+    public alignment: int64 | None
+
+
+public def no_options() -> Options:
+    return Options(
+        rules=None,
+        config=None,
+        tokenizer=None,
+        pre=None,
+        architecture=None,
+        name=None,
+        type=None,
+        shard=None,
+        alignment=None,
+    )
+
+
+public class Output:
+    """A tensor to write and where its numbers come from."""
+    public item: Item
+    public layout: Layout
+    public origin: str
+    # The source tensor whose bytes are the result, if there is one.
+    public same: int64 | None
+
+
+public class FilePlan:
+    """A file to write: its header and its tensors in the order of the
+    header's table."""
+    public name: str
+    public laid: Laid
+    public outputs: list[Output]
+
+
+public class Plan:
+    public input: Model
+    public files: list[FilePlan]
+    # The index of a sharded safetensors model.
+    public index: str | None
+    # The tensors whose shape did not suit the block type that was asked for.
+    public fallbacks: int64
+
+
+public def make_plan(
+    directory: str,
+    source: str,
+    target: str,
+    options: Options,
+) -> Result[Plan, Fault]:
+    """Reads the inputs and plans the files of the new model."""
+    format = format_of(target)
+    if format is None:
+        return Result.Err(fault(Code.Unsupported, f"{target}: unknown format"))
+    try check_options(target, format, options)
+    input = try open_model(directory, source)
+    mut numbers = no_config()
+    file = options.config
+    if file is not None:
+        numbers = try read_config(directory, file)
+    mut changes = Changes(drafts=[], edits=[])
+    rule_file = options.rules
+    if rule_file is not None:
+        text = try read_text(directory, rule_file)
+        found = try rules.parse_rules(rule_file, text)
+        changes = try drafts.apply_rules(input, rule_file, found, numbers)
+    else:
+        changes = Changes(drafts=drafts.first_drafts(input), edits=[])
+    settled = try settle(input, changes.drafts, format, options.type)
+    mut entries: list[Entry] = []
+    match format:
+        case Format.Safetensors:
+            entries = try text_entries(input, changes.edits)
+        case Format.Gguf:
+            entries = try gguf_entries(directory, input, numbers, options)
+            try add_totals(entries, settled.outputs, options.alignment)
+            try edit(entries, changes.edits)
+    alignment = options.alignment
+    chosen = gguf_in.DEFAULT_ALIGNMENT if alignment is None else alignment
+    fallbacks = settled.fallbacks
+    files = lay_files(target, format, settled.outputs, entries, chosen, options.shard)
+    if len(files) > MOST_FILES:
+        return Result.Err(refused(target, "has too many files"))
+    mut index: str | None = None
+    if format == Format.Safetensors and len(files) > 1:
+        index = target + ".index.json"
+    return Result.Ok(Plan(input=input, files=files, index=index, fallbacks=fallbacks))
+
+
+def check_options(
+    target: str,
+    format: Format,
+    options: Options,
+) -> Result[None, Fault]:
+    """Refuses options that the format of the new model has no use for."""
+    if format == Format.Gguf:
+        return Result.Ok(None)
+    mut wrong = ""
+    if options.tokenizer is not None:
+        wrong = "tokenizer"
+    elif options.pre is not None:
+        wrong = "pre"
+    elif options.architecture is not None:
+        wrong = "arch"
+    elif options.name is not None:
+        wrong = "name"
+    elif options.alignment is not None:
+        wrong = "align"
+    if len(wrong) > 0:
+        return Result.Err(fault(Code.Plan, f"{target}: {wrong} needs gguf"))
+    return Result.Ok(None)
+
+
+# Types.
+
+
+class Settled:
+    """The tensors with their final types."""
+    outputs: list[Output]
+    fallbacks: int64
+
+
+def settle(
+    input: Model,
+    found: own list[Draft],
+    format: Format,
+    wanted: Kind | None,
+) -> Result[Settled, Fault]:
+    """Gives every tensor its type and checks that the format can hold it."""
+    mut settled = Settled(outputs=[], fallbacks=0)
+    for draft in own found:
+        shape = draft.shape()
+        try check_tensor(draft.name, shape, format)
+        mut kind = draft.kind
+        asked = draft.asked
+        if asked is not None:
+            kind = asked
+        elif wanted is not None:
+            kind = wanted if len(shape) >= 2 else Kind.F32
+            if not gguf_in.has_whole_blocks(kind, shape):
+                kind = Kind.F16
+                settled.fallbacks += 1
+        elif format == Format.Safetensors and is_block(kind):
+            kind = Kind.F32
+        if format == Format.Safetensors and is_block(kind):
+            reason = f"safetensors cannot hold {kind_name(kind)}"
+            return Result.Err(refused(draft.name, reason))
+        if not gguf_in.has_whole_blocks(kind, shape):
+            reason = f"shape {shape_text(shape)} does not fit {kind_name(kind)}"
+            return Result.Err(refused(draft.name, reason))
+        count = element_count(shape)
+        if count is None:
+            return Result.Err(refused(draft.name, "has too many numbers"))
+        size = size_of(kind, count)
+        mut same = draft.source
+        if same is not None:
+            if input.tensors[same].kind != kind:
+                same = None
+        settled.outputs.append(
+            Output(
+                item=Item(name=draft.name, kind=kind, shape=shape, size=size),
+                layout=draft.layout,
+                origin=draft.origin,
+                same=same,
+            )
+        )
+    return Result.Ok(settled)
+
+
+def refused(name: str, reason: str) -> Fault:
+    return fault(Code.Plan, f"{name}: {reason}")
+
+
+def check_tensor(name: str, shape: list[int64], format: Format) -> Result[None, Fault]:
+    """The rules of a format for names and dimensions."""
+    match format:
+        case Format.Safetensors:
+            if name == "__metadata__":
+                return Result.Err(refused(name, "name is reserved"))
+        case Format.Gguf:
+            if name.byte_len() > gguf_in.LONGEST_NAME:
+                return Result.Err(refused(name, "name is too long"))
+            if len(shape) > gguf_in.MOST_DIMENSIONS:
+                return Result.Err(refused(name, "has too many dimensions"))
+    return Result.Ok(None)
+
+
+# Metadata.
+
+
+def text_entries(input: Model, edits: list[Edit]) -> Result[list[Entry], Fault]:
+    """The metadata of a safetensors file, which holds only texts."""
+    mut found: list[Entry] = []
+    if input.format == Format.Safetensors:
+        found = without(input.entries, [])
+    if find_entry(found, "format") is None:
+        # Loaders look for the library that the file is meant for.
+        found.append(Entry(key="format", value=text_value("pt")))
+    for change in edits:
+        view value = change.value
+        if value is not None:
+            if value.kind != ValueKind.Text:
+                reason = "safetensors holds only text"
+                return Result.Err(refused(change.key, reason))
+    try edit(found, edits)
+    return Result.Ok(found)
+
+
+def gguf_entries(
+    directory: str,
+    input: Model,
+    numbers: Config,
+    options: Options,
+) -> Result[list[Entry], Fault]:
+    """The metadata of a GGUF file before the totals and the rules' changes."""
+    naming = Naming(
+        architecture=copy_text(options.architecture),
+        name=copy_text(options.name),
+    )
+    mut found: list[Entry] = []
+    if options.config is not None:
+        found = try config_entries(numbers, naming)
+    elif input.format == Format.Gguf:
+        found = without(input.entries, derived_keys())
+        architecture = options.architecture
+        if architecture is not None:
+            value = text_value(architecture.clone())
+            set_entry(found, "general.architecture", value)
+        name = options.name
+        if name is not None:
+            set_entry(found, "general.name", text_value(name.clone()))
+    else:
+        architecture = options.architecture
+        chosen = "custom" if architecture is None else architecture.clone()
+        found = general_entries(chosen, naming.name)
+    file = options.tokenizer
+    if file is not None:
+        read = try tokenizer.read_tokenizer(directory, file)
+        pre = options.pre
+        word = "default" if pre is None else pre.clone()
+        for entry in own try tokenizer.tokenizer_entries(read, numbers, word):
+            set_entry(found, entry.key, entry.value)
+    return Result.Ok(found)
+
+
+def copy_text(text: str | None) -> str | None:
+    if text is None:
+        return None
+    return text.clone()
+
+
+def derived_keys() -> list[str]:
+    """The keys that say how a file was made, which a new file makes itself."""
+    return [
+        "general.alignment",
+        "general.file_type",
+        "general.quantization_version",
+        "split.no",
+        "split.count",
+        "split.tensors.count",
+    ]
+
+
+def add_totals(
+    entries: mut list[Entry],
+    outputs: list[Output],
+    alignment: int64 | None,
+) -> Result[None, Fault]:
+    """Adds the keys that depend on the tensors and the layout of the file."""
+    main = main_kind(outputs)
+    if main is not None:
+        code = file_type(main)
+        if code is not None:
+            add_number(entries, "general.file_type", code)
+    for output in outputs:
+        if is_block(output.item.kind):
+            add_number(entries, "general.quantization_version", 2)
+            break
+    if alignment is not None:
+        add_number(entries, "general.alignment", alignment)
+    return Result.Ok(None)
+
+
+def add_number(entries: mut list[Entry], key: str, number: int64):
+    """Adds an unsigned 32-bit number that is not negative."""
+    value = number_value(ValueKind.U32, number as uint64)
+    set_entry(entries, key, value)
+
+
+def main_kind(outputs: list[Output]) -> Kind | None:
+    """The type that most numbers have, and of two the first in the table."""
+    mut best: Kind | None = None
+    mut most = 0
+    for kind in all_kinds():
+        mut total = 0
+        for output in outputs:
+            if output.item.kind == kind:
+                count = element_count(output.item.shape)
+                if count is not None:
+                    total += count
+        if total > most:
+            most = total
+            best = kind
+    return best
+
+
+def edit(entries: mut list[Entry], edits: list[Edit]) -> Result[None, Fault]:
+    """Applies the `set` and `unset` rules in order."""
+    for change in edits:
+        # The rest of the file must agree with these.
+        if change.key == "general.alignment" or change.key.starts_with("split."):
+            return Result.Err(refused(change.key, "key is reserved"))
+        view value = change.value
+        if value is not None:
+            set_entry(entries, change.key, value.copied())
+        else:
+            at = find_entry(entries, change.key)
+            if at is not None:
+                _ = entries.pop(at)
+    return Result.Ok(None)
+
+
+# Files.
+
+
+def lay_files(
+    target: str,
+    format: Format,
+    outputs: own list[Output],
+    entries: list[Entry],
+    alignment: int64,
+    limit: int64 | None,
+) -> list[FilePlan]:
+    """Divides the tensors over files and makes the headers."""
+    sizes = [output.item.size for output in outputs]
+    most = 9223372036854775807 if limit is None else limit
+    groups = shards.divide(sizes, max(most, 1))
+    total = len(outputs)
+    ending = "." + format_name(format)
+    stem = shards.stem_of(target, ending)
+    mut files: list[FilePlan] = []
+    mut rest = outputs
+    rest.reverse()
+    for i in range(len(groups)):
+        mut name = target.clone()
+        mut metadata = without(entries, [])
+        if len(groups) > 1:
+            name = shards.part_name(stem, i + 1, len(groups), ending)
+            if format == Format.Gguf:
+                # Only the first file has the metadata of the model.
+                if i > 0:
+                    metadata.clear()
+                add_split(metadata, i, len(groups), total)
+        mut members: list[Output] = []
+        for _ in groups[i]:
+            members.append(rest.pop())
+        items = [member.item.copied() for member in members]
+        laid = headers_out.lay_out(format, items, metadata, max(alignment, 1))
+        files.append(FilePlan(name=name, laid=laid, outputs=members))
+    return files
+
+
+def add_split(entries: mut list[Entry], number: int64, count: int64, tensors: int64):
+    """The keys that join the files of a GGUF model."""
+    for key, value in [("split.no", number), ("split.count", count)]:
+        made = number_value(ValueKind.U16, value as uint64)
+        entries.append(Entry(key=key.clone(), value=made))
+    made = number_value(ValueKind.I32, tensors as uint64)
+    entries.append(Entry(key="split.tensors.count", value=made))
+
+
+public def index_text(plan: Plan) -> str:
+    """The index of a sharded safetensors model."""
+    mut total = 0
+    mut places: list[(str, str)] = []
+    for file in plan.files:
+        # Names in the index are relative to its folder.
+        name = file.name[len(folder_of(file.name)):]
+        for output in file.outputs:
+            total += output.item.size
+            places.append((output.item.name.clone(), name.clone()))
+    return headers_out.index_text(total, places)
+
+
+public def report(plan: Plan) -> str:
+    """The lines that describe a plan."""
+    mut lines: list[str] = []
+    mut tensors = 0
+    mut size = 0
+    for file in plan.files:
+        lines.append(f"file {file.name} {file.laid.size}\n")
+        size += file.laid.size
+        for output in file.outputs:
+            tensors += 1
+            view item = output.item
+            kind = kind_name(item.kind)
+            shape = shape_text(item.shape)
+            lines.append(f"  {item.name} {kind} {shape} <- {output.origin}\n")
+    lines.append(
+        f"tensors={tensors} files={len(plan.files)} bytes={size} fallback={plan.fallbacks}\n"
+    )
+    return "".join(lines)

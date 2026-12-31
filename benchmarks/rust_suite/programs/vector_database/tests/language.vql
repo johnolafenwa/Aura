@@ -1,0 +1,188 @@
+# Tokens, values, names and every error of a statement.
+collections;
+create collection c dim 2 metric l2 fields (n int, on bool, name text, tags tags);
+create collection plain dim 1 metric dot;
+collections;
+
+# Spaces and comments may stand anywhere; `;` in one does not end anything.
+insert into c   # the first point; it has no payload
+  0 [ 1 , -0.5 ] , 1
+  [0,0]{},2[1000,-1000]{n:-9223372036854775808,on:false}
+;
+get c 0; get c 1; get c 2;
+
+# Text: escapes, other bytes, and a set of tags that is put in order.
+insert into c 3 [0.001, 0.25] {name: "a \"b\" \\ c\n\td; # not a comment", tags: ["z", "é", "a", "z", ""]};
+insert into c 4 [-0.001, 0.1] {name: "", tags: [], n: 9223372036854775807};
+insert into c 9223372036854775807 [-0, 0.0] {name: "Größe 日本", n: -0};
+get c 3; get c 4; get c 9223372036854775807;
+
+# Words that are not reserved are names.
+create collection search dim 1 metric l2 fields (select int, near int, where text);
+insert into search 1 [1] {select: 5, near: 6, where: "limit"};
+search search near [1] limit 1 where select == 5 select where, near;
+search search near id 1 limit 1 where near == 6 select *;
+drop collection search;
+collections;
+
+# Errors in tokens. The script goes on after the next `;` outside a text.
+insert into c 5 [1.2345, 0];
+insert into c 5 [1., 0];
+insert into c 5 [.5, 0];
+insert into c 5 [1e3, 0];
+insert into c 5 [0, 0] {name: "bad \x escape; still inside"};
+insert into c 5 [0, 0] {name: "never closed;
+get c 5;
+get c 5 ? 6;
+get c 9223372036854775808;
+get c aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1;
+;
+
+# Errors in statements.
+get;
+get c;
+get c -1;
+get c 1.0;
+get c 0 0;
+select c;
+insert into c;
+insert into c 5;
+insert into c 5 [];
+insert into c 5 [0, 0,];
+insert into c 5 [0, 0] {n: 1,};
+insert into c 5 [0, 0] {n 1};
+insert into c 5 [0, 0] {n: 1.5};
+insert into c -5 [0, 0];
+insert into c 5 [0, --1];
+create collection d dim 2;
+create collection d dim 2 metric l2 fields ();
+create collection d dim 2.0 metric l2;
+create index on c using btree;
+create index on c using hnsw (width = 3);
+create index on c using quantized (m = 3);
+count c where;
+count c where n;
+count c where n = 1;
+count c where n == null;
+count c where n in ();
+count c where n in (null);
+count c where n between null and 5;
+count c where n between 1 or 5;
+count c where n is 5;
+count c where not;
+count c where (n == 1;
+count c where n == 1 or;
+count c where 1 == n;
+count c where tags has 5;
+search c near limit 5;
+search c near [0, 0];
+search c near [0, 0] limit;
+search c near [0, 0] limit 5 using magic;
+search c near [0, 0] limit 5 deep 4;
+search c near [0, 0] limit 5 select;
+search c near [0, 0] limit 5 using exact where n == 1;
+update c set;
+update c set n == 5;
+explain count c;
+damage wal 5;
+reopen now;
+
+# Names that are not there.
+get d 0;
+count d;
+insert into d 1 [0, 0];
+drop collection d;
+stats d;
+compact d;
+search d near [0, 0] limit 1;
+create index on d (n);
+drop index on d using hnsw;
+insert into c 5 [0, 0] {size: 5};
+update c set size = 5;
+count c where size == 5;
+count c where size is null;
+create index on c (size);
+create index on c (id);
+search c near [0, 0] limit 1 select size;
+search c near [0, 0] limit 1 select id;
+get c 5;
+search c near id 5 limit 1;
+
+# Names that are there already, or twice.
+create collection c dim 2 metric l2;
+create collection d dim 2 metric l2 fields (a int, b int, a text);
+create collection d dim 2 metric l2 fields (id int);
+insert into c 5 [0, 0] {n: 1, n: 1};
+update c set n = 1, on = true, n = 2;
+search c near [0, 0] limit 1 select n, on, n;
+search c near [0, 0] limit 1 ef 5 ef 5;
+create index on c using hnsw (m = 4, m = 5);
+insert into c 1 [0, 0];
+insert into c 5 [0, 0], 6 [0, 0], 5 [1, 1];
+upsert into c 5 [0, 0], 6 [0, 0], 5 [1, 1];
+count c;
+
+# Shapes, types and ranges.
+insert into c 5 [0];
+insert into c 5 [0, 0, 0];
+search c near [0] limit 1;
+insert into c 5 [0, 1000.001];
+insert into c 5 [0, 1001];
+insert into c 5 [0, -1000.001];
+create collection d dim 2 metric manhattan;
+create collection d dim 2 metric l2 fields (a float);
+create collection d dim 0 metric l2;
+create collection d dim 2049 metric l2;
+insert into c 5 [0, 0] {n: "1"};
+insert into c 5 [0, 0] {n: true};
+insert into c 5 [0, 0] {on: 1};
+insert into c 5 [0, 0] {name: ["a"]};
+insert into c 5 [0, 0] {tags: "a"};
+insert into c 5 [0, 0] {n: 9223372036854775808};
+insert into c 5 [0, 0] {n: -9223372036854775809};
+update c set on = "true";
+count c where n == "1";
+count c where on < true;
+count c where on between false and true;
+count c where on == 1;
+count c where name has "a";
+count c where tags == ["a"];
+count c where tags in ("a");
+count c where id == "1";
+count c where id has "1";
+count c where n in (1, "2");
+search c near [0, 0] limit 0;
+search c near [0, 0] limit 10001;
+search c near [0, 0] limit 1 ef 0;
+search c near [0, 0] limit 1 ef 10001;
+search c near [0, 0] limit 1 probe 65537;
+search c near [0, 0] limit 1 oversample 101;
+create index on c using hnsw (m = 1);
+create index on c using hnsw (m = 65);
+create index on c using hnsw (ef = 1001);
+create index on c using hnsw (seed = 0);
+create index on c using hnsw (seed = 2147483647);
+create index on c using ivf (lists = 0);
+create index on c using ivf (rounds = 51);
+
+# Nothing of all that changed the collections.
+stats c;
+stats plain;
+
+# Payloads in place, and points without a payload.
+insert into plain 1 [2] {};
+get plain 1;
+insert into plain 2 [2] {n: 1};
+update c set n = null, name = "same", tags = ["b", "a"] where id in (0, 1);
+update c set on = true;
+update c set on = false where id == 77;
+get c 0; get c 1; get c 2;
+count c where on == true;
+delete from c where n is null;
+collections;
+delete from c;
+collections;
+drop collection c;
+drop collection plain;
+collections;
+get c 1

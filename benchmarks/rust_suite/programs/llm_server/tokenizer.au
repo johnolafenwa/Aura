@@ -1,0 +1,184 @@
+# The byte-pair tokenizer: its file, and text to tokens and back, SPEC.md section
+# 3.
+import bytes
+import fs
+import pieces
+from faults import Fault
+
+public SPECIAL_COUNT = 5
+
+
+copy class Pair:
+    left: int64
+    right: int64
+
+
+impl Eq for Pair
+
+
+impl Hash for Pair
+
+
+public enum Role:
+    System
+    User
+    Assistant
+
+
+public class Tokenizer:
+    # The bytes of each token that is made from text, by rank.
+    tokens: list[list[uint8]]
+    # The token that each single byte starts as.
+    singles: list[int64]
+    # The token that two neighbours become.
+    joined: dict[Pair, int64]
+
+    public def size(self) -> int64:
+        """How many tokens there are, with the special ones."""
+        ensures result >= SPECIAL_COUNT
+        return len(self.tokens) + SPECIAL_COUNT
+
+    public def begin(self) -> int64:
+        ensures result == len(self.tokens)
+        return len(self.tokens)
+
+    public def end(self) -> int64:
+        return len(self.tokens) + 1
+
+    public def role_token(self, role: Role) -> int64:
+        return match role:
+            case Role.System: len(self.tokens) + 2
+            case Role.User: len(self.tokens) + 3
+            case Role.Assistant: len(self.tokens) + 4
+
+    public def assistant(self) -> int64:
+        """What stands before an answer."""
+        return self.role_token(Role.Assistant)
+
+    public def bytes_of(self, token: int64) -> list[uint8]:
+        """The bytes of a token. A special one has none."""
+        requires token >= 0
+        if token < len(self.tokens):
+            return self.tokens[token].copy()
+        return []
+
+    public def bytes_of_all(self, tokens: list[int64]) -> list[uint8]:
+        mut found: list[uint8] = []
+        for token in tokens:
+            if token >= 0:
+                found.extend(self.bytes_of(token))
+        return found
+
+    public def encode(self, text: str) -> list[int64]:
+        """The tokens of a text. Names of special tokens in it mean nothing."""
+        mut found: list[int64] = []
+        for piece in pieces.pieces_of(text.to_bytes()):
+            found.extend(self.encode_piece(piece))
+        return found
+
+    def encode_piece(self, piece: list[uint8]) -> list[int64]:
+        """Joins the best pair of neighbours until no pair is known."""
+        mut symbols: list[int64] = [self.singles[byte as int64] for byte in piece]
+        while len(symbols) > 1:
+            mut best = -1
+            mut place = 0
+            for i in range(len(symbols) - 1):
+                token = self.join(symbols[i], symbols[i + 1])
+                if token >= 0 and (best < 0 or token < best):
+                    best = token
+                    place = i
+            if best < 0:
+                break
+            symbols[place] = best
+            _ = symbols.pop(place + 1)
+        return symbols
+
+    def join(self, left: int64, right: int64) -> int64:
+        """The token that two others become, or -1."""
+        match self.joined.lookup(Pair(left=left, right=right)):
+            case Lookup.Found(token):
+                return token
+            case Lookup.Missing:
+                return -1
+
+
+# Reading the file.
+
+
+public def read_tokenizer(path: str) -> Result[Tokenizer, Fault]:
+    match fs.read_bytes(path):
+        case Result.Ok(data):
+            match str.from_bytes(data):
+                case Result.Ok(text):
+                    return parse_tokenizer(text)
+                case Result.Err(_):
+                    return Result.Err(Fault.Tokenizer)
+        case Result.Err(_):
+            return Result.Err(Fault.Io)
+
+
+def parse_tokenizer(text: str) -> Result[Tokenizer, Fault]:
+    if not text.ends_with("\n"):
+        return Result.Err(Fault.Tokenizer)
+    lines = text.split("\n")
+    mut tokens: list[list[uint8]] = []
+    # Finds a token by its bytes, written as base64.
+    mut ranks: dict[str, int64] = {}
+    for line in lines[:len(lines) - 1]:
+        match own line.split_once(" "):
+            case (str, str) as halves:
+                code, rank = halves
+                if rank != len(tokens).to_string() or code in ranks:
+                    return Result.Err(Fault.Tokenizer)
+                token = try decoded(code)
+                if len(token) == 0:
+                    return Result.Err(Fault.Tokenizer)
+                ranks[code] = len(tokens)
+                tokens.append(token)
+            case None:
+                return Result.Err(Fault.Tokenizer)
+    singles = try find_singles(ranks)
+    joined = find_pairs(tokens, ranks)
+    return Result.Ok(Tokenizer(tokens=tokens, singles=singles, joined=joined))
+
+
+def decoded(code: str) -> Result[list[uint8], Fault]:
+    match own bytes.base64_decode(code):
+        case Result.Ok(token):
+            return Result.Ok(token)
+        case Result.Err(_):
+            return Result.Err(Fault.Tokenizer)
+
+
+def find_singles(ranks: dict[str, int64]) -> Result[list[int64], Fault]:
+    """The token of every single byte. All of them must be there."""
+    ensures match result:
+        case Result.Ok(found): len(found) == 256
+        case Result.Err(_): true
+    mut found: list[int64] = []
+    for byte in range(256):
+        invariant len(found) == byte
+        match ranks.lookup(bytes.base64_encode([byte as uint8])):
+            case Lookup.Found(rank):
+                found.append(rank)
+            case Lookup.Missing:
+                return Result.Err(Fault.Tokenizer)
+    return Result.Ok(found)
+
+
+def find_pairs(tokens: list[list[uint8]], ranks: dict[str, int64]) -> dict[Pair, int64]:
+    """Every pair of tokens whose joined bytes are a token too: all ways to cut
+    each token in two."""
+    mut found: dict[Pair, int64] = {}
+    for rank, token in enumerate(tokens):
+        for cut in range(1, len(token)):
+            match ranks.lookup(bytes.base64_encode(token[:cut])):
+                case Lookup.Found(left):
+                    match ranks.lookup(bytes.base64_encode(token[cut:])):
+                        case Lookup.Found(right):
+                            found[Pair(left=left, right=right)] = rank
+                        case Lookup.Missing:
+                            pass
+                case Lookup.Missing:
+                    pass
+    return found

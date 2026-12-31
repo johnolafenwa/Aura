@@ -1,0 +1,178 @@
+# Conversions between the bit patterns of float32, float16, bfloat16 and int8,
+# SPEC.md section 3. A float32 is mostly handled as its bits, in an int64.
+import math
+
+public F32_INFINITY: int64 = 0x7F800000
+public F16_INFINITY: int64 = 0x7C00
+public BF16_INFINITY: int64 = 0x7F80
+F32_SIZE: int64 = 0x7FFFFFFF
+
+
+def powers_of_two() -> list[float64]:
+    """For each exponent of a float32, the value of its last bit."""
+    ensures len(result) == 255
+    return [math.pow(2.0, max(i, 1).to_float() - 150.0) for i in range(255)]
+
+
+POWERS: list[float64] = powers_of_two()
+
+
+# Rounding.
+
+
+public def shift_rounded(value: int64, count: int64) -> int64:
+    """`value` divided by two to the `count`, to the nearest integer, and to
+    the even one of two that are equally near."""
+    requires 0 <= value and value <= 0x7FFFFFFF
+    requires 1 <= count and count <= 24
+    ensures 0 <= result and result <= (value >> count) + 1
+    ensures (value >> count) <= result
+    whole = value >> count
+    rest = value - (whole << count)
+    half = 1 << (count - 1)
+    if rest > half or (rest == half and whole % 2 == 1):
+        return whole + 1
+    return whole
+
+
+# From float32.
+
+
+public def is_finite(bits: int64) -> bool:
+    return bits & F32_SIZE < F32_INFINITY
+
+
+public def is_nan(bits: int64) -> bool:
+    return bits & F32_SIZE > F32_INFINITY
+
+
+public def to_f16(bits: int64) -> int64:
+    """The nearest float16 as bits. A NaN keeps the start of its fraction."""
+    ensures 0 <= result and result <= 0xFFFF
+    sign = (bits >> 31) % 2 * 0x8000
+    size = bits % 0x80000000
+    if size > 0x7F800000:
+        return sign + 0x7C00 + max((size - 0x7F800000) >> 13, 1)
+    # From 65520 on, the nearest is infinity.
+    if size >= 0x477FF000:
+        return sign + 0x7C00
+    if size >= 0x38800000:
+        return sign + min(shift_rounded(size - 0x38000000, 13), 0x7C00)
+    exponent = size >> 23
+    if exponent < 102:
+        return sign
+    # Below the smallest normal float16, a unit is two to the -24.
+    fraction = size % 0x800000 + 0x800000
+    return sign + min(shift_rounded(fraction, 126 - exponent), 0x400)
+
+
+public def to_bf16(bits: int64) -> int64:
+    """The nearest bfloat16 as bits. A NaN becomes a quiet one."""
+    ensures 0 <= result and result <= 0xFFFF
+    if bits % 0x80000000 > 0x7F800000:
+        return (bits >> 16) % 0x10000 | 0x40
+    top = (bits >> 16) % 0x10000
+    rest = bits % 0x10000
+    if rest > 0x8000 or (rest == 0x8000 and top % 2 == 1):
+        return min(top + 1, 0xFFFF)
+    return top
+
+
+public def to_i8(bits: int64) -> int64:
+    """The nearest integer from -128 to 127, and 0 for a NaN."""
+    ensures -128 <= result and result <= 127
+    size = bits % 0x80000000
+    if size > 0x7F800000:
+        return 0
+    exponent = size >> 23
+    mut whole = 128
+    # 134 is the exponent of 128.
+    if exponent < 126:
+        whole = 0
+    elif exponent < 134:
+        whole = shift_rounded(size % 0x800000 + 0x800000, 150 - exponent)
+    if (bits >> 31) % 2 == 1:
+        return -min(whole, 128)
+    return min(whole, 127)
+
+
+public def to_float(bits: int64) -> float32:
+    """The value of a float32 from its bits."""
+    exponent = bits >> 23 & 255
+    fraction = bits & 0x7FFFFF
+    mut size = math.inf
+    if exponent == 255:
+        if fraction > 0:
+            size = math.nan
+    elif exponent == 0:
+        size = fraction.to_float() * POWERS[0]
+    else:
+        size = (fraction + 0x800000).to_float() * POWERS[exponent]
+    if bits >> 31 == 1:
+        return -size as float32
+    return size as float32
+
+
+# To float32.
+
+
+public def scaled(whole: int64, exponent: int64) -> int64:
+    """The bits of `whole` times two to the `exponent`, which a float32 must
+    hold as a normal number."""
+    requires 0 <= whole and whole < 0x1000000
+    requires -100 <= exponent and exponent <= 80
+    if whole == 0:
+        return 0
+    top = 63 - whole.leading_zeros()
+    fraction = (whole << (23 - top)) - 0x800000
+    return ((top + exponent + 127) << 23) + fraction
+
+
+public def from_f16(half: int64) -> int64:
+    """A float16's bits as a float32's, which holds every one exactly."""
+    requires 0 <= half and half <= 0xFFFF
+    sign = (half >> 15) << 31
+    exponent = half >> 10 & 31
+    fraction = half & 0x3FF
+    if exponent == 31:
+        return sign | F32_INFINITY | fraction << 13
+    if exponent == 0:
+        return sign | scaled(fraction, -24)
+    return sign | (exponent + 112) << 23 | fraction << 13
+
+
+public def from_i8(value: int64) -> int64:
+    """The bits of a small integer as a float32."""
+    requires -128 <= value and value <= 127
+    if value < 0:
+        return 0x80000000 | scaled(-value, 0)
+    return scaled(value, 0)
+
+
+public def bits_of(value: float32) -> int64:
+    """The bits of a finite float32 that is not a negative zero."""
+    size = abs(value) as float64
+    # The smallest exponent whose numbers can be this large.
+    mut low = 0
+    mut high = 254
+    while low < high:
+        invariant 0 <= low and low <= high and high <= 254
+        decreases high - low
+        middle = (low + high) // 2
+        if size < POWERS[middle] * 16777216.0:
+            high = middle
+        else:
+            low = middle + 1
+    fraction = (size / POWERS[low]) as int64
+    sign = 0x80000000 if value < 0.0 else 0
+    if fraction < 0x800000:
+        return sign | fraction
+    return sign | (max(low, 1) << 23) + fraction - 0x800000
+
+
+public def bits_of_double(value: float64) -> int64:
+    """The bits of a finite number after rounding to a float32, or infinity
+    when it is too large. For numbers from text."""
+    if abs(value) >= 3.4028235677973366e38:
+        return 0xFF800000 if value < 0.0 else F32_INFINITY
+    return bits_of(value as float32)

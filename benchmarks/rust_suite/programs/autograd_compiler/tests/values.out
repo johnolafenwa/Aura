@@ -1,0 +1,295 @@
+> program
+ok dims=15 constants=1 functions=28
+> lower f1
+lowered f1 nodes=2
+> set x 1.5 -2 0
+> run
+value [3]
+  -1.5000 2.0000 0.0000
+> show x
+x [3]
+  1.5000 -2.0000 0.0000
+> lower f2
+lowered f2 nodes=2
+> set x 0 1 -1
+> run
+value [3]
+  1.0000 2.7183 0.3679
+> lower f3
+lowered f3 nodes=2
+> set x 1 2.718281828 0
+> run
+value [3]
+  0.0000 1.0000 -inf
+> set x -1 0.5 4
+> run
+value [3]
+  nan -0.6931 1.3863
+> lower f4
+lowered f4 nodes=2
+> set x 4 2 -1
+> run
+value [3]
+  2.0000 1.4142 nan
+> lower f5
+lowered f5 nodes=2
+> set x 0 0.5 -20
+> run
+value [3]
+  0.0000 0.4621 -1.0000
+> lower f6
+lowered f6 nodes=4
+> set x 1.25 -1.25 0
+> run
+value [3]
+  2.5000 1.2500 0.0000
+> lower f7
+lowered f7 nodes=7
+> set x 0 2 -2
+> run
+value [3]
+  0.5000 0.8808 0.1192
+> lower f8
+lowered f8 nodes=10
+> set x 0 1 -1
+> run
+value [3]
+  0.0000 -0.2689 -1.2689
+> lower pairs
+lowered pairs nodes=10
+> set x 1 2 3 4 5 6
+> set y 4 2 -1
+> run
+value [2, 3]
+  1.0000 1.0000 -0.7500
+  4.0000 2.5000 -1.5000
+> lower compare
+lowered compare nodes=16
+> set x 1 2 3 4 5 6
+> set y 4 2 -1
+> run
+value [2, 3]
+  10.0000 100.0000 1.0000
+  100.0000 1.0000 1.0000
+> lower turned
+lowered turned nodes=4
+> set x 1 2 3 4 5 6
+> set y 10 20 30 40 50 60
+> run
+value [3, 2]
+  9.0000 16.0000
+  28.0000 35.0000
+  47.0000 54.0000
+> lower sums
+lowered sums nodes=8
+> set x 1 2 3 4 5 9
+> run
+value [2]
+  11.0000 33.0000
+> lower totals
+lowered totals nodes=18
+> set x 1 2 3 4 5 9
+> run
+value []
+  965.0000
+> lower columns
+lowered columns nodes=11
+> set x 1 2 3 4 5 9
+> run
+value [3]
+  407.5000 510.5000 918.0000
+> lower product
+lowered product nodes=3
+> set x 1 2 3 4 5 6
+> set w 1 0 0 1 2 2
+> run
+value [2, 2]
+  7.0000 8.0000
+  16.0000 17.0000
+> lower batches
+lowered batches nodes=3
+> set x 1 2 3 4 5 6 7 8 9 10 11 12
+> set w 1 -1 2 0.5
+> run
+value [2, 3, 1]
+  -1.0000
+  -1.0000
+  -1.0000
+  18.0000
+  23.0000
+  28.0000
+> lower shared
+lowered shared nodes=5
+> set x 1 2 3 4 5 6 7 8 9 10 11 12
+> set w 1 -1
+> run
+value [2, 3, 1]
+  -1.0000
+  -1.0000
+  -1.0000
+  -1.0000
+  -1.0000
+  -1.0000
+> lower shape
+lowered shape nodes=7
+> set x 1 2 3 4 5 6
+> run
+value [3, 2]
+  11.0000 24.0000
+  32.0000 45.0000
+  53.0000 66.0000
+> lower part
+lowered part nodes=7
+> set x 1 2 3 4 5 6
+> run
+value [2]
+  3.0000 106.0000
+> lower hot
+lowered hot nodes=5
+> set x 2 0 5
+> run
+value [3, 4]
+  0.0000 0.0000 1.0000 0.0000
+  1.0000 0.0000 0.0000 0.0000
+  0.0000 0.0000 0.0000 0.0000
+> lower table
+lowered table nodes=3
+> set t 0 1 10 11 20 21 30 31
+> set x 3 0 1 1 2 3
+> run
+value [2, 3, 2]
+  30.0000 31.0000
+  0.0000 1.0000
+  10.0000 11.0000
+  10.0000 11.0000
+  20.0000 21.0000
+  30.0000 31.0000
+> set x 3 0 1 1 4 3
+> run
+error: position 4.0000 is outside a table of 4 rows
+> set x 3 0 -1 1 4 3
+> run
+error: position -1.0000 is outside a table of 4 rows
+> set x 3 0 1.5 1 4 3
+> run
+error: position 1.5000 is outside a table of 4 rows
+> lower flat
+lowered flat nodes=3
+> set t 5 6 7 8
+> set x 3 3 0
+> run
+value [3]
+  8.0000 8.0000 5.0000
+> lower chances
+lowered chances nodes=2
+> set x 0 0 0 1 2 3
+> run
+value [2, 3]
+  0.3333 0.3333 0.3333
+  0.0900 0.2447 0.6652
+> set x 1000 0 0 -1000 -1000 -1000
+> run
+value [2, 3]
+  1.0000 0.0000 0.0000
+  0.3333 0.3333 0.3333
+> lower chances2
+lowered chances2 nodes=9
+> set x 0 0 0 1 2 3
+> run
+value [2, 3]
+  1.5908 0.0934 -0.6244
+  4.9030 7.4004 9.1181
+> lower picture
+lowered picture nodes=3
+> set x 1 2 3 4 5 6 7 8 9 10 20 30 40 50 60 70 80 90
+> set k 1 0 0 0 0 0 0 1 0 1 1 0 -1 0 0 0
+> run
+value [1, 2, 2, 2]
+  51.0000 62.0000
+  84.0000 95.0000
+  -4.0000 -12.0000
+  -28.0000 -36.0000
+> lower wider
+lowered wider nodes=6
+> set x 1 2 3 4 5 6 7 8 9 10 20 30 40 50 60 70 80 90
+> set k 1 0 0 0 0 0 0 1 0 1 1 0 -1 0 0 0
+> run
+value [1, 2, 2, 2]
+  10.0000 30.0000
+  70.0000 95.0000
+  0.0000 2.0000
+  4.0000 -36.0000
+> lower powers
+lowered powers nodes=13
+> set x 1 2 -1
+> run
+value [3]
+  4.0000 20.0000 2.0000
+> lower same
+lowered same nodes=1
+> run
+value [2, 3]
+  0.0000 0.0000 0.0000
+  0.0000 0.0000 0.0000
+> fill x 7 -1 1
+> run
+value [2, 3]
+  0.5547 0.3438 0.5703
+  0.9609 0.4219 -0.0391
+> fill x 7 0 10
+> run
+value [2, 3]
+  7.7734 6.7188 7.8516
+  9.8047 7.1094 4.8047
+> set x 1e30 -1e30 123456.789 0.00004 -0.00004 0.00005
+> run
+value [2, 3]
+  1000000015047466219876688855040.0000 -1000000015047466219876688855040.0000 123456.7891
+  0.0000 0.0000 0.0000
+> program
+ok dims=1 constants=0 functions=1
+> lower f
+lowered f nodes=37
+> graph
+graph f nodes=37
+%0 = const 1.0 : []
+%1 = const 0.1 : []
+%2 = add %0 %1 : []
+%3 = const 0.0001 : []
+%4 = add %2 %3 : []
+%5 = const 9.9e-5 : []
+%6 = add %4 %5 : []
+%7 = const 0.0001234 : []
+%8 = add %6 %7 : []
+%9 = const 1e-5 : []
+%10 = add %8 %9 : []
+%11 = const 2.5e-6 : []
+%12 = add %10 %11 : []
+%13 = const 1000000000000000.0 : []
+%14 = add %12 %13 : []
+%15 = const 1e16 : []
+%16 = add %14 %15 : []
+%17 = const 123456790.0 : []
+%18 = add %16 %17 : []
+%19 = const 16777216.0 : []
+%20 = add %18 %19 : []
+%21 = const 3.4e38 : []
+%22 = add %20 %21 : []
+%23 = const 1.5e20 : []
+%24 = add %22 %23 : []
+%25 = const 0.33333334 : []
+%26 = add %24 %25 : []
+%27 = const 1e-45 : []
+%28 = add %26 %27 : []
+%29 = const 100000.0 : []
+%30 = add %28 %29 : []
+%31 = const 1.1754944e-38 : []
+%32 = add %30 %31 : []
+%33 = const 0.3 : []
+%34 = const 3.0 : []
+%35 = mul %33 %34 : []
+%36 = add %32 %35 : []
+output value %36
+> run
+value []
+  339999995214436424907732413799364296704.0000

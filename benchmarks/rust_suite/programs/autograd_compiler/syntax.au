@@ -1,0 +1,131 @@
+# The parsed form of a program, SPEC.md section 3.
+from faults import Place
+
+
+public class Name:
+    public text: str
+    public place: Place
+
+
+public enum Operator:
+    Add
+    Subtract
+    Multiply
+    Divide
+    # The matrix product.
+    Product
+
+
+public enum Whole:
+    """An expression of whole numbers, which is known before a graph runs."""
+    Number(value: int64)
+    Name(name: Name)
+    Operation(operation: indirect WholeOperation)
+
+
+public class WholeOperation:
+    public operator: Operator
+    public left: Whole
+    public right: Whole
+    public place: Place
+
+
+public enum Expr:
+    Number(number: Number)
+    Name(name: Name)
+    Negate(operand: indirect Expr, place: Place)
+    Operation(operation: indirect Operation)
+    Select(selection: indirect Selection)
+    Call(call: indirect Call)
+    # A list of dimensions, which only calls take.
+    Dims(names: list[Name], place: Place)
+
+
+public class Number:
+    public text: str
+    public value: float32
+    # The value without a point and an exponent, or -1.
+    public whole: int64
+    public place: Place
+
+
+public class Operation:
+    public operator: Operator
+    public left: Expr
+    public right: Expr
+    public place: Place
+
+
+public class Selection:
+    """`operand[dimension = position]`."""
+    public operand: Expr
+    public dimension: Name
+    public position: Whole
+    public place: Place
+
+
+public class Call:
+    public name: Name
+    public arguments: list[Expr]
+
+
+public enum Statement:
+    Let(name: Name, value: Expr, place: Place)
+    Var(name: Name, value: Expr, place: Place)
+    Assign(name: Name, value: Expr)
+    For(loop: indirect Loop)
+    Return(value: Expr, place: Place)
+
+
+public class Loop:
+    public name: Name
+    public low: Whole
+    public high: Whole
+    public body: list[Statement]
+    public place: Place
+
+
+public class Parameter:
+    public name: Name
+    public dims: list[Name]
+
+
+public class Function:
+    public name: Name
+    public parameters: list[Parameter]
+    public result: list[Name]
+    public body: list[Statement]
+
+
+public enum Item:
+    Dimension(name: Name, size: Whole)
+    Constant(name: Name, value: float32)
+    Function(function: Function)
+
+
+public def symbol(operator: Operator) -> str:
+    return match operator:
+        case Operator.Add: "+"
+        case Operator.Subtract: "-"
+        case Operator.Multiply: "*"
+        case Operator.Divide: "/"
+        case Operator.Product: "@"
+
+
+public def place_of(expr: Expr) -> Place:
+    """Where errors about an expression point."""
+    match expr:
+        case Expr.Number(number):
+            return number.place
+        case Expr.Name(name):
+            return name.place
+        case Expr.Negate(_, place):
+            return place
+        case Expr.Operation(operation):
+            return operation.place
+        case Expr.Select(selection):
+            return selection.place
+        case Expr.Call(call):
+            return call.name.place
+        case Expr.Dims(_, place):
+            return place

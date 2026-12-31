@@ -1,0 +1,215 @@
+# The payload of a collection, a column for each field with a cell for each
+# slot, and the form of a column in a snapshot, SPEC.md section 9.
+import binary
+import values
+from binary import Cursor
+from faults import Fault
+from values import Type
+from values import Value
+
+
+public enum Cells:
+    Whole(numbers: list[int64])
+    Flags(flags: list[bool])
+    Texts(texts: list[str])
+    Tags(sets: list[list[str]])
+
+
+public class Column:
+    """The values of one field. A null has some cell too, which means
+    nothing."""
+    public present: list[bool]
+    public cells: Cells
+
+    public def value(self, slot: int64) -> Value:
+        """A copy of one value."""
+        if not self.present[slot]:
+            return Value.Null
+        match self.cells:
+            case Cells.Whole(numbers):
+                return Value.Int(numbers[slot])
+            case Cells.Flags(flags):
+                return Value.Bool(flags[slot])
+            case Cells.Texts(texts):
+                return Value.Text(texts[slot].clone())
+            case Cells.Tags(sets):
+                return Value.Tags(sets[slot].copy())
+
+    public def append(mut self, value: Value):
+        """Adds a slot. The value has the type of the column or is null."""
+        self.present.append(value != Value.Null)
+        match mut self.cells:
+            case Cells.Whole(numbers):
+                numbers.append(number_of(value))
+            case Cells.Flags(flags):
+                flags.append(flag_of(value))
+            case Cells.Texts(texts):
+                texts.append(text_of(value))
+            case Cells.Tags(sets):
+                sets.append(tags_of(value))
+
+    public def put(mut self, slot: int64, value: Value):
+        """Replaces a value by another of the column's type or null."""
+        self.present[slot] = value != Value.Null
+        match mut self.cells:
+            case Cells.Whole(numbers):
+                numbers[slot] = number_of(value)
+            case Cells.Flags(flags):
+                flags[slot] = flag_of(value)
+            case Cells.Texts(texts):
+                texts[slot] = text_of(value)
+            case Cells.Tags(sets):
+                sets[slot] = tags_of(value)
+
+
+def number_of(value: Value) -> int64:
+    return match value:
+        case Value.Int(number): number
+        case _: 0
+
+
+def flag_of(value: Value) -> bool:
+    return match value:
+        case Value.Bool(flag): flag
+        case _: false
+
+
+def text_of(value: Value) -> str:
+    return match value:
+        case Value.Text(text): text.clone()
+        case _: ""
+
+
+def tags_of(value: Value) -> list[str]:
+    return match value:
+        case Value.Tags(tags): tags.copy()
+        case _: []
+
+
+public def empty_column(type: Type) -> Column:
+    cells = match type:
+        case Type.Int: Cells.Whole([])
+        case Type.Bool: Cells.Flags([])
+        case Type.Text: Cells.Texts([])
+        case Type.Tags: Cells.Tags([])
+    return Column(present=[], cells=cells)
+
+
+# Snapshots.
+
+
+class Dictionary:
+    """Different texts, numbered in the order in which they first came."""
+    texts: list[str]
+    places: dict[str, int64]
+
+    def place(mut self, text: str) -> int64:
+        """The number of a text, a new one for a new text."""
+        match self.places.get(text):
+            case Lookup.Found(place):
+                return place
+            case Lookup.Missing:
+                place = len(self.texts)
+                self.texts.append(text.clone())
+                self.places[text.clone()] = place
+                return place
+
+    def write(self, data: mut list[uint8]):
+        binary.append_count(data, len(self.texts))
+        for text in self.texts:
+            binary.append_string(data, text)
+
+
+public def write_column(data: mut list[uint8], column: Column):
+    """Which slots have a value, and then the values of those."""
+    binary.append_bits(data, column.present)
+    match column.cells:
+        case Cells.Whole(numbers):
+            for slot in range(len(numbers)):
+                if column.present[slot]:
+                    binary.append_varint(data, binary.zigzag(numbers[slot]))
+        case Cells.Flags(flags):
+            binary.append_bits(
+                data,
+                [flags[slot] for slot in range(len(flags)) if column.present[slot]],
+            )
+        case Cells.Texts(texts):
+            write_texts(data, column.present, texts)
+        case Cells.Tags(sets):
+            write_tags(data, column.present, sets)
+
+
+def write_texts(data: mut list[uint8], present: list[bool], texts: list[str]):
+    mut dictionary = Dictionary(texts=[], places={})
+    mut codes: list[int64] = []
+    for slot in range(len(texts)):
+        if present[slot]:
+            codes.append(dictionary.place(texts[slot]))
+    dictionary.write(data)
+    append_counts(data, codes)
+
+
+def write_tags(data: mut list[uint8], present: list[bool], sets: list[list[str]]):
+    mut dictionary = Dictionary(texts=[], places={})
+    # For each set, its size and then its tags.
+    mut codes: list[int64] = []
+    for slot in range(len(sets)):
+        if present[slot]:
+            codes.append(len(sets[slot]))
+            for tag in sets[slot]:
+                codes.append(dictionary.place(tag))
+    dictionary.write(data)
+    append_counts(data, codes)
+
+
+def append_counts(data: mut list[uint8], counts: list[int64]):
+    for count in counts:
+        binary.append_varint(data, binary.bits_of(count))
+
+
+public def read_column(
+    cursor: mut Cursor,
+    type: Type,
+    count: int64,
+) -> Result[Column, Fault]:
+    """A column of `count` slots."""
+    present = try cursor.bits(count)
+    mut column = empty_column(type)
+    mut texts: list[str] = []
+    mut flags: list[bool] = []
+    match type:
+        case Type.Text | Type.Tags:
+            texts = try values.read_strings(cursor)
+        case Type.Bool:
+            flags = try cursor.bits(present.count(true))
+        case Type.Int:
+            pass
+    mut next = 0
+    for is_present in present:
+        invariant next >= 0
+        if not is_present:
+            column.append(Value.Null)
+            continue
+        match type:
+            case Type.Int:
+                column.append(Value.Int(try cursor.zigzag()))
+            case Type.Bool:
+                column.append(Value.Bool(flags[next]))
+                next += 1
+            case Type.Text:
+                column.append(Value.Text(try read_place(cursor, texts)))
+            case Type.Tags:
+                size = try cursor.size()
+                mut tags: list[str] = []
+                for _ in range(size):
+                    tags.append(try read_place(cursor, texts))
+                column.append(Value.Tags(tags))
+    return Result.Ok(column)
+
+
+def read_place(cursor: mut Cursor, texts: list[str]) -> Result[str, Fault]:
+    """The text whose number comes next."""
+    place = try cursor.count()
+    if place >= len(texts):
+        return Result.Err(Fault.Corrupt)
+    return Result.Ok(texts[place].clone())

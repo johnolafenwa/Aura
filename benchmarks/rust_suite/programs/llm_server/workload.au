@@ -1,0 +1,286 @@
+# The requests of the benchmark, made from a seed, SPEC.md section 13.
+import json
+import learn
+from minstd import Rng
+from minstd import new_rng
+
+public MODEL: str = "tiny-chat"
+public RANKS: int64 = 763
+public WORD_SEED: int64 = 101
+REQUEST_SEED = 137
+
+# How many requests there are before they start again.
+DISTINCT = 400
+
+CHAT = "/v1/chat/completions"
+TEXT = "/v1/completions"
+
+
+class Turn:
+    role: str
+    content: str
+
+
+enum Prompt:
+    Chat(turns: list[Turn])
+    Text(text: str)
+
+
+enum Choosing:
+    """The four ways to choose tokens that the requests use."""
+    Greedy
+    Nucleus
+    BestForty
+    NoRepeats
+
+
+class Draft:
+    """A good request to the model."""
+    prompt: Prompt
+    max_tokens: int64
+    choosing: Choosing
+    seed: int64
+    # The first of the three stop strings, or `None` for a request without.
+    stop: str | None
+    is_streamed: bool
+    user: str
+
+    def fields(self, is_streamed: bool) -> dict[str, json.Value]:
+        mut found: dict[str, json.Value] = {
+            "model": json.Value.String(MODEL.clone()),
+            "max_tokens": json.Value.Int(self.max_tokens),
+            "seed": json.Value.Int(self.seed),
+            "stream": json.Value.Bool(is_streamed),
+            "user": json.Value.String(self.user.clone()),
+        }
+        match self.prompt:
+            case Prompt.Chat(turns):
+                found["messages"] = json.Value.Array([message(turn) for turn in turns])
+            case Prompt.Text(text):
+                found["prompt"] = json.Value.String(text.clone())
+        self.add_choosing(found)
+        match self.stop:
+            case str as word:
+                stops = [word.clone(), "ment", "日"]
+                found["stop"] = json.Value.Array(
+                    [json.Value.String(stop.clone()) for stop in stops]
+                )
+            case None:
+                pass
+        if is_streamed:
+            found["stream_options"] = json.Value.Object(
+                {"include_usage": json.Value.Bool(true)}
+            )
+        return found
+
+    def add_choosing(self, fields: mut dict[str, json.Value]):
+        match self.choosing:
+            case Choosing.Greedy:
+                fields["temperature"] = json.Value.Int(0)
+            case Choosing.Nucleus:
+                fields["temperature"] = json.Value.Float(0.7)
+                fields["top_p"] = json.Value.Float(0.9)
+            case Choosing.BestForty:
+                fields["temperature"] = json.Value.Int(1)
+                fields["top_k"] = json.Value.Int(40)
+            case Choosing.NoRepeats:
+                fields["temperature"] = json.Value.Int(0)
+                fields["repetition_penalty"] = json.Value.Float(1.3)
+
+    def request(self, index: int64, is_streamed: bool) -> Request:
+        path = match self.prompt:
+            case Prompt.Chat(_): CHAT.clone()
+            case Prompt.Text(_): TEXT.clone()
+        return Request(
+            index=index,
+            method="POST",
+            path=path,
+            body=json.dumps(json.Value.Object(self.fields(is_streamed))).to_bytes(),
+            is_streamed=is_streamed,
+        )
+
+
+def message(turn: Turn) -> json.Value:
+    return json.Value.Object(
+        {
+            "content": json.Value.String(turn.content.clone()),
+            "role": json.Value.String(turn.role.clone()),
+        }
+    )
+
+
+public class Request:
+    """What a client sends."""
+    public index: int64
+    public method: str
+    public path: str
+    public body: list[uint8]
+    # Whether a stream should come back.
+    public is_streamed: bool
+
+    def again(self, index: int64) -> Request:
+        return Request(
+            index=index,
+            method=self.method.clone(),
+            path=self.path.clone(),
+            body=self.body.copy(),
+            is_streamed=self.is_streamed,
+        )
+
+
+class Maker:
+    rng: Rng
+    words: list[str]
+    # What the operators of four services tell the model first.
+    systems: list[str]
+    # Every request to the model that is in order, by its index.
+    drafts: dict[int64, Draft]
+
+    def text(mut self, count: int64) -> str:
+        """Words with a space between them. Those at the start of the list come
+        more often."""
+        mut found: list[str] = []
+        for _ in range(count):
+            limit = self.rng.below(learn.WORD_COUNT) + 1
+            found.append(self.words[self.rng.below(limit)].clone())
+        return " ".join(found)
+
+    def turns(mut self) -> list[Turn]:
+        """A system prompt, now and then an earlier exchange, and a question."""
+        system = self.systems[self.rng.below(4)].clone()
+        mut found = [Turn(role="system", content=system)]
+        for _ in range(self.rng.below(2)):
+            for role in ["user", "assistant"]:
+                count = self.rng.below(12) + 4
+                found.append(Turn(role=role.clone(), content=self.text(count)))
+        count = self.rng.below(20) + 5
+        found.append(Turn(role="user", content=self.text(count)))
+        return found
+
+    def draft(mut self, is_chat: bool) -> Draft:
+        mut prompt = Prompt.Text("")
+        if is_chat:
+            prompt = Prompt.Chat(self.turns())
+        else:
+            count = self.rng.below(30) + 5
+            prompt = Prompt.Text(self.text(count))
+        max_tokens = self.rng.below(32) + 8
+        choosing = match self.rng.below(4):
+            case 0: Choosing.Greedy
+            case 1: Choosing.Nucleus
+            case 2: Choosing.BestForty
+            case _: Choosing.NoRepeats
+        seed = self.rng.below(1000)
+        mut stop: str | None = None
+        if self.rng.below(4) == 0:
+            stop = " " + self.words[self.rng.below(learn.WORD_COUNT)]
+        return Draft(
+            prompt=prompt,
+            max_tokens=max_tokens,
+            choosing=choosing,
+            seed=seed,
+            stop=stop,
+            is_streamed=self.rng.below(3) > 0,
+            user=f"user-{self.rng.below(5)}",
+        )
+
+    def good_request(mut self, index: int64, is_chat: bool) -> Request:
+        draft = self.draft(is_chat)
+        request = draft.request(index, draft.is_streamed)
+        self.drafts[index] = draft
+        return request
+
+    def bad_request(mut self, index: int64) -> Request:
+        """A request that the server must refuse."""
+        kind = self.rng.below(5)
+        if kind == 4:
+            return bare(index, CHAT)
+        draft = self.draft(true)
+        mut fields = draft.fields(draft.is_streamed)
+        match kind:
+            case 1:
+                fields["temperature"] = json.Value.Int(3)
+            case 2:
+                fields["model"] = json.Value.String("big-chat")
+            case 3:
+                fields["colour"] = json.Value.Bool(true)
+            case _:
+                pass
+        mut body = json.dumps(json.Value.Object(fields)).to_bytes()
+        if kind == 0:
+            body = body[:len(body) // 2]
+        return Request(
+            index=index,
+            method="POST",
+            path=CHAT.clone(),
+            body=body,
+            is_streamed=false,
+        )
+
+    def new_request(mut self, index: int64) -> Request:
+        match self.rng.below(16):
+            case 0:
+                return bare(index, "/health")
+            case 1:
+                return self.bad_request(index)
+            case 2 | 3:
+                return self.good_request(index, false)
+            case _:
+                return self.good_request(index, true)
+
+    def repeat(self, index: int64, earlier: Request) -> Request:
+        """An earlier request again. A stream becomes a plain answer and the
+        other way round, which must not change the text."""
+        match self.drafts.lookup(earlier.index):
+            case Lookup.Found(draft):
+                return draft.request(index, not draft.is_streamed)
+            case Lookup.Missing:
+                return earlier.again(index)
+
+
+def bare(index: int64, path: str) -> Request:
+    """A GET without a body."""
+    return Request(
+        index=index,
+        method="GET",
+        path=path.clone(),
+        body=[],
+        is_streamed=false,
+    )
+
+
+public def original_of(index: int64) -> int64:
+    """The earlier request that this one repeats, or -1 for a new one."""
+    ensures result < max(index, 0)
+    if index >= DISTINCT:
+        return index % DISTINCT
+    if index >= 5 and index % 10 == 9:
+        return index - 5
+    return -1
+
+
+public def make_requests(count: int64) -> list[Request]:
+    words = [word.text.clone() for word in learn.make_words(WORD_SEED)]
+    if words.is_empty():
+        return []
+    mut maker = Maker(
+        rng=new_rng(REQUEST_SEED),
+        words=words,
+        systems=[],
+        drafts={},
+    )
+    for _ in range(4):
+        text = maker.text(40)
+        maker.systems.append(text)
+    mut requests: list[Request] = []
+    for index in range(count):
+        earlier = original_of(index)
+        if earlier < 0:
+            requests.append(maker.new_request(index))
+        elif index >= DISTINCT:
+            repeated = requests[earlier].again(index)
+            requests.append(repeated)
+        else:
+            repeated = maker.repeat(index, requests[earlier])
+            requests.append(repeated)
+    return requests

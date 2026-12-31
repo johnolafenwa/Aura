@@ -1,0 +1,624 @@
+# Checks a program and gives every expression its type, SPEC.md sections 3
+# and 4.
+import builtins
+import counts
+import rules
+from elements import Binary
+from elements import Unary
+from faults import Fault
+from faults import Place
+from faults import counted
+from faults import fail
+from scope import Meant
+from scope import Scope
+from scope import new_scope
+from syntax import Call
+from syntax import Expr
+from syntax import Function
+from syntax import Item
+from syntax import Loop
+from syntax import Name
+from syntax import Operator
+from syntax import Statement
+from syntax import Whole
+from syntax import place_of
+from typed import Action
+from typed import Binding
+from typed import Builtin
+from typed import BuiltinCall
+from typed import Count
+from typed import CountOperation
+from typed import Dimensions
+from typed import Meaning
+from typed import Program
+from typed import Repetition
+from typed import Typed
+from typed import TypedFunction
+from typed import TypedPair
+from typed import TypedSelection
+
+
+class Signature:
+    """What a call of a function needs to know about it."""
+    parameters: list[list[int64]]
+    result: list[int64]
+
+
+class Checker:
+    dimensions: Dimensions
+    scope: Scope
+    signatures: list[Signature]
+    # Of the function whose body is being checked.
+    slots: int64
+    loops: int64
+    locals: list[Binding]
+
+    # Definitions.
+
+    def dimension(mut self, name: Name, size: Whole) -> Result[None, Fault]:
+        value = try counts.value_of(try self.count(size), [])
+        number = len(self.dimensions.names)
+        try self.scope.define(name, Meant.Dimension(number))
+        if value < 1 or value > 1000000:
+            return fail(
+                name.place,
+                f"dimension `{name.text}` must be from 1 to 1000000, not {value}",
+            )
+        self.dimensions.names.append(name.text.clone())
+        self.dimensions.sizes.append(value)
+        return Result.Ok(None)
+
+    def function(mut self, function: Function) -> Result[TypedFunction, Fault]:
+        name = function.name.text.clone()
+        try self.scope.define(function.name, Meant.Itself)
+        mark = self.scope.mark()
+        self.slots = 0
+        self.loops = 0
+        self.locals = []
+        mut parameters: list[Binding] = []
+        for parameter in function.parameters:
+            try self.scope.check_free(parameter.name)
+            dims = try self.written(parameter.dims)
+            try self.value(parameter.name, false, dims)
+            parameters.append(Binding(name=parameter.name.text.clone(), dims=dims))
+        result = try self.written(function.result)
+        mut body: list[Action] = []
+        mut returned: Typed | None = None
+        for statement in function.body:
+            if returned is not None:
+                return fail(start_of(statement), "statement after `return`")
+            match statement:
+                case Statement.Return(value, _):
+                    typed = try self.expression(value)
+                    if typed.dims != result:
+                        found = self.dimensions.text(typed.dims)
+                        wanted = self.dimensions.text(result)
+                        return fail(
+                            place_of(value),
+                            f"`{name}` returns {found} but its type is {wanted}",
+                        )
+                    returned = typed
+                case _:
+                    body.append(try self.statement(statement))
+        self.scope.forget(mark)
+        match own returned:
+            case None:
+                return fail(function.name.place, f"`{name}` does not return a value")
+            case Typed as value:
+                self.signatures.append(signature_of(parameters, result))
+                self.scope.replace(name, Meant.Function(len(self.signatures) - 1))
+                return Result.Ok(
+                    TypedFunction(
+                        name=name,
+                        parameters=parameters,
+                        locals=self.taken_locals(),
+                        slots=self.slots,
+                        loops=self.loops,
+                        body=body,
+                        result=value,
+                    )
+                )
+
+    def taken_locals(mut self) -> list[Binding]:
+        mut taken: list[Binding] = []
+        for binding in self.locals:
+            taken.append(Binding(name=binding.name.clone(), dims=binding.dims.copy()))
+        self.locals = []
+        return taken
+
+    def value(
+        mut self,
+        name: Name,
+        is_variable: bool,
+        dims: list[int64],
+    ) -> Result[int64, Fault]:
+        """Defines a value, and gives its slot."""
+        slot = self.slots
+        try self.scope.define(name, Meant.Value(slot, is_variable, dims.copy()))
+        self.slots += 1
+        return Result.Ok(slot)
+
+    def written(self, names: list[Name]) -> Result[list[int64], Fault]:
+        """A type or a list of dimensions as the program gives it."""
+        mut dims: list[int64] = []
+        for name in names:
+            dim = try self.dimension_of(name)
+            if dims.contains(dim):
+                return fail(name.place, f"dimension `{name.text}` is repeated")
+            dims.append(dim)
+        if not names.is_empty():
+            try rules.check_size(dims, self.dimensions, names[0].place)
+        return Result.Ok(dims)
+
+    def dimension_of(self, name: Name) -> Result[int64, Fault]:
+        match self.scope.known.get(name.text):
+            case Lookup.Found(Meant.Dimension(number)):
+                return Result.Ok(number)
+            case _:
+                return fail(name.place, f"unknown dimension `{name.text}`")
+
+    # Statements.
+
+    def statement(mut self, statement: Statement) -> Result[Action, Fault]:
+        match statement:
+            case Statement.Let(name, value, _):
+                return self.definition(name, value, false)
+            case Statement.Var(name, value, _):
+                return self.definition(name, value, true)
+            case Statement.Assign(name, value):
+                return self.assignment(name, value)
+            case Statement.For(loop):
+                return self.repetition(loop)
+            case Statement.Return(_, place):
+                return fail(place, "`return` inside a loop")
+
+    def definition(
+        mut self,
+        name: Name,
+        value: Expr,
+        is_variable: bool,
+    ) -> Result[Action, Fault]:
+        typed = try self.expression(value)
+        slot = try self.value(name, is_variable, typed.dims)
+        self.locals.append(Binding(name=name.text.clone(), dims=typed.dims.copy()))
+        return Result.Ok(Action.Store(slot, typed))
+
+    def assignment(mut self, name: Name, value: Expr) -> Result[Action, Fault]:
+        match self.scope.known.get(name.text):
+            case Lookup.Found(Meant.Value(slot, true, dims)):
+                typed = try self.expression(value)
+                if typed.dims != dims:
+                    wanted = self.dimensions.text(dims)
+                    found = self.dimensions.text(typed.dims)
+                    return fail(
+                        place_of(value),
+                        f"`{name.text}` has type {wanted} and cannot hold {found}",
+                    )
+                return Result.Ok(Action.Store(slot, typed))
+            case Lookup.Missing | Lookup.Found(Meant.Itself):
+                return fail(name.place, f"unknown name `{name.text}`")
+            case _:
+                return fail(name.place, f"`{name.text}` is not a variable")
+
+    def repetition(mut self, loop: Loop) -> Result[Action, Fault]:
+        low = try self.count(loop.low)
+        high = try self.count(loop.high)
+        mark = self.scope.mark()
+        slot = self.loops
+        try self.scope.define(loop.name, Meant.Loop(slot))
+        self.loops += 1
+        mut body: list[Action] = []
+        for statement in loop.body:
+            body.append(try self.statement(statement))
+        self.scope.forget(mark)
+        return Result.Ok(
+            Action.Repeat(
+                Repetition(slot=slot, low=low, high=high, body=body, place=loop.place)
+            )
+        )
+
+    # Whole expressions.
+
+    def count(self, whole: Whole) -> Result[Count, Fault]:
+        match whole:
+            case Whole.Number(value):
+                return Result.Ok(Count.Fixed(value))
+            case Whole.Name(name):
+                match self.scope.known.get(name.text):
+                    case Lookup.Found(Meant.Dimension(number)):
+                        return Result.Ok(Count.Fixed(self.dimensions.sizes[number]))
+                    case Lookup.Found(Meant.Loop(slot)):
+                        return Result.Ok(Count.Loop(slot))
+                    case Lookup.Missing | Lookup.Found(Meant.Itself):
+                        return fail(name.place, f"unknown name `{name.text}`")
+                    case _:
+                        return fail(name.place, f"`{name.text}` is not a whole number")
+            case Whole.Operation(operation):
+                left = try self.count(operation.left)
+                right = try self.count(operation.right)
+                return Result.Ok(
+                    Count.Operation(
+                        CountOperation(
+                            operator=operation.operator,
+                            left=left,
+                            right=right,
+                            place=operation.place,
+                        )
+                    )
+                )
+
+    # Expressions.
+
+    def expression(self, expr: Expr) -> Result[Typed, Fault]:
+        typed = try self.typed(expr)
+        try rules.check_size(typed.dims, self.dimensions, place_of(expr))
+        return Result.Ok(typed)
+
+    def typed(self, expr: Expr) -> Result[Typed, Fault]:
+        match expr:
+            case Expr.Number(number):
+                return Result.Ok(Typed(meaning=Meaning.Number(number.value), dims=[]))
+            case Expr.Name(name):
+                return self.name(name)
+            case Expr.Negate(operand, _):
+                value = try self.expression(operand)
+                return Result.Ok(simple_call(Builtin.Map(Unary.Neg), value))
+            case Expr.Operation(operation):
+                left = try self.expression(operation.left)
+                right = try self.expression(operation.right)
+                return self.operation(operation.operator, left, right, operation.place)
+            case Expr.Select(selection):
+                operand = try self.expression(selection.operand)
+                dim = try self.member(selection.dimension, operand.dims)
+                position = try self.count(selection.position)
+                axis = axis_of(operand.dims, dim)
+                dims = [other for other in operand.dims if other != dim]
+                return Result.Ok(
+                    Typed(
+                        meaning=Meaning.Select(
+                            TypedSelection(
+                                operand=operand,
+                                axis=axis,
+                                position=position,
+                                place=selection.place,
+                            )
+                        ),
+                        dims=dims,
+                    )
+                )
+            case Expr.Call(call):
+                return self.call(call)
+            case Expr.Dims(_, place):
+                return fail(place, "expected a value")
+
+    def name(self, name: Name) -> Result[Typed, Fault]:
+        match self.scope.known.get(name.text):
+            case Lookup.Found(Meant.Value(slot, _, dims)):
+                return Result.Ok(Typed(meaning=Meaning.Local(slot), dims=dims.copy()))
+            case Lookup.Found(Meant.Loop(slot)):
+                return Result.Ok(Typed(meaning=Meaning.Loop(slot), dims=[]))
+            case Lookup.Found(Meant.Constant(value)):
+                return Result.Ok(Typed(meaning=Meaning.Number(value), dims=[]))
+            case Lookup.Found(Meant.Dimension(number)):
+                size = self.dimensions.sizes[number].to_float() as float32
+                return Result.Ok(Typed(meaning=Meaning.Number(size), dims=[]))
+            case _:
+                return fail(name.place, f"unknown name `{name.text}`")
+
+    def operation(
+        self,
+        operator: Operator,
+        left: own Typed,
+        right: own Typed,
+        place: Place,
+    ) -> Result[Typed, Fault]:
+        if operator == Operator.Product:
+            dims = try rules.product(left.dims, right.dims, self.dimensions, place)
+            pair = TypedPair(left=left, right=right)
+            return Result.Ok(Typed(meaning=Meaning.Product(pair), dims=dims))
+        function = match operator:
+            case Operator.Add: Binary.Add
+            case Operator.Subtract: Binary.Sub
+            case Operator.Divide: Binary.Div
+            case _: Binary.Mul
+        dims = try rules.matched(left.dims, right.dims, self.dimensions, place)
+        return Result.Ok(call_of(Builtin.Pairwise(function), [left, right], [], dims))
+
+    def member(self, name: Name, dims: list[int64]) -> Result[int64, Fault]:
+        """A dimension that a value must have."""
+        dim = try self.dimension_of(name)
+        if not dims.contains(dim):
+            found = self.dimensions.text(dims)
+            return fail(name.place, f"{found} has no dimension `{name.text}`")
+        return Result.Ok(dim)
+
+    # Calls.
+
+    def call(self, call: Call) -> Result[Typed, Fault]:
+        function = builtins.find(call.name.text)
+        if function is not None:
+            return self.builtin(function, call)
+        match self.scope.known.get(call.name.text):
+            case Lookup.Found(Meant.Function(number)):
+                return self.invocation(number, call)
+            case _:
+                return fail(call.name.place, f"unknown function `{call.name.text}`")
+
+    def invocation(self, number: int64, call: Call) -> Result[Typed, Fault]:
+        """A call of a function of the program."""
+        view signature = self.signatures[number]
+        name = call.name.text.clone()
+        try check_count(call, len(signature.parameters))
+        mut arguments: list[Typed] = []
+        for argument in call.arguments:
+            arguments.append(try self.expression(argument))
+        for i in range(len(arguments)):
+            if arguments[i].dims != signature.parameters[i]:
+                wanted = self.dimensions.text(signature.parameters[i])
+                found = self.dimensions.text(arguments[i].dims)
+                return fail(
+                    place_of(call.arguments[i]),
+                    f"argument {i + 1} of `{name}` must be {wanted}, not {found}",
+                )
+        dims = signature.result.copy()
+        return Result.Ok(Typed(meaning=Meaning.Invoke(number, arguments), dims=dims))
+
+    def builtin(self, function: Builtin, call: Call) -> Result[Typed, Fault]:
+        name = call.name.text.clone()
+        place = call.name.place
+        wanted = builtins.arity(function)
+        if wanted is not None:
+            try check_count(call, wanted)
+        elif call.arguments.is_empty():
+            return fail(place, f"`{name}` takes at least 1 argument")
+        if function == Builtin.Index:
+            dim = try self.dimension_argument(call.arguments[0])
+            return Result.Ok(call_of(function, [], [], [dim]))
+        first = try self.expression(call.arguments[0])
+        match function:
+            case Builtin.Map(_) | Builtin.Sigmoid | Builtin.Silu | Builtin.Square:
+                return Result.Ok(simple_call(function, first))
+            case Builtin.Pairwise(_) | Builtin.Less:
+                second = try self.expression(call.arguments[1])
+                dims = try rules.matched(
+                    first.dims,
+                    second.dims,
+                    self.dimensions,
+                    place,
+                )
+                return Result.Ok(call_of(function, [first, second], [], dims))
+            case Builtin.Reshape | Builtin.Rename | Builtin.Expand:
+                return self.retyped(function, first, call)
+            case Builtin.OneHot:
+                mut dims = first.dims.copy()
+                dims.append(try self.dimension_argument(call.arguments[1]))
+                result = try rules.distinct(dims, self.dimensions, place)
+                return Result.Ok(call_of(function, [first], [], result))
+            case Builtin.Gather:
+                second = try self.expression(call.arguments[1])
+                dims = try rules.gathered(
+                    first.dims,
+                    second.dims,
+                    self.dimensions,
+                    place,
+                )
+                return Result.Ok(call_of(function, [first, second], [], dims))
+            case Builtin.Conv:
+                return self.convolution(first, call)
+            case _:
+                return self.along(function, first, call)
+
+    def along(
+        self,
+        function: Builtin,
+        first: own Typed,
+        call: Call,
+    ) -> Result[Typed, Fault]:
+        """A function that names dimensions of its first argument."""
+        mut dims: list[int64] = []
+        for argument in call.arguments[1:]:
+            match argument:
+                case Expr.Name(name):
+                    dim = try self.member(name, first.dims)
+                    if dims.contains(dim):
+                        return fail(name.place, f"dimension `{name.text}` is repeated")
+                    dims.append(dim)
+                case _:
+                    return fail(place_of(argument), "expected a dimension")
+        mut axes = [axis_of(first.dims, dim) for dim in dims]
+        whole = first.dims.copy()
+        match function:
+            case Builtin.Permute:
+                if len(dims) != len(whole):
+                    found = self.dimensions.text(whole)
+                    return fail(
+                        call.name.place,
+                        f"`permute` must name every dimension of {found}",
+                    )
+                return Result.Ok(call_of(function, [first], axes, dims))
+            case Builtin.Softmax | Builtin.LogSoftmax:
+                return Result.Ok(call_of(function, [first], axes, whole))
+            case _:
+                if dims.is_empty():
+                    every = [axis for axis in range(len(whole))]
+                    return Result.Ok(call_of(function, [first], every, []))
+                rest = [dim for dim in whole if not dims.contains(dim)]
+                axes.sort()
+                return Result.Ok(call_of(function, [first], axes, rest))
+
+    def retyped(
+        self,
+        function: Builtin,
+        first: own Typed,
+        call: Call,
+    ) -> Result[Typed, Fault]:
+        """A function that gives its first argument another type."""
+        place = call.name.place
+        match call.arguments[1]:
+            case Expr.Dims(names, _):
+                dims = try self.written(names)
+                match function:
+                    case Builtin.Reshape:
+                        try rules.reshaped(first.dims, dims, self.dimensions, place)
+                    case Builtin.Rename:
+                        try rules.renamed(first.dims, dims, self.dimensions, place)
+                    case _:
+                        try rules.expanded(first.dims, dims, self.dimensions, place)
+                return Result.Ok(call_of(function, [first], [], dims))
+            case _:
+                return fail(
+                    place_of(call.arguments[1]),
+                    "expected a list of dimensions",
+                )
+
+    def convolution(self, images: own Typed, call: Call) -> Result[Typed, Fault]:
+        place = call.name.place
+        filters = try self.expression(call.arguments[1])
+        rows = try self.dimension_argument(call.arguments[2])
+        columns = try self.dimension_argument(call.arguments[3])
+        stride = try whole_argument(call.arguments[4])
+        pad = try whole_argument(call.arguments[5])
+        try rules.convolved(images.dims, filters.dims, self.dimensions, place)
+        if stride < 1:
+            return fail(place_of(call.arguments[4]), "the stride must be at least 1")
+        before = self.dimensions.sizes_of(images.dims)
+        window = self.dimensions.sizes_of(filters.dims)
+        high = rules.windows(before[2], window[2], stride, pad)
+        wide = rules.windows(before[3], window[3], stride, pad)
+        wanted_high = self.dimensions.sizes[rows]
+        wanted_wide = self.dimensions.sizes[columns]
+        if high != wanted_high or wide != wanted_wide:
+            return fail(
+                place,
+                f"`conv` gives {high} by {wide}, not {wanted_high} by {wanted_wide}",
+            )
+        dims = try rules.distinct(
+            [images.dims[0], filters.dims[0], rows, columns],
+            self.dimensions,
+            place,
+        )
+        return Result.Ok(
+            Typed(
+                meaning=Meaning.Call(
+                    BuiltinCall(
+                        function=Builtin.Conv,
+                        arguments=[images, filters],
+                        axes=[],
+                        stride=stride,
+                        pad=pad,
+                    )
+                ),
+                dims=dims,
+            )
+        )
+
+    def dimension_argument(self, argument: Expr) -> Result[int64, Fault]:
+        match argument:
+            case Expr.Name(name):
+                return self.dimension_of(name)
+            case _:
+                return fail(place_of(argument), "expected a dimension")
+
+
+def check_count(call: Call, wanted: int64) -> Result[None, Fault]:
+    if len(call.arguments) != wanted:
+        takes = counted(wanted, "argument")
+        return fail(
+            call.name.place,
+            f"`{call.name.text}` takes {takes}, not {len(call.arguments)}",
+        )
+    return Result.Ok(None)
+
+
+def whole_argument(argument: Expr) -> Result[int64, Fault]:
+    match argument:
+        case Expr.Number(number):
+            if number.whole >= 0:
+                return Result.Ok(number.whole)
+        case _:
+            pass
+    return fail(place_of(argument), "expected a whole number")
+
+
+def start_of(statement: Statement) -> Place:
+    """The first token of a statement."""
+    match statement:
+        case Statement.Let(_, _, place):
+            return place
+        case Statement.Var(_, _, place):
+            return place
+        case Statement.Assign(name, _):
+            return name.place
+        case Statement.For(loop):
+            return loop.place
+        case Statement.Return(_, place):
+            return place
+
+
+def axis_of(dims: list[int64], dim: int64) -> int64:
+    """Where a dimension stands in a type that has it."""
+    ensures 0 <= result
+    for i in range(len(dims)):
+        if dims[i] == dim:
+            return i
+    return 0
+
+
+def signature_of(parameters: list[Binding], result: list[int64]) -> Signature:
+    types = [parameter.dims.copy() for parameter in parameters]
+    return Signature(parameters=types, result=result.copy())
+
+
+def call_of(
+    function: Builtin,
+    arguments: own list[Typed],
+    axes: own list[int64],
+    dims: own list[int64],
+) -> Typed:
+    call = BuiltinCall(
+        function=function,
+        arguments=arguments,
+        axes=axes,
+        stride=1,
+        pad=0,
+    )
+    return Typed(meaning=Meaning.Call(call), dims=dims)
+
+
+def simple_call(function: Builtin, operand: own Typed) -> Typed:
+    """A call that keeps the type of its only argument."""
+    dims = operand.dims.copy()
+    return call_of(function, [operand], [], dims)
+
+
+public def check(items: own list[Item]) -> Result[Program, Fault]:
+    """Checks the items of a program in order."""
+    mut checker = Checker(
+        dimensions=Dimensions(names=[], sizes=[]),
+        scope=new_scope(),
+        signatures=[],
+        slots=0,
+        loops=0,
+        locals=[],
+    )
+    mut constants = 0
+    mut functions: list[TypedFunction] = []
+    mut sources: list[Function] = []
+    for item in own items:
+        match own item:
+            case Item.Dimension(name, size):
+                try checker.dimension(name, size)
+            case Item.Constant(name, value):
+                try checker.scope.define(name, Meant.Constant(value))
+                constants += 1
+            case Item.Function(function):
+                functions.append(try checker.function(function))
+                sources.append(function)
+    return Result.Ok(
+        Program(
+            dimensions=checker.dimensions,
+            constants=constants,
+            functions=functions,
+            sources=sources,
+        )
+    )

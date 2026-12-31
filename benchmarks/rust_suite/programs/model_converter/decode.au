@@ -1,0 +1,112 @@
+# Reads numbers of any type as the bits of float32 values, SPEC.md section 3.
+from floats import from_f16
+from floats import from_i8
+from floats import scaled
+from kinds import Kind
+from kinds import Q4_BYTES
+from kinds import Q8_BYTES
+from kinds import group_bytes
+from kinds import is_block
+
+
+public copy class Run:
+    """Numbers of one tensor at equal distances: `count` of them, `step` apart,
+    from the place `first`."""
+    public tensor: int64
+    public first: int64
+    public step: int64
+    public count: int64
+
+
+def two_bytes(data: Span[uint8], at: int64) -> int64:
+    ensures 0 <= result and result <= 65535
+    return (data[at] as int64) + (data[at + 1] as int64) * 256
+
+
+def four_bytes(data: Span[uint8], at: int64) -> int64:
+    ensures 0 <= result and result <= 4294967295
+    low = (data[at] as int64) + (data[at + 1] as int64) * 256
+    high = (data[at + 2] as int64) + (data[at + 3] as int64) * 256
+    return low + high * 65536
+
+
+def signed_byte(byte: uint8) -> int64:
+    ensures -128 <= result and result <= 127
+    if byte >= 128:
+        return byte as int64 - 256
+    return byte as int64
+
+
+public def read_run(data: Span[uint8], kind: Kind, run: Run, out: mut list[int64]):
+    """Adds the numbers of a run to `out`. `data` is the whole tensor, and the
+    run lies in it."""
+    match kind:
+        case Kind.F32:
+            for i in range(run.count):
+                out.append(four_bytes(data, (run.first + i * run.step) * 4))
+        case Kind.F16:
+            for i in range(run.count):
+                half = two_bytes(data, (run.first + i * run.step) * 2)
+                out.append(from_f16(half))
+        case Kind.BF16:
+            for i in range(run.count):
+                out.append(two_bytes(data, (run.first + i * run.step) * 2) << 16)
+        case Kind.I8:
+            for i in range(run.count):
+                byte = data[run.first + i * run.step]
+                out.append(from_i8(signed_byte(byte)))
+        case Kind.Q8_0:
+            read_blocks(data, Q8_BYTES, run, out)
+        case Kind.Q4_0:
+            read_blocks(data, Q4_BYTES, run, out)
+
+
+def read_blocks(data: Span[uint8], size: int64, run: Run, out: mut list[int64]):
+    """Reads a run from blocks of `size` bytes. Each has a float16 scale and
+    then 32 codes, of a byte or of half a byte."""
+    requires size == 34 or size == 18
+    mut current = -1
+    mut scale = 0
+    for i in range(run.count):
+        invariant 0 <= scale and scale <= 65535
+        place = run.first + i * run.step
+        block = place // 32
+        if block != current:
+            current = block
+            scale = two_bytes(data, block * size)
+        start = block * size + 2
+        column = place % 32
+        mut code = 0
+        if size == 34:
+            code = signed_byte(data[start + column])
+        elif column < 16:
+            code = (data[start + column] & 15) as int64 - 8
+        else:
+            code = (data[start + column - 16] >> 4) as int64 - 8
+        out.append(scaled_code(code, scale))
+
+
+public def scaled_code(code: int64, scale: int64) -> int64:
+    """A code times a float16 as the bits of a float32, which is exact. A zero
+    has the sign of the scale."""
+    requires -128 <= code and code <= 127 and 0 <= scale and scale <= 65535
+    exponent = (scale >> 10) % 32
+    fraction = scale % 1024
+    mut sign = (scale >> 15) << 31
+    if code < 0:
+        sign = 0x80000000 - sign
+    if exponent == 0:
+        return sign + scaled(abs(code) * fraction, -24)
+    return sign + scaled(abs(code) * (fraction + 1024), exponent - 25)
+
+
+public def has_bad_scale(data: Span[uint8], kind: Kind) -> bool:
+    """Whether a block of a tensor has a scale that is infinite or not a
+    number."""
+    if not is_block(kind):
+        return false
+    size = group_bytes(kind)
+    for start in range(0, len(data) - 1, size):
+        if (two_bytes(data, start) >> 10) % 32 == 31:
+            return true
+    return false

@@ -1,0 +1,269 @@
+# The model's arithmetic, SPEC.md section 5. One call works out many tokens of many
+# requests: the large products take all of them at once, and attention goes
+# token by token over the pages of its request.
+import math
+from pages import PAGE_TOKENS
+from pages import Page
+from pages import Pool
+from weights import Layer
+from weights import Turns
+from weights import Weights
+
+
+public class Run:
+    """Some tokens of one request that follow each other."""
+    # The pages of the request from its start.
+    public pages: list[int64]
+    # The position of the first token.
+    public start: int64
+    public tokens: list[int64]
+    # Whether the scores after the last token are needed.
+    public is_last: bool
+
+
+copy class Heads:
+    """How a row of numbers is split into heads."""
+    count: int64
+    # The query heads that share a head of keys and values.
+    group: int64
+    size: int64
+
+
+# Where a token stands: its row in this batch and its position in the request.
+copy class Place:
+    row: int64
+    position: int64
+
+
+public def forward(
+    weights: Weights,
+    pool: mut Pool,
+    batch: list[Run],
+) -> Array[float32]:
+    """Works out the tokens and stores their keys and values. The result has a
+    row of scores for each run with `is_last`, in order."""
+    view config = weights.config
+    heads = Heads(
+        count=config.heads,
+        group=config.heads // config.kv_heads,
+        size=config.head_size(),
+    )
+    mut x = embed(weights.embedding, batch)
+    for index, layer in enumerate(weights.layers):
+        normed = norm_rows(x, layer.attention_norm, config.norm_eps)
+        attended = attend(layer, index, normed, weights.turns, heads, pool, batch)
+        x = x + attended
+        fed = feed_forward(layer, norm_rows(x, layer.feed_norm, config.norm_eps))
+        x = x + fed
+    ends = last_rows(x, batch)
+    return norm_rows(ends, weights.final_norm, config.norm_eps).matmul(weights.head)
+
+
+def embed(embedding: Array[float32], batch: list[Run]) -> Array[float32]:
+    mut count = 0
+    for run in batch:
+        count += len(run.tokens)
+    mut x = Array[float32].zeros([count, embedding.shape()[1]])
+    mut row = 0
+    for run in batch:
+        for token in run.tokens:
+            x[row, :] = embedding[token, :]
+            row += 1
+    return x
+
+
+def last_rows(x: Array[float32], batch: list[Run]) -> Array[float32]:
+    """The rows whose scores are needed."""
+    mut wanted = 0
+    for run in batch:
+        if run.is_last:
+            wanted += 1
+    mut ends = Array[float32].zeros([wanted, x.shape()[1]])
+    mut end = 0
+    mut place = 0
+    for run in batch:
+        end += len(run.tokens)
+        if run.is_last:
+            ends[place, :] = x[end - 1, :]
+            place += 1
+    return ends
+
+
+def norm_rows(x: Array[float32], scale: Array[float32], eps: float64) -> Array[float32]:
+    """Gives every row the same size, then scales each number."""
+    sizes = (x * x).mean(1) + eps
+    factors = (1.0 / sizes.sqrt()) as Array[float32]
+    return x * factors.reshape([-1, 1]) * scale
+
+
+def feed_forward(layer: Layer, x: Array[float32]) -> Array[float32]:
+    """A gated layer: one product goes through SiLU and scales the other."""
+    gate = x.matmul(layer.gate) as Array[float64]
+    opened = (gate / ((gate * -1.0).exp() + 1.0)) as Array[float32]
+    return (opened * x.matmul(layer.up)).matmul(layer.down)
+
+
+def attend(
+    layer: Layer,
+    index: int64,
+    x: Array[float32],
+    turns: Turns,
+    heads: Heads,
+    pool: mut Pool,
+    batch: list[Run],
+) -> Array[float32]:
+    mut queries = x.matmul(layer.query)
+    mut keys = x.matmul(layer.key)
+    values = x.matmul(layer.value)
+    mut row = 0
+    for run in batch:
+        for i in range(len(run.tokens)):
+            position = run.start + i
+            turn_row(queries, row, position, turns)
+            turn_row(keys, row, position, turns)
+            page = run.pages[position // PAGE_TOKENS]
+            store_row(
+                pool.pages[page],
+                index,
+                position % PAGE_TOKENS,
+                keys,
+                values,
+                row,
+            )
+            row += 1
+    mut mixed = Array[float32].zeros(queries.shape())
+    row = 0
+    for run in batch:
+        for i in range(len(run.tokens)):
+            place = Place(row=row, position=run.start + i)
+            for head in range(heads.count):
+                attend_head(head, place, index, queries, heads, pool, run, mixed)
+            row += 1
+    return mixed.matmul(layer.output)
+
+
+def store_row(
+    page: mut Page,
+    layer: int64,
+    slot: int64,
+    keys: Array[float32],
+    values: Array[float32],
+    row: int64,
+):
+    """Puts the keys and values of one token in its place."""
+    page.keys[layer][slot, :] = keys[row, :]
+    page.values[layer][slot, :] = values[row, :]
+
+
+def turn_row(x: mut Array[float32], row: int64, position: int64, turns: Turns):
+    """Turns every pair of numbers in a row by the angles of a position. Each
+    head has the same angles."""
+    pairs = turns.cosines.shape()[1]
+    columns = x.shape()[1]
+    turn_pairs(x, row, columns // 2, turns.cosines, turns.sines, position, pairs)
+
+
+def turn_pairs(
+    x: mut Array[float32],
+    row: int64,
+    count: int64,
+    cosines: Array[float32],
+    sines: Array[float32],
+    position: int64,
+    pairs: int64,
+):
+    for i in range(count):
+        cosine = cosines[position, i % pairs]
+        sine = sines[position, i % pairs]
+        left = x[row, 2 * i]
+        right = x[row, 2 * i + 1]
+        x[row, 2 * i] = left * cosine - right * sine
+        x[row, 2 * i + 1] = left * sine + right * cosine
+
+
+def attend_head(
+    head: int64,
+    place: Place,
+    layer: int64,
+    queries: Array[float32],
+    heads: Heads,
+    pool: Pool,
+    run: Run,
+    mixed: mut Array[float32],
+):
+    """Mixes the values of all tokens so far, by how well their keys fit the
+    query, for one head of one token."""
+    from_query = head * heads.size
+    from_key = head // heads.group * heads.size
+    count = place.position + 1
+    mut scores = list[float32].with_capacity(count)
+    for start in range(0, count, PAGE_TOKENS):
+        view page = pool.pages[run.pages[start // PAGE_TOKENS]]
+        add_scores(
+            page.keys[layer],
+            from_key,
+            min(PAGE_TOKENS, count - start),
+            queries,
+            place.row,
+            from_query,
+            heads.size,
+            scores,
+        )
+    shares = softmax(scores, 1.0 / heads.size.to_float().sqrt())
+    for start in range(0, count, PAGE_TOKENS):
+        view page = pool.pages[run.pages[start // PAGE_TOKENS]]
+        add_values(
+            page.values[layer],
+            from_key,
+            shares[start:min(start + PAGE_TOKENS, count)],
+            mixed,
+            place.row,
+            from_query,
+            heads.size,
+        )
+
+
+def add_scores(
+    keys: Array[float32],
+    from_key: int64,
+    count: int64,
+    queries: Array[float32],
+    row: int64,
+    from_query: int64,
+    size: int64,
+    scores: mut list[float32],
+):
+    """The products of a query with the keys of one page."""
+    for slot in range(count):
+        mut score: float32 = 0.0
+        for i in range(size):
+            score += queries[row, from_query + i] * keys[slot, from_key + i]
+        scores.append(score)
+
+
+def add_values(
+    values: Array[float32],
+    from_value: int64,
+    shares: list[float32],
+    mixed: mut Array[float32],
+    row: int64,
+    to: int64,
+    size: int64,
+):
+    """Adds the values of one page, each by its share."""
+    for slot in range(len(shares)):
+        share = shares[slot]
+        for i in range(size):
+            mixed[row, to + i] += share * values[slot, from_value + i]
+
+
+def softmax(scores: list[float32], scale: float64) -> list[float32]:
+    """Shares that add up to one."""
+    top = max(scores) as float64
+    mut shares = list[float64].with_capacity(len(scores))
+    mut total = 0.0
+    for score in scores:
+        share = math.exp((score as float64 - top) * scale)
+        shares.append(share)
+        total += share
+    return [(share / total) as float32 for share in shares]

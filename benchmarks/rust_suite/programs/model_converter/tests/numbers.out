@@ -1,0 +1,80 @@
+> convert "edges.safetensors" to "f16.safetensors" type f16
+tensors=1 files=1 bytes=1960 clipped=68 fallback=0
+> check "f16.safetensors"
+f16.safetensors bytes=1960 crc32=c9ad75bf
+ok tensors=1 files=1 sealed=no
+> convert "f16.safetensors" to "f16_back.safetensors" type f32
+tensors=1 files=1 bytes=3816 clipped=0 fallback=0
+> check "f16_back.safetensors"
+f16_back.safetensors bytes=3816 crc32=dd4e0b20
+ok tensors=1 files=1 sealed=no
+> stats "f16.safetensors"
+edges f16 29x32 min=-6.55040e+04 max=6.55040e+04 mean=0.00000e+00 zeros=0.1670 nonfinite=75
+total tensors=1 elements=928 zeros=155
+> convert "edges.safetensors" to "bf16.safetensors" type bf16
+tensors=1 files=1 bytes=1968 clipped=8 fallback=0
+> check "bf16.safetensors"
+bf16.safetensors bytes=1968 crc32=53f71683
+ok tensors=1 files=1 sealed=no
+> convert "bf16.safetensors" to "bf16_back.safetensors" type f32
+tensors=1 files=1 bytes=3816 clipped=0 fallback=0
+> check "bf16_back.safetensors"
+bf16_back.safetensors bytes=3816 crc32=621c20d5
+ok tensors=1 files=1 sealed=no
+> stats "bf16.safetensors"
+edges bf16 29x32 min=-1.72800e+38 max=1.72800e+38 mean=1.28751e-41 zeros=0.0259 nonfinite=15
+total tensors=1 elements=928 zeros=24
+> stats "edges.safetensors"
+edges f32 29x32 min=-3.40282e+38 max=3.40282e+38 mean=1.27632e-41 zeros=0.0237 nonfinite=7
+total tensors=1 elements=928 zeros=22
+> convert "nan_block.safetensors" to "bad.gguf" type q8_0
+error: range: x: has a number that is not finite
+> list "bad.gguf"
+error: io: bad.gguf
+> convert "codes.safetensors" to "whole8.safetensors" type i8
+tensors=1 files=1 bytes=116 clipped=7 fallback=0
+> check "whole8.safetensors"
+whole8.safetensors bytes=116 crc32=331e0f0e
+ok tensors=1 files=1 sealed=no
+> convert "blocks.safetensors" to "q8_0.gguf" type q8_0
+tensors=3 files=1 bytes=3552 clipped=0 fallback=1
+> check "q8_0.gguf"
+q8_0.gguf bytes=3552 crc32=eea7f709
+ok tensors=3 files=1 sealed=no
+> stats "q8_0.gguf" against "blocks.safetensors"
+b.bias f32 32 min=-1.92034e-06 max=1.56655e-06 mean=-1.21817e-07 zeros=0.0000 nonfinite=0 rmse=0.00000e+00 worst=0.00000e+00 snr=exact
+b.weight q8_0 86x32 min=-2.35966e+05 max=2.14503e+05 mean=2.02169e+02 zeros=0.1003 nonfinite=0 rmse=9.37794e+01 worst=9.20207e+02 snr=44.83
+odd.weight f16 2x33 min=-2.64453e+00 max=2.61328e+00 mean=1.35787e-01 zeros=0.0000 nonfinite=0 rmse=2.38452e-04 worst=8.28028e-04 snr=72.71
+total tensors=3 elements=2850 zeros=276 rmse=9.21529e+01 worst=9.20207e+02 snr=44.83
+> convert "q8_0.gguf" to "q8_0.safetensors" type f32
+tensors=3 files=1 bytes=11648 clipped=0 fallback=0
+> check "q8_0.safetensors"
+q8_0.safetensors bytes=11648 crc32=dc8ab15d
+ok tensors=3 files=1 sealed=no
+> convert "blocks.safetensors" to "q4_0.gguf" type q4_0
+tensors=3 files=1 bytes=2176 clipped=0 fallback=1
+> check "q4_0.gguf"
+q4_0.gguf bytes=2176 crc32=6a351626
+ok tensors=3 files=1 sealed=no
+> stats "q4_0.gguf" against "blocks.safetensors"
+b.bias f32 32 min=-1.92034e-06 max=1.56655e-06 mean=-1.21817e-07 zeros=0.0000 nonfinite=0 rmse=0.00000e+00 worst=0.00000e+00 snr=exact
+b.weight q4_0 86x32 min=-2.36032e+05 max=2.14528e+05 mean=1.74382e+02 zeros=0.1239 nonfinite=0 rmse=1.55854e+03 worst=1.44072e+04 snr=20.42
+odd.weight f16 2x33 min=-2.64453e+00 max=2.61328e+00 mean=1.35787e-01 zeros=0.0000 nonfinite=0 rmse=2.38452e-04 worst=8.28028e-04 snr=72.71
+total tensors=3 elements=2850 zeros=341 rmse=1.53151e+03 worst=1.44072e+04 snr=20.42
+> convert "q4_0.gguf" to "q4_0.safetensors" type f32
+tensors=3 files=1 bytes=11648 clipped=0 fallback=0
+> check "q4_0.safetensors"
+q4_0.safetensors bytes=11648 crc32=a37934f7
+ok tensors=3 files=1 sealed=no
+> convert "small.safetensors" to "small.gguf" type q8_0
+tensors=1 files=1 bytes=320 clipped=0 fallback=0
+> check "small.gguf"
+small.gguf bytes=320 crc32=9667eb54
+ok tensors=1 files=1 sealed=no
+> convert "small.safetensors" to "small.gguf" type q4_0
+tensors=1 files=1 bytes=288 clipped=0 fallback=0
+> check "small.gguf"
+small.gguf bytes=288 crc32=42d09f32
+ok tensors=1 files=1 sealed=no
+> convert "large.safetensors" to "large.gguf" type q4_0
+error: range: x: is too large for a float16 scale

@@ -1,0 +1,480 @@
+# Runs a script: one command on each line, SPEC.md section 12. It drives the parts
+# one by one, and the server without a network.
+import bytes
+import fs
+import math
+import arguments
+import binary
+import learn
+import make_model
+import pages
+import pieces
+import safetensors
+import sampler
+import transformer
+import utf8
+import weights
+import wire
+from answer_text import new_text
+from app import Answer
+from app import App
+from app import Output
+from app import Reply
+from app import new_app
+from arguments import LARGEST
+from arguments import quoted
+from config import new_config
+from config import read_config
+from engine import Settings
+from engine import new_engine
+from faults import Fault
+from faults import code
+from minstd import request_rng
+from sampler import Options
+from tokenizer import read_tokenizer
+from transformer import Run
+from wire import Parsed
+
+LAST_SEED = 2147483646
+MOST_TIMES = 1000000
+# How far a step moves the clock, in milliseconds.
+STEP_TIME = 10
+
+
+public class Script:
+    directory: str
+    # The loaded files. Its engine only counts after an `engine` command.
+    app: App | None
+    has_engine: bool
+    clock: int64
+
+    public def run(mut self, text: str):
+        """Runs all lines. A fault ends its command, not the script."""
+        for line in text.split("\n"):
+            if line == "" or line.starts_with("#"):
+                continue
+            match self.command(line):
+                case Result.Ok(lines):
+                    for found in lines:
+                        print(found)
+                case Result.Err(fault):
+                    print(f"error: {code(fault)}")
+
+    def command(mut self, line: str) -> Result[list[str], Fault]:
+        parts = line.split(" ")
+        name = parts[0].clone()
+        words = parts[1:]
+        rest = " ".join(words)
+        match name:
+            case "make-tokenizer":
+                return self.make_tokenizer(words)
+            case "make-model":
+                return self.make_model(words)
+            case "inspect":
+                return self.inspect(words)
+            case "patch":
+                return self.patch(words)
+            case "truncate":
+                return self.truncate(words)
+            case "load":
+                return self.load(words)
+            case "sample":
+                return sample(words)
+            case "http":
+                return read_http(rest)
+            case "engine":
+                return self.start_engine(words)
+            case _:
+                return self.model_command(name, words, rest)
+
+    def model_command(
+        mut self,
+        name: str,
+        words: list[str],
+        rest: str,
+    ) -> Result[list[str], Fault]:
+        """The commands that need a model, and those that need an engine."""
+        match self.app:
+            case App as app:
+                match name:
+                    case "pieces":
+                        return split_text(rest)
+                    case "encode":
+                        return encode(app, rest)
+                    case "decode":
+                        return decode(app, rest)
+                    case "top":
+                        return top(app, words, rest)
+                    case "stream":
+                        return stream(app, words)
+                    case _:
+                        pass
+            case None:
+                pass
+        needs_engine = ["request", "step", "run", "cancel", "state"]
+        if name in needs_engine and self.has_engine:
+            return self.engine_command(name, words, rest)
+        needs_model = ["pieces", "encode", "decode", "top", "stream"]
+        if name in needs_engine or name in needs_model:
+            return Result.Err(Fault.State)
+        return Result.Err(Fault.Usage)
+
+    def path(self, words: list[str], index: int64) -> Result[str, Fault]:
+        """The file that a word names."""
+        requires index >= 0
+        return Result.Ok(f"{self.directory}/{try arguments.word_at(words, index)}")
+
+    # Files.
+
+    def make_tokenizer(self, words: list[str]) -> Result[list[str], Fault]:
+        path = try self.path(words, 0)
+        given = try arguments.read_arguments(words[1:], ["ranks", "seed"])
+        ranks = try given.whole("ranks", 256, 100000)
+        seed = try given.whole("seed", 1, LAST_SEED)
+        made = try learn.write_tokenizer(path, max(256, ranks), seed)
+        return Result.Ok(
+            [
+                f"ranks={made.ranks} bytes={len(made.data)} hash={binary.hash_of(made.data)}"
+            ]
+        )
+
+    def make_model(self, words: list[str]) -> Result[list[str], Fault]:
+        path = try self.path(words, 0)
+        names = ["vocab", "dim", "layers", "heads", "kv_heads", "hidden", "context"]
+        given = try arguments.read_arguments(words[1:], names + ["name", "seed"])
+        mut sizes: list[int64] = []
+        for name in names:
+            sizes.append(try given.whole(name, 0, LARGEST))
+        seed = try given.whole("seed", 1, LAST_SEED)
+        config = try new_config(try given.text("name"), sizes, 10000.0, 0.00001)
+        made = try make_model.write_model(path, config, seed)
+        size = f"tensors={made.tensors} parameters={made.parameters}"
+        return Result.Ok(
+            [f"{size} bytes={len(made.data)} hash={binary.hash_of(made.data)}"]
+        )
+
+    def inspect(self, words: list[str]) -> Result[list[str], Fault]:
+        file = try safetensors.read_file(try self.path(words, 0))
+        config = try read_config(file.metadata)
+        mut lines = [f"{config.name} {config.size_text()}"]
+        for entry in file.entries:
+            shape = "x".join([size.to_string() for size in entry.shape])
+            lines.append(f"{entry.name} {shape} {entry.start} {entry.end}")
+        return Result.Ok(lines)
+
+    def patch(self, words: list[str]) -> Result[list[str], Fault]:
+        path = try self.path(words, 0)
+        place = try arguments.whole_number(try arguments.word_at(words, 1), 0, LARGEST)
+        match bytes.hex_decode(try arguments.word_at(words, 2)):
+            case Result.Ok(found):
+                mut data = try read_bytes(path)
+                if place + len(found) > len(data):
+                    return Result.Err(Fault.Usage)
+                for i, byte in enumerate(found):
+                    data[place + i] = byte
+                try write_bytes(path, data)
+                return Result.Ok(["patched"])
+            case Result.Err(_):
+                return Result.Err(Fault.Usage)
+
+    def truncate(self, words: list[str]) -> Result[list[str], Fault]:
+        path = try self.path(words, 0)
+        size = try arguments.whole_number(try arguments.word_at(words, 1), 0, LARGEST)
+        data = try read_bytes(path)
+        if size >= len(data):
+            return Result.Err(Fault.Usage)
+        try write_bytes(path, data[:size])
+        return Result.Ok(["truncated"])
+
+    def load(mut self, words: list[str]) -> Result[list[str], Fault]:
+        model = try weights.load_weights(try self.path(words, 0))
+        vocabulary = try read_tokenizer(try self.path(words, 1))
+        name = model.config.name.clone()
+        # The smallest engine that can run, until the script starts another.
+        settings = Settings(
+            pages=pages.pages_for(max(0, model.config.context)),
+            batch=1,
+            tokens=1,
+            waiting=1,
+            user_waiting=1,
+        )
+        self.app = new_app(try new_engine(model, vocabulary, settings), 0)
+        self.has_engine = false
+        return Result.Ok([f"loaded {name}"])
+
+    # The server.
+
+    def start_engine(mut self, words: list[str]) -> Result[list[str], Fault]:
+        names = ["pages", "batch", "tokens", "waiting", "user_waiting"]
+        given = try arguments.read_arguments(words, names)
+        settings = Settings(
+            pages=try given.whole("pages", 0, LARGEST),
+            batch=try given.whole("batch", 0, LARGEST),
+            tokens=try given.whole("tokens", 0, LARGEST),
+            waiting=try given.whole("waiting", 0, LARGEST),
+            user_waiting=try given.whole("user_waiting", 0, LARGEST),
+        )
+        match mut self.app:
+            case App as app:
+                try app.restart(settings)
+            case None:
+                return Result.Err(Fault.State)
+        self.has_engine = true
+        self.clock = 0
+        return Result.Ok(["engine"])
+
+    def engine_command(
+        mut self,
+        name: str,
+        words: list[str],
+        rest: str,
+    ) -> Result[list[str], Fault]:
+        match mut self.app:
+            case App as app:
+                match name:
+                    case "request":
+                        return request(app, words, rest, self.clock)
+                    case "cancel":
+                        return cancel(app, words)
+                    case "state":
+                        return Result.Ok(state(app))
+                    case _:
+                        pass
+                mut times = 1
+                if name == "run":
+                    times = MOST_TIMES
+                elif not words.is_empty():
+                    times = try arguments.whole_number(words[0], 1, MOST_TIMES)
+                mut lines: list[str] = []
+                mut steps = 0
+                while steps < times and app.engine.has_work():
+                    self.clock += STEP_TIME
+                    lines.extend(step(app, self.clock))
+                    steps += 1
+                if name == "run":
+                    lines.append(f"steps={steps}")
+                return Result.Ok(lines)
+            case None:
+                return Result.Err(Fault.State)
+
+
+public def new_script(directory: str) -> Script:
+    return Script(directory=directory.clone(), app=None, has_engine=false, clock=0)
+
+
+def read_bytes(path: str) -> Result[list[uint8], Fault]:
+    match own fs.read_bytes(path):
+        case Result.Ok(data):
+            return Result.Ok(data)
+        case Result.Err(_):
+            return Result.Err(Fault.Io)
+
+
+def write_bytes(path: str, data: list[uint8]) -> Result[None, Fault]:
+    match fs.write_bytes(path, data):
+        case Result.Ok(_):
+            return Result.Ok(None)
+        case Result.Err(_):
+            return Result.Err(Fault.Io)
+
+
+# Text and tokens.
+
+
+def split_text(rest: str) -> Result[list[str], Fault]:
+    text = try arguments.read_text(rest)
+    found = pieces.pieces_of(text.to_bytes())
+    return Result.Ok([" ".join([quoted(utf8.decode(piece)) for piece in found])])
+
+
+def encode(app: App, rest: str) -> Result[list[str], Fault]:
+    text = try arguments.read_text(rest)
+    return Result.Ok([numbers_text(app.engine.tokenizer.encode(text), "")])
+
+
+def decode(app: App, rest: str) -> Result[list[str], Fault]:
+    view tokenizer = app.engine.tokenizer
+    tokens = try arguments.read_places(rest, tokenizer.size())
+    return Result.Ok([quoted(utf8.decode(tokenizer.bytes_of_all(tokens)))])
+
+
+def numbers_text(numbers: list[int64], empty: str) -> str:
+    """Numbers with commas between them, or `empty` if there are none."""
+    if numbers.is_empty():
+        return empty.clone()
+    return ",".join([number.to_string() for number in numbers])
+
+
+def stream(app: App, words: list[str]) -> Result[list[str], Fault]:
+    """Shows what each token of an answer lets out."""
+    view tokenizer = app.engine.tokenizer
+    stops = try arguments.read_texts(try arguments.word_at(words, 0))
+    if "" in stops:
+        return Result.Err(Fault.Usage)
+    tokens = try arguments.read_places(
+        try arguments.word_at(words, 1),
+        tokenizer.size(),
+    )
+    mut text = new_text(stops)
+    mut found: list[str] = []
+    for token in tokens:
+        sent = text.add(tokenizer.bytes_of(max(0, token)))
+        if sent != "":
+            found.append(quoted(sent))
+        if text.stopped:
+            found.append("stop")
+            return Result.Ok([" ".join(found)])
+    rest = text.finish()
+    if rest != "":
+        found.append(quoted(rest))
+    found.append("length")
+    return Result.Ok([" ".join(found)])
+
+
+# The model.
+
+
+def top(app: App, words: list[str], rest: str) -> Result[list[str], Fault]:
+    """The best next tokens after a prompt."""
+    view engine = app.engine
+    count = try arguments.whole_number(try arguments.word_at(words, 0), 1, MOST_TIMES)
+    match own rest.split_once(" "):
+        case (str, str) as halves:
+            _, text = halves
+            prompt = [engine.tokenizer.begin()] + engine.tokenizer.encode(
+                try arguments.read_text(text)
+            )
+            if len(prompt) > engine.weights.config.context:
+                return Result.Err(Fault.Usage)
+            page_count = max(1, pages.pages_for(len(prompt)))
+            mut pool = pages.new_pool(engine.weights.config, page_count)
+            mut held: list[int64] = []
+            for id in range(page_count):
+                held.append(id)
+            batch = [Run(pages=held, start=0, tokens=prompt, is_last=true)]
+            scores = sampler.rounded(
+                transformer.forward(engine.weights, pool, batch),
+                0,
+            )
+            order = sampler.ranking(scores)
+            mut lines: list[str] = []
+            for token in order[:min(count, len(order))]:
+                shown = quoted(utf8.decode(engine.tokenizer.bytes_of(max(0, token))))
+                lines.append(
+                    f"{token} {math.floor(scores[token] * 10.0 + 0.5)} {shown}"
+                )
+            return Result.Ok(lines)
+        case None:
+            return Result.Err(Fault.Usage)
+
+
+def sample(words: list[str]) -> Result[list[str], Fault]:
+    """Chooses many tokens from the same scores."""
+    scores = try arguments.read_numbers(try arguments.word_at(words, 0))
+    names = ["temperature", "top_k", "top_p", "penalty", "seed", "count", "seen"]
+    given = try arguments.read_arguments(words[1:], names)
+    options = Options(
+        temperature=try given.real("temperature"),
+        top_k=try given.whole("top_k", 0, 1000000),
+        top_p=try given.real("top_p"),
+        penalty=try given.real("penalty"),
+    )
+    if scores.is_empty() or not is_valid(options):
+        return Result.Err(Fault.Usage)
+    seen = try arguments.read_places(try given.text("seen"), len(scores))
+    seed = try given.whole("seed", 0, LARGEST)
+    mut rng = request_rng(max(0, seed))
+    rounded = [sampler.round_score(score) for score in scores]
+    mut found: list[int64] = []
+    for _ in range(try given.whole("count", 1, MOST_TIMES)):
+        found.append(sampler.choose(rounded.copy(), options, seen, rng))
+    return Result.Ok([numbers_text(found, "")])
+
+
+def is_valid(options: Options) -> bool:
+    """Whether the numbers are in the ranges that requests have too."""
+    if options.temperature < 0.0 or options.temperature > 2.0:
+        return false
+    if options.top_p <= 0.0 or options.top_p > 1.0:
+        return false
+    return options.penalty >= 0.01 and options.penalty <= 2.0
+
+
+# Requests.
+
+
+def read_http(rest: str) -> Result[list[str], Fault]:
+    """Reads a request as the server would, and says what it found."""
+    text = try arguments.read_text(rest)
+    match wire.parse_request(text.to_bytes()):
+        case Parsed.Incomplete:
+            return Result.Ok(["incomplete"])
+        case Parsed.Refused(problem):
+            return Result.Ok([f"error {problem.status} {problem.code}"])
+        case Parsed.Complete(request):
+            body = quoted(utf8.decode(request.body))
+            return Result.Ok([f"{request.method} {request.target} {body}"])
+
+
+def request(
+    app: mut App,
+    words: list[str],
+    rest: str,
+    clock: int64,
+) -> Result[list[str], Fault]:
+    method = try arguments.word_at(words, 0)
+    target = try arguments.word_at(words, 1)
+    # The rest of the line after both words is the body, spaces and all.
+    body = rest[min(rest.len(), method.len() + target.len() + 2):]
+    number = app.next_number()
+    match app.handle(number, method, target, body.to_bytes(), clock):
+        case Reply.Now(answer):
+            return Result.Ok([answer_line(number, answer)])
+        case Reply.Later(_):
+            return Result.Ok([f"#{number} queued"])
+
+
+def step(app: mut App, clock: int64) -> list[str]:
+    """Runs one step and returns what it sends."""
+    mut lines: list[str] = []
+    for delivery in app.step(clock):
+        match delivery.output:
+            case Output.Events(texts, _):
+                for text in texts:
+                    lines.append(f"#{delivery.number} {without_line_ends(text)}")
+            case Output.Whole(answer):
+                lines.append(answer_line(delivery.number, answer))
+    return lines
+
+
+def answer_line(number: int64, answer: Answer) -> str:
+    return f"#{number} {answer.status} {without_line_ends(answer.body)}"
+
+
+def without_line_ends(text: str) -> str:
+    """Printing adds the last line end again."""
+    mut end = text.len()
+    while end > 0 and text[end - 1:end] == "\n":
+        invariant end >= 0
+        decreases end
+        end -= 1
+    return text[:end]
+
+
+def cancel(app: mut App, words: list[str]) -> Result[list[str], Fault]:
+    number = try arguments.whole_number(try arguments.word_at(words, 0), 0, LARGEST)
+    if not app.cancel(number):
+        return Result.Err(Fault.Request)
+    return Result.Ok(["cancelled"])
+
+
+def state(app: App) -> list[str]:
+    """The batch, the line, the pages and what each user got."""
+    load = app.engine.load()
+    running = numbers_text(app.engine.running_numbers(), "-")
+    waiting = numbers_text(app.engine.waiting_numbers(), "-")
+    held = f"used={load.used} cached={load.cached} free={load.free}"
+    mut lines = [f"running={running} waiting={waiting} {held}"]
+    for user, count in app.engine.work_counts():
+        lines.append(f"user {quoted(user)} {count}")
+    return lines

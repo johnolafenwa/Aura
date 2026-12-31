@@ -1,0 +1,98 @@
+ok
+inserted=4
+3 score=0.000 name="here"
+2 score=1.414 name="root two"
+1 score=5.000 name="five"
+4 score=5.000 name="five too"
+3 score=0.000 name="here"
+2 score=1.414 name="root two"
+1 score=5.000 name="five"
+2 score=0.141
+2 score=0.001
+ok
+inserted=4
+2 score=3.000000 name="two"
+1 score=1.500000 name="one"
+3 score=0.000000 name="side"
+4 score=-1.500000 name="back"
+2 score=0.002000
+1 score=0.001000
+3 score=0.000000
+4 score=-0.001000
+2 score=4.002000
+ok
+inserted=5
+error: zero vector
+error: zero vector
+1 vector=[1.000000, 0.000000]
+3 vector=[-1.000000, 0.000000]
+4 vector=[0.600000, 0.800000]
+5 vector=[0.711111, 0.711111]
+1 score=1.000000
+5 score=0.711111
+4 score=0.600000
+2 score=0.000000
+3 score=-1.000000
+4 score=1.000000
+query 0
+3 score=0.000 name="here"
+2 score=1.414 name="root two"
+query 1
+2 score=0.000 name="root two"
+3 score=1.414 name="here"
+query 2
+1 score=0.000 name="five"
+2 score=3.605 name="root two"
+error: no such point
+error: no such point
+query 0
+no results
+query 1
+no results
+no results
+ok
+inserted=8
+1 score=1.000
+2 score=1.000
+3 score=1.000
+ok
+ok
+ok
+1 score=1.000
+2 score=1.000
+3 score=1.000
+1 score=1.000
+2 score=1.000
+3 score=1.000
+1 score=1.000
+2 score=1.000
+3 score=1.000
+inserted=0 updated=1
+1 score=1.000
+2 score=1.000
+3 score=1.000
+1 score=1.000
+2 score=1.000
+3 score=1.000
+ok
+inserted=5
+ok
+collection=rough dim=1 metric=l2 points=5 dead=0
+quantized scale=1000000
+4 score=0.001
+1 score=0.004
+4 score=0.001
+2 score=0.003
+1 score=0.004
+ok
+deleted=1
+ok
+collection=rough dim=1 metric=l2 points=4 dead=1
+quantized scale=4
+inserted=2
+collection=rough dim=1 metric=l2 points=6 dead=1
+quantized scale=4
+1 score=999.996
+1 score=499.996
+1 score=499.996
+7 score=0.000

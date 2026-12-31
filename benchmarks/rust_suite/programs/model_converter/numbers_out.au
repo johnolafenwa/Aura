@@ -1,0 +1,49 @@
+# Little-endian integers for the files that this program writes.
+
+
+public def append_number(data: mut list[uint8], value: uint64, width: int64):
+    """The low `width` bytes of `value`, the lowest first."""
+    requires 1 <= width and width <= 8
+    ensures len(data) == len(old(data)) + width
+    mut rest = value
+    start = len(data)
+    for i in range(width):
+        invariant len(data) == start + i
+        data.append((rest & 0xFF) as uint8)
+        rest = rest >> 8
+
+
+public def append_count(data: mut list[uint8], value: int64):
+    """An unsigned 64-bit count."""
+    requires value >= 0
+    ensures len(data) == len(old(data)) + 8
+    append_number(data, value as uint64, 8)
+
+
+public def append_code(data: mut list[uint8], value: int64):
+    """An unsigned 32-bit number."""
+    requires 0 <= value and value <= 4294967295
+    ensures len(data) == len(old(data)) + 4
+    append_number(data, value as uint64, 4)
+
+
+public def append_text(data: mut list[uint8], text: str):
+    """The length of a text in bytes and then its bytes."""
+    bytes = text.to_bytes()
+    append_count(data, len(bytes))
+    data.extend(bytes)
+
+
+public def padding(size: int64, alignment: int64) -> int64:
+    """The bytes that bring `size` to a multiple of `alignment`."""
+    requires 1 <= alignment
+    ensures 0 <= result and result < alignment
+    rest = size % alignment
+    if rest == 0:
+        return 0
+    return alignment - rest
+
+
+public def append_zeros(data: mut list[uint8], count: int64):
+    for _ in range(count):
+        data.append(0)

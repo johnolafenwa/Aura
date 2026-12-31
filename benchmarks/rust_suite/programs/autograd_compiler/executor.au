@@ -1,0 +1,194 @@
+# Runs a graph in the memory that its plan lays out, SPEC.md section 10.
+import elementwise
+import lookup
+import matrix
+import movement
+import planner
+from convolution import Convolution
+from convolution import Part
+from graph import Graph
+from graph import Op
+from planner import Plan
+
+
+public class Machine:
+    """The memory of a graph. The inputs come first and keep their values."""
+    plan: Plan
+    memory: list[float32]
+    # Where the scratch memory of fused nodes starts.
+    scratch: int64
+
+    public def values(self, id: int64) -> list[float32]:
+        """The values of a node. Only those of inputs and outputs are still
+        there after a run."""
+        start = self.plan.starts[id]
+        return self.memory[start:start + self.plan.counts[id]]
+
+    public def scalar(self, id: int64) -> float32:
+        """The value of a node with one element."""
+        return self.memory[self.plan.starts[id]]
+
+    public def write(mut self, id: int64, values: list[float32]):
+        """Replaces the values of an input."""
+        start = self.plan.starts[id]
+        for i in range(len(values)):
+            self.memory[start + i] = values[i]
+
+    public def element(self, id: int64, at: int64) -> float32:
+        return self.memory[self.plan.starts[id] + at]
+
+    public def set_element(mut self, id: int64, at: int64, value: float32):
+        self.memory[self.plan.starts[id] + at] = value
+
+    public def descend(mut self, id: int64, gradient: list[float32], rate: float32):
+        """Subtracts the rate times the gradient from an input."""
+        start = self.plan.starts[id]
+        for i in range(len(gradient)):
+            self.memory[start + i] -= rate * gradient[i]
+
+    public def run(mut self, graph: Graph) -> Result[None, str]:
+        """Computes every node. An error names a position outside a table."""
+        for id in range(len(graph.nodes)):
+            _ = try self.compute(graph, id)
+        return Result.Ok(None)
+
+    def compute(mut self, graph: Graph, id: int64) -> Result[None, str]:
+        view node = graph.nodes[id]
+        to = self.plan.starts[id]
+        count = self.plan.counts[id]
+        starts = [self.plan.starts[input] for input in node.inputs]
+        match node.op:
+            case Op.Input(_) | Op.Reshape:
+                pass
+            case Op.Const(value):
+                elementwise.fill(self.memory, to, count, value)
+            case Op.Index:
+                for i in range(count):
+                    self.memory[to + i] = i.to_float() as float32
+            case Op.One(operation):
+                elementwise.unary(self.memory, operation, starts[0], to, count)
+            case Op.Two(operation):
+                a = starts[0]
+                b = starts[1]
+                elementwise.binary(self.memory, operation, a, b, to, count)
+            case Op.Fused(steps):
+                scratch = self.scratch
+                elementwise.fused(self.memory, steps, starts, to, count, scratch)
+            case Op.Sum(axes):
+                view shape = graph.nodes[node.inputs[0]].shape
+                movement.sum_over(self.memory, starts[0], shape, axes, to, count)
+            case Op.MaxOver(axes):
+                view shape = graph.nodes[node.inputs[0]].shape
+                movement.max_over(self.memory, starts[0], shape, axes, to, count)
+            case Op.Permute(order):
+                view shape = graph.nodes[node.inputs[0]].shape
+                movement.permute(self.memory, starts[0], shape, order, to)
+            case Op.Broadcast(keep):
+                movement.broadcast(self.memory, starts[0], keep, node.shape, to)
+            case Op.Pick(axis, at):
+                view shape = graph.nodes[node.inputs[0]].shape
+                movement.pick(self.memory, starts[0], shape, axis, at, to)
+            case Op.Place(axis, at):
+                movement.place(self.memory, starts[0], node.shape, axis, at, to)
+            case Op.MatMul(left_flipped, right_flipped):
+                view left = graph.nodes[node.inputs[0]].shape
+                matrix.matmul(
+                    self.memory,
+                    starts[0],
+                    starts[1],
+                    left,
+                    node.shape,
+                    left_flipped,
+                    right_flipped,
+                    to,
+                )
+            case Op.Gather:
+                rows = graph.nodes[node.inputs[0]].shape[0]
+                width = self.plan.counts[node.inputs[0]] // rows
+                positions = self.plan.counts[node.inputs[1]]
+                return lookup.gather(
+                    self.memory,
+                    starts[0],
+                    rows,
+                    width,
+                    starts[1],
+                    positions,
+                    to,
+                )
+            case Op.Scatter:
+                rows = node.shape[0]
+                positions = self.plan.counts[node.inputs[0]]
+                return lookup.scatter(
+                    self.memory,
+                    starts[0],
+                    positions,
+                    starts[1],
+                    rows,
+                    count // rows,
+                    to,
+                )
+            case Op.Softmax:
+                width = max(node.shape[-1], 1)
+                lookup.softmax(self.memory, starts[0], to, count, width, false)
+            case Op.LogSoftmax:
+                width = max(node.shape[-1], 1)
+                lookup.softmax(self.memory, starts[0], to, count, width, true)
+            case Op.Conv(stride, pad):
+                images = node.inputs[0]
+                filters = node.inputs[1]
+                self.convolve(graph, Part.Result, images, filters, id, stride, pad)
+            case Op.ConvImages(stride, pad):
+                result = node.inputs[0]
+                filters = node.inputs[1]
+                self.convolve(graph, Part.Images, id, filters, result, stride, pad)
+            case Op.ConvFilters(stride, pad):
+                images = node.inputs[0]
+                result = node.inputs[1]
+                self.convolve(graph, Part.Filters, images, id, result, stride, pad)
+        return Result.Ok(None)
+
+    def convolve(
+        mut self,
+        graph: Graph,
+        part: Part,
+        images: int64,
+        filters: int64,
+        result: int64,
+        stride: int64,
+        pad: int64,
+    ):
+        """Computes one of the three nodes from the others."""
+        convolution = Convolution(
+            images=self.plan.starts[images],
+            filters=self.plan.starts[filters],
+            result=self.plan.starts[result],
+            image_sizes=graph.shape(images),
+            filter_sizes=graph.shape(filters),
+            result_sizes=graph.shape(result),
+            stride=stride,
+            pad=pad,
+        )
+        convolution.run(self.memory, part)
+
+
+public def new_machine(graph: Graph) -> Machine:
+    """Memory for a graph, whose inputs are all zeros."""
+    plan = planner.plan(graph)
+    mut scratch = 0
+    for node in graph.nodes:
+        match node.op:
+            case Op.Fused(steps):
+                scratch = max(scratch, elementwise.scratch_size(steps))
+            case _:
+                pass
+    zero: float32 = 0.0
+    memory = [zero] * (plan.arena + scratch)
+    return Machine(scratch=plan.arena, plan=plan, memory=memory)
+
+
+public def moved(old: Machine, graph: Graph) -> Machine:
+    """Memory for a changed graph with the inputs of the old one."""
+    mut machine = new_machine(graph)
+    for id in range(len(graph.input_names())):
+        machine.write(id, old.values(id))
+    return machine

@@ -1,0 +1,177 @@
+# The range, mean and share of zeros of tensors, and their error against the
+# same tensors of another model, SPEC.md section 12.
+import listing
+import math
+from decode import Run
+from faults import Code
+from faults import Fault
+from faults import fault
+from floats import F32_INFINITY
+from floats import is_finite
+from floats import to_float
+from kinds import kind_name
+from kinds import shape_text
+from model import Model
+from patterns import Pattern
+
+# The numbers that are read at a time.
+public STEP: int64 = 65536
+
+
+class Summary:
+    """What is known about the numbers so far. The sums go in order."""
+    count: int64
+    zeros: int64
+    nonfinite: int64
+    smallest: float32
+    largest: float32
+    sum: float64
+
+    def add(mut self, bits: list[int64]):
+        for value in bits:
+            self.count += 1
+            if not is_finite(value):
+                self.nonfinite += 1
+                continue
+            number = to_float(value)
+            if number == 0.0:
+                self.zeros += 1
+            self.smallest = min(self.smallest, number)
+            self.largest = max(self.largest, number)
+            self.sum += number as float64
+
+    def finite(self) -> int64:
+        return self.count - self.nonfinite
+
+    def zero_share(self) -> str:
+        """The share of all numbers that are zero."""
+        if self.count == 0:
+            return "0.0000"
+        return f"{self.zeros.to_float() / self.count.to_float():.4f}"
+
+    def range_text(self) -> str:
+        if self.finite() == 0:
+            return "min=- max=- mean=-"
+        low = shown(self.smallest as float64)
+        high = shown(self.largest as float64)
+        mean = shown(self.sum / self.finite().to_float())
+        return f"min={low} max={high} mean={mean}"
+
+
+class Errors:
+    """How far numbers are from those of the reference. Pairs with a number
+    that is not finite are left out."""
+    pairs: int64
+    squares: float64
+    # The sum of the squares of the reference.
+    signal: float64
+    worst: float64
+
+    def add(mut self, bits: list[int64], reference: list[int64]):
+        """Compares two lists of one length."""
+        for i in range(len(bits)):
+            if not is_finite(bits[i]) or not is_finite(reference[i]):
+                continue
+            wanted = to_float(reference[i]) as float64
+            difference = to_float(bits[i]) as float64 - wanted
+            self.pairs += 1
+            self.squares += difference * difference
+            self.signal += wanted * wanted
+            self.worst = max(self.worst, abs(difference))
+
+    def add_all(mut self, other: Errors):
+        self.pairs += other.pairs
+        self.squares += other.squares
+        self.signal += other.signal
+        self.worst = max(self.worst, other.worst)
+
+    def text(self) -> str:
+        if self.pairs == 0:
+            return "rmse=- worst=- snr=-"
+        root = math.sqrt(self.squares / self.pairs.to_float())
+        mut ratio = "exact"
+        if self.squares > 0.0:
+            ratio = "-"
+            if self.signal > 0.0:
+                ratio = f"{10.0 * math.log10(self.signal / self.squares):.2f}"
+        return f"rmse={shown(root)} worst={shown(self.worst)} snr={ratio}"
+
+
+public def shown(value: float64) -> str:
+    """Six digits and an exponent. Zero has no sign."""
+    if value == 0.0:
+        return "0.00000e+00"
+    return f"{value:.5e}"
+
+
+def new_summary() -> Summary:
+    return Summary(
+        count=0,
+        zeros=0,
+        nonfinite=0,
+        smallest=to_float(F32_INFINITY),
+        largest=-to_float(F32_INFINITY),
+        sum=0.0,
+    )
+
+
+def new_errors() -> Errors:
+    return Errors(pairs=0, squares=0.0, signal=0.0, worst=0.0)
+
+
+public def describe_tensors(
+    input: Model,
+    filter: list[Pattern],
+    reference: Model | None,
+) -> Result[str, Fault]:
+    """A line for each tensor and one for all."""
+    mut lines: list[str] = []
+    mut elements = 0
+    mut zeros = 0
+    mut errors = new_errors()
+    places = listing.chosen_tensors(input, filter)
+    for at in places:
+        try input.check_scales(at)
+        view tensor = input.tensors[at]
+        mut other = -1
+        if reference is not None:
+            other = try partner(input, at, reference)
+        mut summary = new_summary()
+        mut wrong = new_errors()
+        count = tensor.elements()
+        for start in range(0, count, STEP):
+            run = Run(tensor=at, first=start, step=1, count=min(STEP, count - start))
+            mut bits: list[int64] = []
+            input.read_run(run, bits)
+            summary.add(bits)
+            if reference is not None:
+                same = Run(tensor=other, first=start, step=1, count=run.count)
+                mut wanted: list[int64] = []
+                reference.read_run(same, wanted)
+                wrong.add(bits, wanted)
+        elements += count
+        zeros += summary.zeros
+        errors.add_all(wrong)
+        kind = kind_name(tensor.kind)
+        shape = shape_text(tensor.shape)
+        share = f"zeros={summary.zero_share()} nonfinite={summary.nonfinite}"
+        mut line = f"{tensor.name} {kind} {shape} {summary.range_text()} {share}"
+        if reference is not None:
+            line += " " + wrong.text()
+        lines.append(line + "\n")
+    mut last = f"total tensors={len(places)} elements={elements} zeros={zeros}"
+    if reference is not None:
+        last += " " + errors.text()
+    lines.append(last + "\n")
+    return Result.Ok("".join(lines))
+
+
+def partner(input: Model, at: int64, reference: Model) -> Result[int64, Fault]:
+    """The tensor of the reference with the same name and shape."""
+    view tensor = input.tensors[at]
+    found = reference.find(tensor.name)
+    if found is None or reference.tensors[found].shape != tensor.shape:
+        reason = f"no tensor {tensor.name} of this shape"
+        return Result.Err(fault(Code.Plan, f"{reference.name}: {reason}"))
+    try reference.check_scales(found)
+    return Result.Ok(found)

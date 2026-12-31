@@ -1,0 +1,141 @@
+# A checked program. Names have become numbers: of a dimension, of a value of
+# a function (its slot), of a loop or of a function.
+from elements import Binary
+from elements import Unary
+from faults import Place
+from syntax import Function
+from syntax import Operator
+
+
+public class Dimensions:
+    """The dimensions of a program. A type is a list of positions here."""
+    public names: list[str]
+    public sizes: list[int64]
+
+    public def sizes_of(self, dims: list[int64]) -> list[int64]:
+        return [self.sizes[dim] for dim in dims]
+
+    public def text(self, dims: list[int64]) -> str:
+        """`[a, b]`."""
+        inner = ", ".join([self.names[dim].clone() for dim in dims])
+        return f"[{inner}]"
+
+
+public enum Count:
+    """A whole expression. Its value may depend on loops."""
+    Fixed(value: int64)
+    Loop(slot: int64)
+    Operation(operation: indirect CountOperation)
+
+
+public class CountOperation:
+    public operator: Operator
+    public left: Count
+    public right: Count
+    public place: Place
+
+
+public enum Builtin:
+    Map(operation: Unary)
+    Sigmoid
+    Silu
+    Square
+    Pairwise(operation: Binary)
+    Less
+    Sum
+    Mean
+    MaxOver
+    Softmax
+    LogSoftmax
+    Permute
+    Reshape
+    Rename
+    Expand
+    Index
+    OneHot
+    Gather
+    Conv
+
+
+public class Typed:
+    """An expression and its type."""
+    public meaning: Meaning
+    public dims: list[int64]
+
+
+public enum Meaning:
+    Number(value: float32)
+    Loop(slot: int64)
+    Local(slot: int64)
+    Product(sides: indirect TypedPair)
+    Select(selection: indirect TypedSelection)
+    Call(call: indirect BuiltinCall)
+    Invoke(function: int64, arguments: list[Typed])
+
+
+public class TypedPair:
+    public left: Typed
+    public right: Typed
+
+
+public class TypedSelection:
+    public operand: Typed
+    public axis: int64
+    public position: Count
+    public place: Place
+
+
+public class BuiltinCall:
+    public function: Builtin
+    public arguments: list[Typed]
+    # The axes of the first argument that the call names.
+    public axes: list[int64]
+    public stride: int64
+    public pad: int64
+
+
+public enum Action:
+    Store(slot: int64, value: Typed)
+    Repeat(loop: indirect Repetition)
+
+
+public class Repetition:
+    public slot: int64
+    public low: Count
+    public high: Count
+    public body: list[Action]
+    public place: Place
+
+
+public class Binding:
+    """A name of a function's value and its type."""
+    public name: str
+    public dims: list[int64]
+
+
+public class TypedFunction:
+    public name: str
+    # The parameters take the first slots.
+    public parameters: list[Binding]
+    # The names that `let` and `var` define, in order.
+    public locals: list[Binding]
+    public slots: int64
+    public loops: int64
+    public body: list[Action]
+    public result: Typed
+
+
+public class Program:
+    public dimensions: Dimensions
+    public constants: int64
+    public functions: list[TypedFunction]
+    # The same functions as they were parsed, to print them.
+    public sources: list[Function]
+
+    public def find(self, name: str) -> int64 | None:
+        """The number of a function."""
+        ensures result is None or (0 <= result and result < len(self.functions))
+        for i in range(len(self.functions)):
+            if self.functions[i].name == name:
+                return i
+        return None

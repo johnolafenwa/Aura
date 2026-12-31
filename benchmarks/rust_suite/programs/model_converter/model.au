@@ -1,0 +1,91 @@
+# An opened model: its files, its tensors and its metadata, whatever the
+# format it came from.
+from decode import Run
+from faults import Fault
+from faults import corrupt
+from kinds import Kind
+from kinds import element_count
+from mapped import Mapped
+from values import Entry
+
+
+public enum Format:
+    Safetensors
+    Gguf
+
+
+public class Tensor:
+    """Where the numbers of a tensor are. `shape` has the slowest dimension
+    first, in both formats."""
+    public name: str
+    public kind: Kind
+    public shape: list[int64]
+    # The place of the file in the model's list, and the bytes in that file.
+    public file: int64
+    public start: int64
+    public size: int64
+
+    public def elements(self) -> int64:
+        """The number of numbers. Readers accept no shape without one."""
+        ensures 0 <= result and result <= 1000000000000
+        count = element_count(self.shape)
+        if count is None:
+            return 0
+        return count
+
+
+public class Model:
+    """The name is that of the file or index that was opened."""
+    public name: str
+    public format: Format
+    public files: list[Mapped]
+    public tensors: list[Tensor]
+    public entries: list[Entry]
+
+    public def find(self, name: str) -> int64 | None:
+        ensures result is None or (0 <= result and result < len(self.tensors))
+        for i in range(len(self.tensors)):
+            if self.tensors[i].name == name:
+                return i
+        return None
+
+    public def read_run(self, run: Run, out: mut list[int64]):
+        """Adds the numbers of a run to `out` as the bits of float32 values."""
+        view tensor = self.tensors[run.tensor]
+        self.files[tensor.file].read_run(
+            tensor.start,
+            tensor.size,
+            tensor.kind,
+            run,
+            out,
+        )
+
+    public def check_scales(self, place: int64) -> Result[None, Fault]:
+        """Refuses a tensor in blocks with a scale that is no finite number."""
+        view tensor = self.tensors[place]
+        view file = self.files[tensor.file]
+        if file.has_bad_scale(tensor.start, tensor.size, tensor.kind):
+            return Result.Err(corrupt(file.name, f"bad scale in {tensor.name}"))
+        return Result.Ok(None)
+
+    public def places(self) -> dict[str, int64]:
+        """The place of each tensor by its name."""
+        mut found: dict[str, int64] = {}
+        for i in range(len(self.tensors)):
+            found[self.tensors[i].name.clone()] = i
+        return found
+
+
+public def format_name(format: Format) -> str:
+    return match format:
+        case Format.Safetensors: "safetensors"
+        case Format.Gguf: "gguf"
+
+
+public def format_of(name: str) -> Format | None:
+    """What the ending of a file's name says."""
+    if name.ends_with(".safetensors"):
+        return Format.Safetensors
+    if name.ends_with(".gguf"):
+        return Format.Gguf
+    return None

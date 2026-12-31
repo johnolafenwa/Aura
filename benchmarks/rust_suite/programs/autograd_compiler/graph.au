@@ -1,0 +1,180 @@
+# The graph form of a function, SPEC.md section 5.
+import shapes
+from elements import Binary
+from elements import Unary
+
+
+public enum Operand:
+    """What a step of a fused node reads."""
+    # An input of the node.
+    Input(number: int64)
+    # The result of an earlier step.
+    Step(number: int64)
+    Value(value: float32)
+
+
+public enum Step:
+    """One operation of a fused node."""
+    One(operation: Unary, operand: Operand)
+    Two(operation: Binary, left: Operand, right: Operand)
+
+
+public enum Op:
+    Input(name: str)
+    Const(value: float32)
+    Index
+    One(operation: Unary)
+    Two(operation: Binary)
+    Sum(axes: list[int64])
+    MaxOver(axes: list[int64])
+    Permute(order: list[int64])
+    Reshape
+    Broadcast(keep: list[int64])
+    Pick(axis: int64, at: int64)
+    Place(axis: int64, at: int64)
+    MatMul(left_flipped: bool, right_flipped: bool)
+    Gather
+    Scatter
+    Softmax
+    LogSoftmax
+    Conv(stride: int64, pad: int64)
+    ConvImages(stride: int64, pad: int64)
+    ConvFilters(stride: int64, pad: int64)
+    Fused(steps: list[Step])
+
+
+public class Node:
+    public op: Op
+    # The numbers of earlier nodes.
+    public inputs: list[int64]
+    public shape: list[int64]
+
+    public def size(self) -> int64:
+        return shapes.count_of(self.shape)
+
+    public def is_simple(self) -> bool:
+        """Whether it works on each element."""
+        match self.op:
+            case Op.One(_) | Op.Two(_):
+                return true
+            case _:
+                return false
+
+
+public class Output:
+    public label: str
+    public node: int64
+
+
+public class Graph:
+    public name: str
+    public nodes: list[Node]
+    public outputs: list[Output]
+
+    public def add(
+        mut self,
+        op: own Op,
+        inputs: own list[int64],
+        shape: own list[int64],
+    ) -> int64:
+        """Adds a node and gives its number."""
+        self.nodes.append(Node(op=op, inputs=inputs, shape=shape))
+        return len(self.nodes) - 1
+
+    public def shape(self, id: int64) -> list[int64]:
+        return self.nodes[id].shape.copy()
+
+    public def constant(mut self, value: float32, shape: own list[int64]) -> int64:
+        return self.add(Op.Const(value), [], shape)
+
+    public def constant_like(mut self, value: float32, id: int64) -> int64:
+        """A constant in the shape of a node."""
+        shape = self.shape(id)
+        return self.constant(value, shape)
+
+    public def one(mut self, operation: Unary, x: int64) -> int64:
+        shape = self.shape(x)
+        return self.add(Op.One(operation), [x], shape)
+
+    public def two(mut self, operation: Binary, a: int64, b: int64) -> int64:
+        shape = self.shape(a)
+        return self.add(Op.Two(operation), [a, b], shape)
+
+    public def permute(mut self, x: int64, order: own list[int64]) -> int64:
+        shape = shapes.picked(self.nodes[x].shape, order)
+        return self.add(Op.Permute(order), [x], shape)
+
+    public def reshape(mut self, x: int64, shape: own list[int64]) -> int64:
+        return self.add(Op.Reshape, [x], shape)
+
+    public def broadcast(
+        mut self,
+        x: int64,
+        shape: own list[int64],
+        keep: own list[int64],
+    ) -> int64:
+        return self.add(Op.Broadcast(keep), [x], shape)
+
+    public def sum(mut self, x: int64, axes: own list[int64]) -> int64:
+        shape = self.without(x, axes)
+        return self.add(Op.Sum(axes), [x], shape)
+
+    public def max_over(mut self, x: int64, axes: own list[int64]) -> int64:
+        shape = self.without(x, axes)
+        return self.add(Op.MaxOver(axes), [x], shape)
+
+    def without(self, x: int64, axes: list[int64]) -> list[int64]:
+        """The shape of a node without some axes."""
+        view shape = self.nodes[x].shape
+        return shapes.picked(shape, shapes.others(len(shape), axes))
+
+    public def matmul(
+        mut self,
+        a: int64,
+        b: int64,
+        left_flipped: bool,
+        right_flipped: bool,
+    ) -> int64:
+        """The product over the last two axes. Both nodes have at least two."""
+        mut shape = self.shape(a)
+        rank = len(shape)
+        other = self.shape(b)
+        mut columns = other[-1]
+        if right_flipped:
+            columns = other[-2]
+        if left_flipped:
+            rows = shape[-1]
+            shape[rank - 2] = rows
+        shape[rank - 1] = columns
+        return self.add(Op.MatMul(left_flipped, right_flipped), [a, b], shape)
+
+    public def value_of(self, id: int64) -> float32 | None:
+        """The value of a constant, or None for another node."""
+        match self.nodes[id].op:
+            case Op.Const(value):
+                return value
+            case _:
+                return None
+
+    public def is_value(self, id: int64, wanted: float32) -> bool:
+        """Whether a node is a constant of this value."""
+        match self.nodes[id].op:
+            case Op.Const(value):
+                return value == wanted
+            case _:
+                return false
+
+    public def input_names(self) -> list[str]:
+        """The names of the parameters. Their nodes come first."""
+        mut names: list[str] = []
+        for node in self.nodes:
+            match node.op:
+                case Op.Input(name):
+                    names.append(name.clone())
+                case _:
+                    break
+        return names
+
+
+public def new_graph(name: str) -> Graph:
+    return Graph(name=name.clone(), nodes=[], outputs=[])

@@ -1,0 +1,54 @@
+# The rule files of the benchmark, SPEC.md section 14.
+
+
+# From Hugging Face's names for a Llama model to those of llama.cpp.
+public TO_GGUF: str = """# Hugging Face to GGUF.
+rename "model.embed_tokens.weight" to "token_embd.weight"
+rename "model.norm.weight" to "output_norm.weight"
+rename "lm_head.weight" to "output.weight"
+rotary "model.layers.{n:d}.self_attn.q_proj.weight" heads config "num_attention_heads"
+rotary "model.layers.{n:d}.self_attn.k_proj.weight" heads config "num_key_value_heads"
+rename "model.layers.{n:d}.self_attn.{part}_proj.weight" to "blk.{n}.attn_{part}.weight"
+rename "blk.{n:d}.attn_o.weight" to "blk.{n}.attn_output.weight"
+rename "model.layers.{n:d}.mlp.{part}_proj.weight" to "blk.{n}.ffn_{part}.weight"
+rename "model.layers.{n:d}.input_layernorm.weight" to "blk.{n}.attn_norm.weight"
+rename "model.layers.{n:d}.post_attention_layernorm.weight" to "blk.{n}.ffn_norm.weight"
+maybe drop "*.rotary_emb.inv_freq"
+set "general.author" str "model_converter"
+"""
+
+
+# The way back.
+public TO_HF: str = """# GGUF to Hugging Face.
+rotary "blk.{n:d}.attn_q.weight" heads config "num_attention_heads" undo
+rotary "blk.{n:d}.attn_k.weight" heads config "num_key_value_heads" undo
+rename "blk.{n:d}.attn_norm.weight" to "model.layers.{n}.input_layernorm.weight"
+rename "blk.{n:d}.ffn_norm.weight" to "model.layers.{n}.post_attention_layernorm.weight"
+rename "blk.{n:d}.attn_output.weight" to "blk.{n}.attn_o.weight"
+rename "blk.{n:d}.attn_{part}.weight" to "model.layers.{n}.self_attn.{part}_proj.weight"
+rename "blk.{n:d}.ffn_{part}.weight" to "model.layers.{n}.mlp.{part}_proj.weight"
+rename "token_embd.weight" to "model.embed_tokens.weight"
+rename "output_norm.weight" to "model.norm.weight"
+rename "output.weight" to "lm_head.weight"
+type "*" f32
+"""
+
+
+# To the shapes of a model with fused and transposed weights.
+public FUSE: str = """# Fused weights.
+join "model.layers.{n:d}.self_attn.q_proj.weight", "model.layers.{n}.self_attn.k_proj.weight", "model.layers.{n}.self_attn.v_proj.weight" axis 0 into "h.{n}.attn.weight"
+transpose "h.{n:d}.attn.weight"
+stack "model.layers.{n:d}.input_layernorm.weight" by n into "norms.input"
+transpose "model.layers.{n:d}.mlp.down_proj.weight" order 1, 0
+split "model.embed_tokens.weight" axis 1 into "embed.left", "embed.right"
+"""
+
+
+# The way back.
+public SEPARATE: str = """# Separate weights.
+transpose "h.{n:d}.attn.weight"
+split "h.{n:d}.attn.weight" axis 0 into "model.layers.{n}.self_attn.q_proj.weight" size config "hidden_size", "model.layers.{n}.self_attn.k_proj.weight" size config "kv_size", "model.layers.{n}.self_attn.v_proj.weight" size config "kv_size"
+unstack "norms.input" into "model.layers.{index}.input_layernorm.weight"
+transpose "model.layers.{n:d}.mlp.down_proj.weight"
+join "embed.left", "embed.right" axis 1 into "model.embed_tokens.weight"
+"""

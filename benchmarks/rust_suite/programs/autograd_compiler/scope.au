@@ -1,0 +1,55 @@
+# The names that a part of a program sees, SPEC.md section 3. Dimensions,
+# constants, functions and values share one space.
+import builtins
+from faults import Fault
+from faults import fail
+from syntax import Name
+
+
+public enum Meant:
+    """What a name stands for."""
+    Dimension(number: int64)
+    Constant(value: float32)
+    Function(number: int64)
+    Value(slot: int64, is_variable: bool, dims: list[int64])
+    Loop(slot: int64)
+    # The function whose body is being checked.
+    Itself
+
+
+public class Scope:
+    public known: dict[str, Meant]
+    # Names in the order of their definitions, to forget those of a block.
+    order: list[str]
+
+    public def define(mut self, name: Name, meant: own Meant) -> Result[None, Fault]:
+        try self.check_free(name)
+        self.order.append(name.text.clone())
+        self.known[name.text.clone()] = meant
+        return Result.Ok(None)
+
+    public def check_free(self, name: Name) -> Result[None, Fault]:
+        """Whether a definition may use this name."""
+        if builtins.find(name.text) is not None:
+            return fail(name.place, f"`{name.text}` is a built-in function")
+        if name.text in self.known:
+            return fail(name.place, f"`{name.text}` is already defined")
+        return Result.Ok(None)
+
+    public def mark(self) -> int64:
+        """The place to go back to at the end of a block."""
+        return len(self.order)
+
+    public def forget(mut self, mark: int64):
+        """Drops the names that were defined after a mark."""
+        while len(self.order) > mark and len(self.order) > 0:
+            name = self.order.pop()
+            self.known.remove(name)
+
+    public def replace(mut self, name: str, meant: own Meant):
+        """Gives a name that exists another meaning."""
+        self.known[name.clone()] = meant
+
+
+public def new_scope() -> Scope:
+    return Scope(known={}, order=[])

@@ -1,0 +1,34 @@
+# The errors that files, settings and script commands can give.
+
+
+public enum Fault:
+    Io
+    Header
+    Dtype
+    Layout
+    Config
+    Tensor
+    Tokenizer
+    Vocab
+    Settings
+    State
+    Usage
+    Request
+
+
+public def code(fault: Fault) -> str:
+    """The text after `error: `."""
+    ensures len(result) > 0
+    return match fault:
+        case Fault.Io: "io"
+        case Fault.Header: "header"
+        case Fault.Dtype: "dtype"
+        case Fault.Layout: "layout"
+        case Fault.Config: "config"
+        case Fault.Tensor: "tensor"
+        case Fault.Tokenizer: "tokenizer"
+        case Fault.Vocab: "vocab"
+        case Fault.Settings: "settings"
+        case Fault.State: "state"
+        case Fault.Usage: "usage"
+        case Fault.Request: "request"

@@ -1,0 +1,254 @@
+# Splits a line of a script or a rule file into tokens, SPEC.md section 7.
+from faults import Fault
+from faults import syntax
+
+
+public enum Token:
+    # A command, an option or a type.
+    Word(text: str)
+    # What stood between quotes.
+    Text(text: str)
+    # Digits, perhaps with a sign, a point and an exponent.
+    Number(text: str)
+    Comma
+
+
+QUOTE: uint8 = 34
+BACKSLASH: uint8 = 92
+HASH: uint8 = 35
+
+
+def is_digit(byte: uint8) -> bool:
+    return byte >= 48 and byte <= 57
+
+
+def is_letter(byte: uint8) -> bool:
+    return (byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90) or byte == 95
+
+
+def digits_end(data: list[uint8], start: int64) -> int64:
+    """The end of the digits from `start`, which is `start` without any."""
+    requires 0 <= start and start <= len(data)
+    ensures start <= result and result <= len(data)
+    mut at = start
+    while at < len(data) and is_digit(data[at]):
+        invariant start <= at and at <= len(data)
+        at += 1
+    return at
+
+
+def number_end(data: list[uint8], start: int64) -> int64 | None:
+    """The end of a number: a sign, digits, a point with digits and an exponent
+    with digits. Only the first digits must be there."""
+    requires 0 <= start and start < len(data)
+    ensures result is None or (start < result and result <= len(data))
+    first = start + 1 if data[start] == 45 else start
+    mut end = digits_end(data, first)
+    if end == first:
+        return None
+    if end < len(data) and data[end] == 46:
+        after = digits_end(data, end + 1)
+        if after == end + 1:
+            return None
+        end = after
+    if end < len(data) and data[end] == 101:
+        mut digits = end + 1
+        if digits < len(data) and (data[digits] == 43 or data[digits] == 45):
+            digits += 1
+        after = digits_end(data, digits)
+        if after == digits:
+            return None
+        end = after
+    return end
+
+
+def split_line(data: list[uint8], place: str) -> Result[list[Token], Fault]:
+    """The tokens of a line's bytes up to its comment. `place` is for the error."""
+    mut found: list[Token] = []
+    mut at = 0
+    while at < len(data):
+        invariant 0 <= at
+        byte = data[at]
+        start = at
+        if byte == 32 or byte == 9 or byte == 13:
+            at += 1
+        elif byte == HASH:
+            break
+        elif byte == 44:
+            at += 1
+            found.append(Token.Comma)
+        elif byte == QUOTE:
+            end = quote_end(data, at + 1)
+            if end is None:
+                return Result.Err(syntax(place))
+            text = unescaped(data[at + 1:end])
+            if text is None:
+                return Result.Err(syntax(place))
+            found.append(Token.Text(text))
+            at = end + 1
+        elif is_letter(byte):
+            while at < len(data) and (is_letter(data[at]) or is_digit(data[at])):
+                invariant 0 <= at
+                at += 1
+            found.append(Token.Word(text_of(data[start:at])))
+        elif is_digit(byte) or byte == 45:
+            end = number_end(data, at)
+            if end is None:
+                return Result.Err(syntax(place))
+            found.append(Token.Number(text_of(data[start:end])))
+            at = end
+        else:
+            return Result.Err(syntax(place))
+    return Result.Ok(found)
+
+
+def quote_end(data: list[uint8], start: int64) -> int64 | None:
+    """The place of the quote that closes a text."""
+    requires 0 <= start
+    ensures result is None or (start <= result and result < len(data))
+    mut at = start
+    while at < len(data):
+        invariant start <= at
+        if data[at] == QUOTE:
+            return at
+        if data[at] == BACKSLASH:
+            at += 1
+        at += 1
+    return None
+
+
+def unescaped(data: list[uint8]) -> str | None:
+    """A text with its escapes replaced."""
+    mut bytes: list[uint8] = []
+    mut at = 0
+    while at < len(data):
+        byte = data[at]
+        at += 1
+        if byte != BACKSLASH:
+            bytes.append(byte)
+            continue
+        if at >= len(data):
+            return None
+        match data[at]:
+            case 34:
+                bytes.append(34)
+            case 92:
+                bytes.append(92)
+            case 110:
+                bytes.append(10)
+            case 116:
+                bytes.append(9)
+            case _:
+                return None
+        at += 1
+    match own str.from_bytes(bytes):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            return None
+
+
+public def text_of(data: list[uint8]) -> str:
+    """The text of bytes that are known to be UTF-8."""
+    match own str.from_bytes(data):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            return ""
+
+
+# Reading the tokens of a line.
+
+
+public class Line:
+    tokens: list[Token]
+    at: int64
+    # The file and the number of the line, for errors.
+    public place: str
+
+    public def is_done(self) -> bool:
+        return self.at >= len(self.tokens)
+
+    public def finish(self) -> Result[None, Fault]:
+        """Refuses a line with more tokens."""
+        if self.is_done():
+            return Result.Ok(None)
+        return Result.Err(syntax(self.place))
+
+    public def accept(mut self, word: str) -> bool:
+        """Moves past a certain word if it is next."""
+        if self.at < len(self.tokens):
+            match self.tokens[self.at]:
+                case Token.Word(text):
+                    if text == word:
+                        self.at += 1
+                        return true
+                case _:
+                    pass
+        return false
+
+    public def expect(mut self, word: str) -> Result[None, Fault]:
+        """Moves past a certain word that must be next."""
+        if self.accept(word):
+            return Result.Ok(None)
+        return Result.Err(syntax(self.place))
+
+    public def accept_comma(mut self) -> bool:
+        if self.at < len(self.tokens):
+            match self.tokens[self.at]:
+                case Token.Comma:
+                    self.at += 1
+                    return true
+                case _:
+                    pass
+        return false
+
+    public def word(mut self) -> Result[str, Fault]:
+        if self.at < len(self.tokens):
+            match self.tokens[self.at]:
+                case Token.Word(text):
+                    found = text.clone()
+                    self.at += 1
+                    return Result.Ok(found)
+                case _:
+                    pass
+        return Result.Err(syntax(self.place))
+
+    public def text(mut self) -> Result[str, Fault]:
+        if self.at < len(self.tokens):
+            match self.tokens[self.at]:
+                case Token.Text(text):
+                    found = text.clone()
+                    self.at += 1
+                    return Result.Ok(found)
+                case _:
+                    pass
+        return Result.Err(syntax(self.place))
+
+    public def number(mut self) -> Result[str, Fault]:
+        """A number as it was written."""
+        if self.at < len(self.tokens):
+            match self.tokens[self.at]:
+                case Token.Number(text):
+                    found = text.clone()
+                    self.at += 1
+                    return Result.Ok(found)
+                case _:
+                    pass
+        return Result.Err(syntax(self.place))
+
+    public def whole(mut self) -> Result[int64, Fault]:
+        """An integer that is not negative."""
+        match parse_int64(try self.number()):
+            case Result.Ok(number):
+                if number >= 0:
+                    return Result.Ok(number)
+            case Result.Err(_):
+                pass
+        return Result.Err(syntax(self.place))
+
+
+public def read_line(text: str, place: own str) -> Result[Line, Fault]:
+    """A line ready to be read."""
+    tokens = try split_line(text.to_bytes(), place)
+    return Result.Ok(Line(tokens=tokens, at=0, place=place))

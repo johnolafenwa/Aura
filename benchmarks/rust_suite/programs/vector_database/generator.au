@@ -1,0 +1,20 @@
+# The generator of random numbers that gives nodes their heights and the
+# benchmark its data, SPEC.md sections 5 and 11.
+
+public MODULUS: int64 = 2147483647
+
+
+public class Generator:
+    """Gives the same numbers for the same first state."""
+    public state: int64
+
+    public def next(mut self) -> int64:
+        ensures 0 <= result and result < MODULUS
+        self.state = self.state * 48271 % MODULUS
+        return self.state
+
+    public def step(mut self, limit: int64) -> int64:
+        """A number from `-limit` to `limit`."""
+        requires 0 <= limit and limit <= 1000000
+        ensures -limit <= result and result <= limit
+        return self.next() % (2 * limit + 1) - limit

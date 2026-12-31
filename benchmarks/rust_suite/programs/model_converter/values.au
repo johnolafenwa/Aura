@@ -1,0 +1,336 @@
+# The metadata of a model file, SPEC.md section 5: named numbers, texts and
+# lists. Numbers are kept as their bits, so that a copy is exact.
+import json_text
+import math
+from floats import bits_of_double
+from floats import to_float
+
+
+public enum ValueKind:
+    """The types of GGUF metadata, but for the array, which `Value` marks."""
+    U8
+    I8
+    U16
+    I16
+    U32
+    I32
+    F32
+    Bool
+    Text
+    U64
+    I64
+    F64
+
+
+public class Value:
+    """One number or text, or a list of them. One of the two lists is empty."""
+    public kind: ValueKind
+    public is_array: bool
+    public numbers: list[uint64]
+    public texts: list[str]
+
+    public def copied(self) -> Value:
+        return Value(
+            kind=self.kind,
+            is_array=self.is_array,
+            numbers=self.numbers.copy(),
+            texts=self.texts.copy(),
+        )
+
+
+public class Entry:
+    public key: str
+    public value: Value
+
+    public def copied(self) -> Entry:
+        return Entry(key=self.key.clone(), value=self.value.copied())
+
+
+# The type numbers in files.
+public ARRAY_CODE: int64 = 9
+
+
+public def kind_code(kind: ValueKind) -> int64:
+    ensures 0 <= result and result <= 12 and result != 9
+    return match kind:
+        case ValueKind.U8: 0
+        case ValueKind.I8: 1
+        case ValueKind.U16: 2
+        case ValueKind.I16: 3
+        case ValueKind.U32: 4
+        case ValueKind.I32: 5
+        case ValueKind.F32: 6
+        case ValueKind.Bool: 7
+        case ValueKind.Text: 8
+        case ValueKind.U64: 10
+        case ValueKind.I64: 11
+        case ValueKind.F64: 12
+
+
+public def kind_of_code(code: int64) -> ValueKind | None:
+    return match code:
+        case 0: ValueKind.U8
+        case 1: ValueKind.I8
+        case 2: ValueKind.U16
+        case 3: ValueKind.I16
+        case 4: ValueKind.U32
+        case 5: ValueKind.I32
+        case 6: ValueKind.F32
+        case 7: ValueKind.Bool
+        case 8: ValueKind.Text
+        case 10: ValueKind.U64
+        case 11: ValueKind.I64
+        case 12: ValueKind.F64
+        case _: None
+
+
+public def kind_word(kind: ValueKind) -> str:
+    """The name in rules and listings."""
+    ensures len(result) > 0
+    return match kind:
+        case ValueKind.U8: "u8"
+        case ValueKind.I8: "i8"
+        case ValueKind.U16: "u16"
+        case ValueKind.I16: "i16"
+        case ValueKind.U32: "u32"
+        case ValueKind.I32: "i32"
+        case ValueKind.F32: "f32"
+        case ValueKind.Bool: "bool"
+        case ValueKind.Text: "str"
+        case ValueKind.U64: "u64"
+        case ValueKind.I64: "i64"
+        case ValueKind.F64: "f64"
+
+
+public def all_value_kinds() -> list[ValueKind]:
+    return [
+        ValueKind.U8,
+        ValueKind.I8,
+        ValueKind.U16,
+        ValueKind.I16,
+        ValueKind.U32,
+        ValueKind.I32,
+        ValueKind.F32,
+        ValueKind.Bool,
+        ValueKind.Text,
+        ValueKind.U64,
+        ValueKind.I64,
+        ValueKind.F64,
+    ]
+
+
+public def width_of(kind: ValueKind) -> int64:
+    """The bytes of one number. A text has a length of its own."""
+    ensures 1 <= result and result <= 8
+    return match kind:
+        case ValueKind.U8: 1
+        case ValueKind.I8: 1
+        case ValueKind.U16: 2
+        case ValueKind.I16: 2
+        case ValueKind.U32: 4
+        case ValueKind.I32: 4
+        case ValueKind.F32: 4
+        case ValueKind.Bool: 1
+        case ValueKind.Text: 8
+        case ValueKind.U64: 8
+        case ValueKind.I64: 8
+        case ValueKind.F64: 8
+
+
+public def equal_values(left: Value, right: Value) -> bool:
+    """Whether two values have one type and the same contents."""
+    if left.kind != right.kind or left.is_array != right.is_array:
+        return false
+    return left.numbers == right.numbers and left.texts == right.texts
+
+
+# Making values.
+
+
+public def text_value(text: own str) -> Value:
+    return Value(kind=ValueKind.Text, is_array=false, numbers=[], texts=[text])
+
+
+public def number_value(kind: ValueKind, bits: uint64) -> Value:
+    return Value(kind=kind, is_array=false, numbers=[bits], texts=[])
+
+
+public def is_whole(kind: ValueKind) -> bool:
+    """Whether a type holds integers."""
+    return match kind:
+        case ValueKind.F32: false
+        case ValueKind.F64: false
+        case ValueKind.Bool: false
+        case ValueKind.Text: false
+        case _: true
+
+
+public def fits(kind: ValueKind, number: int64) -> bool:
+    """Whether an integer type can hold a number."""
+    if not is_whole(kind):
+        return false
+    bits = 8 * width_of(kind)
+    if not is_signed(kind):
+        return number >= 0 and (bits == 64 or number < 1 << bits)
+    return bits == 64 or (-(1 << (bits - 1)) <= number and number < 1 << (bits - 1))
+
+
+public def whole_value(kind: ValueKind, number: int64) -> Value:
+    """An integer in one of the integer types, which it must fit."""
+    if number >= 0:
+        return number_value(kind, number as uint64)
+    return number_value(kind, low_bits(number, 8 * width_of(kind)))
+
+
+def low_bits(number: int64, width: int64) -> uint64:
+    """The two's complement bits of a negative number."""
+    requires number < 0 and 8 <= width and width <= 64
+    all_ones: uint64 = 0xFFFFFFFFFFFFFFFF
+    bits = all_ones - (-(number + 1)) as uint64
+    if width == 64:
+        return bits
+    return bits & (((1 as uint64) << (width as uint64)) - 1)
+
+
+public def real_value(number: float64) -> Value:
+    """A float32 value. A number that is too large becomes infinite."""
+    return number_value(ValueKind.F32, bits_of_double(number) as uint64)
+
+
+public def flag_value(flag: bool) -> Value:
+    return number_value(ValueKind.Bool, 1 if flag else 0)
+
+
+public def is_signed(kind: ValueKind) -> bool:
+    return match kind:
+        case ValueKind.I8: true
+        case ValueKind.I16: true
+        case ValueKind.I32: true
+        case ValueKind.I64: true
+        case _: false
+
+
+# Reading values.
+
+
+public def whole_of(value: Value) -> int64 | None:
+    """The number in an unsigned value, or in a signed one that is not
+    negative."""
+    if value.is_array or len(value.numbers) != 1:
+        return None
+    bits = value.numbers[0]
+    match value.kind:
+        case ValueKind.F32 | ValueKind.F64 | ValueKind.Bool | ValueKind.Text:
+            return None
+        case _:
+            if bits >> 63 == 1:
+                return None
+            if is_signed(value.kind) and bits >> sign_place(value.kind) == 1:
+                return None
+            return bits as int64
+
+
+def sign_place(kind: ValueKind) -> uint64:
+    """The place of the highest bit of a number."""
+    ensures result <= 63
+    return (8 * width_of(kind) - 1) as uint64
+
+
+public def find_entry(entries: list[Entry], key: str) -> int64 | None:
+    ensures result is None or (0 <= result and result < len(entries))
+    for i in range(len(entries)):
+        if entries[i].key == key:
+            return i
+    return None
+
+
+public def whole_at(entries: list[Entry], key: str) -> int64 | None:
+    """The integer of a key, or `None` when there is none."""
+    at = find_entry(entries, key)
+    if at is None:
+        return None
+    return whole_of(entries[at].value)
+
+
+public def set_entry(entries: mut list[Entry], key: str, value: own Value):
+    """Replaces the value of a key in its place, or adds the key at the end."""
+    at = find_entry(entries, key)
+    if at is None:
+        entries.append(Entry(key=key.clone(), value=value))
+    else:
+        entries[at].value = value
+
+
+public def without(entries: list[Entry], keys: list[str]) -> list[Entry]:
+    """A copy without some keys."""
+    mut kept: list[Entry] = []
+    for entry in entries:
+        if not keys.contains(entry.key):
+            kept.append(entry.copied())
+    return kept
+
+
+# Printing.
+
+
+def double_of(bits: uint64) -> float64:
+    """A float64 from its bits."""
+    exponent = ((bits >> 52) & 0x7FF) as int64
+    fraction = (bits & 0xFFFFFFFFFFFFF) as int64
+    mut size = math.inf
+    if exponent == 2047:
+        if fraction > 0:
+            size = math.nan
+    elif exponent == 0:
+        size = fraction.to_float() * math.pow(2.0, -1074.0)
+    else:
+        whole = fraction + 0x10000000000000
+        size = whole.to_float() * math.pow(2.0, (exponent - 1075).to_float())
+    return -size if bits >> 63 == 1 else size
+
+
+public def number_text(kind: ValueKind, bits: uint64) -> str:
+    """A number as listings show it."""
+    match kind:
+        case ValueKind.F32:
+            return f"{to_float(bits as int64):.6e}"
+        case ValueKind.F64:
+            return f"{double_of(bits):.6e}"
+        case ValueKind.Bool:
+            return "true" if bits != 0 else "false"
+        case _:
+            place = sign_place(kind)
+            if is_signed(kind) and (bits >> place) & 1 == 1:
+                # The distance to zero, which is at least one.
+                ones = ((1 as uint64) << place) - 1
+                return f"-{(ones - (bits & ones)) as int128 + 1}"
+            return bits.to_string()
+
+
+# A listing shows this many characters of a text, and items of a list.
+LONGEST: int64 = 60
+FIRST: int64 = 4
+
+
+def shown(text: str) -> str:
+    if len(text) <= LONGEST:
+        return json_text.quoted(text)
+    return json_text.quoted(text[0:LONGEST]) + "..."
+
+
+public def describe_value(value: Value) -> str:
+    """The type and the value: `u32 7`, or `str[3] "a", "b", "c"`."""
+    mut parts: list[str] = []
+    for bits in value.numbers[0:min(len(value.numbers), FIRST)]:
+        parts.append(number_text(value.kind, bits))
+    for text in value.texts[0:min(len(value.texts), FIRST)]:
+        parts.append(shown(text))
+    word = kind_word(value.kind)
+    listed = ", ".join(parts)
+    if not value.is_array:
+        return f"{word} {listed}"
+    count = len(value.numbers) + len(value.texts)
+    if count == 0:
+        return f"{word}[0]"
+    more = ", ..." if count > FIRST else ""
+    return f"{word}[{count}] {listed}{more}"

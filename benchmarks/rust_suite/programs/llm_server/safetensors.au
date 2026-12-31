@@ -1,0 +1,215 @@
+# The safetensors file format, SPEC.md section 4: the length of a JSON header, the
+# header, then the numbers of all tensors.
+import fs
+import json
+import binary
+from faults import Fault
+
+
+public class Entry:
+    """Where one tensor is. The places count from the start of the data."""
+    public name: str
+    public shape: list[int64]
+    public start: int64
+    public end: int64
+
+
+public class WeightFile:
+    public metadata: dict[str, str]
+    # In the order of their names.
+    public entries: list[Entry]
+    # The whole file, and where its data starts.
+    public data: list[uint8]
+    public first: int64
+
+
+public def element_count(shape: list[int64]) -> int64:
+    mut count = 1
+    for size in shape:
+        count *= size
+    return count
+
+
+# Writing.
+
+
+def header_text(metadata: dict[str, str], entries: list[Entry]) -> str:
+    mut texts: dict[str, json.Value] = {}
+    for key, value in metadata.items():
+        texts[key.clone()] = json.Value.String(value.clone())
+    mut header: dict[str, json.Value] = {"__metadata__": json.Value.Object(texts)}
+    for entry in entries:
+        shape = [json.Value.Int(size) for size in entry.shape]
+        offsets = [json.Value.Int(entry.start), json.Value.Int(entry.end)]
+        fields: dict[str, json.Value] = {
+            "dtype": json.Value.String("F32"),
+            "shape": json.Value.Array(shape),
+            "data_offsets": json.Value.Array(offsets),
+        }
+        header[entry.name.clone()] = json.Value.Object(fields)
+    text = json.dumps(json.Value.Object(header))
+    # The data starts at a multiple of 8.
+    return text + " ".repeat(7 - (text.byte_len() + 7) % 8)
+
+
+public def file_start(metadata: dict[str, str], entries: list[Entry]) -> list[uint8]:
+    """Everything before the data."""
+    header = header_text(metadata, entries).to_bytes()
+    mut data = list[uint8].with_capacity(len(header) + 8)
+    binary.append_number(data, len(header), 8)
+    data.extend(header)
+    return data
+
+
+# Reading.
+
+
+public def read_file(path: str) -> Result[WeightFile, Fault]:
+    """Reads a file and checks that its tensors fill the data."""
+    match own fs.read_bytes(path):
+        case Result.Ok(data):
+            return parse_file(data)
+        case Result.Err(_):
+            return Result.Err(Fault.Io)
+
+
+def parse_file(data: own list[uint8]) -> Result[WeightFile, Fault]:
+    if len(data) < 8:
+        return Result.Err(Fault.Header)
+    size = binary.number_at(data, 0, 7)
+    if data[7] != 0 or size > len(data) - 8:
+        return Result.Err(Fault.Header)
+    first = max(0, size) + 8
+    mut fields = try parse_header(data[8:first])
+    mut metadata: dict[str, str] = {}
+    match own fields.remove("__metadata__"):
+        case Lookup.Found(value):
+            metadata = try read_metadata(value)
+        case Lookup.Missing:
+            return Result.Err(Fault.Config)
+    mut entries: list[Entry] = []
+    for name in sorted(fields.keys()):
+        entries.append(try read_entry(name, fields[name]))
+    try check_layout(entries, len(data) - first)
+    return Result.Ok(
+        WeightFile(metadata=metadata, entries=entries, data=data, first=first)
+    )
+
+
+def parse_header(data: list[uint8]) -> Result[dict[str, json.Value], Fault]:
+    match own str.from_bytes(data):
+        case Result.Ok(text):
+            match own json.parse(text):
+                case Result.Ok(value):
+                    match own json.into_object(value):
+                        case dict[str, json.Value] as fields:
+                            return Result.Ok(fields)
+                        case None:
+                            return Result.Err(Fault.Header)
+                case Result.Err(_):
+                    return Result.Err(Fault.Header)
+        case Result.Err(_):
+            return Result.Err(Fault.Header)
+
+
+def read_metadata(value: own json.Value) -> Result[dict[str, str], Fault]:
+    mut found: dict[str, str] = {}
+    match own value:
+        case json.Value.Object(fields):
+            for key, field in own fields.items():
+                match own json.into_string(field):
+                    case str as text:
+                        found[key.clone()] = text
+                    case None:
+                        return Result.Err(Fault.Config)
+            return Result.Ok(found)
+        case _:
+            return Result.Err(Fault.Config)
+
+
+def read_entry(name: str, value: json.Value) -> Result[Entry, Fault]:
+    match value:
+        case json.Value.Object(fields):
+            if len(fields) != 3:
+                return Result.Err(Fault.Header)
+            shape = try whole_numbers(fields, "shape")
+            for size in shape:
+                if size < 1:
+                    return Result.Err(Fault.Header)
+            offsets = try whole_numbers(fields, "data_offsets")
+            if len(offsets) != 2 or offsets[0] < 0 or offsets[1] < offsets[0]:
+                return Result.Err(Fault.Header)
+            match fields.lookup("dtype"):
+                case Lookup.Found(dtype):
+                    match dtype:
+                        case json.Value.String(text):
+                            if text != "F32":
+                                return Result.Err(Fault.Dtype)
+                        case _:
+                            return Result.Err(Fault.Header)
+                case Lookup.Missing:
+                    return Result.Err(Fault.Header)
+            return Result.Ok(
+                Entry(
+                    name=name.clone(),
+                    shape=shape,
+                    start=offsets[0],
+                    end=offsets[1],
+                )
+            )
+        case _:
+            return Result.Err(Fault.Header)
+
+
+def whole_numbers(
+    fields: dict[str, json.Value],
+    key: str,
+) -> Result[list[int64], Fault]:
+    """A field that is an array of integers."""
+    mut found: list[int64] = []
+    match fields.lookup(key):
+        case Lookup.Found(value):
+            match value:
+                case json.Value.Array(items):
+                    for item in items:
+                        match json.as_int(item):
+                            case int64 as number:
+                                found.append(number)
+                            case None:
+                                return Result.Err(Fault.Header)
+                    return Result.Ok(found)
+                case _:
+                    return Result.Err(Fault.Header)
+        case Lookup.Missing:
+            return Result.Err(Fault.Header)
+
+
+def check_layout(entries: list[Entry], size: int64) -> Result[None, Fault]:
+    """The tensors must follow each other from the start of the data to its end."""
+    mut spans: list[(int64, int64)] = []
+    for entry in entries:
+        if not fits(entry, size):
+            return Result.Err(Fault.Layout)
+        spans.append((entry.start, entry.end))
+    spans.sort()
+    mut covered = 0
+    for start, end in spans:
+        if start != covered:
+            return Result.Err(Fault.Layout)
+        covered = end
+    if covered != size:
+        return Result.Err(Fault.Layout)
+    return Result.Ok(None)
+
+
+def fits(entry: Entry, size: int64) -> bool:
+    """Whether a tensor lies in the data and has the bytes for its shape. The
+    count stops early, so that huge numbers cannot overflow."""
+    if entry.end > size:
+        return false
+    mut bytes = 4
+    for length in entry.shape:
+        if bytes > size // length:
+            return false
+        bytes *= length
+    return bytes == entry.end - entry.start

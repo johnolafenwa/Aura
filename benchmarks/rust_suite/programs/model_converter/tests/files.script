@@ -1,0 +1,36 @@
+# Safetensors in three files, with an index.
+plan "whole.safetensors" to "out/m.safetensors" shard 512
+convert "whole.safetensors" to "out/m.safetensors" shard 512
+list "out/m.safetensors.index.json"
+check "out/m.safetensors.index.json"
+diff "out/m.safetensors.index.json" "whole.safetensors"
+convert "out/m.safetensors.index.json" to "again.safetensors"
+check "again.safetensors"
+
+# GGUF in several files, as GGUFWriter divides them.
+convert "whole.safetensors" to "g.gguf" shard 512
+check "g-00001-of-00003.gguf"
+list "g-00001-of-00003.gguf"
+convert "g-00001-of-00003.gguf" to "joined.gguf"
+check "joined.gguf"
+list "g-00002-of-00003.gguf"
+list "part/p-00001-of-00003.gguf"
+list "part/p.gguf"
+
+# A shard of one byte puts every tensor in its own file.
+convert "whole.safetensors" to "alone.safetensors" shard 1
+
+# Indexes that do not agree with the files.
+list "ix/i0.safetensors.index.json"
+list "ix/i1.safetensors.index.json"
+list "ix/i2.safetensors.index.json"
+list "ix/i3.safetensors.index.json"
+list "ix/i4.safetensors.index.json"
+list "ix/i5.safetensors.index.json"
+
+# Recorded checksums.
+seal "out/m.safetensors.index.json"
+check "out/m.safetensors.index.json"
+check "changed.safetensors"
+check "longer.safetensors"
+check "unread.safetensors"

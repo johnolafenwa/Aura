@@ -1,0 +1,192 @@
+# The benchmark: starts the server, lets eight clients talk to it, and checks
+# what they got, SPEC.md section 13.
+import binary
+import client
+import service
+import sync
+import time
+import workload
+from app import App
+from client import Received
+from faults import code
+from server import serve
+from workload import Request
+
+CLIENTS = 8
+
+
+public class Outcome:
+    """What the result line says."""
+    public answered: int64
+    public errors: int64
+    public streamed: int64
+    public prompt_tokens: int64
+    public completion_tokens: int64
+    # The hash of the files, and of all answers.
+    public files: str
+    public checksum: str
+    # How long each request took, sorted, and how long everything took.
+    public latencies: list[Duration]
+    public work: Duration
+
+
+class Session:
+    """What the clients got, in the order of the requests, and the metrics
+    page after them."""
+    answers: list[Received]
+    metrics: str
+    work: Duration
+
+
+public def run_benchmark(count: int64, directory: str) -> Result[Outcome, str]:
+    match own service.write_files(directory):
+        case Result.Ok(files):
+            match own service.load_app(directory, time.now().unix()):
+                case Result.Ok(app):
+                    requests = workload.make_requests(count)
+                    session = try run_session(app, requests)
+                    try check_metrics(session.answers, session.metrics)
+                    try check_repeats(session.answers)
+                    return Result.Ok(outcome_of(session, files))
+                case Result.Err(fault):
+                    return Result.Err(code(fault))
+        case Result.Err(fault):
+            return Result.Err(code(fault))
+
+
+def run_session(app: own App, requests: own list[Request]) -> Result[Session, str]:
+    """Runs the server until every request has its answer."""
+    addresses = Queue[str]()
+    stop = sync.AtomicBool(false)
+    with group = TaskGroup():
+        started = time.monotonic()
+        running = group.start(serve, app, "127.0.0.1:0", addresses, stop)
+        mut session: Result[Session, str] = Result.Err("the server did not start")
+        match own addresses.get(timeout=30s):
+            case QueueReceive.Item(address):
+                session = talk(address, requests, started)
+            case _:
+                pass
+        stop.store(true)
+        match own running.result():
+            case TaskResult.Ready(result):
+                match result:
+                    case Result.Ok(_):
+                        return session
+                    case Result.Err(error):
+                        return Result.Err(f"the server stopped: {error}")
+            case _:
+                return Result.Err("the server stopped")
+
+
+def talk(
+    address: str,
+    requests: own list[Request],
+    started: Duration,
+) -> Result[Session, str]:
+    """Runs the clients, then reads the metrics page."""
+    answers = try run_clients(address, requests)
+    work = time.monotonic() - started
+    metrics = try client.fetch(address, "/metrics")
+    return Result.Ok(Session(answers=answers, metrics=metrics, work=work))
+
+
+def run_clients(
+    address: str,
+    requests: own list[Request],
+) -> Result[list[Received], str]:
+    """Gives each client its share, and puts the answers in order again."""
+    mut shares: list[list[Request]] = [[] for _ in range(CLIENTS)]
+    for request in own requests:
+        place = request.index % CLIENTS
+        shares[place].append(request)
+    mut found: list[Received] = []
+    with group = TaskGroup():
+        mut tasks: list[Task[Result[list[Received], str]]] = []
+        for share in own shares:
+            tasks.append(group.start(client.ask_all, address.clone(), share))
+        for task in own tasks:
+            match own task.result():
+                case TaskResult.Ready(answers):
+                    found.extend(try answers)
+                case _:
+                    return Result.Err("a client stopped")
+    found.sort(key=lambda answer: answer.index)
+    return Result.Ok(found)
+
+
+# Checks.
+
+
+def check_metrics(answers: list[Received], page: str) -> Result[None, str]:
+    """The server must have counted what the clients saw."""
+    mut counts: dict[int64, int64] = {}
+    for answer in answers:
+        match counts.lookup(answer.status):
+            case Lookup.Found(count):
+                counts[answer.status] = count + 1
+            case Lookup.Missing:
+                counts[answer.status] = 1
+    mut expected: list[str] = []
+    for status in sorted(counts.keys()):
+        expected.append(f"llm_requests_total{{code=\"{status}\"}} {counts[status]}")
+    mut found: list[str] = []
+    for line in page.split("\n"):
+        if line.starts_with("llm_requests_total{"):
+            found.append(line.clone())
+    if found != expected:
+        return Result.Err("the metrics page does not fit the answers")
+    return Result.Ok(None)
+
+
+def check_repeats(answers: list[Received]) -> Result[None, str]:
+    """A request that was sent again must get the same answer, whatever ran
+    next to it and whether it was streamed."""
+    for index in range(len(answers)):
+        earlier = workload.original_of(index)
+        if earlier >= 0 and answers[index].content() != answers[earlier].content():
+            return Result.Err(f"request {index} got another answer than before")
+    return Result.Ok(None)
+
+
+def outcome_of(session: own Session, files: str) -> Outcome:
+    mut outcome = Outcome(
+        answered=0,
+        errors=0,
+        streamed=0,
+        prompt_tokens=0,
+        completion_tokens=0,
+        files=files.clone(),
+        checksum="",
+        latencies=[],
+        work=session.work,
+    )
+    mut hash = binary.new_hash()
+    for answer in session.answers:
+        hash.add(f"{answer.index} {answer.content()}\n".to_bytes())
+        outcome.latencies.append(answer.time)
+        if answer.status != 200:
+            outcome.errors += 1
+        if answer.is_answer():
+            outcome.answered += 1
+            outcome.prompt_tokens += answer.prompt_tokens
+            outcome.completion_tokens += answer.completion_tokens
+            if answer.is_streamed:
+                outcome.streamed += 1
+    outcome.checksum = hash.text()
+    outcome.latencies.sort()
+    return outcome
+
+
+public def latency_text(sorted_times: list[Duration]) -> str:
+    """The line for standard error."""
+    count = len(sorted_times)
+    if count == 0:
+        return "latency_us p50=0 p99=0 max=0"
+    middle = whole_us(sorted_times[count * 50 // 100])
+    high = whole_us(sorted_times[count * 99 // 100])
+    return f"latency_us p50={middle} p99={high} max={whole_us(sorted_times[count - 1])}"
+
+
+def whole_us(time: Duration) -> int64:
+    return (time.to_ms() * 1000.0) as int64

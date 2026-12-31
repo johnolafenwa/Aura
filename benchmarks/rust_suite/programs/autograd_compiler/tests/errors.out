@@ -1,0 +1,648 @@
+> program
+error at 2:11: unexpected character `$`
+dim b = 3 $ 4;
+          ^
+> program
+error at 1:5: unexpected character
+dim é = 2;
+    ^
+> program
+error at 1:12: unexpected character `.`
+const x = 1.;
+           ^
+> program
+error at 1:12: expected `;`, found `e`
+const x = 3e;
+           ^
+> program
+error at 1:11: number is too large
+const x = 1e39;
+          ^
+> program
+error at 1:9: number is too large
+dim a = 1000000001;
+        ^
+> program
+error at 1:13: unexpected character `?`
+	dim a = 2; ? # where a tab is one column
+            ^
+> program
+error at 1:25: unexpected character `|`
+fn f() -> [] { return 1 | 2; }
+                        ^
+> program
+error at 1:1: expected `dim`, `const` or `fn`, found `let`
+let
+^
+> program
+error at 1:7: expected `=`, found `2`
+dim a 2;
+      ^
+> program
+error at 1:5: expected a name, found `3`
+dim 3 = 2;
+    ^
+> program
+error at 1:9: expected a whole number, found `;`
+dim a = ;
+        ^
+> program
+error at 1:10: expected `;`, found end of program
+dim a = 2
+         ^
+> program
+error at 1:11: expected `;`, found `b`
+dim a = 2 b = 3;
+          ^
+> program
+error at 1:9: expected a whole number, found `2.5`
+dim a = 2.5;
+        ^
+> program
+error at 1:15: expected `)`, found `;`
+dim a = (2 + 3;
+              ^
+> program
+error at 1:9: expected a whole number, found `-`
+dim a = -2;
+        ^
+> program
+error at 1:11: expected a number, found `y`
+const x = y;
+          ^
+> program
+error at 1:13: expected a number, found `-`
+const x = - - 2;
+            ^
+> program
+error at 1:13: expected `;`, found `+`
+const x = 2 + 3;
+            ^
+> program
+error at 1:7: expected `:`, found `)`
+fn f(x) -> [] { return x; }
+      ^
+> program
+error at 1:9: expected `[`, found `a`
+fn f(x: a) -> [] { return x; }
+        ^
+> program
+error at 1:12: expected `]`, found `b`
+fn f(x: [a b]) -> [] { return x; }
+           ^
+> program
+error at 1:12: expected a name, found `]`
+fn f(x: [a,]) -> [] { return x; }
+           ^
+> program
+error at 1:13: expected `)`, found `y`
+fn f(x: [a] y: [a]) -> [] {}
+            ^
+> program
+error at 1:8: expected `->`, found `[`
+fn f() [] {}
+       ^
+> program
+error at 1:11: expected `[`, found `{`
+fn f() -> {}
+          ^
+> program
+error at 1:13: expected `{`, found `;`
+fn f() -> [];
+            ^
+> program
+error at 1:15: expected a statement, found end of program
+fn f() -> [] {
+              ^
+> program
+error at 1:16: expected a statement, found `1`
+fn f() -> [] { 1 + 2; }
+               ^
+> program
+error at 1:23: expected an expression, found `;`
+fn f() -> [] { return ; }
+                      ^
+> program
+error at 1:27: expected an expression, found `;`
+fn f() -> [] { return 1 + ; }
+                          ^
+> program
+error at 1:29: expected `)`, found `;`
+fn f() -> [] { return (1 + 2; }
+                            ^
+> program
+error at 1:28: expected an expression, found `)`
+fn f() -> [] { return g(1, ); }
+                           ^
+> program
+error at 1:27: expected `)`, found `2`
+fn f() -> [] { return g(1 2); }
+                          ^
+> program
+error at 1:25: expected `;`, found `}`
+fn f() -> [] { return 1 }
+                        ^
+> program
+error at 1:17: expected `=`, found `[`
+fn f() -> [] { x[a = 1] = 2; }
+                ^
+> program
+error at 1:20: expected a name, found `var`
+fn f() -> [] { let var = 2; }
+                   ^
+> program
+error at 1:25: expected a name, found `1`
+fn f() -> [] { return x[1]; }
+                        ^
+> program
+error at 1:29: expected a whole number, found `1.0`
+fn f() -> [] { return x[a = 1.0]; }
+                            ^
+> program
+error at 1:33: expected a whole number, found `]`
+fn f() -> [] { return x[a = 1 + ]; }
+                                ^
+> program
+error at 1:30: expected `]`, found `,`
+fn f() -> [] { return x[a = 1, b = 2]; }
+                             ^
+> program
+error at 1:27: expected `..`, found `{`
+fn f() -> [] { for i in 1 { } }
+                          ^
+> program
+error at 1:30: expected `{`, found `let`
+fn f() -> [] { for i in 0..3 let x = 2; }
+                             ^
+> program
+error at 1:24: expected `;`, found `(`
+fn f() -> [] { return 2(3); }
+                       ^
+> program
+error at 2:1: expected `dim`, `const` or `fn`, found `}`
+}
+^
+> program
+error at 1:23: expected an expression, found `[`
+fn f() -> [] { return [a]; }
+                      ^
+> program
+error at 1:12: `a` is already defined
+dim a = 2, a = 3;
+           ^
+> program
+error at 1:5: `sum` is a built-in function
+dim sum = 2;
+    ^
+> program
+error at 1:18: `a` is already defined
+const a = 2; dim a = 2;
+                 ^
+> program
+error at 1:5: dimension `a` must be from 1 to 1000000, not 0
+dim a = 0;
+    ^
+> program
+error at 1:5: dimension `a` must be from 1 to 1000000, not -1
+dim a = 2 - 3;
+    ^
+> program
+error at 1:5: dimension `a` must be from 1 to 1000000, not 1000001
+dim a = 1000 * 1000 + 1;
+    ^
+> program
+error at 1:9: unknown name `b`
+dim a = b;
+        ^
+> program
+error at 1:9: unknown name `a`
+dim a = a;
+        ^
+> program
+error at 1:22: `c` is not a whole number
+const c = 2; dim a = c;
+                     ^
+> program
+error at 1:18: division by zero
+dim a = 4, b = 3 / (a - 4);
+                 ^
+> program
+error at 1:24: whole number is out of range
+dim a = 1000000 * 1000 * 2;
+                       ^
+> program
+error at 2:4: `f` is already defined
+fn f() -> [] { return 2; }
+   ^
+> program
+error at 1:4: `conv` is a built-in function
+fn conv() -> [] { return 1; }
+   ^
+> program
+error at 1:17: `a` is already defined
+dim a = 2; fn f(a: [a]) -> [] { return 1; }
+                ^
+> program
+error at 1:25: `x` is already defined
+dim a = 2; fn f(x: [a], x: [a]) -> [] { return 1; }
+                        ^
+> program
+error at 1:10: unknown dimension `q`
+fn f(x: [q]) -> [] { return 1; }
+         ^
+> program
+error at 1:24: dimension `a` is repeated
+dim a = 2; fn f(x: [a, a]) -> [] { return 1; }
+                       ^
+> program
+error at 1:39: a tensor has more than 16777216 elements
+dim a = 1000000; dim b = 17; fn f(x: [b, a]) -> [] { return 1; }
+                                      ^
+> program
+error at 1:29: unknown dimension `b`
+dim a = 2; fn f(x: [a]) -> [b] { return x; }
+                            ^
+> program
+error at 4:5: statement after `return`
+    let z = 2;
+    ^
+> program
+error at 4:9: `return` inside a loop
+        return s;
+        ^
+> program
+error at 2:4: `f` does not return a value
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+   ^
+> program
+error at 2:4: `f` does not return a value
+fn f(x: [a, b], y: [b, c], v: [b], s: []) -> [] {
+   ^
+> program
+error at 3:5: unknown name `z`
+    z = 2; return s;
+    ^
+> program
+error at 3:16: `z` is not a variable
+    let z = 1; z = 2; return s;
+               ^
+> program
+error at 3:5: `s` is not a variable
+    s = 2; return s;
+    ^
+> program
+error at 3:5: `a` is not a variable
+    a = 2; return s;
+    ^
+> program
+error at 3:20: `z` has type [b] and cannot hold []
+    var z = v; z = s; return z;
+                   ^
+> program
+error at 3:12: `f` returns [b] but its type is []
+    return v;
+           ^
+> program
+error at 3:9: `s` is already defined
+    let s = 2; return s;
+        ^
+> program
+error at 3:20: `z` is already defined
+    let z = 1; let z = 2; return z;
+                   ^
+> program
+error at 3:9: `f` is already defined
+    let f = 1; return s;
+        ^
+> program
+error at 3:9: `mean` is a built-in function
+    let mean = 1; return s;
+        ^
+> program
+error at 3:9: `v` is already defined
+    for v in 0..2 { } return s;
+        ^
+> program
+error at 3:41: unknown name `z`
+    for i in 0..2 { let z = 1; } return z;
+                                        ^
+> program
+error at 3:30: unknown name `i`
+    for i in 0..2 { } return i;
+                             ^
+> program
+error at 3:17: unknown name `i`
+    for i in 0..i { } return s;
+                ^
+> program
+error at 3:17: `s` is not a whole number
+    for i in 0..s { } return s;
+                ^
+> program
+error at 3:20: unknown name `q`
+    var i = 1; i = q; return i;
+                   ^
+> program
+error at 3:12: unknown function `f`
+    return f(x, y, v, s);
+           ^
+> program
+error at 3:12: unknown name `f`
+    return f;
+           ^
+> program
+error at 3:12: unknown function `g`
+    return g(q);
+           ^
+> program
+error at 3:14: [a, b] and [b, c] do not match
+    return x + y;
+             ^
+> program
+error at 3:14: [b] and [c] do not match
+    return v * index(c);
+             ^
+> program
+error at 3:12: [a, b] and [b, c] do not match
+    return max(x, y);
+           ^
+> program
+error at 3:14: `@` needs two dimensions on each side, not [a, b] and [b]
+    return x @ v;
+             ^
+> program
+error at 3:14: `@` needs two dimensions on each side, not [] and [a, b]
+    return s @ x;
+             ^
+> program
+error at 3:14: `@` needs the last of [a, b] to be the second to last of [a, b]
+    return x @ x;
+             ^
+> program
+error at 3:14: `@` needs the last of [b, c] to be the second to last of [b, d, c]
+    return y @ permute(expand(y, [b, c, d]), b, d, c);
+             ^
+> program
+error at 3:98: `b` has size 3 and `c` has size 4
+    return x @ rename(expand(v, [b, one]), [b, one]) @ expand(v, [one, b]) @ expand(v, [b, c]) @ rename(y, [c, b]);
+                                                                                                 ^
+> program
+error at 3:14: dimension `a` would be repeated
+    return x @ expand(index(a), [b, a]);
+             ^
+> program
+error at 3:14: [a, b] has no dimension `c`
+    return x[c = 1];
+             ^
+> program
+error at 3:14: unknown dimension `q`
+    return x[q = 1];
+             ^
+> program
+error at 3:18: `v` is not a whole number
+    return x[a = v];
+                 ^
+> program
+error at 3:18: unknown name `q`
+    return x[a = q];
+                 ^
+> program
+error at 3:15: [a, b] and [b, c] do not match
+    return (x + y)[q = w];
+              ^
+> program
+error at 3:33: `@` needs the last of [a, b, c] to be the second to last of [b, a, c]
+    return expand(x, [a, b, c]) @ expand(x, [b, a, c]);
+                                ^
+> program
+error at 3:12: `f` returns [a, b] but its type is []
+    return -x;
+           ^
+> program
+error at 3:16: expected an expression, found `[`
+    return s + [a];
+               ^
+> program
+error at 3:35: `@` needs the same leading dimensions in [one, a, b] and [d, b, c]
+    return expand(x, [one, a, b]) @ expand(y, [d, b, c]);
+                                  ^
+> program
+error at 3:12: `exp` takes 1 argument, not 0
+    return exp();
+           ^
+> program
+error at 3:12: `max` takes 2 arguments, not 1
+    return max(s);
+           ^
+> program
+error at 3:12: `sum` takes at least 1 argument
+    return sum();
+           ^
+> program
+error at 3:12: `permute` takes at least 1 argument
+    return permute();
+           ^
+> program
+error at 3:16: expected a value
+    return exp([a]);
+               ^
+> program
+error at 3:16: unknown name `q`
+    return exp(q);
+               ^
+> program
+error at 3:19: expected a dimension
+    return sum(x, 1);
+                  ^
+> program
+error at 3:19: expected a dimension
+    return sum(x, [a]);
+                  ^
+> program
+error at 3:21: expected a dimension
+    return sum(x, a + b);
+                    ^
+> program
+error at 3:19: unknown dimension `q`
+    return sum(x, q);
+                  ^
+> program
+error at 3:19: [a, b] has no dimension `c`
+    return sum(x, c);
+                  ^
+> program
+error at 3:22: dimension `a` is repeated
+    return sum(x, a, a);
+                     ^
+> program
+error at 3:23: [a, b] has no dimension `c`
+    return softmax(x, c);
+                      ^
+> program
+error at 3:12: `softmax` takes 2 arguments, not 1
+    return softmax(x);
+           ^
+> program
+error at 3:12: `permute` must name every dimension of [a, b]
+    return permute(x, a);
+           ^
+> program
+error at 3:29: dimension `a` is repeated
+    return permute(x, a, b, a);
+                            ^
+> program
+error at 3:23: expected a list of dimensions
+    return reshape(x, a);
+                      ^
+> program
+error at 3:12: [a, b] has 6 elements and [a, c] has 8
+    return reshape(x, [a, c]);
+           ^
+> program
+error at 3:24: unknown dimension `q`
+    return reshape(x, [q]);
+                       ^
+> program
+error at 3:27: dimension `b` is repeated
+    return reshape(x, [b, b]);
+                          ^
+> program
+error at 3:12: [a, b] has 6 elements and [d, c] has 16
+    return reshape(x, [d, c]);
+           ^
+> program
+error at 3:12: `rename` needs 2 dimensions, not 1
+    return rename(x, [a]);
+           ^
+> program
+error at 3:12: `rename` needs 1 dimension, not 2
+    return rename(v, [a, b]);
+           ^
+> program
+error at 3:12: `b` has size 3 and `c` has size 4
+    return rename(x, [a, c]);
+           ^
+> program
+error at 3:12: [a, b] does not expand to [a, c]
+    return expand(x, [a, c]);
+           ^
+> program
+error at 3:18: unknown dimension `x`
+    return index(x);
+                 ^
+> program
+error at 3:20: expected a dimension
+    return index(s + 1);
+                   ^
+> program
+error at 3:12: dimension `a` would be repeated
+    return one_hot(x, a);
+           ^
+> program
+error at 3:12: `gather` needs a table with a dimension
+    return gather(s, v);
+           ^
+> program
+error at 3:12: dimension `c` would be repeated
+    return gather(y, expand(index(c), [d, c]));
+           ^
+> program
+error at 3:12: `conv` needs four dimensions on each side, not [a, b] and [b, c]
+    return conv(x, y, a, b, 1, 1);
+           ^
+> program
+error at 3:32: expected a whole number
+    return conv(x, y, a, b, 1, s);
+                               ^
+> program
+error at 3:29: expected a whole number
+    return conv(x, y, a, b, 1.0, 1);
+                            ^
+> program
+error at 3:12: `conv` takes 6 arguments, not 4
+    return conv(x, y, a, b);
+           ^
+> program
+error at 3:12: unknown function `g`
+    return g(x);
+           ^
+> program
+error at 3:33: the stride must be at least 1
+    return sum(conv(p, k, c, d, 0, 0));
+                                ^
+> program
+error at 3:16: `conv` gives 2 by 2, not 4 by 4
+    return sum(conv(p, k, c, d, 1, 0));
+               ^
+> program
+error at 3:16: `conv` gives 2 by 2, not 1 by 1
+    return sum(conv(p, k, one, one, 1, 0));
+               ^
+> program
+error at 3:16: `conv` gives 1 by 1, not 4 by 4
+    return sum(conv(p, p, c, d, 1, 0));
+               ^
+> program
+error at 3:16: `conv` needs the same second dimension in [batch, one, c, d] and [one, out, three, u]
+    return sum(conv(p, k2, c, d, 1, 0));
+               ^
+> program
+error at 3:16: dimension `four` would be repeated
+    return sum(conv(p, k, four, four, 1, 1));
+               ^
+> program
+ok dims=10 constants=0 functions=1
+> program
+error at 3:31: a tensor has more than 16777216 elements
+    return sum(sum(expand(p, [batch, one, c, d, big, large])));
+                              ^
+> program
+error at 6:36: unknown name `q`
+    return f(rename(v, [b]), x, v, q);
+                                   ^
+> program
+error at 6:17: argument 2 of `f` must be [b, c], not [a, b]
+    return f(x, x, v, v);
+                ^
+> program
+error at 6:12: `f` takes 4 arguments, not 2
+    return f(x, v);
+           ^
+> program
+error at 2:30: `one` takes 0 arguments, not 1
+fn two(x: []) -> [] { return one(x); }
+                             ^
+> program
+error at 2:30: `one` takes 1 argument, not 0
+fn two(x: []) -> [] { return one(); }
+                             ^
+> program
+ok dims=5 constants=0 functions=6
+> lower position
+error at 5:29: position 2 is outside dimension `a` of size 2
+        s = s + sum(x[b = i][a = i]);
+                            ^
+> graph
+error: no graph
+> lower below
+error at 9:34: position -1 is outside dimension `a` of size 2
+fn below(x: [a]) -> [] { return x[a = 1 - 2]; }
+                                 ^
+> lower zero
+error at 12:37: division by zero
+    for i in 0..3 { s = s + x[a = a / (i - 1) + 2]; }
+                                    ^
+> lower far
+error at 16:49: whole number is out of range
+    for i in 1000000..1000001 { let y = x[a = i * i]; }
+                                                ^
+> lower long
+error at 20:5: a loop has more than 1000 steps
+    for i in 0..1001 { }
+    ^
+> lower empty
+lowered empty nodes=1
+> graph
+graph empty nodes=1
+%0 = input x : [2]
+output value %0

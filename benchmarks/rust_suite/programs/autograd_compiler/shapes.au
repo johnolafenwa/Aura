@@ -1,0 +1,77 @@
+# Sizes, steps and orders of axes.
+
+
+public def count_of(sizes: list[int64]) -> int64:
+    """The number of elements of a shape."""
+    mut count = 1
+    for size in sizes:
+        count *= size
+    return count
+
+
+public def steps_of(sizes: list[int64]) -> list[int64]:
+    """How far apart the elements of each axis are, in row-major order."""
+    ensures len(result) == len(sizes)
+    mut steps = [1] * len(sizes)
+    mut step = 1
+    mut axis = len(sizes)
+    while axis > 0:
+        invariant 0 <= axis and axis <= len(sizes)
+        invariant len(steps) == len(sizes)
+        decreases axis
+        axis -= 1
+        steps[axis] = step
+        step *= sizes[axis]
+    return steps
+
+
+public def others(count: int64, axes: list[int64]) -> list[int64]:
+    """The axes below `count` that are not in the list."""
+    ensures len(result) <= count or count < 0
+    mut rest: list[int64] = []
+    for axis in range(count):
+        invariant len(rest) <= axis
+        if not axes.contains(axis):
+            rest.append(axis)
+    return rest
+
+
+public def picked(sizes: list[int64], axes: list[int64]) -> list[int64]:
+    """The sizes of these axes, in this order."""
+    return [sizes[axis] for axis in axes]
+
+
+public def swapped(count: int64) -> list[int64]:
+    """The order that swaps the last two of `count` axes."""
+    requires count >= 2
+    ensures len(result) == count
+    mut order = [0] * count
+    for axis in range(count):
+        invariant len(order) == count
+        order[axis] = axis
+    order[count - 2] = count - 1
+    order[count - 1] = count - 2
+    return order
+
+
+public def inverse(order: list[int64]) -> list[int64]:
+    """The order that undoes another."""
+    ensures len(result) == len(order)
+    mut places = [0] * len(order)
+    for i in range(len(order)):
+        invariant len(places) == len(order)
+        places[order[i]] = i
+    return places
+
+
+public def is_ascending(axes: list[int64]) -> bool:
+    for i in range(1, len(axes)):
+        if axes[i - 1] >= axes[i]:
+            return false
+    return true
+
+
+public def text(sizes: list[int64]) -> str:
+    """`[2, 3]`."""
+    inner = ", ".join([size.to_string() for size in sizes])
+    return f"[{inner}]"

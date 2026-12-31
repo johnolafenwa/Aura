@@ -1,0 +1,88 @@
+# Gives out parts of one block of memory, SPEC.md section 9.
+
+# Every size is a multiple of this.
+public UNIT: int64 = 16
+
+
+public def rounded(count: int64) -> int64:
+    """The size of the block for a number of elements. It is never empty."""
+    ensures result >= count and result >= 1
+    ensures result % UNIT == 0
+    return (max(count, 1) + UNIT - 1) // UNIT * UNIT
+
+
+copy class Block:
+    start: int64
+    size: int64
+
+
+public class Arena:
+    """Knows which parts are free. Free blocks are in order and never touch."""
+    free: list[Block]
+    # Where the memory ends so far.
+    public top: int64
+    invariant 0 <= self.top
+
+    public def take(mut self, size: int64) -> int64:
+        """Finds a place for a block and gives its start."""
+        requires size >= 0
+        chosen = self.smallest(size)
+        if chosen >= 0:
+            block = self.free[chosen]
+            if block.size == size:
+                _ = self.free.pop(chosen)
+            else:
+                rest = Block(start=block.start + size, size=block.size - size)
+                self.free[chosen] = rest
+            return block.start
+        # What touches the end can grow.
+        if len(self.free) > 0:
+            last = self.free[-1]
+            if last.start + last.size == self.top:
+                _ = self.free.pop()
+                self.top += size - last.size
+                return last.start
+        start = self.top
+        self.top += size
+        return start
+
+    def smallest(self, size: int64) -> int64:
+        """The smallest free block that is large enough, or -1."""
+        ensures -1 <= result and result < len(self.free)
+        ensures result < 0 or self.free[result].size >= size
+        ensures result >= 0 or forall(block in self.free, block.size < size)
+        mut chosen = -1
+        mut best = 0
+        for i in range(len(self.free)):
+            invariant -1 <= chosen and chosen < i
+            invariant chosen < 0 or self.free[chosen].size >= size
+            invariant chosen >= 0 or forall(j in range(i), self.free[j].size < size)
+            block = self.free[i]
+            if block.size >= size and (chosen < 0 or block.size < best):
+                chosen = i
+                best = block.size
+        return chosen
+
+    public def give(mut self, start: int64, size: int64):
+        """Frees a block and joins it with those that touch it."""
+        ensures self.top == old(self.top)
+        mut first = start
+        mut end = start + size
+        mut blocks: list[Block] = []
+        mut later: list[Block] = []
+        for block in self.free:
+            if block.start + block.size == first:
+                first = block.start
+            elif block.start == end:
+                end = block.start + block.size
+            elif block.start < first:
+                blocks.append(block)
+            else:
+                later.append(block)
+        blocks.append(Block(start=first, size=end - first))
+        self.free = blocks + later
+
+
+public def new_arena() -> Arena:
+    ensures result.top == 0
+    return Arena(free=[], top=0)

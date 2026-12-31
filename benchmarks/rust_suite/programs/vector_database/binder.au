@@ -1,0 +1,211 @@
+# Gives the names in a statement their meaning in a collection, and checks
+# types and ranges before anything happens. SPEC.md section 6.
+import schema
+import values
+import vectors
+from faults import Fault
+from filters import Filter
+from filters import Relation
+from filters import Sides
+from filters import Subject
+from operations import Assignment
+from points import Point
+from schema import Field
+from schema import Schema
+from syntax import Condition
+from syntax import NamedType
+from syntax import NamedValue
+from syntax import NewPoint
+from syntax import Search
+from syntax import Selection
+from values import Type
+from values import Value
+
+public MOST_FOUND: int64 = 10000
+
+
+public def bind_schema(
+    dim: int64,
+    metric: str,
+    fields: list[NamedType],
+) -> Result[Schema, Fault]:
+    """The schema that a `create collection` describes."""
+    kind = vectors.metric_named(metric)
+    if kind is None:
+        return Result.Err(Fault.Type)
+    mut found: list[Field] = []
+    for field in fields:
+        type = values.type_named(field.type)
+        if type is None:
+            return Result.Err(Fault.Type)
+        found.append(Field(name=field.name.clone(), type=type))
+    return schema.new_schema(dim, kind, found)
+
+
+# Points.
+
+
+public def bind_vector(
+    known: Schema,
+    counts: list[int64],
+) -> Result[list[int32], Fault]:
+    """The stored form of a vector that was written in thousandths."""
+    ensures match result:
+        case Result.Ok(vector): len(vector) == known.dim
+        case Result.Err(_): true
+    if len(counts) != known.dim:
+        return Result.Err(Fault.Dimension)
+    return vectors.stored_form(known.metric, counts)
+
+
+public def bind_assignments(
+    known: Schema,
+    named: list[NamedValue],
+) -> Result[list[Assignment], Fault]:
+    """Values with the numbers of their fields."""
+    mut found: list[Assignment] = []
+    for item in named:
+        field = try known.find(item.name)
+        if not values.fits(item.value, known.fields[field].type):
+            return Result.Err(Fault.Type)
+        for earlier in found:
+            if earlier.field == field:
+                return Result.Err(Fault.Duplicate)
+        found.append(Assignment(field=field, value=values.copied(item.value)))
+    return Result.Ok(found)
+
+
+public def bind_point(known: Schema, written: NewPoint) -> Result[Point, Fault]:
+    """A point with a value for each field, null for one that was not
+    written."""
+    vector = try bind_vector(known, written.vector)
+    assignments = try bind_assignments(known, written.values)
+    mut row: list[Value] = []
+    for i in range(len(known.fields)):
+        mut value = Value.Null
+        for assignment in assignments:
+            if assignment.field == i:
+                value = values.copied(assignment.value)
+        row.append(value)
+    return Result.Ok(Point(id=written.id, vector=vector, values=row))
+
+
+# Filters.
+
+
+public def bind_filter(
+    known: Schema,
+    condition: Condition | None,
+) -> Result[Filter | None, Fault]:
+    if condition is None:
+        return Result.Ok(None)
+    return Result.Ok(try bind_condition(known, condition))
+
+
+def bind_condition(known: Schema, condition: Condition) -> Result[Filter, Fault]:
+    match condition:
+        case Condition.Compare(name, relation, value):
+            subject = try bind_subject(known, name)
+            type = subject_type(known, subject)
+            try check_value(value, type)
+            if type == Type.Bool:
+                if relation != Relation.Equal and relation != Relation.Unequal:
+                    return Result.Err(Fault.Type)
+            return Result.Ok(Filter.Compare(subject, relation, values.copied(value)))
+        case Condition.In(name, choices):
+            subject = try bind_subject(known, name)
+            type = subject_type(known, subject)
+            mut different: list[Value] = []
+            for choice in choices:
+                try check_value(choice, type)
+                if choice not in different:
+                    different.append(values.copied(choice))
+            return Result.Ok(Filter.In(subject, different))
+        case Condition.Between(name, low, high):
+            subject = try bind_subject(known, name)
+            type = subject_type(known, subject)
+            try check_value(low, type)
+            try check_value(high, type)
+            if type == Type.Bool:
+                return Result.Err(Fault.Type)
+            bottom = values.copied(low)
+            return Result.Ok(Filter.Between(subject, bottom, values.copied(high)))
+        case Condition.Has(name, tag):
+            match try bind_subject(known, name):
+                case Subject.Field(field):
+                    if known.fields[field].type != Type.Tags:
+                        return Result.Err(Fault.Type)
+                    return Result.Ok(Filter.Has(field, tag.clone()))
+                case Subject.Id:
+                    return Result.Err(Fault.Type)
+        case Condition.IsNull(name):
+            return Result.Ok(Filter.IsNull(try bind_subject(known, name)))
+        case Condition.Not(operand):
+            return Result.Ok(Filter.Not(try bind_condition(known, operand)))
+        case Condition.And(sides):
+            left = try bind_condition(known, sides.left)
+            right = try bind_condition(known, sides.right)
+            return Result.Ok(Filter.And(Sides(left=left, right=right)))
+        case Condition.Or(sides):
+            left = try bind_condition(known, sides.left)
+            right = try bind_condition(known, sides.right)
+            return Result.Ok(Filter.Or(Sides(left=left, right=right)))
+
+
+def bind_subject(known: Schema, name: str) -> Result[Subject, Fault]:
+    if name == "id":
+        return Result.Ok(Subject.Id)
+    return Result.Ok(Subject.Field(try known.find(name)))
+
+
+def subject_type(known: Schema, subject: Subject) -> Type:
+    return match subject:
+        case Subject.Id: Type.Int
+        case Subject.Field(field): known.fields[field].type
+
+
+def check_value(value: Value, type: Type) -> Result[None, Fault]:
+    """A value to compare with has the type of the field. Sets of tags are not
+    compared."""
+    if type == Type.Tags or not values.fits(value, type):
+        return Result.Err(Fault.Type)
+    return Result.Ok(None)
+
+
+# Searches.
+
+
+public def check_ranges(search: Search) -> Result[None, Fault]:
+    """Checks the numbers of a search against their limits."""
+    ensures match result:
+        case Result.Ok(_): 1 <= search.limit and search.limit <= 10000
+        case Result.Err(_): true
+    if search.limit < 1 or search.limit > MOST_FOUND:
+        return Result.Err(Fault.Range)
+    if search.width < 1 or search.width > 10000:
+        return Result.Err(Fault.Range)
+    if search.probe < 1 or search.probe > 65536:
+        return Result.Err(Fault.Range)
+    if search.oversample < 1 or search.oversample > 100:
+        return Result.Err(Fault.Range)
+    return Result.Ok(None)
+
+
+public def bind_selection(
+    known: Schema,
+    selection: Selection,
+) -> Result[list[int64], Fault]:
+    """The fields that a search prints."""
+    match selection:
+        case Selection.Nothing:
+            return Result.Ok([])
+        case Selection.All:
+            return Result.Ok(list(range(len(known.fields))))
+        case Selection.Names(names):
+            mut found: list[int64] = []
+            for name in names:
+                field = try known.find(name)
+                if field in found:
+                    return Result.Err(Fault.Duplicate)
+                found.append(field)
+            return Result.Ok(found)

@@ -1,0 +1,312 @@
+# Where the numbers of a new tensor come from, SPEC.md section 7. Renames,
+# slices, splits, joins and transposes only change this description. No number
+# is read until the tensor is written.
+from decode import Run
+
+
+public class Axis:
+    """One dimension of a tensor. Its positions are `picks` times `step`
+    numbers from the start in the source tensor."""
+    public step: int64
+    public picks: list[int64]
+
+    public def copied(self) -> Axis:
+        return Axis(step=self.step, picks=self.picks.copy())
+
+
+public enum Layout:
+    # A choice of the numbers of one source tensor. The position of a number is
+    # `base` and what every axis adds.
+    Part(tensor: int64, base: int64, axes: list[Axis])
+    # Layouts one after the other along an axis. All other sizes are equal.
+    Joined(axis: int64, parts: indirect list[Layout])
+
+
+public def whole(tensor: int64, shape: list[int64]) -> Layout:
+    """A source tensor as it is."""
+    mut axes: list[Axis] = []
+    mut step = 1
+    for size in reversed(shape):
+        axes.append(Axis(step=step, picks=list(range(size))))
+        # An empty tensor has no numbers, so its steps do not matter.
+        step *= max(size, 1)
+    axes.reverse()
+    return Layout.Part(tensor, 0, axes)
+
+
+public def shape_of(layout: Layout) -> list[int64]:
+    match layout:
+        case Layout.Part(_, _, axes):
+            return [len(axis.picks) for axis in axes]
+        case Layout.Joined(axis, parts):
+            mut shape = shape_of(parts[0])
+            mut total = 0
+            for part in parts:
+                total += shape_of(part)[axis]
+            shape[axis] = total
+            return shape
+
+
+public def copied(layout: Layout) -> Layout:
+    match layout:
+        case Layout.Part(tensor, base, axes):
+            return Layout.Part(tensor, base, [axis.copied() for axis in axes])
+        case Layout.Joined(axis, parts):
+            return Layout.Joined(axis, [copied(part) for part in parts])
+
+
+# Changes. Each gives a new layout.
+
+
+public def transposed(layout: Layout, order: list[int64]) -> Layout:
+    """The axes in another order: axis `i` of the result is `order[i]`."""
+    match layout:
+        case Layout.Part(tensor, base, axes):
+            return Layout.Part(tensor, base, [axes[at].copied() for at in order])
+        case Layout.Joined(axis, parts):
+            moved = [transposed(part, order) for part in parts]
+            return Layout.Joined(order.index(axis), moved)
+
+
+public def chosen(layout: Layout, axis: int64, picks: list[int64]) -> Layout:
+    """The positions `picks` of an axis, in that order. There is at least one,
+    unless the axis is empty."""
+    match layout:
+        case Layout.Part(tensor, base, axes):
+            mut changed = [entry.copied() for entry in axes]
+            changed[axis].picks = [axes[axis].picks[at] for at in picks]
+            return Layout.Part(tensor, base, changed)
+        case Layout.Joined(joined, parts):
+            if joined != axis:
+                return Layout.Joined(
+                    joined,
+                    [chosen(part, axis, picks) for part in parts],
+                )
+            return chosen_across(parts, axis, picks)
+
+
+def chosen_across(parts: list[Layout], axis: int64, picks: list[int64]) -> Layout:
+    """Positions of the axis along which the parts are joined. Neighbours from
+    one part stay together."""
+    starts = starts_of(parts, axis)
+    mut found: list[Layout] = []
+    mut group: list[int64] = []
+    mut current = 0
+    for pick in picks:
+        part = part_at(starts, pick)
+        if part != current and len(group) > 0:
+            found.append(chosen(parts[current], axis, group))
+            group = []
+        current = part
+        group.append(pick - starts[part])
+    if len(group) > 0 or len(found) == 0:
+        found.append(chosen(parts[current], axis, group))
+    return joined(found, axis)
+
+
+def starts_of(parts: list[Layout], axis: int64) -> list[int64]:
+    """The position where each part starts, and then the end of the last."""
+    mut total = 0
+    mut starts = [0]
+    for part in parts:
+        total += shape_of(part)[axis]
+        starts.append(total)
+    return starts
+
+
+public def part_at(starts: list[int64], position: int64) -> int64:
+    """The part that holds a position. `starts` has the start of each part and
+    the end of the last, in order."""
+    ensures 0 <= result and (result == 0 or result < len(starts) - 1)
+    mut low = 0
+    mut high = max(len(starts) - 2, 0)
+    # The last part that starts at or before the position.
+    while low < high:
+        invariant 0 <= low and low <= high and high <= max(len(starts) - 2, 0)
+        decreases high - low
+        middle = low + (high - low + 1) // 2
+        if starts[middle] <= position:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+public def joined(parts: own list[Layout], axis: int64) -> Layout:
+    """Layouts one after the other. One alone stays as it is."""
+    if len(parts) == 1:
+        mut single = parts
+        return single.pop()
+    return Layout.Joined(axis, parts)
+
+
+public def widened(layout: Layout) -> Layout:
+    """With a new first axis of size 1."""
+    match layout:
+        case Layout.Part(tensor, base, axes):
+            mut changed = [Axis(step=0, picks=[0])]
+            for axis in axes:
+                changed.append(axis.copied())
+            return Layout.Part(tensor, base, changed)
+        case Layout.Joined(axis, parts):
+            return Layout.Joined(axis + 1, [widened(part) for part in parts])
+
+
+public def narrowed(layout: Layout, position: int64) -> Layout:
+    """One position of the first axis, without that axis."""
+    match layout:
+        case Layout.Part(tensor, base, axes):
+            start = base + axes[0].step * axes[0].picks[position]
+            rest = [axis.copied() for axis in axes[1:]]
+            return Layout.Part(tensor, start, rest)
+        case Layout.Joined(axis, parts):
+            if axis > 0:
+                return Layout.Joined(
+                    axis - 1,
+                    [narrowed(part, position) for part in parts],
+                )
+            mut left = position
+            for part in parts:
+                size = shape_of(part)[0]
+                if left < size:
+                    return narrowed(part, left)
+                left -= size
+            return narrowed(parts[0], 0)
+
+
+public def rotary_picks(size: int64, heads: int64, undo: bool) -> list[int64]:
+    """The order of the rows of a query or key matrix that turns pairs of
+    halves into pairs of neighbours, for each head. This is what llama.cpp
+    expects of a Llama model."""
+    requires 1 <= heads and heads <= 1000000 and 0 <= size and size <= 1000000000000
+    requires size % (2 * heads) == 0
+    half = size // (2 * heads)
+    mut picks: list[int64] = []
+    for head in range(heads):
+        start = head * 2 * half
+        if undo:
+            for side in range(2):
+                for row in range(half):
+                    picks.append(start + 2 * row + side)
+        else:
+            for row in range(half):
+                for side in range(2):
+                    picks.append(start + side * half + row)
+    return picks
+
+
+# Reading in order.
+
+
+class Leaf:
+    """A part with the runs of its last axis found, each from the start of a
+    row."""
+    tensor: int64
+    base: int64
+    axes: list[Axis]
+    runs: list[Run]
+
+
+enum Tree:
+    Leaf(Leaf)
+    Joined(axis: int64, starts: list[int64], parts: indirect list[Tree])
+
+
+public class Rows:
+    """The rows of a layout, which are its last axis, in order."""
+    tree: Tree
+    # The sizes of the other axes and the position in them.
+    outer: list[int64]
+    at: list[int64]
+    public left: int64
+
+    public def next(mut self, out: mut list[Run]):
+        """Adds the runs of the next row, of which there is one."""
+        add_runs(self.tree, len(self.outer), self.at, out)
+        self.left -= 1
+        mut axis = len(self.outer) - 1
+        while axis >= 0:
+            decreases axis + 1
+            self.at[axis] += 1
+            if self.at[axis] < self.outer[axis]:
+                return
+            self.at[axis] = 0
+            axis -= 1
+
+
+public def rows_of(layout: Layout) -> Rows:
+    """Starts at the first row. A tensor without numbers has no rows."""
+    shape = shape_of(layout)
+    if len(shape) == 0:
+        return Rows(tree=tree_of(layout, 0), outer=[], at=[], left=1)
+    outer = shape[0:-1]
+    mut left = 1 if shape[-1] > 0 else 0
+    for size in outer:
+        left *= size
+    last = len(outer)
+    return Rows(tree=tree_of(layout, last), outer=outer, at=[0] * last, left=left)
+
+
+def tree_of(layout: Layout, last: int64) -> Tree:
+    match layout:
+        case Layout.Part(tensor, base, axes):
+            mut runs = [Run(tensor=tensor, first=0, step=1, count=1)]
+            if last < len(axes):
+                runs = runs_of(tensor, axes[last])
+            copies = [axis.copied() for axis in axes]
+            return Tree.Leaf(Leaf(tensor=tensor, base=base, axes=copies, runs=runs))
+        case Layout.Joined(axis, parts):
+            starts = starts_of(parts, axis)
+            return Tree.Joined(axis, starts, [tree_of(part, last) for part in parts])
+
+
+def runs_of(tensor: int64, axis: Axis) -> list[Run]:
+    """The positions of an axis as runs of equal distances."""
+    mut found: list[Run] = []
+    view picks = axis.picks
+    mut start = 0
+    while start < len(picks):
+        mut end = start + 1
+        mut distance = 1
+        if end < len(picks):
+            distance = picks[end] - picks[start]
+            while end < len(picks) and picks[end] - picks[end - 1] == distance:
+                end += 1
+        found.append(
+            Run(
+                tensor=tensor,
+                first=picks[start] * axis.step,
+                step=distance * axis.step,
+                count=end - start,
+            )
+        )
+        start = end
+    return found
+
+
+def add_runs(tree: Tree, last: int64, at: mut list[int64], out: mut list[Run]):
+    """The runs of the row at a position of the outer axes."""
+    match tree:
+        case Tree.Leaf(leaf):
+            mut start = leaf.base
+            for axis in range(last):
+                start += leaf.axes[axis].step * leaf.axes[axis].picks[at[axis]]
+            for run in leaf.runs:
+                out.append(
+                    Run(
+                        tensor=run.tensor,
+                        first=start + run.first,
+                        step=run.step,
+                        count=run.count,
+                    )
+                )
+        case Tree.Joined(axis, starts, parts):
+            if axis == last:
+                for part in parts:
+                    add_runs(part, last, at, out)
+                return
+            position = at[axis]
+            part = part_at(starts, position)
+            at[axis] = position - starts[part]
+            add_runs(parts[part], last, at, out)
+            at[axis] = position

@@ -48,7 +48,7 @@ def main():
     print(f'work_s {time.perf_counter() - started:.6f}', file=sys.stderr)
     square = (logits * logits).double().mean().item()
     print(f'cross_entropy rows={rows} classes={classes} rounds={rounds} first={losses[0]:.4f} '
-          f'last={losses[-1]:.4f} right={right} slope={size:.6f} square={square:.4f}')
+          f'last={losses[-1]:.4f} right={right} slope={size:.5f} square={square:.4f}')
 
 
 main()

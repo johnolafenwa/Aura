@@ -1,0 +1,69 @@
+# Distances that can be checked by hand.
+create collection far dim 2 metric l2 fields (name text);
+insert into far 1 [3, 4] {name: "five"}, 2 [1, 1] {name: "root two"}, 3 [0, 0] {name: "here"}, 4 [-3, -4] {name: "five too"};
+# 0, 1.414 (cut, not rounded), and two at 5: the smaller id first.
+search far near [0, 0] limit 4 select name;
+search far near [0, 0] limit 3 select name;
+# sqrt(0.02) = 0.1414
+search far near [0.9, 0.9] limit 1;
+search far near [1.001, 1] limit 1;
+
+create collection dots dim 2 metric dot fields (name text);
+insert into dots 1 [1, 0] {name: "one"}, 2 [2, 0] {name: "two"}, 3 [0, 1] {name: "side"}, 4 [-1, 0.001] {name: "back"};
+# 2.001 * 1.5 = 3.0015. A zero has no sign and a small negative has one.
+search dots near [1.5, 0] limit 4 select name;
+search dots near [0.001, 0] limit 4;
+search dots near [2.001, 0] limit 1;
+
+create collection angles dim 2 metric cosine;
+insert into angles 1 [1, 0], 2 [0, 5], 3 [-0.5, 0], 4 [3, 4], 5 [0.001, 0.001];
+insert into angles 6 [0, 0];
+search angles near [0, 0] limit 1;
+# [3, 4] has the length 5, so 0.6 and 0.8. For 5, r = isqrt(4096 * 2) = 90 and
+# each component is 64000000 / 90 = 711111.1.
+get angles 1; get angles 3; get angles 4; get angles 5;
+search angles near [10, 0] limit 5;
+search angles near [0.6, 0.8] limit 1;
+
+# Several targets, points as targets, and more asked for than there are.
+search far near [0, 0], id 2, [3, 4] limit 2 select name;
+search far near id 9 limit 1;
+search far near id 1, id 9 limit 1;
+search far near [0, 0], id 1 limit 100 where id > 9;
+search far near [0, 0] limit 1 where name == "none";
+
+# Ties: every point has the same distance, so the ids decide.
+create collection ties dim 1 metric l2;
+insert into ties 9 [1], 4 [-1], 7 [1], 2 [-1], 5 [1], 1 [-1], 8 [1], 3 [-1];
+search ties near [0] limit 3;
+create index on ties using hnsw (m = 2, ef = 8);
+create index on ties using ivf (lists = 2, rounds = 2);
+create index on ties using quantized;
+search ties near [0] limit 3 using hnsw;
+search ties near [0] limit 3 using ivf probe 2;
+search ties near [0] limit 3 using quantized;
+upsert into ties 1 [1];
+search ties near [0] limit 3 using hnsw;
+search ties near [0] limit 3 using exact;
+
+# Codes are rough: with a scale of 1000000 the points 1 to 4 all have code 0,
+# so an oversample of 1 keeps the smallest ids and only 4 finds the closest.
+create collection rough dim 1 metric l2;
+insert into rough 1 [0.004], 2 [0.003], 3 [0.002], 4 [0.001], 5 [1000];
+create index on rough using quantized;
+stats rough;
+search rough near [0] limit 1 using exact;
+search rough near [0] limit 1 using quantized oversample 1;
+search rough near [0] limit 1 using quantized;
+search rough near [0] limit 2 using quantized oversample 1;
+# A later point beyond the scale has the code 127 too.
+drop index on rough using quantized;
+delete from rough where id == 5;
+create index on rough using quantized;
+stats rough;
+insert into rough 6 [1000], 7 [500];
+stats rough;
+search rough near [1000] limit 1 using quantized oversample 1;
+search rough near [500] limit 1 using quantized oversample 1;
+search rough near [500] limit 1 using quantized oversample 2;
+search rough near [500] limit 1;

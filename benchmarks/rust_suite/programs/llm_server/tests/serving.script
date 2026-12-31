@@ -1,0 +1,190 @@
+# Batching, the page cache, fairness, limits and metrics.
+make-tokenizer t.tiktoken ranks=600 seed=11
+make-model m.st name=small vocab=605 dim=32 layers=2 heads=4 kv_heads=2 hidden=48 context=96 seed=21
+load m.st t.tiktoken
+request GET /health
+step
+run
+cancel 1
+state
+
+# Settings that cannot work: 96 tokens need 6 pages, and a step a token for each request.
+engine pages=5 batch=1 tokens=1 waiting=1 user_waiting=1
+engine pages=6 batch=0 tokens=1 waiting=1 user_waiting=1
+engine pages=6 batch=2 tokens=1 waiting=1 user_waiting=1
+engine pages=6 batch=1 tokens=1 waiting=0 user_waiting=1
+engine pages=6 batch=1 tokens=1 waiting=1 user_waiting=0
+engine pages=0 batch=1 tokens=1 waiting=1 user_waiting=1
+state
+engine pages=6 batch=1 tokens=1 waiting=1
+engine pages=6 batch=1 tokens=1 waiting=1 user_waiting=1
+state
+
+# A long prompt goes through in parts of 16 tokens while a short one keeps its pace.
+engine pages=12 batch=4 tokens=16 waiting=8 user_waiting=8
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 4, "messages": [{"role": "user", "content": "hi"}], "user": "a", "stream": true}
+step
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 2, "messages": [{"role": "user", "content": "one two three four five six seven eight nine ten"}], "user": "b", "stream": true}
+state
+step
+state
+step
+state
+step
+state
+step
+state
+step
+state
+step
+state
+step
+state
+
+# The same start again: its full pages are found, but never the last token.
+engine pages=12 batch=4 tokens=64 waiting=8 user_waiting=8
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 2, "messages": [{"role": "user", "content": "one two three four five six seven eight nine ten"}], "user": "a"}
+run
+state
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 2, "messages": [{"role": "user", "content": "one two three four five six seven eight nine ten"}], "user": "a"}
+step
+state
+run
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 2, "messages": [{"role": "user", "content": "one two three four five six seven eight nine ten eleven"}], "user": "b"}
+run
+state
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 2, "messages": [{"role": "user", "content": "zero one two three four five six seven eight nine ten"}], "user": "b"}
+run
+state
+request POST /v1/completions {"model": "small", "temperature": 0, "max_tokens": 1, "prompt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "user": "c"}
+request POST /v1/completions {"model": "small", "temperature": 0, "max_tokens": 1, "prompt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "user": "c"}
+request POST /v1/completions {"model": "small", "temperature": 0, "max_tokens": 1, "prompt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "user": "c"}
+run
+state
+request POST /v1/completions {"model": "small", "temperature": 0, "max_tokens": 1, "prompt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "user": "d"}
+request POST /v1/completions {"model": "small", "temperature": 0, "max_tokens": 1, "prompt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "user": "d"}
+request POST /v1/completions {"model": "small", "temperature": 0, "max_tokens": 1, "prompt": "aaaaaaaaaaaaaaa", "user": "d"}
+run
+state
+
+# Two running requests share the pages of a common start.
+engine pages=12 batch=4 tokens=64 waiting=8 user_waiting=8
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 12, "messages": [{"role": "user", "content": "one two three four five six seven eight nine ten"}], "user": "a"}
+step
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 12, "messages": [{"role": "user", "content": "one two three four five six seven eight nine ten"}], "user": "b"}
+step
+state
+run
+state
+
+# The cache is full, so what was used the longest ago is forgotten.
+engine pages=6 batch=1 tokens=64 waiting=8 user_waiting=8
+request POST /v1/completions {"model": "small", "temperature": 0, "max_tokens": 1, "prompt": "abababababababababababababababababababab"}
+run
+state
+request POST /v1/completions {"model": "small", "temperature": 0, "max_tokens": 1, "prompt": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"}
+run
+state
+request POST /v1/completions {"model": "small", "temperature": 0, "max_tokens": 1, "prompt": "efefefefefefefefefefefefefefefefefefefef"}
+run
+state
+request POST /v1/completions {"model": "small", "temperature": 0, "max_tokens": 1, "prompt": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"}
+run
+state
+request POST /v1/completions {"model": "small", "temperature": 0, "max_tokens": 1, "prompt": "abababababababababababababababababababab"}
+run
+state
+
+# No page is left for a new token: the request that started last makes room.
+engine pages=6 batch=3 tokens=32 waiting=8 user_waiting=8
+request POST /v1/completions {"model": "small", "temperature": 0, "max_tokens": 30, "prompt": "kl kl kl kl kl kl kl kl ", "user": "a", "stream": true}
+request POST /v1/completions {"model": "small", "temperature": 0, "max_tokens": 30, "prompt": "mn mn mn mn mn mn mn mn ", "user": "b", "stream": true}
+request POST /v1/completions {"model": "small", "temperature": 0, "max_tokens": 30, "prompt": "op op op op op op op op ", "user": "c", "stream": true}
+step 4
+state
+step 6
+state
+step 10
+state
+step 12
+state
+run
+state
+request GET /metrics
+
+# The user who got the least so far comes next, whoever asked first.
+engine pages=12 batch=1 tokens=64 waiting=8 user_waiting=8
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 3, "messages": [{"role": "user", "content": "hi"}], "user": "a"}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 3, "messages": [{"role": "user", "content": "hi"}], "user": "a"}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 3, "messages": [{"role": "user", "content": "hi"}], "user": "a"}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 3, "messages": [{"role": "user", "content": "hi"}], "user": "b"}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 3, "messages": [{"role": "user", "content": "one two three four five six seven eight nine ten"}], "user": "c"}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 3, "messages": [{"role": "user", "content": "hi"}], "user": "b"}
+state
+step 3
+state
+step 3
+state
+step 3
+state
+step 3
+state
+step 3
+state
+step 3
+state
+run
+state
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}], "user": "d"}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}], "user": "a"}
+state
+run
+state
+
+# Too many waiting requests, of one user and in all.
+engine pages=6 batch=1 tokens=16 waiting=4 user_waiting=2
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 2, "messages": [{"role": "user", "content": "hi"}], "user": "a"}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 2, "messages": [{"role": "user", "content": "hi"}], "user": "a"}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 2, "messages": [{"role": "user", "content": "hi"}], "user": "a"}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 2, "messages": [{"role": "user", "content": "hi"}], "user": "b"}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 2, "messages": [{"role": "user", "content": "hi"}], "user": "b"}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 2, "messages": [{"role": "user", "content": "hi"}], "user": "c"}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 2, "messages": [{"role": "user", "content": "hi"}], "user": "b"}
+step
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 2, "messages": [{"role": "user", "content": "hi"}], "user": "c"}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 2, "messages": [{"role": "user", "content": "hi"}], "user": "a"}
+state
+run
+request GET /metrics
+
+# Requests that go away, while they wait and while they run.
+engine pages=8 batch=1 tokens=16 waiting=4 user_waiting=4
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 20, "messages": [{"role": "user", "content": "one two three four five six seven eight nine ten"}], "user": "a", "stream": true}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 4, "messages": [{"role": "user", "content": "hi"}], "user": "b", "stream": true}
+cancel 2
+cancel 2
+cancel 3
+cancel
+cancel x
+step 5
+state
+cancel 1
+state
+step
+run
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 2, "messages": [{"role": "user", "content": "hi"}], "user": "b"}
+run
+request GET /metrics
+
+# User names in the metrics are escaped.
+engine pages=6 batch=2 tokens=16 waiting=4 user_waiting=4
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}], "user": "x\"y\\z\nq"}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}
+request POST /v1/chat/completions {"model": "small", "temperature": 0, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}], "user": "ü"}
+step 0
+step 1000
+state
+request GET /metrics
+load m.st t.tiktoken
+state
+request GET /metrics

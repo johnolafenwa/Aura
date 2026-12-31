@@ -1,0 +1,214 @@
+ranks=300 bytes=2598 hash=84381e7f89859d41
+ranks=300 bytes=2598 hash=84381e7f89859d41
+ranks=256 bytes=2194 hash=8650883857b803b5
+ranks=1066 bytes=13718 hash=e481a4a50cbf09c4
+error: usage
+error: usage
+error: usage
+error: usage
+error: usage
+error: io
+error: usage
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96
+lm_head.weight 305x16 0 19520
+model.embed_tokens.weight 305x16 19520 39040
+model.layers.0.input_layernorm.weight 16 39040 39104
+model.layers.0.mlp.down_proj.weight 16x24 39104 40640
+model.layers.0.mlp.gate_proj.weight 24x16 40640 42176
+model.layers.0.mlp.up_proj.weight 24x16 42176 43712
+model.layers.0.post_attention_layernorm.weight 16 43712 43776
+model.layers.0.self_attn.k_proj.weight 8x16 43776 44288
+model.layers.0.self_attn.o_proj.weight 16x16 44288 45312
+model.layers.0.self_attn.q_proj.weight 16x16 45312 46336
+model.layers.0.self_attn.v_proj.weight 8x16 46336 46848
+model.layers.1.input_layernorm.weight 16 46848 46912
+model.layers.1.mlp.down_proj.weight 16x24 46912 48448
+model.layers.1.mlp.gate_proj.weight 24x16 48448 49984
+model.layers.1.mlp.up_proj.weight 24x16 49984 51520
+model.layers.1.post_attention_layernorm.weight 16 51520 51584
+model.layers.1.self_attn.k_proj.weight 8x16 51584 52096
+model.layers.1.self_attn.o_proj.weight 16x16 52096 53120
+model.layers.1.self_attn.q_proj.weight 16x16 53120 54144
+model.layers.1.self_attn.v_proj.weight 8x16 54144 54656
+model.norm.weight 16 54656 54720
+error: io
+error: header
+error: usage
+error: config
+error: config
+error: config
+error: config
+error: config
+error: usage
+error: usage
+error: usage
+tensors=12 parameters=52 bytes=1480 hash=c32aebd5b2b99fc5
+two"names vocab=6 dim=2 layers=1 heads=1 kv_heads=1 hidden=1 context=1
+lm_head.weight 6x2 0 48
+model.embed_tokens.weight 6x2 48 96
+model.layers.0.input_layernorm.weight 2 96 104
+model.layers.0.mlp.down_proj.weight 2x1 104 112
+model.layers.0.mlp.gate_proj.weight 1x2 112 120
+model.layers.0.mlp.up_proj.weight 1x2 120 128
+model.layers.0.post_attention_layernorm.weight 2 128 136
+model.layers.0.self_attn.k_proj.weight 2x2 136 152
+model.layers.0.self_attn.o_proj.weight 2x2 152 168
+model.layers.0.self_attn.q_proj.weight 2x2 168 184
+model.layers.0.self_attn.v_proj.weight 2x2 184 200
+model.norm.weight 2 200 208
+error: state
+error: state
+loaded small
+error: vocab
+error: tokenizer
+error: header
+error: io
+error: io
+error: vocab
+97
+patched
+small vocab=305 dim=16 layers=2 heads=4 kv_heads=2 hidden=24 context=96
+lm_head.weight 305x16 0 19520
+model.embed_tokens.weight 305x16 19520 39040
+model.layers.0.input_layernorm.weight 16 39040 39104
+model.layers.0.mlp.down_proj.weight 16x24 39104 40640
+model.layers.0.mlp.gate_proj.weight 24x16 40640 42176
+model.layers.0.mlp.up_proj.weight 24x16 42176 43712
+model.layers.0.post_attention_layernorm.weight 16 43712 43776
+model.layers.0.self_attn.k_proj.weight 8x16 43776 44288
+model.layers.0.self_attn.o_proj.weight 16x16 44288 45312
+model.layers.0.self_attn.q_proj.weight 16x16 45312 46336
+model.layers.0.self_attn.v_proj.weight 8x16 46336 46848
+model.layers.1.input_layernorm.weight 16 46848 46912
+model.layers.1.mlp.down_proj.weight 16x24 46912 48448
+model.layers.1.mlp.gate_proj.weight 24x16 48448 49984
+model.layers.1.mlp.up_proj.weight 24x16 49984 51520
+model.layers.1.post_attention_layernorm.weight 16 51520 51584
+model.layers.1.self_attn.k_proj.weight 8x16 51584 52096
+model.layers.1.self_attn.o_proj.weight 16x16 52096 53120
+model.layers.1.self_attn.q_proj.weight 16x16 53120 54144
+model.layers.1.self_attn.v_proj.weight 8x16 54144 54656
+model.norm.weight 16 54656 54720
+loaded small
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: header
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: layout
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: header
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: header
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: config
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: config
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: config
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: config
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: config
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: dtype
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: header
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: header
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: layout
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: header
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: header
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: layout
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: layout
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: tensor
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: tensor
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: tensor
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: tensor
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: tensor
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+error: tensor
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+patched
+patched
+loaded small
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+truncated
+error: layout
+truncated
+error: header
+error: usage
+truncated
+error: header
+error: io
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+error: usage
+patched
+error: usage
+error: usage
+error: usage
+error: usage
+error: io
+tensors=21 parameters=13680 bytes=56968 hash=e52108084fafb2fe
+ranks=300 bytes=2598 hash=84381e7f89859d41
+patched
+error: tokenizer
+ranks=300 bytes=2598 hash=84381e7f89859d41
+patched
+error: tokenizer
+ranks=300 bytes=2598 hash=84381e7f89859d41
+patched
+error: tokenizer
+ranks=300 bytes=2598 hash=84381e7f89859d41
+patched
+error: tokenizer
+ranks=300 bytes=2598 hash=84381e7f89859d41
+patched
+error: tokenizer
+ranks=300 bytes=2598 hash=84381e7f89859d41
+patched
+error: tokenizer
+ranks=300 bytes=2598 hash=84381e7f89859d41
+truncated
+error: tokenizer
+ranks=300 bytes=2598 hash=84381e7f89859d41
+truncated
+error: vocab
+truncated
+error: tokenizer
+error: usage
+error: usage
+error: usage
+error: usage

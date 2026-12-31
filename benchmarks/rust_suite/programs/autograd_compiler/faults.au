@@ -1,0 +1,38 @@
+# An error in a source text, SPEC.md section 4.
+
+
+public copy class Place:
+    """A position in a source. Both count from 1, and columns count bytes."""
+    public line: int64
+    public column: int64
+
+
+public class Fault:
+    public place: Place
+    public message: str
+
+
+public def fail[T](place: Place, message: own str) -> Result[T, Fault]:
+    """The error as a result of any type."""
+    ensures result.is_err()
+    return Result.Err(Fault(place=place, message=message))
+
+
+public def report(fault: Fault, source: str) -> str:
+    """The message, the line that it is about and a mark below the column."""
+    lines = source.split("\n")
+    mut line = ""
+    if fault.place.line >= 1 and fault.place.line <= len(lines):
+        line = lines[fault.place.line - 1].clone()
+    mut mark = ""
+    for _ in range(1, fault.place.column):
+        mark += " "
+    head = f"error at {fault.place.line}:{fault.place.column}: {fault.message}"
+    return f"{head}\n{line}\n{mark}^\n"
+
+
+public def counted(count: int64, word: str) -> str:
+    """`1 argument` or `2 arguments`."""
+    if count == 1:
+        return f"1 {word}"
+    return f"{count} {word}s"

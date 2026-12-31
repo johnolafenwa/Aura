@@ -1,0 +1,318 @@
+# Adds the gradient of a graph's value to it, SPEC.md section 7.
+import shapes
+from elements import Binary
+from elements import Unary
+from graph import Graph
+from graph import Op
+from graph import Output
+
+
+class Backward:
+    graph: Graph
+    # The gradient of each old node, or -1 for none yet.
+    grads: list[int64]
+    needs: list[bool]
+
+    def receive(mut self, id: int64, part: int64):
+        """Adds a contribution to the gradient of a node."""
+        old = self.grads[id]
+        if old < 0:
+            self.grads[id] = part
+        else:
+            sum = self.graph.two(Binary.Add, old, part)
+            self.grads[id] = sum
+
+    def one(mut self, operation: Unary, x: int64) -> int64:
+        return self.graph.one(operation, x)
+
+    def two(mut self, operation: Binary, a: int64, b: int64) -> int64:
+        return self.graph.two(operation, a, b)
+
+    def constant(mut self, value: float32, id: int64) -> int64:
+        return self.graph.constant_like(value, id)
+
+    def visit(mut self, id: int64):
+        """Passes the gradient of a node on to its inputs."""
+        g = self.grads[id]
+        inputs = self.graph.nodes[id].inputs.copy()
+        match own self.rule_of(id):
+            case Rule.One(operation):
+                part = self.unary(operation, id, inputs[0], g)
+                self.receive(inputs[0], part)
+            case Rule.Two(operation):
+                self.binary(operation, id, inputs[0], inputs[1], g)
+            case Rule.Sum(axes):
+                part = self.spread(g, inputs[0], axes)
+                self.receive(inputs[0], part)
+            case Rule.MaxOver(axes):
+                x = inputs[0]
+                wide = self.spread(g, x, axes)
+                largest = self.spread(id, x, axes)
+                chosen = self.two(Binary.Equal, x, largest)
+                part = self.two(Binary.Mul, wide, chosen)
+                self.receive(x, part)
+            case Rule.Move(op):
+                shape = self.graph.shape(inputs[0])
+                part = self.graph.add(op, [g], shape)
+                self.receive(inputs[0], part)
+            case Rule.MatMul:
+                self.matmul(inputs[0], inputs[1], g)
+            case Rule.Gather:
+                shape = self.graph.shape(inputs[0])
+                part = self.graph.add(Op.Scatter, [inputs[1], g], shape)
+                self.receive(inputs[0], part)
+            case Rule.Softmax:
+                product = self.two(Binary.Mul, g, id)
+                mean = self.along_last(product)
+                rest = self.two(Binary.Sub, g, mean)
+                part = self.two(Binary.Mul, id, rest)
+                self.receive(inputs[0], part)
+            case Rule.LogSoftmax:
+                power = self.one(Unary.Exp, id)
+                total = self.along_last(g)
+                share = self.two(Binary.Mul, power, total)
+                part = self.two(Binary.Sub, g, share)
+                self.receive(inputs[0], part)
+            case Rule.Conv(stride, pad):
+                images = inputs[0]
+                filters = inputs[1]
+                if self.needs[images]:
+                    shape = self.graph.shape(images)
+                    op = Op.ConvImages(stride, pad)
+                    part = self.graph.add(op, [g, filters], shape)
+                    self.receive(images, part)
+                if self.needs[filters]:
+                    shape = self.graph.shape(filters)
+                    op = Op.ConvFilters(stride, pad)
+                    part = self.graph.add(op, [images, g], shape)
+                    self.receive(filters, part)
+            case Rule.Nothing:
+                pass
+
+    def rule_of(self, id: int64) -> Rule:
+        """What the operation of a node asks for. For an operation that only
+        moves elements it is the reverse."""
+        view node = self.graph.nodes[id]
+        match node.op:
+            case Op.One(operation):
+                return Rule.One(operation)
+            case Op.Two(operation):
+                return Rule.Two(operation)
+            case Op.Sum(axes):
+                return Rule.Sum(axes.copy())
+            case Op.MaxOver(axes):
+                return Rule.MaxOver(axes.copy())
+            case Op.Permute(order):
+                return Rule.Move(Op.Permute(shapes.inverse(order)))
+            case Op.Reshape:
+                return Rule.Move(Op.Reshape)
+            case Op.Broadcast(keep):
+                return Rule.Move(Op.Sum(shapes.others(len(node.shape), keep)))
+            case Op.Pick(axis, at):
+                return Rule.Move(Op.Place(axis, at))
+            case Op.MatMul(_, _):
+                return Rule.MatMul
+            case Op.Gather:
+                return Rule.Gather
+            case Op.Softmax:
+                return Rule.Softmax
+            case Op.LogSoftmax:
+                return Rule.LogSoftmax
+            case Op.Conv(stride, pad):
+                return Rule.Conv(stride, pad)
+            case _:
+                return Rule.Nothing
+
+    def unary(
+        mut self,
+        operation: Unary,
+        y: int64,
+        x: int64,
+        g: int64,
+    ) -> int64:
+        """The contribution to `x` of a node `y` that is `operation(x)`."""
+        match operation:
+            case Unary.Neg:
+                return self.one(Unary.Neg, g)
+            case Unary.Exp:
+                return self.two(Binary.Mul, g, y)
+            case Unary.Log:
+                return self.two(Binary.Div, g, x)
+            case Unary.Sqrt:
+                quotient = self.two(Binary.Div, g, y)
+                half = self.constant(0.5, y)
+                return self.two(Binary.Mul, quotient, half)
+            case Unary.Tanh:
+                one = self.constant(1.0, y)
+                square = self.two(Binary.Mul, y, y)
+                slope = self.two(Binary.Sub, one, square)
+                return self.two(Binary.Mul, g, slope)
+            case Unary.Relu:
+                zero = self.constant(0.0, x)
+                slope = self.two(Binary.Greater, x, zero)
+                return self.two(Binary.Mul, g, slope)
+            case Unary.Abs:
+                zero = self.constant(0.0, x)
+                above = self.two(Binary.Greater, x, zero)
+                other_zero = self.constant(0.0, x)
+                below = self.two(Binary.Greater, other_zero, x)
+                slope = self.two(Binary.Sub, above, below)
+                return self.two(Binary.Mul, g, slope)
+
+    def binary(
+        mut self,
+        operation: Binary,
+        y: int64,
+        a: int64,
+        b: int64,
+        g: int64,
+    ):
+        """The contributions of a node `y` that is `operation(a, b)`."""
+        if self.needs[a]:
+            match operation:
+                case Binary.Add | Binary.Sub:
+                    self.receive(a, g)
+                case Binary.Mul:
+                    part = self.two(Binary.Mul, g, b)
+                    self.receive(a, part)
+                case Binary.Div:
+                    part = self.two(Binary.Div, g, b)
+                    self.receive(a, part)
+                case Binary.Max:
+                    chosen = self.two(Binary.Greater, a, b)
+                    part = self.two(Binary.Mul, g, chosen)
+                    self.receive(a, part)
+                case Binary.Min:
+                    chosen = self.two(Binary.Greater, b, a)
+                    part = self.two(Binary.Mul, g, chosen)
+                    self.receive(a, part)
+                case Binary.Greater | Binary.Equal:
+                    pass
+        if self.needs[b]:
+            match operation:
+                case Binary.Add:
+                    self.receive(b, g)
+                case Binary.Sub:
+                    part = self.one(Unary.Neg, g)
+                    self.receive(b, part)
+                case Binary.Mul:
+                    part = self.two(Binary.Mul, g, a)
+                    self.receive(b, part)
+                case Binary.Div:
+                    product = self.two(Binary.Mul, g, y)
+                    quotient = self.two(Binary.Div, product, b)
+                    part = self.one(Unary.Neg, quotient)
+                    self.receive(b, part)
+                case Binary.Max:
+                    self.receive_rest(a, b, b, g)
+                case Binary.Min:
+                    self.receive_rest(b, a, b, g)
+                case Binary.Greater | Binary.Equal:
+                    pass
+
+    def receive_rest(mut self, large: int64, small: int64, to: int64, g: int64):
+        """Gives `to` the gradient where `large > small` does not hold."""
+        one = self.constant(1.0, large)
+        chosen = self.two(Binary.Greater, large, small)
+        rest = self.two(Binary.Sub, one, chosen)
+        part = self.two(Binary.Mul, g, rest)
+        self.receive(to, part)
+
+    def spread(mut self, x: int64, like: int64, axes: list[int64]) -> int64:
+        """Repeats a reduced node along the axes that it lost."""
+        shape = self.graph.shape(like)
+        keep = shapes.others(len(shape), axes)
+        return self.graph.broadcast(x, shape, keep)
+
+    def along_last(mut self, x: int64) -> int64:
+        """The sum over the last axis, repeated along it."""
+        last = len(self.graph.nodes[x].shape) - 1
+        total = self.graph.sum(x, [last])
+        return self.spread(total, x, [last])
+
+    def turned(mut self, x: int64) -> int64:
+        """A node with its last two axes swapped."""
+        rank = len(self.graph.nodes[x].shape)
+        if rank < 2:
+            return x
+        return self.graph.permute(x, shapes.swapped(rank))
+
+    def matmul(mut self, a: int64, b: int64, g: int64):
+        if self.needs[a]:
+            other = self.turned(b)
+            part = self.graph.matmul(g, other, false, false)
+            self.receive(a, part)
+        if self.needs[b]:
+            other = self.turned(a)
+            part = self.graph.matmul(other, g, false, false)
+            self.receive(b, part)
+
+
+enum Rule:
+    """How the gradient passes through a node."""
+    One(operation: Unary)
+    Two(operation: Binary)
+    Sum(axes: list[int64])
+    MaxOver(axes: list[int64])
+    # An operation on the gradient alone.
+    Move(op: Op)
+    MatMul
+    Gather
+    Softmax
+    LogSoftmax
+    Conv(stride: int64, pad: int64)
+    Nothing
+
+
+def needed(graph: Graph, names: list[str]) -> list[bool]:
+    """Which nodes a gradient has to pass through."""
+    ensures len(result) == len(graph.nodes)
+    mut needs: list[bool] = []
+    for i in range(len(graph.nodes)):
+        invariant len(needs) == i
+        view node = graph.nodes[i]
+        mut need = false
+        match node.op:
+            case Op.Input(name):
+                need = names.contains(name)
+            case Op.Two(Binary.Greater) | Op.Two(Binary.Equal):
+                pass
+            case Op.Gather:
+                need = needs[node.inputs[0]]
+            case _:
+                for input in node.inputs:
+                    if needs[input]:
+                        need = true
+        needs.append(need)
+    return needs
+
+
+public def differentiate(graph: own Graph, names: list[str]) -> Graph:
+    """The graph with the gradient of its value for each named input."""
+    if graph.outputs.is_empty():
+        return graph
+    count = len(graph.nodes)
+    value = graph.outputs[0].node
+    needs = needed(graph, names)
+    known = graph.input_names()
+    mut backward = Backward(graph=graph, grads=[-1] * count, needs=needs)
+    if backward.needs[value]:
+        backward.grads[value] = backward.graph.constant(1.0, [])
+    mut id = count
+    while id > 0:
+        invariant 0 <= id and id <= count
+        decreases id
+        id -= 1
+        if backward.needs[id] and backward.grads[id] >= 0:
+            backward.visit(id)
+    for name in names:
+        # Inputs are the first nodes, in the order of their names.
+        for input in range(len(known)):
+            if known[input] == name:
+                if backward.grads[input] < 0:
+                    zero = backward.constant(0.0, input)
+                    backward.grads[input] = zero
+                grad = backward.grads[input]
+                label = f"grad {name}"
+                backward.graph.outputs.append(Output(label=label, node=grad))
+    return backward.graph

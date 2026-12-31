@@ -1,0 +1,275 @@
+# Turns a Hugging Face `tokenizer.json` into GGUF metadata, SPEC.md section 8.
+import json_text
+from config import Config
+from config import no_config
+from config import read_config
+from config import token_id
+from config import vocabulary_size
+from faults import Code
+from faults import Fault
+from faults import corrupt
+from faults import fault
+from faults import unsupported
+from json_text import Form
+from json_text import Json
+from mapped import exists
+from mapped import folder_of
+from mapped import read_text
+from values import Entry
+from values import Value
+from values import ValueKind
+from values import flag_value
+from values import text_value
+from values import fits
+from values import whole_value
+
+# The values of `tokenizer.ggml.token_type`.
+NORMAL: int64 = 1
+CONTROL: int64 = 3
+USER_DEFINED: int64 = 4
+UNUSED: int64 = 5
+
+SETTINGS: str = "tokenizer_config.json"
+
+
+public class Tokenizer:
+    """What the files say. `types` has a type for each token."""
+    tokens: list[str]
+    types: list[int64]
+    merges: list[str]
+    # The number of each token.
+    ids: dict[str, int64]
+    # The members of `tokenizer_config.json`, if there is one.
+    settings: Json
+
+
+class Known:
+    """The tokens by number while they are collected."""
+    texts: dict[int64, str]
+    types: dict[int64, int64]
+    largest: int64
+
+    def add(mut self, id: int64, text: str, type: int64):
+        self.texts[id] = text.clone()
+        self.types[id] = type
+        self.largest = max(self.largest, id)
+
+
+# The largest token number that a file may have.
+LARGEST_ID: int64 = 10000000
+
+
+public def read_tokenizer(directory: str, name: str) -> Result[Tokenizer, Fault]:
+    """Reads a byte-pair tokenizer and the settings next to it."""
+    root = json_text.parse(try read_text(directory, name))
+    if root is None:
+        return Result.Err(corrupt(name, "bad json"))
+    model_at = root.find("model")
+    if model_at is None:
+        return Result.Err(corrupt(name, "bad model"))
+    view model = root.items[model_at]
+    type_at = model.find("type")
+    if type_at is None:
+        return Result.Err(corrupt(name, "bad model"))
+    type = model.items[type_at].as_text()
+    if type is None:
+        return Result.Err(corrupt(name, "bad model"))
+    if type != "BPE":
+        return Result.Err(unsupported(name, f"tokenizer {type}"))
+    mut known = try read_vocabulary(name, model)
+    added_at = root.find("added_tokens")
+    if added_at is not None:
+        try add_tokens(name, root.items[added_at], known)
+    merges = try read_merges(name, model)
+    settings = try read_settings(directory, folder_of(name) + SETTINGS)
+    return finish(name, known, merges, settings)
+
+
+def read_vocabulary(name: str, model: Json) -> Result[Known, Fault]:
+    mut known = Known(texts={}, types={}, largest=-1)
+    at = model.find("vocab")
+    if at is None or model.items[at].form != Form.Members:
+        return Result.Err(corrupt(name, "bad vocab"))
+    view vocabulary = model.items[at]
+    for i in range(len(vocabulary.items)):
+        id = vocabulary.items[i].as_whole()
+        if id is None or id < 0 or id > LARGEST_ID or id in known.texts:
+            return Result.Err(corrupt(name, "bad vocab"))
+        known.add(id, vocabulary.names[i], NORMAL)
+    return Result.Ok(known)
+
+
+def add_tokens(name: str, tokens: Json, known: mut Known) -> Result[None, Fault]:
+    """The added tokens replace those of the vocabulary with their number."""
+    if tokens.form != Form.Items:
+        return Result.Err(corrupt(name, "bad added tokens"))
+    for token in tokens.items:
+        id_at = token.find("id")
+        text_at = token.find("content")
+        special_at = token.find("special")
+        if id_at is None or text_at is None:
+            return Result.Err(corrupt(name, "bad added tokens"))
+        id = token.items[id_at].as_whole()
+        text = token.items[text_at].as_text()
+        if id is None or text is None or id < 0 or id > LARGEST_ID:
+            return Result.Err(corrupt(name, "bad added tokens"))
+        mut type = USER_DEFINED
+        if special_at is not None:
+            if token.items[special_at].as_flag() == true:
+                type = CONTROL
+        known.add(id, text, type)
+    return Result.Ok(None)
+
+
+def read_merges(name: str, model: Json) -> Result[list[str], Fault]:
+    """Each merge as two tokens with a space between. A file may give the two
+    as a list, and then a space inside a token becomes `Ġ`."""
+    at = model.find("merges")
+    if at is None or model.items[at].form != Form.Items:
+        return Result.Err(corrupt(name, "bad merges"))
+    mut merges: list[str] = []
+    for item in model.items[at].items:
+        text = item.as_text()
+        if text is not None:
+            merges.append(text)
+            continue
+        if item.form != Form.Items or len(item.items) != 2:
+            return Result.Err(corrupt(name, "bad merges"))
+        left = item.items[0].as_text()
+        right = item.items[1].as_text()
+        if left is None or right is None:
+            return Result.Err(corrupt(name, "bad merges"))
+        merges.append(f"{left.replace(" ", "Ġ")} {right.replace(" ", "Ġ")}")
+    return Result.Ok(merges)
+
+
+def read_settings(directory: str, name: str) -> Result[Json, Fault]:
+    """The settings file, or no members when it is not there."""
+    if not exists(directory, name):
+        return Result.Ok(no_config().members)
+    return Result.Ok((try read_config(directory, name)).members)
+
+
+def finish(
+    name: str,
+    known: Known,
+    merges: own list[str],
+    settings: own Json,
+) -> Result[Tokenizer, Fault]:
+    """Puts the tokens in order. A number without a token gets a filler."""
+    mut tokens: list[str] = []
+    mut types: list[int64] = []
+    mut ids: dict[str, int64] = {}
+    for id in range(known.largest + 1):
+        match known.texts.get(id):
+            case Lookup.Found(text):
+                if text in ids:
+                    return Result.Err(corrupt(name, "bad vocab"))
+                ids[text.clone()] = id
+                tokens.append(text.clone())
+                types.append(known.types[id])
+            case Lookup.Missing:
+                tokens.append(f"[PAD{id}]")
+                types.append(UNUSED)
+    return Result.Ok(
+        Tokenizer(tokens=tokens, types=types, merges=merges, ids=ids, settings=settings)
+    )
+
+
+# Metadata.
+
+
+public def tokenizer_entries(
+    read: Tokenizer,
+    settings: Config,
+    pre: str,
+) -> Result[list[Entry], Fault]:
+    """The keys of a tokenizer. The config gives the size of the vocabulary
+    and the numbers of special tokens that the tokenizer's files do not name."""
+    mut tokens = read.tokens.copy()
+    mut types = read.types.copy()
+    size = try vocabulary_size(settings)
+    if size is not None:
+        if size > LARGEST_ID or size < len(tokens):
+            return Result.Err(fault(Code.Config, "vocab_size"))
+        for id in range(len(tokens), size):
+            tokens.append(f"[PAD{id}]")
+            types.append(UNUSED)
+    if tokens.is_empty():
+        return Result.Err(fault(Code.Config, "vocab_size"))
+    mut found = [
+        text_entry("tokenizer.ggml.model", "gpt2"),
+        text_entry("tokenizer.ggml.pre", pre),
+        list_entry("tokenizer.ggml.tokens", ValueKind.Text, [], tokens),
+        list_entry("tokenizer.ggml.token_type", ValueKind.I32, types, []),
+    ]
+    # The `gguf` package leaves an empty list out.
+    if not read.merges.is_empty():
+        merges = read.merges.copy()
+        found.append(list_entry("tokenizer.ggml.merges", ValueKind.Text, [], merges))
+    for word in ["bos", "eos", "unk", "pad"]:
+        id = try special_id(read, settings, word)
+        if id is not None and fits(ValueKind.U32, id):
+            key = f"tokenizer.ggml.{id_word(word)}_token_id"
+            found.append(Entry(key=key, value=whole_value(ValueKind.U32, id)))
+    for word in ["bos", "eos"]:
+        at = read.settings.find(f"add_{word}_token")
+        if at is not None:
+            flag = read.settings.items[at].as_flag()
+            if flag is not None:
+                key = f"tokenizer.ggml.add_{word}_token"
+                found.append(Entry(key=key, value=flag_value(flag)))
+    at = read.settings.find("chat_template")
+    if at is not None:
+        template = read.settings.items[at].as_text()
+        if template is not None and len(template) > 0:
+            found.append(text_entry("tokenizer.chat_template", template))
+    return Result.Ok(found)
+
+
+def id_word(word: str) -> str:
+    """The name that GGUF gives a special token."""
+    return match word:
+        case "unk": "unknown"
+        case "pad": "padding"
+        case _: word.clone()
+
+
+def special_id(
+    read: Tokenizer,
+    settings: Config,
+    word: str,
+) -> Result[int64 | None, Fault]:
+    """The number of a special token: by its text in the settings, or by the
+    config."""
+    at = read.settings.find(f"{word}_token")
+    if at is not None:
+        view named = read.settings.items[at]
+        mut text = named.as_text()
+        # A token may be an object that holds its text.
+        content_at = named.find("content")
+        if content_at is not None:
+            text = named.items[content_at].as_text()
+        if text is not None:
+            match read.ids.get(text):
+                case Lookup.Found(id):
+                    return Result.Ok(id)
+                case Lookup.Missing:
+                    pass
+    return token_id(settings, f"{word}_token_id")
+
+
+def text_entry(key: str, text: str) -> Entry:
+    return Entry(key=key.clone(), value=text_value(text.clone()))
+
+
+def list_entry(
+    key: str,
+    kind: ValueKind,
+    numbers: list[int64],
+    texts: own list[str],
+) -> Entry:
+    """A list of texts, or of numbers that are not negative."""
+    bits = [number as uint64 for number in numbers]
+    value = Value(kind=kind, is_array=true, numbers=bits, texts=texts)
+    return Entry(key=key.clone(), value=value)

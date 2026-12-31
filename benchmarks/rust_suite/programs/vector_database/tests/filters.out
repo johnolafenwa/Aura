@@ -1,0 +1,132 @@
+ok
+inserted=6
+count=6
+count=2
+count=2
+count=4
+count=4
+count=2
+count=4
+count=4
+count=3
+count=4
+count=1
+count=3
+count=3
+count=3
+count=3
+count=3
+count=0
+count=2
+count=2
+count=4
+count=2
+count=2
+count=3
+count=1
+count=3
+count=2
+count=4
+count=2
+count=0
+count=3
+count=2
+count=0
+count=5
+count=3
+count=1
+count=1
+count=5
+count=2
+plan=exact estimate=- points=6
+plan=filter estimate=1 points=6
+plan=filter estimate=2 points=6
+plan=exact estimate=- points=6
+plan=exact estimate=- points=6
+ok
+ok
+ok
+ok
+error: exists
+collection=c dim=1 metric=l2 points=6 dead=0
+field=n type=int nulls=2 values=3
+field=on type=bool nulls=2 values=2
+field=name type=text nulls=1 values=5
+field=tags type=tags nulls=2 values=3
+plan=filter estimate=2 points=6
+plan=filter estimate=0 points=6
+plan=exact estimate=- points=6
+plan=filter estimate=1 points=6
+plan=filter estimate=3 points=6
+plan=filter estimate=1 points=6
+plan=filter estimate=3 points=6
+plan=filter estimate=3 points=6
+plan=exact estimate=- points=6
+plan=filter estimate=3 points=6
+plan=filter estimate=0 points=6
+plan=exact estimate=- points=6
+plan=filter estimate=2 points=6
+plan=exact estimate=- points=6
+plan=filter estimate=4 points=6
+plan=filter estimate=3 points=6
+plan=filter estimate=3 points=6
+plan=filter estimate=2 points=6
+plan=exact estimate=- points=6
+plan=filter estimate=2 points=6
+plan=filter estimate=2 points=6
+plan=filter estimate=2 points=6
+plan=exact estimate=- points=6
+plan=filter estimate=4 points=6
+plan=exact estimate=- points=6
+plan=filter estimate=3 points=6
+error: syntax
+1 score=1.000 n=5
+3 score=3.000 n=5
+1 score=1.000
+3 score=3.000
+6 score=6.000
+no results
+3 score=3.000
+error: no such index
+error: no such index
+2 score=2.000
+6 score=6.000
+error: range
+error: dimension
+error: no such point
+updated=2
+updated=2
+deleted=1
+inserted=1 updated=1
+collection=c dim=1 metric=l2 points=6 dead=2
+field=n type=int nulls=1 values=2
+field=on type=bool nulls=3 values=2
+field=name type=text nulls=4 values=2
+field=tags type=tags nulls=3 values=2
+plan=filter estimate=4 points=6
+plan=filter estimate=2 points=6
+plan=filter estimate=0 points=6
+5 score=5.000 n=5 on=null name=null tags=["new", "x"]
+6 score=6.000 n=5 on=false name="é" tags=["new", "x"]
+ok
+error: no such index
+plan=exact estimate=- points=6
+ok
+ok
+inserted=12
+plan=filter estimate=10 points=12
+plan=exact estimate=11 points=12
+plan=filter estimate=11 points=12
+ok
+plan=quantized estimate=11 points=12
+ok
+plan=ivf estimate=11 points=12
+ok
+plan=hnsw estimate=11 points=12
+plan=exact estimate=11 points=12
+plan=filter estimate=1 points=12
+plan=hnsw estimate=- points=12
+10 score=10.000000
+9 score=9.000000
+8 score=8.000000
+11 score=11.000000

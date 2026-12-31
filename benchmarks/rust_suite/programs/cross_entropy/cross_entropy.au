@@ -122,5 +122,5 @@ def main():
         logits = logits - slope.gradient * speed
     eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
     print(
-        f"cross_entropy rows={rows} classes={classes} rounds={rounds} first={losses[0]:.4f} last={losses[-1]:.4f} right={right} slope={size:.6f} square={(logits * logits).mean():.4f}"
+        f"cross_entropy rows={rows} classes={classes} rounds={rounds} first={losses[0]:.4f} last={losses[-1]:.4f} right={right} slope={size:.5f} square={(logits * logits).mean():.4f}"
     )

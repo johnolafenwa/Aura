@@ -1,0 +1,160 @@
+# What each operation computes, on numbers that are easy to follow.
+program
+dim a = 2, b = 3, c = 2, vocab = 4, one = 1, rows = 3, cols = 3, high = 2, wide = 2, small = 2, tall = 2, out = 2;
+dim bigrows = 5, bigcols = 5, across = 2;
+const half = 0.5;
+fn f1(x: [b]) -> [b] { return -x; }
+fn f2(x: [b]) -> [b] { return exp(x); }
+fn f3(x: [b]) -> [b] { return log(x); }
+fn f4(x: [b]) -> [b] { return sqrt(x); }
+fn f5(x: [b]) -> [b] { return tanh(x); }
+fn f6(x: [b]) -> [b] { return relu(x) + abs(x); }
+fn f7(x: [b]) -> [b] { return sigmoid(x); }
+fn f8(x: [b]) -> [b] { return silu(x) - square(x); }
+fn pairs(x: [a, b], y: [b]) -> [a, b] { return max(x, y) * min(y, x) / 4; }
+fn compare(x: [a, b], y: [b]) -> [a, b] { return greater(x, y) + 10 * less(x, y) + 100 * equal(x, y); }
+fn turned(x: [a, b], y: [b, a]) -> [b, a] { return y - x; }
+fn sums(x: [a, b]) -> [a] { return sum(x, b) + mean(x, b) + max_over(x, b); }
+fn totals(x: [a, b]) -> [] { return sum(x) + mean(x) * 10 + max_over(x) * 100 + sum(half) + mean(half); }
+fn columns(x: [a, b]) -> [b] { return max_over(x, a) * 100 + sum(x, a) + mean(x, a); }
+fn product(x: [a, b], w: [b, c]) -> [a, c] { return x @ w; }
+fn batches(x: [a, b, c], w: [a, c, one]) -> [a, b, one] { return x @ w; }
+fn shared(x: [a, b, c], w: [c, one]) -> [a, b, one] { return x @ w; }
+fn shape(x: [a, b]) -> [b, a] { return reshape(x, [b, a]) * 10 + permute(x, b, a); }
+fn part(x: [a, b]) -> [a] { return x[b = 2] + index(a) * 100; }
+fn hot(x: [b]) -> [b, vocab] { return one_hot(x, vocab); }
+fn table(t: [vocab, c], x: [a, b]) -> [a, b, c] { return gather(t, x); }
+fn flat(t: [vocab], x: [b]) -> [b] { return gather(t, x); }
+fn chances(x: [a, b]) -> [a, b] { return softmax(x, b); }
+fn chances2(x: [a, b]) -> [a, b] { return softmax(x, a) * 10 + log_softmax(x, b); }
+fn picture(x: [one, a, rows, cols], k: [out, a, high, wide]) -> [one, out, small, tall] { return conv(x, k, small, tall, 1, 0); }
+fn wider(x: [one, a, rows, cols], k: [out, a, high, wide]) -> [one, out, small, tall] { return conv(x, k, small, tall, 2, 1) * 1; }
+fn powers(x: [b]) -> [b] {
+    var y = x;
+    for i in 0..3 { y = y * x + i; }
+    return y;
+}
+fn same(x: [a, b]) -> [a, b] { return x; }
+end
+lower f1
+set x 1.5 -2 0
+run
+show x
+lower f2
+set x 0 1 -1
+run
+lower f3
+set x 1 2.718281828 0
+run
+set x -1 0.5 4
+run
+lower f4
+set x 4 2 -1
+run
+lower f5
+set x 0 0.5 -20
+run
+lower f6
+set x 1.25 -1.25 0
+run
+lower f7
+set x 0 2 -2
+run
+lower f8
+set x 0 1 -1
+run
+lower pairs
+set x 1 2 3 4 5 6
+set y 4 2 -1
+run
+lower compare
+set x 1 2 3 4 5 6
+set y 4 2 -1
+run
+lower turned
+set x 1 2 3 4 5 6
+set y 10 20 30 40 50 60
+run
+lower sums
+set x 1 2 3 4 5 9
+run
+lower totals
+set x 1 2 3 4 5 9
+run
+lower columns
+set x 1 2 3 4 5 9
+run
+lower product
+set x 1 2 3 4 5 6
+set w 1 0 0 1 2 2
+run
+lower batches
+set x 1 2 3 4 5 6 7 8 9 10 11 12
+set w 1 -1 2 0.5
+run
+lower shared
+set x 1 2 3 4 5 6 7 8 9 10 11 12
+set w 1 -1
+run
+lower shape
+set x 1 2 3 4 5 6
+run
+lower part
+set x 1 2 3 4 5 6
+run
+lower hot
+set x 2 0 5
+run
+lower table
+set t 0 1 10 11 20 21 30 31
+set x 3 0 1 1 2 3
+run
+set x 3 0 1 1 4 3
+run
+set x 3 0 -1 1 4 3
+run
+set x 3 0 1.5 1 4 3
+run
+lower flat
+set t 5 6 7 8
+set x 3 3 0
+run
+lower chances
+set x 0 0 0 1 2 3
+run
+set x 1000 0 0 -1000 -1000 -1000
+run
+lower chances2
+set x 0 0 0 1 2 3
+run
+# Two layers of an image, and filters that pick corners.
+lower picture
+set x 1 2 3 4 5 6 7 8 9 10 20 30 40 50 60 70 80 90
+set k 1 0 0 0 0 0 0 1 0 1 1 0 -1 0 0 0
+run
+lower wider
+set x 1 2 3 4 5 6 7 8 9 10 20 30 40 50 60 70 80 90
+set k 1 0 0 0 0 0 0 1 0 1 1 0 -1 0 0 0
+run
+lower powers
+set x 1 2 -1
+run
+lower same
+run
+fill x 7 -1 1
+run
+fill x 7 0 10
+run
+set x 1e30 -1e30 123456.789 0.00004 -0.00004 0.00005
+run
+
+# Text of constants.
+program
+dim n = 1;
+fn f() -> [] {
+    return 1 + 0.1 + 1e-4 + 0.99e-4 + 0.0001234 + 1e-5 + 2.5e-6 + 1e15 + 1e16 + 123456789 + 16777217 + 3.4e38 + 1.5e20 + 0.33333334 + 1e-45 + 100000 + 1.17549435e-38 + 0.3 * 3;
+}
+end
+lower f
+graph
+run

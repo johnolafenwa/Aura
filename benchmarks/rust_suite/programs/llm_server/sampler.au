@@ -1,0 +1,139 @@
+# Chooses the next token from the model's scores, SPEC.md section 6.
+import math
+from minstd import Rng
+
+
+public class Options:
+    """How a request wants its tokens chosen."""
+    # 0 always takes the best token.
+    public temperature: float64
+    # Only this many of the best tokens can be chosen. 0 is no limit.
+    public top_k: int64
+    # Only the best tokens that together have this share can be chosen.
+    public top_p: float64
+    # Makes tokens that were seen before less likely, when it is above 1.
+    public penalty: float64
+
+
+copy class Candidate:
+    # The score with its sign turned, so that the best one comes first.
+    cost: float64
+    token: int64
+
+
+public def rounded(scores: Array[float32], row: int64) -> list[float64]:
+    """One row of scores in steps of 1/1024. Sums of float32 numbers in another
+    order then give the same scores."""
+    count = scores.shape()[1]
+    mut found = list[float64].with_capacity(count)
+    for i in range(count):
+        found.append(round_score(scores[row, i] as float64))
+    return found
+
+
+public def round_score(score: float64) -> float64:
+    return math.floor(score * 1024.0 + 0.5).to_float() / 1024.0
+
+
+public def choose(
+    raw: own list[float64],
+    options: Options,
+    seen: list[int64],
+    rng: mut Rng,
+) -> int64:
+    """Chooses a token. Only a temperature above 0 uses a random number."""
+    requires len(raw) > 0
+    mut scores = raw
+    if options.penalty != 1.0:
+        punish(scores, options.penalty, seen)
+    if options.temperature == 0.0:
+        return best(scores)
+    order = ranked(scores, options.top_k)
+    if order.is_empty():
+        return 0
+    weights = weigh(order, options.temperature)
+    kept = kept_count(weights, options.top_p)
+    return order[draw(weights, kept, rng.unit())].token
+
+
+def punish(scores: mut list[float64], penalty: float64, seen: list[int64]):
+    """Moves the score of each token that was seen away from being chosen."""
+    ensures len(scores) == len(old(scores))
+    count = len(scores)
+    mut is_done = [false] * count
+    for token in seen:
+        invariant len(scores) == count
+        if token < 0 or token >= count or is_done[token]:
+            continue
+        is_done[token] = true
+        score = scores[token]
+        scores[token] = score / penalty if score > 0.0 else score * penalty
+
+
+def best(scores: list[float64]) -> int64:
+    """The token with the highest score, the first of equal ones."""
+    requires len(scores) > 0
+    ensures 0 <= result and result < len(scores)
+    mut found = 0
+    for i in range(len(scores)):
+        invariant 0 <= found and found < len(scores)
+        if scores[i] > scores[found]:
+            found = i
+    return found
+
+
+public def ranking(scores: list[float64]) -> list[int64]:
+    """All tokens from the best to the worst."""
+    return [candidate.token for candidate in ranked(scores, 0)]
+
+
+def ranked(scores: list[float64], top_k: int64) -> list[Candidate]:
+    """The candidates from the best to the worst, equal ones by number."""
+    mut order = list[Candidate].with_capacity(len(scores))
+    for token, score in enumerate(scores):
+        order.append(Candidate(cost=-score, token=token))
+    # The sort is stable, and the tokens are in order already.
+    order.sort(key=lambda candidate: candidate.cost)
+    if top_k > 0 and top_k < len(order):
+        return order[:top_k]
+    return order
+
+
+def weigh(order: list[Candidate], temperature: float64) -> list[float64]:
+    """How likely each candidate is, compared with the first."""
+    requires len(order) > 0
+    ensures len(result) == len(order)
+    first = order[0].cost
+    mut weights: list[float64] = []
+    for i in range(len(order)):
+        invariant len(weights) == i
+        weights.append(math.exp((first - order[i].cost) / temperature))
+    return weights
+
+
+def kept_count(weights: list[float64], top_p: float64) -> int64:
+    """How many of the first candidates reach the share `top_p`."""
+    requires len(weights) > 0
+    ensures 1 <= result and result <= len(weights)
+    if top_p >= 1.0:
+        return len(weights)
+    limit = top_p * sum(weights)
+    mut reached = 0.0
+    for i in range(len(weights)):
+        reached += weights[i]
+        if reached >= limit:
+            return i + 1
+    return len(weights)
+
+
+def draw(weights: list[float64], kept: int64, unit: float64) -> int64:
+    """The candidate at a random place, wide in proportion to its weight."""
+    requires 1 <= kept and kept <= len(weights)
+    ensures 0 <= result and result < kept
+    target = unit * sum(weights[:kept])
+    mut reached = 0.0
+    for i in range(kept):
+        reached += weights[i]
+        if reached > target:
+            return i
+    return kept - 1

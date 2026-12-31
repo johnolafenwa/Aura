@@ -1,0 +1,186 @@
+# Vectors of integers and the keys that rank them, SPEC.md section 3.
+import binary
+import math
+import whole
+from binary import Cursor
+from faults import Fault
+
+
+public enum Metric:
+    L2
+    Dot
+    Cosine
+
+
+# The largest component, in the units of the stored form.
+public LARGEST: int64 = 1000000
+public MOST_DIMS: int64 = 2048
+
+
+public def metric_name(metric: Metric) -> str:
+    return match metric:
+        case Metric.L2: "l2"
+        case Metric.Dot: "dot"
+        case Metric.Cosine: "cosine"
+
+
+public def metric_named(name: str) -> Metric | None:
+    return match name:
+        case "l2": Metric.L2
+        case "dot": Metric.Dot
+        case "cosine": Metric.Cosine
+        case _: None
+
+
+# Keys. No product of two components is above 4 * 10^12, and there are at most
+# 2,048 of them, so the sums fit.
+
+
+public def squared_distance(
+    data: list[int32],
+    start: int64,
+    vector: list[int32],
+) -> int64:
+    """The sum of the squared differences of the components in `data` from
+    `start` and those of `vector`."""
+    mut total = 0
+    for i in range(len(vector)):
+        gap = (data[start + i] as int64) - (vector[i] as int64)
+        total += gap * gap
+    return total
+
+
+public def dot_product(data: list[int32], start: int64, vector: list[int32]) -> int64:
+    mut total = 0
+    for i in range(len(vector)):
+        total += (data[start + i] as int64) * (vector[i] as int64)
+    return total
+
+
+public def key_of(
+    metric: Metric,
+    data: list[int32],
+    start: int64,
+    vector: list[int32],
+) -> int64:
+    """What vectors are ranked by. Closer vectors have a smaller key."""
+    if metric == Metric.L2:
+        return squared_distance(data, start, vector)
+    return -dot_product(data, start, vector)
+
+
+public def score_text(metric: Metric, key: int64) -> str:
+    """The score of a point that was found, as it is printed."""
+    size = whole.clamped(key, -whole.WIDEST, whole.WIDEST)
+    match metric:
+        case Metric.L2:
+            # At most the square root of WIDEST.
+            root = whole.clamped(math.isqrt(max(size, 0)), 0, 2000000000)
+            return whole.fixed_text(root, 3)
+        case Metric.Dot:
+            return whole.fixed_text(-size, 6)
+        case Metric.Cosine:
+            # The key counts 10^-12.
+            cosine = whole.rounded_quotient(-size, 1000000)
+            return whole.fixed_text(cosine, 6)
+
+
+# The stored form.
+
+
+public def stored_form(
+    metric: Metric,
+    counts: list[int64],
+) -> Result[list[int32], Fault]:
+    """Thousandths as they were written, turned into what a collection keeps."""
+    ensures match result:
+        case Result.Ok(vector): len(vector) == len(counts)
+        case Result.Err(_): true
+    mut vector: list[int32] = []
+    vector.reserve(len(counts))
+    if metric != Metric.Cosine:
+        for i in range(len(counts)):
+            invariant len(vector) == i
+            vector.append(counts[i] as int32)
+        return Result.Ok(vector)
+    mut squares = 0
+    for count in counts:
+        squares += count * count
+    if squares <= 0:
+        return Result.Err(Fault.ZeroVector)
+    # 64 times the length of the vector.
+    length = max(math.isqrt(4096 * squares), 1)
+    for i in range(len(counts)):
+        invariant len(vector) == i
+        scaled = whole.clamped(counts[i], -LARGEST, LARGEST) * 64000000
+        vector.append(whole.rounded_quotient(scaled, length) as int32)
+    return Result.Ok(vector)
+
+
+public def components_text(metric: Metric, vector: list[int32]) -> str:
+    """The components of a stored vector between brackets."""
+    places = 6 if metric == Metric.Cosine else 3
+    parts = [whole.fixed_text(component as int64, places) for component in vector]
+    return f"[{", ".join(parts)}]"
+
+
+public class Vectors:
+    """Vectors of one size in one block, numbered from 0."""
+    public dim: int64
+    public metric: Metric
+    public data: list[int32]
+
+    public def row(self, number: int64) -> list[int32]:
+        """A copy of one vector."""
+        ensures len(result) == max(self.dim, 0)
+        start = number * self.dim
+        mut vector: list[int32] = []
+        vector.reserve(self.dim)
+        for i in range(self.dim):
+            invariant len(vector) == i
+            vector.append(self.data[start + i])
+        return vector
+
+    public def append(mut self, vector: list[int32]):
+        """Adds a vector after the last one."""
+        requires len(vector) == self.dim
+        ensures len(self.data) == len(old(self.data)) + self.dim
+        self.data.extend(vector.copy())
+
+    public def key(self, number: int64, vector: list[int32]) -> int64:
+        """The key of one of the vectors and another one."""
+        return key_of(self.metric, self.data, number * self.dim, vector)
+
+    public def distance(self, number: int64, vector: list[int32]) -> int64:
+        """The squared distance of one of the vectors and another one."""
+        return squared_distance(self.data, number * self.dim, vector)
+
+
+public def new_vectors(dim: int64, metric: Metric) -> Vectors:
+    ensures result.dim == dim and len(result.data) == 0
+    return Vectors(dim=dim, metric=metric, data=[])
+
+
+# Bytes, SPEC.md section 9.
+
+
+public def append_vector(data: mut list[uint8], vector: list[int32]):
+    for component in vector:
+        binary.append_i32(data, component)
+
+
+public def read_vector(cursor: mut Cursor, dim: int64) -> Result[list[int32], Fault]:
+    """A vector whose components are in the range of the stored form."""
+    ensures match result:
+        case Result.Ok(vector): len(vector) == dim
+        case Result.Err(_): true
+    if dim < 0 or dim > cursor.left():
+        return Result.Err(Fault.Corrupt)
+    mut vector: list[int32] = []
+    for i in range(dim):
+        invariant len(vector) == i
+        component = try cursor.i32()
+        if component < -1000000 or component > 1000000:
+            return Result.Err(Fault.Corrupt)
+        vector.append(component)
+    return Result.Ok(vector)

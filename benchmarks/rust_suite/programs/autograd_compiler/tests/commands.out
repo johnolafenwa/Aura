@@ -1,0 +1,277 @@
+> graph
+error: no graph
+> lower f
+error: no program
+> types f
+error: no program
+> nonsense
+error: unknown command
+> end
+error: unknown command
+> program
+ok dims=1 constants=0 functions=3
+> graph
+error: no graph
+> plan
+error: no graph
+> run
+error: no graph
+> optimize
+error: no graph
+> pass fold
+error: no graph
+> show x
+error: no graph
+> differentiate
+error: no graph
+> train 1 0.1
+error: no graph
+> lower h
+error: unknown function `h`
+> lower
+error: bad arguments
+> lower f g
+error: bad arguments
+> tree
+error: bad arguments
+> types f f
+error: bad arguments
+> tokens
+error: bad arguments
+> tokens -1
+error: bad arguments
+> tokens x
+error: bad arguments
+> tokens 1.5
+error: bad arguments
+> tokens 1000000001
+error: bad arguments
+> tokens 2
+2:1 keyword fn
+2:4 name f
+2:5 symbol (
+2:6 name x
+2:7 symbol :
+2:9 symbol [
+2:10 name n
+2:11 symbol ]
+2:12 symbol ,
+2:14 name y
+2:15 symbol :
+2:17 symbol [
+2:18 name n
+2:19 symbol ]
+2:20 symbol )
+2:22 symbol ->
+2:25 symbol [
+2:26 symbol ]
+2:28 symbol {
+2:30 keyword return
+2:37 name sum
+2:40 symbol (
+2:41 name x
+2:43 symbol *
+2:45 name y
+2:46 symbol )
+2:47 symbol ;
+2:49 symbol }
+> lower f
+lowered f nodes=4
+> differentiate z
+error: unknown input `z`
+> differentiate x x
+error: bad arguments
+> differentiate x z
+error: unknown input `z`
+> set
+error: bad arguments
+> set z 1 2
+error: unknown input `z`
+> set x 1
+error: `x` needs 2 values, not 1
+> set x
+error: `x` needs 2 values, not 0
+> set x 1 2 3
+error: `x` needs 2 values, not 3
+> set x 1 b
+error: bad arguments
+> set x 1 1e40
+error: bad arguments
+> set x 1 5000000000
+error: bad arguments
+> set x 1 --2
+error: bad arguments
+> set x 1 .5
+error: bad arguments
+> set x 1 +2
+error: bad arguments
+> set   x  -1    2.5e0
+> show x
+x [2]
+  -1.0000 2.5000
+> show q
+error: unknown input `q`
+> show
+error: bad arguments
+> show x y
+error: bad arguments
+> fill x 0 1 2
+error: bad arguments
+> fill x 2147483647 1 2
+error: bad arguments
+> fill x 1.0 1 2
+error: bad arguments
+> fill x -1 1 2
+error: bad arguments
+> fill x 1 a 2
+error: bad arguments
+> fill x 1 2
+error: bad arguments
+> fill q 1 0 1
+error: unknown input `q`
+> fill y 1 0 1
+> show y
+y [2]
+  0.8281 0.3828
+> fill y 2147483646 1 -1
+> show y
+y [2]
+  -0.3516 0.7656
+> run now
+error: bad arguments
+> run
+value []
+  2.2656
+> train 1 0.1
+error: the graph is not differentiated
+> check x
+error: the graph is not differentiated
+> pass
+error: bad arguments
+> pass nonsense
+error: bad arguments
+> pass fold fold
+error: bad arguments
+> optimize now
+error: bad arguments
+> graph f
+error: bad arguments
+> plan f
+error: bad arguments
+> differentiate y
+differentiated nodes=7
+> differentiate
+error: the graph is already differentiated
+> check x
+error: the graph is not differentiated
+> check y
+check y elements=2 bad=0
+> check q
+error: unknown input `q`
+> check
+error: bad arguments
+> train 0 0.1
+error: bad arguments
+> train 1000001 0.1
+error: bad arguments
+> train 1
+error: bad arguments
+> train 1 b
+error: bad arguments
+> train 1.0 1
+error: bad arguments
+> set x 1 1
+> set y 3 4
+> train 3 0.5
+step 1 loss=7.0000
+step 3 loss=5.0000
+> show x
+x [2]
+  1.0000 1.0000
+> show y
+y [2]
+  1.5000 2.5000
+> lower swap
+lowered swap nodes=4
+> differentiate
+differentiated nodes=8
+> set x 1 2
+> set y 10 20
+> train 1 1
+step 1 loss=50.0000
+> show x
+x [2]
+  -9.0000 -18.0000
+> show y
+y [2]
+  9.0000 18.0000
+> pass simplify
+pass simplify changed=0 nodes=8
+> differentiate x
+error: the graph is already optimized
+> lower f
+lowered f nodes=4
+> pass dead
+pass dead changed=0 nodes=4
+> differentiate
+error: the graph is already optimized
+> lower f
+lowered f nodes=4
+> optimize
+round 1 fold=0 simplify=0 layout=0 cse=0 dead=0 nodes=4
+fuse=0 nodes=4
+> differentiate
+error: the graph is already optimized
+> nonsense
+error: unknown command
+> graph
+graph f nodes=4
+%0 = input x : [2]
+%1 = input y : [2]
+%2 = mul %0 %1 : [2]
+%3 = sum %2 axes=[0] : []
+output value %3
+> lower missing
+error: unknown function `missing`
+> graph
+graph f nodes=4
+%0 = input x : [2]
+%1 = input y : [2]
+%2 = mul %0 %1 : [2]
+%3 = sum %2 axes=[0] : []
+output value %3
+> program
+error at 1:9: expected a whole number, found `;`
+dim n = ;
+        ^
+> graph
+error: no graph
+> lower f
+error: no program
+> tokens 1
+1:1 keyword dim
+1:5 name n
+1:7 symbol =
+1:9 symbol ;
+> program
+ok dims=0 constants=0 functions=1
+> lower f
+lowered f nodes=1
+> differentiate
+differentiated nodes=1
+> run
+value []
+  1.0000
+> train 11 1
+step 1 loss=1.0000
+step 10 loss=1.0000
+step 11 loss=1.0000
+> program
+error at 1:5: unexpected character `$`
+dim $
+    ^
+> tokens 1
+> program
+error at 3:9: `f` returns [a] but its type is []
+	return x;
+        ^

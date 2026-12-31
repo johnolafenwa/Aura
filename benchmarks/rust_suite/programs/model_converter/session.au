@@ -1,0 +1,110 @@
+# Runs the commands of a script and gives their output, SPEC.md section 11.
+import checking
+import commands
+import differences
+import generator
+import listing
+import writing
+from commands import Command
+from faults import Fault
+from faults import message
+from generator import Recipe
+from model import Model
+from opening import open_model
+from patterns import Pattern
+from planning import Options
+from planning import make_plan
+from planning import report
+from statistics import describe_tensors
+
+
+public class Session:
+    """One run of the program in a directory."""
+    directory: str
+    # Bytes of all files that `make` and `convert` wrote.
+    public written: int64
+
+    public def run_script(mut self, text: str) -> str:
+        """The output of every command in a row. One that fails prints its
+        error, and the others still run."""
+        mut output: list[str] = []
+        mut number = 0
+        for source in text.split("\n"):
+            number += 1
+            line = source.trim()
+            if len(line) == 0 or line.starts_with("#"):
+                continue
+            output.append(f"> {line}\n")
+            match own self.run_line(line, number):
+                case Result.Ok(printed):
+                    output.append(printed)
+                case Result.Err(problem):
+                    output.append(message(problem) + "\n")
+        return "".join(output)
+
+    def run_line(mut self, line: str, number: int64) -> Result[str, Fault]:
+        return self.run(try commands.parse(line, f"line {number}"))
+
+    def open(self, name: str) -> Result[Model, Fault]:
+        return open_model(self.directory, name)
+
+    def run(mut self, command: Command) -> Result[str, Fault]:
+        match command:
+            case Command.List(file, filter):
+                return Result.Ok(listing.list_tensors(try self.open(file), filter))
+            case Command.Keys(file):
+                return Result.Ok(listing.list_keys(try self.open(file)))
+            case Command.Stats(file, filter, reference):
+                return self.describe(file, filter, reference)
+            case Command.Diff(left, right, tolerance):
+                first = try self.open(left)
+                second = try self.open(right)
+                return differences.compare(first, second, tolerance)
+            case Command.Check(file):
+                return checking.check(self.directory, try self.open(file))
+            case Command.Seal(file):
+                return checking.seal(self.directory, try self.open(file))
+            case Command.Plan(source, target, options):
+                made = try make_plan(self.directory, source, target, options)
+                return Result.Ok(report(made))
+            case Command.Convert(source, target, options):
+                return self.convert(source, target, options)
+            case Command.Make(target, recipe):
+                return self.make(target, recipe)
+
+    def describe(
+        self,
+        file: str,
+        filter: list[Pattern],
+        reference: str | None,
+    ) -> Result[str, Fault]:
+        input = try self.open(file)
+        if reference is None:
+            return describe_tensors(input, filter, None)
+        return describe_tensors(input, filter, try self.open(reference))
+
+    def convert(
+        mut self,
+        source: str,
+        target: str,
+        options: Options,
+    ) -> Result[str, Fault]:
+        made = try make_plan(self.directory, source, target, options)
+        written = try writing.write_plan(self.directory, made)
+        self.written += written.bytes
+        mut tensors = 0
+        for file in made.files:
+            tensors += len(file.outputs)
+        sizes = f"tensors={tensors} files={len(made.files)} bytes={written.bytes}"
+        notes = f"clipped={written.clipped} fallback={made.fallbacks}"
+        return Result.Ok(f"{sizes} {notes}\n")
+
+    def make(mut self, target: str, recipe: Recipe) -> Result[str, Fault]:
+        made = try generator.make_model(self.directory, target, recipe)
+        self.written += made.bytes
+        sizes = f"files={len(made.files)} bytes={made.bytes}"
+        return Result.Ok(f"tensors={made.tensors} {sizes}\n")
+
+
+public def new_session(directory: str) -> Session:
+    return Session(directory=directory.clone(), written=0)

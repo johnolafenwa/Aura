@@ -1,0 +1,170 @@
+# The commands of a script, SPEC.md section 11.
+import gguf_in
+from faults import Fault
+from faults import syntax
+from generator import Recipe
+from kinds import Kind
+from kinds import is_block
+from patterns import Pattern
+from planning import Options
+from planning import no_options
+from rules import read_kind
+from rules import read_pattern
+from words import Line
+from words import read_line
+
+
+public enum Command:
+    # A `filter` without patterns lets all tensors through.
+    List(file: str, filter: list[Pattern])
+    Keys(file: str)
+    Stats(file: str, filter: list[Pattern], reference: str | None)
+    Diff(left: str, right: str, tolerance: float64 | None)
+    Check(file: str)
+    Seal(file: str)
+    Plan(source: str, target: str, options: Options)
+    Convert(source: str, target: str, options: Options)
+    Make(target: str, recipe: Recipe)
+
+
+public def parse(text: str, place: own str) -> Result[Command, Fault]:
+    """The command of a line that is not empty. `place` is for the error."""
+    mut line = try read_line(text, place)
+    name = try line.word()
+    file = try line.text()
+    command = try read_command(line, name, file)
+    try line.finish()
+    return Result.Ok(command)
+
+
+def read_command(line: mut Line, name: str, file: own str) -> Result[Command, Fault]:
+    """What follows the first file name."""
+    match name:
+        case "list":
+            return Result.Ok(Command.List(file, try read_filter(line)))
+        case "keys":
+            return Result.Ok(Command.Keys(file))
+        case "stats":
+            pattern = try read_filter(line)
+            if line.accept("against"):
+                return Result.Ok(Command.Stats(file, pattern, try line.text()))
+            return Result.Ok(Command.Stats(file, pattern, None))
+        case "diff":
+            other = try line.text()
+            if line.accept("within"):
+                return Result.Ok(Command.Diff(file, other, try read_tolerance(line)))
+            return Result.Ok(Command.Diff(file, other, None))
+        case "check":
+            return Result.Ok(Command.Check(file))
+        case "seal":
+            return Result.Ok(Command.Seal(file))
+        case "plan":
+            try line.expect("to")
+            target = try line.text()
+            return Result.Ok(Command.Plan(file, target, try read_options(line)))
+        case "convert":
+            try line.expect("to")
+            target = try line.text()
+            return Result.Ok(Command.Convert(file, target, try read_options(line)))
+        case "make":
+            return Result.Ok(Command.Make(file, try read_recipe(line)))
+        case _:
+            return Result.Err(syntax(line.place))
+
+
+def read_filter(line: mut Line) -> Result[list[Pattern], Fault]:
+    """The patterns after `like`, or none."""
+    mut filter: list[Pattern] = []
+    if line.accept("like"):
+        filter.append(try read_pattern(line))
+        while line.accept_comma():
+            filter.append(try read_pattern(line))
+    return Result.Ok(filter)
+
+
+def read_tolerance(line: mut Line) -> Result[float64, Fault]:
+    """A number that is not negative."""
+    text = try line.number()
+    if not text.starts_with("-"):
+        match parse_float64(text):
+            case Result.Ok(number):
+                return Result.Ok(number)
+            case Result.Err(_):
+                pass
+    return Result.Err(syntax(line.place))
+
+
+def read_options(line: mut Line) -> Result[Options, Fault]:
+    """The options in any order, each at most once."""
+    mut options = no_options()
+    mut seen: list[str] = []
+    while not line.is_done():
+        name = try line.word()
+        if name in seen:
+            return Result.Err(syntax(line.place))
+        match name:
+            case "rules":
+                options.rules = try line.text()
+            case "config":
+                options.config = try line.text()
+            case "tokenizer":
+                options.tokenizer = try line.text()
+            case "pre":
+                options.pre = try line.text()
+            case "arch":
+                options.architecture = try line.text()
+            case "name":
+                options.name = try line.text()
+            case "type":
+                options.type = try read_kind(line)
+            case "shard":
+                options.shard = try read_size(line)
+            case "align":
+                number = try line.whole()
+                if not gguf_in.is_alignment(number):
+                    return Result.Err(syntax(line.place))
+                options.alignment = number
+            case _:
+                return Result.Err(syntax(line.place))
+        seen.append(name)
+    return Result.Ok(options)
+
+
+def read_size(line: mut Line) -> Result[int64, Fault]:
+    """A number of bytes, at least 1."""
+    size = try line.whole()
+    if size < 1:
+        return Result.Err(syntax(line.place))
+    return Result.Ok(size)
+
+
+def read_recipe(line: mut Line) -> Result[Recipe, Fault]:
+    """The numbers of `make` in their order."""
+    try line.expect("layers")
+    layers = try line.whole()
+    try line.expect("width")
+    width = try line.whole()
+    try line.expect("seed")
+    seed = try line.whole()
+    mut kind = Kind.F32
+    if line.accept("type"):
+        kind = try read_kind(line)
+    mut shard: int64 | None = None
+    if line.accept("shard"):
+        shard = try read_size(line)
+    if not is_size(layers, width) or seed > 2147483647:
+        return Result.Err(syntax(line.place))
+    if is_block(kind) or kind == Kind.I8:
+        return Result.Err(syntax(line.place))
+    return Result.Ok(
+        Recipe(layers=layers, width=width, seed=seed, kind=kind, shard=shard)
+    )
+
+
+public def is_size(layers: int64, width: int64) -> bool:
+    """Whether a model of this size can be made."""
+    ensures not result or (1 <= layers and layers <= 1000)
+    ensures not result or (32 <= width and width <= 16384 and width % 32 == 0)
+    if layers < 1 or layers > 1000:
+        return false
+    return 32 <= width and width <= 16384 and width % 32 == 0
