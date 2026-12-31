@@ -29581,6 +29581,7 @@ def main():
             span: Span::new(41, 1),
         })],
         &BTreeMap::from([("branch_only".to_string(), Span::new(40, 1))]),
+        None,
         &mut ancestor_locals,
     );
     assert!(ancestor_locals["branch_only"].view.is_none());
@@ -35220,6 +35221,66 @@ def main():
 fn places_held_by_a_match_or_an_element_view_are_refused_by_the_checker() {
     // Each of these was accepted and then refused by the build.
     let cases = [
+        (
+            r#"class Cell:
+    n: int64
+
+class Row:
+    cells: list[Cell]
+
+def mix(left: mut Cell, right: Cell):
+    left.n += right.n
+
+def two_cells(rows: mut list[Row]):
+    mix(rows[0].cells[0], rows[0].cells[1])
+
+def main():
+    pass
+"#,
+            "overlaps mutable borrow for parameter `left`",
+        ),
+        (
+            r#"class Leaf:
+    n: int64
+
+class Node:
+    leaf: Leaf | None
+
+def drop_viewed(nodes: mut list[Node]):
+    match nodes[0].leaf:
+        case Leaf as leaf:
+            nodes[0].leaf = None
+            print(leaf.n)
+        case None:
+            pass
+
+def main():
+    pass
+"#,
+            "while a binding of `match` views `nodes[0].leaf`",
+        ),
+        (
+            r#"enum Kind:
+    Num(n: int64)
+    Empty
+
+class Node:
+    kind: Kind
+    n: int64
+
+def write_beside(nodes: mut list[Node]):
+    view mut node = nodes[1]
+    match mut node.kind:
+        case Kind.Num(n):
+            nodes[1].n = n
+        case _:
+            nodes[1].n = 0
+
+def main():
+    pass
+"#,
+            "while mutable view `node` remains live",
+        ),
         (
             r#"class Node:
     leaves: list[int64]

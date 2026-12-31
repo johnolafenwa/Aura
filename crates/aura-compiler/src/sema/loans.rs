@@ -141,14 +141,33 @@ pub(super) fn last_name_reference_span_in_match(
                 .map(|guard| guard.span),
         );
         last = later_span(last, last_name_reference_span_in_block(&arm.body, name));
+        if arm_writes_back_through(match_stmt, arm) == Some(name) {
+            last = later_span(last, block_end_span(&arm.body));
+        }
     }
     last
 }
 
-/// Returns a span at the actual nested use rather than the header of the
-/// enclosing control-flow statement. Loan expiration compares source
-/// positions, so collapsing an inner use to an earlier `if`/`match`/loop
-/// header would otherwise end an inherited loan before checking that body.
+/// The name whose place an arm of `match mut name.kind:` writes its payload
+/// back through when it ends. A view of that name lasts as long.
+pub(super) fn arm_writes_back_through<'m>(
+    match_stmt: &'m MatchStmt,
+    arm: &crate::ast::MatchArm,
+) -> Option<&'m str> {
+    if match_stmt.capability != ReceiverKind::BorrowMut || !arm.pattern.binds() {
+        return None;
+    }
+    let mut place = &match_stmt.scrutinee;
+    loop {
+        match &place.kind {
+            ExprKind::Group(inner) => place = inner,
+            ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => place = object,
+            ExprKind::Name(name) => return Some(name),
+            _ => return None,
+        }
+    }
+}
+
 /// Whether a loop over `iterable` walks a place that `name` leads to, as
 /// `for leaf in name.leaves:` does. A call, a comprehension, a slice or a
 /// literal makes a value first, and `enumerate` and `zip` walk what they are
@@ -180,6 +199,10 @@ pub(crate) fn loop_ends_view_before_body(for_stmt: &crate::ast::ForStmt, name: &
             .any(|stmt| stmt_references_name(stmt, name))
 }
 
+/// Returns a span at the actual nested use rather than the header of the
+/// enclosing control-flow statement. Loan expiration compares source
+/// positions, so collapsing an inner use to an earlier `if`/`match`/loop
+/// header would otherwise end an inherited loan before checking that body.
 pub(super) fn last_name_reference_span_in_stmt(
     stmt: &Stmt,
     name: &str,
@@ -548,6 +571,11 @@ pub(super) struct ActiveMatchBorrow {
     pub(super) in_element: bool,
     /// The scrutinee is a union, whose type arms view its member.
     pub(super) is_union: bool,
+    /// A bare `match` on an element, whose union member bindings view it: it
+    /// may be read, and not changed.
+    pub(super) shared: bool,
+    /// What the arm being checked binds.
+    pub(super) names: BTreeSet<String>,
 }
 
 /// Whether every alternative of `pattern` names a union's member, as in
@@ -2772,6 +2800,7 @@ impl<'a> FunctionChecker<'a> {
         &self,
         body: &[Stmt],
         control_last_uses: &BTreeMap<String, crate::diag::Span>,
+        written_back: Option<&str>,
         locals: &mut HashMap<String, LocalBinding>,
     ) {
         // Inside a loop, a loan made before the loop is used again on the
@@ -2786,7 +2815,7 @@ impl<'a> FunctionChecker<'a> {
                 && !loop_start.is_some_and(|start| span_precedes(view.created_at, start))
         };
         for (name, binding) in locals.iter_mut() {
-            if block_references_name(body, name) {
+            if written_back == Some(name.as_str()) || block_references_name(body, name) {
                 continue;
             }
             let control_last_use = control_last_uses.get(name).copied();
@@ -3148,7 +3177,9 @@ impl<'a> FunctionChecker<'a> {
             .active_match_borrow_places
             .borrow()
             .iter()
-            .find(|active| active.hold.covers(span) && active.physical.overlaps(&place))
+            .find(|active| {
+                !active.shared && active.hold.covers(span) && active.physical.overlaps(&place)
+            })
         {
             let held = &active.physical;
             return Err(Diagnostic::coded_at(
@@ -4399,6 +4430,53 @@ impl<'a> FunctionChecker<'a> {
         Ok(borrowed_places)
     }
 
+    /// Refuses `mix(rows[0].cells[0], rows[0].cells[1])`, where one argument
+    /// changes an element inside another element: that takes the inner
+    /// collection as a whole, so a second element of it cannot be lent
+    /// beside it. A Copy argument is read before the call and holds nothing.
+    pub(super) fn reject_inner_element_borrow(
+        &self,
+        borrowed_places: &[BorrowedCallPlace],
+        current: &BorrowedCallPlace,
+        callee_name: &str,
+        span: crate::diag::Span,
+        locals: &HashMap<String, LocalBinding>,
+    ) -> Result<()> {
+        let taken = |place: &BorrowedCallPlace| {
+            if place.passing == ReceiverKind::BorrowMut {
+                return Some(self.mutably_lent_place(&place.path, locals, span));
+            }
+            let ty = self.place_path_type(&place.path, locals, span);
+            let copied = ty.ok().flatten().is_some_and(|ty| self.is_copy_type(&ty));
+            (!copied).then(|| place.path.clone())
+        };
+        let Some(current_path) = taken(current) else {
+            return Ok(());
+        };
+        let held = borrowed_places
+            .iter()
+            .filter_map(|place| {
+                Some(BorrowedCallPlace {
+                    path: taken(place)?,
+                    ..place.clone()
+                })
+            })
+            .collect::<Vec<_>>();
+        self.reject_overlapping_borrow(
+            &held,
+            &current_path,
+            current.passing,
+            &current.param_name,
+            callee_name,
+            span,
+        )
+        .map_err(|error| {
+            error.with_help(
+                "changing an element inside another element takes the whole inner collection; bind `view mut` to the outer element and pass elements through it",
+            )
+        })
+    }
+
     pub(super) fn reject_overlapping_borrow(
         &self,
         borrowed_places: &[BorrowedCallPlace],
@@ -4540,7 +4618,8 @@ impl<'a> FunctionChecker<'a> {
             .borrow()
             .iter()
             .find(|active| {
-                active.physical.overlaps(&place)
+                !active.shared
+                    && active.physical.overlaps(&place)
                     && !(allow_matching_access
                         && !active.hold.covers(span)
                         && active.access.root == access.root
@@ -4560,6 +4639,7 @@ impl<'a> FunctionChecker<'a> {
             )
             .with_help("mutate through the selected mutable pattern binding, or wait until the match arm ends"));
         }
+        self.ensure_place_not_viewed_by_match(&place, span, locals)?;
         if let Some((shared, origin)) = self.find_shared_match_place_conflict(&place, locals) {
             return Err(Diagnostic::coded_at(
                 "AU3002",
@@ -4677,12 +4757,13 @@ impl<'a> FunctionChecker<'a> {
             .and_then(|binding| binding.view.as_ref())
             .map(|_| access.root.as_str());
         self.ensure_place_not_locked_by_view(&place, through_view, span, locals)?;
+        self.ensure_place_not_viewed_by_match(&place, span, locals)?;
         self.invalidate_narrowing(&place, span, "a mutable match", locals);
         if let Some(active) = self
             .active_match_borrow_places
             .borrow()
             .iter()
-            .find(|active| active.physical.overlaps(&place))
+            .find(|active| !active.shared && active.physical.overlaps(&place))
             .cloned()
         {
             return Err(Diagnostic::coded_at(
@@ -4707,11 +4788,87 @@ impl<'a> FunctionChecker<'a> {
                 hold: MatchHold::Free,
                 in_element,
                 is_union,
+                shared: false,
+                names: BTreeSet::new(),
             });
         Ok(Some(place))
     }
 
-    /// Notes, as each arm of the innermost mutable match begins, how long the
+    /// Refuses a change to an element whose union member a bare `match` arm
+    /// still views. A Copy member is read when the arm begins, so it holds
+    /// nothing.
+    fn ensure_place_not_viewed_by_match(
+        &self,
+        place: &PlacePath,
+        span: crate::diag::Span,
+        locals: &HashMap<String, LocalBinding>,
+    ) -> Result<()> {
+        if !self
+            .active_match_borrow_places
+            .borrow()
+            .iter()
+            .any(|active| active.shared)
+        {
+            return Ok(());
+        }
+        let changed = self.mutably_lent_place(place, locals, span);
+        let active_places = self.active_match_borrow_places.borrow();
+        let Some(active) = active_places.iter().find(|active| {
+            active.shared
+                && active.hold.covers(span)
+                && active.physical.overlaps(&changed)
+                && active.names.iter().any(|name| {
+                    locals
+                        .get(name)
+                        .is_some_and(|binding| !self.is_copy_type(&binding.ty))
+                })
+        }) else {
+            return Ok(());
+        };
+        Err(Diagnostic::coded_at(
+            "AU3002",
+            span,
+            format!(
+                "cannot mutate `{place}` while a binding of `match` views `{}`",
+                active.physical
+            ),
+        )
+        .with_help("change the place after the last use of the pattern's binding"))
+    }
+
+    /// Notes a bare `match` on a union inside a list element or dictionary
+    /// entry. `case int64 as n` views the member there until its last use.
+    pub(super) fn begin_shared_member_match(
+        &self,
+        scrutinee: &Expr,
+        span: crate::diag::Span,
+        locals: &HashMap<String, LocalBinding>,
+    ) -> Option<PlacePath> {
+        let access = self.borrow_call_place(scrutinee)?;
+        let is_union = matches!(
+            self.place_path_type(&access, locals, span),
+            Ok(Some(Type::Union(_)))
+        );
+        if !is_union || self.element_selections(&access, locals, span).is_empty() {
+            return None;
+        }
+        let physical = self.canonicalize_view_place(access.clone(), locals);
+        self.active_match_borrow_places
+            .borrow_mut()
+            .push(ActiveMatchBorrow {
+                physical: physical.clone(),
+                access,
+                hold: MatchHold::Free,
+                in_element: true,
+                is_union,
+                shared: true,
+                names: BTreeSet::new(),
+            });
+        Some(physical)
+    }
+
+    /// Notes, as each arm of the innermost match that holds a place begins,
+    /// how long the
     /// arm holds the scrutinee. A `match` expression's arm has no `body`.
     pub(super) fn hold_matched_place(
         &self,
@@ -4723,11 +4880,11 @@ impl<'a> FunctionChecker<'a> {
             return;
         }
         if let Some(active) = self.active_match_borrow_places.borrow_mut().last_mut() {
+            let mut names = BTreeSet::new();
+            Self::collect_pattern_binding_names(pattern, &mut names);
             active.hold = match body {
                 Some(_) if !pattern.binds() => MatchHold::Free,
                 Some(body) if active.is_union && binds_member(pattern) => {
-                    let mut names = BTreeSet::new();
-                    Self::collect_pattern_binding_names(pattern, &mut names);
                     let used = body.iter().rposition(|stmt| {
                         names.iter().any(|name| stmt_references_name(stmt, name))
                     });
@@ -4740,11 +4897,13 @@ impl<'a> FunctionChecker<'a> {
                         }
                     }
                 }
+                _ if active.shared && !binds_member(pattern) => MatchHold::Free,
                 _ if active.in_element || (active.is_union && binds_member(pattern)) => {
                     MatchHold::WholeArm
                 }
                 _ => MatchHold::Free,
             };
+            active.names = names.into_iter().map(Into::into).collect();
         }
     }
 

@@ -67,6 +67,11 @@ def touch(leaf: mut Leaf, n: int64) -> int64:
     return leaf.n
 
 
+def mix(leaf: mut Leaf, other: Leaf) -> int64:
+    leaf.n = (leaf.n + other.n) % 1000
+    return leaf.n
+
+
 def push(xs: mut list[int64], n: int64) -> int64:
     if len(xs) < 6:
         xs.append(n % 100)
@@ -281,6 +286,7 @@ class Function:
                 ("int", "{place} += {value} % 9"),
                 ("list[int]", "t += push({place}, {value})"),
                 ("Leaf", "t += touch({place}, {value})", "{place}.bump({value})"),
+                ("Leaf", "t += mix({place}, {leaf})"),
                 ("Leaf", "{place} = make_leaf(t)"),
                 ("list[Leaf]", "t += grow({place}, {value})"),
                 ("Kind", "{place} = make_kind(t % 5)"),
@@ -290,7 +296,8 @@ class Function:
         place = self.place(scope, kind, mutable=True)
         if place:
             write = self.random.choice(writes)
-            self.emit(indent, write.format(place=place, value=self.number_value(scope)))
+            values = {"value": self.number_value(scope), "leaf": self.place(scope, "Leaf")}
+            self.emit(indent, write.format(place=place, **values))
 
     def view(self, scope: list[Name], indent: int) -> None:
         kind = self.random.choice(

@@ -1459,6 +1459,25 @@ impl Env {
         self.loans.get(loan).is_some_and(|loan| loan.mutable) && self.loan_has_active_child(loan)
     }
 
+    /// Whether a child reborrow keeps `place`, a path through `loan`, from
+    /// being used: any but one that covers other places alone.
+    fn place_is_suspended(&self, loan: &str, place: &str) -> Result<bool> {
+        if !self.loan_is_suspended(loan) {
+            return Ok(false);
+        }
+        let place = self.resolve_loan_place(place)?;
+        Ok(self.loans.values().any(|child| {
+            let mut parent = child.parent.as_deref();
+            while let Some(name) = parent {
+                if name == loan {
+                    return crate::mir::mir_place_paths_overlap(&place, &child.source);
+                }
+                parent = self.loans.get(name).and_then(|loan| loan.parent.as_deref());
+            }
+            false
+        }))
+    }
+
     fn returned_view_projection(&self, loan: &str, origin: &str) -> Result<String> {
         let source = self.resolve_loan_place(loan)?;
         let origin = self.resolve_loan_place(origin)?;
@@ -1616,7 +1635,7 @@ impl Env {
 
     fn read_place(&self, place: &str) -> Result<Value> {
         let original_root = place.split('.').next().unwrap_or_default();
-        if self.loans.contains_key(original_root) && self.loan_is_suspended(original_root) {
+        if self.place_is_suspended(original_root, place)? {
             return Err(Diagnostic::new(format!(
                 "cannot read suspended MIR loan `{original_root}` while a child reborrow remains active"
             )));
@@ -1815,7 +1834,7 @@ impl Env {
                     "cannot write through shared MIR loan `{original_root}`"
                 )));
             }
-            if self.loan_is_suspended(original_root) {
+            if self.place_is_suspended(original_root, place)? {
                 return Err(Diagnostic::new(format!(
                     "cannot write suspended MIR loan `{original_root}` while a child reborrow remains active"
                 )));
