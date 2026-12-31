@@ -67,6 +67,22 @@ in this file.
 - A loop that indexes a constant table, such as CRC-32, runs twice as fast.
 - Fixed native programs that read wrong memory through a view returned from a
   function when the dictionary's key is a `copy class` with several fields.
+- Fixed: a program from `aura build` could print a wrong number or crash in
+  `for group in groups: for item in group.items:` when the class of `item`
+  has a field such as an enum with a payload. The inner loop read freed
+  memory. 0.18.0 and 0.19.0 are affected, and `aura run` was right.
+- Fixed: a built program stopped with "a value was read after it moved out"
+  on a method call such as `items[i].inner.key()`, when `inner` is a class
+  with a `str` or another boxed field.
+- Fixed: after a method call such as `x.inner.key()` on a class of scalars in
+  a list element, a built program could read `x.id` from freed memory, print
+  a wrong number, or crash. 0.15.0 to 0.19.0 are affected.
+- Fixed: `aura build` refused `items.append(Item(label=Label(...)))` with
+  "cannot place field" when `Label` is a class with a `str` field. 0.18.0 and
+  0.19.0 are affected.
+- Fixed: a built program that only read a module constant could stop with
+  "a module constant cannot change", or read freed memory, when it looped
+  over a list inside the constant.
 - `aura build --dev` builds a program for quick rebuilds. It keeps compiled
   code in Aura's cache, so a build after an edit compiles only what changed:
   the 460-line `sql_engine` rebuilds in about 0.35 s against 3.6 s
@@ -108,6 +124,9 @@ in this file.
 - `sum(g) + k` and `g.collect()[0] + k` compile when the generator expression
   `g` reads a local. They failed with `AU4001`, because lowering lost the item
   type of a lazy adapter whose callback captures.
+- The homepage shows a payments ledger that `aura verify` proves never creates
+  or loses money and never takes an account below its limit. The program is
+  `examples/proofs/payments_ledger.au`.
 
 - Matching an enum or a union no longer copies what it holds. A `match mut`
   arm that appends to a list inside an enum, a call that reads an optional
