@@ -347,6 +347,27 @@ def main():
 }
 
 #[test]
+fn an_old_copy_of_a_mut_parameter_is_left_out() {
+    let source = r#"
+def mark(data: mut list[uint8], at: int64):
+    ensures len(data) == len(old(data))
+    data[at] = 1
+
+def main():
+    mut data: list[uint8] = [0] * 8
+    mark(data, 3)
+    print(data)
+"#;
+    let Some(module) = removed(source) else {
+        return;
+    };
+    let code = code(&module, "mark");
+    assert!(!code.contains("Copy") && !code.contains("Clone"), "{code}");
+    assert!(!code.contains("Len"), "{code}");
+    assert!(code.contains("SetIndexScalar"), "{code}");
+}
+
+#[test]
 fn a_loop_invariant_over_every_element_is_left_out() {
     let source = r#"
 def zeros(n: int64) -> list[int64]:
