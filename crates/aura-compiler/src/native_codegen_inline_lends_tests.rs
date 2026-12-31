@@ -128,6 +128,19 @@ fn an_object_kept_as_words_is_copied_in_and_out_of_its_element() {
     }
 }
 
+/// A lend of an object kept as words would take it out of its holder
+/// through the runtime and put it back.
+#[test]
+fn an_object_kept_as_words_in_a_field_is_not_taken_out_for_a_call() {
+    for body in [
+        "def go(item: mut Item):\n    item.pos.add(1.0)",
+        "def go(by: float64) -> float64:\n    mut item = Item(label=Label(text=\"a\", uses=0), other=Label(text=\"b\", uses=0), pos=Vec(x=0.0, y=0.0), vel=Vec(x=0.0, y=0.0))\n    item.vel.add(by)\n    return item.vel.norm()",
+    ] {
+        let lent = lends(&program(body), "go");
+        assert_eq!(lent, Vec::<String>::new(), "{body}");
+    }
+}
+
 #[test]
 fn a_loan_with_other_uses_keeps_its_own_place() {
     for body in [

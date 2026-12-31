@@ -84,6 +84,7 @@ impl FunctionCompiler<'_> {
     pub(super) fn end_loans_of_failed_try(&mut self) {
         for loan in std::mem::take(&mut self.failing_try_loans) {
             self.release_loan_boxes(&loan);
+            self.release_view_copy(&loan);
         }
     }
 }

@@ -14,7 +14,7 @@ fn int(value: i64) -> Value {
 
 fn pair(value: i64) -> Value {
     Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int64"), Type::named("str")],
+        element_types: vec![Type::named("int64"), Type::named("str")].into(),
         elements: vec![int(value), Value::string("text")],
     })
 }

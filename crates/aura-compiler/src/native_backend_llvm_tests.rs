@@ -1022,7 +1022,7 @@ fn optimized_ir(module: &LlvmModule) -> String {
     let lowered = module
         .lower(&context, &machine)
         .expect("the module should lower and verify");
-    super::run_object_passes(&lowered, &machine, &Default::default())
+    super::run_object_passes(&lowered, &machine, &Default::default(), true)
         .expect("the passes should run");
     lowered.print_to_string().to_string()
 }

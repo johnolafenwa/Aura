@@ -95,6 +95,7 @@ pub(super) type Slot = (String, String);
 /// The classes, functions and borrowed parameters a planned lend depends on.
 pub(super) struct Program<'m> {
     classes: HashMap<String, MirClass>,
+    enums: HashMap<&'m str, &'m crate::mir::MirEnum>,
     pub(super) functions: HashMap<&'m str, &'m MirFunction>,
     borrowing: std::collections::BTreeMap<String, crate::mir::ownership::BorrowingCallee>,
 }
@@ -106,6 +107,11 @@ impl<'m> Program<'m> {
                 .classes
                 .iter()
                 .map(|class| (class.name.clone(), class.clone()))
+                .collect(),
+            enums: module
+                .enums
+                .iter()
+                .map(|declared| (declared.name.as_str(), declared))
                 .collect(),
             functions: module
                 .functions
@@ -168,11 +174,14 @@ impl<'m> Program<'m> {
             })
     }
 
-    /// The type of the value a field path names, through generic classes
-    /// too, unless it is a builtin collection or a Copy value.
-    fn held_object_type(&self, function: &MirFunction, place: &str) -> Option<Type> {
-        let (root, path) = place.split_once('.')?;
-        let mut ty = self.root_type(function, root)?;
+    pub(super) fn classes(&self) -> &HashMap<String, MirClass> {
+        &self.classes
+    }
+
+    /// The type of the value the field path `path` reaches in a `ty` value,
+    /// through generic classes too.
+    pub(super) fn field_type(&self, ty: &Type, path: &str) -> Option<Type> {
+        let mut ty = ty.clone();
         for field in path.split('.') {
             let Type::Named(name, args) = &ty else {
                 return None;
@@ -194,6 +203,22 @@ impl<'m> Program<'m> {
                 .collect();
             ty = substitute_type(declared, &arguments);
         }
+        Some(ty)
+    }
+
+    /// The type of the value at `place`, a local or a field path from one.
+    pub(super) fn place_type(&self, function: &MirFunction, place: &str) -> Option<Type> {
+        match place.split_once('.') {
+            Some((root, path)) => self.field_type(&self.root_type(function, root)?, path),
+            None => self.root_type(function, place),
+        }
+    }
+
+    /// The type of the value a field path names, through generic classes
+    /// too, unless it is a builtin collection or a Copy value.
+    fn held_object_type(&self, function: &MirFunction, place: &str) -> Option<Type> {
+        let (root, path) = place.split_once('.')?;
+        let ty = self.field_type(&self.root_type(function, root)?, path)?;
         match &ty {
             Type::Named(name, _) => !self.classes.get(name)?.copy,
             Type::TypeParam(name) => !name.starts_with("dyn "),
@@ -217,6 +242,67 @@ impl<'m> Program<'m> {
         }
         self.inline_class(&ty)?;
         (!self.is_words(&ty)).then_some(ty)
+    }
+
+    /// Whether a `ty` value may lead to a `target` value: hold one, or keep
+    /// something whose contents its type does not say, as a closure does.
+    pub(super) fn may_reach(&self, ty: &Type, target: &Type) -> bool {
+        let mut seen = Vec::new();
+        let mut work = vec![ty.clone()];
+        while let Some(ty) = work.pop() {
+            if ty == *target {
+                return true;
+            }
+            if seen.contains(&ty) {
+                continue;
+            }
+            match &ty {
+                Type::Unit => {}
+                Type::Tuple(parts) => work.extend(parts.iter().cloned()),
+                Type::Union(union) => work.extend(union.members.iter().cloned()),
+                Type::Named(name, args) => {
+                    let declared = if let Some(class) = self.classes.get(name) {
+                        let fields = class.fields.iter().map(|field| &field.ty);
+                        Some((&class.type_params, fields.collect::<Vec<_>>()))
+                    } else {
+                        self.enums.get(name.as_str()).map(|declared| {
+                            let payloads = declared
+                                .variants
+                                .iter()
+                                .flat_map(|variant| &variant.payloads);
+                            (&declared.type_params, payloads.collect())
+                        })
+                    };
+                    match declared {
+                        Some((params, parts)) => {
+                            let arguments = params.iter().cloned().zip(args.iter().cloned());
+                            let arguments = arguments.collect();
+                            // A type that names itself with ever larger
+                            // arguments never ends.
+                            if seen.len() > 256 {
+                                return true;
+                            }
+                            work.extend(
+                                parts
+                                    .into_iter()
+                                    .map(|part| substitute_type(part, &arguments)),
+                            );
+                        }
+                        None if matches!(name.as_str(), "list" | "dict" | "set" | "Array") => {
+                            work.extend(args.iter().cloned());
+                        }
+                        None if matches!(
+                            direct_type(&ty, &self.classes),
+                            Some(DirectType::Scalar(_))
+                        ) || name == "str" => {}
+                        None => return true,
+                    }
+                }
+                _ => return true,
+            }
+            seen.push(ty);
+        }
+        false
     }
 
     /// Whether generated code keeps a `ty` value as the words of its
@@ -560,10 +646,15 @@ impl Planner<'_, '_> {
         {
             return None;
         }
+        // An object kept as words is passed as those words and written back.
+        let ty = self
+            .program
+            .held_object_type(function, place)
+            .filter(|ty| !self.program.is_words(ty))?;
         Some(PlannedLend {
             slot: None,
             place: place.clone(),
-            ty: self.program.held_object_type(function, place)?,
+            ty,
             mutable: true,
         })
     }

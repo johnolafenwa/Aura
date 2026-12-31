@@ -5440,8 +5440,12 @@ def wide(xs: mut list[float32]):
 def kept(buffer: Buffer, xs: list[float64]) -> float64:
     loader = F64x4.load
     named = F64x4.load(values=xs, at=0)
-    field = F64x4.load(buffer.data, 0)
-    return loader(xs, 0).sum() + named.sum() + field.sum()
+    copied = F64x4.load(buffer.data.copy(), 0)
+    return loader(xs, 0).sum() + named.sum() + copied.sum()
+
+def fields(buffer: mut Buffer, at: int64) -> float64:
+    F64x4.load(buffer.data, at).store(buffer.data, 0)
+    return F64x4.load(buffer.data, 0).sum()
 
 def main():
     mut out = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
@@ -5449,7 +5453,9 @@ def main():
     direct(xs, out, 0)
     mut small: list[float32] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
     wide(small)
-    print(kept(Buffer(data=[1.0, 2.0, 3.0, 4.0]), xs))
+    mut buffer = Buffer(data=[1.0, 2.0, 3.0, 4.0])
+    print(kept(buffer, xs))
+    print(fields(buffer, 0))
 "#,
     )
     .expect("lane loads and stores should lower");
@@ -5474,7 +5480,12 @@ def main():
     assert_eq!(reads(wide), 8);
     assert_eq!(writes(wide), 8);
 
-    // A function value, named arguments, and a list that is not a local
+    // A list in a field of a local is lent to each access.
+    let fields = function("fields");
+    assert_eq!((reads(fields), writes(fields)), (8, 4));
+    assert_eq!(calls_naming(fields, "load"), 0);
+
+    // A function value, named arguments, and a list that a call returns
     // all call the method.
     let kept = function("kept");
     assert_eq!(reads(kept), 0);
@@ -6320,11 +6331,13 @@ fn generators_with_one_reader_fold_into_its_loop() {
         ("in_loops", true),
         ("pairs", true),
         ("main", true),
-        // The element reads a local the body or a later statement changes.
-        ("changing", false),
+        // The element reads a local the body changes, so the loop calls the
+        // closure that kept the first value.
+        ("changing", true),
+        // A later statement changes it.
         ("changing_later", false),
-        // The item is a class with no `clone`.
-        ("first_big", false),
+        // The item is a class with no `clone`, held in a variable first.
+        ("first_big", true),
     ] {
         assert_eq!(adapter_calls(&module, name) == 0, folds, "{name}");
     }
@@ -6356,7 +6369,9 @@ def main():
     print(moved(3))
 "#;
     let module = crate::lower_source_to_mir(source).expect("the generators lower");
-    assert!(adapter_calls(&module, "moved") > 0);
+    // Its adapters run as part of the loop that sums, over the copy of
+    // `source` the generator took.
+    assert_eq!(adapter_calls(&module, "moved"), 0);
     assert_eq!(crate::run_mir(&module).unwrap().stdout, "6\n9\n");
 }
 

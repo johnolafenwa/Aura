@@ -104,7 +104,7 @@ fn variant(enum_name: &str, name: &str, payloads: Vec<Value>) -> Value {
 
 fn tuple(element_types: Vec<Type>, elements: Vec<Value>) -> Value {
     Value::Tuple(TupleValue {
-        element_types,
+        element_types: element_types.into(),
         elements,
     })
 }

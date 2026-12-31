@@ -1,0 +1,181 @@
+# Dicts and sets whose keys are tuples or objects of small numbers, bools,
+# floats, large unsigned numbers and enums, looked up from literals, locals
+# and fields, and keys too large for the short form.
+
+
+enum Suit:
+    Clubs
+    Hearts
+
+
+copy class Cell:
+    x: int64
+    y: int32
+    on: bool
+
+
+copy class Card:
+    suit: Suit
+    rank: int64
+
+
+copy class Weight:
+    value: float64
+    unit: uint64
+
+
+copy class Pair:
+    left: Cell
+    right: Cell
+
+
+copy class Wide:
+    a: int64
+    b: int64
+    c: int64
+    d: int64
+    e: int64
+    f: int64
+    g: int64
+    h: int64
+    i: int64
+
+
+class Board:
+    cells: dict[Cell, int64]
+    seen: set[(int32, bool)]
+    pairs: dict[int64, (int64, float64)]
+
+    def visit(mut self, x: int64, on: bool):
+        cell = Cell(x=x, y=(x % 3) as int32, on=on)
+        if cell in self.cells:
+            self.cells[cell] += x
+        else:
+            self.cells[cell] = 1
+        self.seen.add((cell.y, on))
+        match self.pairs.get(x):
+            case Lookup.Found(pair):
+                self.pairs[x] = (pair[0] + 1, pair[1] * 2.0)
+            case Lookup.Missing:
+                self.pairs[x] = (1, 0.5)
+
+    def level(self, x: int64) -> float64:
+        match self.pairs.get(x):
+            case Lookup.Missing:
+                return -1.0
+            case Lookup.Found(pair):
+                return pair[1] + pair[0].to_float()
+
+
+def small_numbers():
+    mut a: dict[(int8, uint8), int64] = {}
+    mut b: dict[(uint64, int64), str] = {}
+    mut c: dict[(float64, float32), int64] = {}
+    mut d: set[(bool, uint16, int32)] = {}
+    top: uint64 = 18446744073709551615
+    for i in range(20):
+        small: int8 = ((i % 5) - 2) as int8
+        byte: uint8 = (250 + i % 3) as uint8
+        if (small, byte) in a:
+            a[(small, byte)] += 1
+        else:
+            a[(small, byte)] = 0
+        d.add((i % 2 == 0, (i % 4) as uint16, -(i % 3) as int32))
+    one: (uint64, int64) = (1, -1)
+    b[(top, -1)] = "top"
+    b[one] = "one"
+    zero = 0.0
+    c[(zero, 1.5)] = 1
+    c[(-zero, 1.5)] = 2
+    c[(0.1, 0.1)] = 3
+    print(a)
+    print(b[(top, -1)])
+    print((top - 1, -1) in b)
+    print(b[one])
+    print(c)
+    print((0.0, 1.5) in c)
+    print((0.1, 0.1) in c)
+    print((0.1, 0.2) in c)
+    print(d)
+    print((true, 0, 0) in d)
+    d.discard((true, 0, 0))
+    print(len(d))
+    print((true, 0, 0) in d)
+
+
+def objects():
+    mut cards: dict[Card, int64] = {}
+    mut deck: set[Card] = {}
+    for i in range(10):
+        card = Card(suit=Suit.Clubs if i % 2 == 0 else Suit.Hearts, rank=i % 3)
+        deck.add(card)
+        if card in cards:
+            cards[card] += 1
+        else:
+            cards[card] = 1
+    print(len(deck))
+    print(Card(suit=Suit.Hearts, rank=2) in deck)
+    print(Card(suit=Suit.Hearts, rank=7) in deck)
+    for card, count in cards.items():
+        print(card)
+        print(count)
+    mut weights: dict[Weight, int64] = {}
+    weights[Weight(value=0.5, unit=9223372036854775808)] = 1
+    weights[Weight(value=0.5, unit=9223372036854775808)] = 2
+    weights[Weight(value=-0.0, unit=1)] = 3
+    weights[Weight(value=0.0, unit=1)] = 4
+    print(weights)
+    mut pairs: dict[Pair, str] = {}
+    cell = Cell(x=1, y=2, on=true)
+    pairs[Pair(left=cell, right=cell)] = "same"
+    pairs[Pair(left=cell, right=Cell(x=1, y=2, on=false))] = "other"
+    print(pairs[Pair(left=cell, right=cell)])
+    print(len(pairs))
+    mut wide: dict[Wide, int64] = {}
+    for i in range(6):
+        key = Wide(a=1, b=2, c=3, d=4, e=5, f=6, g=7, h=8, i=i % 3)
+        if key in wide:
+            wide[key] += 10
+        else:
+            wide[key] = i
+    print(wide.values())
+
+
+def removals():
+    mut table: dict[(int64, int64), int64] = {}
+    for i in range(100):
+        table[(i % 10, i // 10)] = i
+    for i in range(0, 100, 3):
+        match table.remove((i % 10, i // 10)):
+            case Lookup.Found(value):
+                assert value == i, "wrong value"
+            case Lookup.Missing:
+                assert false, "lost a key"
+    mut sum = 0
+    for i in range(100):
+        match table.get((i % 10, i // 10)):
+            case Lookup.Found(value):
+                sum += value
+            case Lookup.Missing:
+                assert i % 3 == 0, "missing key"
+    for i in range(0, 100, 3):
+        table[(i % 10, i // 10)] = 1
+    print(len(table))
+    print(sum)
+    print(table[(9, 9)])
+    print(table[(8, 9)])
+
+
+def main():
+    small_numbers()
+    objects()
+    removals()
+    mut board = Board(cells={}, seen={}, pairs={})
+    for i in range(12):
+        board.visit(i % 5, i % 2 == 0)
+    print(board.cells)
+    print(board.seen)
+    print(board.pairs)
+    print(board.level(1))
+    print(board.level(4))
+    print(board.level(9))

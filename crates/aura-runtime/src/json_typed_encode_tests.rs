@@ -108,7 +108,7 @@ fn containers_keep_their_order() {
     assert_eq!(text(&counts, "m 1\ni 0 9").unwrap(), r#"{"a":2,"b":1}"#);
     assert_eq!(text(&dict(vec![(int(1), int(1))]), "m 1\ni 0 9"), None);
     let pair = Value::Tuple(TupleValue {
-        element_types: vec![Type::named("int64"), Type::named("str")],
+        element_types: vec![Type::named("int64"), Type::named("str")].into(),
         elements: vec![int(4), Value::string("x")],
     });
     assert_eq!(text(&pair, "t 1 2\ni 0 9\ns").unwrap(), "[4,\"x\"]");

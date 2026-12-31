@@ -1,0 +1,99 @@
+# Calls that read an iterator to its end run as a loop in front of their
+# statement, when nothing before them in it can tell (ADR-0405).
+from iter import Generator, IntoIterator
+
+
+copy class Point:
+    x: int64
+    y: int64
+
+
+def upto(n: int64) -> Generator[int64]:
+    for i in range(n):
+        print(f"make {i}")
+        yield i
+
+
+def quiet(n: int64) -> Generator[int64]:
+    for i in range(n):
+        yield i
+
+
+def words(n: int64) -> Generator[str]:
+    for i in range(n):
+        yield f"w{i * 7}"
+
+
+def points(n: int64) -> Generator[Point]:
+    for i in range(n):
+        yield Point(x=i, y=n - i)
+
+
+def big(value: int64) -> bool:
+    print(f"big {value}")
+    return value > 1
+
+
+def add(a: int64, b: int64) -> int64:
+    return a + b
+
+
+def noted(name: str) -> int64:
+    print(name)
+    return 1
+
+
+def longest(left: str, right: str) -> str:
+    if right.byte_len() > left.byte_len():
+        return right.clone()
+    return left.clone()
+
+
+def total(n: int64) -> int64:
+    return quiet(n).map(lambda v: v * 2).fold(0, add)
+
+
+def early(n: int64) -> bool:
+    if upto(n).any(big):
+        return true
+    return false
+
+
+def main():
+    print(quiet(5).filter(lambda v: v != 3).collect())
+    print(quiet(9).skip(2).count())
+    print(quiet(5).fold(100, lambda acc, v: acc - v))
+    print(total(6))
+    print(early(9))
+    print(early(1))
+    print(upto(9).map(lambda v: v + 1).all(lambda v: v < 3))
+    print(quiet(9).find(lambda v: v * v > 20))
+    print(quiet(3).find(big) is None)
+    found = words(4).find(lambda w: w.byte_len() > 2)
+    if found is not None:
+        print(found)
+    print(words(4).fold("", longest))
+    print(words(3).map(lambda w: w.byte_len()).collect())
+    print(len(words(3).filter(lambda w: w != "w7").collect()))
+    print(sum(quiet(5).map(lambda v: v * v)))
+    print(sorted(quiet(5).map(lambda v: 9 - v)))
+    print([v * 2 for v in quiet(6).filter(lambda v: v % 2 == 0)])
+    print(points(4).map(lambda p: p.y).collect())
+    print(len(points(4).filter(lambda p: p.x > p.y).collect()))
+    # Something else in the statement runs first, or may not run at all.
+    print(noted("first") + upto(2).map(lambda v: v + 1).count())
+    print(upto(2).count() + noted("last"))
+    if noted("test") > 1 and upto(3).map(lambda v: v).count() > 1:
+        print("both")
+    n = 4
+    print(n + quiet(n).filter(lambda v: v < n - 1).count())
+    chosen = quiet(3).map(lambda v: v).count() if n > 5 else quiet(4).map(lambda v: v).count()
+    print(chosen)
+    mut rounds = 0
+    while quiet(5).filter(lambda v: v > 1).count() > rounds:
+        rounds += 1
+    print(rounds)
+    # A result feeds another chain at the same place.
+    print(quiet(4).map(lambda v: v + 1).collect().into_iter().map(lambda v: v * 3).collect())
+    numbers = [7, 8, 9]
+    print(numbers.into_iter().map(lambda v: v - 7).collect())

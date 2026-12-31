@@ -2145,7 +2145,8 @@ pub fn host_http_send(args: Vec<Value>, _program_args: Option<&[String]>) -> Res
                 Type::named("str"),
                 list_of_str,
                 Type::named("str"),
-            ],
+            ]
+            .into(),
             elements: vec![
                 Value::HttpResponse(HttpResponseValue::new(body)),
                 status,
@@ -2213,7 +2214,8 @@ pub fn host_http_read_event(args: Vec<Value>, _program_args: Option<&[String]>) 
                 Type::named("str"),
                 Type::named("str"),
                 Type::named("int64"),
-            ],
+            ]
+            .into(),
             elements: vec![
                 Value::Bool(found),
                 Value::string(event.event),
