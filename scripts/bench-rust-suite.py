@@ -119,8 +119,11 @@ def program_problem(directory, name, program):
         return 'a GPU program is compared with a tool'
     if 'tool' in program:
         tool = program['tool']
-        if set(tool) != {'script', 'packages', 'source', 'licence'} or not all(tool.values()):
+        if set(tool) != {'script', 'packages', 'source', 'licence'}:
             return 'the tool needs a script, packages, a source and a licence'
+        # A tool from Python's own library needs no packages.
+        if not all(tool[key] for key in ('script', 'source', 'licence')):
+            return 'the tool needs a script, a source and a licence'
         if not all('==' in package for package in tool['packages']):
             return 'every package of the tool needs an exact version'
         if not (directory / 'programs' / name / tool['script']).is_file():

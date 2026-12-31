@@ -152,8 +152,9 @@ checked. All known programs and feature tests run once a week in
    line. It and the Rust and Aura versions also print `work_s <seconds>` to
    standard error: the time of the work itself, without starting Python,
    importing packages or making the input. The tool's ratio uses that time.
-   Every package has an exact version. `"device": "gpu"` marks a program that
-   needs a GPU. It may leave out Rust, and then needs a tool.
+   Every package has an exact version, and a tool from Python's own library
+   lists none. `"device": "gpu"` marks a program that needs a GPU. It may leave
+   out Rust, and then needs a tool.
 8. Run `--check`.
 
 Never drop a program because Aura loses. Fix a mistake in a program in its

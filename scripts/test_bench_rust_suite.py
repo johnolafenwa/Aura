@@ -223,6 +223,8 @@ class RustSuiteTests(unittest.TestCase):
             gpu['tool'] = {'script': 'tool.py', 'packages': ['torch'], 'source': 's',
                            'licence': 'BSD'}
             self.assertIn('exact version', bench.program_problem(directory, 't', gpu))
+            gpu['tool']['packages'] = []
+            self.assertNotIn('package', bench.program_problem(directory, 't', gpu) or '')
 
     def test_feature_tests_never_count_towards_the_claim(self):
         reports = full_set()
