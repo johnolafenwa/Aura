@@ -139,6 +139,11 @@ def aura_source(directory, name, program):
     return directory / 'programs' / name / f'{name}.au'
 
 
+def tool_packages(programs):
+    return sorted({package for program in programs.values()
+                   for package in program.get('tool', {}).get('packages', [])})
+
+
 def select(programs, group, device):
     """The programs of one group. GPU programs always run apart."""
     return {name: program for name, program in sorted(programs.items())
@@ -548,6 +553,8 @@ def main():
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--sample', action='store_true')
     parser.add_argument('--verdict', type=pathlib.Path, nargs='+', metavar='REPORT')
+    parser.add_argument('--tool-packages', action='store_true',
+                        help='print the packages that the tools need, for pip')
     parser.add_argument('--merge', type=pathlib.Path, nargs='+', metavar='REPORT')
     parser.add_argument('--scores', type=pathlib.Path, metavar='REPORT')
     parser.add_argument('--before', type=pathlib.Path, metavar='REPORT',
@@ -576,6 +583,9 @@ def main():
         suite = load_suite(args.suite)
     except SuiteError as error:
         sys.exit(str(error))
+    if args.tool_packages:
+        print(*tool_packages(suite['programs']), sep='\n')
+        return
     if args.merge:
         if not args.report:
             parser.error('--merge needs --report')

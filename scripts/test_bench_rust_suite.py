@@ -226,6 +226,11 @@ class RustSuiteTests(unittest.TestCase):
             gpu['tool']['packages'] = []
             self.assertNotIn('package', bench.program_problem(directory, 't', gpu) or '')
 
+    def test_tool_packages_are_listed_once(self):
+        tool = {'packages': ['torch==2.0.0', 'numpy==1.0.0']}
+        self.assertEqual(bench.tool_packages({'a': {'tool': tool}, 'b': {'tool': tool}, 'c': {}}),
+                         ['numpy==1.0.0', 'torch==2.0.0'])
+
     def test_feature_tests_never_count_towards_the_claim(self):
         reports = full_set()
         for item in reports:

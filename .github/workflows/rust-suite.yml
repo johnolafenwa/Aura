@@ -93,6 +93,14 @@ jobs:
           name: aura
           path: ${{ runner.temp }}
 
+      - name: Install the tools that ML programs are compared with
+        if: matrix.group == 'known'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tools"
+          python3 scripts/bench-rust-suite.py --tool-packages > "$RUNNER_TEMP/packages.txt"
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet -r "$RUNNER_TEMP/packages.txt" \
+            --extra-index-url https://download.pytorch.org/whl/cpu
+
       - name: Check and time the programs
         env:
           GROUP: ${{ matrix.group }}
@@ -101,9 +109,10 @@ jobs:
           tar -xzf "$RUNNER_TEMP/aura.tar.gz" -C "$RUNNER_TEMP"
           aura="$(ls "$RUNNER_TEMP"/aura-v*/bin/aura)"
           parts=8
-          if [ "$GROUP" = features ]; then parts=2; fi
+          tools=(--tools-python "$RUNNER_TEMP/tools/bin/python")
+          if [ "$GROUP" = features ]; then parts=2; tools=(); fi
           python3 scripts/bench-rust-suite.py --aura "$aura" --group "$GROUP" \
-            --shard "$PART/$parts" --repetitions 3 \
+            --shard "$PART/$parts" --repetitions 3 "${tools[@]}" \
             --report "$RUNNER_TEMP/$GROUP-$PART.json"
 
       - name: Keep the report
