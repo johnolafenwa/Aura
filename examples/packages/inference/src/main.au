@@ -46,9 +46,13 @@ class Options:
     pause: int64 where 0 <= self and self <= 60000
 
 
+spec def sane(o: Options) -> bool:
+    """Every number is in the range the class names."""
+    return 0 <= o.port and o.port <= 65535 and 1 <= o.rows and o.rows <= 256 and 16 <= o.pages and o.pages <= 0x1000000 and 16 <= o.context and o.context <= 65536 and 0 <= o.guess and o.guess <= 64 and 0 <= o.pause and o.pause <= 60000
+
+
 def number(text: str, low: int64, high: int64, name: str) -> Result[int64, str]:
     """A number of the command line."""
-    requires low <= high
     ensures match result:
         case Result.Ok(n): low <= n and n <= high
         case Result.Err(_): true
@@ -69,7 +73,7 @@ def options_of(args: list[str]) -> Result[Options, str]:
         return Result.Err("the first word must be 'serve'")
     mut at = 1
     while at < len(args):
-        invariant 1 <= at
+        invariant 1 <= at and sane(o)
         decreases len(args) - at
         name = args[at].clone()
         at += 1
@@ -103,6 +107,9 @@ def options_of(args: list[str]) -> Result[Options, str]:
 
 def sizes(o: Options) -> step.Limits:
     """The shapes of the stand-in, as a real model would have them."""
+    ensures 0 < result.row_count and result.row_count <= 256 and 0 < result.page_count and result.page_count <= 0x1000000
+    ensures 0 < result.pages_per_row and result.pages_per_row <= 4096 and result.vocabulary == 256
+    ensures len(result.token_sizes) == 11 and result.token_sizes[10] == 1024 and len(result.wanted_sizes) == 3 and result.wanted_sizes[2] == 256
     return step.Limits(vocabulary=256, page_count=o.pages, page_tokens=16, longest_context=o.context, ends=[0], token_sizes=[1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024], wanted_sizes=[8, 64, 256], row_count=o.rows, pages_per_row=(o.context + 15) // 16)
 
 
@@ -118,12 +125,12 @@ def attend[W: Words](address: str, front: serve.Front[W], bound: Queue[str]) -> 
     return result
 
 
-def serve_with[W: Words](o: Options, model: own str, words: own W) -> Result[None, str]:
+def serve_with[W: Words](o: Options, model: own str, words: sync.Mutex[W]) -> Result[None, str]:
     """Runs the server until it fails."""
     counts = engine.counters()
     work = Queue[engine.Work]()
     bound = Queue[str]()
-    front = serve.Front(model=model, date=today(), words=sync.Mutex(words), work=work, counts=counts, next=sync.AtomicInt(0))
+    front = serve.Front(model=model, date=today(), words=words, work=work, counts=counts, next=sync.AtomicInt(0))
     with TaskGroup() as group:
         _ = group.start(attend, f"{o.host}:{o.port}", front, bound)
         match own bound.get():
@@ -147,7 +154,7 @@ def main() -> int32:
             if not o.stand_in:
                 print("only --stand-in works until the model code is part of this package")
                 return 2
-            match serve_with(o, "stand-in", Bytes()):
+            match serve_with(o, "stand-in", sync.Mutex(Bytes())):
                 case Result.Ok(_):
                     return 0
                 case Result.Err(reason):

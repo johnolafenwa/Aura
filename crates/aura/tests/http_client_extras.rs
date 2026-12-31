@@ -89,3 +89,35 @@ fn http2_events_arrive_before_the_server_finishes() {
     std::fs::remove_file(binary).expect("remove HTTP/2 example binary");
     assert_eq!(successful(native).replace("\r\n", "\n"), expected);
 }
+
+#[test]
+fn a_server_answers_each_request_on_its_own_task() {
+    let aura = env!("CARGO_BIN_EXE_aura");
+    let source = example("http_tasks.au");
+    let expected = "answer to /quick\nanswer to /slow\n";
+    let run = Command::new(aura)
+        .arg("run")
+        .arg(&source)
+        .output()
+        .expect("run the concurrent server example");
+    assert_eq!(successful(run).replace("\r\n", "\n"), expected);
+
+    let binary = std::env::temp_dir().join(format!(
+        "aura-http-tasks-{}{}",
+        std::process::id(),
+        std::env::consts::EXE_SUFFIX
+    ));
+    let built = Command::new(aura)
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .expect("build the concurrent server example");
+    successful(built);
+    let native = Command::new(&binary)
+        .output()
+        .expect("run the native concurrent server example");
+    std::fs::remove_file(binary).expect("remove the example binary");
+    assert_eq!(successful(native).replace("\r\n", "\n"), expected);
+}

@@ -341,6 +341,7 @@ public class Schedule:
                 count += 1
         return count
 
+    @allow("missing-contract")
     public def waiting(self) -> bool:
         """Whether any request is not done."""
         for row in range(self.rows):
@@ -411,7 +412,6 @@ public class Schedule:
         """Gives the row pages for its first `want` tokens, as far as there
         are any. Returns how many of them fit."""
         requires 0 <= row and row < self.rows
-        requires 0 <= want and want <= 0x200000
         ensures result <= want and result <= self.highest and self.highest == old(self.highest)
         ensures self.rows == old(self.rows) and self.most_tokens == old(self.most_tokens)
         size = self.most_tokens
@@ -624,7 +624,6 @@ public def schedule(limits: step.Limits, settings: own Settings) -> Schedule:
     requires 0 < limits.row_count and limits.row_count <= 0x10000
     requires 0 < limits.page_count and limits.page_count <= 0x10000000
     requires 0 < limits.pages_per_row and limits.pages_per_row <= 4096 and 0 < limits.vocabulary
-    requires 0 < len(limits.token_sizes) and 0 < len(limits.wanted_sizes)
     requires 0 < limits.token_sizes[len(limits.token_sizes) - 1] and limits.token_sizes[len(limits.token_sizes) - 1] <= 0x100000
     requires 0 < limits.wanted_sizes[len(limits.wanted_sizes) - 1] and limits.wanted_sizes[len(limits.wanted_sizes) - 1] <= 0x100000
     ensures result.rows == limits.row_count

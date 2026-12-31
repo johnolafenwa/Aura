@@ -1,7 +1,7 @@
 import net
 
-def consume(exchange: own net.HttpExchange):
-    print(exchange)
+def consume(listener: own net.HttpListener):
+    print(listener)
 
-def launch(group: TaskGroup, exchange: own net.HttpExchange):
-    group.start_soon(consume, exchange)
+def launch(group: TaskGroup, listener: own net.HttpListener):
+    group.start_soon(consume, listener)

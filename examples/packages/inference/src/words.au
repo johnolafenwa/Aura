@@ -15,12 +15,21 @@ public trait Words: Transfer:
     def append(self, id: int64, out: mut list[uint8])
 
 
-impl Words for Tokenizer:
-    def encode(self, text: str) -> list[int64]:
-        return self.encode_prompt(text)
+public class Text:
+    """The tokenizer of a real model, the only item of the list."""
 
+    public tokenizers: list[Tokenizer]
+
+
+
+impl Words for Text:
+    @trusted("every Tokenizer comes from text.load, which proves what the class promises; a call through a trait does not carry that proof")
+    def encode(self, text: str) -> list[int64]:
+        return self.tokenizers[0].encode_prompt(text)
+
+    @trusted("every Tokenizer comes from text.load, which proves what the class promises; a call through a trait does not carry that proof")
     def chat(self, messages: list[Message], options: Options) -> Result[list[int64], str]:
-        match own prompt(self, messages, options):
+        match own prompt(self.tokenizers[0], messages, options):
             case Result.Ok(ids):
                 return Result.Ok(ids)
             case Result.Err(Error.UnknownFormat):
@@ -30,9 +39,10 @@ impl Words for Tokenizer:
             case Result.Err(Error.NoMessages):
                 return Result.Err("messages is empty")
 
+    @trusted("every Tokenizer comes from text.load, which proves what the class promises; a call through a trait does not carry that proof")
     def append(self, id: int64, out: mut list[uint8]):
-        if 0 <= id and id < self.size() and not self.is_special(id):
-            self.append_bytes(id, out)
+        if 0 <= id and id < self.tokenizers[0].size() and not self.tokenizers[0].is_special(id):
+            self.tokenizers[0].append_bytes(id, out)
 
 
 public class Bytes:

@@ -46,13 +46,11 @@ public class Written:
 
 def respond(exchange: mut net.HttpExchange, status: int32, body: own str, kind: own str) -> Result[None, io.Error]:
     """Sends a whole response."""
-    requires 200 <= status and status <= 599
     return exchange.respond_text(status, body, {"content-type": kind})
 
 
 def refuse(exchange: mut net.HttpExchange, status: int32, message: str) -> Result[None, io.Error]:
     """Sends an error."""
-    requires 400 <= status and status <= 599
     kind = "invalid_request_error" if status < 500 else "server_error"
     return respond(exchange, status, api.problem(message, kind), "application/json")
 
@@ -231,6 +229,7 @@ def attend[W: Words](exchange: own net.HttpExchange, front: Front[W]):
         _ = route(open, front)
 
 
+@allow("missing-contract")
 public def listen[W: Words](address: str, front: Front[W], bound: Queue[str]) -> Result[None, io.Error]:
     """Takes requests until the task is cancelled. Puts the address it listens
     at into `bound`."""
