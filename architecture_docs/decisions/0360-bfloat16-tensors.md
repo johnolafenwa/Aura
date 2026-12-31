@@ -25,7 +25,7 @@ stay in 16 bits.
 - `float16`, `bfloat16` and `float32` do not mix in one operation. A program
   converts with `to_float16()`, `to_bfloat16()` or `to_float32()`.
 - `load_bfloat16` reads a safetensors tensor and `save` writes `BF16`.
-- Metal keeps a `bfloat16` tensor in host memory, as it does a `float16` one.
+- [ADR-0376](0376-metal-kernels.md) adds both 16-bit floats to Metal.
 
 ## Consequences
 

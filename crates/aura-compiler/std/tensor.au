@@ -485,9 +485,9 @@ public class Parameter[T]:
 @allow("missing-contract")
 public def start[T](tensors: list[Tensor[T]]) -> None:
     """Starts the work the tensors wait on and goes on without waiting for
-    it, so that a program can prepare its next work while a CUDA device
+    it, so that a program can prepare its next work while a GPU device
     runs. Reading one of the tensors then waits for that one, and not for
-    work started later. The CPU and Metal devices finish the work here."""
+    work started later. The CPU device finishes the work here."""
     if tensors.len() == 0:
         return
     mut at = 0

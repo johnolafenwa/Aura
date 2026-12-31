@@ -40,7 +40,7 @@ that change would compile while requests wait.
   compiles them all before its first request.
 - Both kernels are part of the runtime. This is not the user-written kernel
   layer.
-- Metal computes both operations in host memory until it has kernels.
+- [ADR-0376](0376-metal-kernels.md) adds the Metal kernels.
 
 Completion: `tensor_paged_tests.rs` (kernels against the CPU device and
 against plain attention), `a_paged_cache_gives_the_attention_of_whole_texts`,

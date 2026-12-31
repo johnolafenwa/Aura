@@ -16,7 +16,8 @@ the CPU spends in between, which for a small model is as long as the step.
   after it. So a program can start step two, then read step one.
 - Small inputs of a step travel to the device in blocks that both sides can
   reach, without waiting for earlier work.
-- On the CPU and Metal devices the work is done when `start` returns.
+- On the CPU device the work is done when `start` returns.
+  [ADR-0377](0377-metal-timeline.md) covers Metal.
 
 ## Consequences
 

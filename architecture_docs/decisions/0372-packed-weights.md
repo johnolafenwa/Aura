@@ -21,7 +21,7 @@ llama.cpp: blocks of 32 or 256 elements with a scale for each group.
   buffer or transfer. `Operation::Packed` multiplies by it, gives some of its
   rows, or gives the matrix as floats.
 - The CPU device decodes a row at a time, and is the reference for the
-  kernels. Metal runs the operation in host memory for now.
+  kernels.
 
 ## Consequences
 

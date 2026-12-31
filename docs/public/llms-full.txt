@@ -32263,8 +32263,8 @@ in `float32`. The functions `linear`, `layer_norm` and
 enough to run a trained transformer in half precision.
 
 On the CUDA device a `float16` tensor is stored as halves and its
-products are cuBLAS half products. On the Metal device it is kept in
-host memory for now, and its operations run on the CPU.
+products are cuBLAS half products. The Metal device stores halves too,
+and runs kernels of Aura's own on them.
 
 ### bfloat16
 
@@ -32792,7 +32792,7 @@ def main() -> None:
 - A packed matrix has no gradient. Train with `to_float32()`.
 - On CUDA a product with 64 tokens or more writes the matrix out in the
   dtype of `x` first. In `float16` and `bfloat16` that rounds the elements.
-- On Metal the products run on the CPU for now.
+- On Metal the kernels read the packed elements for any number of tokens.
 
 A GGUF file also holds values beside its tensors, such as the number of
 layers and the words of the tokenizer:
@@ -32847,16 +32847,14 @@ On a GPU device these run on the GPU:
 - `tanh`, `sigmoid`, `erf`, `slice`, `index_select`, `index_add`, `cat`,
   `expand`, `argmax`, `argmin`, and the random tensors. On Metal the
   indexed operations need macOS 12 and the random tensors need macOS 13.
-  An older system runs them on the CPU.
-  Metal moves integer elements through `float32`, so `slice` and
-  `index_select` of an integer tensor run on the CPU there. A normal
-  tensor of more than 1,073,741,823 elements also runs on the CPU.
+  An older system runs them on the CPU. A normal tensor of more than
+  1,073,741,823 elements also runs on the CPU.
 - conversions from an integer dtype to a float dtype, and from `int32` to
   `int64`
-- on CUDA, the products and the rows of a `PackedTensor`
+- the products and the rows of a `PackedTensor`
 
-A float tensor is `float32` on Metal and `float16`, `bfloat16`, `float32`
-or `float64` on CUDA. `index_add` on a 16-bit float tensor runs on the
+A float tensor is `float16`, `bfloat16` or `float32` on both, and also
+`float64` on CUDA. `index_add` on a 16-bit float tensor runs on the
 CPU.
 
 An attention splits `[batch, length, width]` rows into heads with a
@@ -32876,8 +32874,11 @@ Tensors that are evaluated together, such as the weights an optimizer
 step updates, run as one piece of work on both GPU devices. The work
 they share is computed once.
 
-The two GPU devices do the work differently. Metal hands the expression
-to Apple's MPSGraph. CUDA has no library of elementwise operations, so
+The two GPU devices do the work differently. Metal hands most expressions
+to Apple's MPSGraph. Expressions with 16-bit floats, a `PackedTensor`, a
+paged cache, `sample`, or a `slice` or `index_select` of integers run as
+Metal kernels that Aura writes, on an M1 or a later chip. A Mac with an
+Intel processor computes those on the CPU. CUDA has no library of elementwise operations, so
 Aura writes the expression as one CUDA kernel, compiles it the first time
 the expression is evaluated, and keeps the compiled kernel. A chain of
 elementwise operations is a single pass over the data with no temporary
@@ -32933,14 +32934,11 @@ that many of the best tokens, or all of them when it is zero. Top-p then
 keeps the best tokens whose chances add up to it. The same scores, seed and
 place give the same token on every device, whatever the other rows hold.
 
-`start` lets a program prepare its next step while a CUDA device runs this
+`start` lets a program prepare its next step while a GPU device runs this
 one. The next step can use a tensor of the running one, such as the tokens it
 picks. Reading a started tensor waits for that tensor and not for work that
-was started after it. On the CPU and Metal devices the work is done when
-`start` returns.
-
-The paged operations and `sample` run on CUDA and on the CPU. A Metal tensor
-computes them on the CPU.
+was started after it. On the CPU device the work is done when `start`
+returns, and so is the work Metal hands to MPSGraph.
 
 ## Results Across Devices
 
@@ -32952,10 +32950,6 @@ computes them on the CPU.
 | `exp`, `log`, `sin`, `cos`, `pow`, `tanh`, `sigmoid`, `erf`, `randn` | Within a few units in the last place. |
 | `slice`, `index_select`, `cat`, `expand`, `argmax`, `argmin`, `rand`, `write_pages`, `sample` | Equal. |
 | `paged_attention` | Within a few units in the last place. |
-| `+`, `-`, `*`, `/`, `sqrt` and the conversions on `float16` and `bfloat16` | Equal. |
-| `sum`, `mean` and the functions on `float16` and `bfloat16` | Within a few steps of the dtype. |
-| `matmul` on `float16` and `bfloat16` | Close. Both devices add the terms of a product in `float32` and round the sum once. |
-| `slice`, `index_select`, `cat`, `expand`, `argmax`, `argmin`, `rand` | Equal. |
 | `+`, `-`, `*`, `/`, `sqrt` and the conversions on `float16` and `bfloat16` | Equal. |
 | `sum`, `mean` and the functions on `float16` and `bfloat16` | Within a few steps of the dtype. |
 | `matmul` on `float16` and `bfloat16` | Close. Both devices add the terms of a product in `float32` and round the sum once. |

@@ -222,3 +222,6 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 373. [ADR-0373: The tensor module reads GGUF files itself](0373-gguf-files.md) — Accepted; versions 2 and 3, loaders take either file format, `load_packed`, `gguf_ints`, `gguf_floats`, `gguf_strings`
 374. [ADR-0374: Products with a packed matrix keep the tokens as floats](0374-packed-products.md) — Accepted; one kernel template, cuBLAS over the unpacked matrix from 64 tokens
 375. [ADR-0375: `PackedTensor` is a type of its own](0375-packed-tensor-type.md) — Accepted; `linear`, `rows`, `to_float32`, `pack`
+376. [ADR-0376: Aura writes Metal kernels for language models](0376-metal-kernels.md) — Accepted; the CUDA generator also writes Metal, MPSGraph keeps the training plans, `float16` and `bfloat16` on Metal
+377. [ADR-0377: Metal kernels start without waiting](0377-metal-timeline.md) — Accepted; numbered command buffers, a barrier only where kernels share memory, cache writes in place
+378. [ADR-0378: Matrix products on Apple GPUs](0378-metal-products.md) — Accepted; one kernel for few tokens and one of 8 by 8 tiles for many, packed matrices decoded as they are read

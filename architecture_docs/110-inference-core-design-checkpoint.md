@@ -51,7 +51,8 @@ first. `COMPILED_PLANS` and the tests of `tensor_paged_tests.rs` cover both.
 
 ## Known Gaps
 
-- A model is one GPU's. There is no Metal kernel for the paged operations.
+- A model is one GPU's. The Metal
+  kernels are in [checkpoint 122](122-metal-kernels-design-checkpoint.md).
 - The scores are `bfloat16` before a token is picked, as in `transformers`,
   so two close scores can round to equals.
 - `xs + [y] * n` fails at run time when `xs` is a comprehension. The engine

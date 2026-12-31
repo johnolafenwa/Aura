@@ -17,7 +17,15 @@ Last updated: 2026-12-31
 - Done: `bfloat16`, paged cache and attention, sampling on the device, work
   that starts without waiting, Qwen3 and Llama models. ADR-0360 to ADR-0364,
   checkpoint 110. [Work note](2026-12-31-inference-core.md)
-- Remaining: the first run on an NVIDIA GPU, its speed, and Metal kernels.
+- Remaining: the first run on an NVIDIA GPU, and its speed.
+
+## Inference engine on Apple GPUs (in progress)
+
+- Target: beat llama.cpp on the same Mac with the same model file.
+- Done: Metal kernels for every step of a model, checked on the CPU.
+  ADR-0376 to ADR-0378, checkpoint 122.
+  [Work note](2026-12-31-metal-kernels.md)
+- Remaining: tests and timings on an M2 Pro.
 
 ## 4-bit and 8-bit weights (in progress)
 

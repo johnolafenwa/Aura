@@ -39,5 +39,4 @@ part begins, and the kernels take those numbers as template arguments.
 
 ## Gaps Left
 
-- Metal runs packed products in host memory.
 - `q2_k`, `q3_k` and the `iq` formats are not read.
