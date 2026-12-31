@@ -19844,6 +19844,122 @@ pub extern "C-unwind" fn aura_direct_map_probe_slot_view(
     })
 }
 
+/// The most elements a tuple key generated code passes as words has.
+pub const MAX_KEY_WORDS: usize = 8;
+
+/// The scalars of a tuple generated code passes as `count` words at `words`.
+/// `kinds` holds the code of each one's [`DirectScalarKind`] in four bits,
+/// the first in the lowest.
+///
+/// # Safety
+///
+/// `words` points to `count` words, at most [`MAX_KEY_WORDS`].
+unsafe fn with_key_words<T>(
+    words: *const i64,
+    count: usize,
+    kinds: i64,
+    body: impl FnOnce(&[Value]) -> T,
+) -> T {
+    // Most keys are pairs, which then write and drop no unused elements.
+    // SAFETY: the caller's contract.
+    unsafe {
+        match count {
+            0..=2 => body(&key_elements::<2>(words, count, kinds)[..count]),
+            3..=4 => body(&key_elements::<4>(words, count, kinds)[..count]),
+            _ => {
+                assert!(count <= MAX_KEY_WORDS, "a tuple key has at most 8 words");
+                body(&key_elements::<MAX_KEY_WORDS>(words, count, kinds)[..count])
+            }
+        }
+    }
+}
+
+/// The scalars [`with_key_words`] reads, and `Value::Unit` after them.
+///
+/// # Safety
+///
+/// `words` points to `count` words.
+#[inline(always)]
+unsafe fn key_elements<const N: usize>(words: *const i64, count: usize, kinds: i64) -> [Value; N] {
+    std::array::from_fn(|index| {
+        if index >= count {
+            return Value::Unit;
+        }
+        // SAFETY: the caller's contract.
+        let bits = unsafe { *words.add(index) };
+        match (kinds >> (4 * index)) & 0xf {
+            0 => Value::Int(IntegerValue::from_i64(bits)),
+            code => DirectScalarKind::of_code(code).value(bits),
+        }
+    })
+}
+
+/// [`aura_direct_map_probe_slot`] for a key that is a tuple of scalars (see
+/// [`with_key_words`]).
+///
+/// # Safety
+///
+/// As for [`with_key_words`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_map_probe_slot_words(
+    map: *mut OpaqueValue,
+    words: *const i64,
+    count: usize,
+    kinds: i64,
+    mutable: i64,
+) -> *mut Value {
+    task_runtime_boundary(|| unsafe {
+        with_key_words(words, count, kinds, |key| {
+            map_probe_slot(map, mutable != 0, |entries| {
+                entries.position_scalar_tuple(key)
+            })
+        })
+    })
+}
+
+/// [`aura_direct_set_contains`] for a tuple of scalars (see
+/// [`with_key_words`]).
+///
+/// # Safety
+///
+/// As for [`with_key_words`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_set_contains_words(
+    set: *mut OpaqueValue,
+    words: *const i64,
+    count: usize,
+    kinds: i64,
+) -> i64 {
+    task_runtime_boundary(|| unsafe {
+        with_key_words(words, count, kinds, |key| {
+            i64::from(with_set(set, |set| {
+                set.elements.position_scalar_tuple(key).is_some()
+            }))
+        })
+    })
+}
+
+/// A box of the tuple of scalars at `words` (see [`with_key_words`]).
+///
+/// # Safety
+///
+/// As for [`with_key_words`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_tuple_from_words(
+    words: *const i64,
+    count: usize,
+    kinds: i64,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| unsafe {
+        with_key_words(words, count, kinds, |elements| {
+            boxed_value(Value::Tuple(TupleValue {
+                element_types: elements.iter().map(inferred_collection_type).collect(),
+                elements: elements.to_vec(),
+            }))
+        })
+    })
+}
+
 /// The slot of an int64 in a string dictionary. A miss returns null.
 /// Address 1 means a hit that requires the ordinary runtime walk.
 /// Only a confined table lends a word for the duration of the entry loan.

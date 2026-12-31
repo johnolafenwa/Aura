@@ -1698,7 +1698,17 @@ impl FunctionCompiler<'_> {
         } else {
             std::slice::from_ref(&mutable)
         };
-        let held = self.call_with_held_str_key(&args[0].value, map_box, probe, extra)?;
+        let held = match self.tuple_key_words(&args[0].value) {
+            Some([key, count, kinds]) => Some(
+                self.builder
+                    .call(
+                        self.runtime[RuntimeFn::MapProbeSlotWords],
+                        &[map_box, key, count, kinds, mutable],
+                    )
+                    .results[0],
+            ),
+            None => self.call_with_held_str_key(&args[0].value, map_box, probe, extra)?,
+        };
         let slot = match (held, key_ty) {
             (Some(slot), _) => slot,
             (None, None) => {
@@ -2110,14 +2120,31 @@ impl FunctionCompiler<'_> {
             }
             None => {
                 let map_box = self.load_loan_list(&map, slow_block)?;
-                let key = self.builder.use_var(selector.variable);
                 let mutable = self.builder.iconst(types::I64, i64::from(usage.mutable));
-                let slot = self
-                    .builder
-                    .call(self.runtime[find], &[map_box, key, mutable])
-                    .results[0];
-                self.builder.brif(slot, found_block, &[], slow_block, &[]);
-                slot
+                match self.tuple_selector_words(selector.variable) {
+                    Some([key, count, kinds]) => {
+                        let slot = self
+                            .builder
+                            .call(
+                                self.runtime[RuntimeFn::MapProbeSlotWords],
+                                &[map_box, key, count, kinds, mutable],
+                            )
+                            .results[0];
+                        let followed = self.builder.icmp_imm(IntCC::UnsignedGreaterThan, slot, 1);
+                        self.builder
+                            .brif(followed, found_block, &[], slow_block, &[]);
+                        slot
+                    }
+                    None => {
+                        let key = self.builder.use_var(selector.variable);
+                        let slot = self
+                            .builder
+                            .call(self.runtime[find], &[map_box, key, mutable])
+                            .results[0];
+                        self.builder.brif(slot, found_block, &[], slow_block, &[]);
+                        slot
+                    }
+                }
             }
         };
 

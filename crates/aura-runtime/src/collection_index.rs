@@ -285,6 +285,34 @@ pub fn hash_value(value: &Value) -> u64 {
     hasher.finish()
 }
 
+/// What [`hash_value`] gives for a tuple of the scalars `elements`, of which
+/// there are fewer than [`HASH_NODE_BUDGET`].
+fn hash_scalar_tuple(elements: &[Value]) -> u64 {
+    let mut hasher = hash_state();
+    let tuple = Value::Tuple(crate::runtime_value::TupleValue {
+        element_types: Vec::new(),
+        elements: Vec::new(),
+    });
+    std::mem::discriminant(&tuple).hash(&mut hasher);
+    elements.len().hash(&mut hasher);
+    for element in elements {
+        let scalar = hash_scalar(element, &mut hasher);
+        debug_assert!(scalar, "a tuple key's words are scalars");
+    }
+    hasher.finish()
+}
+
+/// Whether `candidate` is a tuple that holds `elements`.
+fn key_is_tuple(candidate: &Value, elements: &[Value]) -> bool {
+    let mut candidate = candidate;
+    while let Value::Union(union) = candidate {
+        candidate = &union.payload;
+    }
+    matches!(candidate, Value::Tuple(tuple)
+        if tuple.elements.len() == elements.len()
+            && tuple.elements.iter().zip(elements).all(|(held, key)| key_equals(held, key)))
+}
+
 /// Hashes `root` and everything it holds, depth first, visiting at most
 /// `budget` nodes.
 fn hash_nodes(root: &Value, hasher: &mut impl Hasher, budget: &mut usize) {
@@ -1878,6 +1906,15 @@ impl<T: Keyed + Clone> IndexedEntries<T> {
             }
         }
         self.lookup(|| hash_str(text), |candidate| key_is_str(candidate, text))
+    }
+
+    /// [`Self::position`] of a tuple of the scalars `elements`, without
+    /// building it.
+    pub fn position_scalar_tuple(&self, elements: &[Value]) -> Option<usize> {
+        self.lookup(
+            || hash_scalar_tuple(elements),
+            |candidate| key_is_tuple(candidate, elements),
+        )
     }
 
     /// [`Self::position`] of an integer key equal to `integer`, without
