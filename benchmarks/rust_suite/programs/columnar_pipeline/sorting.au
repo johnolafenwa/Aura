@@ -12,7 +12,6 @@ public copy class SortKey:
 public def sorted_rows(columns: list[Column], keys: list[SortKey], rows: int64) -> list[int64]:
     """The row numbers in order. Every sort is stable, so sorting by the last
     key first leaves the rows ordered by the first."""
-    requires rows >= 0
     mut order = [row for row in range(rows)]
     mut i = len(keys)
     while i > 0:

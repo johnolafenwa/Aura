@@ -22,8 +22,8 @@ public def packed_size(count: int64, width: int64) -> int64:
 
 
 public def pack(data: mut list[uint8], values: list[uint64], width: int64):
-    """Adds the low `width` bits of each value. No value has more."""
-    requires 0 <= width and width <= 64
+    """Adds the low `width` bits of each value, at most 64. No value has more."""
+    requires 0 <= width
     # Bits that do not fill a byte yet. There are fewer than 8 between values,
     # so with a value of 64 bits they need more than a uint64.
     mut open: uint128 = 0

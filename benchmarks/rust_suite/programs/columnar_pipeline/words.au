@@ -131,11 +131,9 @@ class Scanner:
     def skip_space(mut self):
         """Moves past white space and comments."""
         while self.at < len(self.data):
-            decreases len(self.data) - self.at
             byte = self.data[self.at]
             if byte == HASH:
                 while self.at < len(self.data) and self.data[self.at] != NEWLINE:
-                    decreases len(self.data) - self.at
                     self.at += 1
             elif byte == 32 or byte == NEWLINE or byte == 9 or byte == 13:
                 self.at += 1

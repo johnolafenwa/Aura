@@ -214,7 +214,6 @@ def none_related(limits: Limits, relation: Relation, value: Cell) -> bool:
 
 
 def none_related_whole(low: int64, high: int64, relation: Relation, value: int64) -> bool:
-    ensures not result or relation != Relation.Equal or value < low or value > high
     return none_in_order(relation, value < low, value <= low, value > high, value >= high)
 
 

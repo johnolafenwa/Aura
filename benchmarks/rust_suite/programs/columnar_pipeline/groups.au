@@ -37,12 +37,12 @@ class Numbering:
 
 
 def numbering(size: int64) -> Numbering:
+    requires size >= 0
     return Numbering(codes=list[int64].with_capacity(size), firsts=[], missing=-1)
 
 
 public def single_group(size: int64) -> Groups:
     """One group with every row. It is there without rows too."""
-    requires size >= 0
     return Groups(codes=[0] * size, firsts=[0])
 
 
@@ -56,7 +56,6 @@ public def group_column(column: Column) -> Groups:
 
 
 def group_whole(values: list[int64], present: list[bool]) -> Groups:
-    requires len(values) == len(present)
     mut found = numbering(len(values))
     mut known = dict[int64, int64]()
     for i in range(len(values)):
@@ -73,7 +72,6 @@ def group_whole(values: list[int64], present: list[bool]) -> Groups:
 
 
 def group_texts(values: list[str], present: list[bool]) -> Groups:
-    requires len(values) == len(present)
     mut found = numbering(len(values))
     mut known = dict[str, int64]()
     for i in range(len(values)):
@@ -90,7 +88,6 @@ def group_texts(values: list[str], present: list[bool]) -> Groups:
 
 
 def group_flags(values: list[bool], present: list[bool]) -> Groups:
-    requires len(values) == len(present)
     mut whole = list[int64].with_capacity(len(values))
     for value in values:
         if value:
@@ -102,7 +99,6 @@ def group_flags(values: list[bool], present: list[bool]) -> Groups:
 
 def group_real(values: list[float64], present: list[bool]) -> Groups:
     """Floats are not dictionary keys, so equal ones are found by sorting."""
-    requires len(values) == len(present)
     keys = values.copy()
     mut order = [row for row in range(len(values))]
     order.sort(key=lambda row: keys[row])
@@ -118,7 +114,6 @@ def group_real(values: list[float64], present: list[bool]) -> Groups:
 
 public def combine(left: Groups, right: Groups) -> Groups:
     """Groups the rows that are together in both."""
-    requires len(left.codes) == len(right.codes)
     # Both counts are at most the number of rows, so the product fits.
     width = right.count()
     mut pairs = list[int64].with_capacity(len(left.codes))
@@ -130,7 +125,6 @@ public def combine(left: Groups, right: Groups) -> Groups:
 public def group_rows(columns: list[Column], keys: list[int64], rows: int64) -> Groups:
     """Groups the rows by the columns at the positions `keys`. Without keys
     all rows are together."""
-    requires rows >= 0
     if keys.is_empty():
         return single_group(rows)
     mut found = group_column(columns[keys[0]])

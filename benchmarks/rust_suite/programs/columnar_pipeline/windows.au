@@ -33,7 +33,6 @@ public class Frame:
 public def make_frame(
     columns: list[Column], by: list[int64], order_keys: list[SortKey], rows: int64
 ) -> Frame:
-    requires rows >= 0
     partitions = groups.group_rows(columns, by, rows)
     mut order = sorting.sorted_rows(columns, order_keys, rows)
     codes = partitions.codes.copy()

@@ -215,51 +215,66 @@ class Recovered:
     header_ok: bool
 
 
-def apply_log(data: list[uint8], found: mut list[Page]) -> Recovered:
-    """Applies the frames up to the last commit to the pages."""
-    if len(data) < LOG_HEADER or data[0:8] != LOG_MAGIC:
-        return Recovered(salt=1, frames=0, header_ok=false)
-    salt = codec.get_u32(data, 8)
-    # Count the good frames first, so that a torn transaction is never applied.
+def apply_log(path: str, found: mut list[Page]) -> Result[Recovered, Fault]:
+    """Applies the frames up to the last commit to the pages. It reads the log
+    twice: first to count the good frames, so that a torn transaction is never
+    applied, and then to apply them. A log may be too large to hold at once."""
+    unusable = Recovered(salt=1, frames=0, header_ok=false)
+    if not fs.exists(path):
+        return Result.Ok(unusable)
+    with file = try stored(fs.open(path)):
+        header = try stored(file.read_chunk(LOG_HEADER))
+        if header is None or len(header) < LOG_HEADER or header[0:8] != LOG_MAGIC:
+            return Result.Ok(unusable)
+        salt = codec.get_u32(header, 8)
+        last_commit = try count_frames(file, salt)
+        _ = try stored(file.seek(LOG_HEADER))
+        for _ in range(last_commit):
+            frame = try stored(file.read_chunk(FRAME))
+            if frame is None or len(frame) != FRAME:
+                return Result.Err(Fault.Corrupt)
+            apply_frame(frame, found)
+        return Result.Ok(Recovered(salt=salt, frames=last_commit, header_ok=true))
+
+
+def count_frames(file: mut fs.File, salt: int64) -> Result[int64, Fault]:
+    """The number of good frames up to the last commit."""
     mut good = 0
     mut last_commit = 0
-    mut at = LOG_HEADER
-    while at + FRAME <= len(data):
-        invariant 0 <= at
-        decreases len(data) - at
-        if codec.get_u32(data, at + 8) != salt:
+    while true:
+        frame = try stored(file.read_chunk(FRAME))
+        if frame is None or len(frame) != FRAME or codec.get_u32(frame, 8) != salt:
             break
-        sum = codec.crc32(data[at + 16 : at + FRAME], codec.crc32(data[at : at + 12], 0))
-        if (sum as int64) != codec.get_u32(data, at + 12):
+        sum = codec.crc32(frame[16:FRAME], codec.crc32(frame[0:12], 0))
+        if (sum as int64) != codec.get_u32(frame, 12):
             break
         good += 1
-        if codec.get_u32(data, at + 4) != 0:
+        if codec.get_u32(frame, 4) != 0:
             last_commit = good
-        at += FRAME
-    for i in range(last_commit):
-        start = LOG_HEADER + i * FRAME
-        number = codec.get_u32(data, start)
-        while len(found) <= number:
-            decreases number - len(found)
-            found.append(Page.blank())
-        bytes = data[start + 16 : start + FRAME]
-        if len(bytes) == 4096:
-            found[number] = Page(data=bytes)
-        size = codec.get_u32(data, start + 4)
-        while size != 0 and len(found) > size:
-            decreases len(found)
-            _ = found.pop()
-    return Recovered(salt=salt, frames=last_commit, header_ok=true)
+    return Result.Ok(last_commit)
+
+
+def apply_frame(frame: list[uint8], found: mut list[Page]):
+    """Puts a frame's page in its place. A commit also says how many pages
+    there are."""
+    number = codec.get_u32(frame, 0)
+    while len(found) <= number:
+        decreases number - len(found)
+        found.append(Page.blank())
+    bytes = frame[16:FRAME]
+    if len(bytes) == 4096:
+        found[number] = Page(data=bytes)
+    size = codec.get_u32(frame, 4)
+    while size != 0 and len(found) > size:
+        decreases len(found)
+        _ = found.pop()
 
 
 public def open_pager(directory: str) -> Result[Pager, Fault]:
     """Opens the database in `directory`, or makes a new one there."""
     path = log_path(directory)
     mut found = try read_pages(f"{directory}/data.db")
-    mut log_bytes: list[uint8] = []
-    if fs.exists(path):
-        log_bytes = try stored(fs.read_bytes(path))
-    recovered = apply_log(log_bytes, found)
+    recovered = try apply_log(path, found)
     is_new = len(found) == 0
     mut log: fs.File | None = None
     if recovered.header_ok:

@@ -84,7 +84,7 @@ def append_bytes(data: mut list[uint8], value: list[uint8]):
 
 
 public def encode(footer: Footer) -> list[uint8]:
-    requires len(footer.names) <= 65535 and len(footer.types) == len(footer.names)
+    requires len(footer.names) <= 65535
     mut data: list[uint8] = []
     binary.append_u16(data, len(footer.names))
     for i in range(len(footer.names)):

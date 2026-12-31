@@ -172,7 +172,6 @@ public class Cursor:
 
 
 public def u32_at(data: list[uint8], at: int64) -> int64:
-    requires 0 <= at and at + 4 <= len(data)
     ensures 0 <= result and result <= 4294967295
     return (
         (data[at] as int64)

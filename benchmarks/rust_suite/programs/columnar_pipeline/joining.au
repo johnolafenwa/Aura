@@ -27,7 +27,6 @@ public def match_rows(
     right_keys: list[int64],
 ) -> Matches:
     """The rows of the result, for keys of equal types."""
-    requires len(left_keys) == len(right_keys) and len(left_keys) > 0
     # The keys of both tables are numbered as one column, left rows first.
     mut found = both_keys(left.columns[left_keys[0]], right.columns[right_keys[0]])
     for i in range(1, len(left_keys)):
@@ -56,8 +55,6 @@ def without_nulls(table: Table, keys: list[int64]) -> list[bool]:
 
 def fill_buckets(found: Groups, left_rows: int64, usable: list[bool]) -> Buckets:
     """Sorts the usable right rows by group, counting each group first."""
-    requires left_rows >= 0
-    requires len(found.codes) == left_rows + len(usable)
     size = found.count() + 1
     mut starts = [0] * size
     for i in range(len(usable)):

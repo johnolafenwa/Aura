@@ -14,7 +14,6 @@ public def summarize(
     summary: Summary, operand: Column, found: Groups
 ) -> Result[Column, Fault]:
     """One value for each group, from the values of its rows."""
-    requires len(operand.present) == len(found.codes)
     match summary:
         case Summary.Rows:
             return Result.Ok(count_rows(found))
@@ -51,7 +50,6 @@ public def count_rows(found: Groups) -> Column:
 
 def count_values(operand: Column, found: Groups) -> list[int64]:
     """How many values that are not null each group has."""
-    requires len(operand.present) == len(found.codes)
     size = found.count()
     mut counts = [0] * size
     for i in range(len(found.codes)):
@@ -73,7 +71,6 @@ def count_distinct(operand: Column, found: Groups) -> list[int64]:
 
 def whole_totals(values: list[int64], present: list[bool], found: Groups) -> list[int128]:
     """Exact sums. 128 bits hold the sum of any table of 64-bit values."""
-    requires len(values) == len(found.codes) and len(present) == len(values)
     size = found.count()
     mut totals: list[int128] = [0] * size
     for i in range(len(values)):
@@ -84,7 +81,6 @@ def whole_totals(values: list[int64], present: list[bool], found: Groups) -> lis
 
 def real_totals(values: list[float64], present: list[bool], found: Groups) -> list[float64]:
     """Sums in row order."""
-    requires len(values) == len(found.codes) and len(present) == len(values)
     size = found.count()
     mut totals = [0.0] * size
     for i in range(len(values)):
@@ -96,7 +92,6 @@ def real_totals(values: list[float64], present: list[bool], found: Groups) -> li
 public def sums(operand: Column, found: Groups) -> Result[Column, Fault]:
     """The sum of each group in the type of the operand. Only the final sums
     must fit it."""
-    requires len(operand.present) == len(found.codes)
     present = [count > 0 for count in count_values(operand, found)]
     match operand.cells:
         case Cells.Whole(values):

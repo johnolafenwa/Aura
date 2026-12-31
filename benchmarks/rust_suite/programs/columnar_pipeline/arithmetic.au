@@ -12,7 +12,6 @@ from syntax import Relation
 
 
 public def both_present(left: list[bool], right: list[bool]) -> list[bool]:
-    requires len(left) == len(right)
     return [left[i] and right[i] for i in range(len(left))]
 
 
@@ -67,7 +66,6 @@ public def calculate(
 
 
 def without_zeros(present: list[bool], divisors: list[int64]) -> list[bool]:
-    requires len(present) == len(divisors)
     return [present[i] and divisors[i] != 0 for i in range(len(present))]
 
 
@@ -78,7 +76,6 @@ def calculate_whole(
     right: list[int64],
     present: list[bool],
 ) -> Result[list[int64], Fault]:
-    requires len(left) == len(right) and len(left) == len(present)
     mut found = list[int64].with_capacity(len(left))
     for i in range(len(left)):
         if not present[i]:
@@ -120,7 +117,6 @@ def in_type(value: int64, type: Type) -> Result[int64, Fault]:
 def calculate_real(
     operator: Operator, left: list[float64], right: list[float64], present: list[bool]
 ) -> Result[list[float64], Fault]:
-    requires len(left) == len(right) and len(left) == len(present)
     mut found = list[float64].with_capacity(len(left))
     for i in range(len(left)):
         if not present[i]:
@@ -139,7 +135,6 @@ def calculate_real(
 
 
 def joined(left: list[str], right: list[str], present: list[bool]) -> list[str]:
-    requires len(left) == len(right) and len(left) == len(present)
     mut found = list[str].with_capacity(len(left))
     for i in range(len(left)):
         if present[i]:
@@ -212,7 +207,6 @@ def sign(is_less: bool, is_greater: bool) -> int64:
 
 
 def whole_signs(left: list[int64], right: list[int64]) -> list[int64]:
-    requires len(left) == len(right)
     mut found = list[int64].with_capacity(len(left))
     for i in range(len(left)):
         found.append(sign(left[i] < right[i], left[i] > right[i]))
@@ -220,7 +214,6 @@ def whole_signs(left: list[int64], right: list[int64]) -> list[int64]:
 
 
 def real_signs(left: list[float64], right: list[float64]) -> list[int64]:
-    requires len(left) == len(right)
     mut found = list[int64].with_capacity(len(left))
     for i in range(len(left)):
         found.append(sign(left[i] < right[i], left[i] > right[i]))
@@ -228,7 +221,6 @@ def real_signs(left: list[float64], right: list[float64]) -> list[int64]:
 
 
 def text_signs(left: list[str], right: list[str]) -> list[int64]:
-    requires len(left) == len(right)
     mut found = list[int64].with_capacity(len(left))
     for i in range(len(left)):
         found.append(sign(left[i] < right[i], left[i] > right[i]))

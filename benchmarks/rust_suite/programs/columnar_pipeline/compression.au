@@ -6,7 +6,6 @@ from binary import Cursor
 from faults import Fault
 
 SLOTS: int64 = 4096
-FARTHEST: int64 = 65535
 SHORTEST: int64 = 4
 
 
@@ -47,9 +46,11 @@ public def compress(data: list[uint8]) -> list[uint8]:
         slot = slot_of(word)
         candidate = table[slot]
         table[slot] = at
+        # An entry that is not an earlier position was never set.
         if (
             candidate < 0
-            or at - candidate > FARTHEST
+            or candidate >= at
+            or at - candidate > 65535
             or binary.u32_at(data, candidate) != word
         ):
             at += 1

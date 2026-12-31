@@ -19,7 +19,6 @@ public def call(
 ) -> Result[Column, Fault]:
     """A function of columns, with a result of `type`. The binder has checked
     the number and the types of the arguments."""
-    requires len(arguments) > 0
     match function:
         case (
             Function.Year

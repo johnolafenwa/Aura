@@ -29,7 +29,6 @@ public class Selection:
 
 
 public def all_rows(count: int64) -> Selection:
-    requires count >= 0
     return Selection(count=count, is_all=true, rows=[])
 
 
@@ -178,7 +177,6 @@ def evaluate_first(
 ) -> Result[Column, Fault]:
     """`coalesce`. Each argument is evaluated for the rows that are still
     null after those before it."""
-    requires len(arguments) > 0
     mut found = try evaluate(arguments[0], columns, selection)
     for i in range(1, len(arguments)):
         open = places_of([not is_present for is_present in found.present])

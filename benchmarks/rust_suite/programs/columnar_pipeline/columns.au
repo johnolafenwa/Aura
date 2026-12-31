@@ -117,46 +117,6 @@ public class Column:
                     case _:
                         pass
 
-    public def append_cell(mut self, cell: own Cell):
-        """Adds a row with a value of this column's type, or a null."""
-        self.present.append(true)
-        match own cell:
-            case Cell.Whole(value):
-                match mut self.cells:
-                    case Cells.Whole(values):
-                        values.append(value)
-                    case _:
-                        pass
-            case Cell.Real(value):
-                match mut self.cells:
-                    case Cells.Real(values):
-                        values.append(value)
-                    case _:
-                        pass
-            case Cell.Flag(value):
-                match mut self.cells:
-                    case Cells.Flags(values):
-                        values.append(value)
-                    case _:
-                        pass
-            case Cell.Text(value):
-                match mut self.cells:
-                    case Cells.Texts(values):
-                        values.append(value)
-                    case _:
-                        pass
-            case Cell.Null:
-                self.present[len(self.present) - 1] = false
-                match mut self.cells:
-                    case Cells.Whole(values):
-                        values.append(0)
-                    case Cells.Real(values):
-                        values.append(0.0)
-                    case Cells.Flags(values):
-                        values.append(false)
-                    case Cells.Texts(values):
-                        values.append("")
-
     public def cell(self, row: int64) -> Cell:
         """One value. Loops over a whole column match its cells once instead."""
         if not self.present[row]:
@@ -166,6 +126,62 @@ public class Column:
             case Cells.Real(values): Cell.Real(values[row])
             case Cells.Flags(values): Cell.Flag(values[row])
             case Cells.Texts(values): Cell.Text(values[row].clone())
+
+
+public class Builder:
+    """A column that grows by one value at a time. Only the list for its type
+    is used. In 0.19.0, adding to a list inside `Cells` copies the list."""
+    type: Type
+    present: list[bool]
+    wholes: list[int64]
+    reals: list[float64]
+    flags: list[bool]
+    texts: list[str]
+
+    public def add(mut self, cell: own Cell):
+        """Adds a row with a value of this column's type, or a null."""
+        match own cell:
+            case Cell.Whole(value):
+                self.present.append(true)
+                self.wholes.append(value)
+            case Cell.Real(value):
+                self.present.append(true)
+                self.reals.append(value)
+            case Cell.Flag(value):
+                self.present.append(true)
+                self.flags.append(value)
+            case Cell.Text(value):
+                self.present.append(true)
+                self.texts.append(value)
+            case Cell.Null:
+                self.add_null()
+
+    def add_null(mut self):
+        self.present.append(false)
+        match self.type:
+            case Type.Int | Type.Dec | Type.Date:
+                self.wholes.append(0)
+            case Type.Float:
+                self.reals.append(0.0)
+            case Type.Bool:
+                self.flags.append(false)
+            case Type.Str:
+                self.texts.append("")
+
+
+public def new_builder(type: Type) -> Builder:
+    return Builder(type=type, present=[], wholes=[], reals=[], flags=[], texts=[])
+
+
+public def finished(builder: own Builder) -> Column:
+    """The column with the values that were added."""
+    type = builder.type
+    cells = match type:
+        case Type.Int | Type.Dec | Type.Date: Cells.Whole(builder.wholes)
+        case Type.Float: Cells.Real(builder.reals)
+        case Type.Bool: Cells.Flags(builder.flags)
+        case Type.Str: Cells.Texts(builder.texts)
+    return Column(type=type, present=builder.present, cells=cells)
 
 
 def taken_whole(values: list[int64], rows: list[int64]) -> list[int64]:
@@ -252,7 +268,6 @@ public def empty_cells(type: Type) -> Cells:
 
 public def repeated(type: Type, cell: Cell, count: int64) -> Column:
     """A column with one value in every row."""
-    requires count >= 0
     mut present = [true] * count
     cells = match cell:
         case Cell.Whole(value): Cells.Whole([value] * count)
@@ -270,7 +285,6 @@ public def repeated(type: Type, cell: Cell, count: int64) -> Column:
 
 public def blank_cells(type: Type, count: int64) -> Cells:
     """The cells of a column whose rows are all null."""
-    requires count >= 0
     return match type:
         case Type.Int | Type.Dec | Type.Date: Cells.Whole([0] * count)
         case Type.Float: Cells.Real([0.0] * count)
