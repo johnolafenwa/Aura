@@ -1,0 +1,56 @@
+from iterator_own_methods_support.api import Over, Up
+from iter import Iterator, Step
+
+class Low:
+    at: int64
+
+    def count(own self) -> int64:
+        return -5
+
+impl Iterator[int64] for Low:
+    def next(mut self) -> Step[int64]:
+        if self.at >= 3:
+            return Step.End
+        self.at += 1
+        return Step.Item(self.at)
+
+class Own:
+    at: int64
+
+impl Iterator[int64] for Own:
+    def next(mut self) -> Step[int64]:
+        if self.at >= 3:
+            return Step.End
+        self.at += 1
+        return Step.Item(self.at)
+
+    def count(own self) -> int64:
+        return -7
+
+    def collect(own self) -> list[int64]:
+        return [9]
+
+def counted[I: Iterator[int64]](source: own I) -> int64:
+    return source.count()
+
+def mapped[I: Iterator[int64]](source: own I) -> list[int64]:
+    return source.map(lambda v: v * 10).collect()
+
+def main():
+    print(Low(at=0).count())
+    print(Low(at=0).collect())
+    print(Own(at=0).count())
+    print(Own(at=0).collect())
+    print(Own(at=0).filter(lambda v: v > 1).count())
+    print(Own(at=0).map(lambda v: v + 1).collect())
+    print(Up(at=0).count())
+    print(Up(at=0).collect())
+    print(Over(at=0).count())
+    print(Over(at=0).collect())
+    print(Over(at=0).filter(lambda v: v > 1).count())
+    for value in Over(at=0).map(lambda v: v + 1):
+        print(value)
+    print(counted(Over(at=0)))
+    print(counted(Low(at=0)))
+    print(mapped(Own(at=0)))
+    print(mapped(Up(at=0)))

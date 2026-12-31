@@ -1,0 +1,189 @@
+from iter import Generator, Iterator
+
+class Item:
+    name: str
+    size: int64
+
+class Reader:
+    source: Generator[int64]
+    seen: int64
+
+    def pull(mut self) -> int64:
+        match own self.source.next():
+            case Item(value):
+                self.seen += 1
+                return value
+            case _:
+                return -1
+
+    def rest(mut self) -> int64:
+        mut total = 0
+        for value in mut self.source:
+            total += value
+        return total
+
+class Gate:
+    name: str
+
+    def __enter__(mut self):
+        print(f"open {self.name}")
+
+    def __exit__(mut self):
+        print(f"close {self.name}")
+
+def nums(n: int64) -> Generator[int64]:
+    for i in range(n):
+        yield i * 3 - 4
+
+def halves(n: int64) -> Generator[float64]:
+    for i in range(n):
+        yield (i as float64) / 2.0 - 1.0
+
+def odd(n: int64) -> Generator[bool]:
+    for i in range(n):
+        yield i % 2 == 1
+
+def small(n: int64) -> Generator[int32]:
+    for i in range(n):
+        yield (i as int32) - 1
+
+def words(n: int64) -> Generator[str]:
+    for i in range(n):
+        yield f"w{i}"
+
+def pairs(n: int64) -> Generator[(int64, str)]:
+    for i in range(n):
+        yield (i, f"p{i}")
+
+def maybe(n: int64) -> Generator[int64 | None]:
+    for i in range(n):
+        if i % 2 == 0:
+            yield None
+        else:
+            yield i
+
+def items(n: int64) -> Generator[Item]:
+    for i in range(n):
+        yield Item(name=f"n{i}", size=i)
+
+def guarded(n: int64) -> Generator[int64]:
+    with Gate(name="g") as gate:
+        for i in range(n):
+            print(f"gives {i}")
+            yield i
+
+def nested(n: int64) -> Generator[int64]:
+    mut inner = made(n)
+    for value in mut inner:
+        yield value + 100
+        for again in made(value):
+            yield again
+
+class Held[T]:
+    source: Generator[T]
+
+def made(n: int64) -> Generator[int64]:
+    if n > 3:
+        return nums(3)
+    return nums(n)
+
+def made_halves(n: int64) -> Generator[float64]:
+    return halves(n)
+
+def made_odd(n: int64) -> Generator[bool]:
+    return odd(n)
+
+def made_small(n: int64) -> Generator[int32]:
+    return small(n)
+
+def made_words(n: int64) -> Generator[str]:
+    return words(n)
+
+def made_pairs(n: int64) -> Generator[(int64, str)]:
+    return pairs(n)
+
+def made_maybe(n: int64) -> Generator[int64 | None]:
+    return maybe(n)
+
+def made_items(n: int64) -> Generator[Item]:
+    return items(n)
+
+def from_fields():
+    mut real = Held(source=halves(3))
+    for value in mut real.source:
+        print(value)
+    mut flags = Held(source=odd(3))
+    for value in mut flags.source:
+        print(value)
+    mut narrow = Held(source=small(3))
+    for value in mut narrow.source:
+        print(value)
+    mut texts = Held(source=words(3))
+    match own texts.source.next():
+        case End:
+            print("no text")
+        case Item(value):
+            print(f"first {value}")
+    for value in mut texts.source:
+        print(value)
+    mut both = Held(source=pairs(3))
+    match own both.source.next():
+        case Item((number, text)):
+            print(f"first {number} {text}")
+        case _:
+            print("no pair")
+    for number, text in mut both.source:
+        print(f"{number} {text}")
+    mut gaps = Held(source=maybe(3))
+    for value in mut gaps.source:
+        print("none" if value is None else "some")
+    mut objects = Held(source=items(2))
+    for item in mut objects.source:
+        print(f"{item.name} {item.size}")
+    mut stopped = Held(source=guarded(3))
+    match own stopped.source.next():
+        case Item(_):
+            print("one read")
+        case _:
+            print("none read")
+    stopped.source.close()
+    match own stopped.source.next():
+        case Item(value):
+            print(value)
+        case _:
+            print("ended")
+
+def main():
+    from_fields()
+    mut reader = Reader(source=nums(6), seen=0)
+    print(f"{reader.pull()} {reader.pull()} {reader.rest()} {reader.pull()} {reader.seen}")
+    for value in made(9):
+        print(value)
+    for value in made_halves(4):
+        print(value)
+    for value in made_odd(3):
+        print(value)
+    for value in made_small(3):
+        print(value)
+    for value in made_words(3):
+        print(value)
+    for number, text in made_pairs(3):
+        print(f"{number} {text}")
+    for value in made_maybe(4):
+        if value is None:
+            print("none")
+        else:
+            print(value)
+    for item in made_items(2):
+        print(f"{item.name} {item.size}")
+    print([value for value in nested(3)])
+    print(made_words(5).skip(1).map(lambda text: text + "!").take(3).collect())
+    mut left = guarded(5)
+    for value in mut left:
+        if value == 1:
+            break
+    print("closing")
+    left.close()
+    print("closed")
+    for value in guarded(1):
+        print(f"got {value}")

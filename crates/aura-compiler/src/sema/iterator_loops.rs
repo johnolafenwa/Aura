@@ -32,7 +32,7 @@
 use super::generator_exprs::GeneratorSource;
 use super::generator_loops::Candidates;
 use super::iterator_ends::{EndPlan, EndSite, HeldPlan};
-use super::iterator_pipelines::{Pipeline, Writer};
+use super::iterator_pipelines::{Pipeline, Protocol, Writer};
 use super::program::CheckedFor;
 use super::{
     BTreeMap, BTreeSet, Diagnostic, Expr, ExprKind, FunctionChecker, Item, Module, ModuleContext,
@@ -90,6 +90,10 @@ struct LoopState {
     ends: BTreeMap<EndSite, EndPlan>,
     /// Chains of adapter calls that can move out of a variable.
     held: BTreeMap<EndSite, HeldPlan>,
+    /// Calls of `next` that can be split into its two halves.
+    split: BTreeMap<EndSite, Protocol>,
+    /// Frame builders of other modules, by the name loops call them here.
+    builders: BTreeMap<String, super::FunctionInfo>,
 }
 
 /// The loop a builtin's generator expression argument can become (ADR-0404).
@@ -270,6 +274,8 @@ fn check_rewritten(
                 iterators: HashMap::new(),
                 ends: BTreeMap::new(),
                 held: BTreeMap::new(),
+                split: BTreeMap::new(),
+                builders: BTreeMap::new(),
             })
         });
         struct Pop;
@@ -285,28 +291,35 @@ fn check_rewritten(
         if super::iterator_fast::is_answering(&module_name) {
             return result;
         }
-        let (discovered, lockstep, into_iter, fast, uses, ends, held) = LOOP_STATE.with(|state| {
-            state
-                .borrow_mut()
-                .last_mut()
-                .map(|state| {
-                    candidates.merge(std::mem::take(&mut state.candidates));
-                    (
-                        std::mem::take(&mut state.discovered),
-                        std::mem::take(&mut state.lockstep),
-                        std::mem::take(&mut state.into_iter),
-                        std::mem::take(&mut state.fast),
-                        GeneratorUses {
-                            generators: std::mem::take(&mut state.generators),
-                            reducers: std::mem::take(&mut state.reducers),
-                            collected: std::mem::take(&mut state.collected),
-                        },
-                        std::mem::take(&mut state.ends),
-                        std::mem::take(&mut state.held),
-                    )
-                })
-                .unwrap_or_default()
-        });
+        let (discovered, lockstep, into_iter, fast, uses, ends, held, split) =
+            LOOP_STATE.with(|state| {
+                state
+                    .borrow_mut()
+                    .last_mut()
+                    .map(|state| {
+                        candidates.merge(std::mem::take(&mut state.candidates));
+                        for (name, builder) in std::mem::take(&mut state.builders) {
+                            context
+                                .imported_bindings
+                                .insert(name, super::ImportedBinding::Function(builder));
+                        }
+                        (
+                            std::mem::take(&mut state.discovered),
+                            std::mem::take(&mut state.lockstep),
+                            std::mem::take(&mut state.into_iter),
+                            std::mem::take(&mut state.fast),
+                            GeneratorUses {
+                                generators: std::mem::take(&mut state.generators),
+                                reducers: std::mem::take(&mut state.reducers),
+                                collected: std::mem::take(&mut state.collected),
+                            },
+                            std::mem::take(&mut state.ends),
+                            std::mem::take(&mut state.held),
+                            std::mem::take(&mut state.split),
+                        )
+                    })
+                    .unwrap_or_default()
+            });
         drop(pop);
         let rewritten = uses.rewrite(&mut module, &mut context);
         found.merge(uses);
@@ -318,14 +331,15 @@ fn check_rewritten(
         if !into_iter.is_empty() && rewrite_into_iter_sources(&mut module, &into_iter) > 0 {
             continue;
         }
-        if !keep_ends && (!ends.is_empty() || !held.is_empty()) {
+        if !keep_ends && (!ends.is_empty() || !held.is_empty() || !split.is_empty()) {
             let before = without_ends
                 .is_none()
                 .then(|| (module.clone(), context.clone()));
             let mut moved = super::iterator_ends::move_held(&mut module, &held);
             // The other plans of this pass are about the chains as they were.
             if moved == 0 {
-                moved = super::iterator_ends::rewrite(&mut module, &ends);
+                moved = super::iterator_ends::rewrite(&mut module, &ends)
+                    + super::iterator_ends::split_next(&mut module, &split);
                 if moved > 0 {
                     rewrite_module(&mut module, &discovered, &lockstep, &fast);
                 }
@@ -483,15 +497,50 @@ impl FunctionChecker<'_> {
         if !matches!(ty, Type::Named(..)) {
             return None;
         }
+        let (trait_impl, substitutions) = self.iterator_impl_of(ty)?;
+        let item = trait_impl.trait_args.first()?;
+        Some(super::types::substitute_type(item, &substitutions))
+    }
+
+    /// The implementation of `iter.Iterator` for the class type `ty`.
+    fn iterator_impl_of(
+        &self,
+        ty: &Type,
+    ) -> Option<(&super::TraitImplInfo, HashMap<String, Type>)> {
         self.trait_impls_in_scope().find_map(|trait_impl| {
             let info = self.trait_info_for_impl(trait_impl)?;
             if info.module_name != ITER_MODULE || info.decl.name != ITERATOR_TRAIT {
                 return None;
             }
             let substitutions = self.trait_impl_substitutions(trait_impl, ty)?;
-            let item = trait_impl.trait_args.first()?;
-            Some(super::types::substitute_type(item, &substitutions))
+            Some((trait_impl, substitutions))
         })
+    }
+
+    /// Whether `method` does for a value of type `ty` what `iter.Iterator`
+    /// says it does. A class that declares the method, in its body or in its
+    /// implementation of the trait, may give it any meaning, and what a type
+    /// parameter or a trait object stands for may be such a class.
+    pub(super) fn keeps_default(&self, ty: &Type, method: &str) -> bool {
+        let Type::Named(class, _) = ty else {
+            return false;
+        };
+        if class
+            .rsplit('.')
+            .next()
+            .is_some_and(|name| name.starts_with(super::iterator_fast::FRAME_CLASS_PREFIX))
+        {
+            return true;
+        }
+        self.resolve_class_info(class)
+            .is_none_or(|info| !info.methods.contains_key(method))
+            && self.iterator_impl_of(ty).is_some_and(|(trait_impl, _)| {
+                !trait_impl
+                    .decl
+                    .methods
+                    .iter()
+                    .any(|declared| declared.name == method)
+            })
     }
 
     /// The bounds of the type parameter `name` with their supertraits, so a
@@ -551,6 +600,18 @@ impl FunctionChecker<'_> {
         )
     }
 
+    /// Lets the loops the compiler writes call `builder`, a function of
+    /// another module, by `name`.
+    pub(super) fn bind_builder(&self, name: &str, builder: &super::FunctionInfo) {
+        LOOP_STATE.with(|state| {
+            if let Some(state) = state.borrow_mut().last_mut() {
+                if state.module == self.module_name && !state.builders.contains_key(name) {
+                    state.builders.insert(name.to_string(), builder.clone());
+                }
+            }
+        });
+    }
+
     /// Records `expr` when it is an iterator, or a call that reads one to
     /// its end in a way a loop can.
     pub(super) fn note_iterator(
@@ -564,8 +625,7 @@ impl FunctionChecker<'_> {
             class.starts_with("iter.")
                 || class.starts_with(super::iterator_fast::FRAME_CLASS_PREFIX)
                 || self
-                    .classes
-                    .get(class)
+                    .resolve_class_info(class)
                     .is_some_and(|info| info.methods.contains_key(super::iterator_fast::ADVANCE))
         };
         let with = |act: &mut dyn FnMut(&mut LoopState)| {
@@ -585,6 +645,17 @@ impl FunctionChecker<'_> {
                 let site = super::iterator_ends::end_site(expr);
                 with(&mut |state| {
                     state.held.insert(site, plan.clone());
+                });
+            }
+        }
+        if let Some(receiver) = super::iterator_ends::next_receiver(expr) {
+            let mut found = None;
+            with(&mut |state| found = state.iterators.get(&key(receiver)).cloned());
+            let found = found.and_then(|ty| self.pipeline_of(receiver, &ty, locals).direct());
+            if let Some(protocol) = found {
+                let site = super::iterator_ends::end_site(expr);
+                with(&mut |state| {
+                    state.split.insert(site, protocol);
                 });
             }
         }
@@ -1076,7 +1147,7 @@ fn lower_fast_loop(for_stmt: ForStmt, plan: &Pipeline) -> Vec<Stmt> {
         .chain(for_stmt.body)
         .collect();
     let body = writer.items(vec![operand], vec![for_stmt.target], body);
-    stmts.push(forever(body, span));
+    stmts.push(forever(body, writer.loop_span()));
     stmts
 }
 
@@ -1384,7 +1455,7 @@ fn lower_lockstep_iterator_loop(for_stmt: ForStmt, plans: &[Pipeline]) -> Vec<St
         index_match.arms[0].body.insert(0, increment);
     }
     let body = writer.items(operands, item_targets, body);
-    stmts.push(forever(body, span));
+    stmts.push(forever(body, writer.loop_span()));
     stmts
 }
 

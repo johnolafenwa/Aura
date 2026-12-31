@@ -1,0 +1,62 @@
+import generators_handed_on_support.shapes as shapes
+from generators_handed_on_support.shapes import Log, nums, some
+from iter import Generator
+
+class Station:
+    log: Log
+    scale: int64
+
+    def scaled(self) -> Generator[int64]:
+        return times(self.log.size, self.scale)
+
+    def checked(self, limit: int64) -> Generator[int64]:
+        assert limit > 0
+        return times(limit, 1)
+
+def times(n: int64, by: int64) -> Generator[int64]:
+    for i in range(n):
+        yield i * by
+
+def again(n: int64) -> Generator[int64]:
+    return twice(n + 1)
+
+def twice(n: int64) -> Generator[int64]:
+    print(f"twice {n}")
+    return times(n, 2)
+
+def held(n: int64) -> int64:
+    mut total = 0
+    mut source = again(n)
+    print("made")
+    for value in mut source:
+        total += value
+        if value == 2:
+            break
+    print(f"half {total}")
+    for value in mut source:
+        total += value
+    return total
+
+def main():
+    log = Log(name="a", size=6)
+    station = Station(log=Log(name="b", size=4), scale=3)
+    for value in shapes.nums(3):
+        print(value)
+    for value in nums(3):
+        print(value)
+    for value in log.readings():
+        print(value)
+    for value in station.log.readings():
+        print(value)
+    for value in station.scaled():
+        print(value)
+    print(sum(station.checked(5)))
+    print(sum(some(5)))
+    print(shapes.some(2).collect())
+    print(shapes.words(12).filter(lambda word: word.len() > 2).count())
+    for position, half in shapes.pairs(3):
+        print(f"{position} {half}")
+    print(shapes.either(3).map(lambda value: value + 1).collect())
+    print([value for value in shapes.either(5)])
+    print(max(shapes.nums(9)))
+    print(held(4))

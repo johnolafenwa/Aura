@@ -1,0 +1,36 @@
+from iter import Generator
+
+public class Log:
+    public name: str
+    public size: int64
+
+    public def readings(self) -> Generator[int64]:
+        print(f"open {self.name}")
+        return nums(self.size)
+
+public def nums(n: int64) -> Generator[int64]:
+    for i in range(n):
+        yield i * 5 % 7
+
+public def words(n: int64) -> Generator[str]:
+    for i in range(n):
+        yield f"w{i}"
+
+public def pairs(n: int64) -> Generator[(int64, float64)]:
+    for i in range(n):
+        yield (i, i.to_float() / 2.0)
+
+public def some(n: int64) -> Generator[int64]:
+    if n > 4:
+        print("many")
+        return nums(n)
+    return nums(4)
+
+public def either(n: int64) -> Generator[int64]:
+    if n > 4:
+        return nums(n)
+    return squares(n)
+
+def squares(n: int64) -> Generator[int64]:
+    for i in range(n):
+        yield i * i

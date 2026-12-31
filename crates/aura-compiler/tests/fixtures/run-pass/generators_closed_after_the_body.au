@@ -1,0 +1,53 @@
+from iter import Generator
+
+class Guard:
+    name: str
+
+    def __enter__(mut self) -> None:
+        print(f"enter {self.name}")
+
+    def __exit__(mut self) -> None:
+        print(f"exit {self.name}")
+
+def stream(name: own str) -> Generator[int64]:
+    with _g = Guard(name=name.clone()):
+        yield 10
+        yield 20
+
+def either(first: bool) -> Generator[int64]:
+    if first:
+        return stream("first")
+    return stream("second")
+
+def seen(value: int64) -> bool:
+    print(f"see {value}")
+    return value == 10
+
+def main():
+    for n in stream("plain"):
+        print(f"got {n}")
+        break
+    print("after")
+    for n in stream("chain").map(lambda v: v + 1).filter(lambda v: v > 0):
+        print(f"got {n}")
+        break
+    print("after")
+    for i, n in enumerate(stream("counted")):
+        print(f"got {i} {n}")
+        break
+    print("after")
+    for a, b in zip(stream("left"), stream("right")):
+        print(f"got {a} {b}")
+        break
+    print("after")
+    for n in either(false):
+        print(f"got {n}")
+        break
+    print("after")
+    print(stream("any").any(seen))
+    print(stream("find").map(lambda v: v + 0).find(seen) is None)
+    print(stream("any").any(seen) and stream("all").all(lambda v: v > 10))
+    for n in stream("take").take(1):
+        print(f"got {n}")
+    print("after")
+    print([n for n in stream("list") if n > 10])

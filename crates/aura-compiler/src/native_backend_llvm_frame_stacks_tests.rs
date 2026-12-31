@@ -104,6 +104,8 @@ fn a_function_that_switches_stacks_keeps_every_read() {
         RECOVER_SET_JUMP,
         "aura_host_iter_generator_yield",
         "aura_host_iter_generator_resume",
+        RuntimeFn::GeneratorYieldWord.symbol(),
+        RuntimeFn::GeneratorResume.symbol(),
     ] {
         assert!(switches_frame_stack(switching), "{switching}");
         let module = around_a_call(switching);

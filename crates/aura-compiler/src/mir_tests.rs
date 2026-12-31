@@ -6296,14 +6296,19 @@ def uncloned(pairs: list[(int64, str)], words: list[str]) -> int64:
     )
     .expect("the generators lower");
     validate_loan_flow(&module).expect("the loops satisfy MIR validation");
-    for name in ["lengths", "found", "names", "kept", "unpacked", "nested"] {
+    for name in [
+        "lengths", "found", "names", "kept", "unpacked", "nested", "stepped",
+    ] {
         assert_eq!(adapter_calls(&module, name), 0, "{name}");
     }
-    // A step the checker cannot see is positive keeps the iterator's check,
-    // and an item that has no `clone` keeps its lazy copy. The other
-    // generator in that function still becomes a loop.
-    assert!(adapter_calls(&module, "stepped") > 0);
-    assert_eq!(adapter_calls(&module, "uncloned"), 1);
+    // A step the checker cannot see is positive keeps the iterator, which
+    // checks it, and the loop reads that.
+    let stepped = module.functions.iter().find(|f| f.name == "stepped");
+    assert!(format!("{stepped:?}").contains("range_iter"));
+    // An item that has no `clone` keeps the iterator that copies it.
+    let uncloned = module.functions.iter().find(|f| f.name == "uncloned");
+    assert!(format!("{uncloned:?}").contains("iter.ListIter"));
+    assert_eq!(adapter_calls(&module, "uncloned"), 0);
 }
 
 #[test]

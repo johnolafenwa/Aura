@@ -323,13 +323,15 @@ fn a_suspended_generator_takes_its_entries_out_and_puts_them_back() {
         .get()
         .push_descriptor(NonNull::new(caller.cast_mut()).unwrap());
     let base = stack.get().entry_count();
-    assert!(stack.get().take_entries_from(base).is_empty());
+    let mut saved = Vec::new();
+    stack.get().take_entries_from(base, &mut saved);
+    assert!(saved.is_empty());
 
     stack
         .get()
         .push_descriptor(NonNull::new(body.cast_mut()).unwrap());
     stack.get().push_owned(owned_frame("helper"));
-    let saved = stack.get().take_entries_from(base);
+    stack.get().take_entries_from(base, &mut saved);
     assert_eq!(saved.len(), 2);
     assert_eq!(innermost_names(&mut stack), ["caller"]);
     assert_eq!(
@@ -338,13 +340,14 @@ fn a_suspended_generator_takes_its_entries_out_and_puts_them_back() {
         "the owned record left with the body"
     );
 
-    stack.get().restore_entries(saved);
+    stack.get().restore_entries(&mut saved);
+    assert!(saved.is_empty());
     assert_eq!(innermost_names(&mut stack), ["helper", "body", "caller"]);
     assert_ne!(stack.get().flags(), 0, "the owned record came back");
     assert!(stack.get().pop_call());
     assert!(stack.get().pop_call());
     assert_eq!(stack.get().flags(), 0);
-    stack.get().restore_entries(Vec::new());
+    stack.get().restore_entries(&mut saved);
     assert_eq!(innermost_names(&mut stack), ["caller"]);
 }
 

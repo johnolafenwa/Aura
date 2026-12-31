@@ -4426,6 +4426,10 @@ fn iterator_pipelines_ends_and_frames_check_in_fast_form() {
             include_str!("../tests/fixtures/run-pass/fast_iteration_frames.au"),
             include_str!("../tests/fixtures/run-pass/fast_iteration_frames.stdout"),
         ),
+        (
+            include_str!("../tests/fixtures/run-pass/generators_held_and_returned.au"),
+            include_str!("../tests/fixtures/run-pass/generators_held_and_returned.stdout"),
+        ),
     ] {
         let module = lowered_in_fast_form(source);
         let output = crate::run_mir(&module).expect("fast iteration runs");
@@ -4455,11 +4459,20 @@ fn a_generator_read_for_its_items_never_runs_as_a_coroutine() {
         "total = len([v for v in numbers(n).map(lambda v: v * 2) if v > 2])",
         "for w in words([\"a bc\", \"d e\"]):\n        total += w.byte_len()",
         "for run in runs(n):\n        total += len(run)",
+        "mut source = numbers(n)\n    while true:\n        match own source.next():\n            case Item(v):\n                total += v\n            case _:\n                break",
+        // Functions and methods that hand on a generator.
+        "for v in few(n):\n        total += v",
+        "total = sum(few(n).map(lambda v: v * 2))",
+        "mut source = few(n)\n    for v in mut source:\n        total += v",
+        "log = Log(size=n)\n    for v in log.readings():\n        total += v",
+        "log = Log(size=n)\n    total = log.readings().filter(lambda v: v > 1).count()",
     ];
     for body in bodies {
         let source = format!(
             "from iter import Generator\n\n\
              def numbers(n: int64) -> Generator[int64]:\n    mut i = 0\n    while i < n:\n        yield i\n        i += 1\n\n\
+             def few(n: int64) -> Generator[int64]:\n    if n > 4:\n        return numbers(4)\n    return numbers(n)\n\n\
+             class Log:\n    size: int64\n\n    def readings(self) -> Generator[int64]:\n        return few(self.size)\n\n\
              def pairs(n: int64) -> Generator[(int64, int64)]:\n    for i in range(n):\n        yield (i, i % 2)\n\n\
              def words(lines: own list[str]) -> Generator[str]:\n    for line in lines:\n        for word in line.split(\" \"):\n            yield word.clone()\n\n\
              def runs(n: int64) -> Generator[list[int64]]:\n    mut run: list[int64] = []\n    for i in range(n):\n        run.append(i)\n        if len(run) == 2:\n            yield run\n            run = []\n    yield run\n\n\
@@ -4480,6 +4493,39 @@ fn a_generator_read_for_its_items_never_runs_as_a_coroutine() {
         ] {
             assert!(!main.contains(slow), "{slow} in `{body}`");
         }
+    }
+}
+
+#[test]
+fn a_match_on_the_next_item_of_a_generator_makes_no_step() {
+    let program = |arms: &str| {
+        format!(
+            "from iter import Generator\n\n\
+             def numbers(n: int64) -> Generator[int64]:\n    for i in range(n):\n        yield i\n\n\
+             class Reader:\n    source: Generator[int64]\n\n    def pull(mut self) -> int64:\n        match own self.source.next():\n{arms}\n\n\
+             def main():\n    mut reader = Reader(source=numbers(2))\n    print(f\"{{reader.pull()}} {{reader.pull()}} {{reader.pull()}}\")\n"
+        )
+    };
+    let item = "            case Item(value):\n                return value";
+    let end = "            case End:\n                return -1";
+    let rest = "            case _:\n                return -1";
+    let zero = "            case Item(0):\n                return 0\n            case Item(value):\n                return value";
+    for (arms, split) in [
+        (format!("{item}\n{rest}"), true),
+        (format!("{item}\n{end}"), true),
+        (format!("{end}\n{item}"), true),
+        // A pattern that may refuse the item needs the whole `Step`.
+        (format!("{zero}\n{rest}"), false),
+    ] {
+        let module = lowered_in_fast_form(&program(&arms));
+        let pull = module
+            .functions
+            .iter()
+            .find(|function| function.name == "Reader.pull")
+            .expect("the method is lowered");
+        assert_eq!(!format!("{pull:?}").contains("iter.Step"), split, "{arms}");
+        let output = crate::run_mir(&module).expect("the program runs");
+        assert_eq!(output.stdout, "0 1 -1\n", "{arms}");
     }
 }
 
