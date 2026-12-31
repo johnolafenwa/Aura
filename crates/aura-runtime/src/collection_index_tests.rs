@@ -1,6 +1,6 @@
 use super::*;
 use crate::integer::{IntegerKind, IntegerRepresentation, IntegerValue};
-use crate::runtime_value::{InstanceValue, TupleValue, UnionValue};
+use crate::runtime_value::{InstanceValue, TupleValue, UnionValue, VecValue};
 use aura_core::types::Type;
 use std::collections::BTreeMap;
 
@@ -65,6 +65,42 @@ fn equal_values_hash_the_same() {
     });
     assert_eq!(plain, tagged);
     assert_eq!(hash_value(&plain), hash_value(&tagged));
+}
+
+#[test]
+fn queues_with_the_same_values_are_one_key_however_they_are_split() {
+    let list = |values: &[i64]| {
+        let values: Vec<Value> = values.iter().copied().map(int).collect();
+        Value::Vec(VecValue::new(Type::named("int64"), values.into()))
+    };
+    // The left list is in reverse order.
+    let named = |class: &str, left: &[i64], right: &[i64]| {
+        let fields = BTreeMap::from([
+            ("left".to_string(), list(left)),
+            ("right".to_string(), list(right)),
+        ]);
+        Value::Instance(InstanceValue {
+            class_name: crate::runtime_value::RuntimeName::from(class.to_string()),
+            fields: fields.into(),
+        })
+    };
+    let queue = |left: &[i64], right: &[i64]| named("collections.Deque", left, right);
+    let first = queue(&[], &[1, 2, 3]);
+    for same in [queue(&[1], &[2, 3]), queue(&[3, 2, 1], &[])] {
+        assert_eq!(first, same);
+        assert_eq!(hash_value(&first), hash_value(&same));
+    }
+    for other in [
+        queue(&[], &[1, 2]),
+        queue(&[], &[1, 2, 3, 4]),
+        queue(&[1, 2], &[3]),
+    ] {
+        assert_ne!(first, other);
+        assert_ne!(hash_value(&first), hash_value(&other));
+    }
+    assert_eq!(queue(&[], &[]), queue(&[], &[]));
+    // A program's own class of the same shape compares its fields.
+    assert_ne!(named("Pair", &[1], &[2]), named("Pair", &[], &[1, 2]));
 }
 
 #[test]

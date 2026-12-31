@@ -298,6 +298,7 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
             RuntimeFn::VecPushByteSlice,
             RuntimeFn::VecExtendUtf8,
             RuntimeFn::VecPushInstance,
+            RuntimeFn::VecRefill,
             RuntimeFn::VecLend,
             RuntimeFn::VecSnapshot,
             RuntimeFn::VecPopScalar,

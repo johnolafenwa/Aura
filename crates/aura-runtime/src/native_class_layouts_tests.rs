@@ -1442,7 +1442,6 @@ fn edits_of_kept_instances_take_the_value_form_first() {
         let values = ListElements::from(kept.to_vec());
         type Edit = fn(&mut ListElements) -> Value;
         let edits: Vec<(&str, Edit)> = vec![
-            ("pop", |list| list.pop().unwrap_or(Value::Unit)),
             ("remove", |list| list.remove(1)),
             ("replace", |list| list.replace(0, Value::Bool(true))),
             ("insert", |list| {
@@ -1542,6 +1541,59 @@ fn edits_of_kept_instances_take_the_value_form_first() {
         let mut cleared = kept.clone();
         cleared.clear();
         assert!(cleared.is_empty());
+        unsafe { aura_direct_release_value(list) };
+    });
+}
+
+#[test]
+fn pops_and_half_moves_keep_instances_where_they_lie() {
+    in_task(|| {
+        let prefix = "Popped";
+        let meta = register_class_layout(descriptor(prefix, "Meta"), FIRST_TEST_ACCESS + 85)
+            .expect("the class is laid out");
+        let cell = cell_of(meta);
+        let list = meta_list(prefix);
+        for (name, count) in [("a", 1), ("b", 2), ("a long name in a box", 3), ("d", 4)] {
+            push_meta(list, cell, name, count);
+        }
+        let kept = list_elements(list);
+        let values = ListElements::from(kept.to_vec());
+        let in_place = |list: &ListElements| matches!(list, ListElements::Instances(_));
+
+        // Every pop from storage another list shares, then from its own.
+        let mut left = kept.clone();
+        let mut right = values.clone();
+        assert_eq!(left.remove(3), right.remove(3));
+        while !right.is_empty() {
+            assert_eq!(left.pop(), right.pop());
+            assert_eq!(left, right);
+            assert!(in_place(&left));
+        }
+        assert_eq!(left.pop(), None);
+
+        // The first half moves in reverse into an empty list, then behind
+        // the instances already there, and into a list of values.
+        for start in [
+            ListElements::new(),
+            kept.clone(),
+            ListElements::from(vec![int64(9)]),
+        ] {
+            for count in 0..=kept.len() {
+                let mut left = kept.clone();
+                let mut right = values.clone();
+                let mut into = start.clone();
+                let mut expected = start.to_vec();
+                left.turn_over(count, &mut into);
+                expected.extend((0..count).rev().map(|index| values.at(index).into_owned()));
+                right.take_range(0, count);
+                assert_eq!(left, right);
+                assert_eq!(into, expected);
+                if start.is_empty() || in_place(&start) {
+                    assert!(in_place(&left) && in_place(&into));
+                }
+            }
+        }
+        assert_eq!(kept, values);
         unsafe { aura_direct_release_value(list) };
     });
 }

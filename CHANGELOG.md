@@ -12,6 +12,12 @@ in this file.
   such as `contacts[c].points[k].x += 1` no longer copy. Loops over them
   that took quadratic time take linear time. This includes objects of generic
   classes, such as a `Deque` or a `SortedMap` in a field.
+- `Deque` is 25 to 70 times faster for numbers, and faster for every other
+  type. It keeps its values in two lists. `pop()` on a list in a class field is
+  about ten times faster.
+- Two `Deque`s are equal, and are the same dictionary key, when they hold the
+  same values in the same order. For booleans, objects and other types the
+  answer depended on which ends the values were pushed to.
 - `aura build` accepts more programs that `aura check` accepted and it
   refused: `try` and early exits inside `match` arms and loops with open
   views, `match mut` on a field of a `mut` parameter or beside other uses of

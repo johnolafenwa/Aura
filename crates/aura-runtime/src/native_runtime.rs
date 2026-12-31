@@ -13879,6 +13879,26 @@ pub extern "C-unwind" fn aura_direct_vec_reverse_in_place(vec: *mut OpaqueValue)
     })
 }
 
+/// `refill` of the standard collections: moves the older half of `source`,
+/// one more than half for an odd length, to the end of `destination`, last
+/// one first. The two are different lists.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_refill(
+    source: *mut OpaqueValue,
+    destination: *mut OpaqueValue,
+) {
+    task_runtime_boundary(|| {
+        with_vector_mut(source, |source| {
+            with_vector_mut(destination, |destination| {
+                let len = source.elements.len();
+                source
+                    .elements
+                    .turn_over(len - len / 2, &mut destination.elements);
+            });
+        });
+    })
+}
+
 /// `list.sort(reverse)` for elements with a built-in order.
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_vec_sort_in_place(vec: *mut OpaqueValue, reverse: i64) -> i64 {
@@ -24093,9 +24113,6 @@ host_builtin_entries! {
     owned "collections::__aura_new" => aura_host_collections_new(crate::runtime_value::ordered_collections::new);
     owned "collections::__aura_len" => aura_host_collections_len(crate::runtime_value::ordered_collections::len);
     owned "collections::__aura_supported" => aura_host_collections_supported(crate::runtime_value::ordered_collections::supported);
-    owned "collections::__aura_deque_push" => aura_host_collections_deque_push(crate::runtime_value::ordered_collections::deque_push);
-    owned "collections::__aura_deque_pop" => aura_host_collections_deque_pop(crate::runtime_value::ordered_collections::deque_pop);
-    owned "collections::__aura_deque_get" => aura_host_collections_deque_get(crate::runtime_value::ordered_collections::deque_get);
     owned "collections::__aura_heap_from" => aura_host_collections_heap_from(crate::runtime_value::ordered_collections::heap_from);
     owned "collections::__aura_heap_push" => aura_host_collections_heap_push(crate::runtime_value::ordered_collections::heap_push);
     owned "collections::__aura_heap_take" => aura_host_collections_heap_take(crate::runtime_value::ordered_collections::heap_take);

@@ -2101,12 +2101,59 @@ impl EnumVariantValue {
     }
 }
 
+/// The values of a standard `Deque`, front to back. It keeps its front values
+/// in reverse order in one list and the rest in another, so equal queues may
+/// be split at different places. Equality and hashing read them through this.
+pub(crate) struct QueueValues<'a> {
+    front: Cow<'a, Value>,
+    back: Cow<'a, Value>,
+}
+
+impl<'a> QueueValues<'a> {
+    pub(crate) fn of(instance: &'a InstanceValue) -> Option<Self> {
+        if nominal_runtime_base_name(&instance.class_name) != "collections.Deque" {
+            return None;
+        }
+        let half = |name: &str| {
+            let list = instance.fields.get(name)?;
+            matches!(*list, Value::Vec(_)).then_some(list)
+        };
+        Some(Self {
+            front: half("left")?,
+            back: half("right")?,
+        })
+    }
+
+    fn halves(&self) -> (&ListElements, &ListElements) {
+        let (Value::Vec(front), Value::Vec(back)) = (&*self.front, &*self.back) else {
+            unreachable!("both halves are lists")
+        };
+        (&front.elements, &back.elements)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        let (front, back) = self.halves();
+        front.len() + back.len()
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = Cow<'_, Value>> {
+        let (front, back) = self.halves();
+        (0..front.len())
+            .rev()
+            .map(|index| front.at(index))
+            .chain((0..back.len()).map(|index| back.at(index)))
+    }
+}
+
 impl PartialEq for InstanceValue {
     fn eq(&self, other: &Self) -> bool {
         if nominal_runtime_base_name(&self.class_name)
             != nominal_runtime_base_name(&other.class_name)
         {
             return false;
+        }
+        if let (Some(left), Some(right)) = (QueueValues::of(self), QueueValues::of(other)) {
+            return left.len() == right.len() && left.iter().eq(right.iter());
         }
         self.fields
             .iter()

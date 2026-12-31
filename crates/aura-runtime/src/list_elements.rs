@@ -547,6 +547,35 @@ impl InstanceElements {
         head[low * stride..(low + 1) * stride].swap_with_slice(&mut tail[..stride]);
     }
 
+    /// Moves the last instance out.
+    fn pop(&mut self) -> Option<Value> {
+        let start = self.words.len().checked_sub(self.stride())?;
+        let layout = self.layout;
+        let words = self.words_mut();
+        // SAFETY: the last words hold one live instance's bytes. They move
+        // into the block, and the shorter length forgets them here.
+        let typed = unsafe {
+            words.set_len(start);
+            TypedFields::from_element(layout, words.as_ptr().add(start).cast(), false)
+        };
+        Some(instance_value(layout, typed))
+    }
+
+    /// Moves the first `count` elements to the end of `into`, last one
+    /// first. Both lists keep instances of one layout.
+    fn turn_over(&mut self, count: usize, into: &mut Self) {
+        debug_assert!(std::ptr::eq(self.layout, into.layout));
+        let stride = self.stride();
+        let words = self.words_mut();
+        let into = into.words_mut();
+        into.reserve(count * stride);
+        for element in words[..count * stride].chunks_exact(stride).rev() {
+            into.extend_from_slice(element);
+        }
+        // The bytes, and with them the instances, are in `into` now.
+        words.drain(..count * stride);
+    }
+
     /// Reverses the order of the elements.
     fn reverse(&mut self) {
         let len = self.len();
@@ -1726,7 +1755,6 @@ impl ListElements {
     }
 
     pub fn pop(&mut self) -> Option<Value> {
-        self.leave_instances();
         each_scalar_form!(
             self,
             values => values.pop().map(Element::value),
@@ -1734,7 +1762,7 @@ impl ListElements {
             Self::Texts(values) => values.pop().map(Value::String),
             Self::Boxes(boxes) => boxes.growable().pop().map(ElementBox::into_value),
             Self::Typed(typed) => typed.pop(),
-            Self::Instances(_) => unreachable!("the list left the instance form"),
+            Self::Instances(instances) => instances.pop(),
         )
     }
 
@@ -1836,6 +1864,9 @@ impl ListElements {
             index < len,
             "list remove index {index} is out of range for length {len}"
         );
+        if index + 1 == len {
+            return self.pop().expect("the list is not empty");
+        }
         self.leave_instances();
         each_scalar_form!(
             self,
@@ -2042,6 +2073,40 @@ impl ListElements {
             }
             Self::Instances(_) => unreachable!("the list left the instance form"),
         }
+    }
+
+    /// Moves the first `count` elements to the end of `into`, last one
+    /// first, as popping each would after the others were set aside. No
+    /// element is copied or dropped.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `count` is past the end.
+    pub fn turn_over(&mut self, count: usize, into: &mut ListElements) {
+        assert!(count <= self.len(), "the list holds {count} elements");
+        if let Self::Instances(instances) = self {
+            if into.is_empty() && !matches!(into, Self::Instances(_)) {
+                *into = Self::Instances(Box::new(InstanceElements::new(instances.layout)));
+            }
+            if let Self::Instances(into) = into {
+                if std::ptr::eq(into.layout, instances.layout) {
+                    instances.turn_over(count, into);
+                    return;
+                }
+            }
+        }
+        same_scalar_forms!(
+            (&mut *self, &mut *into),
+            (values, into) => {
+                into.extend(values[..count].iter().rev().copied());
+                values.drain(..count);
+            },
+            (values, into) => {
+                let mut taken = values.take_range(0, count);
+                taken.reverse();
+                into.append(taken);
+            },
+        )
     }
 
     /// Inserts every element of `other` before `index`.

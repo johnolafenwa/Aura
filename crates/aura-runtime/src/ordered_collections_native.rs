@@ -74,12 +74,10 @@ fn edit_store<R>(
         };
         if list.elements.is_empty() {
             if op.returns_number() {
-                let message = if op == I64Op::HeapPop {
-                    "list swap indices `0` and `-1` are out of bounds for length `0`"
-                } else {
-                    "list pop index `-1` is out of bounds for length `0`"
-                };
-                return Err(Diagnostic::coded("AU4003", message));
+                return Err(Diagnostic::coded(
+                    "AU4003",
+                    "list swap indices `0` and `-1` are out of bounds for length `0`",
+                ));
             }
             if matches!(op, I64Op::MapRemove | I64Op::SetRemove) {
                 return Ok(None);
@@ -157,7 +155,7 @@ pub extern "C-unwind" fn aura_direct_ordered_i64_lookup(
 }
 
 /// Opens the packed storage of a fresh receiver that MIR proved is used only
-/// by local deque or heap operations and release. A shared receiver declines
+/// by local heap operations and release. A shared receiver declines
 /// the fast path. Its ordinary methods continue to use the guarded entry.
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_ordered_local_words(
@@ -209,9 +207,6 @@ pub unsafe extern "C-unwind" fn aura_direct_ordered_local_step(
         let op =
             I64Op::from_code(code).unwrap_or_else(|| runtime_diagnostic_error(invalid_store()));
         let diagnostic = match op {
-            I64Op::PopFront | I64Op::PopBack => {
-                Diagnostic::coded("AU4003", "cannot pop from an empty deque")
-            }
             I64Op::HeapPop => Diagnostic::coded("AU4003", "cannot pop from an empty heap"),
             _ => invalid_store(),
         };

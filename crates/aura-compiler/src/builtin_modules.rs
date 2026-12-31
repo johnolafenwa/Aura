@@ -1927,28 +1927,6 @@ fn collections_namespace() -> ModuleNamespace {
             flag(),
         ),
         generic(
-            "__aura_deque_push",
-            vec!["T"],
-            vec![
-                write(),
-                own_param("value", t()),
-                value_param("front", flag()),
-            ],
-            state(),
-        ),
-        generic(
-            "__aura_deque_pop",
-            vec!["T"],
-            vec![write(), value_param("front", flag())],
-            pair(state(), t()),
-        ),
-        generic(
-            "__aura_deque_get",
-            vec!["T"],
-            vec![read(), value_param("index", index())],
-            lookup(t()),
-        ),
-        generic(
             "__aura_heap_from",
             vec!["T"],
             vec![own_param("items", list(t()))],

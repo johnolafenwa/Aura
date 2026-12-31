@@ -20905,12 +20905,9 @@ fn direct_sync_map_lookup_passes_an_integer_key_without_boxing() {
 #[test]
 fn primitive_ordered_operations_use_the_native_receiver_abi() {
     let source = r#"
-from collections import Deque, Heap, SortedMap, SortedSet
+from collections import Heap, SortedMap, SortedSet
 
 def main():
-    mut q = Deque[int64]()
-    q.push_front(4)
-    print(q.pop_back())
     mut h = Heap[int64].max()
     h.push(8)
     print(h.pop())
@@ -20934,22 +20931,22 @@ def main():
 fn ordered_word_view_requires_a_fresh_confined_receiver() {
     let module = lower_source_to_mir(
         r#"
-from collections import Deque
+from collections import Heap
 
 def main():
-    mut local = Deque[int64]()
-    local.push_back(4)
-    print(local.pop_back())
-    mut shared = Deque[int64]()
-    shared.push_back(7)
-    mut saved: list[Deque[int64]] = []
+    mut local = Heap[int64]()
+    local.push(4)
+    print(local.pop())
+    mut shared = Heap[int64]()
+    shared.push(7)
+    mut saved: list[Heap[int64]] = []
     saved.append(shared)
     mut copy = saved.pop()
-    print(copy.pop_back())
+    print(copy.pop())
     for i in range(3):
-        mut repeated = Deque[int64]()
-        repeated.push_front(i)
-        print(repeated.pop_front())
+        mut repeated = Heap[int64]()
+        repeated.push(i)
+        print(repeated.pop())
 "#,
     )
     .expect("confinement fixture lowers");
