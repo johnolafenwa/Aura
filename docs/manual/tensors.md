@@ -596,13 +596,14 @@ A hand-written `collect` names a tensor of this kind with
 ## Saving and Loading
 
 Tensors are saved in the safetensors file format, which PyTorch and the
-Hugging Face libraries read and write.
+Hugging Face libraries read and write. The functions that load also read
+GGUF files, the format of llama.cpp.
 
 | API | Result |
 | --- | --- |
 | `save(path, names, tensors) -> Result[int64, str]` | Writes a list of tensors of one dtype under a list of names. Gives the file's length in bytes. |
 | `weight_names(path) -> Result[list[str], str]` | The names of the tensors in a file, in the file's order. |
-| `load_float32(path, name, device) -> Result[Tensor[float32], str]` | One float tensor of a file. A tensor stored as `float16`, `bfloat16`, or `float64` is converted. |
+| `load_float32(path, name, device) -> Result[Tensor[float32], str]` | One float tensor of a file. A tensor stored as `float16`, `bfloat16`, `float64`, or in 4 to 8 bits is converted. |
 | `load_float16(path, name, device) -> Result[Tensor[float16], str]` | One float tensor of a file as halves. A tensor stored at another width is rounded. |
 | `load_bfloat16(path, name, device) -> Result[Tensor[bfloat16], str]` | One float tensor of a file as `bfloat16` floats. A tensor stored at another width is rounded. |
 | `load_int64(path, name, device) -> Result[Tensor[int64], str]` | One integer tensor of a file. |
@@ -611,6 +612,60 @@ The error is a message that names the file and what is wrong with it. A
 tensor the file stores with no axes loads with shape `[1]`. `save`
 writes a `Tensor[float16]` as the format's `F16` and a
 `Tensor[bfloat16]` as its `BF16`, two bytes an element.
+
+## Weights in 4 to 8 Bits
+
+A language model reads all its weights for each token it writes, so a model
+whose weights are smaller writes faster. A `PackedTensor` is a weight matrix
+that takes 4 to 8 bits an element. Models in this form are published as GGUF
+files.
+
+```aura
+from tensor import Device, Tensor, load_packed, pack
+
+
+def main() -> None:
+    device = Device.default()
+    weight = Tensor[float32].full([2, 32], 0.5, device)
+    match pack(weight, "q8_0"):
+        case Ok(packed):
+            x = Tensor[float32].full([1, 32], 1.0, device)
+            print(f"{packed.format()} {packed.shape()}")
+            print(packed.linear(x).to_array())
+        case Err(message):
+            print(message)
+    match load_packed("model.gguf", "blk.0.attn_q.weight", device):
+        case Ok(packed):
+            print(packed.format())
+        case Err(_):
+            print("no such file")
+```
+
+| API | Result |
+| --- | --- |
+| `load_packed(path, name, device) -> Result[PackedTensor, str]` | One matrix of a GGUF file, with the values the file gives it. The file keeps it as `Q4_0`, `Q8_0`, `Q4_K`, `Q5_K` or `Q6_K`. |
+| `pack(matrix, format) -> Result[PackedTensor, str]` | A `Tensor[float32]` rounded to `"q8_0"` or `"q4_0"`. Its rows have a multiple of 32 elements. |
+| `linear(x)` | The last axis of `x` times the matrix. The result has the dtype of `x`, which is `float32`, `float16` or `bfloat16`. |
+| `rows(indices, like)` | For each index of a `Tensor[int64]`, that row of the matrix, in the dtype of `like`. An embedding layer reads its rows this way. On CUDA an index outside the matrix gives zeros. On the CPU it is an error. |
+| `to_float32()` | The matrix as a `Tensor[float32]`. |
+| `shape()`, `format()`, `device()`, `to(device)`, `clone()` | As on a `Tensor`. `format()` is `"q4_0"`, `"q8_0"`, `"q4_k"`, `"q5_k"` or `"q6_k"`. |
+
+- The shape is `[outputs, inputs]`, as in the file. `tensor.linear` takes a
+  weight the other way round.
+- There is no bias. Add one with `+`.
+- A packed matrix has no gradient. Train with `to_float32()`.
+- On CUDA a product with 64 tokens or more writes the matrix out in the
+  dtype of `x` first. In `float16` and `bfloat16` that rounds the elements.
+- On Metal the products run on the CPU for now.
+
+A GGUF file also holds values beside its tensors, such as the number of
+layers and the words of the tokenizer:
+
+| API | Result |
+| --- | --- |
+| `gguf_ints(path, key) -> Result[list[int64], str]` | The integers named `key`, such as `qwen3.block_count`. A value that is not a list gives one element. A `bool` is 0 or 1. |
+| `gguf_floats(path, key) -> Result[list[float64], str]` | The floats named `key`. |
+| `gguf_strings(path, key) -> Result[list[str], str]` | The strings named `key`. |
 
 ## When the Work Runs
 
@@ -662,6 +717,7 @@ On a GPU device these run on the GPU:
   tensor of more than 1,073,741,823 elements also runs on the CPU.
 - conversions from an integer dtype to a float dtype, and from `int32` to
   `int64`
+- on CUDA, the products and the rows of a `PackedTensor`
 
 A float tensor is `float32` on Metal and `float16`, `bfloat16`, `float32`
 or `float64` on CUDA. `index_add` on a 16-bit float tensor runs on the
@@ -763,6 +819,7 @@ computes them on the CPU.
 | `+`, `-`, `*`, `/`, `sqrt` and the conversions on `float16` and `bfloat16` | Equal. |
 | `sum`, `mean` and the functions on `float16` and `bfloat16` | Within a few steps of the dtype. |
 | `matmul` on `float16` and `bfloat16` | Close. Both devices add the terms of a product in `float32` and round the sum once. |
+| `linear` of a `PackedTensor` | Close, as `matmul` of the dtype. Its `rows` and `to_float32` are equal. |
 | `index_add` | Within a few units in the last place. The GPU adds in a different order, and the order can differ from one run to the next. |
 
 The test suite checks these on a machine with a GPU. The hosted CI

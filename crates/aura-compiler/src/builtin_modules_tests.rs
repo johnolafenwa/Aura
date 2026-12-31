@@ -1716,6 +1716,100 @@ def main() -> None:
 }
 
 #[test]
+fn packed_matrices_multiply_and_load_from_gguf_files() {
+    // One 2 by 32 matrix of `q8_0`: a step of one half, and codes 0, 1, 2
+    // and so on.
+    let mut file = b"GGUF".to_vec();
+    let mut put = |bytes: &[u8]| file.extend(bytes);
+    let text = |text: &str| [&(text.len() as u64).to_le_bytes(), text.as_bytes()].concat();
+    put(&3_u32.to_le_bytes());
+    put(&1_u64.to_le_bytes());
+    put(&3_u64.to_le_bytes());
+    put(&text("qwen3.block_count"));
+    put(&4_u32.to_le_bytes());
+    put(&28_u32.to_le_bytes());
+    put(&text("eps"));
+    put(&6_u32.to_le_bytes());
+    put(&0.5_f32.to_le_bytes());
+    put(&text("words"));
+    put(&9_u32.to_le_bytes());
+    put(&8_u32.to_le_bytes());
+    put(&2_u64.to_le_bytes());
+    put(&text("a"));
+    put(&text("b"));
+    put(&text("w"));
+    put(&2_u32.to_le_bytes());
+    put(&32_u64.to_le_bytes());
+    put(&2_u64.to_le_bytes());
+    put(&8_u32.to_le_bytes());
+    put(&0_u64.to_le_bytes());
+    file.resize(file.len().next_multiple_of(32), 0);
+    for row in 0..2_u8 {
+        file.extend(0x3800_u16.to_le_bytes());
+        file.extend((0..32).map(|column| 32 * row + column));
+    }
+    let path = std::env::temp_dir().join(format!("aura-packed-{}.gguf", std::process::id()));
+    std::fs::write(&path, file).unwrap();
+    let source = r#"from tensor import Device, PackedTensor, Tensor, gguf_floats, gguf_ints, gguf_strings, load_float32, load_packed, pack, weight_names
+
+def layer(weight: PackedTensor, x: Tensor[float32]) -> Tensor[float32]:
+    requires x.shape()[len(x.shape()) - 1] == weight.shape()[1]
+    return weight.linear(x)
+
+def run() -> Result[None, str]:
+    device = Device.cpu()
+    names = try weight_names(PATH)
+    count = try gguf_ints(PATH, "qwen3.block_count")
+    eps = try gguf_floats(PATH, "eps")
+    words = try gguf_strings(PATH, "words")
+    print(f"{names} {count} {eps} {words}")
+    w = try load_packed(PATH, "w", device)
+    print(f"{w.format()} {w.shape()} {w.device().name()}")
+    whole = w.to_float32()
+    print((whole - try load_float32(PATH, "w", device)).abs().max().item())
+    x = Tensor[float32].full([1, 3, 32], 1.0, device)
+    y = layer(w, x)
+    print(f"{y.shape()} {y.sum().item()}")
+    half = w.linear(x.to_float16())
+    print(f"{half.dtype()} {half.to_float32().sum().item()}")
+    picks = Tensor[int64].from_array(Array[int64].from_list([1, 0, 1], [3]), device)
+    found = w.to(device).rows(picks, x.to_bfloat16())
+    print(f"{found.dtype()} {found.shape()} {found.to_float32().sum().item()}")
+    for format in ["q8_0", "q4_0"]:
+        again = try pack(whole, format)
+        print(f"{again.clone().format()} {(again.to_float32() - whole).abs().max().item() < 2.0}")
+    print(pack(whole, "q4_k").is_err())
+    print(pack(whole.transpose(), "q8_0").is_err())
+    print(pack(whole.flatten(), "q8_0").is_err())
+    print(load_packed(PATH, "v", device).is_err())
+    print(gguf_ints(PATH, "missing").is_err())
+    return Ok(None)
+
+def main() -> None:
+    match run():
+        case Ok(_):
+            pass
+        case Err(message):
+            print(message)
+"#
+    .replace("PATH", &format!("{:?}", path.to_str().unwrap()));
+    let output = crate::run_source(&source).expect("packed matrices should run");
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(
+        output.stdout,
+        "[w] [28] [0.5] [a, b]\n\
+         q8_0 [2, 32] cpu\n\
+         0.0\n\
+         [1, 3, 2] 3024.0\n\
+         float16 3024.0\n\
+         bfloat16 [3, 32] 1768.0\n\
+         q8_0 true\n\
+         q4_0 true\n\
+         true\ntrue\ntrue\ntrue\ntrue\n"
+    );
+}
+
+#[test]
 fn float16_tensors_take_and_give_float32_numbers() {
     let directory = std::env::temp_dir().join(format!("aura-float16-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("a directory for the weights");

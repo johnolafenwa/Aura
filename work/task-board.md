@@ -19,6 +19,15 @@ Last updated: 2026-12-31
   checkpoint 110. [Work note](2026-12-31-inference-core.md)
 - Remaining: the first run on an NVIDIA GPU, its speed, and Metal kernels.
 
+## 4-bit and 8-bit weights (in progress)
+
+- Target: products with packed weights fast enough for one request to beat
+  llama.cpp by 20% on an A40 with the same file.
+- Done: `PackedTensor`, GGUF files, CUDA kernels. ADR-0372 to ADR-0375,
+  checkpoint 114. [Work note](2026-12-31-packed-weights.md)
+- Remaining: timing on the A40, then the choice of tile and of the number of
+  tokens from which a product unpacks.
+
 ## Fast rebuilds after an edit (in review)
 
 - Target: rebuild `sql_engine` after a small edit in under 0.5 s.

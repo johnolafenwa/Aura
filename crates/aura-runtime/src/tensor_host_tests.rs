@@ -535,6 +535,11 @@ fn host_functions_are_found_by_name() {
         "tensor::__aura_weights_load",
         "tensor::__aura_weights_put",
         "tensor::__aura_weights_write",
+        "tensor::__aura_weights_packed",
+        "tensor::__aura_weights_layout",
+        "tensor::__aura_gguf_ints",
+        "tensor::__aura_gguf_floats",
+        "tensor::__aura_gguf_strings",
     ] {
         assert!(tensor_host_function(name).is_some(), "{name}");
     }

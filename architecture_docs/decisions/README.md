@@ -218,3 +218,7 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 362. [ADR-0362: `tensor.start` runs work without waiting for it](0362-started-work.md) — Accepted; results copied to host memory behind an event, so reading one step does not wait for the next
 363. [ADR-0363: The device picks tokens, the same way on every device](0363-sampling-on-the-device.md) — Accepted; `sample` with temperature, top-k, top-p, seed and place per row, chances added as integers
 364. [ADR-0364: Rotary positions come from a table made in `float64`](0364-rotary-tables.md) — Accepted; `rotary_rates`, `rotary_table`, `RotaryTable.rotate`, `rms_norm`
+372. [ADR-0372: A packed matrix is a tensor of words and one operation](0372-packed-weights.md) — Accepted; `q4_0` to `q6_k` with the values of GGUF files, reordered for a GPU, `Operation::Packed`
+373. [ADR-0373: The tensor module reads GGUF files itself](0373-gguf-files.md) — Accepted; versions 2 and 3, loaders take either file format, `load_packed`, `gguf_ints`, `gguf_floats`, `gguf_strings`
+374. [ADR-0374: Products with a packed matrix keep the tokens as floats](0374-packed-products.md) — Accepted; one kernel template, cuBLAS over the unpacked matrix from 64 tokens
+375. [ADR-0375: `PackedTensor` is a type of its own](0375-packed-tensor-type.md) — Accepted; `linear`, `rows`, `to_float32`, `pack`
