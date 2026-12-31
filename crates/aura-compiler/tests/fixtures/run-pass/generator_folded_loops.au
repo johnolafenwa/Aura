@@ -1,0 +1,110 @@
+# Generator expressions a loop reads, or a variable holds until one reader.
+class Item:
+    size: int64
+    name: str
+
+def noisy(i: int64) -> int64:
+    print(f"at {i}")
+    return i
+
+def direct(n: int64) -> int64:
+    mut total = 0
+    for v in (i * i for i in range(n) if i % 2 == 0 if i > 2):
+        if v == 36:
+            continue
+        if v > 100:
+            break
+        total += v
+    return total
+
+def stored(words: list[str]) -> list[str]:
+    long = (w for w in words if w.len() > 3)
+    mut out: list[str] = []
+    print("made")
+    for w in long:
+        out.append(w)
+    return out
+
+def first_big(items: list[Item]) -> str:
+    big = (item for item in items if item.size > 1)
+    for item in big:
+        return item.name.clone()
+    return "none"
+
+def summed(items: list[Item]) -> int64:
+    sizes = (item.size for item in items)
+    label = "sum"
+    return sum(sizes) + label.len()
+
+def lazily() -> bool:
+    values = (noisy(i) > 0 for i in range(4))
+    print("before")
+    return any(values)
+
+def changing(n: int64) -> list[int64]:
+    # The body changes what the element reads: the closure keeps its copy.
+    mut k = 2
+    mut out: list[int64] = []
+    for v in (i * k for i in range(n)):
+        k += 10
+        out.append(v)
+    return out
+
+def changing_later(n: int64) -> int64:
+    mut k = 2
+    g = (i * k for i in range(n))
+    k = 100
+    total: int64 = sum(g)
+    return total + k
+
+def shared_name() -> int64:
+    # The target's name is a name of the body too.
+    mut total = 0
+    for v in (i + 1 for i in range(3)):
+        i = v * 10
+        total += i
+    return total
+
+def used_twice(n: int64) -> int64:
+    mut g = (i for i in range(n))
+    mut total = 0
+    for v in g:
+        total += v
+        if v == 2:
+            break
+    return total
+
+def in_loops(rows: list[list[int64]]) -> int64:
+    mut total = 0
+    for row in rows:
+        doubled = (v * 2 for v in row)
+        for a in doubled:
+            for b in (a + c for c in range(2)):
+                total += b
+    return total
+
+def pairs(values: list[(int64, int64)]) -> int64:
+    mut total = 0
+    for v in (a * b for (a, b) in values):
+        total += v
+    return total
+
+def main():
+    words = ["pear", "fig", "banana"]
+    print(direct(20))
+    print(stored(words))
+    items = [Item(size=1, name="one"), Item(size=2, name="two")]
+    print(first_big(items))
+    print(summed(items))
+    print(lazily())
+    print(changing(3))
+    print(changing_later(4))
+    print(shared_name())
+    print(used_twice(5))
+    print(in_loops([[1, 2], [3]]))
+    print(pairs([(1, 2), (3, 4)]))
+    for v in (noisy(i) for i in range(5) if noisy(i) != 1):
+        print(f"got {v}")
+        if v == 2:
+            break
+    print(words)

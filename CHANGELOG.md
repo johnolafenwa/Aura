@@ -43,6 +43,22 @@ in this file.
 - `match mut table.lookup(row[1])` builds when `row` is a list inside another
   list. It passed `aura check` and failed in `aura build` before.
 
+- A generator expression written directly in `sum`, `min`, `max`, `any`,
+  `all`, `list`, `sorted` or `reversed` compiles to a plain loop for every
+  range and built-in collection. `sum(w.len() for w in words if w.len() > 2)`
+  over 20,000 strings takes 0.7 ms against 466 ms, and `list(...)` over a
+  range of 20,000 takes 0.05 ms against 29 ms.
+- A `for` loop over a generator expression, and a generator held in a variable
+  that has one reader in the same block, also compile to a plain loop when the
+  locals it reads never change. A stored generator of 20,000 items takes
+  0.02 ms against 35 ms.
+- A generator function that yields instances of a class of its own module runs
+  without switching stacks, as one that yields numbers does: 0.01 ms against
+  20 ms for 20,000 items.
+- `sum(g) + k` and `g.collect()[0] + k` compile when the generator expression
+  `g` reads a local. They failed with `AU4001`, because lowering lost the item
+  type of a lazy adapter whose callback captures.
+
 ## VS Code extension 0.19.0 — 2026-12-30
 
 - Bundles language server 0.19.0. The semantic interface version stays 20.

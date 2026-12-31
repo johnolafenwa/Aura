@@ -985,6 +985,10 @@ fn generator_frame(
     if !none_free(&item, &classes) {
         return None;
     }
+    // Only the extended scope knows the module's classes.
+    if !none_free(&item, &BTreeSet::new()) {
+        scope.mark(true);
+    }
     if !function.type_params.is_empty()
         || !function.contracts.is_empty()
         || !function.decorators.is_empty()

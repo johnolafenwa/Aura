@@ -653,15 +653,19 @@ pub(super) fn check_pipeline(
     let traits = super::std_derive::expand(&mut module, &mut context)?;
     let derived = super::json_derive::expand(&mut module, &mut context)?;
     super::assoc_bounds::expand(&mut module, &mut context);
-    let result =
-        super::iterator_loops::check_with_iterator_loops(module, context, |module, context| {
+    let result = super::iterator_loops::check_with_iterator_loops(
+        module,
+        context,
+        recovery.is_some(),
+        |module, context| {
             super::property_reads::check_with_property_reads(module, context, |module, context| {
                 if let Some(recovery) = recovery {
                     recovery.reset();
                 }
                 check_with_context_once(module, context, recovery)
             })
-        });
+        },
+    );
     let map = |error| {
         generators.map_error(
             decorated.map_error(traits.map_error(derived.map_error(modules.map_error(error)))),

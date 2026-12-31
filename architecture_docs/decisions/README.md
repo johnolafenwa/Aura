@@ -218,6 +218,7 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 396. [ADR-0396: Reads and writes inside list elements stay in place](0396-reads-and-writes-inside-list-elements.md) — Accepted; nested element loans that write, `borrow_nested_reads`, `Array` fields, unboxed lists keep their form
 397. [ADR-0397: Wrapping and saturating arithmetic in generated code](0397-width-arithmetic-in-generated-code.md) — Accepted; every integer width up to 64 bits
 398. [ADR-0398: A loan of a statement ends with its use](0398-loans-of-a-statement-end-with-their-use.md) — Accepted; conditional arms, loop bounds, nested element assignments, literal arithmetic
+404. [ADR-0404: Generator expressions a builtin reads at once become loops](0404-generators-read-at-once.md) — Accepted; lazy form decides validity, second check with loop forms, per-generator fallback
 412. [ADR-0412: Tuples of numbers are plain records](0412-tuples-of-numbers-are-records.md) — Accepted; the copy class layout for tuples of numbers, booleans and records of them, everywhere but dict entries
 413. [ADR-0413: Sorts, trait calls and stored functions use elements in place](0413-calls-reach-elements-where-they-lie.md) — Accepted; sort callbacks, run-time trait dispatch and `def` fields are called on the box the list or object keeps
 414. [ADR-0414: A container's functions keep their contract when it grows](0414-function-contracts-of-grown-containers.md) — Accepted; validation names a container's elements together where two paths name different ones
