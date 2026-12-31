@@ -56,7 +56,7 @@ public class Cache:
         there are, so at least one is left to run."""
         requires 0 <= row and row < len(self.pool.used)
         requires self.pool.used[row] == 0
-        ensures 0 <= result and result <= 16 * self.pool.used[row]
+        ensures 0 <= result and result <= 16 * self.pool.used[row] and result <= 65536
         ensures result == 0 or result < len(tokens)
         ensures len(self.pool.used) == len(old(self.pool.used))
         self.chain[row] = 0

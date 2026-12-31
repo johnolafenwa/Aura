@@ -1,0 +1,128 @@
+"""A stand-in for a model, to test the scheduler and the server without a GPU.
+
+Its cache holds real cells, one for each token of each page, and its next
+token depends on every token the request can read through its pages. A page
+given to the wrong request, freed too early or shared with the wrong text
+therefore changes the answer.
+"""
+
+import step
+import time
+
+
+public class StandIn:
+    """A model whose answers follow from the text alone."""
+
+    public sizes: step.Limits
+    # One number for each token of each page: the token, or, when `quick`,
+    # a digest of all tokens up to it.
+    public cells: list[int64]
+    # How long a step takes on the pretended GPU.
+    public pace: Duration
+    # Read one cell for each token instead of all, for timing the scheduler.
+    public quick: bool
+    # One answer in about this many ends at each token, or none when zero.
+    public ending: int64
+    public results: list[list[int64]]
+    # When each unfinished step is done.
+    public due: list[Duration]
+    public last: list[int64]
+    public steps: int64
+    public fault: str
+
+
+@trusted("stands in for the GPU, whose kernels are trusted as well; the scheduler's tests compare its answers")
+public def stand_in(sizes: own step.Limits, pace: Duration, quick: bool, ending: int64) -> StandIn:
+    """A stand-in with an empty cache."""
+    cells = [-1 for _ in range(sizes.page_count * 16)]
+    return StandIn(sizes=sizes, cells=cells, pace=pace, quick=quick, ending=ending, results=[], due=[], last=[], steps=0, fault="")
+
+
+@allow("missing-contract")
+public def mix(digest: int64, value: int64) -> int64:
+    """One step of a digest of a text."""
+    mut h = (digest ^ value).wrapping_mul(0x5851F42D4C957F2D)
+    h = h ^ (h >> 31)
+    return h
+
+
+@trusted("the remainder of a positive number by the vocabulary size is an id")
+public def pick(digest: int64, position: int64, sampling: step.Sampling, vocabulary: int64, ending: int64) -> int64:
+    """The token that follows a text with this digest: a letter, or the end
+    id 0."""
+    mut h = digest
+    if sampling.temperature > 0.0:
+        h = mix(mix(h, sampling.seed), position)
+    h = (h >> 8) & 0xffffffff
+    if ending > 0 and h % ending == 0:
+        return 0
+    return min(97 + (h >> 5) % 26, vocabulary - 1)
+
+
+impl step.Runner for StandIn:
+    @trusted("copies sizes")
+    def limits(self) -> step.Limits:
+        s = self.sizes
+        return step.Limits(vocabulary=s.vocabulary, page_count=s.page_count, page_tokens=s.page_tokens, longest_context=s.longest_context, ends=s.ends.copy(), token_sizes=s.token_sizes.copy(), wanted_sizes=s.wanted_sizes.copy(), row_count=s.row_count, pages_per_row=s.pages_per_row)
+
+    @trusted("stands in for the GPU")
+    def begin(mut self, step: step.Step) -> Result[None, str]:
+        if self.results.len() >= 2:
+            return Result.Err("more than two steps at once")
+        if not self.sizes.token_sizes.contains(step.tokens.len()) or not self.sizes.wanted_sizes.contains(step.wanted.len()):
+            return Result.Err("a step of an unknown size")
+        self.steps += 1
+        columns = step.pages_per_row
+        for k in range(step.tokens.len()):
+            row = step.rows[k]
+            if row < 0:
+                continue
+            position = step.positions[k]
+            page = step.pages[row * columns + position // 16]
+            if page < 0:
+                return Result.Err(f"row {row} writes position {position} without a page")
+            mut token = step.tokens[k]
+            if token < 0:
+                token = self.last[-1 - token]
+            if self.quick:
+                mut before = 0
+                if position > 0:
+                    before = self.cells[step.pages[row * columns + (position - 1) // 16] * 16 + (position - 1) % 16]
+                token = mix(before, token)
+            self.cells[page * 16 + position % 16] = token
+        mut out: list[int64] = []
+        for j in range(step.wanted.len()):
+            place = step.wanted[j]
+            row = step.rows[place]
+            if row < 0:
+                out.append(0)
+                continue
+            position = step.positions[place]
+            mut digest = 0
+            if self.quick:
+                digest = self.cells[step.pages[row * columns + position // 16] * 16 + position % 16]
+            else:
+                for at in range(position + 1):
+                    digest = mix(digest, self.cells[step.pages[row * columns + at // 16] * 16 + at % 16])
+            out.append(pick(digest, position, step.sampling[j], self.sizes.vocabulary, self.ending))
+        now = time.monotonic()
+        mut start = now
+        if self.due.len() > 0 and self.due[-1] > now:
+            start = self.due[-1]
+        self.due.append(start + self.pace)
+        self.last = out.copy()
+        self.results.append(out)
+        return Result.Ok(None)
+
+    @trusted("waits for the pretended GPU")
+    def finish(mut self) -> Result[list[int64], str]:
+        if self.results.len() == 0:
+            return Result.Err("no step to finish")
+        due = self.due.pop(0)
+        left = due - time.monotonic()
+        if left > 0ms:
+            sleep(left)
+        return Result.Ok(self.results.pop(0))
+
+    def compiles(self) -> int64:
+        return 0

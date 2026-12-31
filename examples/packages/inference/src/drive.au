@@ -1,0 +1,29 @@
+"""Runs the scheduler against a model."""
+
+import batch
+import guess
+import schedule
+import step
+
+
+public def turn[R: step.Runner, G: guess.Guesser](s: mut schedule.Schedule, runner: mut R, guesser: mut G, flights: mut list[schedule.Flight]) -> Result[None, str]:
+    """Starts the next step, and once two are under way reads the older one.
+    So a step always waits behind the one the model works on."""
+    if len(flights) < 2:
+        mut record = schedule.flight()
+        b = s.plan(record, guesser)
+        if len(b.tokens) > 0:
+            size = schedule.fitting(s.token_sizes, len(b.tokens))
+            wanted = schedule.fitting(s.wanted_sizes, len(b.wanted))
+            if size == 0 or size > 0x1000000 or wanted < len(b.wanted) or wanted > 0x1000000:
+                return Result.Err("the model has no size for this step")
+            pages = s.cache.pool.rows_of()
+            try runner.begin(batch.seal(b, pages, len(s.cache.pool.owner), size, wanted))
+            flights.append(record)
+            if len(flights) < 2:
+                return Result.Ok(None)
+    if len(flights) > 0:
+        ids = try runner.finish()
+        record = flights.pop(0)
+        s.settle(record, ids)
+    return Result.Ok(None)

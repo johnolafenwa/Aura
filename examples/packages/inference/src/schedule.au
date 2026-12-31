@@ -1,0 +1,638 @@
+"""Decides what runs in each step.
+
+Every running request has a row. In each step a row adds its next token, or a
+piece of its prompt, or its last token and several guesses. Steps overlap:
+the scheduler plans the next step while the model runs this one, so a row may
+use a token that is not read yet, and a request that ended is noticed one
+step late. Its extra token is dropped, and its pages are free only once no
+unfinished step uses them.
+"""
+
+import batch
+import cache
+import guess
+import step
+
+
+public class Request:
+    """A request that waits for a row."""
+
+    public id: int64
+    public prompt: list[int64]
+    # The most tokens the prompt and the answer may have together.
+    public total: int64
+    public sampling: step.Sampling
+    # Go on after an id that ends an answer.
+    public endless: bool
+
+
+public class Event:
+    """One new token of a request, or its end."""
+
+    public id: int64
+    # The token, or -1 when there is none.
+    public token: int64
+    public ending: int64
+
+
+# The values of `Event.ending`.
+public MORE: int64 = 0
+public STOPPED: int64 = 1
+public FULL: int64 = 2
+public CANCELLED: int64 = 3
+public BROKEN: int64 = 4
+
+
+# The values of `Schedule.state`: no request, running, ended but still used by
+# an unfinished step, and the same but to be started again later.
+EMPTY: int64 = 0
+RUNNING: int64 = 1
+ENDED: int64 = 2
+PAUSED: int64 = 3
+
+
+public class Flight:
+    """What the scheduler has to remember of a step until it is finished: one
+    entry for each run of tokens in it."""
+
+    public number: int64
+    public rows: list[int64]
+    # `Schedule.turn` of the row, which tells a later request in the same row
+    # apart.
+    public turns: list[int64]
+    # The first of the entry's places in `wanted`, or -1 for none.
+    public places: list[int64]
+    # The position after the entry's last known token.
+    public ends: list[int64]
+    # The guesses of all entries, and where those of each entry begin and how
+    # many there are.
+    public guesses: list[int64]
+    public starts: list[int64]
+    public counts: list[int64]
+
+    invariant level(self)
+
+    public def add(mut self, row: int64, turn: int64, place: int64, end: int64, guesses: list[int64]):
+        """Adds an entry."""
+        ensures len(self.rows) == len(old(self.rows)) + 1
+        self.rows.append(row)
+        self.turns.append(turn)
+        self.places.append(place)
+        self.ends.append(end)
+        self.starts.append(len(self.guesses))
+        self.counts.append(len(guesses))
+        for token in guesses:
+            self.guesses.append(token)
+
+    public def clear(mut self, number: int64):
+        """Forgets every entry and starts the record of step `number`."""
+        ensures len(self.rows) == 0
+        self.number = number
+        self.rows.clear()
+        self.turns.clear()
+        self.places.clear()
+        self.ends.clear()
+        self.guesses.clear()
+        self.starts.clear()
+        self.counts.clear()
+
+
+public def flight() -> Flight:
+    """A record of no step."""
+    ensures len(result.rows) == 0
+    return Flight(number=0, rows=[], turns=[], places=[], ends=[], guesses=[], starts=[], counts=[])
+
+
+public class Settings:
+    """How the scheduler shares the model out."""
+
+    # Requests with the same opening share its pages.
+    public share: bool
+    # Rows guess while at most this many requests run, because guessing gives
+    # up the overlap of steps.
+    public guess_rows: int64
+    # The most guesses of a row in one step.
+    public guess_most: int64 where 0 <= self and self <= 64
+
+
+spec def lined(s: Schedule) -> bool:
+    """Every list has one entry for each row, and the numbers are in range."""
+    return 0 < s.rows and s.rows <= 0x10000 and len(s.cache.pool.used) == s.rows and len(s.state) == s.rows and len(s.turn) == s.rows and len(s.text) == s.rows and len(s.id) == s.rows and len(s.endless) == s.rows and len(s.sampling) == s.rows and len(s.seen) == s.rows and len(s.ahead) == s.rows and len(s.calm) == s.rows and len(s.sent) == s.rows and len(s.ready) == s.rows and len(s.total) == s.rows and 0 < s.vocabulary and 0 < s.most_tokens and s.most_tokens <= 0x100000 and 0 < s.most_wanted and 0 <= s.number and s.number <= 0x4000000000000000 and 0 <= s.turns and s.turns <= 0x4000000000000000 and 0 <= s.carried and s.carried <= 0x1000000
+
+
+spec def fit(s: Schedule) -> bool:
+    """Everything the class promises, for the loops that change it."""
+    return lined(s) and cache.healthy(s.cache) and step.within(s.sent, 0, 65537) and step.within(s.ready, 0, 65537) and step.within(s.total, 0, 65537) and 0 <= s.settings.guess_most and s.settings.guess_most <= 64
+
+
+spec def ours(b: batch.Batch, s: Schedule) -> bool:
+    """The step was started for this schedule."""
+    return batch.whole(b) and len(b.first) == s.rows and b.highest == 65536 and b.vocabulary == s.vocabulary
+
+
+spec def level(f: Flight) -> bool:
+    """Every list has one number for each entry."""
+    return len(f.turns) == len(f.rows) and len(f.places) == len(f.rows) and len(f.ends) == len(f.rows) and len(f.starts) == len(f.rows) and len(f.counts) == len(f.rows)
+
+
+public class Schedule:
+    """The rows, the cache, and the requests that wait."""
+
+    public cache: cache.Cache
+    public settings: Settings
+    public rows: int64
+    public vocabulary: int64
+    public ends: list[int64]
+    # The most tokens and wanted places of one step.
+    public most_tokens: int64
+    public most_wanted: int64
+    public token_sizes: list[int64]
+    public wanted_sizes: list[int64]
+    # The number of the last step planned, of the last one finished, and the
+    # wanted places of the last one planned.
+    public number: int64
+    public finished: int64
+    public carried: int64
+    # Counts the requests given a row.
+    public turns: int64
+
+    # For each row:
+    public state: list[int64]
+    public turn: list[int64]
+    public id: list[int64]
+    public endless: list[bool]
+    public sampling: list[step.Sampling]
+    # Every known token of the request, the prompt first.
+    public text: list[list[int64]]
+    # The most tokens `text` may have.
+    public total: list[int64]
+    # How many tokens were put into steps, and how many of those are in the
+    # cache because their step is finished.
+    public sent: list[int64]
+    public ready: list[int64]
+    # The last step the row was in, and its place in that step's `wanted`, or
+    # -1 when it has no token there that a later step can use.
+    public seen: list[int64]
+    public ahead: list[int64]
+    # Steps until the row tries to guess again, or -1 while its guesses are
+    # in an unfinished step.
+    public calm: list[int64]
+
+    # Requests that wait. The next one is the last of `front`. New ones join
+    # `back`, which is turned round when `front` is empty.
+    public front: list[Request]
+    public back: list[Request]
+    # What happened and was not read yet.
+    public events: list[Event]
+    # Guesses made and guesses that were right.
+    public guessed: int64
+    public right: int64
+
+    invariant fit(self)
+
+    public def submit(mut self, request: own Request) -> bool:
+        """Queues a request. Returns false for one that could never run: an
+        empty prompt, an unknown id in it, or more tokens than one row or the
+        whole cache can hold."""
+        ensures not result or len(self.back) == len(old(self.back)) + 1
+        size = len(request.prompt)
+        room = 16 * min(self.cache.pool.most, min(len(self.cache.pool.owner), 4096))
+        if size == 0 or size >= request.total or request.total > room:
+            return false
+        for token in request.prompt:
+            if token < 0 or token >= self.vocabulary:
+                return false
+        self.back.append(request)
+        return true
+
+    public def cancel(mut self, id: int64):
+        """Ends a request early. Its pages are free once no unfinished step
+        uses them."""
+        for row in range(self.rows):
+            invariant fit(self)
+            if self.id[row] == id and (self.state[row] == RUNNING or self.state[row] == PAUSED):
+                self.state[row] = ENDED
+                return
+        for k in range(len(self.front)):
+            if self.front[k].id == id:
+                _ = self.front.pop(k)
+                return
+        for k in range(len(self.back)):
+            if self.back[k].id == id:
+                _ = self.back.pop(k)
+                return
+
+    public def accept(mut self, row: int64, token: int64) -> bool:
+        """Adds a new token to a request. Returns whether the request goes
+        on."""
+        requires 0 <= row and row < self.rows
+        id = self.id[row]
+        if token < 0 or token >= self.vocabulary:
+            self.events.append(Event(id=id, token=-1, ending=BROKEN))
+            self.state[row] = ENDED
+            return false
+        self.text[row].append(token)
+        mut ending = MORE
+        if not self.endless[row] and self.ends.contains(token):
+            ending = STOPPED
+        elif len(self.text[row]) >= self.total[row]:
+            ending = FULL
+        self.events.append(Event(id=id, token=token, ending=ending))
+        if ending == MORE:
+            return true
+        self.state[row] = ENDED
+        return false
+
+    public def settle(mut self, record: Flight, ids: list[int64]):
+        """Takes in the ids of a finished step."""
+        self.finished = record.number
+        for entry in range(len(record.rows)):
+            invariant fit(self)
+            self.settle_entry(record, ids, entry)
+
+    public def settle_entry(mut self, record: Flight, ids: list[int64], entry: int64):
+        """Takes in what one row did in a finished step."""
+        requires 0 <= entry and entry < len(record.rows)
+        row = record.rows[entry]
+        place = record.places[entry]
+        count = record.counts[entry]
+        start = record.starts[entry]
+        if row < 0 or row >= self.rows or self.turn[row] != record.turns[entry]:
+            return
+        if self.state[row] != RUNNING and self.state[row] != PAUSED:
+            return
+        if self.seen[row] == record.number:
+            self.ahead[row] = -1
+        mut ready = max(0, min(record.ends[entry], 65536))
+        if place >= 0:
+            if place >= len(ids):
+                return
+            mut going = self.accept(row, ids[place])
+            if count > 0:
+                mut right = 0
+                while going and right < count and place + 1 < len(ids) - right and 0 <= start and start < len(record.guesses) - right:
+                    invariant fit(self) and 0 <= right and right <= count
+                    decreases count - right
+                    if record.guesses[start + right] != ids[place + right]:
+                        break
+                    right += 1
+                    going = self.accept(row, ids[place + right])
+                # The last token was not in a step yet. Whatever wrong
+                # guesses left in the cache after it is written over.
+                ready = max(0, min(len(self.text[row]) - 1, 65536))
+                step.put(self.sent, row, ready, 0, 65537)
+                self.calm[row] = 0
+                self.right = self.right.saturating_add(right)
+        step.put(self.ready, row, ready, 0, 65537)
+        self.cache.publish(row, self.text[row], ready)
+
+    public def sweep(mut self):
+        """Empties the rows of ended and paused requests that no unfinished
+        step uses."""
+        for row in range(self.rows):
+            invariant fit(self)
+            state = self.state[row]
+            if (state == ENDED or state == PAUSED) and self.seen[row] <= self.finished:
+                self.vacate(row)
+
+    public def vacate(mut self, row: int64):
+        """Empties a row. A paused request goes back to the front of those
+        that wait, with the answer so far as part of its prompt."""
+        requires 0 <= row and row < self.rows
+        text = self.text[row].copy()
+        self.text[row] = []
+        if self.state[row] == PAUSED:
+            request = Request(id=self.id[row], prompt=text, total=self.total[row], sampling=self.picks(row), endless=self.endless[row])
+            self.front.append(request)
+        self.state[row] = EMPTY
+        self.cache.drop(row)
+
+    public def picks(self, row: int64) -> step.Sampling:
+        """How the row picks its tokens."""
+        requires 0 <= row and row < self.rows
+        kept = self.sampling[row]
+        return step.Sampling(temperature=kept.temperature, top_p=kept.top_p, top_k=kept.top_k, seed=kept.seed)
+
+    public def running(self) -> int64:
+        """The number of requests that run."""
+        ensures 0 <= result and result <= self.rows
+        mut count = 0
+        for row in range(self.rows):
+            invariant 0 <= count and count <= row
+            if self.state[row] == RUNNING:
+                count += 1
+        return count
+
+    public def waiting(self) -> bool:
+        """Whether any request is not done."""
+        for row in range(self.rows):
+            if self.state[row] != EMPTY:
+                return true
+        return len(self.front) > 0 or len(self.back) > 0
+
+    public def owed(self) -> int64:
+        """The pages the running requests still need for the tokens they
+        have, and one more for each."""
+        ensures 0 <= result
+        mut pages = 0
+        for row in range(self.rows):
+            invariant 0 <= pages
+            if self.state[row] == RUNNING:
+                need = len(self.text[row]) // 16 + 2
+                if need > self.cache.pool.used[row]:
+                    pages = pages.saturating_add(need.saturating_sub(self.cache.pool.used[row]))
+        return pages
+
+    public def admit(mut self):
+        """Gives empty rows to the requests that wait, in order, while there
+        are pages for their prompts."""
+        for row in range(self.rows):
+            invariant fit(self)
+            if self.state[row] != EMPTY:
+                continue
+            if len(self.front) == 0:
+                while len(self.back) > 0:
+                    invariant fit(self)
+                    decreases len(self.back)
+                    self.front.append(self.back.pop())
+            last = len(self.front) - 1
+            if last < 0:
+                return
+            need = len(self.front[last].prompt) // 16 + 2
+            if self.running() > 0 and self.cache.spare() < need.saturating_add(self.owed()):
+                return
+            request = self.front.pop()
+            self.seat(row, request)
+
+    public def seat(mut self, row: int64, request: own Request):
+        """Starts a request in an empty row, from the shared pages that hold
+        its opening."""
+        requires 0 <= row and row < self.rows
+        self.cache.drop(row)
+        held = self.cache.join(row, request.prompt)
+        step.put(self.sent, row, held, 0, 65537)
+        step.put(self.ready, row, held, 0, 65537)
+        step.put(self.total, row, max(0, min(request.total, 65536)), 0, 65537)
+        self.turns = min(self.turns, 0x3fffffffffffffff) + 1
+        self.turn[row] = self.turns
+        self.id[row] = request.id
+        self.endless[row] = request.endless
+        self.sampling[row] = request.sampling
+        self.text[row] = request.prompt
+        self.seen[row] = 0
+        self.ahead[row] = -1
+        self.calm[row] = 0
+        self.state[row] = RUNNING
+
+    public def room(mut self, row: int64, want: int64) -> int64:
+        """Gives the row pages for its first `want` tokens, as far as there
+        are any. Returns how many of them fit."""
+        requires 0 <= row and row < self.rows
+        requires 0 <= want and want <= 0x200000
+        ensures result <= want and result <= 65536
+        rows = self.rows
+        for _ in range(want // 16 + 1):
+            invariant fit(self) and self.rows == rows
+            used = self.cache.pool.used[row]
+            if used >= self.cache.pool.most or used >= want // 16 + 1 or 16 * used >= want or not self.cache.grow(row):
+                break
+        used = max(0, min(self.cache.pool.used[row], 4096))
+        return min(want, 16 * used)
+
+    public def make_room(mut self):
+        """Pauses the request that started last, unless pages are about to be
+        free anyway."""
+        mut newest = -1
+        mut turn = -1
+        for row in range(self.rows):
+            invariant fit(self) and -1 <= newest and newest < self.rows
+            state = self.state[row]
+            if state == ENDED or state == PAUSED:
+                return
+            if state == RUNNING and self.turn[row] > turn:
+                newest = row
+                turn = self.turn[row]
+        if newest >= 0:
+            self.state[newest] = PAUSED
+
+    public def plan[G: guess.Guesser](mut self, record: mut Flight, guesser: mut G) -> batch.Batch:
+        """Fills the next step and writes down in `record` what it holds. The
+        step is empty when no request can go on before an unfinished step is
+        read."""
+        ensures len(result.tokens) <= self.most_tokens and len(result.wanted) <= self.most_wanted
+        ensures len(result.first) == self.rows and result.highest == 65536
+        self.number = min(self.number, 0x3fffffffffffffff) + 1
+        record.clear(self.number)
+        self.sweep()
+        self.admit()
+        mut b = batch.batch(self.rows, 65536, self.vocabulary, self.carried)
+        guessing = self.running() <= self.settings.guess_rows
+        for row in range(self.rows):
+            invariant fit(self) and level(record) and ours(b, self)
+            invariant len(b.tokens) <= self.most_tokens and len(b.wanted) <= self.most_wanted
+            if self.state[row] == RUNNING:
+                self.advance(b, record, row, guessing, guesser)
+        most = self.target(len(b.tokens))
+        for _ in range(self.rows):
+            invariant fit(self) and level(record) and ours(b, self) and most <= self.most_tokens
+            invariant len(b.tokens) <= self.most_tokens and len(b.wanted) <= self.most_wanted
+            row = self.next_prompt(b)
+            if row < 0 or len(b.tokens) >= most:
+                break
+            if not self.read_prompt(b, record, row, most):
+                break
+        self.carried = len(b.wanted)
+        return b
+
+    public def advance[G: guess.Guesser](mut self, b: mut batch.Batch, record: mut Flight, row: int64, guessing: bool, guesser: mut G):
+        """Puts the next token of a request that is past its prompt into the
+        step, and perhaps guesses of the tokens after it."""
+        requires 0 <= row and row < self.rows and ours(b, self)
+        requires len(b.tokens) <= self.most_tokens and len(b.wanted) <= self.most_wanted
+        ensures ours(b, self) and len(b.tokens) <= self.most_tokens and len(b.wanted) <= self.most_wanted
+        known = len(self.text[row])
+        sent = step.get(self.sent, row, 0, 65537)
+        total = step.get(self.total, row, 0, 65537)
+        calm = self.calm[row]
+        if calm < 0 or sent + 1 < known or sent + 1 >= total or b.first[row] != -1:
+            return
+        if len(b.tokens) >= self.most_tokens or len(b.wanted) >= self.most_wanted:
+            return
+        mut guesses: list[int64] = []
+        mut token = 0
+        if sent < known:
+            token = self.text[row][sent]
+            if guessing and calm == 0:
+                spare = min(self.most_tokens - len(b.tokens), self.most_wanted - len(b.wanted)) - 1
+                guesses = guesser.guess(self.text[row], max(0, min(min(self.settings.guess_most, spare), total - sent - 2)))
+                if len(guesses) == 0:
+                    self.calm[row] = 8
+        else:
+            # The token is in the step before, which is not read yet. A row
+            # that wants to guess lets one step pass, to know its text.
+            ahead = self.ahead[row]
+            if ahead < 0 or ahead >= b.carried or self.seen[row] != self.number - 1 or (guessing and calm == 0):
+                return
+            token = -1 - ahead
+        if token < -b.carried or token >= self.vocabulary:
+            return
+        held = self.room(row, sent + 1 + len(guesses))
+        if held <= sent:
+            self.make_room()
+            return
+        if not self.writes_from(row, sent):
+            return
+        place = len(b.wanted)
+        b.start(row, sent, held)
+        b.put(token)
+        b.want(self.picks(row))
+        kept = batch.fill_wanted(b, guesses, held - sent - 1, self.picks(row))
+        while len(guesses) > kept:
+            invariant len(guesses) >= kept
+            decreases len(guesses)
+            _ = guesses.pop()
+        record.add(row, self.turn[row], place, sent + 1, guesses)
+        self.guessed = self.guessed.saturating_add(kept)
+        self.seen[row] = self.number
+        if kept > 0:
+            self.calm[row] = -1
+            self.ahead[row] = -1
+        else:
+            if self.calm[row] > 0:
+                self.calm[row] = calm - 1 if calm > 0 else 8
+            self.ahead[row] = place
+        step.put(self.sent, row, sent + 1, 0, 65537)
+
+    public def writes_from(self, row: int64, position: int64) -> bool:
+        """Whether `position` is past the pages the row only reads."""
+        requires 0 <= row and row < self.rows and 0 <= position and position <= 65536
+        return self.cache.pool.fixed[row] <= position // 16
+
+    public def next_prompt(self, b: batch.Batch) -> int64:
+        """The request that has waited longest for its prompt to be read, or
+        -1."""
+        requires len(b.first) == self.rows
+        ensures -1 <= result and result < self.rows
+        ensures result == -1 or b.first[result] == -1
+        mut best = -1
+        mut turn = 0
+        for row in range(self.rows):
+            invariant -1 <= best and best < self.rows and (best == -1 or b.first[best] == -1)
+            if self.state[row] == RUNNING and b.first[row] == -1 and self.calm[row] >= 0:
+                sent = step.get(self.sent, row, 0, 65537)
+                if sent < len(self.text[row]) and (best < 0 or self.turn[row] < turn):
+                    best = row
+                    turn = self.turn[row]
+        return best
+
+    public def target(self, taken: int64) -> int64:
+        """How many tokens the step should have, given the `taken` ones: as
+        many as there are, unless a slightly smaller step wastes less."""
+        requires 0 <= taken and taken <= self.most_tokens
+        ensures taken <= result and result <= self.most_tokens
+        mut need = taken
+        for row in range(self.rows):
+            invariant taken <= need
+            sent = step.get(self.sent, row, 0, 65537)
+            if self.state[row] == RUNNING and sent + 1 < len(self.text[row]):
+                need = need.saturating_add(len(self.text[row]) - sent)
+        if need >= self.most_tokens:
+            return self.most_tokens
+        mut below = 0
+        for size in self.token_sizes:
+            if size >= need:
+                if below > taken and size - need > size // 4:
+                    return min(below, self.most_tokens)
+                return self.most_tokens
+            below = size
+        return self.most_tokens
+
+    public def read_prompt(mut self, b: mut batch.Batch, record: mut Flight, row: int64, most: int64) -> bool:
+        """Puts the next piece of a prompt into the step, which may grow to
+        `most` tokens. Returns false when there was no room for any."""
+        requires 0 <= row and row < self.rows and ours(b, self) and b.first[row] == -1
+        requires len(b.tokens) < most and most <= self.most_tokens and len(b.wanted) <= self.most_wanted
+        ensures ours(b, self) and len(b.tokens) <= most and len(b.wanted) <= self.most_wanted
+        known = len(self.text[row])
+        sent = step.get(self.sent, row, 0, 65537)
+        if sent >= known or known > 65536 or len(b.wanted) >= self.most_wanted:
+            return false
+        held = self.room(row, min(known, sent + most - len(b.tokens)))
+        if held <= sent or not self.writes_from(row, sent):
+            self.make_room()
+            return false
+        b.start(row, sent, held)
+        added = batch.fill(b, self.text[row], sent, held - sent)
+        end = sent + added
+        mut place = -1
+        if end == known and added > 0:
+            place = len(b.wanted)
+            b.want(self.picks(row))
+        nothing: list[int64] = []
+        record.add(row, self.turn[row], place, end, nothing)
+        self.ahead[row] = place
+        self.seen[row] = self.number
+        step.put(self.sent, row, end, 0, 65537)
+        return true
+
+
+public def schedule(limits: step.Limits, settings: own Settings) -> Schedule:
+    """A schedule with every row empty."""
+    requires 0 < limits.row_count and limits.row_count <= 0x10000
+    requires 0 < limits.page_count and limits.page_count <= 0x10000000
+    requires 0 < limits.pages_per_row and limits.pages_per_row <= 4096 and 0 < limits.vocabulary
+    requires 0 < len(limits.token_sizes) and 0 < len(limits.wanted_sizes)
+    requires 0 < limits.token_sizes[len(limits.token_sizes) - 1] and limits.token_sizes[len(limits.token_sizes) - 1] <= 0x100000
+    requires 0 < limits.wanted_sizes[len(limits.wanted_sizes) - 1] and limits.wanted_sizes[len(limits.wanted_sizes) - 1] <= 0x100000
+    ensures result.rows == limits.row_count
+    rows = limits.row_count
+    zeros = [0 for _ in range(rows)]
+    spread(zeros)
+    share = settings.share
+    return Schedule(
+        cache=cache.cache(limits.page_count, rows, limits.pages_per_row, share),
+        settings=settings,
+        rows=rows,
+        vocabulary=limits.vocabulary,
+        ends=limits.ends.copy(),
+        most_tokens=limits.token_sizes[len(limits.token_sizes) - 1],
+        most_wanted=limits.wanted_sizes[len(limits.wanted_sizes) - 1],
+        token_sizes=limits.token_sizes.copy(),
+        wanted_sizes=limits.wanted_sizes.copy(),
+        number=0,
+        finished=0,
+        carried=0,
+        turns=0,
+        state=[EMPTY for _ in range(rows)],
+        turn=[0 for _ in range(rows)],
+        id=[0 for _ in range(rows)],
+        endless=[false for _ in range(rows)],
+        sampling=[step.Sampling(temperature=0.0, top_p=1.0, top_k=0, seed=0) for _ in range(rows)],
+        text=[list[int64]() for _ in range(rows)],
+        total=zeros.copy(),
+        sent=zeros.copy(),
+        ready=zeros.copy(),
+        seen=[0 for _ in range(rows)],
+        ahead=[-1 for _ in range(rows)],
+        calm=[0 for _ in range(rows)],
+        front=[],
+        back=[],
+        events=[],
+        guessed=0,
+        right=0,
+    )
+
+
+lemma def spread(zeros: list[int64]):
+    requires forall(k in range(len(zeros)), zeros[k] == 0)
+    ensures step.within(zeros, 0, 65537)
+    reveal step.within
+
+
+public def fitting(sizes: list[int64], need: int64) -> int64:
+    """The smallest size that holds `need`, or 0 when none does."""
+    ensures result == 0 or result >= need
+    for size in sizes:
+        if size >= need:
+            return size
+    return 0

@@ -10,19 +10,19 @@ write to the same place.
 import step
 
 
-opaque spec def runs(b: Batch) -> bool:
+public opaque spec def runs(rows: list[int64], positions: list[int64], first: list[int64], base: list[int64], end: list[int64], highest: int64) -> bool:
     """Every token sits where its row's run says."""
-    return forall(k in range(len(b.rows)), 0 <= b.rows[k] and b.rows[k] < len(b.first) and 0 <= b.first[b.rows[k]] and b.first[b.rows[k]] <= k and b.positions[k] == b.base[b.rows[k]] + k - b.first[b.rows[k]] and b.positions[k] < b.end[b.rows[k]]) and forall(r in range(len(b.first)), -1 <= b.first[r] and b.first[r] <= len(b.rows) and 0 <= b.base[r] and b.end[r] <= b.highest)
+    return forall(r in range(len(first)), -1 <= first[r] and first[r] <= len(rows) and 0 <= base[r] and base[r] <= 65536 and end[r] <= highest) and forall(k in range(len(rows)), 0 <= rows[k] and rows[k] < len(first) and 0 <= first[rows[k]] and first[rows[k]] <= k and positions[k] == base[rows[k]] + k - first[rows[k]] and positions[k] < end[rows[k]])
 
 
-opaque spec def ids(b: Batch) -> bool:
-    """Every token is a known id or points into the step before."""
-    return forall(k in range(len(b.tokens)), -b.carried <= b.tokens[k] and b.tokens[k] < b.vocabulary)
+public spec def tidy(b: Batch) -> bool:
+    """The lengths fit together and the open run is one of the runs."""
+    return len(b.rows) == len(b.tokens) and len(b.positions) == len(b.tokens) and len(b.sampling) == len(b.wanted) and len(b.base) == len(b.first) and len(b.end) == len(b.first) and len(b.tokens) <= 0x1000000 and len(b.wanted) <= len(b.tokens) and 0 <= b.highest and b.highest <= 65536 and 0 <= b.carried and 0 < b.vocabulary and -1 <= b.open and b.open < len(b.first) and (b.open == -1 or (0 <= b.first[b.open] and b.first[b.open] <= len(b.tokens) and 0 <= b.base[b.open] and b.end[b.open] <= b.highest))
 
 
-opaque spec def asked(b: Batch) -> bool:
-    """Every wanted place is a token of the step."""
-    return forall(j in range(len(b.wanted)), 0 <= b.wanted[j] and b.wanted[j] < len(b.tokens))
+public spec def whole(b: Batch) -> bool:
+    """Everything the class promises, for the loops that fill a step."""
+    return tidy(b) and runs(b.rows, b.positions, b.first, b.base, b.end, b.highest) and step.within(b.tokens, -b.carried, b.vocabulary) and step.within(b.wanted, 0, len(b.tokens))
 
 
 public class Batch:
@@ -47,25 +47,22 @@ public class Batch:
     # The length of `wanted` in the step before.
     public carried: int64
 
-    invariant len(self.rows) == len(self.tokens) and len(self.positions) == len(self.tokens)
-    invariant len(self.sampling) == len(self.wanted)
-    invariant len(self.base) == len(self.first) and len(self.end) == len(self.first)
-    invariant len(self.tokens) <= 0x1000000 and len(self.wanted) <= len(self.tokens)
-    invariant 0 <= self.highest and self.highest <= 65536 and 0 <= self.carried and 0 < self.vocabulary
-    invariant -1 <= self.open and self.open < len(self.first)
-    invariant self.open == -1 or (0 <= self.first[self.open] and self.first[self.open] <= len(self.tokens) and 0 <= self.base[self.open] and self.end[self.open] <= self.highest)
-    invariant runs(self) and ids(self) and asked(self)
+    invariant tidy(self)
+    invariant runs(self.rows, self.positions, self.first, self.base, self.end, self.highest)
+    invariant step.within(self.tokens, -self.carried, self.vocabulary)
+    invariant step.within(self.wanted, 0, len(self.tokens))
 
     public def start(mut self, row: int64, position: int64, end: int64):
         """Opens the run of `row` at `position`. The run stops before
         `end`."""
         requires 0 <= row and row < len(self.first)
         requires self.first[row] == -1
-        requires 0 <= position and end <= self.highest
+        requires 0 <= position and position <= self.highest and end <= self.highest
         ensures self.open == row and self.first[row] == len(self.tokens)
         ensures self.base[row] == position and self.end[row] == end
         ensures len(self.first) == len(old(self.first))
         reveal runs
+        ghost runs_hold = runs(self.rows, self.positions, self.first, self.base, self.end, self.highest)
         self.first[row] = len(self.tokens)
         self.base[row] = position
         self.end[row] = end
@@ -79,8 +76,10 @@ public class Batch:
         requires self.base[self.open] + len(self.tokens) - self.first[self.open] < self.end[self.open]
         ensures len(self.tokens) == len(old(self.tokens)) + 1
         reveal runs
-        reveal ids
-        reveal asked
+        ghost runs_hold = runs(self.rows, self.positions, self.first, self.base, self.end, self.highest)
+        reveal step.within
+        ghost ids_hold = step.within(self.tokens, -self.carried, self.vocabulary)
+        ghost asked_hold = step.within(self.wanted, 0, len(self.tokens))
         at = len(self.tokens)
         self.tokens.append(token)
         self.rows.append(self.open)
@@ -90,7 +89,8 @@ public class Batch:
         """Asks for the token that follows the last one put."""
         requires 0 < len(self.tokens) and len(self.wanted) < len(self.tokens)
         ensures len(self.wanted) == len(old(self.wanted)) + 1
-        reveal asked
+        reveal step.within
+        ghost asked_hold = step.within(self.wanted, 0, len(self.tokens))
         self.wanted.append(len(self.tokens) - 1)
         self.sampling.append(sampling)
 
@@ -104,8 +104,7 @@ public def batch(rows: int64, highest: int64, vocabulary: int64, carried: int64)
     ensures result.vocabulary == vocabulary and result.carried == carried
     ensures forall(r in range(rows), result.first[r] == -1)
     reveal runs
-    reveal ids
-    reveal asked
+    reveal step.within
     return Batch(
         tokens=[],
         rows=[],
@@ -122,12 +121,72 @@ public def batch(rows: int64, highest: int64, vocabulary: int64, carried: int64)
     )
 
 
+public def fill(b: mut Batch, text: list[int64], start: int64, count: int64) -> int64:
+    """Adds `count` tokens of `text` from `start` to the open run. Returns how
+    many it added, which is all of them unless one is not a known id."""
+    requires 0 <= b.open and 0 <= start and 0 <= count and start + count <= len(text)
+    requires len(b.tokens) + count <= 0x1000000
+    requires b.base[b.open] + len(b.tokens) - b.first[b.open] + count <= b.end[b.open]
+    ensures 0 <= result and result <= count and len(b.tokens) == len(old(b.tokens)) + result
+    ensures len(b.first) == len(old(b.first))
+    row = b.open
+    size = len(b.tokens)
+    rows = len(b.first)
+    at = b.base[row] - b.first[row]
+    end = b.end[row]
+    for k in range(count):
+        invariant whole(b) and b.open == row and len(b.tokens) == size + k and len(b.first) == rows
+        invariant b.base[row] - b.first[row] == at and b.end[row] == end
+        token = text[start + k]
+        if token < 0 or token >= b.vocabulary:
+            return k
+        b.put(token)
+    return count
+
+
+public def fill_wanted(b: mut Batch, guesses: list[int64], room: int64, sampling: step.Sampling) -> int64:
+    """Adds at most `room` guesses to the open run and asks for the token
+    after each. Returns how many it added."""
+    requires 0 <= b.open and 0 <= room
+    requires len(b.tokens) + len(guesses) <= 0x1000000
+    requires b.base[b.open] + len(b.tokens) - b.first[b.open] + room <= b.end[b.open]
+    ensures 0 <= result and result <= len(guesses) and len(b.tokens) == len(old(b.tokens)) + result
+    ensures len(b.wanted) == len(old(b.wanted)) + result
+    ensures len(b.first) == len(old(b.first))
+    row = b.open
+    size = len(b.tokens)
+    places = len(b.wanted)
+    rows = len(b.first)
+    at = b.base[row] - b.first[row]
+    end = b.end[row]
+    for k in range(min(room, len(guesses))):
+        invariant whole(b) and b.open == row and len(b.tokens) == size + k and len(b.wanted) == places + k and len(b.first) == rows
+        invariant b.base[row] - b.first[row] == at and b.end[row] == end
+        token = guesses[k]
+        if token < 0 or token >= b.vocabulary:
+            return k
+        b.put(token)
+        b.want(step.Sampling(temperature=sampling.temperature, top_p=sampling.top_p, top_k=sampling.top_k, seed=sampling.seed))
+    return min(room, len(guesses))
+
+
 lemma def no_place_twice(b: Batch, k: int64, m: int64):
     """Two tokens of a step never write to the same place."""
     requires 0 <= k and k < m and m < len(b.rows)
     requires b.rows[k] == b.rows[m]
     ensures b.positions[k] != b.positions[m]
     reveal runs
+    ghost runs_hold = runs(b.rows, b.positions, b.first, b.base, b.end, b.highest)
+
+
+lemma def run_bounds(rows: list[int64], positions: list[int64], first: list[int64], base: list[int64], end: list[int64], highest: int64):
+    """The rows and positions of the runs are in range."""
+    requires runs(rows, positions, first, base, end, highest)
+    requires len(positions) == len(rows) and len(base) == len(first) and len(end) == len(first) and len(rows) <= 0x1000000 and highest <= 65536
+    ensures step.within(rows, -1, len(first)) and step.within(positions, 0, highest)
+    reveal runs
+    reveal step.within
+    ghost hold = runs(rows, positions, first, base, end, highest)
 
 
 public def seal(b: own Batch, pages: own list[int64], page_count: int64, size: int64, wanted: int64) -> step.Step:
@@ -135,39 +194,23 @@ public def seal(b: own Batch, pages: own list[int64], page_count: int64, size: i
     requires len(b.tokens) <= size and size <= 0x1000000 and 0 < size
     requires len(b.wanted) <= wanted and wanted <= 0x1000000
     requires b.highest % 16 == 0 and 0 < b.highest
-    requires forall(k in range(len(pages)), -1 <= pages[k] and pages[k] < page_count)
+    requires step.within(pages, -1, page_count)
     ensures len(result.tokens) == size and len(result.wanted) == wanted
-    reveal runs
-    reveal ids
-    reveal asked
+    run_bounds(b.rows, b.positions, b.first, b.base, b.end, b.highest)
+    wider(b.wanted, len(b.tokens), size)
     row_count = len(b.first)
     pages_per_row = b.highest // 16
-    mut tokens = b.tokens
-    mut rows = b.rows
-    mut positions = b.positions
-    while len(tokens) < size:
-        invariant len(tokens) <= size and len(rows) == len(tokens) and len(positions) == len(tokens)
-        invariant forall(k in range(len(tokens)), -b.carried <= tokens[k] and tokens[k] < b.vocabulary)
-        invariant forall(k in range(len(rows)), -1 <= rows[k] and rows[k] < row_count)
-        invariant forall(k in range(len(positions)), 0 <= positions[k] and positions[k] < 16 * pages_per_row)
-        decreases size - len(tokens)
-        tokens.append(0)
-        rows.append(-1)
-        positions.append(0)
-    mut places = b.wanted
     mut sampling = b.sampling
-    while len(places) < wanted:
-        invariant len(places) <= wanted and len(sampling) == len(places)
-        invariant forall(j in range(len(places)), 0 <= places[j] and places[j] < size)
-        decreases wanted - len(places)
-        places.append(0)
+    while len(sampling) < wanted:
+        invariant len(sampling) <= wanted
+        decreases wanted - len(sampling)
         sampling.append(step.Sampling(temperature=0.0, top_p=1.0, top_k=0, seed=0))
     return step.Step(
-        tokens=tokens,
-        rows=rows,
-        positions=positions,
+        tokens=step.filled(b.tokens, size, 0, -b.carried, b.vocabulary),
+        rows=step.filled(b.rows, size, -1, -1, row_count),
+        positions=step.filled(b.positions, size, 0, 0, b.highest),
         pages=pages,
-        wanted=places,
+        wanted=step.filled(b.wanted, wanted, 0, 0, size),
         sampling=sampling,
         vocabulary=b.vocabulary,
         page_count=page_count,
@@ -175,3 +218,11 @@ public def seal(b: own Batch, pages: own list[int64], page_count: int64, size: i
         pages_per_row=pages_per_row,
         carried=b.carried,
     )
+
+
+lemma def wider(xs: list[int64], high: int64, higher: int64):
+    """A bound still holds when it grows."""
+    requires step.within(xs, 0, high) and high <= higher
+    ensures step.within(xs, 0, higher)
+    reveal step.within
+    ghost hold = step.within(xs, 0, high)

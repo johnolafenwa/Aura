@@ -1,0 +1,60 @@
+"""Guesses of the next tokens, which the model checks several at a time."""
+
+
+public trait Guesser:
+    """Proposes how a text goes on. A wrong guess costs a little time and
+    never changes the answer."""
+
+    def guess(mut self, text: list[int64], most: int64) -> list[int64]:
+        requires 0 <= most
+        ensures len(result) <= most
+
+
+public class NoGuesses:
+    """Never guesses."""
+
+    public asked: int64
+
+
+impl Guesser for NoGuesses:
+    def guess(mut self, text: list[int64], most: int64) -> list[int64]:
+        return []
+
+
+public class Repeats:
+    """Guesses that the text goes on as it did the last time its last tokens
+    appeared. Good for answers that quote the question, such as an edit."""
+
+    # How many last tokens have to match.
+    public match_length: int64 where 1 <= self and self <= 16
+    # How far back to look.
+    public window: int64 where 0 <= self and self <= 65536
+
+
+impl Guesser for Repeats:
+    def guess(mut self, text: list[int64], most: int64) -> list[int64]:
+        size = len(text)
+        need = self.match_length
+        if size <= need or most == 0:
+            return []
+        mut start = size - need - 1
+        lowest = max(0, start - self.window)
+        while start >= lowest:
+            invariant -1 <= start and start + need < size and 0 <= lowest
+            decreases start + 1
+            mut same = true
+            for k in range(need):
+                if text[start + k] != text[size - need + k]:
+                    same = false
+                    break
+            if same:
+                mut out: list[int64] = []
+                mut at = start + need
+                while at < size and len(out) < most:
+                    invariant 0 <= at and at <= size and len(out) <= most
+                    decreases size - at
+                    out.append(text[at])
+                    at += 1
+                return out
+            start -= 1
+        return []

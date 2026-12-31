@@ -14,6 +14,8 @@ writes is in no other row, and that no page is ever lost: a page is free, or
 in the row that owns it, or shared.
 """
 
+import step
+
 
 public spec def shaped(pages: Pages) -> bool:
     """The lengths of the lists fit together."""
@@ -48,6 +50,16 @@ public lemma def row_bounds(owner: list[int64], place: list[int64], free: list[i
     ensures 0 <= fixed[row] and fixed[row] <= used[row] and used[row] <= most
     reveal placed
     ghost holds = sound(owner, place, free, table, used, fixed, most)
+
+
+lemma def entries(owner: list[int64], place: list[int64], table: list[int64], used: list[int64], fixed: list[int64], most: int64):
+    """The table holds page numbers and -1."""
+    requires placed(owner, place, table, used, fixed, most)
+    requires len(fixed) == len(used) and len(table) == 4096 * len(used) and len(used) <= 0x10000 and len(place) == len(owner) and most <= 4096
+    ensures step.within(table, -1, len(owner))
+    reveal placed
+    reveal step.within
+    ghost holds = placed(owner, place, table, used, fixed, most)
 
 
 public class Pages:
@@ -166,6 +178,22 @@ public class Pages:
         reveal placed
         ghost holds = placed(self.owner, self.place, self.table, self.used, self.fixed, self.most)
         return self.table[4096 * row + at]
+
+    public def rows_of(self) -> list[int64]:
+        """The pages of every row, `most` numbers for each, as a step carries
+        them."""
+        ensures step.within(result, -1, len(self.owner))
+        entries(self.owner, self.place, self.table, self.used, self.fixed, self.most)
+        reveal step.within
+        ghost inside = step.within(self.table, -1, len(self.owner))
+        most = self.most
+        mut out: list[int64] = []
+        for row in range(len(self.used)):
+            invariant forall(k in range(len(out)), -1 <= out[k] and out[k] < len(self.owner))
+            for at in range(most):
+                invariant forall(k in range(len(out)), -1 <= out[k] and out[k] < len(self.owner))
+                out.append(self.table[4096 * row + at])
+        return out
 
     public def unread(self, page: int64) -> bool:
         """Whether no row holds the shared `page`. One look at each row is
