@@ -1,0 +1,75 @@
+# Group candidate files by size, then compare their entire contents within each bucket.
+import fs
+import io
+import sys
+
+
+def generate(root: str, n: int64) -> Result[None, io.Error]:
+    mut seed = 83
+    for i in range(n):
+        seed = seed * 48271 % 2147483647
+        key = seed % (1 + n // 2)
+        body = f"object:{key}:" + "abcd".repeat(32 + key % 97)
+        try fs.write_string(f"{root}/blob{i}", body)
+    return Result.Ok(None)
+
+
+def run(n: int64, root: str) -> Result[str, io.Error]:
+    requires 1 <= n <= 10000000
+    try fs.create_dir(root)
+    try generate(root, n)
+    mut buckets: dict[int64, list[str]] = {}
+    names = try fs.read_dir(root)
+    for name in names:
+        path = f"{root}/{name}"
+        size = (try fs.metadata(path)).size
+        match mut buckets.lookup(size):
+            case Lookup.Found(paths):
+                paths.append(path)
+            case Lookup.Missing:
+                buckets[size] = [path]
+    mut groups = 0
+    mut copies = 0
+    mut saved = 0
+    for size, paths in buckets.items():
+        if paths.len() < 2:
+            continue
+        mut seen: list[list[uint8]] = []
+        mut duplicates: list[bool] = []
+        for path in paths:
+            data = try fs.read_bytes(path)
+            mut matched = false
+            for i in range(seen.len()):
+                if seen[i] == data:
+                    if not duplicates[i]:
+                        groups += 1
+                        duplicates[i] = true
+                    copies += 1
+                    saved += size
+                    matched = true
+                    break
+            if not matched:
+                seen.append(data)
+                duplicates.append(false)
+    return Result.Ok(
+        f"duplicate_files files={names.len()} groups={groups} copies={copies} saved={saved}"
+    )
+
+
+def main() -> int32:
+    args = sys.args()
+    if args.len() != 2:
+        return 2
+    match parse_int64(args[0]):
+        case Result.Ok(n):
+            if n < 1 or n > 10000000:
+                return 2
+            match run(n, f"{args[1]}/duplicate_files"):
+                case Result.Ok(line):
+                    print(line)
+                    return 0
+                case Result.Err(error):
+                    print(error)
+                    return 1
+        case Result.Err(_):
+            return 2

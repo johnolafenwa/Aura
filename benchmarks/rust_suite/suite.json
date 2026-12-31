@@ -2403,6 +2403,756 @@
           "licence": "MIT; Unlicense OR MIT; MIT OR Apache-2.0"
         }
       }
+    },
+    "external_sort": {
+      "tier": "coverage",
+      "category": "storage",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "18000",
+          "{workdir}"
+        ],
+        "small": [
+          "60000",
+          "{workdir}"
+        ],
+        "medium": [
+          "1000000",
+          "{workdir}"
+        ],
+        "large": [
+          "2000000",
+          "{workdir}"
+        ]
+      },
+      "expected": "external_sort rows=18000 distinct=17823 first=4 last=999975 checksum=969190831",
+      "rust": {
+        "ordinary": {
+          "bin": "external_sort_ordinary",
+          "source": "Written here, two-way merging of sorted runs",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "external_sort_expert",
+          "source": "Written here, binary runs with a heap merge",
+          "licence": "MIT"
+        }
+      }
+    },
+    "log_rotation": {
+      "tier": "coverage",
+      "category": "storage",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "11000",
+          "{workdir}"
+        ],
+        "small": [
+          "30000",
+          "{workdir}"
+        ],
+        "medium": [
+          "750000",
+          "{workdir}"
+        ],
+        "large": [
+          "2000000",
+          "{workdir}"
+        ]
+      },
+      "expected": "log_rotation rolls=5 kept=9039 bytes=308149 errors=529 duration=45566872",
+      "rust": {
+        "ordinary": {
+          "bin": "log_rotation_ordinary",
+          "source": "Written here, buffered writes and renames",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "log_rotation_expert",
+          "source": "Written here, reused record buffer and byte scanning",
+          "licence": "MIT"
+        }
+      }
+    },
+    "archive_catalog": {
+      "tier": "coverage",
+      "category": "storage",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "500",
+          "{workdir}"
+        ],
+        "small": [
+          "5000",
+          "{workdir}"
+        ],
+        "medium": [
+          "190000",
+          "{workdir}"
+        ],
+        "large": [
+          "300000",
+          "{workdir}"
+        ]
+      },
+      "expected": "archive_catalog members=500 bytes=132162 objects=158 text=159 object_sum=3350909",
+      "rust": {
+        "ordinary": {
+          "bin": "archive_catalog_ordinary",
+          "source": "Written here, Unix ar writer and sequential reader",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "archive_catalog_expert",
+          "source": "Written here, reused buffers and byte field decoding",
+          "licence": "MIT"
+        }
+      }
+    },
+    "journal_replay": {
+      "tier": "coverage",
+      "category": "storage",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "400",
+          "{workdir}"
+        ],
+        "small": [
+          "5000",
+          "{workdir}"
+        ],
+        "medium": [
+          "125000",
+          "{workdir}"
+        ],
+        "large": [
+          "400000",
+          "{workdir}"
+        ]
+      },
+      "expected": "journal_replay committed=342 aborted=58 unfinished=1 debt=465112 weight=24663944",
+      "rust": {
+        "ordinary": {
+          "bin": "journal_replay_ordinary",
+          "source": "Written here, buffered transaction log and replay",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "journal_replay_expert",
+          "source": "Written here, byte scanner and fixed transaction buffer",
+          "licence": "MIT"
+        }
+      }
+    },
+    "duplicate_files": {
+      "tier": "coverage",
+      "category": "storage",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "101",
+          "{workdir}"
+        ],
+        "small": [
+          "400",
+          "{workdir}"
+        ],
+        "medium": [
+          "8500",
+          "{workdir}"
+        ],
+        "large": [
+          "12000",
+          "{workdir}"
+        ]
+      },
+      "expected": "duplicate_files files=101 groups=32 copies=57 saved=12976",
+      "rust": {
+        "ordinary": {
+          "bin": "duplicate_files_ordinary",
+          "source": "Written here, size buckets and exact content comparison",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "duplicate_files_expert",
+          "source": "Written here, content hash table with exact equality",
+          "licence": "MIT"
+        }
+      }
+    },
+    "snapshot_sync": {
+      "tier": "coverage",
+      "category": "storage",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "53",
+          "{workdir}"
+        ],
+        "small": [
+          "150",
+          "{workdir}"
+        ],
+        "medium": [
+          "2500",
+          "{workdir}"
+        ],
+        "large": [
+          "4000",
+          "{workdir}"
+        ]
+      },
+      "expected": "snapshot_sync files=48 writes=88 removed=13 bytes=8176",
+      "rust": {
+        "ordinary": {
+          "bin": "snapshot_sync_ordinary",
+          "source": "Written here, compare files and replace atomically",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "snapshot_sync_expert",
+          "source": "Written here, buffered copies from the comparison and a directory index",
+          "licence": "MIT"
+        }
+      }
+    },
+    "token_gateway": {
+      "tier": "coverage",
+      "category": "networking",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "256"
+        ],
+        "small": [
+          "1000"
+        ],
+        "medium": [
+          "20000"
+        ],
+        "large": [
+          "80000"
+        ]
+      },
+      "expected": "token_gateway requests=256 allowed=205 total=3217 checksum=267703333",
+      "rust": {
+        "ordinary": {
+          "bin": "token_gateway_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "token_gateway_expert",
+          "source": "Written here, fixed buckets and byte parsing",
+          "licence": "MIT"
+        }
+      }
+    },
+    "cache_proxy": {
+      "tier": "coverage",
+      "category": "networking",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "256"
+        ],
+        "small": [
+          "1000"
+        ],
+        "medium": [
+          "20000"
+        ],
+        "large": [
+          "80000"
+        ]
+      },
+      "expected": "cache_proxy requests=256 hits=162 total=54404787 checksum=34863655",
+      "rust": {
+        "ordinary": {
+          "bin": "cache_proxy_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "cache_proxy_expert",
+          "source": "Written here, direct cache slots and reused origin buffers",
+          "licence": "MIT"
+        }
+      }
+    },
+    "metric_ingest": {
+      "tier": "coverage",
+      "category": "networking",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "256"
+        ],
+        "small": [
+          "1000"
+        ],
+        "medium": [
+          "20000"
+        ],
+        "large": [
+          "80000"
+        ]
+      },
+      "expected": "metric_ingest requests=256 alarms=84 total=3589073 checksum=87120538",
+      "rust": {
+        "ordinary": {
+          "bin": "metric_ingest_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "metric_ingest_expert",
+          "source": "Written here, rolling sums in fixed rings",
+          "licence": "MIT"
+        }
+      }
+    },
+    "parcel_router": {
+      "tier": "coverage",
+      "category": "networking",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "256"
+        ],
+        "small": [
+          "1000"
+        ],
+        "medium": [
+          "20000"
+        ],
+        "large": [
+          "80000"
+        ]
+      },
+      "expected": "parcel_router requests=256 matched=64 total=16232599 checksum=991225281",
+      "rust": {
+        "ordinary": {
+          "bin": "parcel_router_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "parcel_router_expert",
+          "source": "Written here, prefix arrays by depth",
+          "licence": "MIT"
+        }
+      }
+    },
+    "lease_server": {
+      "tier": "coverage",
+      "category": "networking",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "256"
+        ],
+        "small": [
+          "1000"
+        ],
+        "medium": [
+          "20000"
+        ],
+        "large": [
+          "80000"
+        ]
+      },
+      "expected": "lease_server requests=256 grants=65 total=2312 checksum=880325995",
+      "rust": {
+        "ordinary": {
+          "bin": "lease_server_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "lease_server_expert",
+          "source": "Written here, indexed lease slots and borrowed commands",
+          "licence": "MIT"
+        }
+      }
+    },
+    "dispatch_board": {
+      "tier": "coverage",
+      "category": "concurrency",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "13"
+        ],
+        "small": [
+          "5000"
+        ],
+        "medium": [
+          "130000"
+        ],
+        "large": [
+          "350000"
+        ]
+      },
+      "expected": "dispatch_board days=13 late=875 delay=18164 span=6565",
+      "rust": {
+        "ordinary": {
+          "bin": "dispatch_board_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "dispatch_board_expert",
+          "source": "Written here. Reused deadline buckets and four persistent workers",
+          "licence": "MIT"
+        }
+      }
+    },
+    "claim_pool": {
+      "tier": "coverage",
+      "category": "concurrency",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "41"
+        ],
+        "small": [
+          "20000"
+        ],
+        "medium": [
+          "600000"
+        ],
+        "large": [
+          "1600000"
+        ]
+      },
+      "expected": "claim_pool policies=41 losses=1186941 severe=2 paid=1046708",
+      "rust": {
+        "ordinary": {
+          "bin": "claim_pool_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "claim_pool_expert",
+          "source": "Written here. Parallel batches of independent policies",
+          "licence": "MIT"
+        }
+      }
+    },
+    "inventory_shards": {
+      "tier": "coverage",
+      "category": "concurrency",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "12347"
+        ],
+        "small": [
+          "100000"
+        ],
+        "medium": [
+          "6000000"
+        ],
+        "large": [
+          "15000000"
+        ]
+      },
+      "expected": "inventory_shards events=12347 sold=30510 rejected=1964 stock=20835 audit=10718652",
+      "rust": {
+        "ordinary": {
+          "bin": "inventory_shards_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "inventory_shards_expert",
+          "source": "Written here. Batched transfers to stock owners",
+          "licence": "MIT"
+        }
+      }
+    },
+    "sensor_ingest": {
+      "tier": "coverage",
+      "category": "concurrency",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "29"
+        ],
+        "small": [
+          "20000"
+        ],
+        "medium": [
+          "1200000"
+        ],
+        "large": [
+          "3000000"
+        ]
+      },
+      "expected": "sensor_ingest frames=29 alarms=4 peaks=30343 energy=2893248",
+      "rust": {
+        "ordinary": {
+          "bin": "sensor_ingest_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "sensor_ingest_expert",
+          "source": "Written here. Four fused stream processors",
+          "licence": "MIT"
+        }
+      }
+    },
+    "fleet_exchange": {
+      "tier": "coverage",
+      "category": "concurrency",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "73"
+        ],
+        "small": [
+          "2000"
+        ],
+        "medium": [
+          "45000"
+        ],
+        "large": [
+          "120000"
+        ]
+      },
+      "expected": "fleet_exchange ticks=73 delivered=3545 delay=38563 in_transit=373 audit=2599",
+      "rust": {
+        "ordinary": {
+          "bin": "fleet_exchange_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "fleet_exchange_expert",
+          "source": "Written here. Four territories with local transfers and unbounded boundary links",
+          "licence": "MIT"
+        }
+      }
+    },
+    "trace_fanout": {
+      "tier": "coverage",
+      "category": "concurrency",
+      "threads": "all",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "997"
+        ],
+        "small": [
+          "100000"
+        ],
+        "medium": [
+          "9000000"
+        ],
+        "large": [
+          "18000000"
+        ]
+      },
+      "expected": "trace_fanout events=997 alerts=2350 longest=34 audit=13700005818",
+      "rust": {
+        "ordinary": {
+          "bin": "trace_fanout_ordinary",
+          "source": "Written here",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "trace_fanout_expert",
+          "source": "Written here. Shared event batches and six consumers",
+          "licence": "MIT"
+        }
+      }
+    },
+    "route_length": {
+      "tier": "coverage",
+      "category": "ffi",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1024"
+        ],
+        "small": [
+          "1600000"
+        ],
+        "medium": [
+          "16000000"
+        ],
+        "large": [
+          "48000000"
+        ]
+      },
+      "expected": "route_length records=1024 centimeters=537847880",
+      "rust": {
+        "ordinary": {
+          "bin": "route_length_ordinary",
+          "source": "Written here, hypot",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "route_length_expert",
+          "source": "Written here, integer squared distances before square root",
+          "licence": "MIT"
+        }
+      }
+    },
+    "sound_meter": {
+      "tier": "coverage",
+      "category": "ffi",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1024"
+        ],
+        "small": [
+          "2600000"
+        ],
+        "medium": [
+          "26000000"
+        ],
+        "large": [
+          "78000000"
+        ]
+      },
+      "expected": "sound_meter records=1024 centibels=-823320",
+      "rust": {
+        "ordinary": {
+          "bin": "sound_meter_ordinary",
+          "source": "Written here, log10",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "sound_meter_expert",
+          "source": "Written here, precomputed decibel table for 15-bit amplitudes",
+          "licence": "MIT"
+        }
+      }
+    },
+    "packet_crc": {
+      "tier": "coverage",
+      "category": "ffi",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1024"
+        ],
+        "small": [
+          "240000"
+        ],
+        "medium": [
+          "2400000"
+        ],
+        "large": [
+          "7200000"
+        ]
+      },
+      "expected": "packet_crc records=1024 crc=881976354",
+      "rust": {
+        "ordinary": {
+          "bin": "packet_crc_ordinary",
+          "source": "Written here, crc32_z",
+          "licence": "MIT; Zlib"
+        },
+        "expert": {
+          "bin": "packet_crc_expert",
+          "source": "Written here, reused packet buffer and zlib",
+          "licence": "MIT; Zlib"
+        }
+      }
+    },
+    "backup_filter": {
+      "tier": "coverage",
+      "category": "ffi",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1024"
+        ],
+        "small": [
+          "2200000"
+        ],
+        "medium": [
+          "22000000"
+        ],
+        "large": [
+          "66000000"
+        ]
+      },
+      "expected": "backup_filter records=1024 selected=220736",
+      "rust": {
+        "ordinary": {
+          "bin": "backup_filter_ordinary",
+          "source": "Written here, fnmatch",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "backup_filter_expert",
+          "source": "Written here, match fixed backup policy on structured fields",
+          "licence": "MIT"
+        }
+      }
+    },
+    "subnet_report": {
+      "tier": "coverage",
+      "category": "ffi",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "1024"
+        ],
+        "small": [
+          "2200000"
+        ],
+        "medium": [
+          "22000000"
+        ],
+        "large": [
+          "66000000"
+        ]
+      },
+      "expected": "subnet_report records=1024 hosts=7653275",
+      "rust": {
+        "ordinary": {
+          "bin": "subnet_report_ordinary",
+          "source": "Written here, IPv4 parsing",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "subnet_report_expert",
+          "source": "Written here, classify host fields before text formatting",
+          "licence": "MIT"
+        }
+      }
     }
   }
 }

@@ -1,0 +1,25 @@
+# Accumulate a survey route in centimeters, rounding each leg separately.
+import sys
+
+
+extern "C" def hypot(x: float64, y: float64) -> float64
+
+
+def main():
+    match parse_int64(sys.args()[0]):
+        case Result.Ok(n):
+            mut x = 71
+            mut total: int64 = 0
+            mut a = 0
+            mut b = 0
+            for _ in range(n):
+                x = x * 48271 % 2147483647
+                c = x % 10000
+                d = x // 10000 % 10000
+                meters = hypot((c - a) as float64, (d - b) as float64)
+                total += (meters * 100.0 + 0.5) as int64
+                a = c
+                b = d
+            print(f"route_length records={n} centimeters={total}")
+        case Result.Err(_):
+            pass

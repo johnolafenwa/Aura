@@ -1,0 +1,87 @@
+# Rotate before exceeding 64 KiB and query the active log and its four backups.
+import fs
+import io
+import sys
+
+
+def number(text: str) -> Result[int64, io.Error]:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err(io.Error.InvalidInput)
+
+
+LIMIT = 65536
+
+
+def rotate(root: str) -> Result[None, io.Error]:
+    oldest = f"{root}/events.4"
+    if fs.exists(oldest):
+        try fs.remove_file(oldest)
+    for index in range(4):
+        i = 3 - index
+        path = f"{root}/events.{i}"
+        if fs.exists(path):
+            try fs.rename(path, f"{root}/events.{i + 1}")
+    return Result.Ok(None)
+
+
+def run(n: int64, root: str) -> Result[str, io.Error]:
+    requires 1 <= n <= 10000000
+    try fs.create_dir(root)
+    mut rolls = 0
+    mut seed = 19
+    mut index = 0
+    while index < n:
+        if index > 0:
+            try rotate(root)
+            rolls += 1
+        with out = try fs.create(f"{root}/events.0"):
+            mut used = 0
+            while index < n:
+                r = seed * 48271 % 2147483647
+                level = "ERROR" if r % 17 == 0 else "INFO"
+                row = f"{index} {level} tenant={r % 113} duration={r % 10000}\n"
+                if used + row.byte_len() > LIMIT:
+                    break
+                try out.write_all(row)
+                used += row.byte_len()
+                seed = r
+                index += 1
+            try out.flush()
+    mut kept = 0
+    mut size = 0
+    mut errors = 0
+    mut duration = 0
+    for name in try fs.read_dir(root):
+        data = try fs.read_to_string(f"{root}/{name}")
+        size += data.byte_len()
+        for line in data.lines():
+            fields = line.split(" ")
+            kept += 1
+            if fields[1] == "ERROR":
+                errors += 1
+            duration += try number(fields[3].split("=")[1])
+    return Result.Ok(
+        f"log_rotation rolls={rolls} kept={kept} bytes={size} errors={errors} duration={duration}"
+    )
+
+
+def main() -> int32:
+    args = sys.args()
+    if args.len() != 2:
+        return 2
+    match parse_int64(args[0]):
+        case Result.Ok(n):
+            if n < 1 or n > 10000000:
+                return 2
+            match run(n, f"{args[1]}/log_rotation"):
+                case Result.Ok(line):
+                    print(line)
+                    return 0
+                case Result.Err(error):
+                    print(error)
+                    return 1
+        case Result.Err(_):
+            return 2

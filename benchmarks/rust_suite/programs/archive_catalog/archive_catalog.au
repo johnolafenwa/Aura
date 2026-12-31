@@ -1,0 +1,98 @@
+# Write a Unix ar archive with short names and catalog members by extension.
+import fs
+import io
+import sys
+
+
+def number(text: str) -> Result[int64, io.Error]:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err(io.Error.InvalidInput)
+
+
+def field(text: str, width: int64) -> str:
+    return text + " ".repeat(width - text.byte_len())
+
+
+def pack(path: str, n: int64) -> Result[None, io.Error]:
+    extensions = ["o", "txt", "dat"]
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    mut seed = 47
+    with out = try fs.create(path):
+        try out.write_all("!<arch>\n")
+        for i in range(n):
+            seed = seed * 48271 % 2147483647
+            name = f"m{i}.{extensions[seed % 3]}/"
+            size = 1 + seed % 511
+            # Fixed timestamp, owner, group and octal mode.
+            header = field(name, 16) + "0           0     0     100644  "
+            try out.write_all(header + field(f"{size}", 10) + "`\n")
+            pos = seed % 26
+            try out.write_all(alphabet[pos:pos + 1].repeat(size))
+            if size % 2 == 1:
+                try out.write_all("\n")
+        try out.flush()
+    return Result.Ok(None)
+
+
+def run(n: int64, root: str) -> Result[str, io.Error]:
+    requires 1 <= n <= 10000000
+    try fs.create_dir(root)
+    path = f"{root}/lib.a"
+    try pack(path, n)
+    mut members = 0
+    mut total = 0
+    mut objects = 0
+    mut text = 0
+    mut checksum = 0
+    with file = try fs.open(path):
+        if (try file.read_line()) != "!<arch>":
+            return Result.Err(io.Error.InvalidInput)
+        while true:
+            match own try file.read_line():
+                case None:
+                    break
+                case str as header:
+                    if header.byte_len() != 59 or not header.ends_with("`"):
+                        return Result.Err(io.Error.InvalidInput)
+                    name = header[:16].split_whitespace()[0].clone()
+                    size = try number(header[48:58].split_whitespace()[0])
+                    padded = size + size % 2
+                    match own try file.read_chunk(padded):
+                        case None:
+                            return Result.Err(io.Error.InvalidInput)
+                        case list[uint8] as payload:
+                            if payload.len() != padded:
+                                return Result.Err(io.Error.InvalidInput)
+                            members += 1
+                            total += size
+                            if name.ends_with(".o/"):
+                                objects += 1
+                                for i in range(size):
+                                    checksum += payload[i] as int64
+                            elif name.ends_with(".txt/"):
+                                text += 1
+    return Result.Ok(
+        f"archive_catalog members={members} bytes={total} objects={objects} text={text} object_sum={checksum}"
+    )
+
+
+def main() -> int32:
+    args = sys.args()
+    if args.len() != 2:
+        return 2
+    match parse_int64(args[0]):
+        case Result.Ok(n):
+            if n < 1 or n > 10000000:
+                return 2
+            match run(n, f"{args[1]}/archive_catalog"):
+                case Result.Ok(line):
+                    print(line)
+                    return 0
+                case Result.Err(error):
+                    print(error)
+                    return 1
+        case Result.Err(_):
+            return 2

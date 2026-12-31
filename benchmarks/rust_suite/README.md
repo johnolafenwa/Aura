@@ -186,6 +186,28 @@ nearest one that builds, say so in a comment, and report the defect.
 | `unicode_clean` | text | Written here |
 | `word_counts` | text | Written here; hashbrown 0.17.2 |
 | `word_trie` | memory | Written here, a sorted list |
+| `external_sort` | storage | Written here, binary runs with a heap merge |
+| `log_rotation` | storage | Written here, reused record buffer and byte scanning |
+| `archive_catalog` | storage | Written here, reused buffers and byte field decoding |
+| `journal_replay` | storage | Written here, byte scanner and fixed transaction buffer |
+| `duplicate_files` | storage | Written here, content hash table with exact equality |
+| `snapshot_sync` | storage | Written here, buffered copies from the comparison and a directory index |
+| `cache_proxy` | networking | Written here, direct cache slots and reused origin buffers |
+| `lease_server` | networking | Written here, indexed lease slots and borrowed commands |
+| `metric_ingest` | networking | Written here, rolling sums in fixed rings |
+| `parcel_router` | networking | Written here, prefix arrays by depth |
+| `token_gateway` | networking | Written here, fixed buckets and byte parsing |
+| `dispatch_board` | concurrency | Written here. Reused deadline buckets and four persistent workers |
+| `claim_pool` | concurrency | Written here. Parallel batches of independent policies |
+| `inventory_shards` | concurrency | Written here. Batched transfers to stock owners |
+| `sensor_ingest` | concurrency | Written here. Four fused stream processors |
+| `fleet_exchange` | concurrency | Written here. Four territories with local transfers and unbounded boundary links |
+| `trace_fanout` | concurrency | Written here. Shared event batches and six consumers |
+| `route_length` | ffi | Written here, integer squared distances before square root |
+| `sound_meter` | ffi | Written here, precomputed decibel table for 15-bit amplitudes |
+| `packet_crc` | ffi | Written here, reused packet buffer and zlib |
+| `backup_filter` | ffi | Written here, match fixed backup policy on structured fields |
+| `subnet_report` | ffi | Written here, classify host fields before text formatting |
 
 ## First results
 

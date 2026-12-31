@@ -1,0 +1,74 @@
+# Three bounded stages turn delta-coded sensor frames into pressure
+# statistics. The windows reset at each independent sensor frame.
+import sys
+
+
+def record(frames: int64, packets: Queue[list[int64]]):
+    for i in range(frames):
+        mut state = i + 17
+        mut deltas: list[int64] = []
+        for _ in range(64):
+            state = (state * 48271 + 11) % 2147483647
+            deltas.append(state % 31 - 15)
+        _ = packets.put(deltas)
+    packets.close()
+
+
+def decode(packets: Queue[list[int64]], readings: Queue[list[int64]]):
+    for packet in packets:
+        mut value = 1000
+        mut measured: list[int64] = []
+        for delta in packet:
+            value += delta
+            measured.append(value)
+        _ = readings.put(measured)
+    readings.close()
+
+
+def average(total: int64) -> int64:
+    ensures total < 0 or result >= 0
+    return total // 8
+
+
+def smooth(readings: Queue[list[int64]], reports: Queue[(int64, int64)]):
+    for frame in readings:
+        mut total = 0
+        mut peak = 0
+        mut energy = 0
+        for i in range(frame.len()):
+            total += frame[i]
+            if i >= 8:
+                total -= frame[i - 8]
+            if i >= 7:
+                filtered = average(total)
+                peak = max(peak, filtered)
+                diff = filtered - 1000
+                energy += diff * diff
+        _ = reports.put((peak, energy))
+    reports.close()
+
+
+def main():
+    args = sys.args()
+    if args.len() == 0:
+        return
+    match parse_int64(args[0]):
+        case Result.Ok(frames):
+            mut alarms = 0
+            mut peaks = 0
+            mut energy = 0
+            with group = TaskGroup():
+                packets = Queue[list[int64]](capacity=16)
+                readings = Queue[list[int64]](capacity=16)
+                reports = Queue[(int64, int64)](capacity=16)
+                group.start_soon(record, frames, packets)
+                group.start_soon(decode, packets, readings)
+                group.start_soon(smooth, readings, reports)
+                for peak, power in reports:
+                    peaks += peak
+                    energy += power
+                    if peak > 1090:
+                        alarms += 1
+            print(f"sensor_ingest frames={frames} alarms={alarms} peaks={peaks} energy={energy}")
+        case Result.Err(_):
+            print("expected a frame count")

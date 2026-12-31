@@ -1,0 +1,111 @@
+# Recover a transfer ledger, discarding aborted batches and one interrupted transaction.
+import fs
+import io
+import sys
+
+
+def number(text: str) -> Result[int64, io.Error]:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err(io.Error.InvalidInput)
+
+
+copy class Move:
+    src: int64
+    dst: int64
+    amount: int64
+
+
+def generate(path: str, n: int64) -> Result[None, io.Error]:
+    requires 1 <= n <= 10000000
+    mut seed = 31
+    with log = try fs.create(path):
+        for i in range(n + 1):
+            try log.write_all(f"BEGIN {i}\n")
+            for _ in range(2 + i % 5):
+                seed = seed * 48271 % 2147483647
+                src = seed % 2048
+                dst = seed // 2048 % 2048
+                amount = 1 + seed % 999
+                try log.write_all(f"MOVE {src} {dst} {amount}\n")
+            if i < n:
+                try log.write_all("ABORT\n" if i % 7 == 0 else "COMMIT\n")
+        try log.flush()
+    return Result.Ok(None)
+
+
+def run(n: int64, root: str) -> Result[str, io.Error]:
+    requires 1 <= n <= 10000000
+    try fs.create_dir(root)
+    path = f"{root}/ledger"
+    try generate(path, n)
+    mut balances = [0 for _ in range(2048)]
+    mut pending: list[Move] = []
+    mut committed = 0
+    mut aborted = 0
+    mut active = false
+    with file = try fs.open(path):
+        while true:
+            lines = try file.read_lines(1024)
+            if lines.is_empty():
+                break
+            for line in lines:
+                if line.starts_with("BEGIN "):
+                    if active:
+                        return Result.Err(io.Error.InvalidInput)
+                    active = true
+                elif not active:
+                    return Result.Err(io.Error.InvalidInput)
+                elif line == "COMMIT":
+                    for entry in pending:
+                        balances[entry.src] -= entry.amount
+                        balances[entry.dst] += entry.amount
+                    pending.clear()
+                    active = false
+                    committed += 1
+                elif line == "ABORT":
+                    pending.clear()
+                    active = false
+                    aborted += 1
+                else:
+                    parts = line.split(" ")
+                    if parts.len() != 4 or parts[0] != "MOVE":
+                        return Result.Err(io.Error.InvalidInput)
+                    pending.append(
+                        Move(
+                            src=try number(parts[1]),
+                            dst=try number(parts[2]),
+                            amount=try number(parts[3]),
+                        )
+                    )
+    unfinished = 1 if active else 0
+    mut debt = 0
+    mut weight = 0
+    for i, value in enumerate(balances):
+        weight += i * value
+        if value < 0:
+            debt -= value
+    return Result.Ok(
+        f"journal_replay committed={committed} aborted={aborted} unfinished={unfinished} debt={debt} weight={weight}"
+    )
+
+
+def main() -> int32:
+    args = sys.args()
+    if args.len() != 2:
+        return 2
+    match parse_int64(args[0]):
+        case Result.Ok(n):
+            if n < 1 or n > 10000000:
+                return 2
+            match run(n, f"{args[1]}/journal_replay"):
+                case Result.Ok(line):
+                    print(line)
+                    return 0
+                case Result.Err(error):
+                    print(error)
+                    return 1
+        case Result.Err(_):
+            return 2

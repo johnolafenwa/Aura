@@ -1,0 +1,24 @@
+# Sum the low 16 bits of generated addresses in the 10.0.0.0/10 network.
+import sys
+
+
+extern "C" def inet_addr(address: cstr) -> uint32
+
+
+extern "C" def ntohl(address: uint32) -> uint32
+
+
+def main():
+    match parse_int64(sys.args()[0]):
+        case Result.Ok(n):
+            mut x = 71
+            mut total: int64 = 0
+            for i in range(n):
+                x = x * 48271 % 2147483647
+                text = f"10.{x % 256}.{x // 256 % 256}.{1 + i % 254}"
+                address = ntohl(inet_addr(text)) as int64
+                if address // 65536 % 256 < 64:
+                    total += address % 65536
+            print(f"subnet_report records={n} hosts={total}")
+        case Result.Err(_):
+            pass

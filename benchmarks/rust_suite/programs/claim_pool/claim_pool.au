@@ -1,0 +1,64 @@
+# An insurance portfolio. Pool workers simulate a year of loss events for
+# each independent policy and apply an annual deductible and coverage cap.
+import sys
+
+ADJUSTERS = 8
+
+
+def payout(loss: int64) -> int64:
+    ensures 0 <= result <= 50000
+    if loss <= 2500:
+        return 0
+    if loss >= 52500:
+        return 50000
+    return loss - 2500
+
+
+def adjust(jobs: Queue[int64]) -> (int64, int64, int64):
+    mut losses = 0
+    mut severe = 0
+    mut paid = 0
+    for policy in jobs:
+        mut state = policy + 17
+        mut loss = 0
+        for _ in range(365):
+            state = (state * 48271 + 11) % 2147483647
+            if state % 997 < 6:
+                loss += state // 997 % 25000 + 100
+        losses += loss
+        if loss > 50000:
+            severe += 1
+        paid += payout(loss)
+    return (losses, severe, paid)
+
+
+def main():
+    args = sys.args()
+    if args.len() == 0:
+        return
+    match parse_int64(args[0]):
+        case Result.Ok(policies):
+            mut losses = 0
+            mut severe = 0
+            mut paid = 0
+            with group = TaskGroup():
+                jobs = Queue[int64](capacity=256)
+                mut workers: list[Task[(int64, int64, int64)]] = []
+                for _ in range(ADJUSTERS):
+                    workers.append(group.start(adjust, jobs))
+                for i in range(policies):
+                    _ = jobs.put(i)
+                jobs.close()
+                match wait_all(workers):
+                    case WaitAll.Ready(results):
+                        for total, large, payout_sum in results:
+                            losses += total
+                            severe += large
+                            paid += payout_sum
+                    case _:
+                        print("adjuster failed")
+                        return
+            print(f"claim_pool policies={policies} losses={losses} severe={severe} paid={paid}")
+        case Result.Err(_):
+            print("expected a policy count")
+            return

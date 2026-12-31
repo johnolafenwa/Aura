@@ -1,0 +1,137 @@
+# Quote the longest postal prefix match. Negative quotes use the default region.
+import io
+import net
+import sys
+import time
+
+
+def number(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return 0
+
+
+def request(i: int64, r: int64) -> str:
+    return f"QUOTE {10000 + r % 90000} {1 + r // 90000 % 60}"
+
+
+def routes() -> dict[int64, int64]:
+    mut table: dict[int64, int64] = {}
+    for prefix in range(1, 10000):
+        if prefix < 10:
+            table[prefix] = prefix % 23
+        elif prefix < 100:
+            if prefix % 7 == 3:
+                table[prefix] = prefix % 23
+        elif prefix < 1000:
+            if prefix % 11 == 4:
+                table[prefix] = prefix % 23
+        elif prefix % 17 == 9:
+            table[prefix] = prefix % 23
+    return table
+
+
+def quote(table: dict[int64, int64], line: str) -> int64:
+    parts = line.split(" ")
+    mut prefix = number(parts[1]) // 10
+    mass = number(parts[2])
+    mut tier = 4
+    while tier > 0:
+        match table.get(prefix):
+            case Lookup.Found(carrier):
+                price = 100 + tier * 13 + mass * (carrier + 1)
+                code = carrier * 10000 + price
+                return code if tier > 1 else -code
+            case Lookup.Missing:
+                tier -= 1
+                prefix = prefix // 10
+    return 0
+
+
+def serve(addresses: Queue[str]) -> Result[None, io.Error]:
+    table = routes()
+    with listener = try net.listen("127.0.0.1:0"):
+        _ = addresses.put(try listener.local_addr())
+        with stream = try listener.accept():
+            while true:
+                match own try stream.read_line():
+                    case str as line:
+                        answer = quote(table, line)
+                        try stream.write_all(f"{answer}\n")
+                    case None:
+                        return Result.Ok(None)
+
+
+def address(queue: Queue[str]) -> Result[str, io.Error]:
+    match own queue.get(timeout=5s):
+        case QueueReceive.Item(value):
+            return Result.Ok(value)
+        case _:
+            return Result.Err(io.Error.TimedOut)
+
+
+def print_latency(times: own list[int64]):
+    mut ordered = times
+    ordered.sort()
+    n = ordered.len()
+    if n > 0:
+        eprint(
+            f"latency_us p50={ordered[n // 2]} p99={ordered[n * 99 // 100]} max={ordered[n - 1]}"
+        )
+
+
+def run(count: int64) -> Result[str, io.Error]:
+    requires 1 <= count <= 100000000
+    mut rng = 97
+    mut total = 0
+    mut positive = 0
+    mut checksum = 0
+    mut times: list[int64] = []
+    with group = TaskGroup():
+        addresses = Queue[str](capacity=1)
+        server = group.start(serve, addresses)
+        destination = try address(addresses)
+        with stream = try net.connect(destination):
+            for i in range(count):
+                rng = rng * 48271 % 2147483647
+                message = request(i, rng) + "\n"
+                started = time.monotonic()
+                try stream.write_all(message)
+                match own try stream.read_line():
+                    case str as reply:
+                        times.append(((time.monotonic() - started).to_ms() * 1000.0) as int64)
+                        value = number(reply)
+                        if value == 0:
+                            return Result.Err(io.Error.InvalidData)
+                        if value > 0:
+                            positive += 1
+                        total += abs(value)
+                        checksum = (checksum * 131 + value + 1000000007) % 1000000007
+                    case None:
+                        return Result.Err(io.Error.UnexpectedEof)
+        match own server.result():
+            case TaskResult.Ready(result):
+                try result
+            case _:
+                return Result.Err(io.Error.Other(message="server failed"))
+    print_latency(times)
+    return Result.Ok(
+        f"parcel_router requests={count} matched={positive} total={total} checksum={checksum}"
+    )
+
+
+def main() -> int32:
+    args = sys.args()
+    if args.len() != 1:
+        return 1
+    count = number(args[0])
+    if 1 <= count <= 100000000:
+        match run(count):
+            case Result.Ok(line):
+                print(line)
+                return 0
+            case Result.Err(error):
+                eprint(error)
+    return 1

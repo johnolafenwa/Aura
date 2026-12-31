@@ -1,0 +1,122 @@
+# Sort a generated stream in bounded runs, then merge pairs until one file remains.
+import fs
+import io
+import sys
+
+
+def number(text: str) -> Result[int64, io.Error]:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err(io.Error.InvalidInput)
+
+
+RUN_SIZE = 8192
+
+
+def read_key(file: mut fs.File) -> Result[int64, io.Error]:
+    # Keys are nonnegative, so -1 marks exhaustion of this run.
+    match own try file.read_line():
+        case None:
+            return Result.Ok(-1)
+        case str as line:
+            return number(line)
+
+
+def merge(left: str, right: str, destination: str) -> Result[None, io.Error]:
+    with a = try fs.open(left), b = try fs.open(right):
+        with out = try fs.create(destination):
+            mut x = try read_key(a)
+            mut y = try read_key(b)
+            while x >= 0 or y >= 0:
+                if y < 0 or (x >= 0 and x <= y):
+                    try out.write_all(f"{x}\n")
+                    x = try read_key(a)
+                else:
+                    try out.write_all(f"{y}\n")
+                    y = try read_key(b)
+            try out.flush()
+    try fs.remove_file(left)
+    try fs.remove_file(right)
+    return Result.Ok(None)
+
+
+def summarize(path: str) -> Result[str, io.Error]:
+    mut rows = 0
+    mut distinct = 0
+    mut first = -1
+    mut last = -1
+    mut checksum = 0
+    with file = try fs.open(path):
+        while true:
+            key = try read_key(file)
+            if key < 0:
+                break
+            if key < last:
+                return Result.Err(io.Error.InvalidInput)
+            if rows == 0:
+                first = key
+            if key != last:
+                distinct += 1
+            last = key
+            rows += 1
+            checksum = (checksum + rows * key) % 1000000007
+    return Result.Ok(
+        f"external_sort rows={rows} distinct={distinct} first={first} last={last} checksum={checksum}"
+    )
+
+
+def run(n: int64, root: str) -> Result[str, io.Error]:
+    requires 1 <= n <= 10000000
+    try fs.create_dir(root)
+    mut runs: list[str] = []
+    mut seed = 71
+    mut remaining = n
+    while remaining > 0:
+        mut keys: list[int64] = []
+        for _ in range(min(remaining, RUN_SIZE)):
+            seed = seed * 48271 % 2147483647
+            keys.append(seed % 1000000)
+        remaining -= keys.len()
+        keys.sort()
+        path = f"{root}/run{runs.len()}"
+        with out = try fs.create(path):
+            for key in keys:
+                try out.write_all(f"{key}\n")
+            try out.flush()
+        runs.append(path)
+    mut level = 0
+    while runs.len() > 1:
+        mut merged: list[str] = []
+        for i in range(0, runs.len(), 2):
+            if i + 1 == runs.len():
+                merged.append(runs[i].clone())
+            else:
+                dest = f"{root}/merge{level}-{i}"
+                try merge(runs[i], runs[i + 1], dest)
+                merged.append(dest)
+        runs = merged
+        level += 1
+    path = f"{root}/sorted"
+    try fs.rename(runs[0], path)
+    return summarize(path)
+
+
+def main() -> int32:
+    args = sys.args()
+    if args.len() != 2:
+        return 2
+    match parse_int64(args[0]):
+        case Result.Ok(n):
+            if n < 1 or n > 10000000:
+                return 2
+            match run(n, f"{args[1]}/external_sort"):
+                case Result.Ok(line):
+                    print(line)
+                    return 0
+                case Result.Err(error):
+                    print(error)
+                    return 1
+        case Result.Err(_):
+            return 2

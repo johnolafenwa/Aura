@@ -1,0 +1,81 @@
+# Independent depot days with 192 appointments and five service crews.
+# Earlier deadlines win. Shorter appointments break ties.
+import sys
+
+DEPOTS = 32
+
+
+class Appointment:
+    due: int64
+    minutes: int64
+
+
+def delay(finish: int64, due: int64) -> int64:
+    ensures result >= 0
+    if finish <= due:
+        return 0
+    return finish - due
+
+
+def schedule(day: int64) -> (int64, int64, int64):
+    mut late = 0
+    mut tardiness = 0
+    mut jobs: list[Appointment] = []
+    mut seed = day + 17
+    for _ in range(192):
+        seed = (seed * 48271 + 11) % 2147483647
+        due = seed % 480 + 15
+        seed = (seed * 48271 + 11) % 2147483647
+        jobs.append(Appointment(due=due, minutes=seed % 25 + 1))
+    jobs.sort(key=lambda job: (job.due, job.minutes))
+    mut free = [0, 0, 0, 0, 0]
+    for job in jobs:
+        mut crew = 0
+        for i in range(1, free.len()):
+            if free[i] < free[crew]:
+                crew = i
+        free[crew] += job.minutes
+        if free[crew] > job.due:
+            late += 1
+            tardiness += delay(free[crew], job.due)
+    return (late, tardiness, max(free))
+
+
+def depot(index: int64, days: int64) -> (int64, int64, int64):
+    mut late = 0
+    mut tardiness = 0
+    mut span = 0
+    for day in range(index, days, DEPOTS):
+        (missed, minutes, end) = schedule(day)
+        late += missed
+        tardiness += minutes
+        span += end
+    return (late, tardiness, span)
+
+
+def main():
+    args = sys.args()
+    if args.len() == 0:
+        return
+    match parse_int64(args[0]):
+        case Result.Ok(days):
+            mut late = 0
+            mut delay_sum = 0
+            mut span = 0
+            with group = TaskGroup():
+                mut tasks: list[Task[(int64, int64, int64)]] = []
+                for i in range(DEPOTS):
+                    tasks.append(group.start(depot, i, days))
+                match wait_all(tasks):
+                    case WaitAll.Ready(results):
+                        for missed, minutes, end in results:
+                            late += missed
+                            delay_sum += minutes
+                            span += end
+                    case _:
+                        print("depot failed")
+                        return
+            print(f"dispatch_board days={days} late={late} delay={delay_sum} span={span}")
+        case Result.Err(_):
+            print("expected a day count")
+            return
