@@ -1,0 +1,9 @@
+def line(first: int64, label: str, last: int64) -> str:
+    return f"{first} {label} batch={last}\n"
+
+
+def main():
+    for word in ["λ", "", "short", "🍀花 and a long name to keep outside the box"]:
+        print(line(-9223372036854775808, word, 9223372036854775807))
+    for i in range(4):
+        print(f"{i} a{i} & {i}b")

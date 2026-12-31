@@ -146,14 +146,25 @@ fn a_lambda_in_a_trusted_body_shares_its_trust() {
     let source = r#"
 @trusted("the values are small")
 def doubled(values: list[int64]) -> int64:
-    return sum(v * 2 for v in values)
+    lazy = (v * 2 for v in values)
+    return sum(lazy)
 
 def tripled(values: list[int64]) -> int64:
+    lazy = (v * 3 for v in values)
+    return sum(lazy)
+
+@trusted("the values are small")
+def fused_doubled(values: list[int64]) -> int64:
+    return sum(v * 2 for v in values)
+
+def fused_tripled(values: list[int64]) -> int64:
     return sum(v * 3 for v in values)
 
 def main():
     print(doubled([1, 2]))
     print(tripled([1, 2]))
+    print(fused_doubled([1, 2]))
+    print(fused_tripled([1, 2]))
 "#;
     let Some(report) = verify(source) else {
         return;
@@ -165,6 +176,15 @@ def main():
     };
     assert!(!open("doubled"), "{report:#?}");
     assert!(open("tripled::__lambda_"), "{report:#?}");
+    // The fused producer's overflow belongs to the enclosing function.
+    assert!(!open("fused_doubled"), "{report:#?}");
+    assert!(
+        report
+            .obligations
+            .iter()
+            .any(|check| { check.function == "fused_tripled" && check.status != Status::Proved }),
+        "{report:#?}"
+    );
 }
 
 #[test]

@@ -1,0 +1,19 @@
+def label(n: int64) -> str:
+    if n < 10:
+        return f"β0{n}"
+    return f"{n}"
+
+
+def show(n: int64):
+    left = label(n)
+    right = label(42)
+    print(f"{left}|{right}|{left}")
+
+
+def main():
+    show(-9223372036854775807 - 1)
+    show(-1)
+    show(0)
+    show(9)
+    show(10)
+    show(9223372036854775807)

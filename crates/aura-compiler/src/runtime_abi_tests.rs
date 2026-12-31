@@ -109,6 +109,7 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
             "regex::__aura_captures",
             "regex::__aura_group_index",
             "regex::__aura_split",
+            "regex::__aura_split_lengths",
             "regex::__aura_replace",
             "regex::__aura_replace_all",
         ]
@@ -205,12 +206,20 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
                     | RuntimeFn::StringLiteralCell
                     | RuntimeFn::StringSlice
                     | RuntimeFn::StringScalarAt
+                    | RuntimeFn::StringAffixView
+                    | RuntimeFn::StringStripView
                     | RuntimeFn::StringAffixLiteral
                     | RuntimeFn::StringStripLiteral
                     | RuntimeFn::StringReplaceLiteral
+                    | RuntimeFn::StringReplaceTable
                     | RuntimeFn::StringReplaceLiteralOwned
+                    | RuntimeFn::StringToLowerView
+                    | RuntimeFn::StringToUpperView
+                    | RuntimeFn::StringToLowerOwned
+                    | RuntimeFn::StringToUpperOwned
                     | RuntimeFn::StringSplitLiteral
                     | RuntimeFn::StringSplitLiteralWords
+                    | RuntimeFn::StringSplitEnds
                     | RuntimeFn::StringSplitPartWords
                     | RuntimeFn::StringFromView
                     | RuntimeFn::StringToBytesView
@@ -250,7 +259,10 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
     // entries by slot, and a dict literal is sized once and filled entry by
     // entry. A callable element is called, or copied as its inline words,
     // where the list keeps it. A constructed instance is appended from its
-    // words where the list keeps instances in place.
+    // words where the list keeps instances in place. A counted loop can
+    // extend a local scalar list with one value in a single call.
+    // An int64 slice retained by an append can use compact storage.
+    // A private sorted copy can retain its key order for later reads.
     let uncovered = RuntimeFn::ALL
         .iter()
         .copied()
@@ -282,10 +294,13 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
             RuntimeFn::VecStrElementWords,
             RuntimeFn::VecPushStrLiterals,
             RuntimeFn::VecPushStrView,
+            RuntimeFn::VecPushBytesOr,
             RuntimeFn::VecExtendUtf8,
             RuntimeFn::VecPushInstance,
             RuntimeFn::VecLend,
+            RuntimeFn::VecSnapshot,
             RuntimeFn::VecPopScalar,
+            RuntimeFn::VecBounds,
             RuntimeFn::VecCheckIndex,
             RuntimeFn::VecReadPlain,
             RuntimeFn::VecPushPlain,
@@ -298,7 +313,13 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
             RuntimeFn::VecElementMapGetStrPayload,
             RuntimeFn::VecElementMapGetLent,
             RuntimeFn::VecElementMapGetStrLent,
+            RuntimeFn::VecRowViews,
+            RuntimeFn::VecInt64Grid,
+            RuntimeFn::VecFloat64Window,
+            RuntimeFn::VecFillScalar,
+            RuntimeFn::VecKeyOrder,
             RuntimeFn::VecSetIndexDiscarded,
+            RuntimeFn::VecSetStrView,
             RuntimeFn::MapEmptyTagged,
             RuntimeFn::MapGetPayload,
             RuntimeFn::MapGetStrPayload,
@@ -334,6 +355,8 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
             RuntimeFn::MapKeyInt64At,
             RuntimeFn::MapValueInt64At,
             RuntimeFn::MapContainsView,
+            RuntimeFn::MapIndexView,
+            RuntimeFn::MapTryInlineWord,
             RuntimeFn::MapIndexInt64,
             RuntimeFn::MapIndexI64,
             RuntimeFn::MapIndexU64,
@@ -346,6 +369,8 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
             RuntimeFn::MapSetIndexView,
             RuntimeFn::MapSetIndexInt64View,
             RuntimeFn::MapProbeSlotView,
+            RuntimeFn::MapProbeTextCounter,
+            RuntimeFn::MapProbeTextWord,
             RuntimeFn::SetContainsView,
             RuntimeFn::SetInsertView,
         ]

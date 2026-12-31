@@ -170,9 +170,13 @@ so a pattern from an untrusted source cannot stall the program by
 backtracking. The 10 MiB limit on the compiled form bounds its memory.
 
 `is_match` and `count` are the cheapest calls, because they build no
-values. `find_all` builds only the matched texts. `matches` and `captures`
-build a `Match` or a group list for each result. Call the cheapest method
-that answers the question.
+values. `find_all` builds only the matched texts. `captures` builds a group
+list for each result.
+
+A loop such as `for hit in pattern.matches(text):` can work directly on
+pairs of offsets when it only reads `hit.start` and `hit.end`. Keeping the
+list, passing the match to another function or reading `hit.text` builds
+a `Match` for each result.
 
 The cross-language program
 [`regex_scan`](https://github.com/johnolafenwa/Aura/tree/main/benchmarks/cross_language/regex_scan)

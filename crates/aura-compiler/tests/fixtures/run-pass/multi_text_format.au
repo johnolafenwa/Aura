@@ -1,0 +1,10 @@
+def detail(s: str, t: str, n: int64) -> str:
+    return f"🌿{s}:{t} ({n}) / {s}, {n}"
+
+
+def main():
+    names = ["東京", "ž"]
+    for s in ["", "¥", "a longer string outside an inline value"]:
+        view city = names[0]
+        print(detail(s, city, -9223372036854775808))
+        print(f"{s}x{city}-{1}+{2}")

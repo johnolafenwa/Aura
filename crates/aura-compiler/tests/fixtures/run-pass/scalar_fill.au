@@ -1,0 +1,25 @@
+def filled(n: int64, item: int64) -> list[int64]:
+    mut result: list[int64] = []
+    for _ in range(n):
+        result.append(item)
+    return result
+
+def main():
+    print(filled(-3, 1))
+    print(filled(0, 1))
+    mut values = filled(5, -7)
+    values.append(8)
+    print(values)
+    mut flags: list[bool] = []
+    for _ in range(3):
+        flags.append(true)
+    print(flags)
+    mut fractions: list[float64] = []
+    for _ in range(2):
+        fractions.append(1.25)
+    print(fractions)
+    mut varied: list[int64] = []
+    for i in range(4):
+        varied.append(i)
+    print(varied)
+    print([8 for _ in range(3)])

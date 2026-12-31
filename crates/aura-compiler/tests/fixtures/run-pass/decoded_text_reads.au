@@ -1,0 +1,37 @@
+def decode(data: list[uint8], start: int64, end: int64) -> str:
+    match own str.from_bytes(data[start:end]):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return "invalid"
+
+
+def inspect(source: str, start: int64, stop: int64) -> str:
+    mut data = source.to_bytes()
+    token = decode(data, start, stop)
+    if token.starts_with("G") and token.contains("ö") and token.ends_with("!"):
+        match own token.strip_suffix("!"):
+            case str as body:
+                print(data.len())
+                return body.to_lower()
+            case None:
+                return "missing"
+    result = token.to_upper()
+    print(data.len())
+    return result
+
+
+def snapshot(source: str) -> str:
+    requires source.byte_len() > 0
+    mut data = source.to_bytes()
+    token = decode(data, 0, data.len())
+    data[0] = 88
+    return token.to_lower()
+
+
+def main():
+    print(inspect("Göttingen!", 0, 11))
+    print(inspect("héllo", 0, 2))
+    print(inspect("héllo", 2, 2))
+    print(inspect("héllo", -3, 6))
+    print(snapshot("Before"))

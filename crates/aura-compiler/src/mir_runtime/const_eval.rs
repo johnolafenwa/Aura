@@ -355,6 +355,7 @@ fn pure_op(op: RuntimeOp, module: &str) -> bool {
             | FunctionOp::RegexFindAll
             | FunctionOp::RegexCaptures
             | FunctionOp::RegexSplit
+            | FunctionOp::RegexSplitLengths
             | FunctionOp::RegexReplace
             | FunctionOp::RegexReplaceAll,
         ) => module == "regex",

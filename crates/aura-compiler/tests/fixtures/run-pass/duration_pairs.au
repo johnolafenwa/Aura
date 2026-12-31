@@ -1,0 +1,15 @@
+def record(value: int64) -> int64:
+    ensures result == value
+    print(value)
+    return value
+
+
+def main():
+    print(Duration.seconds(record(-2)) + Duration.ms(record(750)))
+    print(Duration.minutes(record(5)) - Duration.seconds(record(-15)))
+    print(Duration.ms(1) - Duration.minutes(1))
+    print(Duration.minutes(9223372036854775807) + Duration.minutes(9223372036854775807))
+    print(Duration.minutes(-9223372036854775807 - 1) - Duration.minutes(9223372036854775807))
+    keep = Duration.seconds(13)
+    print(keep + Duration.ms(2))
+    print(keep)

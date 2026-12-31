@@ -1,0 +1,6 @@
+error[AU4009]: `requires` clause failed: `0 <= self.ticks and self.ticks < 100`
+ --> crates/aura-compiler/tests/fixtures/run-fail/guarded_caller_chain.au:5:18
+  |
+5 |         requires 0 <= self.ticks and self.ticks < 100
+  |                  ^
+  = note: Aura call chain (innermost first): Clock.read at 4:5 -> Clock.shifted at 8:5 -> display at 13:1 -> main at 18:1

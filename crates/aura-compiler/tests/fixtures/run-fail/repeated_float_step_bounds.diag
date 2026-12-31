@@ -1,0 +1,6 @@
+error[AU4003]: list index `3` is out of bounds for length `3`
+ --> crates/aura-compiler/tests/fixtures/run-fail/repeated_float_step_bounds.au:3:21
+  |
+3 |         xs[i] += by[i]
+  |                     ^
+  = note: Aura call chain (innermost first): advance at 1:1 -> run at 6:1 -> main at 14:1

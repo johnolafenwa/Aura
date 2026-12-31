@@ -1,0 +1,6 @@
+error[AU4002]: integer value `9223372036854775808` does not fit in `int64`
+ --> crates/aura-compiler/tests/fixtures/run-fail/int64_grid_overflow.au:13:17
+   |
+13 |             v = values[i - n] + values[i + n] - 2 * values[i]
+   |                 ^
+  = note: Aura call chain (innermost first): contrast at 8:1 -> main at 18:1

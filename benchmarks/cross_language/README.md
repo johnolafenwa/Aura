@@ -22,6 +22,24 @@ npm run bench:cross-language   # median wall time of each version, in ms
 python3 scripts/bench-cross-language.py --callgrind --repetitions 1 nbody sql_engine
 ```
 
+To compare both Rust profiles on the same inputs, run
+
+```sh
+python3 scripts/bench-cross-language.py --compare-rust --repetitions 9 --raw-json timings.json
+```
+
+This mode runs Aura, Rust with overflow checks and release Rust. It checks
+the small input first, rotates the order each round and compares every
+output. A multiple of three rounds gives each build the same number of
+turns in each position. The ratio divides Aura's median wall time by
+Rust's for the same program. A value below 1 counts as a win.
+
+The report uses schema 2. It records the first round's order, every sample,
+the median of the program ratios and the largest ratio for each Rust
+profile. A failed program prevents an aggregate result. The server programs
+include scheduling costs. Their results describe the runtimes and workload
+in these programs.
+
 The [operation probes](../operation_probes/README.md) measure single
 operations, such as a class field read or a `range` loop step, in Aura and
 Rust, for work aimed at one cost.

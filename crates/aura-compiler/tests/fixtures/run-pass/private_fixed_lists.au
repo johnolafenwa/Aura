@@ -1,0 +1,41 @@
+def update(seed: int64, pos: int64) -> int64:
+    requires seed >= -100 and seed <= 100
+    requires pos >= -4 and pos < 4
+    ensures -300 <= result and result <= 330
+    mut values: list[int64] = [seed, -1, seed + 1, 8]
+    for turn in range(3):
+        invariant values.len() == 4
+        invariant -100 <= values[pos] and values[pos] <= 101 + turn * 2
+        invariant -100 <= values[0] and values[0] <= 101 + turn * 2
+        invariant -100 <= values[-1] and values[-1] <= 101 + turn * 2
+        next = values[pos] + turn
+        values[pos] = next
+    return values[0] + values[-1] + values[pos] + values.len()
+
+
+def repeat(count: int64) -> int64:
+    requires count >= 0 and count <= 1000
+    ensures 0 <= result and result <= count * 2000
+    mut total = 0
+    for i in range(count):
+        invariant 0 <= total and total <= i * 2000
+        mut row = [i, i + 1]
+        next = row[0] + row[1]
+        row[0] = next
+        total += row[0]
+    return total
+
+
+def main() -> int32:
+    print(update(2, -4))
+    print(update(2, -1))
+    print(update(17, 1))
+    print(repeat(41))
+    with TaskGroup() as group:
+        task = group.start(update, 11, -2)
+        match task.result():
+            case TaskResult.Ready(value):
+                print(value)
+            case _:
+                print("failed")
+    return 0

@@ -1,0 +1,23 @@
+enum Entry:
+    Line(items: list[int64])
+    Empty
+
+
+class Table:
+    rows: list[list[int64]]
+
+    def add(mut self, entry: own Entry):
+        match own entry:
+            case Entry.Line(items):
+                self.rows.append(items)
+            case Entry.Empty:
+                pass
+
+
+def main() -> int32:
+    mut table = Table(rows=[])
+    for i in range(7):
+        table.add(Entry.Line(items=[i, i + 1]))
+    table.add(Entry.Empty())
+    print(table.rows)
+    return 0

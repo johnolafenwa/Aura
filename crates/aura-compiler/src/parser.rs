@@ -223,6 +223,7 @@ pub(crate) fn rewrite_quantifiers(expr: &mut Expr) {
         kind: ExprKind::Comprehension {
             output: ComprehensionOutput::List(Box::new(condition.value.clone())),
             clauses: vec![crate::ast::ComprehensionClause {
+                direct_reduction: false,
                 target,
                 iterable: (**container).clone(),
                 filters: Vec::new(),
@@ -5455,6 +5456,7 @@ impl Parser {
             }
 
             clauses.push(ComprehensionClause {
+                direct_reduction: false,
                 target,
                 iterable,
                 filters,

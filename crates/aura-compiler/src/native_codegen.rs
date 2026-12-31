@@ -171,8 +171,13 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
     })?;
     frozen::omit_initializers(&mut module);
     peeled_loops::peel_short_loops(&mut module);
+    index_choices::forward(&mut module);
+    caller_chains::delay_integer_captures(&mut module);
     Ok(module)
 }
+
+#[path = "native_codegen_index_choices.rs"]
+mod index_choices;
 
 #[path = "native_codegen_peeled_loops.rs"]
 mod peeled_loops;
@@ -866,6 +871,7 @@ struct NativeCodegen<'a> {
     /// The `mut` call slots of each function that it never changes, which
     /// a call hands no write-through sink (see `quiet_sinks`).
     quiet_sinks: HashMap<String, HashSet<usize>>,
+    join_plan: joins::Plan<'a>,
     /// Scalar bodies whose only failure is an explicit check. Their
     /// recovered entry returns the scalar and an optional error.
     recovery_functions: HashMap<String, FuncHandle>,
@@ -875,7 +881,8 @@ struct NativeCodegen<'a> {
     result_slot_plan: result_slots::ResultSlotPlan,
     /// The view twin of each function that has one, and its body without
     /// sinks when the function has such a body (see `str_slots`).
-    view_twins: HashMap<String, (FuncHandle, Option<FuncHandle>)>,
+    view_twins: HashMap<String, str_slots::ViewTwin<FuncHandle>>,
+    byte_decoders: decoded::Decoders,
     function_thunks: HashMap<String, FuncHandle>,
     function_default_binders: HashMap<String, FuncHandle>,
     callable_shapes: HashMap<CallableShapeKey, CallableShape>,
@@ -1255,7 +1262,7 @@ impl<'a> NativeCodegen<'a> {
             .iter()
             .filter(|function| {
                 !takes_mutable(function)
-                    && leaf_body_calling(function, &classes, Some(&total_leaves))
+                    && leaf_body_calling(function, &classes, Some(&total_leaves), false)
             })
             .map(|function| function.name.clone())
             .collect::<HashSet<_>>();
@@ -1332,7 +1339,7 @@ impl<'a> NativeCodegen<'a> {
                     "failed to declare the chain body of `{}`: {}",
                     function.name
                 );
-                if small_leaf(function) {
+                if small_leaf(function) || inline_contract_leaf(function, &classes) {
                     object.mark_inline(chain_id);
                 }
                 chain_twins.insert(function.name.clone(), chain_id);
@@ -1362,9 +1369,10 @@ impl<'a> NativeCodegen<'a> {
                 if small_leaf(function) || small_loop(function) {
                     object.mark_inline(sinkless_id);
                 }
-            } else if small_leaf(function)
+            } else if (small_leaf(function)
                 && (frameless_leaf(function, &classes)
-                    || frameless_caller(function, &classes, &total_leaves))
+                    || frameless_caller(function, &classes, &total_leaves)))
+                || inline_contract_leaf(function, &classes)
             {
                 object.mark_inline(func_id);
             }
@@ -1409,7 +1417,34 @@ impl<'a> NativeCodegen<'a> {
                 {
                     object.mark_inline(sinkless.unwrap_or(framed));
                 }
-                view_twins.insert(function.name.clone(), (framed, sinkless));
+                let result = if result_twins.contains_key(&function.name) {
+                    let signature = str_slots::view_twin_signature(
+                        result_twin_signature(function, &classes)?,
+                        params.len(),
+                    );
+                    Some(
+                        object
+                            .declare_function(
+                                &format!("aura_view_result_{mangled}"),
+                                Linkage::Local,
+                                &signature,
+                            )
+                            .map_err(|error| {
+                                format!("failed to declare view result function: {error}")
+                            })?,
+                    )
+                } else {
+                    None
+                };
+                view_twins.insert(
+                    function.name.clone(),
+                    str_slots::ViewTwin {
+                        framed,
+                        sinkless,
+                        result,
+                        params: params.clone(),
+                    },
+                );
             }
             let thunk_signature = thunk_signature();
             if freestanding.is_none() {
@@ -1496,6 +1531,11 @@ impl<'a> NativeCodegen<'a> {
             module,
             callable_shapes.keys().map(|key| key.function.as_str()),
         );
+        if safepoints_enabled {
+            program_shapes.regex_replacements.clear();
+            program_shapes.replacement_helpers.clear();
+            program_shapes.map_selections.clear();
+        }
         let shape_keepers = element_loans::receiver_shape_keepers(module, &method_receivers);
         program_shapes.set_field_only_methods(
             module
@@ -1530,6 +1570,17 @@ impl<'a> NativeCodegen<'a> {
             );
             callback_thunks.push((key, (entry_id, body_id)));
         }
+        // A decoder on a call cycle can have an entry safepoint even
+        // when only its error path recurses. Do not skip that check.
+        let mut byte_decoders = decoded::decoders(module);
+        for function in &module.functions {
+            if byte_decoders.contains_key(&function.name)
+                && recursive_functions.contains(&function.name)
+                && !decoded::cannot_reenter(function)
+            {
+                byte_decoders.remove(&function.name);
+            }
+        }
         Ok(Self {
             module,
             freestanding,
@@ -1558,10 +1609,12 @@ impl<'a> NativeCodegen<'a> {
             functions,
             sinkless_functions,
             quiet_sinks: quiet_sinks::quiet_sink_slots(module),
+            join_plan: joins::plan(module),
             recovery_functions,
             result_twins,
             result_slot_plan,
             view_twins,
+            byte_decoders,
             function_thunks,
             function_default_binders,
             callable_shapes,
@@ -1866,10 +1919,22 @@ impl<'a> NativeCodegen<'a> {
                 |codegen, builder| codegen.emit_function(builder, function, id, false, None),
             )?;
         }
-        if let Some((framed, sinkless)) = self.view_twins.get(&function.name).copied() {
-            let count = self.result_slot_plan.views[&function.name].len();
+        if let Some(twin) = self.view_twins.get(&function.name).cloned() {
+            let count = twin.params.len();
+            if let Some(id) = twin.result {
+                let signature = str_slots::view_twin_signature(
+                    result_twin_signature(function, &self.classes)?,
+                    count,
+                );
+                self.define_body(
+                    id,
+                    &signature,
+                    &format!("the view result body of `{}`", function.name),
+                    |codegen, builder| codegen.emit_function(builder, function, id, false, None),
+                )?;
+            }
             let signature = str_slots::view_twin_signature(signature.clone(), count);
-            for (id, without_sinks) in [(Some(framed), false), (sinkless, true)] {
+            for (id, without_sinks) in [(Some(twin.framed), false), (twin.sinkless, true)] {
                 let Some(id) = id else { continue };
                 self.define_body(
                     id,
@@ -2225,10 +2290,9 @@ impl<'a> NativeCodegen<'a> {
             }
             entry_index = end;
         }
-        let view_body = self
-            .view_twins
-            .get(&function.name)
-            .is_some_and(|(framed, sinkless)| *framed == func_id || *sinkless == Some(func_id));
+        let view_body = self.view_twins.get(&function.name).is_some_and(|twin| {
+            twin.framed == func_id || twin.sinkless == Some(func_id) || twin.result == Some(func_id)
+        });
         let str_slots = match self.result_slot_plan.views.get(&function.name) {
             Some(params) if view_body => str_slots::bind_view_params(
                 builder,
@@ -2477,6 +2541,7 @@ impl<'a> NativeCodegen<'a> {
             runtime_refs[RuntimeFn::ReleaseValue],
             runtime_refs[RuntimeFn::ReleaseLastOwnedValue],
             runtime_refs[RuntimeFn::ReleaseLastOwnedVariant],
+            runtime_refs[RuntimeFn::MapTryInlineWord],
         ]);
         let mut free_callees = function
             .blocks
@@ -2589,17 +2654,22 @@ impl<'a> NativeCodegen<'a> {
         let mut view_twin_refs = HashMap::new();
         let mut twins = self.view_twins.iter().collect::<Vec<_>>();
         twins.sort_by(|left, right| left.0.cmp(right.0));
-        for (name, (framed, sinkless)) in twins {
+        for (name, bodies) in twins {
             let twin = str_slots::ViewTwin {
-                framed: builder.import_function(*framed),
-                sinkless: sinkless.map(|sinkless| builder.import_function(sinkless)),
-                params: self.result_slot_plan.views[name].clone(),
+                framed: builder.import_function(bodies.framed),
+                sinkless: bodies.sinkless.map(|id| builder.import_function(id)),
+                result: bodies.result.map(|id| builder.import_function(id)),
+                params: bodies.params.clone(),
             };
             view_twin_refs.insert(name.clone(), twin);
         }
-        let result_twin_body = (self.result_twins.get(&function.name) == Some(&func_id))
-            .then(|| result_slots::slot_parts(&function.return_type, &self.classes))
-            .flatten();
+        let result_twin_body = (self.result_twins.get(&function.name) == Some(&func_id)
+            || self
+                .view_twins
+                .get(&function.name)
+                .is_some_and(|twin| twin.result == Some(func_id)))
+        .then(|| result_slots::slot_parts(&function.return_type, &self.classes))
+        .flatten();
         let mut sinkless_refs = HashMap::new();
         let mut sinkless_functions = self.sinkless_functions.iter().collect::<Vec<_>>();
         sinkless_functions.sort_by(|left, right| left.0.cmp(right.0));
@@ -2807,10 +2877,66 @@ impl<'a> NativeCodegen<'a> {
                 &self.result_slot_plan.views,
             ),
         };
+        let word_copies = if self.debug_info
+            || self.freestanding.is_some()
+            || self.module.ownership != crate::mir::MirOwnership::Explicit
+            || !self.module.borrowing.contains(&function.name)
+        {
+            HashMap::new()
+        } else {
+            str_slots::word_copies(function, |name| explicit_locals.tracked.contains(name))
+        };
+        let (decoded_locals, decoded_temporaries) = if !self.debug_info
+            && self.freestanding.is_none()
+            && self.module.ownership == crate::mir::MirOwnership::Explicit
+        {
+            let locals = decoded::locals(self.module, function, &self.byte_decoders, |name| {
+                explicit_locals.tracked.contains(name)
+            });
+            // Named views require a fresh, private source and exclude
+            // all aliases. Immediate appends accept a wider set of lists.
+            let mut temps = if self.safepoints_enabled {
+                HashMap::new()
+            } else {
+                decoded::appends(function, &self.byte_decoders)
+            };
+            temps.extend(
+                locals
+                    .values()
+                    .map(|temp| (temp.clone(), decoded::Consumer::View)),
+            );
+            (locals, temps)
+        } else {
+            (HashMap::new(), HashMap::new())
+        };
+        let mut stored_copies = str_slots::stored_copies(function);
+        stored_copies.extend(
+            word_copies
+                .values()
+                .map(|copy| (copy.temp.clone(), copy.loan.clone())),
+        );
+        let integer_formats = if self.debug_info
+            || self.freestanding.is_some()
+            || self.module.ownership != crate::mir::MirOwnership::Explicit
+        {
+            HashMap::new()
+        } else {
+            str_slots::integer_formats(
+                function,
+                &self.result_slot_plan.decimal_helpers,
+                |place| explicit_locals.tracked.contains(place),
+                &self.result_slot_plan.views,
+            )
+        };
         let mut str_slots = str_slots;
-        str_slots.extend(str_slots::declare_element_slots(
+        str_slots.extend(str_slots::declare_local_slots(
             builder,
-            &str_elements,
+            str_elements
+                .lists
+                .keys()
+                .chain(integer_formats.values().map(|format| &format.local))
+                .chain(word_copies.keys())
+                .chain(decoded_locals.keys()),
             &mut variable_index,
         ));
         let (native_loan_uses, element_lend_temps) = element_loans::native_element_loans(
@@ -2829,7 +2955,7 @@ impl<'a> NativeCodegen<'a> {
                 _ => false,
             },
         );
-        let field_lend_temps = classes::field_lend_temps(function, |instruction| {
+        let mut field_lend_temps = classes::field_lend_temps(function, |instruction| {
             let Instruction::Assign {
                 value:
                     Rvalue::Call {
@@ -2853,6 +2979,12 @@ impl<'a> NativeCodegen<'a> {
                 _ => false,
             }
         });
+        classes::include_empty_variant_releases(
+            function,
+            &variable_types,
+            &self.enums,
+            &mut field_lend_temps,
+        );
         // A local of a Copy type the MIR never releases holds a box all the
         // same, which `release_boxed_copy_roots` releases by its flag.
         let owns_its_word = |place: &str| {
@@ -3286,6 +3418,24 @@ impl<'a> NativeCodegen<'a> {
                     && !lookup_slots.contains(list)
                     && !lent_places.contains(list)
             });
+        let (fills, steps, grid, modular_folds, series) =
+            if !self.safepoints_enabled && !self.debug_info && self.freestanding.is_none() {
+                (
+                    fills::plans(function),
+                    float_steps::plans(self.module, function),
+                    grids::plan(function),
+                    modular::plans(function),
+                    series::plans(self.module, function),
+                )
+            } else {
+                (
+                    HashMap::new(),
+                    HashMap::new(),
+                    None,
+                    HashMap::new(),
+                    HashMap::new(),
+                )
+            };
         let dev = self.dev;
         let list_snapshots = list_snapshots::list_snapshot_regions(
             function,
@@ -3304,6 +3454,15 @@ impl<'a> NativeCodegen<'a> {
         )
         .into_iter()
         .filter_map(|region| {
+            // The zero-trip edge of a nested range can belong to an outer
+            // loop that bypasses the original append. Filling at entry
+            // writes the list even on that edge. Reload its view there.
+            if fills.iter().any(|(label, fill)| {
+                (region.list == fill.list || region.temps.contains(fill.list))
+                    && region.blocks.contains(*label)
+            }) {
+                return None;
+            }
             // An Array's loop reads its layout once when every element
             // access in it names the same number of coordinates.
             let array = match array_view_code(variable_types.get(&region.list)) {
@@ -3377,6 +3536,7 @@ impl<'a> NativeCodegen<'a> {
                 .as_ref()
                 .and_then(|proof| list_snapshots::few_passes(function, &region, proof));
             Some(list_snapshots::ListSnapshot {
+                row_table: None,
                 unroll,
                 array,
                 range,
@@ -3400,6 +3560,38 @@ impl<'a> NativeCodegen<'a> {
         .collect::<Vec<_>>();
         // The loops that read the view of a list in a field once.
         let mut list_snapshots = list_snapshots;
+        let row_views =
+            if !self.safepoints_enabled && !self.debug_info && self.freestanding.is_none() {
+                rows::plan(
+                    function,
+                    &mut list_snapshots,
+                    &lent_element_reads,
+                    |name| {
+                        let DirectType::Opaque(Type::Named(outer, args)) =
+                            variable_types.get(name)?
+                        else {
+                            return None;
+                        };
+                        let [Type::Named(inner, row)] = args.as_slice() else {
+                            return None;
+                        };
+                        if outer != "list" || inner != "list" || row.len() != 1 {
+                            return None;
+                        }
+                        ScalarElement::of(&row[0])
+                    },
+                    || {
+                        let var = Var(variable_index as u32);
+                        variable_index += 1;
+                        builder.declare_var(var, types::I64);
+                        let zero = builder.iconst(types::I64, 0);
+                        builder.def_var(var, zero);
+                        var
+                    },
+                )
+            } else {
+                rows::Views::default()
+            };
         let field_type = |place: &str| {
             let (root, field) = place.split_once('.')?;
             let Some(DirectType::Opaque(Type::Named(class, args))) = variable_types.get(root)
@@ -3464,6 +3656,7 @@ impl<'a> NativeCodegen<'a> {
                 .copied();
             let scalar = list_snapshots::region_scalar_element(function, &region);
             list_snapshots.push(list_snapshots::ListSnapshot {
+                row_table: None,
                 unroll: None,
                 array: None,
                 range: None,
@@ -3484,9 +3677,22 @@ impl<'a> NativeCodegen<'a> {
                 field_box: Some(field_box),
             });
         }
-        let formatted_reads = match self.freestanding {
+        let immediate_str_reads = match self.freestanding {
             Some(_) => HashSet::new(),
-            None => str_slots::formatted_reads(function),
+            None => str_slots::immediate_str_reads(function),
+        };
+        // A formatted integer lives in a dedicated stack buffer. It
+        // can also supply the bytes of an intermediate interpolation.
+        let spliced_plan = if integer_formats.is_empty() {
+            str_slots::spliced_formats(
+                function,
+                &immediate_str_reads,
+                &self.result_slot_plan.integer_methods,
+            )
+        } else {
+            let mut parts = immediate_str_reads.clone();
+            parts.extend(integer_formats.values().map(|f| f.local.clone()));
+            str_slots::spliced_formats(function, &parts, &self.result_slot_plan.integer_methods)
         };
         // The list a loop drops, kept for the empty list it makes next.
         // A freestanding program's lists have no such boxes.
@@ -3534,6 +3740,7 @@ impl<'a> NativeCodegen<'a> {
             (plan, variable)
         });
         let mut compiler = FunctionCompiler {
+            debugged,
             dev: self.dev,
             call_line: None,
             raw_cells: HashMap::new(),
@@ -3564,6 +3771,7 @@ impl<'a> NativeCodegen<'a> {
             view_twin_refs,
             str_slots,
             str_element_lists: str_elements.lists,
+            integer_formats,
             str_literal_lists: match self.freestanding {
                 Some(_) => HashSet::new(),
                 None => str_slots::str_literal_lists(function),
@@ -3572,12 +3780,17 @@ impl<'a> NativeCodegen<'a> {
                 Some(_) => HashMap::new(),
                 None => str_slots::clone_moves(function),
             },
-            appended_copies: str_slots::appended_copies(function),
+            stored_copies,
+            counter_key_chains: HashMap::new(),
+            word_copies,
+            decoded_temporaries,
+            pending_decoded_append: None,
+            decoded_locals,
             extended_bytes: str_slots::extended_bytes(function),
             indexed_bytes: str_slots::indexed_bytes(function),
             deferred_byte_texts: HashMap::new(),
-            spliced_plan: str_slots::spliced_formats(function, &formatted_reads),
-            formatted_reads,
+            spliced_plan,
+            immediate_str_reads,
             spliced_formats: HashMap::new(),
             deferred_reads: HashSet::new(),
             deferred_str_copies: HashMap::new(),
@@ -3659,7 +3872,8 @@ impl<'a> NativeCodegen<'a> {
             lookup_word_found: None,
             emptied_store_root: None,
             str_append_root: None,
-            owned_replace_receiver: None,
+            appended_slice: false,
+            owned_string_receiver: None,
             owned_clone_receiver: None,
             str_view_wanted: false,
             str_view_found: None,
@@ -3730,6 +3944,7 @@ impl<'a> NativeCodegen<'a> {
             reusable_array_temporaries: reusable_array_temporaries(function),
             array_binary_reuse: 0,
             nonnegative_locals: nonnegative::nonnegative_locals(function),
+            remainder: None,
             nonnegative_dividend: false,
             nonnegative_divisor: false,
             shaped_boxes: HashSet::new(),
@@ -3741,7 +3956,26 @@ impl<'a> NativeCodegen<'a> {
             class_check_snapshot: None,
             layout_checks: Vec::new(),
             list_snapshots,
+            row_views,
             spare_lists,
+            scalar_stacks: HashMap::new(),
+            private_lists: HashMap::new(),
+            private_rows: private_rows::Rows::default(),
+            recursive_leaves: None,
+            private_joins: HashMap::new(),
+            has_map_joins: false,
+            sorted_walks: HashMap::new(),
+            split_pairs: HashMap::new(),
+            byte_searches: if self.freestanding.is_none()
+                && !self.debug_info
+                && cfg!(target_endian = "little")
+            {
+                byte_search::plans(function)
+            } else {
+                HashMap::new()
+            },
+            modular_folds,
+            series,
             snapshot_vals: HashMap::new(),
             entry_bounds: HashMap::new(),
             current_snapshot_label: String::new(),
@@ -3774,6 +4008,31 @@ impl<'a> NativeCodegen<'a> {
             runtime: runtime_refs,
         };
 
+        if !self.safepoints_enabled
+            && !self.debug_info
+            && self.freestanding.is_none()
+            && self.module.ownership == crate::mir::MirOwnership::Explicit
+        {
+            compiler.plan_stacks(function, &fills);
+            compiler.plan_private_rows(function)?;
+            if on_cycle && defers_frame {
+                compiler.plan_recursive_leaves(function)?;
+            }
+        }
+        if !self.debug_info
+            && self.freestanding.is_none()
+            && self.module.ownership == crate::mir::MirOwnership::Explicit
+        {
+            // Local frame slots cannot cross tasks. No loop, safepoint
+            // or value shared with another task is changed.
+            compiler.plan_private_lists(function);
+            compiler.plan_joins(function, &self.join_plan);
+            if !self.safepoints_enabled {
+                compiler.plan_map_joins(function);
+            }
+            compiler.plan_sorted_walks(function);
+            compiler.plan_split_pairs(function);
+        }
         compiler.retain_str_element_slots(|compiler, local, list| {
             compiler.result_slots.contains_key(local)
                 || compiler.lent_places.contains(local)
@@ -3796,6 +4055,7 @@ impl<'a> NativeCodegen<'a> {
         {
             compiler.plan_split_parts(function);
             compiler.plan_split_loops(function);
+            compiler.plan_consuming_calls(function);
         }
         let return_ty = ensure_direct_type(
             &function.return_type,
@@ -3830,7 +4090,14 @@ impl<'a> NativeCodegen<'a> {
             compiler.blocks.insert(function.entry.clone(), body);
         }
         compiler.prepare_union_read_buffers(function);
-        compiler.compile_reachable_blocks(function, &return_ty)?;
+        if without_sinks
+            && !self.safepoints_enabled
+            && !self.debug_info
+            && self.freestanding.is_none()
+        {
+            compiler.emit_json_walk(function)?;
+        }
+        compiler.compile_reachable_blocks(function, &return_ty, fills, steps, grid)?;
         // A function on a call cycle pushes its record where a way first
         // calls out, warm or not.
         // A function on a call cycle defers its record past the calls of
@@ -4342,7 +4609,12 @@ impl<'a> NativeCodegen<'a> {
         builder.switch_to_block(entry_block);
         builder.seal_block(entry_block);
         self.emit_runtime_setup(builder)?;
-        let run_root = builder.import_function(self.runtime[RuntimeFn::RunRoot]);
+        let root = if self.safepoints_enabled {
+            RuntimeFn::RunRoot
+        } else {
+            RuntimeFn::RunSerialRoot
+        };
+        let run_root = builder.import_function(self.runtime[root]);
         let entry_thunk_ref = builder.import_function(entry_thunk_id);
         let thunk_ptr = builder.func_addr(types::I64, entry_thunk_ref);
         let result = builder.call(run_root, &[thunk_ptr]);
@@ -4624,6 +4896,7 @@ fn function_op_arg_layout(op: FunctionOp, index: usize) -> FunctionOpArgLayout {
         | FunctionOp::RegexFindAll
         | FunctionOp::RegexCaptures
         | FunctionOp::RegexSplit
+        | FunctionOp::RegexSplitLengths
         | FunctionOp::RegexReplace
         | FunctionOp::RegexReplaceAll
             if index == 0 =>
@@ -4858,6 +5131,57 @@ fn direct_terminator_successors(terminator: &Terminator) -> Vec<&str> {
             Vec::new()
         }
     }
+}
+
+/// A private source can back a read-only view when every path leaves
+/// the source alone until it releases the view, moves it into another
+/// list or exits the function.
+/// The caller separately excludes aliases and uses by terminators.
+fn source_stable_until_release(
+    f: &MirFunction,
+    block: usize,
+    start: usize,
+    source: &str,
+    local: &str,
+) -> bool {
+    let mut pending = vec![(block, start)];
+    let mut seen = HashSet::new();
+    while let Some((index, begin)) = pending.pop() {
+        if !seen.insert((index, begin)) {
+            continue;
+        }
+        let block = &f.blocks[index];
+        let mut released = false;
+        for inst in &block.instructions[begin..] {
+            if matches!(inst, Instruction::Release {place} if place == local) {
+                released = true;
+                break;
+            }
+            if split_parts::named_places(inst)
+                .iter()
+                .any(|p| list_snapshots::root(p) == source)
+            {
+                return false;
+            }
+            // A list append copies the bytes before the owner is
+            // released. Check the destination first: appending to
+            // the source itself can invalidate a view as it grows.
+            if str_slots::appended_local(inst) == Some(local) {
+                released = true;
+                break;
+            }
+        }
+        if released {
+            continue;
+        }
+        for next in direct_terminator_successors(&block.terminator) {
+            let Some(to) = f.blocks.iter().position(|b| b.label == next) else {
+                return false;
+            };
+            pending.push((to, 0));
+        }
+    }
+    true
 }
 
 fn reachable_direct_block_labels(
@@ -5150,6 +5474,7 @@ fn direct_reverse_postorder(
 mod class_drop;
 
 struct FunctionCompiler<'a> {
+    debugged: bool,
     /// See [`NativeCodegen::dev`].
     dev: bool,
     /// The source line the instruction being compiled passes to a runtime
@@ -5200,6 +5525,7 @@ struct FunctionCompiler<'a> {
     str_slots: HashMap<String, str_slots::StrSlot>,
     /// Each `str` local that holds a list element as words, with the list.
     str_element_lists: HashMap<String, String>,
+    integer_formats: HashMap<String, str_slots::IntegerFormat>,
     /// The locals that hold the frozen copy of a literal of `str` literals
     /// (see `str_slots::str_literal_lists`).
     str_literal_lists: HashSet<String>,
@@ -5207,9 +5533,17 @@ struct FunctionCompiler<'a> {
     /// each with the local and the scrutinee it is a payload of (see
     /// `str_slots::clone_moves`).
     clone_moves: HashMap<String, str_slots::CloneMove>,
-    /// The temporaries that hold a copy of a `str` only for the next
-    /// operation to append it to a list.
-    appended_copies: HashMap<String, String>,
+    /// String copies used only for a list write or a dictionary key store.
+    stored_copies: HashMap<String, String>,
+    /// Potential moves of a concatenation into a counter, by temporary.
+    counter_key_chains: HashMap<String, (String, usize)>,
+    /// Local word slots for clones of elements in read-only list parameters.
+    word_copies: HashMap<String, str_slots::WordCopy>,
+    /// Decoder results lent to the next append or the named string slot.
+    decoded_temporaries: HashMap<String, decoded::Consumer>,
+    /// Unlike a string slot, these bytes may be invalid UTF-8.
+    pending_decoded_append: Option<decoded::PendingAppend>,
+    decoded_locals: HashMap<String, String>,
     /// The temporaries that hold the bytes of a `str` only to extend a
     /// list with them (see [`str_slots::extended_bytes`]).
     extended_bytes: HashSet<String>,
@@ -5221,9 +5555,8 @@ struct FunctionCompiler<'a> {
     indexed_bytes: HashSet<String>,
     /// The words of each such `str` between the copy and the read.
     deferred_byte_texts: HashMap<String, str_slots::ViewArgument>,
-    /// The loan reads that fill a `str` only for the next operation to
-    /// push it into an f-string (see `str_slots::formatted_reads`).
-    formatted_reads: HashSet<String>,
+    /// Loan reads used only for interpolation or an equality comparison.
+    immediate_str_reads: HashSet<String>,
     /// Those of them this body read as words, and the f-strings it kept as
     /// parts, whose release frees nothing.
     deferred_reads: HashSet<String>,
@@ -5288,10 +5621,29 @@ struct FunctionCompiler<'a> {
     confined_instances: HashSet<String>,
     /// The loops that read a list's view once (see `list_snapshots`).
     list_snapshots: Vec<list_snapshots::ListSnapshot>,
+    row_views: rows::Views,
     /// The lists whose release keeps the box for the next empty list of
     /// their type, and the variable that holds the kept box or 0 (see
     /// `native_codegen_spare_lists`).
     spare_lists: Option<(spare_lists::SpareListPlan, Var)>,
+    /// Confined int64 stacks whose only mutations are push and pop.
+    scalar_stacks: HashMap<String, stacks::Stack>,
+    private_lists: HashMap<String, private_lists::Fixed>,
+    /// Locals observed only by appends and one final literal join.
+    private_joins: HashMap<String, joins::Join>,
+    has_map_joins: bool,
+    /// A private permutation with exactly the lifetime of the sorted
+    /// portion of a record copy's use.
+    sorted_walks: HashMap<String, Var>,
+    private_rows: private_rows::Rows,
+    recursive_leaves: Option<recursive_leaves::Plan>,
+    /// Locally destructured optional pairs produced by split_once.
+    split_pairs: HashMap<String, split_pairs::Pair>,
+    /// Loop headers that can advance over a run of nonmatching bytes.
+    byte_searches: HashMap<String, byte_search::Search>,
+    /// Entry blocks for grouped reductions over integers.
+    modular_folds: HashMap<String, modular::Fold>,
+    series: HashMap<String, series::Series>,
     /// The list boxes the block being compiled reads views of from its
     /// loops' variables, with the index of each one's snapshot.
     snapshot_vals: HashMap<Val, usize>,
@@ -5444,9 +5796,11 @@ struct FunctionCompiler<'a> {
     /// The `str` root that the current instruction appends to, as
     /// [`str_append_root`] finds it.
     str_append_root: Option<String>,
-    /// The `str` temporary whose box the current instruction's literal
-    /// `replace` takes over, as [`owned_replace_receiver`] finds it.
-    owned_replace_receiver: Option<String>,
+    /// The next instruction moves the current slice into a collection.
+    appended_slice: bool,
+    /// The string whose box the current instruction can take over.
+    /// See [`owned_string_receiver`].
+    owned_string_receiver: Option<String>,
     /// The `str` temporary whose box the `clone` being compiled takes
     /// over, as [`owned_clone_receiver`] finds it.
     owned_clone_receiver: Option<String>,
@@ -5530,7 +5884,9 @@ struct FunctionCompiler<'a> {
     /// The result temporary of a `try` write (see
     /// `Self::opens_with_try_write`) and the word its helper returned.
     pending_try_write: Option<(String, Val)>,
-    fused_entry_slots: HashMap<String, Var>,
+    /// The address found by a fused probe and whether it points at a
+    /// raw int64 instead of a runtime Value. Zero and one are sentinels.
+    fused_entry_slots: HashMap<String, (Var, bool)>,
     /// The entry loans whose key a view twin holds as words, with the key
     /// and the loan's selector variable, until a walk needs the key's box.
     deferred_entry_keys: HashMap<String, (String, Var)>,
@@ -5640,6 +5996,8 @@ struct FunctionCompiler<'a> {
     /// The locals that never hold a negative value (see
     /// `nonnegative::nonnegative_locals`).
     nonnegative_locals: HashSet<String>,
+    /// Last constant remainder computed in this block.
+    remainder: Option<modular::Remainder>,
     /// Whether the dividend of the floor division or remainder being
     /// compiled is such a local.
     nonnegative_dividend: bool,
@@ -6170,6 +6528,7 @@ impl<'a> FunctionCompiler<'a> {
         value: &Rvalue,
     ) -> std::result::Result<(), String> {
         let target_ty = self.type_of_place(target)?;
+        self.begin_row_read(target);
         self.lend_element = true;
         self.lend_json_view = self.json_views.contains(target);
         let element_block = self.instance_element_blocks.get(target).copied();
@@ -6187,6 +6546,9 @@ impl<'a> FunctionCompiler<'a> {
         }
         let flag = self.lent_element_flag.take();
         let compiled = compiled?;
+        if self.row_views.lending.is_some() {
+            self.finish_row_read(target, compiled.values[0], address);
+        }
         let flag_var = self.lent_elements[target];
         if self.lent_payloads.contains(target)
             && !self.json_views.contains(target)
@@ -6562,6 +6924,9 @@ impl<'a> FunctionCompiler<'a> {
         &mut self,
         function: &MirFunction,
         return_ty: &DirectType,
+        mut fills: HashMap<&str, fills::Fill<'_>>,
+        mut steps: HashMap<&str, float_steps::Steps<'_>>,
+        mut grid: Option<grids::Grid<'_>>,
     ) -> std::result::Result<(), String> {
         let reachable = self.blocks.keys().cloned().collect::<HashSet<_>>();
         let order = direct_reverse_postorder(function, &reachable)?;
@@ -6590,6 +6955,7 @@ impl<'a> FunctionCompiler<'a> {
         self.enter_method_snapshot(function)?;
 
         let mut checked_at_exit = HashMap::new();
+        let references = durations::References::new(function);
         for label in order {
             let block = block_by_label.get(label.as_str()).ok_or_else(|| {
                 format!(
@@ -6623,7 +6989,20 @@ impl<'a> FunctionCompiler<'a> {
                 _ => None,
             };
             let first_block = self.builder.block_count();
-            self.compile_block(block, return_ty)?;
+            let fill = fills.remove(label.as_str());
+            let at_entry = if label == function.entry {
+                grid.take()
+            } else {
+                None
+            };
+            self.compile_block(
+                &references,
+                block,
+                return_ty,
+                fill,
+                steps.remove(label.as_str()),
+                at_entry,
+            )?;
             if let (Some(checked), Terminator::Goto(_) | Terminator::Match { .. }) =
                 (self.checked_variant.take(), &block.terminator)
             {
@@ -6690,8 +7069,12 @@ impl<'a> FunctionCompiler<'a> {
 
     fn compile_block(
         &mut self,
+        references: &durations::References<'_>,
         block: &BasicBlock,
         return_ty: &DirectType,
+        fill: Option<fills::Fill<'_>>,
+        steps: Option<float_steps::Steps<'_>>,
+        grid: Option<grids::Grid<'_>>,
     ) -> std::result::Result<(), String> {
         let block_id = *self.blocks.get(&block.label).ok_or_else(|| {
             format!(
@@ -6707,7 +7090,17 @@ impl<'a> FunctionCompiler<'a> {
             "layout temporaries outlived the block before `{}`",
             block.label
         );
+        // Formatting a failed contract may call the runtime before
+        // the trap. Mark the whole failure edge cold before its first
+        // call splits the block to push the diagnostic frame.
+        if matches!(block.terminator, Terminator::AssertFail { .. }) {
+            self.builder.set_cold_block(block_id);
+        }
+        self.remainder = None;
         self.enter_snapshot_block(&block.label);
+        if let Some(search) = self.byte_searches.remove(&block.label) {
+            self.emit_byte_search(search)?;
+        }
         if let (
             Some(id),
             Terminator::AssertFail {
@@ -6756,6 +7149,13 @@ impl<'a> FunctionCompiler<'a> {
             words.push(error);
             self.builder.return_(&words);
             return Ok(());
+        }
+
+        // A chain body has not touched the caller's frame stack. Enter
+        // all its records before even fetching a failed contract's text.
+        // Recovered scalar entries returned above with their own error.
+        if matches!(block.terminator, Terminator::AssertFail { .. }) {
+            self.push_frameless_frame();
         }
 
         let mut skipped = 0;
@@ -6823,6 +7223,86 @@ impl<'a> FunctionCompiler<'a> {
                 self.compile_str_chain_run(block, instruction_index, chain)?;
                 continue;
             }
+            // A tracked root is empty before assignment. If its only use
+            // is the very next release, leave it empty. A literal needs
+            // neither evaluation nor a destructor. Do not fold a call,
+            // a field write, a loan or even a read in between.
+            if let [Instruction::Assign {
+                target,
+                value: Rvalue::Use(Operand::String(_)),
+            }, Instruction::Release { place }, ..] = &block.instructions[instruction_index..]
+            {
+                if target == place
+                    && !self.debugged
+                    && self.freestanding.is_none()
+                    && !target.contains(['.', '['])
+                    && self.owns_counted_handle(target)
+                    && matches!(self.variable_types.get(target), Some(DirectType::Opaque(Type::Named(n, a))) if n == "str" && a.is_empty())
+                {
+                    let var = self.local_vars(target)?[0];
+                    let zero = self.builder.iconst(types::I64, 0);
+                    self.builder.def_var(var, zero);
+                    skipped = 1;
+                    continue;
+                }
+            }
+            if !self.debugged && self.freestanding.is_none() {
+                if !self.program_shapes.regex_replacements.is_empty() {
+                    if let Some(count) =
+                        self.regex_replacement_length(references, block, instruction_index)?
+                    {
+                        skipped = count;
+                        continue;
+                    }
+                }
+                if let Some(count) = self.combine_durations(references, block, instruction_index)? {
+                    skipped = count;
+                    continue;
+                }
+                if let Some(count) = self.push_record_field(block, instruction_index)? {
+                    skipped = count;
+                    continue;
+                }
+                if let Some(count) =
+                    self.concat_mixed_format(references, block, instruction_index)?
+                {
+                    skipped = count;
+                    continue;
+                }
+                if self.write_mixed_format(block, instruction_index)? {
+                    skipped = 3;
+                    continue;
+                }
+                if !self.private_joins.is_empty() {
+                    if self.has_map_joins {
+                        if let Some(count) =
+                            self.join_map_text(references, block, instruction_index)?
+                        {
+                            skipped = count;
+                            continue;
+                        }
+                    }
+                    if !self.program_shapes.replacement_helpers.is_empty() {
+                        if let Some(count) =
+                            self.join_replaced(references, block, instruction_index)?
+                        {
+                            skipped = count;
+                            continue;
+                        }
+                    }
+                    if let Some(count) = self.join_mixed_format(block, instruction_index)? {
+                        skipped = count;
+                        continue;
+                    }
+                }
+            }
+            if !self.debugged
+                && self.freestanding.is_none()
+                && self.write_integer_format(&block.instructions[instruction_index..])?
+            {
+                skipped = 2;
+                continue;
+            }
             if let Some(write) = self.opens_with_try_write(&block.instructions[instruction_index..])
             {
                 self.compile_try_write(write, instruction)?;
@@ -6854,17 +7334,29 @@ impl<'a> FunctionCompiler<'a> {
                     continue;
                 }
             }
-            if let Some(receiver) = owned_replace_receiver(&block.instructions[instruction_index..])
-                .filter(|receiver| self.owns_str_temporary(receiver))
+            if !self.debugged && self.freestanding.is_none() {
+                let covered = self.replace_chain(&block.instructions[instruction_index..])?;
+                if covered > 0 {
+                    skipped = covered;
+                    continue;
+                }
+            }
+            if let Some(receiver) = owned_string_receiver(&block.instructions[instruction_index..])
+                .filter(|receiver| {
+                    self.owns_str_temporary(receiver)
+                        && !self.str_slots.contains_key(*receiver)
+                        && !self.view_places.contains_key(*receiver)
+                        && !self.deferred_str_copies.contains_key(*receiver)
+                })
             {
-                // The replace takes the temporary's box, so the release
+                // The string operation takes the receiver's box, so the release
                 // after it has nothing left to release.
-                self.owned_replace_receiver = Some(receiver.to_string());
+                self.owned_string_receiver = Some(receiver.to_string());
                 let compiled =
                     self.compile_instruction(&block.label, instruction_index, instruction);
-                // A replace compiled some other way left the box where it
+                // A call compiled some other way left the box where it
                 // was, for the release to free.
-                let taken = self.owned_replace_receiver.take().is_none();
+                let taken = self.owned_string_receiver.take().is_none();
                 compiled?;
                 skipped = usize::from(taken);
                 continue;
@@ -6946,7 +7438,14 @@ impl<'a> FunctionCompiler<'a> {
                         })
                 })
                 .map(str::to_string);
+            self.appended_slice = self.freestanding.is_none()
+                && matches!(instruction,
+                Instruction::Assign {target, value: Rvalue::Call {callee: CallTarget::Runtime {
+                    op: RuntimeOp::List(ListOp::Slice), ..
+                },..}} if block.instructions.get(instruction_index + 1)
+                    .and_then(str_slots::appended_local) == Some(target.as_str()));
             let compiled = self.compile_instruction(&block.label, instruction_index, instruction);
+            self.appended_slice = false;
             self.str_append_root = None;
             compiled?;
             self.after_owner_instruction(instruction)?;
@@ -6960,10 +7459,38 @@ impl<'a> FunctionCompiler<'a> {
         if !matches!(block.terminator, Terminator::Return(_)) {
             self.release_unconsumed_retains();
         }
+        if let Some(fold) = self.modular_folds.remove(&block.label) {
+            self.emit_modular_fold(fold)?;
+        }
+        if let Some(fill) = fill {
+            self.emit_scalar_fill(fill)?;
+        }
+        if !self.private_rows.is_empty() {
+            self.emit_row_group(&block.label)?;
+        }
+        if let Some(steps) = steps {
+            self.emit_float_steps(steps)?;
+        }
+        if let Some(grid) = grid {
+            self.emit_int64_grid(grid)?;
+        }
+        let shortcut = match self.series.remove(&block.label) {
+            Some(plan) => self.emit_series(plan)?,
+            None => None,
+        };
         let compiled = self
-            .compile_terminator(&block.label, &block.terminator, return_ty)
+            .compile_terminator(
+                &block.label,
+                shortcut.as_ref().unwrap_or(&block.terminator),
+                return_ty,
+            )
             .and_then(|()| self.fill_snapshot_pads());
         self.layout_scratch.consumers.clear();
+        debug_assert!(
+            compiled.is_err() || self.pending_decoded_append.is_none(),
+            "a decoded slice outlived its immediate append in block `{}`",
+            block.label
+        );
         debug_assert!(
             self.layout_scratch.retained.is_empty(),
             "a retain outlived the end of block `{}`",
@@ -7605,10 +8132,32 @@ impl<'a> FunctionCompiler<'a> {
         instruction_index: usize,
         instruction: &Instruction,
     ) -> std::result::Result<(), String> {
+        if let Instruction::Release { place } = instruction {
+            if let Some(&var) = self.sorted_walks.get(place) {
+                let order = self.builder.use_var(var);
+                self.builder
+                    .call(self.runtime[RuntimeFn::ReleaseValue], &[order]);
+            }
+        }
+        if !self.split_pairs.is_empty() && self.compile_split_pair(instruction)? {
+            return Ok(());
+        }
+        if !self.private_lists.is_empty() && self.compile_private_list(instruction)? {
+            return Ok(());
+        }
+        if !self.private_rows.is_empty() && self.compile_private_row(instruction)? {
+            return Ok(());
+        }
         if self.store_fixed_element_in_place(instruction)? {
             return Ok(());
         }
-        if let Instruction::Assign { target, .. } = instruction {
+        if let Instruction::Assign { target, value } = instruction {
+            if self.private_joins.contains_key(target) {
+                let Rvalue::VecLiteral { elements, .. } = value else {
+                    return Err("unexpected assignment to private join".into());
+                };
+                return self.begin_join(target, elements);
+            }
             // A part of a `json.Value` literal that is built as a tape
             // emits nothing, and the literal's root builds the tape.
             let at = |nests: &HashMap<String, HashSet<usize>>| {
@@ -7678,8 +8227,7 @@ impl<'a> FunctionCompiler<'a> {
             // A callee read from a loan only to be called is called through
             // the loan, so the read and its release make nothing.
             Instruction::ReadLoan { target, loan } if self.call_through_loan(target, loan)? => {}
-            Instruction::ReadLoan { target, loan }
-                if self.defer_formatted_read(target, loan)? => {}
+            Instruction::ReadLoan { target, loan } if self.defer_str_read(target, loan)? => {}
             Instruction::Release { place } if self.deferred_reads.remove(place) => {}
             Instruction::Assign { target, value } if self.splice_format(target, value)? => {}
             Instruction::Release { place } if self.in_place_callees.contains_key(place) => {}
@@ -8068,6 +8616,7 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
             Instruction::Assign { target, .. } if self.defer_str_copy(target)? => {}
+            Instruction::Assign { target, value } if self.defer_decoded_text(target, value)? => {}
             Instruction::Assign { target, value }
                 if self.defer_extended_bytes(target, value)? => {}
             Instruction::Assign { target, value } if self.defer_indexed_bytes(target, value)? => {}
@@ -8197,7 +8746,9 @@ impl<'a> FunctionCompiler<'a> {
                     self.compile_text_byte_slice(target, value)?;
                 } else if self.lent_elements.contains_key(target.as_str()) {
                     self.compile_lent_element_assign(target, value)?;
-                } else if self.compile_str_element_assign(target, value)?
+                } else if self.compile_word_copy(target, value)?
+                    || self.compile_integer_format(target, value)?
+                    || self.compile_str_element_assign(target, value)?
                     || self.compile_clone_move(target)?
                 {
                 } else if let Some(scalar) = self.compile_scalar_variant_payload(target, value)? {
@@ -8216,6 +8767,16 @@ impl<'a> FunctionCompiler<'a> {
                         _ => None,
                     };
                     let coerced = self.coerce_value_at(compiled, &target_ty, assignment_span)?;
+                    if let Some(&stack) = self.scalar_stacks.get(target) {
+                        // A literal can execute again on a loop backedge.
+                        // A populated stack can pop before its first push.
+                        if matches!(value, Rvalue::VecLiteral { elements, .. } if !elements.is_empty())
+                        {
+                            self.reload_stack(stack, coerced.values[0]);
+                        } else {
+                            self.clear_stack(stack);
+                        }
+                    }
                     self.store_place(target, coerced)?;
                 }
             }
@@ -8497,6 +9058,27 @@ impl<'a> FunctionCompiler<'a> {
                 span,
                 kind,
             } => {
+                // Render the two original words in order, before the
+                // message and labels, exactly where the MIR did so.
+                let is_word = |operand: &Operand| {
+                    let Operand::Place(word) = operand else {
+                        return false;
+                    };
+                    matches!(
+                        self.variable_types.get(word),
+                        Some(DirectType::Scalar(ScalarKind::Int64))
+                    )
+                };
+                let rendered = match captures.as_slice() {
+                    [left, right] if is_word(&left.value) && is_word(&right.value) => {
+                        let mut render = |value: &Operand| {
+                            self.compile_format_string(&[MirFormatPart::Int64(value.clone())])
+                                .map(|text| text.values[0])
+                        };
+                        Some((render(&left.value)?, render(&right.value)?))
+                    }
+                    _ => None,
+                };
                 let message = match message {
                     Some(message) => {
                         let message = self.load_operand(message)?;
@@ -8526,10 +9108,16 @@ impl<'a> FunctionCompiler<'a> {
                     [left, right] => {
                         let left_label = self.string_value(&left.label)?.values[0];
                         let left_type = self.string_value(&left.ty.to_string())?.values[0];
-                        let left_value = self.load_assertion_capture_value(&left.value)?;
+                        let left_value = match rendered {
+                            Some(words) => words.0,
+                            None => self.load_assertion_capture_value(&left.value)?,
+                        };
                         let right_label = self.string_value(&right.label)?.values[0];
                         let right_type = self.string_value(&right.ty.to_string())?.values[0];
-                        let right_value = self.load_assertion_capture_value(&right.value)?;
+                        let right_value = match rendered {
+                            Some(words) => words.1,
+                            None => self.load_assertion_capture_value(&right.value)?,
+                        };
                         self.builder.call(
                             self.runtime[RuntimeFn::AssertFailDetailed],
                             &[
@@ -8714,6 +9302,18 @@ impl<'a> FunctionCompiler<'a> {
         operand: &Operand,
         expected: &DirectType,
     ) -> std::result::Result<ValueRef, String> {
+        let (loaded, copy) = self.load_borrowed_field(operand, expected)?;
+        self.layout_scratch.opaque.insert(copy);
+        Ok(loaded)
+    }
+
+    /// Return the optional runtime copy separately. A consumer across
+    /// instructions releases this handle after its last use of the field.
+    fn load_borrowed_field(
+        &mut self,
+        operand: &Operand,
+        expected: &DirectType,
+    ) -> std::result::Result<(ValueRef, Val), String> {
         let copy = self.declare_word_var();
         let null = self.builder.iconst(types::I64, 0);
         self.builder.def_var(copy, null);
@@ -8726,8 +9326,7 @@ impl<'a> FunctionCompiler<'a> {
         self.field_read_copies = copies;
         let loaded = loaded?;
         let copy = self.builder.use_var(copy);
-        self.layout_scratch.opaque.insert(copy);
-        Ok(loaded)
+        Ok((loaded, copy))
     }
 
     /// Takes the next variable for the copy a borrowed field read makes on
@@ -10512,16 +11111,29 @@ impl<'a> FunctionCompiler<'a> {
                 && !codegen.loan_locals.contains(place)
                 && matches!(codegen.local_type(place), Ok(DirectType::Opaque(found)) if found == *ty)
         };
-        if !plain(self, map, &dict) || !plain(self, key, &text) || !plain(self, target, &text) {
+        let selector = Operand::Place(key.to_string());
+        if !plain(self, map, &dict)
+            || !plain(self, target, &text)
+            || !(plain(self, key, &text) || self.holds_place_words(&selector))
+        {
             return Ok(false);
         }
         let map = self.load_place(map)?.values[0];
-        let key = self.load_place(key)?.values[0];
         let (line, column) = self.span_operands(span);
-        let call = self
-            .builder
-            .call(self.runtime[RuntimeFn::MapIndex], &[map, key, line, column]);
-        let copy = self.owned_opaque_result(call.results, text);
+        let result = if let Some(found) = self.call_with_held_str_key(
+            &selector,
+            map,
+            self.runtime[RuntimeFn::MapIndexView],
+            &[line, column],
+        )? {
+            vec![found]
+        } else {
+            let key = self.load_place(key)?.values[0];
+            self.builder
+                .call(self.runtime[RuntimeFn::MapIndex], &[map, key, line, column])
+                .results
+        };
+        let copy = self.owned_opaque_result(result, text);
         self.store_place(target, copy)?;
         Ok(true)
     }
@@ -11235,14 +11847,18 @@ impl<'a> FunctionCompiler<'a> {
                     BinaryOp::Sub => WideOverflowOp::Sub,
                     _ => WideOverflowOp::Mul,
                 };
-                arithmetic(self.compile_wide_integer_overflowing(
+                let result = self.compile_wide_integer_overflowing(
                     kind,
                     overflow_op,
                     left,
                     right,
                     span,
                     trap,
-                )?)
+                )?;
+                if kind.is_signed() && self.remainder.is_some() {
+                    self.note_remainder_shift(op, left, right, result);
+                }
+                arithmetic(result)
             }
             BinaryOp::FloorDiv => {
                 self.emit_int_division_guard_for(trap, right, span)?;
@@ -11275,7 +11891,7 @@ impl<'a> FunctionCompiler<'a> {
                     // remainder is 0 for every dividend, as it must be.
                     // Unbranched, the division dominates a `//` of the
                     // same operands after it, and the two share it.
-                    arithmetic(self.compile_signed_floor_divmod(left, right, false))
+                    arithmetic(self.signed_remainder(left, right))
                 } else {
                     arithmetic(self.builder.urem(left, right))
                 }
@@ -12269,6 +12885,9 @@ impl<'a> FunctionCompiler<'a> {
         &mut self,
         parts: &[MirFormatPart],
     ) -> std::result::Result<ValueRef, String> {
+        if let Some(value) = self.format_simple_parts(parts)? {
+            return Ok(value);
+        }
         let (leading, rest) = match parts.split_first() {
             Some((MirFormatPart::Literal(text), rest)) => (text.as_str(), rest),
             _ => ("", parts),
@@ -12339,6 +12958,7 @@ impl<'a> FunctionCompiler<'a> {
         };
         if !matches!(value, Rvalue::FormatString { .. } | Rvalue::Binary { .. })
             || !self.tracked_roots.contains(&root)
+            || self.str_slots.contains_key(&root)
             || self.loan_locals.contains(&root)
             || self.lent_places.contains(&root)
             || self.lent_elements.contains_key(&root)
@@ -12646,16 +13266,27 @@ impl<'a> FunctionCompiler<'a> {
         let quiet_places = self.drop_quiet_sinks(name, &mut mutable_sink_places);
         let mutable_sinks = self.install_sinks_for_places(&mutable_sink_places)?;
         let func_ref = match &view_twin {
-            Some((twin, _)) => twin.callee(mutable_sinks.0.is_some()),
+            Some((twin, _)) => self.view_callee(name, twin, mutable_sinks.0.is_some()),
             None => {
                 let func_ref = self.sinkless_callee(name, func_ref, &mutable_sinks);
                 let func_ref = self.result_twin_callee(name, func_ref);
                 self.chain_callee(name, func_ref, &mut lowered_args)
             }
         };
-        let inst = self.builder.call(func_ref, &lowered_args);
+        let results = if self.recursive_leaves.is_some()
+            && type_args.is_empty()
+            && view_twin.is_none()
+            && lowered_args.len() == expected.len()
+            && kept.len() == expected.len()
+            && kept.iter().all(|p| *p == MirReceiverKind::Borrow)
+            && writeback_places.is_empty()
+        {
+            self.call_recursive_leaves(name, func_ref, &lowered_args)
+        } else {
+            self.builder.call(func_ref, &lowered_args).results
+        };
         self.release_view_arguments(view_copies);
-        let results = self.take_result_twin_words(name, inst.results);
+        let results = self.take_result_twin_words(name, results);
         self.release_active_mutable_sinks(mutable_sinks.0, mutable_sinks.1);
         let (result, writebacks) = self.split_call_results(name, results)?;
         for (writeback, tagged) in writebacks.iter().zip(&writeback_tagged) {
@@ -16822,12 +17453,14 @@ impl<'a> FunctionCompiler<'a> {
         self.builder.append_block_param(join_block, types::I64);
         self.builder.append_block_param(join_block, types::I64);
         let instances = self.lend_instance_list.take();
-        if instances.is_some() {
-            // The address of the element's bytes, or 0.
+        let rows = self.row_views.lending;
+        let extra = instances.is_some() || rows.is_some();
+        if extra {
+            // The address of the instance block or the row view, or 0.
             self.builder.append_block_param(join_block, types::I64);
         }
         let null = self.builder.iconst(types::I64, 0);
-        let zero = instances.map(|_| null);
+        let zero = extra.then_some(null);
         if let Some((access, stride)) = instances {
             // A list that keeps the instances in place lends the element's
             // bytes, and no box: the local only reads scalar fields.
@@ -16872,7 +17505,11 @@ impl<'a> FunctionCompiler<'a> {
         let lent_box = self.builder.load(types::I64, flags, element, 0);
         let lent = self.builder.iconst(types::I64, 1);
         let mut words = vec![lent_box, lent];
-        words.extend(zero);
+        if let Some(table) = rows {
+            words.push(self.row_entry(table, position));
+        } else {
+            words.extend(zero);
+        }
         self.builder.jump(join_block, &words);
 
         self.builder.switch_to_block(slow_block);
@@ -16896,7 +17533,7 @@ impl<'a> FunctionCompiler<'a> {
         self.builder.switch_to_block(join_block);
         self.builder.seal_block(join_block);
         let params = self.builder.block_params(join_block).to_vec();
-        if instances.is_some() {
+        if extra {
             self.lent_element_block = Some(params[2]);
         }
         Ok((params[0], params[1]))
@@ -20124,6 +20761,58 @@ impl<'a> FunctionCompiler<'a> {
         self.builder.block_params(done)
     }
 
+    /// A local receiver holding only scalars, text and lists of those
+    /// values has no way back to the distinct instance owning `place`.
+    /// The only argument must itself be borrowed and contain no object
+    /// references or callbacks. Other receivers keep their field copies.
+    fn independent_field_argument(
+        &self,
+        receiver: Option<&str>,
+        place: &str,
+        argument: &DirectType,
+    ) -> bool {
+        let (Some(receiver), Some((owner, field))) = (receiver, place.split_once('.')) else {
+            return false;
+        };
+        if receiver == owner
+            || receiver.contains(['.', '['])
+            || field.contains(['.', '['])
+            || !self.owns_counted_handle(receiver)
+            || self.loan_locals.contains(owner)
+            || self.view_places.contains_key(owner)
+        {
+            return false;
+        }
+        let Some(DirectType::Opaque(Type::Named(name, params))) = self.variable_types.get(receiver)
+        else {
+            return false;
+        };
+        let Some(DirectType::Opaque(Type::Named(outer, _))) = self.variable_types.get(owner) else {
+            return false;
+        };
+        if name == outer || !self.classes.contains_key(outer) {
+            return false;
+        }
+        let Some(class) = self.classes.get(name) else {
+            return false;
+        };
+        let leaf = |ty: &Type| {
+            matches!(ty, Type::Named(n, args)
+                if args.is_empty() && (n == "str" || ScalarKind::of_name(n).is_some()))
+        };
+        let plain_argument = matches!(argument, DirectType::Opaque(Type::Named(n, args))
+            if (n == "dict" && args.len() == 2 || n == "list" && args.len() == 1)
+                && args.iter().all(leaf));
+        params.is_empty()
+            && class.type_params.is_empty()
+            && plain_argument
+            && class.fields.iter().all(|f| {
+                leaf(&f.ty)
+                    || matches!(&f.ty, Type::Named(n, a)
+                    if n == "list" && a.len() == 1 && leaf(&a[0]))
+            })
+    }
+
     /// Calls the method `function` MIR resolved for a member call, with
     /// the receiver first. A `mut self` receiver writes back to its place.
     fn compile_method_call(
@@ -20222,6 +20911,14 @@ impl<'a> FunctionCompiler<'a> {
                 {
                     self.take_place(place)?
                 }
+                Operand::Place(place)
+                    if borrowed
+                        && args.len() == 1
+                        && expected.len() == 2
+                        && self.independent_field_argument(receiver_place, place, &expected[1]) =>
+                {
+                    self.load_borrowed_field_argument(&argument.value, &expected[1])?
+                }
                 operand => match expected.get(index + 1) {
                     Some(expected_ty) => self.load_operand_for_target(operand, expected_ty)?,
                     None => self.load_operand(operand)?,
@@ -20249,7 +20946,9 @@ impl<'a> FunctionCompiler<'a> {
         let quiet_places = self.drop_quiet_sinks(&method_function_name, &mut mutable_sink_places);
         let mutable_sinks = self.install_sinks_for_places(&mutable_sink_places)?;
         let func_ref = match &view_twin {
-            Some((twin, _)) => twin.callee(mutable_sinks.0.is_some()),
+            Some((twin, _)) => {
+                self.view_callee(&method_function_name, twin, mutable_sinks.0.is_some())
+            }
             None => {
                 let func_ref =
                     self.sinkless_callee(&method_function_name, func_ref, &mutable_sinks);
@@ -20311,6 +21010,96 @@ impl<'a> FunctionCompiler<'a> {
         Ok(boxed)
     }
 
+    /// Read the receiver from its handle or from a pair of words. A
+    /// successful strip always returns its own string, even when empty.
+    fn compile_literal_affix(
+        &mut self,
+        op: RuntimeOp,
+        arg: &MirArg,
+        receiver: Val,
+        view_len: Option<Val>,
+    ) -> Result<Option<ValueRef>, String> {
+        let (RuntimeOp::Str(affix), Operand::String(literal)) = (op, &arg.value) else {
+            return Ok(None);
+        };
+        let strip = matches!(affix, StrOp::StripPrefix | StrOp::StripSuffix);
+        let kind = match affix {
+            StrOp::StartsWith | StrOp::StripPrefix => 1,
+            StrOp::EndsWith | StrOp::StripSuffix => 2,
+            StrOp::Contains => 0,
+            _ => return Ok(None),
+        };
+        if !strip && kind != 0 && literal.len() <= 16 && cfg!(target_endian = "little") {
+            let equal = if literal.is_empty() {
+                self.builder.iconst(types::I64, 1)
+            } else {
+                let (text, size) = match view_len {
+                    Some(size) => (receiver, size),
+                    None => self.str_box_words(receiver),
+                };
+                self.short_literal_affix(text, size, literal.as_bytes(), kind == 2)?
+            };
+            return Ok(Some(ValueRef {
+                values: vec![equal],
+                ty: DirectType::Scalar(ScalarKind::Bool),
+            }));
+        }
+        let (ptr, len) = self.string_constant(literal.as_bytes())?;
+        let kind = self.builder.iconst(types::I64, kind);
+        let call = |this: &mut Self| {
+            let helper = match (strip, view_len.is_some()) {
+                (false, false) => RuntimeFn::StringAffixLiteral,
+                (true, false) => RuntimeFn::StringStripLiteral,
+                (false, true) => RuntimeFn::StringAffixView,
+                (true, true) => RuntimeFn::StringStripView,
+            };
+            let helper = this.runtime[helper];
+            if let Some(n) = view_len {
+                this.builder.call(helper, &[receiver, n, ptr, len, kind])
+            } else {
+                this.builder.call(helper, &[receiver, ptr, len, kind])
+            }
+        };
+        if !strip {
+            return Ok(Some(ValueRef {
+                values: call(self).results,
+                ty: DirectType::Scalar(ScalarKind::Bool),
+            }));
+        }
+        // The inline `str | None` the call gives back, with the index
+        // of its `str` member.
+        let kept_ty = DirectType::Opaque(Type::named("str"));
+        let inline = op
+            .result_type(Some(&Type::named("str")), &[])
+            .and_then(|ty| direct_type(&ty, &self.classes))
+            .and_then(|ty| match ty {
+                DirectType::Union(union) if union.members.len() == 2 => {
+                    let kept = union
+                        .members
+                        .iter()
+                        .position(|member| member.ty == kept_ty)?;
+                    Some((union, kept as i64))
+                }
+                _ => None,
+            });
+        if let Some((union, kept_index)) = inline {
+            let call = call(self);
+            let kept = call.results[0];
+            let missing = self.builder.icmp_imm(IntCC::Equal, kept, 0);
+            let kept_tag = self.builder.iconst(types::I64, kept_index);
+            let none_tag = self.builder.iconst(types::I64, 1 - kept_index);
+            let tag = self.builder.select(missing, none_tag, kept_tag);
+            let stripped = ValueRef {
+                values: vec![tag, kept],
+                ty: DirectType::Union(union),
+            };
+            self.mark_temporary_union_owned(&stripped);
+            return Ok(Some(stripped));
+        }
+
+        Ok(None)
+    }
+
     /// Emits a resolved runtime operation on its loaded receiver. The op
     /// names the helper and its immediate words; this code decides only how
     /// each value is laid out in machine words.
@@ -20326,6 +21115,31 @@ impl<'a> FunctionCompiler<'a> {
             RuntimeOp::Print(_) | RuntimeOp::Host(_) | RuntimeOp::Function(_)
         ) {
             require_bound_args(op, args)?;
+        }
+        if let (
+            RuntimeOp::Str(StrOp::Join),
+            [MirArg {
+                value: Operand::Place(list),
+                ..
+            }],
+        ) = (op, args)
+        {
+            if self.private_joins.contains_key(list) {
+                return self.finish_join(list);
+            }
+        }
+        if let RuntimeOp::Str(case @ (StrOp::ToLower | StrOp::ToUpper)) = op {
+            if let Some(receiver) = self.owned_string_receiver.take() {
+                let text = self.take_place(&receiver)?;
+                let text = self.transfer_owned_opaque_value(&text);
+                let helper = if case == StrOp::ToLower {
+                    RuntimeFn::StringToLowerOwned
+                } else {
+                    RuntimeFn::StringToUpperOwned
+                };
+                let call = self.builder.call(self.runtime[helper], &[text]);
+                return Ok(self.owned_opaque_result(call.results, Type::named("str")));
+            }
         }
         if let (
             RuntimeOp::Str(StrOp::Replace),
@@ -20344,7 +21158,7 @@ impl<'a> FunctionCompiler<'a> {
             let (to_ptr, to_len) = self.string_constant(to.as_bytes())?;
             // The step before in a chain of replaces hands its box over to
             // become the result.
-            let (helper, text) = match self.owned_replace_receiver.take() {
+            let (helper, text) = match self.owned_string_receiver.take() {
                 Some(receiver) => {
                     let text = self.take_place(&receiver)?;
                     let text = self.transfer_owned_opaque_value(&text);
@@ -20381,80 +21195,12 @@ impl<'a> FunctionCompiler<'a> {
                 Type::Named("list".to_string(), vec![Type::named("str")]),
             ));
         }
-        if let (
-            RuntimeOp::Str(affix @ (StrOp::Contains | StrOp::StartsWith | StrOp::EndsWith)),
-            [MirArg {
-                value: Operand::String(literal),
-                ..
-            }],
-        ) = (op, args)
-        {
-            // A literal argument is read where the program keeps it.
-            let object = self.ensure_opaque(object)?;
-            let (ptr, len) = self.string_constant(literal.as_bytes())?;
-            let kind = match affix {
-                StrOp::StartsWith => 1,
-                StrOp::EndsWith => 2,
-                _ => 0,
-            };
-            let kind = self.builder.iconst(types::I64, kind);
-            let found = self.builder.call(
-                self.runtime[RuntimeFn::StringAffixLiteral],
-                &[object.values[0], ptr, len, kind],
-            );
-            return Ok(ValueRef {
-                values: found.results,
-                ty: DirectType::Scalar(ScalarKind::Bool),
-            });
-        }
-        if let (
-            RuntimeOp::Str(affix @ (StrOp::StripPrefix | StrOp::StripSuffix)),
-            [MirArg {
-                value: Operand::String(literal),
-                ..
-            }],
-        ) = (op, args)
-        {
-            // The inline `str | None` the call gives back, with the index
-            // of its `str` member.
-            let kept_ty = DirectType::Opaque(Type::named("str"));
-            let inline = op
-                .result_type(Some(&Type::named("str")), &[])
-                .and_then(|ty| direct_type(&ty, &self.classes))
-                .and_then(|ty| match ty {
-                    DirectType::Union(union) if union.members.len() == 2 => {
-                        let kept = union
-                            .members
-                            .iter()
-                            .position(|member| member.ty == kept_ty)?;
-                        Some((union, kept as i64))
-                    }
-                    _ => None,
-                });
-            if let Some((union, kept_index)) = inline {
-                // A literal argument is read where the program keeps it,
-                // and the helper returns the box of the text kept, or
-                // null: the payload word of the union, whose tag follows
-                // from it, so no box is made for the union.
-                let object = self.ensure_opaque(object)?;
-                let (ptr, len) = self.string_constant(literal.as_bytes())?;
-                let kind = i64::from(affix == StrOp::StripPrefix);
-                let kind = self.builder.iconst(types::I64, kind);
-                let call = self.builder.call(
-                    self.runtime[RuntimeFn::StringStripLiteral],
-                    &[object.values[0], ptr, len, kind],
-                );
-                let kept = call.results[0];
-                let missing = self.builder.icmp_imm(IntCC::Equal, kept, 0);
-                let kept_tag = self.builder.iconst(types::I64, kept_index);
-                let none_tag = self.builder.iconst(types::I64, 1 - kept_index);
-                let tag = self.builder.select(missing, none_tag, kept_tag);
-                let stripped = ValueRef {
-                    values: vec![tag, kept],
-                    ty: DirectType::Union(union),
-                };
-                self.mark_temporary_union_owned(&stripped);
-                return Ok(stripped);
+        if let [arg] = args {
+            if str_slots::literal_affix(op, arg) {
+                let object = self.ensure_opaque(object.clone())?;
+                if let Some(value) = self.compile_literal_affix(op, arg, object.values[0], None)? {
+                    return Ok(value);
+                }
             }
         }
         match op {
@@ -21052,7 +21798,15 @@ impl<'a> FunctionCompiler<'a> {
                 ty: object.ty,
             });
         }
-        let results = self.runtime_call_results(self.runtime[call.function], &words);
+        let helper = if self.appended_slice
+            && matches!(op, RuntimeOp::List(ListOp::Slice))
+            && receiver_ty == Type::Named("list".into(), vec![Type::named("int64")])
+        {
+            RuntimeFn::VecSnapshot
+        } else {
+            call.function
+        };
+        let results = self.runtime_call_results(self.runtime[helper], &words);
         let result_ty = op
             .result_type(Some(&receiver_ty), &[])
             .unwrap_or(receiver_ty);
@@ -21101,6 +21855,41 @@ impl<'a> FunctionCompiler<'a> {
             Some(Operand::String(text)) if element_ty == Type::named("str") => Some(text),
             _ => None,
         };
+        if op == ListOp::Push {
+            if let Some(join) = receiver_place
+                .and_then(|name| self.private_joins.get(name))
+                .cloned()
+            {
+                let parameter = matches!(join, joins::Join::Parameter);
+                self.push_join_part(join, list, &args[0].value)?;
+                if parameter {
+                    self.store_receiver_back(receiver_place, &object)?;
+                }
+                return Ok(unit_value(&mut *self.builder));
+            }
+        }
+        let stack = receiver_place
+            .and_then(|p| self.scalar_stacks.get(p))
+            .copied();
+        if let Some(stack) = stack {
+            match op {
+                ListOp::Len | ListOp::IsEmpty => {
+                    let len = self.stack_len(stack, list);
+                    if op == ListOp::IsEmpty {
+                        let zero = self.builder.iconst(types::I64, 0);
+                        return Ok(self.boolean_from_icmp(IntCC::Equal, len, zero));
+                    }
+                    return Ok(ValueRef {
+                        values: vec![len],
+                        ty: DirectType::Scalar(int64),
+                    });
+                }
+                ListOp::IndexScalar(_) | ListOp::IndexScalarUnchecked(_) => {
+                    self.publish_stack(stack, list)
+                }
+                _ => {}
+            }
+        }
         match op {
             ListOp::Slice | ListOp::SliceStep => {
                 self.compile_slice_runtime_op(runtime_op, object, mir_args)
@@ -21134,7 +21923,11 @@ impl<'a> FunctionCompiler<'a> {
                 // A field's or an element's own box takes the scalar in
                 // place too: the runtime takes it in when it next reaches
                 // the box through its holder.
-                self.emit_scalar_list_push(list, bits, kind, function, &words);
+                if let Some(stack) = stack {
+                    self.push_stack(stack, list, bits, function, &words);
+                } else {
+                    self.emit_scalar_list_push(list, bits, kind, function, &words);
+                }
                 self.store_receiver_back(receiver_place, &object)?;
                 Ok(unit_value(&mut *self.builder))
             }
@@ -21154,7 +21947,8 @@ impl<'a> FunctionCompiler<'a> {
             }
             ListOp::Push
                 if element_ty == Type::named("str")
-                    && self.push_deferred_str_copy(list, &args[0].value) =>
+                    && (self.push_decoded_bytes(list, &args[0].value)
+                        || self.push_deferred_str_copy(list, &args[0].value)) =>
             {
                 self.store_receiver_back(receiver_place, &object)?;
                 Ok(unit_value(&mut *self.builder))
@@ -21220,7 +22014,11 @@ impl<'a> FunctionCompiler<'a> {
                     .filter(|_| self.integer_constant(index) == Some(-1) && !self.holds_field_box())
                 {
                     // `pop()` of a scalar comes back as raw bits, with no box.
-                    let bits = self.emit_scalar_list_pop(list, kind);
+                    let bits = if let Some(stack) = stack {
+                        self.pop_stack(stack, list)
+                    } else {
+                        self.emit_scalar_list_pop(list, kind)
+                    };
                     self.store_receiver_back(receiver_place, &object)?;
                     let value = if kind.is_float() {
                         self.builder.bitcast(types::F64, bits)
@@ -21231,6 +22029,10 @@ impl<'a> FunctionCompiler<'a> {
                         values: vec![value],
                         ty: element_direct_ty,
                     });
+                }
+                if let Some(stack) = stack {
+                    self.publish_stack(stack, list);
+                    self.clear_stack(stack);
                 }
                 if self.integer_constant(index) == Some(-1) && !self.holds_field_box() {
                     if let Some(record) = self.plain_record(&element_direct_ty)? {
@@ -21269,6 +22071,23 @@ impl<'a> FunctionCompiler<'a> {
                 let line = self.load_word(args[1], int32, false)?;
                 let column = self.load_word(args[2], int32, false)?;
                 let proven = op.is_unchecked() || crate::mir::checks::is_proved_read(mir_args);
+                let (index, proven) =
+                    if let Some(&order) = receiver_place.and_then(|p| self.sorted_walks.get(p)) {
+                        // The original range covers the order, which has the
+                        // same length. Check the translated record index.
+                        let order = self.builder.use_var(order);
+                        let position = self.emit_scalar_list_read(
+                            order,
+                            index,
+                            ScalarElement::Int64,
+                            proven,
+                            line,
+                            column,
+                        )?;
+                        (position, false)
+                    } else {
+                        (index, proven)
+                    };
                 if let ListOp::IndexScalar(kind) | ListOp::IndexScalarUnchecked(kind) = op {
                     // A scalar element comes back as raw bits, with no box.
                     let bits =
@@ -21370,6 +22189,20 @@ impl<'a> FunctionCompiler<'a> {
             }
             ListOp::SetIndex => {
                 let index = self.load_word(args[0], int64, false)?;
+                if element_ty == Type::named("str") {
+                    if let Some(words) = self.take_deferred_str_copy(&args[1].value) {
+                        let line = self.load_word(args[2], int32, false)?;
+                        let column = self.load_word(args[3], int32, false)?;
+                        let index = self.emit_vec_index_failure_guard(list, index, line, column)?;
+                        self.builder.call(
+                            self.runtime[RuntimeFn::VecSetStrView],
+                            &[list, index, words.ptr, words.len, line, column],
+                        );
+                        self.release_view_arguments(words.released.into_iter().collect());
+                        self.store_receiver_back(receiver_place, &object)?;
+                        return Ok(unit_value(&mut *self.builder));
+                    }
+                }
                 let value =
                     self.load_operand_as_opaque_direct(&args[1].value, &element_direct_ty)?;
                 let line = self.load_word(args[2], int32, false)?;
@@ -21443,7 +22276,17 @@ impl<'a> FunctionCompiler<'a> {
                     let reverse = args.last().expect("a sort passes `reverse`");
                     words.push(self.load_word(reverse, ScalarKind::Bool, false)?);
                 }
-                self.builder.call(function, &words);
+                if let Some(&var) = receiver_place.and_then(|p| self.sorted_walks.get(p)) {
+                    debug_assert_eq!(op, ListOp::SortByKeys);
+                    // The task ledger owns this box through traps. A
+                    // normal release of the copy gives it up as well.
+                    let order = self
+                        .builder
+                        .call(self.runtime[RuntimeFn::VecKeyOrder], &words);
+                    self.builder.def_var(var, order.results[0]);
+                } else {
+                    self.builder.call(function, &words);
+                }
                 self.store_receiver_back(receiver_place, &object)?;
                 Ok(unit_value(&mut *self.builder))
             }
@@ -21486,6 +22329,34 @@ impl<'a> FunctionCompiler<'a> {
         };
         let key_direct_ty = ensure_direct_type(&key_ty, &self.classes, "dict key")?;
         let value_direct_ty = ensure_direct_type(&value_ty, &self.classes, "Map value")?;
+        if op == DictOp::SetIndex && key_ty == Type::named("str") {
+            // A literal stays live even when evaluating the value calls
+            // out. An update can compare the bytes without cloning a key.
+            if let [MirArg {
+                value: Operand::String(key),
+                ..
+            }, value, ..] = args
+            {
+                let (ptr, len) = self.string_constant(key.as_bytes())?;
+                let (entry, word) = if value_direct_ty == DirectType::Scalar(ScalarKind::Int64) {
+                    (
+                        RuntimeFn::MapSetIndexInt64View,
+                        self.load_word(value, ScalarKind::Int64, true)?,
+                    )
+                } else {
+                    let boxed =
+                        self.load_operand_as_opaque_direct(&value.value, &value_direct_ty)?;
+                    (
+                        RuntimeFn::MapSetIndexView,
+                        self.transfer_owned_opaque_value(&boxed),
+                    )
+                };
+                self.builder
+                    .call(self.runtime[entry], &[map, ptr, len, word]);
+                self.store_receiver_back(receiver_place, &object)?;
+                return Ok(unit_value(&mut *self.builder));
+            }
+        }
         let args = args.iter().collect::<Vec<_>>();
         let int32 = ScalarKind::Int32;
         let list = |element: Type| Type::Named("list".to_string(), vec![element]);
@@ -21568,6 +22439,26 @@ impl<'a> FunctionCompiler<'a> {
                 );
                 let results = self.runtime_call_results(function, &[map, key_ptr, key_len]);
                 Ok(self.owned_opaque_result(results, optional_type(value_ty)))
+            }
+            DictOp::Remove
+                if self.lookup_payload == Some(false)
+                    && key_ty == Type::named("str")
+                    && value_direct_ty == DirectType::Scalar(ScalarKind::Int64)
+                    && self.holds_place_words(&args[0].value) =>
+            {
+                // The key belongs to a separate string or list. Keep its
+                // owner alive across the lookup and the removal.
+                let remove = if self.drop_removed {
+                    RuntimeFn::MapDiscardView
+                } else {
+                    RuntimeFn::MapRemovePayloadView
+                };
+                let removed = self
+                    .call_with_held_str_key(&args[0].value, map, self.runtime[remove], &[])?
+                    .expect("the key is held as words");
+                self.lookup_payload = Some(true);
+                self.store_receiver_back(receiver_place, &object)?;
+                Ok(self.owned_opaque_result(vec![removed], optional_type(value_ty)))
             }
             DictOp::Remove
                 if self.lookup_payload == Some(false)
@@ -21707,6 +22598,18 @@ impl<'a> FunctionCompiler<'a> {
                 self.coerce_value(indexed, &value_direct_ty)
             }
             DictOp::SetIndex if value_direct_ty == DirectType::Scalar(ScalarKind::Int64) => {
+                if key_ty == Type::named("str") {
+                    if let Some(key) = self.take_deferred_str_copy(&args[0].value) {
+                        let value = self.load_word(args[1], ScalarKind::Int64, true)?;
+                        self.builder.call(
+                            self.runtime[RuntimeFn::MapSetIndexInt64View],
+                            &[map, key.ptr, key.len, value],
+                        );
+                        self.release_view_arguments(key.released.into_iter().collect());
+                        self.store_receiver_back(receiver_place, &object)?;
+                        return Ok(unit_value(&mut *self.builder));
+                    }
+                }
                 let (key, entry) = if key_direct_ty == DirectType::Scalar(ScalarKind::Int64) {
                     (
                         self.load_word(args[0], ScalarKind::Int64, true)?,
@@ -23535,6 +24438,58 @@ fn small_leaf(function: &MirFunction) -> bool {
         && (branches_only_forward(function) || calls_only_runtime(function))
 }
 
+/// A few scalar operations can carry many blocks for range contracts.
+/// Inline the original body so the caller can share computations across
+/// field reads. The diagnostic and any arithmetic traps stay in the body.
+/// This has no bearing on frame omission or on recovery eligibility.
+fn inline_contract_leaf(function: &MirFunction, classes: &HashMap<String, MirClass>) -> bool {
+    if function.blocks.len() > 3 * LEAF_INLINE_BLOCKS
+        || function.name == "main"
+        || takes_mutable(function)
+    {
+        return false;
+    }
+    let mut checks = 0;
+    let mut cost = 0;
+    for block in &function.blocks {
+        if let Terminator::AssertFail {
+            kind: AssertKind::Requires | AssertKind::Ensures,
+            ..
+        } = block.terminator
+        {
+            checks += 1;
+        }
+        cost += block.instructions.len();
+        if cost > 2 * LEAF_INLINE_INSTRUCTIONS
+            || !block.instructions.iter().all(|inst| {
+                matches!(
+                    inst,
+                    Instruction::Assign {
+                        value: Rvalue::Use(_) | Rvalue::Binary { .. } | Rvalue::Unary { .. },
+                        ..
+                    } | Instruction::SourceLocation { .. }
+                        | Instruction::SourceName { .. }
+                )
+            })
+        {
+            return false;
+        }
+    }
+    let scalar = |ty: &Type| matches!(direct_type(ty, classes), Some(DirectType::Scalar(_)));
+    checks > 0
+        && scalar(&function.return_type)
+        && function.params.iter().all(|arg| scalar(&arg.ty))
+        && function.local_types.iter().all(|local| {
+            scalar(&local.ty)
+                || (local.name == "self"
+                    && matches!(
+                        direct_type(&local.ty, classes),
+                        Some(DirectType::PlainClass(_))
+                    ))
+        })
+        && !has_cycle(function)
+}
+
 /// Whether every `if` and jump of `function` goes to a block that comes
 /// later in the order of its blocks.
 fn branches_only_forward(function: &MirFunction) -> bool {
@@ -23776,7 +24731,7 @@ fn reads_numeric_c_union_member(instruction: &Instruction) -> bool {
 
 /// The body rule of `frameless_leaf`.
 fn leaf_body(function: &MirFunction, classes: &HashMap<String, MirClass>) -> bool {
-    leaf_body_calling(function, classes, None)
+    leaf_body_calling(function, classes, None, false)
 }
 
 /// The functions of `module` a frameless function may call and stay
@@ -23969,7 +24924,7 @@ fn frameless_caller(
     classes: &HashMap<String, MirClass>,
     total: &HashSet<String>,
 ) -> bool {
-    !takes_mutable(function) && leaf_body_calling(function, classes, Some(total))
+    !takes_mutable(function) && leaf_body_calling(function, classes, Some(total), false)
 }
 
 /// The body rule of `frameless_leaf`, which with `total` also admits a
@@ -23978,6 +24933,7 @@ fn leaf_body_calling(
     function: &MirFunction,
     classes: &HashMap<String, MirClass>,
     total: Option<&HashSet<String>>,
+    chain: bool,
 ) -> bool {
     fn words_only(ty: &DirectType) -> bool {
         match ty {
@@ -24146,6 +25102,29 @@ fn leaf_body_calling(
         instructions
             && match &block.terminator {
                 Terminator::Return(operand) => plain_operand(operand),
+                // Only a chain body (and its ordinary entry) knows how
+                // to reconstruct the caller stack on this path. Keep
+                // computed messages and general formatting on their
+                // original reporting path.
+                Terminator::AssertFail {
+                    kind: AssertKind::Requires | AssertKind::Ensures,
+                    message: Some(Operand::String(_)),
+                    captures,
+                    ..
+                } => {
+                    chain
+                        && block.instructions.is_empty()
+                        && captures.iter().all(|capture| {
+                            let Operand::Place(word) = &capture.value else {
+                                return false;
+                            };
+                            capture.ty == Type::named("int64")
+                                && function
+                                    .local_types
+                                    .iter()
+                                    .any(|local| local.name == *word && local.ty == capture.ty)
+                        })
+                }
                 Terminator::Goto(_) | Terminator::Branch { .. } => true,
                 _ => false,
             }
@@ -24666,6 +25645,7 @@ fn emit_stack_check(builder: &mut dyn FunctionBackend, runtime: &RuntimeTable<Fu
 /// and its releases.
 fn layout_fallbacks(runtime: &RuntimeTable<FuncRef>) -> Vec<FuncRef> {
     [
+        RuntimeFn::MapTryInlineWord,
         RuntimeFn::VariantMatches,
         RuntimeFn::VariantPayload,
         RuntimeFn::VariantPayloadI64,
@@ -25608,18 +26588,17 @@ fn rendered_str_root(instructions: &[Instruction]) -> Option<&str> {
         .then_some(first.as_str())
 }
 
-/// The temporary `%t` of `instructions` that start `x = %t.replace("a",
-/// "b"); Release(%t)`, the form each later step of a chain of literal
-/// replaces takes: the step is the last to read the temporary, so it may
-/// take the temporary's box for its result.
-fn owned_replace_receiver(instructions: &[Instruction]) -> Option<&str> {
+/// A case conversion may take the last reference to a local or a
+/// temporary. A literal replacement takes only a temporary. No other
+/// instruction can read the receiver between the call and its release.
+fn owned_string_receiver(instructions: &[Instruction]) -> Option<&str> {
     let [Instruction::Assign {
         target,
         value:
             Rvalue::Call {
                 callee:
                     CallTarget::Runtime {
-                        op: RuntimeOp::Str(StrOp::Replace),
+                        op: RuntimeOp::Str(op),
                         receiver: Some(Operand::Place(receiver)),
                         ..
                     },
@@ -25630,14 +26609,23 @@ fn owned_replace_receiver(instructions: &[Instruction]) -> Option<&str> {
     else {
         return None;
     };
-    let literal = |argument: &MirArg| matches!(argument.value, Operand::String(_));
-    (receiver == released
-        && receiver != target
-        && receiver.starts_with('%')
-        && !receiver.contains('.')
-        && args.len() == 2
-        && args.iter().all(literal))
-    .then_some(receiver.as_str())
+    if receiver != released || receiver == target || receiver.contains('.') || target.contains('.')
+    {
+        return None;
+    }
+    match op {
+        StrOp::ToLower | StrOp::ToUpper if args.is_empty() => Some(receiver),
+        StrOp::Replace
+            if receiver.starts_with('%')
+                && args.len() == 2
+                && args
+                    .iter()
+                    .all(|argument| matches!(argument.value, Operand::String(_))) =>
+        {
+            Some(receiver)
+        }
+        _ => None,
+    }
 }
 
 /// The temporary `%t` of `instructions` that start `x = %t.clone()` and
@@ -27114,16 +28102,55 @@ fn collect_task_start_targets(
     targets
 }
 
+#[path = "native_codegen_decimal_views.rs"]
+mod decimal_views;
+#[path = "native_codegen_durations.rs"]
+mod durations;
+#[path = "native_codegen_file_writes.rs"]
+mod file_writes;
+#[path = "native_codegen_fills.rs"]
+mod fills;
+#[path = "native_codegen_float_steps.rs"]
+mod float_steps;
+#[path = "native_codegen_format_parts.rs"]
+mod format_parts;
+#[path = "native_codegen_grids.rs"]
+mod grids;
+#[path = "native_codegen_joins.rs"]
+mod joins;
+
+#[path = "native_codegen_byte_search.rs"]
+mod byte_search;
+#[path = "native_codegen_json_walks.rs"]
+mod json_walks;
+#[path = "native_codegen_modular.rs"]
+mod modular;
+#[path = "native_codegen_private_lists.rs"]
+mod private_lists;
+#[path = "native_codegen_private_rows.rs"]
+mod private_rows;
 #[path = "native_codegen_reachability.rs"]
 mod reachability;
+#[path = "native_codegen_recursive_leaves.rs"]
+mod recursive_leaves;
+#[path = "native_codegen_replacements.rs"]
+mod replacements;
 #[path = "native_codegen_result_slots.rs"]
 mod result_slots;
+#[path = "native_codegen_series.rs"]
+mod series;
+#[path = "native_codegen_sorted.rs"]
+mod sorted;
 #[path = "native_codegen_spare_lists.rs"]
 mod spare_lists;
 #[path = "native_codegen_split_loops.rs"]
 mod split_loops;
+#[path = "native_codegen_split_pairs.rs"]
+mod split_pairs;
 #[path = "native_codegen_split_parts.rs"]
 mod split_parts;
+#[path = "native_codegen_stacks.rs"]
+mod stacks;
 #[path = "native_codegen_str_slots.rs"]
 mod str_slots;
 
@@ -27138,6 +28165,8 @@ mod classes;
 mod bounded_indexes;
 #[path = "native_codegen_bounded_safepoints.rs"]
 mod bounded_safepoints;
+#[path = "native_codegen_decoded.rs"]
+mod decoded;
 #[path = "native_codegen_element_loans.rs"]
 mod element_loans;
 #[path = "native_codegen_elements.rs"]
@@ -27177,14 +28206,21 @@ mod list_snapshots;
 mod lookups;
 #[path = "native_codegen_machine.rs"]
 mod machine;
+#[path = "native_codegen_map_joins.rs"]
+mod map_joins;
 #[path = "native_codegen_math.rs"]
 mod math;
 #[path = "native_codegen_module_state.rs"]
 mod module_state;
 #[path = "native_codegen_quiet_sinks.rs"]
 mod quiet_sinks;
+#[path = "native_codegen_regex_replacements.rs"]
+mod regex_replacements;
+
 #[path = "native_codegen_range_loops.rs"]
 mod range_loops;
+#[path = "native_codegen_rows.rs"]
+mod rows;
 #[path = "native_codegen_shadow_reads.rs"]
 mod shadow_reads;
 #[path = "native_codegen_str_chains.rs"]

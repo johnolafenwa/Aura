@@ -1416,6 +1416,7 @@ impl FunctionCompiler<'_> {
             return Ok(None);
         };
         let (loan, mutable, lent) = (probe.loan.clone(), probe.mutable, probe.lent);
+        let zero_seeded = probe.zero_seeded;
         let Rvalue::Call {
             callee:
                 CallTarget::Runtime {
@@ -1455,9 +1456,26 @@ impl FunctionCompiler<'_> {
         }
         let map_box = self.load_root(map)?.values[0];
         let mutable = self.builder.iconst(types::I64, i64::from(mutable));
-        // A `str` key held as words is looked up from its bytes.
-        let probe = self.runtime[RuntimeFn::MapProbeSlotView];
-        let held = self.call_with_held_str_key(&args[0].value, map_box, probe, &[mutable])?;
+        // A string-keyed counter can lend its int64 directly. The
+        // generic slot probe lends an entire Value, never a bare word.
+        let word = key_ty.as_ref() == Some(&Type::named("str"))
+            && matches!(self.variable_types.get(map.as_str()),
+                Some(DirectType::Opaque(Type::Named(name, args)))
+                    if name == "dict" && args.get(1) == Some(&Type::named("int64")));
+        let counter = word && zero_seeded;
+        let probe = self.runtime[if counter {
+            RuntimeFn::MapProbeTextCounter
+        } else if word {
+            RuntimeFn::MapProbeTextWord
+        } else {
+            RuntimeFn::MapProbeSlotView
+        }];
+        let extra = if counter {
+            &[][..]
+        } else {
+            std::slice::from_ref(&mutable)
+        };
+        let held = self.call_with_held_str_key(&args[0].value, map_box, probe, extra)?;
         let slot = match (held, key_ty) {
             (Some(slot), _) => slot,
             (None, None) => {
@@ -1470,15 +1488,23 @@ impl FunctionCompiler<'_> {
             (None, Some(key_ty)) => {
                 let key_ty = ensure_direct_type(&key_ty, &self.classes, "dict key")?;
                 let key = self.load_operand_as_opaque_direct(&args[0].value, &key_ty)?;
-                let probe = self.runtime[RuntimeFn::MapProbeSlot];
-                self.builder
-                    .call(probe, &[map_box, key.values[0], mutable])
-                    .results[0]
+                if word {
+                    let (ptr, len) = self.str_box_words(key.values[0]);
+                    let arguments = [map_box, ptr, len, mutable];
+                    self.builder
+                        .call(probe, &arguments[..3 + extra.len()])
+                        .results[0]
+                } else {
+                    let probe = self.runtime[RuntimeFn::MapProbeSlot];
+                    self.builder
+                        .call(probe, &[map_box, key.values[0], mutable])
+                        .results[0]
+                }
             }
         };
         let variable = self.declare_word_var();
         self.builder.def_var(variable, slot);
-        self.fused_entry_slots.insert(loan, variable);
+        self.fused_entry_slots.insert(loan, (variable, word));
         let found = self.builder.icmp_imm(IntCC::NotEqual, slot, 0);
         Ok(Some(ValueRef {
             values: vec![self.builder.uextend(types::I64, found)],
@@ -1804,7 +1830,11 @@ impl FunctionCompiler<'_> {
         let pushes = usage.lends && usage.mutable && self.push_entry_loans.contains(loan);
         let reached = match self.local_type(loan)? {
             DirectType::Scalar(ScalarKind::Int64) if !usage.lends => {
-                LoanTarget::Place(LoanPlace::MapValue)
+                if fused.is_some_and(|(_, word)| word) {
+                    LoanTarget::Place(LoanPlace::Scalar(ScalarElement::Int64))
+                } else {
+                    LoanTarget::Place(LoanPlace::MapValue)
+                }
             }
             DirectType::Opaque(Type::Named(name, _)) if pushes && name == "list" => {
                 LoanTarget::EntryList
@@ -1828,7 +1858,7 @@ impl FunctionCompiler<'_> {
         let join_block = self.builder.create_block();
         let slot = match fused {
             // An entry the test's probe could not follow takes the walk.
-            Some(probe) => {
+            Some((probe, _)) => {
                 let slot = self.builder.use_var(probe);
                 let followed = self.builder.icmp_imm(IntCC::UnsignedGreaterThan, slot, 1);
                 self.builder
@@ -3252,9 +3282,165 @@ impl FunctionCompiler<'_> {
 pub(super) struct FusedEntryProbe {
     pub(super) loan: String,
     pub(super) mutable: bool,
+    zero_seeded: bool,
     /// Whether the test reads a field lent to its receiver temporary,
     /// which only an entry copy follows.
     pub(super) lent: bool,
+}
+
+/// The found arm adds a literal to the entry and the missing arm
+/// inserts that same literal. A confined table can then supply a zero
+/// slot on a miss and take the ordinary checked addition. The two arms
+/// must do nothing else, dispose of the same key and rejoin immediately.
+fn zero_seeded_counter(
+    found: &BasicBlock,
+    missing: &BasicBlock,
+    map: &str,
+    key: &str,
+    mentions: &HashMap<&str, usize>,
+) -> bool {
+    let (Terminator::Goto(a), Terminator::Goto(b)) = (&found.terminator, &missing.terminator)
+    else {
+        return false;
+    };
+    if a != b || key.contains(['.', '[']) || map.contains(['.', '[']) {
+        return false;
+    }
+    let [Instruction::BeginElementLoan {
+        loan,
+        source,
+        selector: Operand::Place(selected),
+        projection,
+        mutable: true,
+        ..
+    }, Instruction::ReadLoan {
+        target: current,
+        loan: read,
+    }, Instruction::Assign {
+        target: left,
+        value: Rvalue::Use(Operand::Place(from)),
+    }, Instruction::Assign {
+        target: right,
+        value: Rvalue::Use(Operand::Int(delta)),
+    }, Instruction::Assign {
+        target: sum,
+        value:
+            Rvalue::Binary {
+                op: BinaryOp::Add,
+                left: Operand::Place(x),
+                right: Operand::Place(y),
+                ..
+            },
+    }, Instruction::WriteLoan {
+        loan: written,
+        value: Rvalue::Use(Operand::Place(value)),
+    }, Instruction::EndLoan { loan: end }, Instruction::Release { place: released }] =
+        found.instructions.as_slice()
+    else {
+        return false;
+    };
+    if source != map
+        || selected != key
+        || !projection.is_empty()
+        || loan != read
+        || read != written
+        || written != end
+        || current != from
+        || x != left
+        || y != right
+        || sum != value
+        || released != key
+        || *delta > i64::MAX as u128
+    {
+        return false;
+    }
+    let [Instruction::Assign {
+        target: initial,
+        value: Rvalue::Use(Operand::Int(start)),
+    }, Instruction::Assign {
+        target: unit,
+        value:
+            Rvalue::Call {
+                callee:
+                    CallTarget::Runtime {
+                        op: RuntimeOp::Dict(DictOp::SetIndex),
+                        receiver: Some(Operand::Place(dict)),
+                        receiver_place: Some(place),
+                    },
+                args,
+                ..
+            },
+    }] = missing.instructions.as_slice()
+    else {
+        return false;
+    };
+    // ReadLoan mentions its target once in addition to its single read.
+    // The bookkeeping temporaries cannot be live beyond either arm.
+    let local = |name: &str, count| {
+        name.starts_with("%t") && mentions.get(name).copied().unwrap_or(0) == count
+    };
+    delta == start
+        && dict == map
+        && place == map
+        && local(loan, 3)
+        && local(current, 2)
+        && local(unit, 0)
+        && [left, right, sum, initial].iter().all(|n| local(n, 1))
+        && matches!(args.as_slice(), [
+            MirArg { value: Operand::MovePlace(k), writeback_place: None, .. },
+            MirArg { value: Operand::Place(n), writeback_place: None, .. },
+            MirArg { value: Operand::Int(_), writeback_place: None, .. },
+            MirArg { value: Operand::Int(_), writeback_place: None, .. },
+        ] if k == key && n == initial)
+}
+
+/// A complete helper that updates one int64 counter. The normal probe
+/// plan already checks the found and missing arms, including how each
+/// arm disposes of the key. Require a bare lookup and an empty return
+/// as well, so no other use can retain the caller's storage.
+pub(super) fn consumes_counter_key(function: &MirFunction) -> bool {
+    let [map, key] = function.params.as_slice() else {
+        return false;
+    };
+    if function.receiver.is_some()
+        || function.return_type != Type::Unit
+        || function.blocks.len() != 4
+        || map.passing != MirReceiverKind::BorrowMut
+        || !matches!(&map.ty, Type::Named(n, args) if n == "dict" &&
+            matches!(args.as_slice(), [k, v] if *k == Type::named("str") && *v == Type::named("int64")))
+        || key.passing != MirReceiverKind::Value
+        || key.ty != Type::named("str")
+        || key.keyword_only
+    {
+        return false;
+    }
+    let Some(entry) = function.blocks.iter().find(|b| b.label == function.entry) else {
+        return false;
+    };
+    let [Instruction::Assign {
+        target,
+        value:
+            Rvalue::Call {
+                callee:
+                    CallTarget::Runtime {
+                        receiver: Some(Operand::Place(dict)),
+                        ..
+                    },
+                args,
+                ..
+            },
+    }] = entry.instructions.as_slice()
+    else {
+        return false;
+    };
+    *dict == map.name
+        && matches!(args.as_slice(), [MirArg { value: Operand::Place(k), .. }] if *k == key.name)
+        && function.blocks.iter().any(|b| {
+            b.instructions.is_empty() && matches!(b.terminator, Terminator::Return(Operand::Unit))
+        })
+        && fused_entry_probes(function)
+            .get(target)
+            .is_some_and(|probe| probe.zero_seeded)
 }
 
 /// The `contains_key` temporaries of `function` whose test and following
@@ -3288,7 +3474,7 @@ pub(super) fn fused_entry_probes(function: &MirFunction) -> HashMap<String, Fuse
         let Terminator::Branch {
             condition: Operand::Place(test),
             then_label,
-            ..
+            else_label,
         } = &block.terminator
         else {
             continue;
@@ -3376,6 +3562,17 @@ pub(super) fn fused_entry_probes(function: &MirFunction) -> HashMap<String, Fuse
                     loan: loan.clone(),
                     mutable: *mutable,
                     lent: lent_field.is_some(),
+                    zero_seeded: *mutable
+                        && lent_field.is_none()
+                        && blocks.get(else_label.as_str()).is_some_and(|missing| {
+                            zero_seeded_counter(
+                                blocks[then_label.as_str()],
+                                missing,
+                                map,
+                                key,
+                                &mentions,
+                            )
+                        }),
                 },
             );
         }
@@ -3541,7 +3738,7 @@ pub(super) fn shadow_entry_copy_loans<'f>(
 
 /// The place `instruction` clones or copies into a new value, when it is
 /// such a call: `d[k].clone()` lowers to one on the entry loan.
-fn clone_receiver(instruction: &Instruction) -> Option<&str> {
+pub(super) fn clone_receiver(instruction: &Instruction) -> Option<&str> {
     match instruction {
         Instruction::Assign {
             value:

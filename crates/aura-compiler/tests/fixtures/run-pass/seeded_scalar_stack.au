@@ -1,0 +1,21 @@
+def walk(n: int64) -> int64:
+    requires 0 <= n <= 10
+    ensures result == n
+    mut count = 0
+    for start in range(n):
+        invariant count == start
+        mut stack = [start, -1]
+        print(stack.pop())
+        stack.append(start + 7)
+        print(stack[-1])
+        print(stack.pop())
+        print(stack[0])
+        print(stack.pop())
+        print(stack.is_empty())
+        count += 1
+    return count
+
+
+def main():
+    print(walk(0))
+    print(walk(3))

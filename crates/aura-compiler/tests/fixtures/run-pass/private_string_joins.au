@@ -1,0 +1,32 @@
+def decorate(words: list[str], n: int64) -> str:
+    requires 0 <= n and n <= len(words)
+    ensures n != 0 or result == ""
+    mut parts: list[str] = []
+    for i in range(n):
+        invariant 0 <= i and i <= n
+        if i == 0:
+            parts.append("")
+        elif i % 2 == 0:
+            parts.append(words[i].clone())
+        else:
+            parts.append(f"<{words[i]}>")
+    return "•".join(parts)
+
+
+def lines(n: int64):
+    requires 0 <= n and n <= 4
+    for i in range(n):
+        invariant 0 <= i and i <= n
+        mut pieces: list[str] = []
+        for j in range(i):
+            invariant 0 <= j and j <= i
+            pieces.append(f"{j}")
+        print("[" + "".join(pieces) + "]")
+
+
+def main():
+    words = ["unused", "α", "", "日本語", "a long text that lives outside the string slot"]
+    print(decorate(words, 0).byte_len())
+    print(decorate(words, 1).byte_len())
+    print(decorate(words, 5))
+    lines(4)

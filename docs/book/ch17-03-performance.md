@@ -263,8 +263,10 @@ Instruments or `xctrace` on macOS, and Valgrind's `callgrind`, which counts
 instructions instead of measuring time and is the tool the Performance page
 uses on its noisy shared container.
 
-`AURA_WORKERS` sets the number of scheduler worker threads, which defaults to
-the number of cores. `AURA_WORKERS=1` runs every task on one worker. Comparing
+`AURA_WORKERS` sets the number of scheduler worker threads. Native programs
+that cannot start a child task default to one worker. Other programs use
+the parallelism the host reports. `AURA_WORKERS=1` runs every task on one
+worker. Comparing
 a concurrent program at one worker and at several tells you quickly whether it
 is limited by computation that parallelizes, or by something else, such as a
 single queue every task waits on.

@@ -1,0 +1,25 @@
+def folded(text: str) -> str:
+    local = text.clone()
+    return local.trim().to_lower().to_upper()
+
+
+def original(text: str) -> str:
+    ensures result == text
+    print(text.to_lower())
+    return text.clone()
+
+
+def choose(text: str, keep: bool) -> str:
+    mut name = text.clone()
+    if not keep:
+        name = "NEW"
+    return name.to_lower()
+
+
+def main():
+    print(folded("  Göttingen ß  "))
+    print(folded("  ALongTestForLargerStringStorage0123456789  "))
+    print(folded("  "))
+    print(original("Mixed"))
+    print(choose("First", true))
+    print(choose("Second", false))

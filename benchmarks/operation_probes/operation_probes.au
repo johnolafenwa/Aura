@@ -71,6 +71,26 @@ def range_step(n: int64, run: bool) -> int64:
     return total
 
 
+def generator_sum(n: int64, run: bool) -> int64:
+    requires 0 <= n and n <= 1_000_000
+    ensures 0 <= result and result <= n * 1_000_000_000_000
+    if run:
+        return sum(i * i for i in range(n) if i % 3 != 0)
+    return 0
+
+
+def loop_sum(n: int64, run: bool) -> int64:
+    requires 0 <= n and n <= 1_000_000
+    ensures 0 <= result and result <= n * 1_000_000_000_000
+    mut total = 0
+    if run:
+        for i in range(n):
+            invariant 0 <= total and total <= i * 1_000_000_000_000
+            if i % 3 != 0:
+                total += i * i
+    return total
+
+
 def floats(n: int64) -> list[float64]:
     mut xs = list[float64]()
     for i in range(n):
@@ -645,6 +665,14 @@ def probe(operation: str, n: int64, run: bool) -> int64:
         return while_step(n, run)
     elif operation == "range_step":
         return range_step(n, run)
+    elif operation == "generator_sum":
+        if 0 <= n and n <= 1_000_000:
+            return generator_sum(n, run)
+        return 0
+    elif operation == "loop_sum":
+        if 0 <= n and n <= 1_000_000:
+            return loop_sum(n, run)
+        return 0
     elif operation == "float_read":
         return float_read(n, run)
     elif operation == "float_write":

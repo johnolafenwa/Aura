@@ -148,6 +148,13 @@ fn realloc_keeps_the_contents_across_size_classes_and_the_system_allocator() {
     }
 }
 
+fn empty_shared_list() -> SharedList {
+    SharedList {
+        locked: AtomicBool::new(false),
+        head: AtomicPtr::new(ptr::null_mut()),
+    }
+}
+
 #[test]
 fn the_block_last_cut_from_the_chunk_grows_where_it_lies() {
     let allocator = AuraAllocator;
@@ -165,22 +172,41 @@ fn the_block_last_cut_from_the_chunk_grows_where_it_lies() {
                 break block;
             }
         };
+        // Thread startup may have left spare blocks. Exercise in-place
+        // growth when neither destination class has a spare, independently
+        // of whether this test uses the Aura allocator globally.
+        let mut spares = Vec::with_capacity(2 * CAPACITY as usize);
+        THREAD_BLOCKS.with(|blocks| {
+            for size in [64, 200] {
+                let class = class_of(layout(size)).unwrap();
+                while !blocks.lists[class].head.get().is_null() {
+                    spares.push((size, blocks.pop(class)));
+                }
+            }
+        });
         // SAFETY: the thread owns every block through every move.
         unsafe {
             let block = last_cut(32);
             for index in 0..32 {
                 block.add(index).write(index as u8);
             }
-            let grown = allocator.realloc(block, layout(32), 64);
-            assert_eq!(grown, block, "the last block cut grows in place");
+            // Other tests can return shared batches at any moment.
+            // Isolate the empty-pool case, exercising the same extension
+            // and cut as realloc. The moves below use the global pools.
+            let grow = |old, new| {
+                let class = |size| class_of(layout(size)).unwrap();
+                THREAD_BLOCKS.with(|blocks| {
+                    blocks.extend(block, class(old), class(new), &empty_shared_list())
+                })
+            };
+            assert!(grow(32, 64), "the last block cut grows in place");
             assert_eq!(cut(), block.add(64));
-            let again = allocator.realloc(grown, layout(64), 200);
-            assert_eq!(again, block);
+            assert!(grow(64, 200));
             assert_eq!(cut(), block.add(208));
             // A block cut after it ends its growth in place.
             let next = last_cut(32);
             assert!(next as usize >= block as usize + 208);
-            let moved = allocator.realloc(again, layout(200), 400);
+            let moved = allocator.realloc(block, layout(200), 400);
             assert_ne!(moved, block);
             assert_eq!(
                 std::slice::from_raw_parts(moved, 32),
@@ -200,6 +226,9 @@ fn the_block_last_cut_from_the_chunk_grows_where_it_lies() {
             allocator.dealloc(small, layout(16));
             allocator.dealloc(moved, layout(400));
             allocator.dealloc(next, layout(32));
+            for (size, spare) in spares {
+                allocator.dealloc(spare, layout(size));
+            }
         }
     })
     .join()
@@ -473,4 +502,41 @@ fn an_empty_list_cuts_its_block_from_the_chunk_unless_a_shared_batch_waits() {
         // SAFETY: each block came off a shared list and is free.
         unsafe { share_batch(class, block as *mut FreeBlock, block as *mut FreeBlock, 1) };
     }
+}
+
+#[test]
+fn repeated_buffer_growth_reuses_free_large_blocks_before_cutting_more() {
+    // Model a 64-byte string growing to 128 bytes on each iteration.
+    // A fresh cut followed by an in-place extension would strand a
+    // 128-byte block on every iteration.
+    #[repr(align(16))]
+    struct Chunk([u8; 512]);
+    let mut chunk = Chunk([0; 512]);
+    let start = chunk.0.as_mut_ptr();
+    let last = start.wrapping_add(128);
+    let blocks = std::mem::ManuallyDrop::new(ThreadBlocks {
+        lists: [const {
+            BlockList {
+                head: Cell::new(ptr::null_mut()),
+                len: Cell::new(0),
+                mark: Cell::new(ptr::null_mut()),
+            }
+        }; CLASSES],
+        cut: Cell::new(last.wrapping_add(64)),
+        end: Cell::new(start.wrapping_add(512)),
+    });
+    let class = |size| class_of(Layout::from_size_align(size, 8).unwrap()).unwrap();
+    let shared = empty_shared_list();
+    let grow = || blocks.extend(last, class(64), class(128), &shared);
+    blocks.push(class(128), start);
+    assert!(!grow());
+    assert_eq!(blocks.cut.get(), last.wrapping_add(64));
+    assert_eq!(blocks.pop(class(128)), start);
+    // A consumer on another thread may have returned the larger block.
+    shared.head.store(start.cast(), Ordering::Release);
+    assert!(!grow());
+    assert_eq!(blocks.cut.get(), last.wrapping_add(64));
+    shared.head.store(ptr::null_mut(), Ordering::Release);
+    assert!(grow());
+    assert_eq!(blocks.cut.get(), last.wrapping_add(128));
 }

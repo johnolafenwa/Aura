@@ -162,6 +162,7 @@ dependencies = [
  "psl",
  "quick-xml",
  "regex",
+ "regex-syntax",
  "rusqlite",
  "rustls",
  "saphyr-parser",
