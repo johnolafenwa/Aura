@@ -96,7 +96,8 @@ Last updated: 2026-12-31
 - Done: maths, `**`, `Complex` and 128-bit arithmetic without boxes, compiled
   constants read once for a loop, and checks proved without the floats they
   do not read. A loop that writes `a[i][j]` keeps the lengths of the rows.
-  ADR-0409 to ADR-0411 and ADR-0416, checkpoint 124.
+  Loops find each row of a nested list once.
+  ADR-0409 to ADR-0411, ADR-0416, and ADR-0419, checkpoint 124.
   [Work note](2026-12-31-float-maths-and-wide-integers.md)
 - Remaining: one PR with the other speed fixes of the suite. The wrapping and saturating methods of the 128-bit
   types still use boxes.

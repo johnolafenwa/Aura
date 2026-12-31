@@ -1,0 +1,32 @@
+class Matrix:
+    rows: list[list[float64]]
+    size: int64
+
+    def scale(mut self, i: int64, m: float64):
+        for j in range(self.size):
+            self.rows[i][j] *= m
+
+    def sum(self, i: int64) -> float64:
+        mut t = 0.0
+        for j in range(self.size):
+            t += self.rows[i][j]
+        return t
+
+def grow(a: mut Matrix, i: int64):
+    for j in range(a.size):
+        a.rows[i][j] += 1.0
+
+def main():
+    mut ms = [Matrix(rows=[[1.0, 2.0], [3.0, 4.0]], size=2)] * 3
+    ms[0].scale(0, 10.0)
+    grow(ms[1], 1)
+    for m in ms:
+        print(m.rows)
+        print(m.sum(0))
+    mut others = ms.copy()
+    others[2].scale(1, 5.0)
+    grow(ms[2], 0)
+    for m in ms:
+        print(m.rows)
+    for m in others:
+        print(m.rows)

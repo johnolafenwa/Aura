@@ -51,6 +51,15 @@ in this file.
 - The verifier models `extend`, `xs + ys` and `[x] * n` on lists, and module
   constants: integers and `bool` in contracts and code, and lists of integers
   in code.
+- Loops over rows of a nested list, such as `a[i][j] -= m * a[k][j]`, run as fast
+  as loops over flat lists: each row is found once before the loop. Solving
+  1,000 linear equations by elimination takes a tenth of the time.
+- A read of an element through a view of a row, `view row = a[i]` and then
+  `row[j]`, no longer copies the whole row.
+- A call that passes a row to a function that changes it, `scale(a[i], 2.0)`, runs as
+  fast as one that passes a flat list.
+- Loops over rows of a nested list in a field, such as `self.rows[i][j]`, find each row
+  once before the loop too.
 - The verifier keeps the lengths of a list and of its rows over a loop that
   writes `a[i][j] = v`, and follows `a.swap(i, j)`. It proves the bounds checks
   of matrix code such as elimination with row swaps, and a release build leaves

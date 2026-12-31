@@ -1,0 +1,24 @@
+def add_scaled(row: mut list[int64], o: list[int64], m: int64):
+    for j in range(row.len()):
+        row[j] += m * o[j]
+
+def replace_with(row: mut list[int64], o: list[int64]):
+    row = o.copy()
+
+def grow_by(row: mut list[int64], o: list[int64]):
+    for j in range(o.len()):
+        row.append(o[j])
+
+def main():
+    mut a = [[1, 2], [3, 4], [5, 6]]
+    add_scaled(a[2], a[0], 1)
+    print(a)
+    grow_by(a[0], a[2])
+    replace_with(a[1], a[0])
+    grow_by(a[0], a[1])
+    print(a)
+    mut b = [[1, 2]] * 3
+    add_scaled(b[2], b[0], 1)
+    grow_by(b[1], b[2])
+    replace_with(b[0], b[1])
+    print(b)

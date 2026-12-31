@@ -176,6 +176,7 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
     caller_chains::delay_integer_captures(&mut module);
     // These lends need the hosted runtime's boxes.
     if crate::freestanding_mode::freestanding_check_target().is_none() {
+        row_loops::hold_rows(&mut module);
         nested_reads::borrow_nested_reads(&mut module);
         inline_lends::lend_inline_objects(&mut module);
     }
@@ -189,6 +190,8 @@ mod index_choices;
 mod constant_reads;
 #[path = "native_codegen_peeled_loops.rs"]
 mod peeled_loops;
+#[path = "native_codegen_row_loops.rs"]
+mod row_loops;
 
 #[path = "native_codegen_nonnegative.rs"]
 mod nonnegative;
@@ -8760,6 +8763,11 @@ impl<'a> FunctionCompiler<'a> {
                     let key = self.builder.use_var(variable);
                     self.release_opaque_handle(key);
                 }
+            }
+            Instruction::Assign { target, value }
+                if row_loops::is_row_local(target) && row_loops::row_find(value).is_some() =>
+            {
+                self.find_loop_row(target, value)?;
             }
             Instruction::Assign { target, .. } if self.defer_str_copy(target)? => {}
             Instruction::Assign { target, value } if self.defer_decoded_text(target, value)? => {}

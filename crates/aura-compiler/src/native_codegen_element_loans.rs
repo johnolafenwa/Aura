@@ -1472,7 +1472,7 @@ pub(super) fn push_entry_loans(function: &MirFunction) -> HashSet<String> {
 }
 
 /// Where the list a loan selects from lies.
-enum LoanList {
+pub(super) enum LoanList {
     Local(String),
     /// In the box slot at the address a followed parent loan keeps, 0 when
     /// the parent missed.
@@ -2407,7 +2407,7 @@ impl FunctionCompiler<'_> {
     /// The box of the list or dict a followed loan selects from, after the
     /// checks that branch to `slow_block` when generated code cannot reach
     /// it.
-    fn load_loan_list(
+    pub(super) fn load_loan_list(
         &mut self,
         list: &LoanList,
         slow_block: Blk,
@@ -2467,7 +2467,7 @@ impl FunctionCompiler<'_> {
 
     /// The list a followed loan selects from, at `place`: a local list, or a
     /// field box of a local class instance kept in place.
-    fn loan_list(
+    pub(super) fn loan_list(
         &mut self,
         place: &str,
         collection: &str,
