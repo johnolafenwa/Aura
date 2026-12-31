@@ -1,0 +1,159 @@
+"""Serves a language model over HTTP.
+
+    inference serve --stand-in --port 8000
+
+`--stand-in` runs the server with a model that answers random letters, to try
+the server and measure the scheduler without a GPU.
+"""
+
+import engine
+import guess
+import io
+import schedule
+import serve
+import standin
+import step
+import sync
+import sys
+import time
+from words import Bytes, Words
+
+USAGE: str = """usage: inference serve [options]
+
+  --stand-in           use a model of random letters
+  --host <address>     listen here (127.0.0.1)
+  --port <number>      listen on this port (8000)
+  --max-requests <n>   requests that run at once (64)
+  --pages <n>          cache pages of 16 tokens (4096)
+  --context <n>        tokens a prompt and its answer may have (4096)
+  --guess <n>          guess this many tokens ahead when few requests run (0)
+  --no-share           do not share the pages of equal prompt openings
+  --step-ms <n>        how long a step of the stand-in takes (5)
+"""
+
+
+class Options:
+    """The command line."""
+
+    host: str
+    port: int64 where 0 <= self and self <= 65535
+    rows: int64 where 1 <= self and self <= 256
+    pages: int64 where 16 <= self and self <= 0x1000000
+    context: int64 where 16 <= self and self <= 65536
+    guess: int64 where 0 <= self and self <= 64
+    share: bool
+    stand_in: bool
+    pause: int64 where 0 <= self and self <= 60000
+
+
+def number(text: str, low: int64, high: int64, name: str) -> Result[int64, str]:
+    """A number of the command line."""
+    requires low <= high
+    ensures match result:
+        case Result.Ok(n): low <= n and n <= high
+        case Result.Err(_): true
+    match parse_int64(text):
+        case Result.Ok(n):
+            if n >= low and n <= high:
+                return Result.Ok(n)
+        case Result.Err(_):
+            pass
+    return Result.Err(f"{name} must be a number between {low} and {high}")
+
+
+@allow("missing-contract")
+def options_of(args: list[str]) -> Result[Options, str]:
+    """Reads the command line."""
+    mut o = Options(host="127.0.0.1", port=8000, rows=64, pages=4096, context=4096, guess=0, share=true, stand_in=false, pause=5)
+    if len(args) == 0 or args[0] != "serve":
+        return Result.Err("the first word must be 'serve'")
+    mut at = 1
+    while at < len(args):
+        invariant 1 <= at
+        decreases len(args) - at
+        name = args[at].clone()
+        at += 1
+        if name == "--stand-in":
+            o.stand_in = true
+        elif name == "--no-share":
+            o.share = false
+        else:
+            if at >= len(args):
+                return Result.Err(f"unknown option {name}, or its value is missing")
+            value = args[at].clone()
+            at += 1
+            if name == "--host":
+                o.host = value
+            elif name == "--port":
+                o.port = try number(value, 0, 65535, name)
+            elif name == "--max-requests":
+                o.rows = try number(value, 1, 256, name)
+            elif name == "--pages":
+                o.pages = try number(value, 16, 0x1000000, name)
+            elif name == "--context":
+                o.context = try number(value, 16, 65536, name)
+            elif name == "--guess":
+                o.guess = try number(value, 0, 64, name)
+            elif name == "--step-ms":
+                o.pause = try number(value, 0, 60000, name)
+            else:
+                return Result.Err(f"unknown option {name}")
+    return Result.Ok(o)
+
+
+def sizes(o: Options) -> step.Limits:
+    """The shapes of the stand-in, as a real model would have them."""
+    return step.Limits(vocabulary=256, page_count=o.pages, page_tokens=16, longest_context=o.context, ends=[0], token_sizes=[1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024], wanted_sizes=[8, 64, 256], row_count=o.rows, pages_per_row=(o.context + 15) // 16)
+
+
+def today() -> str:
+    """The date, for the chat formats that name it."""
+    return time.now().format("%d %b %Y").unwrap_or("")
+
+
+def attend[W: Words](address: str, front: serve.Front[W], bound: Queue[str]) -> Result[None, io.Error]:
+    """Listens, and closes `bound` when that ends."""
+    result = serve.listen(address, front, bound)
+    bound.close()
+    return result
+
+
+def serve_with[W: Words](o: Options, model: own str, words: own W) -> Result[None, str]:
+    """Runs the server until it fails."""
+    counts = engine.counters()
+    work = Queue[engine.Work]()
+    bound = Queue[str]()
+    front = serve.Front(model=model, date=today(), words=sync.Mutex(words), work=work, counts=counts, next=sync.AtomicInt(0))
+    with TaskGroup() as group:
+        listener = group.start(attend, f"{o.host}:{o.port}", front, bound)
+        match own bound.get():
+            case QueueReceive.Item(address):
+                print(f"listening on http://{address}")
+            case _:
+                return Result.Err(f"cannot listen on {o.host}:{o.port}")
+        limits = sizes(o)
+        mut runner = standin.stand_in(sizes(o), Duration.ms(o.pause), true, 200)
+        mut s = schedule.schedule(limits, schedule.Settings(share=o.share, guess_rows=2 if o.guess > 0 else 0, guess_most=o.guess))
+        mut guesser = guess.Repeats(match_length=3, window=1024)
+        result = engine.run(s, runner, guesser, work, counts)
+        group.cancel()
+        return result
+
+
+def main() -> int32:
+    ensures 0 <= result and result <= 2
+    match own options_of(sys.args()):
+        case Result.Ok(o):
+            if not o.stand_in:
+                print("only --stand-in works until the model code is part of this package")
+                return 2
+            match serve_with(o, "stand-in", Bytes()):
+                case Result.Ok(_):
+                    return 0
+                case Result.Err(reason):
+                    print(reason)
+                    return 1
+        case Result.Err(reason):
+            print(reason)
+            print(USAGE)
+            return 2

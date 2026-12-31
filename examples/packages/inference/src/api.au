@@ -1,0 +1,293 @@
+"""Reads requests and writes answers in the format of the OpenAI API."""
+
+import json
+from text.chat import Message
+
+
+public enum Prompt:
+    """What the model continues."""
+    Text(text: str)
+    Ids(ids: list[int64])
+    Chat(messages: list[Message])
+
+
+public class Call:
+    """One request, with every option checked."""
+
+    public prompt: Prompt
+    # The most tokens of the answer, or -1 for as many as fit.
+    public most: int64
+    public temperature: float64 where 0.0 <= self and self <= 2.0
+    public top_p: float64 where 0.0 < self and self <= 1.0
+    public top_k: int64 where 0 <= self
+    # -1 when the client named none.
+    public seed: int64
+    public stop: list[str]
+    public stream: bool
+    # Send the token counts after a streamed answer.
+    public usage: bool
+    # Go on after a token that ends an answer.
+    public endless: bool
+    public think: bool
+
+
+def whole(fields: dict[str, json.Value], name: str, missing: int64, low: int64, high: int64) -> Result[int64, str]:
+    """An option that is a whole number."""
+    requires low <= high
+    ensures match result:
+        case Result.Ok(n): n == missing or (low <= n and n <= high)
+        case Result.Err(_): true
+    match fields.get(name):
+        case Lookup.Found(json.Value.Int(n)):
+            if n < low or n > high:
+                return Result.Err(f"{name} must be between {low} and {high}")
+            return Result.Ok(n)
+        case Lookup.Found(json.Value.Null) | Lookup.Missing:
+            return Result.Ok(missing)
+        case Lookup.Found(_):
+            return Result.Err(f"{name} must be a whole number")
+
+
+def number(fields: dict[str, json.Value], name: str, missing: float64, low: float64, high: float64) -> Result[float64, str]:
+    """An option that is a number."""
+    requires low <= missing and missing <= high
+    ensures match result:
+        case Result.Ok(n): low <= n and n <= high
+        case Result.Err(_): true
+    mut n = missing
+    match fields.get(name):
+        case Lookup.Found(json.Value.Int(given)):
+            n = given as float64
+        case Lookup.Found(json.Value.Float(given)):
+            n = given
+        case Lookup.Found(json.Value.Null) | Lookup.Missing:
+            return Result.Ok(missing)
+        case Lookup.Found(_):
+            return Result.Err(f"{name} must be a number")
+    if n >= low and n <= high:
+        return Result.Ok(n)
+    return Result.Err(f"{name} must be between {low} and {high}")
+
+
+@allow("missing-contract")
+def flag(fields: dict[str, json.Value], name: str, missing: bool) -> Result[bool, str]:
+    """An option that is true or false."""
+    match fields.get(name):
+        case Lookup.Found(json.Value.Bool(given)):
+            return Result.Ok(given)
+        case Lookup.Found(json.Value.Null) | Lookup.Missing:
+            return Result.Ok(missing)
+        case Lookup.Found(_):
+            return Result.Err(f"{name} must be true or false")
+
+
+@allow("missing-contract")
+def inner(fields: dict[str, json.Value], name: str) -> dict[str, json.Value]:
+    """The fields of an option that is an object, or none."""
+    match own fields.get(name):
+        case Lookup.Found(json.Value.Object(found)):
+            return found
+        case _:
+            return {}
+
+
+def stop_texts(fields: dict[str, json.Value]) -> Result[list[str], str]:
+    """The texts that end the answer."""
+    match own fields.get("stop"):
+        case Lookup.Found(json.Value.String(text)):
+            return Result.Ok([text])
+        case Lookup.Found(json.Value.Array(items)):
+            mut texts: list[str] = []
+            for item in own items:
+                match own item:
+                    case json.Value.String(text):
+                        texts.append(text)
+                    case _:
+                        return Result.Err("stop must be a text or a list of texts")
+            if len(texts) > 16:
+                return Result.Err("stop has more than 16 texts")
+            return Result.Ok(texts)
+        case Lookup.Found(json.Value.Null) | Lookup.Missing:
+            return Result.Ok([])
+        case Lookup.Found(_):
+            return Result.Err("stop must be a text or a list of texts")
+
+
+def prompt_of(fields: dict[str, json.Value]) -> Result[Prompt, str]:
+    """The text or the tokens to continue."""
+    match own fields.get("prompt"):
+        case Lookup.Found(json.Value.String(text)):
+            return Result.Ok(Prompt.Text(text))
+        case Lookup.Found(json.Value.Array(items)):
+            mut ids: list[int64] = []
+            for item in items:
+                match item:
+                    case json.Value.Int(id):
+                        ids.append(id)
+                    case _:
+                        return Result.Err("prompt must be one text or one list of token ids")
+            return Result.Ok(Prompt.Ids(ids))
+        case _:
+            return Result.Err("prompt must be one text or one list of token ids")
+
+
+def content_of(value: own json.Value) -> str | None:
+    """The text of a message, which can come in parts."""
+    match own value:
+        case json.Value.String(text):
+            return text
+        case json.Value.Array(parts):
+            mut text = ""
+            for part in own parts:
+                match own part:
+                    case json.Value.Object(fields):
+                        match fields.get("text"):
+                            case Lookup.Found(json.Value.String(piece)):
+                                text = text + piece
+                            case _:
+                                return None
+                    case _:
+                        return None
+            return text
+        case _:
+            return None
+
+
+def messages_of(fields: dict[str, json.Value]) -> Result[Prompt, str]:
+    """The conversation to continue."""
+    wrong = "messages must be a list of objects with a role and a text content"
+    match own fields.get("messages"):
+        case Lookup.Found(json.Value.Array(items)):
+            mut messages: list[Message] = []
+            for item in own items:
+                match own item:
+                    case json.Value.Object(message):
+                        match own message.get("role"):
+                            case Lookup.Found(json.Value.String(role)):
+                                match own message.get("content"):
+                                    case Lookup.Found(value):
+                                        content = content_of(value)
+                                        if content is None:
+                                            return Result.Err(wrong)
+                                        messages.append(Message(role=role, content=content))
+                                    case Lookup.Missing:
+                                        return Result.Err(wrong)
+                            case _:
+                                return Result.Err(wrong)
+                    case _:
+                        return Result.Err(wrong)
+            return Result.Ok(Prompt.Chat(messages))
+        case _:
+            return Result.Err(wrong)
+
+
+def refuse_unknown(fields: dict[str, json.Value]) -> Result[None, str]:
+    """Names an option that would change the answer and is not there."""
+    for name in ["n", "best_of"]:
+        if (try whole(fields, name, 1, 1, 1)) != 1:
+            return Result.Err(f"{name} must be 1")
+    for name in ["frequency_penalty", "presence_penalty"]:
+        if (try number(fields, name, 0.0, -2.0, 2.0)) != 0.0:
+            return Result.Err(f"{name} is not supported")
+    for name in ["tools", "functions", "logprobs", "logit_bias", "suffix", "echo"]:
+        match fields.get(name):
+            case Lookup.Found(json.Value.Null) | Lookup.Found(json.Value.Bool(false)) | Lookup.Missing:
+                pass
+            case Lookup.Found(_):
+                return Result.Err(f"{name} is not supported")
+    match inner(fields, "response_format").get("type"):
+        case Lookup.Found(json.Value.String(kind)):
+            if kind != "text":
+                return Result.Err("only the response format 'text' is supported")
+        case _:
+            pass
+    return Result.Ok(None)
+
+
+public def read(body: str, chat: bool) -> Result[Call, str]:
+    """The request in a body, or what is wrong with it."""
+    match own json.parse(body):
+        case Result.Ok(json.Value.Object(fields)):
+            try refuse_unknown(fields)
+            prompt = try messages_of(fields) if chat else try prompt_of(fields)
+            limit = try whole(fields, "max_tokens", -1 if chat else 16, 1, 0x10000)
+            return Result.Ok(Call(
+                prompt=prompt,
+                most=try whole(fields, "max_completion_tokens", limit, 1, 0x10000),
+                temperature=try number(fields, "temperature", 1.0, 0.0, 2.0),
+                top_p=try number(fields, "top_p", 1.0, 0.000001, 1.0),
+                top_k=max(0, try whole(fields, "top_k", 0, -1, 0x100000)),
+                seed=try whole(fields, "seed", -1, 0, 0x7fffffffffffffff),
+                stop=try stop_texts(fields),
+                stream=try flag(fields, "stream", false),
+                usage=try flag(inner(fields, "stream_options"), "include_usage", false),
+                endless=try flag(fields, "ignore_eos", false),
+                think=try flag(inner(fields, "chat_template_kwargs"), "enable_thinking", true),
+            ))
+        case _:
+            return Result.Err("the body is not a JSON object")
+
+
+public class Shape:
+    """The parts of an answer that stay the same."""
+
+    # The answer to a chat, and not to a completion.
+    public chat: bool
+    public id: int64
+    public created: int64
+    public model: str
+
+
+public def quoted(text: str) -> str:
+    """A text as JSON."""
+    return json.dumps(json.Value.String(text.clone()))
+
+
+def head(shape: Shape, kind: str) -> str:
+    prefix = "chatcmpl" if shape.chat else "cmpl"
+    return f"{{\"id\":\"{prefix}-{shape.id}\",\"object\":\"{kind}\",\"created\":{shape.created},\"model\":{quoted(shape.model)}"
+
+
+def tail(finish: str) -> str:
+    if finish == "":
+        return "\"finish_reason\":null"
+    return f"\"finish_reason\":\"{finish}\""
+
+
+def counts(prompt: int64, answer: int64) -> str:
+    return f"\"usage\":{{\"prompt_tokens\":{prompt},\"completion_tokens\":{answer},\"total_tokens\":{prompt.saturating_add(answer)}}}"
+
+
+public def piece_kind(shape: Shape) -> str:
+    """How the start of every event of a streamed answer reads."""
+    return "data: " + head(shape, "chat.completion.chunk" if shape.chat else "text_completion")
+
+
+public def opening(start: str) -> str:
+    """The first event of a streamed chat answer."""
+    return start + ",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n"
+
+
+public def piece(start: str, chat: bool, text: str, finish: str) -> str:
+    """One event of a streamed answer. `finish` says why the answer ends, or
+    is empty."""
+    if chat:
+        return start + ",\"choices\":[{\"index\":0,\"delta\":{\"content\":" + quoted(text) + "}," + tail(finish) + "}]}\n\n"
+    return start + ",\"choices\":[{\"index\":0,\"text\":" + quoted(text) + ",\"logprobs\":null," + tail(finish) + "}]}\n\n"
+
+
+public def closing(start: str, prompt: int64, answer: int64) -> str:
+    """The event with the token counts."""
+    return start + ",\"choices\":[]," + counts(prompt, answer) + "}\n\n"
+
+
+public def answer(shape: Shape, text: str, finish: str, prompt: int64, tokens: int64) -> str:
+    """A whole answer."""
+    kind = "chat.completion" if shape.chat else "text_completion"
+    body = f"\"message\":{{\"role\":\"assistant\",\"content\":{quoted(text)}}}" if shape.chat else f"\"text\":{quoted(text)},\"logprobs\":null"
+    return head(shape, kind) + ",\"choices\":[{\"index\":0," + body + "," + tail(finish) + "}]," + counts(prompt, tokens) + "}"
+
+
+public def problem(message: str, kind: str) -> str:
+    """An error."""
+    return f"{{\"error\":{{\"message\":{quoted(message)},\"type\":\"{kind}\"}}}}"

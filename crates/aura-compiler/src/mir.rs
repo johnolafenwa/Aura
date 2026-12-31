@@ -26606,9 +26606,9 @@ impl<'a> Lowerer<'a> {
         let (base_callee, callable_type_args) = self.task_callable_specialization(callee);
         match &base_callee.kind {
             ExprKind::Name(function) => self
-                .program
-                .functions
-                .get(function)
+                // The module that starts the task comes first: the entry
+                // file may have a function of the same name.
+                .resolve_function_info(function)
                 .filter(|_| {
                     !self
                         .local_types
@@ -26625,7 +26625,7 @@ impl<'a> Lowerer<'a> {
                         &function_info.signature.param_passings,
                     );
                     TaskStartTarget {
-                        function_name: Some(function.clone()),
+                        function_name: Some(self.function_runtime_name(function, function_info)),
                         params: function_info.decl.params.clone(),
                         param_types: function_info.signature.params.clone(),
                         param_passings: function_info.signature.param_passings.clone(),

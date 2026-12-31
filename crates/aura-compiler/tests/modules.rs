@@ -962,3 +962,25 @@ fn trap_in_an_imported_module_points_at_that_module() {
         .path
         .ends_with("lib.au"));
 }
+
+#[test]
+fn a_task_started_in_a_module_runs_that_modules_function() {
+    // The entry file has a function of the same name. Its other parameters
+    // made lowering panic, and with equal ones it ran instead.
+    for entry in [
+        "def work(seen: Queue[str]):\n    _ = seen.put(\"entry\")\n",
+        "def work(first: int32, second: int32):\n    print(first + second)\n",
+    ] {
+        let temp = TempDir::new("aura-modules-task-same-name");
+        temp.write(
+            "helper.au",
+            "def work(seen: Queue[str]):\n    _ = seen.put(\"helper\")\n\npublic def run() -> str:\n    seen = Queue[str]()\n    with TaskGroup() as group:\n        group.start_soon(work, seen)\n    return seen.get_or(\"nothing\")\n",
+        );
+        let main_path = temp.write(
+            "main.au",
+            &format!("import helper\n\n{entry}\ndef main() -> int32:\n    print(helper.run())\n    return 0\n"),
+        );
+        let output = run_path(&main_path).expect("the task should run");
+        assert_eq!(output.stdout, "helper\n");
+    }
+}

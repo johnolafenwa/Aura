@@ -1,0 +1,246 @@
+"""An HTTP server in front of the engine.
+
+Every request runs in a task of its own. It turns the prompt into tokens,
+sends them to the engine, and writes the answer while it grows.
+"""
+
+import api
+import engine
+import io
+import net
+import schedule
+import step
+import sync
+import sys
+from text.chat import Options
+from text.utf8 import cut_at, text_of
+from stops import stops
+from words import Words
+
+
+public class Front[W: Words]:
+    """What every request needs. Copies share the queue, the counters and the
+    tokenizer."""
+
+    public model: str
+    # The date that a chat format may tell the model.
+    public date: str
+    public words: sync.Mutex[W]
+    public work: Queue[engine.Work]
+    public counts: engine.Counters
+    public next: sync.AtomicInt
+
+
+def copy_of[W: Words](front: Front[W]) -> Front[W]:
+    """Another copy, for another task."""
+    return Front(model=front.model.clone(), date=front.date.clone(), words=front.words, work=front.work, counts=front.counts, next=front.next)
+
+
+public class Written:
+    """What an answer has come to."""
+
+    public text: str
+    public finish: str
+    public tokens: int64
+
+
+def respond(exchange: mut net.HttpExchange, status: int32, body: own str, kind: own str) -> Result[None, io.Error]:
+    """Sends a whole response."""
+    requires 200 <= status and status <= 599
+    return exchange.respond_text(status, body, {"content-type": kind})
+
+
+def refuse(exchange: mut net.HttpExchange, status: int32, message: str) -> Result[None, io.Error]:
+    """Sends an error."""
+    requires 400 <= status and status <= 599
+    kind = "invalid_request_error" if status < 500 else "server_error"
+    return respond(exchange, status, api.problem(message, kind), "application/json")
+
+
+def tokens_of[W: Words](front: Front[W], call: api.Call) -> Result[list[int64], str]:
+    """The tokens of the prompt."""
+    match call.prompt:
+        case api.Prompt.Ids(ids):
+            return Result.Ok(ids.copy())
+        case api.Prompt.Text(text):
+            mut ids: list[int64] = []
+            with words = front.words.lock():
+                ids = words.encode(text)
+            return Result.Ok(ids)
+        case api.Prompt.Chat(messages):
+            mut found: Result[list[int64], str] = Result.Ok([])
+            with words = front.words.lock():
+                found = words.chat(messages, Options(think=call.think, date=front.date.clone()))
+            return found
+
+
+def request_of[W: Words](front: Front[W], call: api.Call, id: int64) -> Result[schedule.Request, str]:
+    """The request as the engine takes it."""
+    ids = try tokens_of(front, call)
+    vocabulary = front.counts.vocabulary.load()
+    longest = front.counts.longest.load()
+    size = len(ids)
+    if size == 0:
+        return Result.Err("the prompt is empty")
+    for token in ids:
+        if token < 0 or token >= vocabulary:
+            return Result.Err(f"the prompt has the unknown token {token}")
+    if size >= longest:
+        return Result.Err(f"the prompt has {size} tokens, and the model takes at most {longest} for the prompt and the answer")
+    room = longest - size
+    most = room if call.most < 0 else min(room, call.most)
+    seed = call.seed if call.seed >= 0 else sys.monotonic_time_ms().wrapping_mul(0x5851F42D4C957F2D) ^ id
+    sampling = step.Sampling(temperature=call.temperature as float32, top_p=call.top_p as float32, top_k=call.top_k, seed=seed)
+    return Result.Ok(schedule.Request(id=id, prompt=ids, total=size + most, sampling=sampling, endless=call.endless))
+
+
+def follow[W: Words](exchange: mut net.HttpExchange, front: Front[W], call: api.Call, start: str, chat: bool, replies: Queue[engine.Reply]) -> Result[Written, io.Error]:
+    """Takes in the answer until it ends. Writes it when it is streamed, one
+    event for each token, and all events of a step at once."""
+    mut out = Written(text="", finish="", tokens=0)
+    mut held = stops(call.stop)
+    # The bytes of a character that is not complete yet.
+    mut waiting: list[uint8] = []
+    while out.finish == "":
+        match own replies.get():
+            case QueueReceive.Item(reply):
+                mut events = ""
+                for k in range(len(reply.tokens)):
+                    out.tokens = out.tokens.saturating_add(1)
+                    with words = front.words.lock():
+                        words.append(reply.tokens[k], waiting)
+                    end = cut_at(waiting)
+                    mut text = held.push(text_of(waiting[0:end]))
+                    waiting = waiting[end:]
+                    if held.hit:
+                        out.finish = "stop"
+                    elif k == len(reply.tokens) - 1 and reply.ending != schedule.MORE:
+                        text = text + held.push(text_of(waiting))
+                        if not held.hit:
+                            text = text + held.finish()
+                        out.finish = "stop" if held.hit or reply.ending == schedule.STOPPED else "length"
+                    if call.stream:
+                        events = events + api.piece(start, chat, text, out.finish)
+                    else:
+                        out.text = out.text + text
+                    if out.finish != "":
+                        break
+                if reply.ending == schedule.BROKEN:
+                    out.finish = "error"
+                if call.stream and events != "":
+                    try exchange.write_chunk(events.to_bytes())
+            case _:
+                out.finish = "error"
+    return Result.Ok(out)
+
+
+def complete[W: Words](exchange: mut net.HttpExchange, front: Front[W], chat: bool) -> Result[None, io.Error]:
+    """Answers a completion or a chat."""
+    if not front.counts.ready.load():
+        return refuse(exchange, 503, "the model is not ready")
+    mut body = ""
+    match own exchange.body_text():
+        case Result.Ok(text):
+            body = text
+        case Result.Err(_):
+            return refuse(exchange, 400, "the body is not UTF-8")
+    match own api.read(body, chat):
+        case Result.Err(reason):
+            return refuse(exchange, 400, reason)
+        case Result.Ok(call):
+            id = front.next.add(1)
+            match own request_of(front, call, id):
+                case Result.Err(reason):
+                    return refuse(exchange, 400, reason)
+                case Result.Ok(request):
+                    result = generate(exchange, front, call, chat, request)
+                    # The engine forgets a finished request by itself. This
+                    # ends one that met a stop text or lost its client.
+                    _ = front.work.put(engine.Work.Stop(id))
+                    return result
+
+
+def generate[W: Words](exchange: mut net.HttpExchange, front: Front[W], call: api.Call, chat: bool, request: own schedule.Request) -> Result[None, io.Error]:
+    """Runs a request and writes its answer."""
+    prompt = len(request.prompt)
+    shape = api.Shape(chat=chat, id=request.id, created=sys.unix_time_ms() // 1000, model=front.model.clone())
+    replies = Queue[engine.Reply]()
+    _ = front.work.put(engine.Work.Start(engine.Job(request=request, replies=replies)))
+    if not call.stream:
+        written = try follow(exchange, front, call, "", chat, replies)
+        if written.finish == "error":
+            return refuse(exchange, 500, "the model stopped")
+        return respond(exchange, 200, api.answer(shape, written.text, written.finish, prompt, written.tokens), "application/json")
+    start = api.piece_kind(shape)
+    try exchange.start_response(200, [("content-type", "text/event-stream"), ("cache-control", "no-cache")])
+    if chat:
+        try exchange.write_chunk(api.opening(start).to_bytes())
+    written = try follow(exchange, front, call, start, chat, replies)
+    mut last = ""
+    if written.finish == "error":
+        last = "data: " + api.problem("the model stopped", "server_error") + "\n\n"
+    elif call.usage:
+        last = api.closing(start, prompt, written.tokens)
+    try exchange.write_chunk((last + "data: [DONE]\n\n").to_bytes())
+    return exchange.finish_response()
+
+
+def metrics(counts: engine.Counters) -> str:
+    """The counters in the format of Prometheus."""
+    mut out = ""
+    for (name, kind, value) in [
+        ("aura_requests_running", "gauge", counts.running.load()),
+        ("aura_requests_waiting", "gauge", counts.waiting.load()),
+        ("aura_cache_pages_free", "gauge", counts.free_pages.load()),
+        ("aura_steps_total", "counter", counts.steps.load()),
+        ("aura_prompt_tokens_total", "counter", counts.prompt_tokens.load()),
+        ("aura_prompt_tokens_shared_total", "counter", counts.shared_tokens.load()),
+        ("aura_answer_tokens_total", "counter", counts.answer_tokens.load()),
+        ("aura_guessed_tokens_total", "counter", counts.guessed.load()),
+        ("aura_right_guesses_total", "counter", counts.right.load()),
+        ("aura_kernel_compiles_total", "counter", counts.compiles.load()),
+    ]:
+        out = out + f"# TYPE {name} {kind}\n{name} {value}\n"
+    return out
+
+
+def route[W: Words](exchange: mut net.HttpExchange, front: Front[W]) -> Result[None, io.Error]:
+    """Sends a request to the code that answers it."""
+    path = exchange.path()
+    method = exchange.method()
+    if path == "/v1/completions" or path == "/v1/chat/completions":
+        if method != "POST":
+            return refuse(exchange, 405, "use POST")
+        return complete(exchange, front, path == "/v1/chat/completions")
+    if method != "GET":
+        return refuse(exchange, 404, "no such address")
+    if path == "/health":
+        if front.counts.ready.load():
+            return respond(exchange, 200, "ok\n", "text/plain")
+        return respond(exchange, 503, "loading\n", "text/plain")
+    if path == "/metrics":
+        return respond(exchange, 200, metrics(front.counts), "text/plain; version=0.0.4")
+    if path == "/v1/models":
+        return respond(exchange, 200, f"{{\"object\":\"list\",\"data\":[{{\"id\":{api.quoted(front.model)},\"object\":\"model\",\"created\":0,\"owned_by\":\"aura\"}}]}}", "application/json")
+    return refuse(exchange, 404, "no such address")
+
+
+def attend[W: Words](exchange: own net.HttpExchange, front: Front[W]):
+    """Answers one request. A client that went away is no error."""
+    with open = exchange:
+        _ = route(open, front)
+
+
+public def listen[W: Words](address: str, front: Front[W], bound: Queue[str]) -> Result[None, io.Error]:
+    """Takes requests until the task is cancelled. Puts the address it listens
+    at into `bound`."""
+    with listener = try net.http_listen(address):
+        _ = bound.put(try listener.local_addr())
+        with TaskGroup() as group:
+            while true:
+                match own listener.accept():
+                    case Result.Ok(exchange):
+                        group.start_soon(attend, exchange, copy_of(front))
+                    case Result.Err(error):
+                        return Result.Err(error)
+    return Result.Ok(None)

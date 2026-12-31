@@ -1,0 +1,58 @@
+"""Turns text into tokens and back for the server."""
+
+from text.chat import Error, Message, Options, prompt
+from text.tokenizer import Tokenizer
+
+
+public trait Words: Transfer:
+    """What the server needs from a tokenizer."""
+
+    # The tokens of a text that the model continues.
+    def encode(self, text: str) -> list[int64]
+    # The tokens of a conversation, up to where the answer starts.
+    def chat(self, messages: list[Message], options: Options) -> Result[list[int64], str]
+    # Adds the bytes of a token to `out`. Special tokens have none.
+    def append(self, id: int64, out: mut list[uint8])
+
+
+impl Words for Tokenizer:
+    def encode(self, text: str) -> list[int64]:
+        return self.encode_prompt(text)
+
+    def chat(self, messages: list[Message], options: Options) -> Result[list[int64], str]:
+        match own prompt(self, messages, options):
+            case Result.Ok(ids):
+                return Result.Ok(ids)
+            case Result.Err(Error.UnknownFormat):
+                return Result.Err("this model has no chat format; use /v1/completions")
+            case Result.Err(Error.UnknownRole(role)):
+                return Result.Err(f"unknown role '{role}'; use system, user or assistant")
+            case Result.Err(Error.NoMessages):
+                return Result.Err("messages is empty")
+
+    def append(self, id: int64, out: mut list[uint8]):
+        if 0 <= id and id < self.size() and not self.is_special(id):
+            self.append_bytes(id, out)
+
+
+public class Bytes:
+    """One token for each byte, for the stand-in model."""
+
+    unused: bool = false
+
+
+impl Words for Bytes:
+    def encode(self, text: str) -> list[int64]:
+        return [byte as int64 for byte in text.to_bytes()]
+
+    def chat(self, messages: list[Message], options: Options) -> Result[list[int64], str]:
+        mut ids: list[int64] = []
+        for message in messages:
+            ids.extend(self.encode(message.role + ": " + message.content + "\n"))
+        if len(ids) == 0:
+            return Result.Err("messages is empty")
+        return Result.Ok(ids)
+
+    def append(self, id: int64, out: mut list[uint8]):
+        if 0 < id and id < 256:
+            out.append(id as uint8)

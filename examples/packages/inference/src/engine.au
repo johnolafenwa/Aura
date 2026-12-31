@@ -32,10 +32,13 @@ public enum Work:
     Stop(id: int64)
 
 
-public class Counters:
+public copy class Counters:
     """What the loop tells the rest of the server. Every field is a handle
     that all tasks may read."""
 
+    # What the model takes, set before `ready`.
+    public vocabulary: sync.AtomicInt
+    public longest: sync.AtomicInt
     # The model is loaded and warm, and has not failed.
     public ready: sync.AtomicBool
     public running: sync.AtomicInt
@@ -53,7 +56,7 @@ public class Counters:
 
 public def counters() -> Counters:
     """Counters at zero, not ready."""
-    return Counters(ready=sync.AtomicBool(false), running=sync.AtomicInt(0), waiting=sync.AtomicInt(0), steps=sync.AtomicInt(0), prompt_tokens=sync.AtomicInt(0), shared_tokens=sync.AtomicInt(0), answer_tokens=sync.AtomicInt(0), guessed=sync.AtomicInt(0), right=sync.AtomicInt(0), compiles=sync.AtomicInt(0), free_pages=sync.AtomicInt(0))
+    return Counters(vocabulary=sync.AtomicInt(0), longest=sync.AtomicInt(0), ready=sync.AtomicBool(false), running=sync.AtomicInt(0), waiting=sync.AtomicInt(0), steps=sync.AtomicInt(0), prompt_tokens=sync.AtomicInt(0), shared_tokens=sync.AtomicInt(0), answer_tokens=sync.AtomicInt(0), guessed=sync.AtomicInt(0), right=sync.AtomicInt(0), compiles=sync.AtomicInt(0), free_pages=sync.AtomicInt(0))
 
 
 public def turn[R: step.Runner, G: guess.Guesser](s: mut schedule.Schedule, runner: mut R, guesser: mut G, flights: mut list[schedule.Flight]) -> Result[None, str]:
@@ -144,7 +147,10 @@ public def run[R: step.Runner, G: guess.Guesser](s: mut schedule.Schedule, runne
     model cannot be used again, and every request has been told."""
     mut replies: dict[int64, Queue[Reply]] = {}
     mut flights: list[schedule.Flight] = []
+    longest = min(16 * min(s.cache.pool.most, min(len(s.cache.pool.owner), 4096)), runner.limits().longest_context)
     report(s, runner, counts)
+    counts.vocabulary.store(s.vocabulary)
+    counts.longest.store(longest)
     counts.ready.store(true)
     while true:
         if len(flights) == 0 and not s.waiting():

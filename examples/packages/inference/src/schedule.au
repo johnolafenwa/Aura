@@ -81,8 +81,7 @@ public class Flight:
         self.ends.append(end)
         self.starts.append(len(self.guesses))
         self.counts.append(len(guesses))
-        for token in guesses:
-            self.guesses.append(token)
+        self.guesses.extend(guesses.copy())
 
     public def clear(mut self, number: int64):
         """Forgets every entry and starts the record of step `number`."""
@@ -199,6 +198,7 @@ public class Schedule:
         empty prompt, an unknown id in it, or more tokens than one row or the
         whole cache can hold."""
         ensures not result or len(self.back) == len(old(self.back)) + 1
+        ensures self.rows == old(self.rows) and self.most_tokens == old(self.most_tokens)
         size = len(request.prompt)
         room = 16 * min(self.cache.pool.most, min(len(self.cache.pool.owner), 4096))
         if size == 0 or size >= request.total or request.total > room:
@@ -212,8 +212,11 @@ public class Schedule:
     public def cancel(mut self, id: int64):
         """Ends a request early. Its pages are free once no unfinished step
         uses them."""
+        ensures self.rows == old(self.rows) and self.most_tokens == old(self.most_tokens)
+        rows = self.rows
+        size = self.most_tokens
         for row in range(self.rows):
-            invariant fit(self)
+            invariant fit(self) and self.rows == rows and self.most_tokens == size
             if self.id[row] == id and (self.state[row] == RUNNING or self.state[row] == PAUSED):
                 self.state[row] = ENDED
                 return
@@ -230,6 +233,7 @@ public class Schedule:
         """Adds a new token to a request. Returns whether the request goes
         on."""
         requires 0 <= row and row < self.rows
+        ensures self.rows == old(self.rows) and self.most_tokens == old(self.most_tokens)
         id = self.id[row]
         if token < 0 or token >= self.vocabulary:
             self.events.append(Event(id=id, token=-1, ending=BROKEN))
@@ -249,14 +253,20 @@ public class Schedule:
 
     public def settle(mut self, record: Flight, ids: list[int64]):
         """Takes in the ids of a finished step."""
+        ensures self.rows == old(self.rows) and self.most_tokens == old(self.most_tokens)
+        rows = self.rows
+        size = self.most_tokens
         self.finished = record.number
         for entry in range(len(record.rows)):
-            invariant fit(self)
+            invariant fit(self) and self.rows == rows and self.most_tokens == size
             self.settle_entry(record, ids, entry)
 
     public def settle_entry(mut self, record: Flight, ids: list[int64], entry: int64):
         """Takes in what one row did in a finished step."""
         requires 0 <= entry and entry < len(record.rows)
+        ensures self.rows == old(self.rows) and self.most_tokens == old(self.most_tokens)
+        rows = self.rows
+        size = self.most_tokens
         row = record.rows[entry]
         place = record.places[entry]
         count = record.counts[entry]
@@ -275,7 +285,7 @@ public class Schedule:
             if count > 0:
                 mut right = 0
                 while going and right < count and place + 1 < len(ids) - right and 0 <= start and start < len(record.guesses) - right:
-                    invariant fit(self) and 0 <= right and right <= count
+                    invariant fit(self) and self.rows == rows and self.most_tokens == size and 0 <= right and right <= count
                     decreases count - right
                     if record.guesses[start + right] != ids[place + right]:
                         break
@@ -293,8 +303,11 @@ public class Schedule:
     public def sweep(mut self):
         """Empties the rows of ended and paused requests that no unfinished
         step uses."""
+        ensures self.rows == old(self.rows) and self.most_tokens == old(self.most_tokens)
+        rows = self.rows
+        size = self.most_tokens
         for row in range(self.rows):
-            invariant fit(self)
+            invariant fit(self) and self.rows == rows and self.most_tokens == size
             state = self.state[row]
             if (state == ENDED or state == PAUSED) and self.seen[row] <= self.finished:
                 self.vacate(row)
@@ -303,6 +316,7 @@ public class Schedule:
         """Empties a row. A paused request goes back to the front of those
         that wait, with the answer so far as part of its prompt."""
         requires 0 <= row and row < self.rows
+        ensures self.rows == old(self.rows) and self.most_tokens == old(self.most_tokens)
         text = self.text[row].copy()
         self.text[row] = []
         if self.state[row] == PAUSED:
@@ -350,13 +364,16 @@ public class Schedule:
     public def admit(mut self):
         """Gives empty rows to the requests that wait, in order, while there
         are pages for their prompts."""
+        ensures self.rows == old(self.rows) and self.most_tokens == old(self.most_tokens)
+        rows = self.rows
+        size = self.most_tokens
         for row in range(self.rows):
-            invariant fit(self)
+            invariant fit(self) and self.rows == rows and self.most_tokens == size
             if self.state[row] != EMPTY:
                 continue
             if len(self.front) == 0:
                 while len(self.back) > 0:
-                    invariant fit(self)
+                    invariant fit(self) and self.rows == rows and self.most_tokens == size
                     decreases len(self.back)
                     self.front.append(self.back.pop())
             last = len(self.front) - 1
@@ -372,6 +389,7 @@ public class Schedule:
         """Starts a request in an empty row, from the shared pages that hold
         its opening."""
         requires 0 <= row and row < self.rows
+        ensures self.rows == old(self.rows) and self.most_tokens == old(self.most_tokens)
         self.cache.drop(row)
         held = self.cache.join(row, request.prompt)
         self.shared = self.shared.saturating_add(held)
@@ -395,11 +413,13 @@ public class Schedule:
         requires 0 <= row and row < self.rows
         requires 0 <= want and want <= 0x200000
         ensures result <= want and result <= self.highest and self.highest == old(self.highest)
+        ensures self.rows == old(self.rows) and self.most_tokens == old(self.most_tokens)
+        size = self.most_tokens
         rows = self.rows
         highest = self.highest
         for _ in range(want // 16 + 1):
-            invariant fit(self) and self.rows == rows and self.highest == highest
-            used = self.cache.pool.used[row]
+            invariant fit(self) and self.rows == rows and self.highest == highest and self.most_tokens == size
+            used = max(0, min(self.cache.pool.used[row], 4096))
             if used >= self.cache.pool.most or used >= want // 16 + 1 or 16 * used >= want or not self.cache.grow(row):
                 break
         used = max(0, min(self.cache.pool.used[row], 4096))
@@ -408,10 +428,13 @@ public class Schedule:
     public def make_room(mut self):
         """Pauses the request that started last, unless pages are about to be
         free anyway."""
+        ensures self.rows == old(self.rows) and self.most_tokens == old(self.most_tokens)
+        rows = self.rows
+        size = self.most_tokens
         mut newest = -1
         mut turn = -1
         for row in range(self.rows):
-            invariant fit(self) and -1 <= newest and newest < self.rows
+            invariant fit(self) and self.rows == rows and self.most_tokens == size and -1 <= newest and newest < self.rows
             state = self.state[row]
             if state == ENDED or state == PAUSED:
                 return
@@ -427,6 +450,9 @@ public class Schedule:
         read."""
         ensures len(result.tokens) <= self.most_tokens and len(result.wanted) <= self.most_wanted
         ensures len(result.first) == self.rows and result.highest == self.highest
+        ensures self.rows == old(self.rows) and self.most_tokens == old(self.most_tokens)
+        rows = self.rows
+        size = self.most_tokens
         self.number = min(self.number, 0x3fffffffffffffff) + 1
         record.clear(self.number)
         self.sweep()
@@ -434,13 +460,13 @@ public class Schedule:
         mut b = batch.batch(self.rows, self.highest, self.vocabulary, self.carried)
         guessing = self.running() <= self.settings.guess_rows
         for row in range(self.rows):
-            invariant fit(self) and level(record) and ours(b, self)
+            invariant fit(self) and self.rows == rows and self.most_tokens == size and level(record) and ours(b, self)
             invariant len(b.tokens) <= self.most_tokens and len(b.wanted) <= self.most_wanted
             if self.state[row] == RUNNING:
                 self.advance(b, record, row, guessing, guesser)
         most = self.target(len(b.tokens))
         for _ in range(self.rows):
-            invariant fit(self) and level(record) and ours(b, self) and most <= self.most_tokens
+            invariant fit(self) and self.rows == rows and self.most_tokens == size and level(record) and ours(b, self) and most <= self.most_tokens
             invariant len(b.tokens) <= self.most_tokens and len(b.wanted) <= self.most_wanted
             row = self.next_prompt(b)
             if row < 0 or len(b.tokens) >= most:
@@ -465,6 +491,7 @@ public class Schedule:
         requires 0 <= row and row < self.rows and ours(b, self)
         requires len(b.tokens) <= self.most_tokens and len(b.wanted) <= self.most_wanted
         ensures ours(b, self) and len(b.tokens) <= self.most_tokens and len(b.wanted) <= self.most_wanted
+        ensures self.rows == old(self.rows) and self.most_tokens == old(self.most_tokens)
         known = len(self.text[row])
         sent = step.get(self.sent, row, 0, 65537)
         total = step.get(self.total, row, 0, 65537)
@@ -568,6 +595,7 @@ public class Schedule:
         requires 0 <= row and row < self.rows and ours(b, self) and b.first[row] == -1
         requires len(b.tokens) < most and most <= self.most_tokens and len(b.wanted) <= self.most_wanted
         ensures ours(b, self) and len(b.tokens) <= most and len(b.wanted) <= self.most_wanted
+        ensures self.rows == old(self.rows) and self.most_tokens == old(self.most_tokens)
         known = len(self.text[row])
         sent = step.get(self.sent, row, 0, 65537)
         if sent >= known or known > 65536 or len(b.wanted) >= self.most_wanted:
