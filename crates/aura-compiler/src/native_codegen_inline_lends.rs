@@ -1130,11 +1130,17 @@ impl FunctionCompiler<'_> {
             return Ok(None);
         }
         let module = self.builder.module();
-        let Some(outer) = self.plain_records.class_record(&Type::named(&outer), module)? else {
+        let Some(outer) = self
+            .plain_records
+            .class_record(&Type::named(&outer), module)?
+        else {
             return Ok(None);
         };
         let module = self.builder.module();
-        let Some(inner) = self.plain_records.class_record(&Type::named(&inner), module)? else {
+        let Some(inner) = self
+            .plain_records
+            .class_record(&Type::named(&inner), module)?
+        else {
             return Ok(None);
         };
         let segments = path.split('.').collect::<Vec<_>>();
