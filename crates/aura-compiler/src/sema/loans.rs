@@ -4903,7 +4903,7 @@ impl<'a> FunctionChecker<'a> {
                 }
                 _ => MatchHold::Free,
             };
-            active.names = names.into_iter().map(Into::into).collect();
+            active.names = names;
         }
     }
 

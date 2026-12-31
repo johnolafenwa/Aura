@@ -35279,7 +35279,7 @@ def write_beside(nodes: mut list[Node]):
 def main():
     pass
 "#,
-            "while mutable view `node` remains live",
+            "while mutable element view `node` of `nodes[1]` remains live",
         ),
         (
             r#"class Node:

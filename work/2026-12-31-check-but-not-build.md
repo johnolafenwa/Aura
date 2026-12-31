@@ -18,6 +18,9 @@ the generator in
 - A `Copy` field of a viewed list's element as an argument, which failed when
   the program ran.
 - A view used only in a loop's header.
+- Two parts of one viewed object in one call, and `match mut` on a field of a
+  view.
+- A bare `match` arm that changes the list element whose optional it matched.
 
 ## Known and Not Fixed
 

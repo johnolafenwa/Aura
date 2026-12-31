@@ -27,6 +27,11 @@ and the lowering disagreed on how long a loan lasts:
 - A union member view ends with its last use in both.
 - A view that only makes the value a loop walks ends before the body. A view
   the loop walks through lasts for the loop, and the checker says so.
+- Under a bare `match`, a Copy union member is read when the arm begins and
+  holds nothing. A bare `match` on an element holds a non-Copy member until its
+  last use.
+- A place reached through a mutable view stays usable beside a loan of another
+  part of it. Parts of one viewed list lent in one call share one loan.
 - An element inside another element is lent with its whole collection. The
   checker refuses what the build cannot separate.
 - Mutable loans of a call's receiver and arguments begin after its later
