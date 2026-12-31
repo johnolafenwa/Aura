@@ -1,0 +1,111 @@
+# Decodes order messages from JSON into typed records and totals them.
+import json
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Address:
+    street: str
+    city: str
+    zip: str
+
+
+class Customer:
+    id: int64
+    name: str
+    email: str | None
+    address: Address
+
+
+class Item:
+    sku: str
+    quantity: int64
+    price: float64
+    tags: list[str]
+
+
+class Order:
+    id: int64
+    paid: bool
+    customer: Customer
+    items: list[Item]
+    note: str
+
+
+impl json.Codec for Address
+
+
+impl json.Codec for Customer
+
+
+impl json.Codec for Item
+
+
+impl json.Codec for Order
+
+
+def message(rng: mut Rng, id: int64) -> str:
+    cities = ["Lagos", "Paris", "Austin", "Zürich", "Osaka", "Lima"]
+    tags = ["new", "sale", "fragile", "gift", "bulk"]
+    r = rng.next()
+    view city = cities[r % 6]
+    email = f"\"user{r % 9999}@example.com\"" if r % 5 != 0 else "null"
+    mut items: list[str] = []
+    for _ in range(1 + r % 7):
+        s = rng.next()
+        view first = tags[s % 5]
+        view second = tags[s // 5 % 5]
+        items.append(
+            f"{{\"sku\":\"SKU-{s % 100000}\",\"quantity\":{s % 9 + 1},\"price\":{s % 500}.{s % 4 * 25:02},\"tags\":[\"{first}\",\"{second}\"]}}"
+        )
+    note = "leave at the \\\"back\\\" door\\n" if r % 3 == 0 else "call when you arrive at the building"
+    return f"{{\"id\":{id},\"paid\":{r % 2 == 0},\"customer\":{{\"id\":{r % 100000},\"name\":\"Customer {r % 977}\",\"email\":{email},\"address\":{{\"street\":\"{r % 300} Main Street\",\"city\":\"{city}\",\"zip\":\"{r % 90000 + 10000}\"}}}},\"items\":[{",".join(items)}],\"note\":\"{note}\"}}"
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=97)
+    messages = [message(rng, id) for id in range(1000)]
+    mut bytes = 0
+    mut paid = 0
+    mut quantity = 0
+    mut value = 0.0
+    mut text_bytes = 0
+    mut emails = 0
+    for turn in range(count):
+        view text = messages[turn % 1000]
+        bytes += text.byte_len()
+        match json.decode_text[Order](text):
+            case Result.Ok(order):
+                if order.paid:
+                    paid += 1
+                if order.customer.email is not None:
+                    emails += 1
+                text_bytes += order.note.byte_len() + order.customer.address.city.byte_len()
+                for item in order.items:
+                    quantity += item.quantity
+                    value += item.price * item.quantity.to_float()
+                    text_bytes += item.sku.byte_len()
+                    for tag in item.tags:
+                        text_bytes += tag.byte_len()
+            case Result.Err(error):
+                print(f"{error}")
+    print(
+        f"json_typed orders={count} bytes={bytes} paid={paid} emails={emails} quantity={quantity} value={value:.2f} text={text_bytes}"
+    )

@@ -39,7 +39,11 @@ fn grid_graph(side: usize, rng: &mut Rng) -> UnGraph<(), i64> {
         for column in 0..side {
             let node = NodeIndex::new(row * side + column);
             if row > 0 {
-                graph.add_edge(node, NodeIndex::new(node.index() - side), 1 + rng.next() % 10);
+                graph.add_edge(
+                    node,
+                    NodeIndex::new(node.index() - side),
+                    1 + rng.next() % 10,
+                );
             }
             if column > 0 {
                 graph.add_edge(node, NodeIndex::new(node.index() - 1), 1 + rng.next() % 10);

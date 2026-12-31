@@ -1,0 +1,96 @@
+# Joins orders to products on a text key and totals the revenue of each category.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Products:
+    sku: list[str]
+    category: list[str]
+    price: list[int64]
+
+
+class Orders:
+    sku: list[str]
+    quantity: list[int64]
+
+
+copy class Total:
+    orders: int64
+    revenue: int64
+
+
+def make_products(rng: mut Rng, count: int64) -> Products:
+    kinds = ["tools", "garden", "kitchen", "toys", "books", "music", "sport", "office"]
+    mut products = Products(sku=[], category=[], price=[])
+    for id in range(count):
+        r = rng.next()
+        view kind = kinds[r % 8]
+        products.sku.append(f"SKU-{id * 7:07}")
+        products.category.append(f"{kind}/{r // 8 % 40}")
+        products.price.append(r // 320 % 9000 + 100)
+    return products
+
+
+def make_orders(rng: mut Rng, count: int64, products: int64) -> Orders:
+    mut orders = Orders(sku=[], quantity=[])
+    for _ in range(count):
+        r = rng.next()
+        # About one order in ten names a product that is not in the table.
+        orders.sku.append(f"SKU-{r % (products + products // 10) * 7:07}")
+        orders.quantity.append(r // 1000 % 9 + 1)
+    return orders
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=73)
+    products = make_products(rng, count // 20 + 10)
+    orders = make_orders(rng, count, products.sku.len())
+    mut row_of: dict[str, int64] = {}
+    for row, sku in enumerate(products.sku):
+        row_of[sku.clone()] = row
+    mut totals: dict[str, Total] = {}
+    mut matched = 0
+    for order, sku in enumerate(orders.sku):
+        match row_of.lookup(sku):
+            case Lookup.Found(row):
+                matched += 1
+                revenue = products.price[row] * orders.quantity[order]
+                view category = products.category[row]
+                match mut totals.lookup(category):
+                    case Lookup.Found(total):
+                        total.orders += 1
+                        total.revenue += revenue
+                    case Lookup.Missing:
+                        totals[category.clone()] = Total(orders=1, revenue=revenue)
+            case Lookup.Missing:
+                pass
+    mut ranked: list[(int64, str)] = []
+    for category, total in totals.items():
+        ranked.append((-total.revenue, category.clone()))
+    ranked.sort()
+    mut checksum = 0
+    for revenue, category in ranked:
+        checksum = (
+            checksum * 31 - revenue + totals[category].orders + category.byte_len()
+        ) % 1000000007
+    view best = ranked[0][1]
+    print(
+        f"table_join orders={count} matched={matched} categories={ranked.len()} best={best} revenue={-ranked[0][0]} checksum={checksum}"
+    )

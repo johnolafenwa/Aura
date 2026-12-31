@@ -1,0 +1,234 @@
+# Hashes a buffer with BLAKE3, written from the specification.
+import sys
+
+copy class Chaining:
+    words: fixed[uint32, 8]
+
+
+CHUNK_START: uint32 = 1
+CHUNK_END: uint32 = 2
+PARENT: uint32 = 4
+ROOT: uint32 = 8
+CHUNK_BYTES = 1024
+INITIAL: fixed[uint32, 8] = [
+    0x6A09E667,
+    0xBB67AE85,
+    0x3C6EF372,
+    0xA54FF53A,
+    0x510E527F,
+    0x9B05688C,
+    0x1F83D9AB,
+    0x5BE0CD19,
+]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def mix(
+    v: mut fixed[uint32, 16],
+    a: int64,
+    b: int64,
+    c: int64,
+    d: int64,
+    x: uint32,
+    y: uint32,
+):
+    requires 0 <= a and a < 16 and 0 <= b and b < 16
+    requires 0 <= c and c < 16 and 0 <= d and d < 16
+    v[a] = v[a].wrapping_add(v[b]).wrapping_add(x)
+    v[d] = (v[d] ^ v[a]).rotate_right(16)
+    v[c] = v[c].wrapping_add(v[d])
+    v[b] = (v[b] ^ v[c]).rotate_right(12)
+    v[a] = v[a].wrapping_add(v[b]).wrapping_add(y)
+    v[d] = (v[d] ^ v[a]).rotate_right(8)
+    v[c] = v[c].wrapping_add(v[d])
+    v[b] = (v[b] ^ v[c]).rotate_right(7)
+
+
+def permute(m: fixed[uint32, 16]) -> fixed[uint32, 16]:
+    return [
+        m[2],
+        m[6],
+        m[3],
+        m[10],
+        m[7],
+        m[0],
+        m[4],
+        m[13],
+        m[1],
+        m[11],
+        m[12],
+        m[5],
+        m[9],
+        m[14],
+        m[15],
+        m[8],
+    ]
+
+
+def compress(
+    chaining: Chaining,
+    block: fixed[uint32, 16],
+    counter: int64,
+    length: uint32,
+    flags: uint32,
+) -> Chaining:
+    view h = chaining.words
+    low = (counter % 4294967296) as uint32
+    high = (counter // 4294967296) as uint32
+    mut v: fixed[uint32, 16] = [
+        h[0],
+        h[1],
+        h[2],
+        h[3],
+        h[4],
+        h[5],
+        h[6],
+        h[7],
+        INITIAL[0],
+        INITIAL[1],
+        INITIAL[2],
+        INITIAL[3],
+        low,
+        high,
+        length,
+        flags,
+    ]
+    mut m: fixed[uint32, 16] = block
+    for _ in range(7):
+        mix(v, 0, 4, 8, 12, m[0], m[1])
+        mix(v, 1, 5, 9, 13, m[2], m[3])
+        mix(v, 2, 6, 10, 14, m[4], m[5])
+        mix(v, 3, 7, 11, 15, m[6], m[7])
+        mix(v, 0, 5, 10, 15, m[8], m[9])
+        mix(v, 1, 6, 11, 12, m[10], m[11])
+        mix(v, 2, 7, 8, 13, m[12], m[13])
+        mix(v, 3, 4, 9, 14, m[14], m[15])
+        m = permute(m)
+    return Chaining(
+        words=[
+            v[0] ^ v[8],
+            v[1] ^ v[9],
+            v[2] ^ v[10],
+            v[3] ^ v[11],
+            v[4] ^ v[12],
+            v[5] ^ v[13],
+            v[6] ^ v[14],
+            v[7] ^ v[15],
+        ]
+    )
+
+
+def read_block(data: list[uint8], start: int64, end: int64) -> fixed[uint32, 16]:
+    mut block: fixed[uint32, 16] = [0] * 16
+    if start + 64 <= end:
+        for i in range(16):
+            at = start + i * 4
+            block[i] = (
+                (data[at] as uint32) | ((data[at + 1] as uint32) << 8) | (
+                    (data[at + 2] as uint32) << 16
+                ) | ((data[at + 3] as uint32) << 24)
+            )
+    else:
+        for at in range(start, end):
+            i = at - start
+            block[i // 4] |= (data[at] as uint32) << ((i % 4 * 8) as uint32)
+    return block
+
+
+def hash_chunk(data: list[uint8], chunk: int64, root: uint32) -> Chaining:
+    start = chunk * CHUNK_BYTES
+    end = min(data.len(), start + CHUNK_BYTES)
+    mut chaining = Chaining(words=INITIAL)
+    mut at = start
+    mut flags = CHUNK_START
+    while end - at > 64:
+        chaining = compress(chaining, read_block(data, at, end), chunk, 64, flags)
+        flags = 0
+        at += 64
+    return compress(
+        chaining,
+        read_block(data, at, end),
+        chunk,
+        (end - at) as uint32,
+        flags | CHUNK_END | root,
+    )
+
+
+def hash_parent(left: Chaining, right: Chaining, root: uint32) -> Chaining:
+    view a = left.words
+    view b = right.words
+    block: fixed[uint32, 16] = [
+        a[0],
+        a[1],
+        a[2],
+        a[3],
+        a[4],
+        a[5],
+        a[6],
+        a[7],
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6],
+        b[7],
+    ]
+    return compress(Chaining(words=INITIAL), block, 0, 64, PARENT | root)
+
+
+def hash(data: list[uint8]) -> Chaining:
+    chunks = max(1, (data.len() + CHUNK_BYTES - 1) // CHUNK_BYTES)
+    if chunks == 1:
+        return hash_chunk(data, 0, ROOT)
+    # One finished subtree per set bit in the number of chunks hashed so far.
+    mut stack: list[Chaining] = []
+    for chunk in range(chunks - 1):
+        mut node = hash_chunk(data, chunk, 0)
+        mut total = chunk + 1
+        while total % 2 == 0:
+            node = hash_parent(stack.pop(), node, 0)
+            total = total // 2
+        stack.append(node)
+    mut node = hash_chunk(data, chunks - 1, 0)
+    while stack.len() > 1:
+        node = hash_parent(stack.pop(), node, 0)
+    return hash_parent(stack.pop(), node, ROOT)
+
+
+def to_hex(digest: Chaining) -> str:
+    mut parts: list[str] = []
+    for word in digest.words:
+        parts.append(f"{word.swap_bytes():08x}")
+    return "".join(parts)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    size = to_int(sys.args()[0])
+    mut rng = Rng(state=19)
+    block = [(rng.next() % 256) as uint8 for _ in range(100000)]
+    data = block * size
+    long = to_hex(hash(data))
+    # Many short messages too, as when hashing keys or small files.
+    mut folded: uint32 = 0
+    for turn in range(size * 6000):
+        start = turn % 90000
+        folded ^= hash(data[start:start + turn % 200]).words[0]
+    print(f"blake3_hash bytes={data.len()} digest={long} short={folded}")

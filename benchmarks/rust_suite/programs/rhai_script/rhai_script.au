@@ -341,7 +341,11 @@ class Parser:
         parameters = self.names.len()
         self.slots = parameters
         body = try self.block()
-        self.functions[name] = Function(parameters=parameters, slots=self.slots, body=body)
+        self.functions[name] = Function(
+            parameters=parameters,
+            slots=self.slots,
+            body=body,
+        )
         return Result.Ok(None)
 
     def block(mut self) -> Result[list[Expr], str]:
@@ -382,7 +386,9 @@ class Parser:
             slot = self.declare(name)
             body = try self.block()
             _ = self.names.pop()
-            return Result.Ok(Expr.For(slot=slot, start=node(start), end=node(end), body=body))
+            return Result.Ok(
+                Expr.For(slot=slot, start=node(start), end=node(end), body=body)
+            )
         if self.accept("continue"):
             return Result.Ok(Expr.Continue)
         target = try self.expression(0)
@@ -404,9 +410,13 @@ class Parser:
         value = try self.expression(0)
         match own target:
             case Expr.Local(slot):
-                return Result.Ok(Expr.Assign(slot=slot, indexes=[], op=op, value=node(value)))
+                return Result.Ok(
+                    Expr.Assign(slot=slot, indexes=[], op=op, value=node(value))
+                )
             case Expr.Index(slot, indexes):
-                return Result.Ok(Expr.Assign(slot=slot, indexes=indexes, op=op, value=node(value)))
+                return Result.Ok(
+                    Expr.Assign(slot=slot, indexes=indexes, op=op, value=node(value))
+                )
             case _:
                 return Result.Err("cannot assign to this")
 
@@ -444,7 +454,11 @@ class Parser:
                 else:
                     else_body = try self.block()
             return Result.Ok(
-                Expr.If(condition=node(condition), then_body=then_body, else_body=else_body)
+                Expr.If(
+                    condition=node(condition),
+                    then_body=then_body,
+                    else_body=else_body,
+                )
             )
         kind = self.tokens[self.at].kind
         text = self.take()
@@ -600,7 +614,12 @@ def element(value: Value, path: list[int64], depth: int64) -> Result[Value, Stop
 # the list and a place in it, because Aura 0.19 cannot build a function that matches a
 # `mut Value` and passes on one of its elements as `mut Value`.
 def store(
-    items: mut list[Value], at: int64, path: list[int64], depth: int64, op: Op, value: own Value
+    items: mut list[Value],
+    at: int64,
+    path: list[int64],
+    depth: int64,
+    op: Op,
+    value: own Value,
 ) -> Result[None, Stop]:
     if at < 0 or at >= items.len():
         return fail("index out of range")
@@ -623,7 +642,11 @@ def store(
 class Interpreter:
     functions: dict[str, Function]
 
-    def call(self, function: Function, arguments: own list[Value]) -> Result[Value, Stop]:
+    def call(
+        self,
+        function: Function,
+        arguments: own list[Value],
+    ) -> Result[Value, Stop]:
         mut frame = arguments
         while frame.len() < function.slots:
             frame.append(Value.Unit)
@@ -643,7 +666,11 @@ class Interpreter:
             case _:
                 return Result.Ok(None)
 
-    def path(self, indexes: list[Expr], frame: mut list[Value]) -> Result[list[int64], Stop]:
+    def path(
+        self,
+        indexes: list[Expr],
+        frame: mut list[Value],
+    ) -> Result[list[int64], Stop]:
         mut path: list[int64] = []
         for index in indexes:
             path.append(try integer(try self.eval(index, frame)))
@@ -749,7 +776,13 @@ def show(value: Value) -> str:
 
 
 def run(source: str) -> Result[Value, str]:
-    mut parser = Parser(tokens=try tokenize(source), at=0, names=[], slots=0, functions={})
+    mut parser = Parser(
+        tokens=try tokenize(source),
+        at=0,
+        names=[],
+        slots=0,
+        functions={},
+    )
     main_body = try parser.program()
     interpreter = Interpreter(functions=parser.functions)
     match own interpreter.call(main_body, []):

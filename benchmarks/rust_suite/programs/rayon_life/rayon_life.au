@@ -22,9 +22,9 @@ def next_row(above: list[uint8], row: list[uint8], below: list[uint8]) -> list[u
         left = x - 1 if x > 0 else width - 1
         right = x + 1 if x + 1 < width else 0
         neighbors = (
-            above[left] + above[x] + above[right]
-            + row[left] + row[right]
-            + below[left] + below[x] + below[right]
+            above[left] + above[x] + above[right] + row[left] + row[right] + below[
+                left
+            ] + below[x] + below[right]
         )
         if neighbors == 3 or (neighbors == 2 and row[x] == 1):
             out.append(1)

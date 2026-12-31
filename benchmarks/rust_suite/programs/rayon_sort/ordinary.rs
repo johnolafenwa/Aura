@@ -17,7 +17,9 @@ fn main() {
     let mut rng = Rng { state: 41 };
     let mut values: Vec<i64> = (0..n).map(|_| rng.next() * 1000003 % 1000000007).collect();
     values.par_sort();
-    let checksum = values.iter().fold(0, |sum, value| (sum * 31 + value) % 1000000007);
+    let checksum = values
+        .iter()
+        .fold(0, |sum, value| (sum * 31 + value) % 1000000007);
     println!(
         "rayon_sort n={n} least={} middle={} greatest={} checksum={checksum}",
         values[0],

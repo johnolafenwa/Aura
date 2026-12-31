@@ -5,7 +5,10 @@ use rapier2d::prelude::*;
 const GAP: f32 = 0.02;
 
 fn main() {
-    let args: Vec<usize> = std::env::args().skip(1).map(|text| text.parse().unwrap()).collect();
+    let args: Vec<usize> = std::env::args()
+        .skip(1)
+        .map(|text| text.parse().unwrap())
+        .collect();
     let (base, steps) = (args[0], args[1]);
 
     let count = base * (base + 1) / 2 + 1;
@@ -45,6 +48,9 @@ fn main() {
         height += position.y;
     }
     let mean = height / boxes.len() as f32;
-    println!("rapier_pyramid boxes={} steps={steps} settled={settled} mean_height={mean:.1}", boxes.len());
+    println!(
+        "rapier_pyramid boxes={} steps={steps} settled={settled} mean_height={mean:.1}",
+        boxes.len()
+    );
     eprintln!("mean height {mean}");
 }

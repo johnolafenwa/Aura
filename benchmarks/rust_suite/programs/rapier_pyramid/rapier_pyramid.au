@@ -113,7 +113,12 @@ copy class Candidate:
 
 
 # The part of the edge from `first` to `second` that lies on the inner side of a line.
-def clip(edge: (Candidate, Candidate), normal: Vector, limit: float32, feature: int64) -> (Candidate, Candidate):
+def clip(
+    edge: (Candidate, Candidate),
+    normal: Vector,
+    limit: float32,
+    feature: int64,
+) -> (Candidate, Candidate):
     (first, second) = edge
     one = first.position.dot(normal) - limit
     two = second.position.dot(normal) - limit
@@ -205,7 +210,13 @@ def collide(bodies: list[Body], a: int64, b: int64) -> Contact | None:
                     gap=gap,
                     feature=candidate.feature + (32 if flipped else 0),
                     normal_mass=effective_mass(box_a, box_b, arm_a, arm_b, outward),
-                    tangent_mass=effective_mass(box_a, box_b, arm_a, arm_b, outward.left()),
+                    tangent_mass=effective_mass(
+                        box_a,
+                        box_b,
+                        arm_a,
+                        arm_b,
+                        outward.left(),
+                    ),
                     normal_impulse=ZERO,
                     tangent_impulse=ZERO,
                 )
@@ -215,14 +226,17 @@ def collide(bodies: list[Body], a: int64, b: int64) -> Contact | None:
     return Contact(a=a, b=b, normal=outward, points=points)
 
 
-def effective_mass(a: Body, b: Body, arm_a: Vector, arm_b: Vector, normal: Vector) -> float32:
+def effective_mass(
+    a: Body,
+    b: Body,
+    arm_a: Vector,
+    arm_b: Vector,
+    normal: Vector,
+) -> float32:
     turn_a = arm_a.cross(normal)
     turn_b = arm_b.cross(normal)
     return ONE / (
-        a.inverse_mass
-        + b.inverse_mass
-        + a.inverse_inertia * turn_a * turn_a
-        + b.inverse_inertia * turn_b * turn_b
+        a.inverse_mass + b.inverse_mass + a.inverse_inertia * turn_a * turn_a + b.inverse_inertia * turn_b * turn_b
     )
 
 
@@ -275,8 +289,12 @@ def find_contacts(bodies: list[Body], old: list[Contact]) -> list[Contact]:
                         for k in range(contact.points.len()):
                             for before in old[at].points:
                                 if before.feature == contact.points[k].feature:
-                                    contact.points[k].normal_impulse = before.normal_impulse
-                                    contact.points[k].tangent_impulse = before.tangent_impulse
+                                    contact.points[
+                                        k
+                                    ].normal_impulse = before.normal_impulse
+                                    contact.points[
+                                        k
+                                    ].tangent_impulse = before.tangent_impulse
                     case Lookup.Missing:
                         pass
                 contacts.append(contact)
@@ -347,7 +365,9 @@ def solve(
                 mass = spring.mass
                 give = spring.impulse
             speed = closing(bodies, contacts[i], point).dot(normal)
-            change = -point.normal_mass * mass * (speed + bias) - give * point.normal_impulse
+            change = -point.normal_mass * mass * (
+                speed + bias
+            ) - give * point.normal_impulse
             total = max(point.normal_impulse + change, ZERO)
             contacts[i].points[k].normal_impulse = total
             push(bodies, contacts[i], point, normal.times(total - point.normal_impulse))
@@ -361,7 +381,12 @@ def solve(
             wanted = point.tangent_impulse - point.tangent_mass * speed
             total = max(-most, min(most, wanted))
             contacts[i].points[k].tangent_impulse = total
-            push(bodies, contacts[i], point, tangent.times(total - point.tangent_impulse))
+            push(
+                bodies,
+                contacts[i],
+                point,
+                tangent.times(total - point.tangent_impulse),
+            )
 
 
 def fall(bodies: mut list[Body]):
@@ -434,7 +459,9 @@ def run(base: int64, steps: int64):
         height += world.bodies[i].position.y
     boxes = targets.len() - 1
     mean = height / boxes as float32
-    print(f"rapier_pyramid boxes={boxes} steps={steps} settled={settled} mean_height={mean:.1f}")
+    print(
+        f"rapier_pyramid boxes={boxes} steps={steps} settled={settled} mean_height={mean:.1f}"
+    )
     eprint(f"mean height {mean}")
 
 

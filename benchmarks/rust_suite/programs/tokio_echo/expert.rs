@@ -19,7 +19,11 @@ async fn serve(mut stream: TcpStream) -> std::io::Result<()> {
     }
 }
 
-async fn talk(address: std::net::SocketAddr, client: usize, count: usize) -> std::io::Result<(usize, Vec<u64>)> {
+async fn talk(
+    address: std::net::SocketAddr,
+    client: usize,
+    count: usize,
+) -> std::io::Result<(usize, Vec<u64>)> {
     let mut stream = TcpStream::connect(address).await?;
     stream.set_nodelay(true)?;
     let mut line = Vec::with_capacity(64);
@@ -44,7 +48,12 @@ async fn talk(address: std::net::SocketAddr, client: usize, count: usize) -> std
 fn print_latency(mut times: Vec<u64>) {
     times.sort_unstable();
     let n = times.len();
-    eprintln!("latency_us p50={} p99={} max={}", times[n / 2], times[n * 99 / 100], times[n - 1]);
+    eprintln!(
+        "latency_us p50={} p99={} max={}",
+        times[n / 2],
+        times[n * 99 / 100],
+        times[n - 1]
+    );
 }
 
 async fn run(clients: usize, count: usize) -> std::io::Result<()> {
@@ -67,7 +76,10 @@ async fn run(clients: usize, count: usize) -> std::io::Result<()> {
         times.extend(part_times);
     }
     print_latency(times);
-    println!("tokio_echo clients={clients} lines={} bytes={bytes}", clients * count);
+    println!(
+        "tokio_echo clients={clients} lines={} bytes={bytes}",
+        clients * count
+    );
     Ok(())
 }
 

@@ -1,0 +1,72 @@
+# Searches a service log for literal words and reports the matching lines.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def generate(blocks: int64) -> str:
+    services = ["billing", "search", "login", "gateway", "storage", "mailer"]
+    levels = ["INFO", "INFO", "INFO", "DEBUG", "WARN", "ERROR"]
+    events = [
+        "request finished",
+        "cache refreshed",
+        "retrying upstream call",
+        "connection reset by peer",
+        "queue drained",
+        "session expired",
+        "disk quota at 91%",
+    ]
+    mut rng = Rng(state=41)
+    mut lines: list[str] = []
+    for id in range(4000):
+        r = rng.next()
+        event = r // 36 % 60
+        view service = services[r % 6]
+        view level = levels[r // 6 % 6]
+        view text = events[event if event < 7 else 0]
+        lines.append(
+            f"2026-12-31T08:{id // 60 % 60:02}:{id % 60:02} {level} {service}-{r % 40} {text} id={r} took={r // 7 % 900}ms"
+        )
+    return ("\n".join(lines) + "\n").repeat(blocks)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    text = generate(to_int(sys.args()[0]))
+    words = [
+        "connection reset by peer",
+        "session expired",
+        "quota",
+        "ERROR billing-7",
+        "id=1000",
+        "gateway-13 retrying",
+        "panicked at",
+        "took=899ms",
+    ]
+    lines = text.lines()
+    mut matched = 0
+    mut line_numbers = 0
+    mut bytes = 0
+    for word in words:
+        for number, line in enumerate(lines):
+            if word in line:
+                matched += 1
+                line_numbers += number + 1
+                bytes += line.byte_len()
+    print(
+        f"grep_literal bytes={text.byte_len()} lines={lines.len()} matched={matched} line_numbers={line_numbers} matched_bytes={bytes}"
+    )

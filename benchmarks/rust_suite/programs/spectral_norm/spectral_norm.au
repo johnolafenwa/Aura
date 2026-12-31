@@ -9,7 +9,12 @@ def cell(i: int64, j: int64) -> float64:
     return ((i + j) * (i + j + 1) // 2 + i + 1) as float64
 
 
-def product_rows(v: Array[float64], start: int64, end: int64, flip: bool) -> list[float64]:
+def product_rows(
+    v: Array[float64],
+    start: int64,
+    end: int64,
+    flip: bool,
+) -> list[float64]:
     n = v.len()
     mut out: list[float64] = []
     for i in range(start, end):

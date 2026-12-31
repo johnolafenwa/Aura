@@ -45,7 +45,12 @@ def parallel_sort(values: list[int64]) -> list[int64]:
     with group = TaskGroup():
         mut tasks: list[Task[list[int64]]] = []
         for part in range(PARTS):
-            tasks.append(group.start(sort_part, values[n * part // PARTS : n * (part + 1) // PARTS]))
+            tasks.append(
+                group.start(
+                    sort_part,
+                    values[n * part // PARTS:n * (part + 1) // PARTS],
+                )
+            )
         match own wait_all(tasks):
             case WaitAll.Ready(sorted_parts):
                 parts = sorted_parts

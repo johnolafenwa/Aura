@@ -24,15 +24,18 @@ fn main() {
     let size = size / 8 * 8;
     let scale = 2.0 / size as f64;
     let mut picture = vec![0u8; size * size / 8];
-    picture.par_chunks_mut(size / 8).enumerate().for_each(|(y, row)| {
-        let ci = y as f64 * scale - 1.0;
-        for (x, byte) in row.iter_mut().enumerate() {
-            for bit in 0..8 {
-                let cr = (x * 8 + bit) as f64 * scale - 1.5;
-                *byte = *byte << 1 | inside(cr, ci) as u8;
+    picture
+        .par_chunks_mut(size / 8)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let ci = y as f64 * scale - 1.0;
+            for (x, byte) in row.iter_mut().enumerate() {
+                for bit in 0..8 {
+                    let cr = (x * 8 + bit) as f64 * scale - 1.5;
+                    *byte = *byte << 1 | inside(cr, ci) as u8;
+                }
             }
-        }
-    });
+        });
     let inside: u32 = picture.iter().map(|byte| byte.count_ones()).sum();
     let checksum = picture
         .iter()
