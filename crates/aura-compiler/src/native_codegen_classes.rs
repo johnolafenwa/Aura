@@ -84,6 +84,14 @@ pub(super) struct FieldLend {
     pub(super) slot: Var,
 }
 
+/// Where a field of an instance is read: in an instance box, whose layout
+/// the read checks, or in the block of one already found in its layout.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum FieldBlock {
+    Object(Val),
+    Block(Val),
+}
+
 impl PlainRecords {
     /// The record of the class type `ty`, made on first use. Each concrete
     /// use of a generic class has a record of its own. A type that names a
@@ -2034,11 +2042,48 @@ impl FunctionCompiler<'_> {
         ty: DirectType,
         slow_read: SlowFieldRead,
     ) -> std::result::Result<ValueRef, String> {
-        if let (SlotKind::Optional { .. }, DirectType::Union(union)) = (&slot.kind, &ty) {
+        self.load_field_slot(
+            place,
+            FieldBlock::Object(object),
+            slow_block,
+            slot,
+            ty,
+            slow_read,
+        )
+    }
+
+    /// The block to read a field in, once the instance box is found in the
+    /// layout `access` names.
+    fn checked_block(&mut self, object: FieldBlock, access: i64, slow_block: Blk) -> Val {
+        match object {
+            FieldBlock::Block(block) => block,
+            FieldBlock::Object(object) => {
+                let fast_block = self.builder.create_block();
+                self.emit_class_check(object, access, slow_block, fast_block);
+                self.builder.switch_to_block(fast_block);
+                self.builder.seal_block(fast_block);
+                self.class_block(object)
+            }
+        }
+    }
+
+    /// [`Self::load_class_slot`] in an instance box or a block. An optional
+    /// field is read from a box only.
+    pub(super) fn load_field_slot(
+        &mut self,
+        place: &str,
+        object: FieldBlock,
+        slow_block: Blk,
+        slot: &ClassSlot,
+        ty: DirectType,
+        slow_read: SlowFieldRead,
+    ) -> std::result::Result<ValueRef, String> {
+        if let (FieldBlock::Object(object), SlotKind::Optional { .. }, DirectType::Union(union)) =
+            (object, &slot.kind, &ty)
+        {
             return self
                 .load_optional_slot(place, object, slow_block, slot, union, slow_read, None);
         }
-        let fast_block = self.builder.create_block();
         let join_block = self.builder.create_block();
         for abi in ty.abi_types() {
             self.builder.append_block_param(join_block, abi);
@@ -2052,11 +2097,7 @@ impl FunctionCompiler<'_> {
         if borrowed.is_some() {
             self.builder.append_block_param(join_block, types::I64);
         }
-        self.emit_class_check(object, slot.access, slow_block, fast_block);
-
-        self.builder.switch_to_block(fast_block);
-        self.builder.seal_block(fast_block);
-        let block = self.class_block(object);
+        let block = self.checked_block(object, slot.access, slow_block);
         let fields = MemFlags::trusted_in(AliasClass::ClassFields);
         let values = match &slot.kind {
             SlotKind::Leaves(leaves) => leaves
@@ -2268,7 +2309,13 @@ impl FunctionCompiler<'_> {
             // The copy of a method's body that keeps its receiver knows
             // the receiver's layout too.
             instance = self.instance_snapshot(&root);
-            (self.load_root(&root)?.values[0], slot)
+            (FieldBlock::Object(self.load_root(&root)?.values[0]), slot)
+        } else if let Some((address, slot, _)) = self.entry_field(place)? {
+            slow_block = self.builder.create_block();
+            (
+                FieldBlock::Block(self.entry_block(address, slow_block)),
+                slot,
+            )
         } else {
             // The operation takes a list whose storage is shared a copy of
             // its own, as it does for a field of a local instance.
@@ -2276,7 +2323,7 @@ impl FunctionCompiler<'_> {
                 Some((slot, _)) if matches!(slot.kind, SlotKind::Handle) => {
                     slow_block = self.builder.create_block();
                     let element = self.native_loan_element(place, slow_block)?;
-                    (element, slot)
+                    (FieldBlock::Object(element), slot)
                 }
                 _ => return Ok(false),
             }
@@ -2285,15 +2332,10 @@ impl FunctionCompiler<'_> {
         let slot_var = self.declare_word_var();
         let temp_var = self.local_vars(temp)?[0];
         self.lent_temps.insert(temp.to_string(), mutable);
-        let fast_block = self.builder.create_block();
         let lent_block = self.builder.create_block();
         let join_block = self.builder.create_block();
         self.class_check_snapshot = snapshot.or(instance);
-        self.emit_class_check(object, slot.access, slow_block, fast_block);
-
-        self.builder.switch_to_block(fast_block);
-        self.builder.seal_block(fast_block);
-        let block = self.class_block(object);
+        let block = self.checked_block(object, slot.access, slow_block);
         let field_slot = self.builder.iadd_imm(block, i64::from(slot.offset));
         let fields = MemFlags::trusted_in(AliasClass::ClassFields);
         let mut boxed = self.builder.load(types::I64, fields, field_slot, 0);

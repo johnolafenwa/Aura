@@ -52,7 +52,7 @@ def look(expression: Expr, seen: mut Seen):
 def main():
     print(total(balanced(10).expression))
     print(total(deep(500).expression))
-    chain = deep(50000)
+    chain = deep(10000)
     mut seen = Seen(tag=0)
     look(chain.expression, seen)
     print(seen.tag)

@@ -24096,17 +24096,17 @@ impl<'a> Lowerer<'a> {
                         .get(tuple_index)
                         .cloned()
                         .expect("tuple index bounds are validated by sema");
-                    if matches!(&element_type, Type::Callable(_)) {
+                    // An element that is not Copy, as `both[0]` in
+                    // `both[0][i]`, is read where the tuple holds it.
+                    if matches!(&element_type, Type::Callable(_))
+                        || !type_is_copy_in_program(&element_type, self.program)
+                    {
                         let Operand::Place(tuple) = self.lower_expr_at_sequence_point(object, None)
                         else {
                             unreachable!("tuple values are held in MIR places");
                         };
                         return Operand::Place(format!("{tuple}.{tuple_index}"));
                     }
-                    debug_assert!(
-                        type_is_copy_in_program(&element_type, self.program),
-                        "non-Copy tuple indices are rejected by sema"
-                    );
                     let tuple = self.lower_expr_at_sequence_point(object, None);
                     let temp = self.new_typed_temp(element_type.clone());
                     self.emit(Instruction::Assign {
@@ -26557,6 +26557,23 @@ impl<'a> Lowerer<'a> {
         });
     }
 
+    /// Whether `place` is a temporary the current block has just computed
+    /// with a call or an operator, which nothing else names.
+    fn is_computed_value(&self, place: &str) -> bool {
+        place.starts_with("%t")
+            && self.blocks[self.current_block]
+                .instructions
+                .iter()
+                .rev()
+                .find_map(|instruction| match instruction {
+                    Instruction::Assign { target, value } if target == place => {
+                        Some(matches!(value, Rvalue::Call { .. } | Rvalue::Binary { .. }))
+                    }
+                    _ => None,
+                })
+                .unwrap_or(false)
+    }
+
     /// `object[index] = value` and `object[index] op= value` for an index
     /// with a slice among its components. The bounds and steps are
     /// evaluated once, before the value.
@@ -26590,7 +26607,15 @@ impl<'a> Lowerer<'a> {
             } else {
                 element_ty
             };
-            let value = self.lower_expr_for_owned_value(&assign.value, Some(value_ty));
+            // The operand is only read, as in `a + b`, so an Array the
+            // program names stays with it. A computed one goes to the call:
+            // a view of the receiver must die before the write.
+            let value = match self.lower_expr_with_expected(&assign.value, Some(value_ty)) {
+                Operand::Place(place) if value_is_array && self.is_computed_value(&place) => {
+                    Operand::MovePlace(place)
+                }
+                value => value,
+            };
             let (_, _, mut args) = self.array_selection_call(words);
             args.extend([
                 value,
@@ -30675,6 +30700,8 @@ impl<'a> Lowerer<'a> {
                         .and_then(|position| class_args.get(position))
                     {
                         Some(element.clone())
+                    } else if builtin_member.takes_receiver_integer() {
+                        Some(receiver_type.clone())
                     } else {
                         // An argument whose own type is open, such as an
                         // empty literal, takes the parameter's type. So does

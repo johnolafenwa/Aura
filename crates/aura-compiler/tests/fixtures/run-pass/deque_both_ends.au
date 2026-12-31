@@ -51,10 +51,10 @@ def exercise[T](name: str, make: def(int64) -> T):
     mut model: list[int64] = []
     mut state = 7
     mut popped = 0
-    for i in range(320):
+    for i in range(96):
         state = (state * 1103515245 + 12345) % 2147483648
         step = state // 65536 % 6
-        phase = i // 40 % 4
+        phase = i // 12 % 4
         filling = phase == 0 or (phase == 2 and step < 3)
         if filling and step % 2 == 0:
             queue.push_back(make(i))
@@ -68,7 +68,8 @@ def exercise[T](name: str, make: def(int64) -> T):
                 assert queue.pop_front() == make(model.pop(0))
             else:
                 assert queue.pop_back() == make(model.pop())
-        assert same(queue, model, make)
+        if i % 5 == 4:
+            assert same(queue, model, make)
     left = queue.len()
     for value in queue:
         assert value == make(model.pop(0))

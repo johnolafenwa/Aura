@@ -1,0 +1,6 @@
+error[AU4003]: list index `1` is out of bounds for length `1`
+ --> crates/aura-compiler/tests/fixtures/run-fail/text_in_an_element_out_of_range.au:10:17
+   |
+10 |     return jobs[i].inner.name.len()
+   |                 ^
+  = note: Aura call chain (innermost first): size at 9:1 -> main at 12:1
