@@ -155,7 +155,7 @@ def main():
     print(LOW < 0)
     print(BIG > 5)
     with TaskGroup() as group:
-        task = group.start(fact, 4)
+        task = group.start(fact, 2)
         other = group.start(value, Num.Big(BIG))
         print(task.result())
         print(other.result())

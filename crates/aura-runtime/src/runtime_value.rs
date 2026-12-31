@@ -2105,8 +2105,8 @@ impl EnumVariantValue {
 /// in reverse order in one list and the rest in another, so equal queues may
 /// be split at different places. Equality and hashing read them through this.
 pub(crate) struct QueueValues<'a> {
-    front: Cow<'a, Value>,
-    back: Cow<'a, Value>,
+    front: FieldRead<'a>,
+    back: FieldRead<'a>,
 }
 
 impl<'a> QueueValues<'a> {

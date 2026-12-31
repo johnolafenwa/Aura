@@ -21,7 +21,7 @@ took 7.5 s to verify.
 - The weaker problem for float `/` and `sqrt` gets each reached definition as its
   axioms, as before.
 - The check that a contract can hold gets every definition known at entry.
-- When both ways of a branch meet again, the path condition is the one from before
+- When both ways of a branch on a float meet again, the path condition is the one from before
   the branch. Before, it named the tested condition, and so its floats.
 - A counterexample leaves out a branch whose condition reads a float that the
   check was not told about, because the model says nothing about it.

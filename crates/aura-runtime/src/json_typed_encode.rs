@@ -9,12 +9,11 @@
 //! that holds a float JSON has no number for, gives `None`. The generated
 //! encoder then builds the document value by value.
 
-use std::borrow::Cow;
-
 use crate::diag::{Diagnostic, Result};
 use crate::json_tape::{JsonNode, TapeBuilder};
 use crate::json_typed_parts::{shapes_of, Field, Shape};
 use crate::list_elements::ListElements;
+use crate::native_runtime::FieldRead;
 use crate::runtime_value::{
     optional_named, EnumVariantValue, InstanceValue, Value, VariantPayloads,
 };
@@ -53,7 +52,8 @@ fn write(
                 // Instances a list keeps in place are read there.
                 (Shape::Class(fields), ListElements::Instances(_)) => {
                     for index in 0..elements.len() {
-                        let field = |name: &str| elements.instance_field(index, name)?;
+                        let field =
+                            |name: &str| elements.instance_field(index, name)?.map(FieldRead::from);
                         write_fields(tape, shapes, fields, None, field, below)?;
                     }
                 }
@@ -114,7 +114,7 @@ fn write(
             let name = held.variant_name.as_str();
             let variant = variants.iter().find(|variant| variant.name == name)?;
             let mut payloads = 0..variant.fields.len();
-            let payload = |_: &str| held.payloads.get(payloads.next()?);
+            let payload = |_: &str| held.payloads.get(payloads.next()?).map(FieldRead::from);
             write_fields(tape, shapes, &variant.fields, Some(name), payload, below)?;
         }
         _ => return None,
@@ -129,7 +129,7 @@ fn write_fields<'v>(
     shapes: &[Shape],
     fields: &[Field],
     tag: Option<&str>,
-    mut field: impl FnMut(&str) -> Option<Cow<'v, Value>>,
+    mut field: impl FnMut(&str) -> Option<FieldRead<'v>>,
     depth: usize,
 ) -> Option<()> {
     let count = fields.len() + usize::from(tag.is_some());
