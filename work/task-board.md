@@ -59,7 +59,9 @@ Last updated: 2026-12-31
 - Done: tuples in dicts updated in place, one probe per lookup, one-pass
   `csv.parse`, and the `match mut d.lookup(row[1])` build failure. ADR-0390.
   [Work note](2026-12-31-csv-and-dict-speed.md)
-- Remaining: CI. Then class values in dicts, tuple keys and `dict.get`.
+- Done, second part: class values in dicts used in place and tuple keys looked
+  up without a box. ADR-0391.
+- Remaining: CI on both parts.
 
 ## Release 0.19.0-preview (in progress)
 

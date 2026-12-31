@@ -41,7 +41,23 @@ records the design. In order of effect:
 `aura check` and then failed in `aura build`. An element of a borrowed
 collection now lowers to a copy.
 
+## Class values and tuple keys
+
+[ADR-0391](../architecture_docs/decisions/0391-class-values-and-tuple-keys-in-dicts.md)
+records the design. Instructions for 100,000 updates of a dict entry, start-up
+included:
+
+| Key | Value | Before | Now |
+| --- | --- | ---: | ---: |
+| `int64` | class | 873.6M | 20.3M |
+| tuple | `int64` | 318.7M | 67.2M |
+| tuple | class | 1,762M | 62.6M |
+| `int64` | `int64` | 24.6M | 24.6M |
+
 ## Checks
+
+The first four lines are for the first part, before class values and tuple
+keys.
 
 - 2,083 runtime tests passed.
 - 3,474 of 3,476 compiler library tests passed locally. One needs a user
@@ -56,5 +72,5 @@ collection now lowers to a copy.
 
 - `csv_report` keeps each field as a boxed `str`. Closing the rest of the gap
   needs cheaper text storage in lists.
-- Class values in dicts, tuple keys, and `dict.get`, which copies the whole
-  value, are the next step.
+- `dict.get` copies a list of a program's own enums in full. The change that
+  lets every collection copy share its storage removes that cost.
