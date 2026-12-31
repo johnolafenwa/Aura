@@ -899,12 +899,7 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
         }
         let finished = tensor_codegen::finished_buffers(&program, plan);
         for (index, action) in program.actions.iter().enumerate() {
-            let read: &[usize] = match action {
-                Action::Kernel { inputs, .. } => inputs,
-                Action::Matmul { left, right, .. } => &[*left, *right],
-                Action::Alias { input, .. } => std::slice::from_ref(input),
-            };
-            for &buffer in read {
+            for buffer in action.reads() {
                 assert!(
                     !buffers[buffer].is_empty(),
                     "an action reads a buffer an earlier one let go of"
@@ -919,8 +914,12 @@ extern "C" void aura_thread(unsigned block, unsigned thread) {
                     inputs,
                     clear,
                     more,
+                    onto,
                 } => {
-                    let mut made = vec![if *clear { 0 } else { 0xAA_u8 }; *bytes];
+                    let mut made = match onto {
+                        Some(onto) => buffers[onto.buffer].clone(),
+                        None => vec![if *clear { 0 } else { 0xAA_u8 }; *bytes],
+                    };
                     let kernel = function(library, name);
                     // The buffers written beside the first come before
                     // the ones the kernel reads.

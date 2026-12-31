@@ -13,9 +13,10 @@
 //! Nothing here calls CUDA. `tensor_cuda.rs` compiles the source with
 //! NVRTC and runs the actions.
 
+use super::tensor_paged::Paged;
 use super::{
-    Narrow, Operation, Plan, Slot, ERF_OPERATION, NEGATE_OPERATION, PAIR_OPERATION_BASE,
-    SIGMOID_OPERATION, TANH_OPERATION,
+    tensor_paged_codegen, Narrow, Operation, Plan, Slot, ERF_OPERATION, NEGATE_OPERATION,
+    PAIR_OPERATION_BASE, SIGMOID_OPERATION, TANH_OPERATION,
 };
 use crate::diag::{Diagnostic, Result};
 use crate::runtime_value::ArrayDType;
@@ -39,6 +40,9 @@ pub(crate) enum Action {
         /// More buffers the kernel writes, each a buffer number and its
         /// bytes. Their pointers follow the first argument.
         more: Vec<(usize, usize)>,
+        /// The buffer whose elements the output starts from, for a
+        /// kernel that writes some elements and leaves the rest.
+        onto: Option<Onto>,
     },
     /// A row-major matrix product of `rows` by `inner` and `inner` by
     /// `columns` matrices into a new buffer numbered `output`. Each pair
@@ -75,7 +79,30 @@ pub(crate) enum Action {
     Alias { output: usize, input: usize },
 }
 
+/// Memory a kernel's output starts from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Onto {
+    pub(crate) buffer: usize,
+    /// Whether nothing in the plan reads the buffer but this action. When
+    /// no tensor holds it either, the output is the same memory and
+    /// nothing is copied.
+    pub(crate) taken: bool,
+}
+
 impl Action {
+    /// The buffers the action reads.
+    pub(crate) fn reads(&self) -> Vec<usize> {
+        match self {
+            Self::Kernel { inputs, onto, .. } => inputs
+                .iter()
+                .copied()
+                .chain(onto.map(|onto| onto.buffer))
+                .collect(),
+            Self::Matmul { left, right, .. } => vec![*left, *right],
+            Self::Alias { input, .. } => vec![*input],
+        }
+    }
+
     /// Whether this product's matrices are not one after another, so the
     /// device is given the address of each: the kernel named
     /// [`ADDRESSES_KERNEL`] writes them.
@@ -317,12 +344,12 @@ fn size_overflow(context: &str) -> Diagnostic {
     Diagnostic::coded("AU4005", format!("tensor {context} overflows size limits"))
 }
 
-fn checked_mul(left: usize, right: usize, context: &str) -> Result<usize> {
+pub(crate) fn checked_mul(left: usize, right: usize, context: &str) -> Result<usize> {
     left.checked_mul(right)
         .ok_or_else(|| size_overflow(context))
 }
 
-fn checked_byte_len(count: usize, width: usize, context: &str) -> Result<usize> {
+pub(crate) fn checked_byte_len(count: usize, width: usize, context: &str) -> Result<usize> {
     count
         .checked_mul(width)
         .filter(|&bytes| bytes <= isize::MAX as usize)
@@ -406,7 +433,7 @@ pub(crate) fn kind_bytes(kind: Kind) -> usize {
 }
 
 /// The C type of an element in device memory.
-fn c_type(kind: Kind) -> &'static str {
+pub(crate) fn c_type(kind: Kind) -> &'static str {
     match kind {
         Kind::Int32 => "int",
         Kind::Int64 => "long long",
@@ -460,7 +487,7 @@ fn strides(shape: &[usize]) -> Result<Vec<usize>> {
     Ok(strides)
 }
 
-fn len(shape: &[usize]) -> Result<usize> {
+pub(crate) fn len(shape: &[usize]) -> Result<usize> {
     shape.iter().try_fold(1_usize, |product, &dimension| {
         checked_mul(product, dimension, "element count")
     })
@@ -534,8 +561,8 @@ pub(crate) fn broadcast_offset(to: &[usize], from: &[usize], index: usize) -> us
 
 type LaneKernels = (Vec<Vec<(usize, usize)>>, Vec<bool>);
 
-struct Generator<'a> {
-    plan: &'a Plan,
+pub(super) struct Generator<'a> {
+    pub(super) plan: &'a Plan,
     /// Whether each slot has a buffer when the steps after it run.
     materialized: Vec<bool>,
     /// The results each kernel writes beside its own: steps only that
@@ -555,8 +582,8 @@ struct Generator<'a> {
     /// The places in `actions` of the elementwise kernels, whose launch
     /// kernels are emitted last.
     maps: Vec<usize>,
-    source: String,
-    actions: Vec<Action>,
+    pub(super) source: String,
+    pub(super) actions: Vec<Action>,
     buffers: usize,
 }
 
@@ -591,6 +618,7 @@ fn fuses(operation: &Operation) -> bool {
             | Operation::Matmul
             | Operation::IndexAdd { .. }
             | Operation::ArgReduce { .. }
+            | Operation::Paged(_)
     )
 }
 
@@ -812,9 +840,17 @@ impl<'a> Generator<'a> {
                 operation, inputs, ..
             } = slot
             {
-                for &input in inputs {
+                // The queries and the entries of a paged operation are
+                // read once, by one kernel, which can compute them.
+                let whole = |place: usize| match operation {
+                    Operation::Matmul => true,
+                    Operation::Paged(Paged::Write(_)) => place != 1,
+                    Operation::Paged(Paged::Attend(_)) => place != 0,
+                    _ => false,
+                };
+                for (place, &input) in inputs.iter().enumerate() {
                     uses[input] += 1;
-                    feeds_matmul[input] |= matches!(operation, Operation::Matmul);
+                    feeds_matmul[input] |= whole(place);
                     reshaped[input] |= matches!(operation, Operation::Reshape(_));
                 }
             }
@@ -1022,6 +1058,7 @@ impl<'a> Generator<'a> {
                 if has(Kind::Bfloat16) {
                     source.push_str(BRAIN_PREAMBLE);
                 }
+                source.push_str(&tensor_paged_codegen::preamble(&plan.slots));
                 source
             },
             actions: Vec::new(),
@@ -1211,11 +1248,11 @@ impl<'a> Generator<'a> {
         Ok((lanes, in_lane))
     }
 
-    fn shape(&self, slot: usize) -> &'a [usize] {
+    pub(super) fn shape(&self, slot: usize) -> &'a [usize] {
         slot_shape(&self.plan.slots[slot])
     }
 
-    fn dtype(&self, slot: usize) -> Kind {
+    pub(super) fn dtype(&self, slot: usize) -> Kind {
         slot_dtype(&self.plan.slots[slot])
     }
 
@@ -1248,7 +1285,7 @@ impl<'a> Generator<'a> {
     }
 
     /// The parameters after the output, and the same names as arguments.
-    fn signature(&self, leaves: &[usize]) -> (String, String) {
+    pub(super) fn signature(&self, leaves: &[usize]) -> (String, String) {
         let parameters = leaves
             .iter()
             .map(|&leaf| {
@@ -1268,7 +1305,13 @@ impl<'a> Generator<'a> {
 
     /// The C expression for the element of `slot` at the linear index the
     /// expression `index` gives, inside kernel `kernel`.
-    fn element(&self, kernel: usize, slot: usize, index: &str, arguments: &str) -> String {
+    pub(super) fn element(
+        &self,
+        kernel: usize,
+        slot: usize,
+        index: &str,
+        arguments: &str,
+    ) -> String {
         if self.held.contains(&slot) {
             format!("p{slot}[0]")
         } else if self.materialized[slot] {
@@ -1410,7 +1453,8 @@ impl<'a> Generator<'a> {
             Operation::Reduce { .. }
             | Operation::Matmul
             | Operation::IndexAdd { .. }
-            | Operation::ArgReduce { .. } => {
+            | Operation::ArgReduce { .. }
+            | Operation::Paged(_) => {
                 unreachable!("a reduction, a product and an indexed sum are never fused")
             }
         };
@@ -1450,7 +1494,7 @@ impl<'a> Generator<'a> {
         (swaps_matrix(operation, rank) && materialized[inputs[0]]).then_some(inputs[0])
     }
 
-    fn scratch(&mut self) -> usize {
+    pub(super) fn scratch(&mut self) -> usize {
         self.buffers += 1;
         self.buffers - 1
     }
@@ -1502,6 +1546,7 @@ impl<'a> Generator<'a> {
             inputs: leaves,
             clear: false,
             more,
+            onto: None,
         });
         Ok(())
     }
@@ -1739,6 +1784,7 @@ impl<'a> Generator<'a> {
             inputs,
             clear: false,
             more: Vec::new(),
+            onto: None,
         });
         Ok(())
     }
@@ -1765,12 +1811,7 @@ impl<'a> Generator<'a> {
                     && !read_later[*output]
                     && !more.iter().any(|(other, _)| read_later[*other]);
             }
-            let read: &[usize] = match action {
-                Action::Kernel { inputs, .. } => inputs,
-                Action::Matmul { left, right, .. } => &[*left, *right],
-                Action::Alias { input, .. } => std::slice::from_ref(input),
-            };
-            for &buffer in read {
+            for buffer in action.reads() {
                 read_later[buffer] = true;
             }
         }
@@ -1910,13 +1951,18 @@ impl<'a> Generator<'a> {
             inputs,
             clear: false,
             more: outputs[1..].to_vec(),
+            onto: None,
         });
         Ok(())
     }
 
     /// The buffers a kernel reads to compute `operands`, after emitting
     /// the functions of the ones that are fused into kernel `kernel`.
-    fn emit_operands(&mut self, kernel: usize, operands: &[usize]) -> Result<Vec<usize>> {
+    pub(super) fn emit_operands(
+        &mut self,
+        kernel: usize,
+        operands: &[usize],
+    ) -> Result<Vec<usize>> {
         let mut leaves = Vec::new();
         for &operand in operands {
             for leaf in self.operand_leaves(operand) {
@@ -1972,6 +2018,7 @@ impl<'a> Generator<'a> {
             inputs: leaves,
             clear: true,
             more: Vec::new(),
+            onto: None,
         });
         Ok(())
     }
@@ -2043,6 +2090,7 @@ impl<'a> Generator<'a> {
                 inputs: leaves.clone(),
                 clear: false,
                 more: Vec::new(),
+                onto: None,
             });
             let mut inputs = leaves;
             inputs.push(partial);
@@ -2054,6 +2102,7 @@ impl<'a> Generator<'a> {
                 inputs,
                 clear: false,
                 more: Vec::new(),
+                onto: None,
             });
             return Ok(());
         }
@@ -2081,6 +2130,7 @@ impl<'a> Generator<'a> {
             inputs: leaves,
             clear: false,
             more: Vec::new(),
+            onto: None,
         });
         Ok(())
     }
@@ -2169,6 +2219,7 @@ impl<'a> Generator<'a> {
                         inputs: leaves,
                         clear: false,
                         more: Vec::new(),
+                        onto: None,
                     });
                     self.actions.push(Action::Kernel {
                         name: format!("k{slot}"),
@@ -2178,6 +2229,7 @@ impl<'a> Generator<'a> {
                         inputs: vec![partial],
                         clear: false,
                         more: Vec::new(),
+                        onto: None,
                     });
                     return Ok(());
                 }
@@ -2203,6 +2255,7 @@ impl<'a> Generator<'a> {
                     inputs: leaves,
                     clear: false,
                     more: Vec::new(),
+                    onto: None,
                 });
             }
             None => {
@@ -2264,6 +2317,7 @@ impl<'a> Generator<'a> {
                         },
                         clear: false,
                         more: Vec::new(),
+                        onto: None,
                     });
                     if last {
                         break;
@@ -2439,6 +2493,7 @@ impl<'a> Generator<'a> {
                 Operation::ArgReduce { largest, axis } => {
                     self.arg_reduce(slot, *largest, *axis, inputs[0])?;
                 }
+                Operation::Paged(paged) => self.paged(slot, *paged, inputs)?,
                 Operation::Reshape(_) if self.materialized[inputs[0]] => {
                     self.actions.push(Action::Alias {
                         output: slot,
@@ -2534,12 +2589,7 @@ pub(crate) fn generate(plan: &Plan) -> Result<Program> {
 pub(crate) fn finished_buffers(program: &Program, plan: &Plan) -> Vec<Vec<usize>> {
     let mut last: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     for (index, action) in program.actions.iter().enumerate() {
-        let read: &[usize] = match action {
-            Action::Kernel { inputs, .. } => inputs,
-            Action::Matmul { left, right, .. } => &[*left, *right],
-            Action::Alias { input, .. } => std::slice::from_ref(input),
-        };
-        for &buffer in read {
+        for buffer in action.reads() {
             last.insert(buffer, index);
         }
     }

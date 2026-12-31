@@ -32,6 +32,7 @@ struct Api {
     cuMemGetInfo_v2: unsafe extern "C" fn(*mut usize, *mut usize) -> Status,
     cuMemFree_v2: unsafe extern "C" fn(DevicePointer) -> Status,
     cuMemcpyHtoD_v2: unsafe extern "C" fn(DevicePointer, *const c_void, usize) -> Status,
+    cuMemcpyDtoD_v2: unsafe extern "C" fn(DevicePointer, DevicePointer, usize) -> Status,
     cuMemsetD8_v2: unsafe extern "C" fn(DevicePointer, u8, usize) -> Status,
     cuMemcpyDtoH_v2: unsafe extern "C" fn(*mut c_void, DevicePointer, usize) -> Status,
     cuModuleLoadData: unsafe extern "C" fn(*mut *mut c_void, *const c_void) -> Status,
@@ -453,6 +454,7 @@ impl Api {
             cuMemGetInfo_v2: load!(driver, cuMemGetInfo_v2),
             cuMemFree_v2: load!(driver, cuMemFree_v2),
             cuMemcpyHtoD_v2: load!(driver, cuMemcpyHtoD_v2),
+            cuMemcpyDtoD_v2: load!(driver, cuMemcpyDtoD_v2),
             cuMemsetD8_v2: load!(driver, cuMemsetD8_v2),
             cuMemcpyDtoH_v2: load!(driver, cuMemcpyDtoH_v2),
             cuModuleLoadData: load!(driver, cuModuleLoadData),
@@ -1605,8 +1607,34 @@ fn kept_constant(runtime: &Runtime, staged: &[u8]) -> Result<Arc<Buffer>> {
 /// The most compiled plans kept.
 const MAX_COMPILED_PLANS: usize = 256;
 
+/// The memory a kernel writes its output into: a new buffer, or, for a
+/// kernel that changes part of another buffer, that buffer itself when
+/// nothing reads it again, and a copy of it otherwise.
+fn start_output(
+    runtime: &Runtime,
+    bytes: usize,
+    onto: Option<tensor_codegen::Onto>,
+    buffers: &mut [Option<Arc<Buffer>>],
+    owned: &[bool],
+) -> Result<Arc<Buffer>> {
+    let Some(onto) = onto else {
+        return Buffer::new(bytes).map(Arc::new);
+    };
+    let from = buffers[onto.buffer]
+        .as_ref()
+        .expect("an action reads buffers made before it");
+    if onto.taken && owned[onto.buffer] {
+        return Ok(Arc::clone(from));
+    }
+    let made = Buffer::new(bytes)?;
+    // SAFETY: both buffers hold `bytes` bytes.
+    let status = unsafe { (runtime.api.cuMemcpyDtoD_v2)(made.pointer, from.pointer, bytes) };
+    check(status, "copy a buffer")?;
+    Ok(Arc::new(made))
+}
+
 /// Runs `plan` over `leaves` and gives the buffer holding its result.
-pub(crate) fn run(plan: &Plan, leaves: &[Storage]) -> Result<Vec<Storage>> {
+pub(crate) fn run(plan: &Plan, leaves: &[Storage], spent: &[bool]) -> Result<Vec<Storage>> {
     let runtime = started()?;
     runtime.enter()?;
     let api = &runtime.api;
@@ -1638,7 +1666,10 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage]) -> Result<Vec<Storage>> {
     let prepared = began.elapsed();
     let mut timings: Vec<(String, std::time::Duration)> = Vec::new();
     let mut buffers: Vec<Option<Arc<Buffer>>> = vec![None; compiled.program.buffers];
-    let mut leaves = leaves.iter();
+    // Whether nothing outside this run holds the memory of a buffer. For
+    // a leaf that is its tensor and the list given here.
+    let mut owned = vec![true; compiled.program.buffers];
+    let mut leaves = leaves.iter().zip(spent);
     let mut copied = 0_usize;
     let mut copied_elements = 0_usize;
     // The small leaves in host memory, such as the numbers of an
@@ -1648,12 +1679,13 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage]) -> Result<Vec<Storage>> {
     let mut parts: Vec<(usize, usize, usize)> = Vec::new();
     for (index, (slot, buffer)) in plan.slots.iter().zip(buffers.iter_mut()).enumerate() {
         if matches!(slot, Slot::Leaf { .. }) {
-            let leaf = leaves
+            let (leaf, spent) = leaves
                 .next()
                 .ok_or_else(|| cuda_error("received fewer leaves than the plan expects"))?;
             match leaf {
                 Storage::Cuda(held) => {
                     validate_leaf_byte_len(slot, held.bytes)?;
+                    owned[index] = *spent && held.part_of.is_none() && Arc::strong_count(held) == 2;
                     *buffer = Some(Arc::clone(held));
                 }
                 // A leaf in host memory is copied to the device for this
@@ -1717,7 +1749,8 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage]) -> Result<Vec<Storage>> {
                 inputs,
                 clear,
                 more,
-            } => Buffer::new(*bytes).and_then(|made| {
+                onto,
+            } => start_output(runtime, *bytes, *onto, &mut buffers, &owned).and_then(|made| {
                 if *clear {
                     // SAFETY: the buffer holds `bytes` bytes.
                     let status = unsafe { (api.cuMemsetD8_v2)(made.pointer, 0, *bytes) };
@@ -1735,7 +1768,7 @@ pub(crate) fn run(plan: &Plan, leaves: &[Storage]) -> Result<Vec<Storage>> {
                     .map(|argument| std::ptr::from_mut(argument).cast())
                     .collect();
                 let blocks = checked_grid_blocks(*threads)?;
-                buffers[*output] = Some(Arc::new(made));
+                buffers[*output] = Some(made);
                 // SAFETY: the kernel takes one pointer for each entry of
                 // `addresses`, and every buffer is alive and large enough
                 // for the shapes the plan compiled in.

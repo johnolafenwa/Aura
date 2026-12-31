@@ -354,6 +354,12 @@ fn pull(
                 run(Operation::Take { axis: *axis }, &[flow, &inputs[1]])
             })?;
         }
+        Operation::Paged(_) => {
+            return Err(tensor_error(
+                "tensor",
+                "cannot take the gradient of a paged cache or its attention",
+            ))
+        }
         Operation::Compare(_) | Operation::ArgReduce { .. } | Operation::Random { .. } => {}
     }
     Ok(pulled)

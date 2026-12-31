@@ -853,3 +853,6 @@ fn a_gpu_device_agrees_on_heads_read_in_place() {
         println!("RAN: heads read in place on the {} device", device.name());
     }
 }
+
+#[path = "tensor_paged_tests.rs"]
+mod paged_tests;

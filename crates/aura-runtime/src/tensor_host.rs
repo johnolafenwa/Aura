@@ -29,6 +29,10 @@ pub(crate) mod tensor_metal;
 #[path = "tensor_codegen.rs"]
 pub(crate) mod tensor_codegen;
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[path = "tensor_paged_codegen.rs"]
+pub(crate) mod tensor_paged_codegen;
+
 #[cfg(target_os = "linux")]
 #[path = "tensor_cuda.rs"]
 pub(crate) mod tensor_cuda;
@@ -41,6 +45,9 @@ mod tensor_grad;
 
 #[path = "tensor_weights.rs"]
 mod tensor_weights;
+
+#[path = "tensor_paged.rs"]
+pub(crate) mod tensor_paged;
 
 /// Where a tensor's memory lives. The codes are the ones `std/tensor.au`
 /// passes.
@@ -167,6 +174,8 @@ pub(crate) enum Operation {
         dtype: i64,
         shape: Vec<usize>,
     },
+    /// An operation on a key-value cache in pages.
+    Paged(tensor_paged::Paged),
 }
 
 /// The dtype code of a `float16` tensor, in [`Operation::Cast`], in
@@ -625,9 +634,9 @@ impl TensorValue {
         let deferred = Self::deferred(self.device(), &[self]);
         let mut roots = vec![self];
         roots.extend(&deferred);
-        let (plan, leaves, held) = Plan::collect_held(&roots);
+        let (plan, leaves, held, spent) = Plan::collect_with_spent(&roots);
         TRACKED_WAITS.with(|waits| waits.set(false));
-        let mut storages = plan.run(self.device(), &leaves)?.into_iter();
+        let mut storages = plan.run(self.device(), &leaves, &spent)?.into_iter();
         let storage = storages.next().expect("a plan gives its result");
         *self.state() = State::Ready(storage.clone());
         for (node, storage) in deferred.iter().chain(&held).zip(storages) {
@@ -731,7 +740,18 @@ impl Plan {
     /// again, so the run keeps its memory. Without this, a loop that
     /// computes each value from the last would compute every earlier
     /// value again on each pass.
+    #[cfg(test)]
     fn collect_held(roots: &[&TensorValue]) -> (Self, Vec<Storage>, Vec<TensorValue>) {
+        let (plan, leaves, held, _) = Self::collect_with_spent(roots);
+        (plan, leaves, held)
+    }
+
+    /// The same, and for each leaf whether only the waiting work holds
+    /// it: nothing reads such a tensor after the run, so a step may write
+    /// over its memory.
+    fn collect_with_spent(
+        roots: &[&TensorValue],
+    ) -> (Self, Vec<Storage>, Vec<TensorValue>, Vec<bool>) {
         let (mut plan, leaves, nodes) = Self::collect_nodes(roots);
         // The holders of each node that are part of the waiting work
         // itself: an operand list, a gradient record, or kept gradients.
@@ -757,17 +777,20 @@ impl Plan {
             }
         }
         let mut held = Vec::new();
+        let mut spent = Vec::with_capacity(leaves.len());
         for (slot, node) in nodes.iter().enumerate() {
             let waits = matches!(plan.slots[slot], Slot::Step { .. });
             // One holder is the list of nodes here.
             let holders = Arc::strong_count(&node.0) - 1;
             let within = inside.get(&Arc::as_ptr(&node.0)).copied().unwrap_or(0);
-            if waits && holders > within && !plan.outputs.contains(&slot) {
+            if !waits {
+                spent.push(holders <= within && !roots.contains(&node));
+            } else if holders > within && !plan.outputs.contains(&slot) {
                 plan.outputs.push(slot);
                 held.push(node.clone());
             }
         }
-        (plan, leaves, held)
+        (plan, leaves, held, spent)
     }
 
     /// The plan for `roots`, the memory of its leaves, and the tensor of
@@ -832,17 +855,23 @@ impl Plan {
         (Self { slots, outputs }, leaves, nodes)
     }
 
-    /// The memory of each output, in order.
-    fn run(&self, device: TensorDevice, leaves: &[Storage]) -> Result<Vec<Storage>> {
+    /// The memory of each output, in order. `spent` says which leaves
+    /// nothing reads after the run.
+    fn run(
+        &self,
+        device: TensorDevice,
+        leaves: &[Storage],
+        spent: &[bool],
+    ) -> Result<Vec<Storage>> {
         #[cfg(target_os = "macos")]
         if device == TensorDevice::Metal {
             return tensor_metal::run(self, leaves);
         }
         #[cfg(target_os = "linux")]
         if device == TensorDevice::Cuda {
-            return tensor_cuda::run(self, leaves);
+            return tensor_cuda::run(self, leaves, spent);
         }
-        let _ = device;
+        let _ = (device, spent);
         Ok(self
             .run_on_host(leaves)?
             .into_iter()
@@ -907,11 +936,11 @@ fn evaluate_together(nodes: &[TensorValue]) -> Result<()> {
     }
     let deferred = TensorValue::deferred(device, &waiting);
     let waiting: Vec<&TensorValue> = waiting.into_iter().chain(&deferred).collect();
-    let (plan, leaves, held) = Plan::collect_held(&waiting);
+    let (plan, leaves, held, spent) = Plan::collect_with_spent(&waiting);
     if !runs_early() {
         TRACKED_WAITS.with(|waits| waits.set(false));
     }
-    let storages = plan.run(device, &leaves)?;
+    let storages = plan.run(device, &leaves, &spent)?;
     for (node, storage) in waiting.iter().copied().chain(&held).zip(storages) {
         *node.state() = State::Ready(storage);
     }
@@ -1291,6 +1320,19 @@ fn planned_result_candidate(
         }),
         Operation::ArgReduce { axis, .. } => (indexed && number)
             .then(|| (Int64, tensor_kernels::lane_shape(inputs[0].shape(), *axis))),
+        Operation::Paged(paged) => {
+            let floats = &inputs[..inputs.len() - 1];
+            // The kernels hold one tile of a page for each lane of 32.
+            let width = inputs[0].shape()[inputs[0].shape().len() - 1];
+            (!metal && dtype == Float32 && width <= tensor_paged_codegen::MAX_WIDTH)
+                .then(|| {
+                    let shapes: Vec<&[usize]> = inputs.iter().map(|input| input.shape()).collect();
+                    debug_assert!(floats.iter().all(|input| input.dtype() == dtype));
+                    paged.result_shape(&shapes)
+                })
+                .transpose()?
+                .map(|shape| (dtype, shape.into()))
+        }
         Operation::Random { fill, dtype, shape } => {
             let Some(dtype) = (if Narrow::from_code(*dtype).is_some() {
                 Some(Float32)
@@ -1527,6 +1569,7 @@ fn apply(operation: &Operation, inputs: &[&ArrayValue]) -> Result<ArrayValue> {
         Operation::ArgReduce { largest, axis } => {
             tensor_kernels::arg_reduce(first, *axis, *largest)
         }
+        Operation::Paged(paged) => paged.apply(inputs),
         Operation::Random { fill, dtype, shape } => {
             let Value::Int(seed) = first.value_at_flat(0) else {
                 return Err(unknown());
@@ -1697,6 +1740,7 @@ fn narrow_result(operation: &Operation, inputs: &[&TensorValue]) -> Result<Optio
         | Operation::Matmul
         | Operation::Concat { .. } => inputs,
         Operation::Where => &inputs[1..],
+        Operation::Paged(_) => &inputs[..inputs.len() - 1],
         _ => &inputs[..1],
     };
     if let Some(other) = together
@@ -2429,6 +2473,14 @@ pub fn host_tensor_node_op(args: Vec<Value>, _: Option<&[String]>) -> Result<Val
             } else {
                 Ok(Value::Tensor(operand.clone()))
             }
+        }
+        16 => {
+            tensor_paged::set_aside(operand);
+            Ok(Value::Tensor(operand.clone()))
+        }
+        code @ (17 | 18) => {
+            let sizes = parameters(&args, 2, "tensor::paged_attention")?;
+            tensor_paged::operate_paged(code - 17, operand, sizes)
         }
         12 => {
             operand.set_grad(None);
