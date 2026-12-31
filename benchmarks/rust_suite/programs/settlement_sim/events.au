@@ -1,0 +1,72 @@
+# A daily draw selects one of twelve events every fifth day. The same
+# six draws also seed the weather, governor and exchange.
+import base
+import climate
+import goods
+import land
+import market
+import network
+import structures
+from charter import Charter
+from town import Town
+
+
+def plague(world: mut Town, rules: Charter, force: int64):
+    service = network.services(world.tiles, len(rules.sites))
+    ward = service[structures.CLINIC]
+    illness = max(0, force * 2 - 4 * ward)
+    world.health = base.bounded(world.health - illness)
+
+
+def festival(world: mut Town, force: int64):
+    world.morale = base.bounded(world.morale + force)
+    served = min(world.stock[goods.BREAD], force)
+    world.stock[goods.BREAD] -= served
+
+
+def blight(world: mut Town, force: int64):
+    for i in range(len(world.tiles)):
+        tile = world.tiles[i]
+        if structures.crop(tile.kind):
+            world.tiles[i].soil = max(0, tile.soil - force * 3)
+
+
+public def trigger(world: mut Town, rules: Charter, draws: list[int64]):
+    world.event = 0
+    if world.day % 5 != 0:
+        return
+    world.event = 1 + draws[3] % 12
+    item = draws[4] % len(rules.items)
+    force = 3 + draws[5] % 7
+    target = draws[2] % land.SIZE
+
+    if world.event == 1:
+        world.stock[item] += 2 * force
+    elif world.event == 2:
+        climate.storm(world, target, 2)
+    elif world.event == 3:
+        world.people += force // 2
+        world.fame += 1
+    elif world.event == 4:
+        world.money += force * 3
+        world.science += force
+    elif world.event == 5:
+        plague(world, rules, force)
+    elif world.event == 6:
+        kind = world.tiles[target].kind
+        if kind != structures.HALL and kind != structures.EMPTY:
+            world.tiles[target].fire = 3
+    elif world.event == 7:
+        price = world.price[item]
+        world.price[item] = min(100, price + force)
+    elif world.event == 8:
+        festival(world, force)
+    elif world.event == 9:
+        world.money = max(0, world.money - force * 4)
+    elif world.event == 10:
+        blight(world, force)
+    elif world.event == 11:
+        world.stock[goods.ARMS] += force
+        world.stock[goods.TOOLS] += force
+    elif not world.order.pending():
+        _ = market.post(world, item, force, 4)

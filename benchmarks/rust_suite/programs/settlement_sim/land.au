@@ -1,0 +1,153 @@
+# The town map and construction state. Soil, moisture, contamination and
+# fires belong to the land and survive demolition.
+import base
+import structures
+
+public SIZE: int64 = 144
+public WIDTH: int64 = 12
+public CENTER: int64 = 78
+
+public PLAIN: int64 = 0
+public FOREST: int64 = 1
+public HILL: int64 = 2
+public COAST: int64 = 3
+public MARSH: int64 = 4
+public BASALT: int64 = 5
+
+NAMES = ["plain", "forest", "hill", "coast", "marsh", "basalt"]
+CODES = ["p", "f", "h", "c", "m", "b"]
+
+
+public def terrain(name: str) -> int64:
+    return base.locate(NAMES, name)
+
+
+public def suitable(allowed: str, ground: int64) -> bool:
+    return allowed == "." or allowed.contains(CODES[ground])
+
+
+public def adjacent(cell: int64) -> list[int64]:
+    return base.neighbors(cell, WIDTH, WIDTH)
+
+
+public def distance(a: int64, b: int64) -> int64:
+    return base.distance(a, b, WIDTH)
+
+
+public copy class Tile:
+    public terrain: int64
+    public soil: int64
+    public wet: int64
+    public dirt: int64
+    public fire: int64
+    public kind: int64
+    public level: int64
+    public condition: int64
+    public enabled: bool
+    public priority: int64
+    public worked: int64
+    public idle: int64
+
+    public def install(mut self, kind: int64):
+        self.kind = kind
+        self.level = base.flag(kind != structures.EMPTY)
+        self.condition = self.level * 100
+        self.enabled = true
+        self.priority = 5
+        self.worked = 0
+        self.idle = 0
+
+    public def usable(self) -> bool:
+        return self.condition >= 25 and self.fire == 0 and self.enabled
+
+    public def road(self) -> bool:
+        return self.kind == structures.ROAD and self.usable()
+
+    public def standing(self) -> bool:
+        return self.condition > 0 and not structures.infrastructure(self.kind)
+
+    public def damage(mut self, amount: int64):
+        self.condition = max(0, self.condition - amount)
+
+    public def report(self) -> str:
+        return base.comma([
+            self.terrain, self.soil, self.wet, self.dirt, self.fire,
+            self.kind, self.level, self.condition, base.flag(self.enabled),
+            self.priority, self.worked, self.idle,
+        ])
+
+
+def natural_ground(x: int64, y: int64, roll: int64) -> int64:
+    ensures 0 <= result <= 5
+    if x == 0 or y == 0 or x == WIDTH - 1 or y == WIDTH - 1:
+        return COAST
+    if roll < 8:
+        return PLAIN
+    if roll < 12:
+        return FOREST
+    if roll < 16:
+        return HILL
+    if roll < 18:
+        return MARSH
+    return BASALT
+
+
+def street(line: int64) -> bool:
+    return line == 2 or line == 6 or line == 9
+
+
+def generate(cell: int64, rng: mut base.Stream) -> Tile:
+    x = cell % WIDTH
+    y = cell // WIDTH
+    roll = rng.draw() % 20
+    mut tile = Tile(
+        terrain=natural_ground(x, y, roll),
+        soil=20 + rng.draw() % 71,
+        wet=50,
+        dirt=0,
+        fire=0,
+        kind=structures.EMPTY,
+        level=0,
+        condition=0,
+        enabled=true,
+        priority=5,
+        worked=0,
+        idle=0,
+    )
+    if cell == CENTER:
+        tile.install(structures.HALL)
+    elif street(x) or street(y):
+        tile.install(structures.ROAD)
+    return tile
+
+
+def place(tiles: mut list[Tile], cell: int64, kind: int64, ground: int64):
+    tiles[cell].terrain = ground
+    tiles[cell].install(kind)
+
+
+public def settle(rng: mut base.Stream) -> list[Tile]:
+    mut tiles: list[Tile] = []
+    for cell in range(SIZE):
+        tiles.append(generate(cell, rng))
+
+    # North shore mills, workshops, fields and the first fishing fleet.
+    place(tiles, 13, structures.FARM, PLAIN)
+    place(tiles, 15, structures.WELL, PLAIN)
+    place(tiles, 16, structures.MILL, PLAIN)
+    place(tiles, 17, structures.OVEN, PLAIN)
+    place(tiles, 19, structures.CAMP, FOREST)
+    place(tiles, 20, structures.PIT, HILL)
+    place(tiles, 23, structures.PIER, COAST)
+
+    # The first housing district and the civic square.
+    place(tiles, 37, structures.GARDEN, FOREST)
+    place(tiles, 39, structures.DEPOT, PLAIN)
+    place(tiles, 40, structures.SCHOOL, PLAIN)
+    place(tiles, 41, structures.MARKET, PLAIN)
+    for cell in [43, 44, 46, 49, 53]:
+        place(tiles, cell, structures.HOUSE, PLAIN)
+    place(tiles, 55, structures.FARM, PLAIN)
+    place(tiles, 56, structures.WELL, MARSH)
+    place(tiles, 59, structures.PIER, COAST)
+    return tiles

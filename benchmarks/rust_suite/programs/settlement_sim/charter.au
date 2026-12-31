@@ -1,0 +1,65 @@
+# The immutable rule book shared by campaigns, previews and command parsing.
+import goods
+import knowledge
+import structures
+import profiles
+
+
+public class Charter:
+    public items: list[goods.Commodity]
+    public sites: list[structures.Blueprint]
+    public topics: list[knowledge.Discovery]
+    public policies: list[knowledge.Policy]
+    public troops: list[profiles.Profile]
+
+    public def item_index(self, name: str) -> int64:
+        for i in range(len(self.items)):
+            if self.items[i].name == name:
+                return i
+        return -1
+
+    public def building_index(self, name: str) -> int64:
+        for i in range(len(self.sites)):
+            if self.sites[i].name == name:
+                return i
+        return -1
+
+    public def topic_index(self, name: str) -> int64:
+        for i in range(len(self.topics)):
+            if self.topics[i].name == name:
+                return i
+        return -1
+
+    public def policy_index(self, name: str) -> int64:
+        for i in range(len(self.policies)):
+            if self.policies[i].name == name:
+                return i
+        return -1
+
+    public def recipe(self, item: int64) -> int64:
+        for i in range(len(self.sites)):
+            if self.sites[i].output(item) > 0:
+                return i
+        return -1
+
+    public def inspect(self, kind: int64) -> str:
+        view site = self.sites[kind]
+        cost = site.cost
+        mut technology = "-"
+        if site.unlock >= 0:
+            technology = self.topics[site.unlock].name.clone()
+        price = f"{cost.timber} {cost.stone} {cost.coins}"
+        labor = f"{site.jobs} {site.upkeep} {site.power} {site.waste}"
+        inputs = goods.bundle_text(self.items, site.inputs)
+        outputs = goods.bundle_text(self.items, site.outputs)
+        return f"{site.name} {site.terrain} {price} {labor} {technology} {inputs} {outputs}"
+
+
+public def read_charter() -> Charter:
+    return Charter(
+        items=goods.commodities(),
+        sites=structures.buildings(),
+        topics=knowledge.discoveries(),
+        policies=knowledge.policies(),
+        troops=profiles.types(),
+    )

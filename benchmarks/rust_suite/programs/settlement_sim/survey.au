@@ -1,0 +1,85 @@
+# Reports about the map, built sites and hazards.
+import base
+import land
+import network
+import structures
+from charter import Charter
+from town import Town
+
+
+public def district(tiles: list[land.Tile], center: int64, radius: int64) -> str:
+    roads = network.connect(tiles)
+    mut area = 0
+    mut buildings = 0
+    mut reached = 0
+    mut moisture = 0
+    mut soil = 0
+    mut dirt = 0
+    mut damage = 0
+    for cell in range(len(tiles)):
+        if land.distance(cell, center) > radius:
+            continue
+        tile = tiles[cell]
+        area += 1
+        if not structures.infrastructure(tile.kind):
+            buildings += 1
+        if roads.reaches(cell):
+            reached += 1
+        moisture += tile.wet
+        soil += tile.soil
+        dirt += tile.dirt
+        if tile.kind != structures.EMPTY:
+            damage += 100 - tile.condition
+
+    coverage = f"area={area} built={buildings} reached={reached}"
+    ground = f"moisture={moisture // area} soil={soil // area} dirt={dirt // area}"
+    return f"{coverage} {ground} damage={damage}"
+
+
+public def risk(world: Town, rules: Charter, cell: int64) -> int64:
+    tile = world.tiles[cell]
+    if cell == land.CENTER or tile.kind == structures.EMPTY:
+        return 0
+    mut danger = 40 - tile.wet // 2 + tile.dirt // 4
+    for next in land.adjacent(cell):
+        if world.tiles[next].fire > 0:
+            danger += 18
+    if tile.terrain == land.FOREST:
+        danger += 12
+    levels = network.services(world.tiles, len(rules.sites))
+    return base.bounded(danger - levels[structures.WATCH] * 4)
+
+
+public def map_text(world: Town, rules: Charter) -> str:
+    mut rows: list[str] = []
+    for y in range(land.WIDTH):
+        mut row: list[str] = []
+        for x in range(land.WIDTH):
+            cell = y * land.WIDTH + x
+            kind = world.tiles[cell].kind
+            row.append(rules.sites[kind].symbol.clone())
+        rows.append("".join(row))
+    return "\n".join(rows)
+
+
+public def structures_by_kind(world: Town, rules: Charter) -> str:
+    mut totals = base.filled(len(rules.sites), 0)
+    for tile in world.tiles:
+        totals[tile.kind] += 1
+    return base.comma(totals)
+
+
+public def discoveries(world: Town, rules: Charter) -> str:
+    mut names: list[str] = []
+    for i in range(len(world.known)):
+        if world.known[i]:
+            names.append(rules.topics[i].name.clone())
+    return base.labels(names)
+
+
+public def achievements(world: Town) -> str:
+    mut goals: list[int64] = []
+    for i in range(len(world.goals)):
+        if world.goals[i]:
+            goals.append(i)
+    return base.comma(goals)

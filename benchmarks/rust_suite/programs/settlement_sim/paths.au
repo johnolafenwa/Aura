@@ -1,0 +1,77 @@
+# Walking off the street network is possible but expensive. Find the
+# cheapest path between two points, including a possibly ruined origin.
+import base
+import land
+import structures
+
+TERRAIN_COST = [2, 4, 5, 3, 6, 7]
+UNREACHABLE: int64 = 1000000
+
+
+def cost(tile: land.Tile) -> int64:
+    if tile.fire > 0:
+        return -1
+    if tile.terrain == land.MARSH and tile.wet >= 90:
+        return -1
+    if tile.kind != structures.EMPTY and tile.condition == 0:
+        return -1
+    if tile.usable() and (tile.kind == structures.ROAD or tile.kind == structures.HALL):
+        return 1
+    obstacle = base.flag(tile.kind != structures.EMPTY)
+    return TERRAIN_COST[tile.terrain] + tile.dirt // 25 + obstacle
+
+
+class Frontier:
+    visited: list[bool]
+    distance: list[int64]
+    via: list[int64]
+
+    def closest(self) -> int64:
+        """A linear scan is enough for 144 tiles and settles ties by index."""
+        mut best = UNREACHABLE
+        mut next = -1
+        for i in range(len(self.distance)):
+            if not self.visited[i] and self.distance[i] < best:
+                next = i
+                best = self.distance[i]
+        return next
+
+    def visit(mut self, tiles: list[land.Tile], here: int64):
+        self.visited[here] = true
+        for dest in land.adjacent(here):
+            if self.visited[dest]:
+                continue
+            step = cost(tiles[dest])
+            if step < 0:
+                continue
+            trial = self.distance[here] + step
+            if trial < self.distance[dest]:
+                self.distance[dest] = trial
+                self.via[dest] = here
+
+    def describe(self, finish: int64) -> str:
+        mut path: list[int64] = []
+        mut index = finish
+        while index >= 0:
+            path.append(index)
+            index = self.via[index]
+        return f"cost={self.distance[finish]} path={base.reversed_path(path)}"
+
+
+public def walk(tiles: list[land.Tile], start: int64, finish: int64) -> str:
+    if cost(tiles[start]) < 0:
+        return "blocked"
+    mut frontier = Frontier(
+        visited=[false for _ in range(len(tiles))],
+        distance=base.filled(len(tiles), UNREACHABLE),
+        via=base.filled(len(tiles), -1),
+    )
+    frontier.distance[start] = 0
+    while true:
+        here = frontier.closest()
+        if here < 0:
+            return "blocked"
+        if here == finish:
+            return frontier.describe(finish)
+        frontier.visit(tiles, here)
+    return "blocked"

@@ -1,0 +1,67 @@
+# Overland routes, changes to the map, and combat commands.
+import climate
+import combat
+import defense
+import network
+import paths
+import structures
+import survey
+from charter import Charter
+from orders import Expedition, Landscape
+from town import Town
+
+
+def terraform(world: mut Town, cell: int64, ground: int64) -> Result[None, str]:
+    if world.tiles[cell].kind != structures.EMPTY:
+        return Result.Err("occupied")
+    world.tiles[cell].terrain = ground
+    return Result.Ok(None)
+
+
+def ignite(world: mut Town, cell: int64) -> Result[None, str]:
+    kind = world.tiles[cell].kind
+    if kind == structures.HALL or kind == structures.EMPTY:
+        return Result.Err("kind")
+    world.tiles[cell].fire = 3
+    return Result.Ok(None)
+
+
+public def map_request(
+    world: mut Town,
+    rules: Charter,
+    action: Landscape,
+) -> Result[str, str]:
+    match action:
+        case Landscape.Route(cell):
+            roads = network.connect(world.tiles)
+            return Result.Ok(roads.route(cell))
+        case Landscape.Terrain(cell, ground):
+            try terraform(world, cell, ground)
+        case Landscape.Ignite(cell):
+            try ignite(world, cell)
+        case Landscape.Damage(cell, amount):
+            world.tiles[cell].damage(amount)
+        case Landscape.Storm(cell, radius):
+            climate.storm(world, cell, radius)
+        case Landscape.Path(start, end):
+            return Result.Ok(paths.walk(world.tiles, start, end))
+        case Landscape.District(cell, radius):
+            return Result.Ok(survey.district(world.tiles, cell, radius))
+        case Landscape.Cell(cell):
+            return Result.Ok(world.tiles[cell].report())
+        case Landscape.Risk(cell):
+            danger = survey.risk(world, rules, cell)
+            return Result.Ok(f"{danger}")
+    return Result.Ok("ok")
+
+
+public def expedition(world: mut Town, rules: Charter, action: Expedition) -> str:
+    match action:
+        case Expedition.Raid(key):
+            outcome = defense.raid(world, rules, key)
+            return outcome.report()
+        case Expedition.Battle(key, strength):
+            outcome = combat.fight(rules, key, strength)
+            return outcome.report()
+        case Expedition.Drill(key, count):
+            return defense.drill(world, rules, key, count)

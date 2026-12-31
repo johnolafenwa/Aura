@@ -1,0 +1,254 @@
+# Parse a single command. Dispatch on arity first so malformed commands
+# never try to read an operand or change the session.
+import arguments
+import land
+import structures
+from charter import Charter
+from orders import Administration, Control, Exchange, Expedition
+from orders import Inquiry, Instruction, Landscape, Project
+from town import Town
+
+
+def simple(command: str) -> Result[Instruction, str]:
+    if command == "save":
+        return Result.Ok(Instruction.Session(Control.Save))
+    if command == "restore":
+        return Result.Ok(Instruction.Session(Control.Restore))
+    if command == "begin":
+        return Result.Ok(Instruction.Session(Control.Begin))
+    if command == "commit":
+        return Result.Ok(Instruction.Session(Control.Commit))
+    if command == "rollback":
+        return Result.Ok(Instruction.Session(Control.Rollback))
+    if command == "cancel":
+        return Result.Ok(Instruction.Trade(Exchange.Cancel))
+    if command == "status":
+        return Result.Ok(Instruction.Report(Inquiry.Status))
+    if command == "digest":
+        return Result.Ok(Instruction.Report(Inquiry.Digest))
+    if command == "score":
+        return Result.Ok(Instruction.Report(Inquiry.Score))
+    if command == "map":
+        return Result.Ok(Instruction.Report(Inquiry.Map))
+    if command == "book":
+        return Result.Ok(Instruction.Report(Inquiry.Book))
+    if command == "prices":
+        return Result.Ok(Instruction.Report(Inquiry.Prices))
+    if command == "tech":
+        return Result.Ok(Instruction.Report(Inquiry.Tech))
+    if command == "sites":
+        return Result.Ok(Instruction.Report(Inquiry.Sites))
+    if command == "services":
+        return Result.Ok(Instruction.Report(Inquiry.Services))
+    if command == "goals":
+        return Result.Ok(Instruction.Report(Inquiry.Goals))
+    if command == "labor":
+        return Result.Ok(Instruction.Report(Inquiry.Labor))
+    if command == "bridges":
+        return Result.Ok(Instruction.Report(Inquiry.Bridges))
+    return Result.Err("syntax")
+
+
+def local(command: str, text: str) -> Result[Instruction, str]:
+    if command == "improve":
+        cell = try arguments.cell(text)
+        return Result.Ok(Instruction.Build(Project.Improve(cell)))
+    if command == "repair":
+        cell = try arguments.cell(text)
+        return Result.Ok(Instruction.Build(Project.Repair(cell)))
+    if command == "remove":
+        cell = try arguments.cell(text)
+        return Result.Ok(Instruction.Build(Project.Remove(cell)))
+    if command == "toggle":
+        cell = try arguments.cell(text)
+        return Result.Ok(Instruction.Build(Project.Toggle(cell)))
+    if command == "route":
+        cell = try arguments.cell(text)
+        return Result.Ok(Instruction.Map(Landscape.Route(cell)))
+    if command == "cell":
+        cell = try arguments.cell(text)
+        return Result.Ok(Instruction.Map(Landscape.Cell(cell)))
+    if command == "risk":
+        cell = try arguments.cell(text)
+        return Result.Ok(Instruction.Map(Landscape.Risk(cell)))
+    if command == "ignite":
+        cell = try arguments.cell(text)
+        return Result.Ok(Instruction.Map(Landscape.Ignite(cell)))
+    return Result.Err("syntax")
+
+
+def single(
+    rules: Charter,
+    command: str,
+    text: str,
+    in_transaction: bool,
+) -> Result[Instruction, str]:
+    if command == "new":
+        if in_transaction:
+            return Result.Err("transaction")
+        seed = try arguments.amount(text)
+        return Result.Ok(Instruction.Session(Control.New(seed)))
+    if command == "auto":
+        enabled = try arguments.toggle(text)
+        return Result.Ok(Instruction.Govern(Administration.Automate(enabled)))
+    if command == "policy":
+        policy = try arguments.policy(rules, text)
+        return Result.Ok(Instruction.Govern(Administration.Policy(policy)))
+    if command == "weather":
+        weather = try arguments.weather(text)
+        return Result.Ok(Instruction.Govern(Administration.Weather(weather)))
+    if command == "step":
+        count = try arguments.days(text)
+        return Result.Ok(Instruction.Govern(Administration.Step(count)))
+    if command == "preview":
+        count = try arguments.days(text)
+        return Result.Ok(Instruction.Govern(Administration.Preview(count)))
+    if command == "prospect":
+        count = try arguments.decimal(text, 1, 60)
+        return Result.Ok(Instruction.Govern(Administration.Prospect(count)))
+    if command == "fund":
+        coins = try arguments.amount(text)
+        return Result.Ok(Instruction.Govern(Administration.Fund(coins)))
+    if command == "study":
+        science = try arguments.amount(text)
+        return Result.Ok(Instruction.Govern(Administration.Study(science)))
+    if command == "learn":
+        topic = try arguments.topic(rules, text)
+        return Result.Ok(Instruction.Govern(Administration.Learn(topic)))
+    if command == "plan":
+        topic = try arguments.topic(rules, text)
+        return Result.Ok(Instruction.Govern(Administration.Plan(topic)))
+    if command == "site":
+        kind = try arguments.building(rules, text)
+        return Result.Ok(Instruction.Build(Project.Zone(kind, 1)))
+    if command == "inspect":
+        kind = try arguments.building(rules, text)
+        return Result.Ok(Instruction.Build(Project.Inspect(kind)))
+    if command == "stock":
+        item = try arguments.item(rules, text)
+        return Result.Ok(Instruction.Trade(Exchange.Stock(item)))
+    if command == "port":
+        key = try arguments.key(text)
+        return Result.Ok(Instruction.Trade(Exchange.Port(key)))
+    if command == "raid":
+        key = try arguments.key(text)
+        return Result.Ok(Instruction.Fight(Expedition.Raid(key)))
+    if command == "history":
+        count = try arguments.days(text)
+        return Result.Ok(Instruction.Report(Inquiry.History(count)))
+    if command == "trend":
+        count = try arguments.days(text)
+        return Result.Ok(Instruction.Report(Inquiry.Trend(count)))
+    return local(command, text)
+
+
+def trade(
+    rules: Charter,
+    command: str,
+    name: str,
+    quantity: str,
+) -> Result[Instruction, str]:
+    item = try arguments.item(rules, name)
+    units = try arguments.amount(quantity)
+    if command == "buy":
+        return Result.Ok(Instruction.Trade(Exchange.Buy(item, units)))
+    if command == "sell":
+        return Result.Ok(Instruction.Trade(Exchange.Sell(item, units)))
+    if command == "grant":
+        return Result.Ok(Instruction.Trade(Exchange.Grant(item, units)))
+    return Result.Ok(Instruction.Trade(Exchange.Supply(item, units)))
+
+
+def visit(command: str, seed: str, text: str) -> Result[Instruction, str]:
+    key = try arguments.key(seed)
+    if command == "battle":
+        strength = try arguments.decimal(text, 0, 18)
+        return Result.Ok(Instruction.Fight(Expedition.Battle(key, strength)))
+    if command == "drill":
+        count = try arguments.decimal(text, 1, 64)
+        return Result.Ok(Instruction.Fight(Expedition.Drill(key, count)))
+    capacity = try arguments.decimal(text, 1, 120)
+    if command == "offer":
+        return Result.Ok(Instruction.Trade(Exchange.Offer(key, capacity)))
+    return Result.Ok(Instruction.Trade(Exchange.Export(key, capacity)))
+
+
+def landscape(
+    world: Town,
+    command: str,
+    first: str,
+    second: str,
+) -> Result[Instruction, str]:
+    if command == "terrain":
+        cell = try arguments.cell(first)
+        ground = try arguments.ground(second)
+        return Result.Ok(Instruction.Map(Landscape.Terrain(cell, ground)))
+    if command == "storm":
+        cell = try arguments.cell(first)
+        radius = try arguments.decimal(second, 0, 6)
+        return Result.Ok(Instruction.Map(Landscape.Storm(cell, radius)))
+    if command == "damage":
+        cell = try arguments.cell(first)
+        # Check target eligibility before parsing the damage amount.
+        kind = world.tiles[cell].kind
+        if kind == structures.HALL or kind == structures.EMPTY:
+            return Result.Err("kind")
+        amount = try arguments.decimal(second, 1, 100)
+        return Result.Ok(Instruction.Map(Landscape.Damage(cell, amount)))
+    if command == "path":
+        start = try arguments.cell(first)
+        end = try arguments.cell(second)
+        return Result.Ok(Instruction.Map(Landscape.Path(start, end)))
+    if command == "district":
+        cell = try arguments.cell(first)
+        radius = try arguments.decimal(second, 0, 2 * (land.WIDTH - 1))
+        return Result.Ok(Instruction.Map(Landscape.District(cell, radius)))
+    return Result.Err("syntax")
+
+
+def pair(
+    world: Town,
+    rules: Charter,
+    command: str,
+    first: str,
+    second: str,
+) -> Result[Instruction, str]:
+    if command == "build" or command == "quote":
+        cell = try arguments.cell(first)
+        kind = try arguments.building(rules, second)
+        if command == "build":
+            return Result.Ok(Instruction.Build(Project.Build(cell, kind)))
+        return Result.Ok(Instruction.Build(Project.Quote(cell, kind)))
+    if command == "priority":
+        cell = try arguments.cell(first)
+        priority = try arguments.decimal(second, 0, 9)
+        return Result.Ok(Instruction.Build(Project.Priority(cell, priority)))
+    if command == "zone":
+        kind = try arguments.building(rules, first)
+        count = try arguments.decimal(second, 1, land.SIZE)
+        return Result.Ok(Instruction.Build(Project.Zone(kind, count)))
+    if command == "buy" or command == "sell" or command == "grant" or command == "supply":
+        return trade(rules, command, first, second)
+    if command == "battle" or command == "drill" or command == "offer" or command == "export":
+        return visit(command, first, second)
+    return landscape(world, command, first, second)
+
+
+public def parse(
+    world: Town,
+    rules: Charter,
+    words: list[str],
+    in_transaction: bool,
+) -> Result[Instruction, str]:
+    if len(words) == 1:
+        return simple(words[0])
+    if len(words) == 2:
+        return single(rules, words[0], words[1], in_transaction)
+    if len(words) == 3:
+        return pair(world, rules, words[0], words[1], words[2])
+    if len(words) == 4 and words[0] == "order":
+        item = try arguments.item(rules, words[1])
+        units = try arguments.amount(words[2])
+        days = try arguments.days(words[3])
+        return Result.Ok(Instruction.Trade(Exchange.Order(item, units, days)))
+    return Result.Err("syntax")

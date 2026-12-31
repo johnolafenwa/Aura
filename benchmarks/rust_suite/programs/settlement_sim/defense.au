@@ -1,0 +1,63 @@
+# Raids and training exercises use the same troop selection and powers.
+import base
+import climate
+import combat
+import goods
+import knowledge
+import land
+import network
+import structures
+from charter import Charter
+from town import Town
+
+
+def strength(world: Town, rules: Charter) -> int64:
+    service = network.services(world.tiles, len(rules.sites))
+    watch = 2 * service[structures.WATCH]
+    weapons = world.stock[goods.ARMS] // 6
+    policy = rules.policies[world.policy].defense
+    guard = 2 if world.known[knowledge.GUARD] else 0
+    return min(18, watch + weapons + policy + guard)
+
+
+def victory(world: mut Town):
+    world.wins += 1
+    world.money += 28
+    world.fame += 5
+    world.stock[goods.SPICE] += 3
+
+
+def defeat(world: mut Town, key: int64):
+    world.defeats += 1
+    world.money = max(0, world.money - 20)
+    world.morale = max(0, world.morale - 8)
+    climate.storm(world, key % land.SIZE, 1)
+
+
+public def raid(world: mut Town, rules: Charter, key: int64) -> combat.Outcome:
+    power = strength(world, rules)
+    battle = combat.fight(rules, key, power)
+    world.combat = base.append_code(world.combat, battle.log)
+    spent = min(2, world.stock[goods.ARMS])
+    world.stock[goods.ARMS] -= spent
+    if battle.victory:
+        victory(world)
+    else:
+        defeat(world, key)
+    return battle
+
+
+public def drill(world: Town, rules: Charter, key: int64, count: int64) -> str:
+    power = strength(world, rules)
+    mut wins = 0
+    mut rounds = 0
+    mut worst = 0
+    mut checksum = 17
+    for i in range(count):
+        battle = combat.fight(rules, key + i, power)
+        wins += base.flag(battle.victory)
+        if i == 0 or battle.margin() < worst:
+            worst = battle.margin()
+        rounds += battle.rounds
+        checksum = base.append_code(checksum, battle.log)
+    return f"wins={wins} worst={worst} rounds={rounds} checksum={checksum}"

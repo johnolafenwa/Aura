@@ -1,0 +1,172 @@
+# The council makes a sequence of proposals. It gets one repair, one
+# new discovery, and on alternate days one successful building action.
+import base
+import construction
+import goods
+import knowledge
+import market
+import network
+import planning
+import structures
+from charter import Charter
+from town import Town
+
+
+UPGRADES = [
+    structures.HOUSE, structures.OVEN, structures.MILL, structures.FARM,
+    structures.PIER, structures.WELL, structures.CAMP, structures.PIT,
+    structures.SCHOOL, structures.MARKET, structures.DEPOT,
+]
+
+LOTTERY = [
+    structures.FARM, structures.WELL, structures.MILL, structures.OVEN,
+    structures.PIER, structures.CAMP, structures.PIT, structures.HOUSE,
+    structures.SCHOOL, structures.MARKET, structures.DEPOT, structures.GARDEN,
+]
+
+SPECIALISTS = [
+    structures.MINE, structures.FORGE, structures.SMITH, structures.KILN,
+    structures.FLAX, structures.WEAVER, structures.CLINIC, structures.WATCH,
+    structures.TOWER, structures.PRESS, structures.GLASSWORKS, structures.ARMORY,
+    structures.PUMP, structures.LAB, structures.INN, structures.GUILD,
+    structures.PARK,
+]
+
+ESSENTIALS = [
+    goods.WATER, goods.BREAD, goods.WOOD, goods.STONE, goods.TOOLS, goods.COAL,
+]
+
+
+def agenda(world: Town) -> int64:
+    if world.health < 55 or world.morale < 45:
+        return knowledge.WELFARE
+    if world.day % 12 >= 10:
+        return knowledge.DEFENSE
+    if world.people < 35:
+        return knowledge.GROWTH
+    if base.count_true(world.known) < 7:
+        return knowledge.LEARNING
+    if world.day % 3 == 0:
+        return knowledge.BALANCED
+    return knowledge.INDUSTRY
+
+
+def emergency(world: Town) -> int64:
+    mut worst = -1
+    mut lowest = 100
+    for i in range(len(world.tiles)):
+        tile = world.tiles[i]
+        if tile.kind == structures.EMPTY or tile.kind == structures.HALL:
+            continue
+        if tile.condition >= 65 and tile.fire == 0:
+            continue
+        score = tile.condition - 15 * tile.fire
+        if score < lowest:
+            worst = i
+            lowest = score
+    return worst
+
+
+def research(world: mut Town, rules: Charter):
+    for topic in range(len(rules.topics)):
+        match own planning.learn(world, rules, topic):
+            case Result.Ok(_):
+                return
+            case Result.Err(_):
+                continue
+
+
+def exchange(world: mut Town, rules: Charter, draws: list[int64]):
+    if not world.order.pending() and world.day % 4 == 0:
+        item = draws[3] % len(rules.items)
+        _ = market.post(world, item, 2 + draws[4] % 10, 3)
+
+    # Keep wood and stone available for emergency construction.
+    for item in range(len(rules.items)):
+        if item == goods.WOOD or item == goods.STONE:
+            continue
+        excess = world.stock[item] - 2 * rules.items[item].reserve
+        if excess > 0:
+            _ = market.sell(world, rules, item, min(excess, 8))
+
+    for item in ESSENTIALS:
+        if world.stock[item] < rules.items[item].reserve // 3 and world.money > 80:
+            affordable = (world.money - 50) // (world.price[item] + 3)
+            _ = market.buy(world, rules, item, min(12, affordable))
+
+
+def request(
+    wants: mut list[int64],
+    world: Town,
+    rules: Charter,
+    service: list[int64],
+    kind: int64,
+    item: int64,
+):
+    if service[kind] < 3 and world.stock[item] < rules.items[item].reserve:
+        wants.append(kind)
+
+
+def priorities(
+    world: Town,
+    rules: Charter,
+    service: list[int64],
+    draw: int64,
+) -> list[int64]:
+    mut wants: list[int64] = []
+    if world.people >= service[structures.HOUSE] * 9:
+        wants.append(structures.HOUSE)
+    request(wants, world, rules, service, structures.WELL, goods.WATER)
+    request(wants, world, rules, service, structures.OVEN, goods.BREAD)
+    request(wants, world, rules, service, structures.MILL, goods.FLOUR)
+    request(wants, world, rules, service, structures.FARM, goods.GRAIN)
+    request(wants, world, rules, service, structures.CAMP, goods.WOOD)
+    request(wants, world, rules, service, structures.PIT, goods.STONE)
+    for kind in SPECIALISTS:
+        if service[kind] == 0:
+            wants.append(kind)
+    wants.append(LOTTERY[draw % len(LOTTERY)])
+    return wants
+
+
+def expand(world: mut Town, rules: Charter, wants: list[int64]) -> bool:
+    for kind in wants:
+        if not world.unlocked(rules.sites[kind].unlock):
+            continue
+        cell = construction.favorite(world, rules, kind)
+        if cell < 0:
+            continue
+        match own construction.build(world, rules, cell, kind):
+            case Result.Ok(_):
+                return true
+            case Result.Err(_):
+                continue
+    return false
+
+
+def upgrade(world: mut Town, rules: Charter):
+    for kind in UPGRADES:
+        for cell in range(len(world.tiles)):
+            tile = world.tiles[cell]
+            if tile.kind != kind or tile.level >= 3:
+                continue
+            match own construction.modify(world, rules, cell, "improve", 0):
+                case Result.Ok(_):
+                    return
+                case Result.Err(_):
+                    continue
+
+
+public def govern(world: mut Town, rules: Charter, draws: list[int64]):
+    # The proposal list reflects the network as the council first saw it.
+    service = network.services(world.tiles, len(rules.sites))
+    world.policy = agenda(world)
+    broken = emergency(world)
+    if broken >= 0:
+        _ = construction.modify(world, rules, broken, "repair", 0)
+    research(world, rules)
+    exchange(world, rules, draws)
+    if world.day % 2 == 0:
+        wants = priorities(world, rules, service, draws[5])
+        if not expand(world, rules, wants):
+            upgrade(world, rules)

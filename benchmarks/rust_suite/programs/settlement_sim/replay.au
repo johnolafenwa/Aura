@@ -1,0 +1,105 @@
+# Serialize the live state in a stable order, including transient demand
+# and a pending weather override. The history itself is excluded so every
+# day's report can be verified independently of the length of the log.
+import base
+from accounts import Labor, Order, Report
+from land import Tile
+from town import Town
+
+
+class Recorder:
+    checksum: int64
+
+    def push(mut self, value: int64):
+        self.checksum = base.append_code(self.checksum, value)
+
+    def flags(mut self, values: list[bool]):
+        for value in values:
+            self.push(base.flag(value))
+
+    def calendar(mut self, world: Town):
+        self.push(world.seed)
+        self.push(world.rng.state)
+        self.push(world.day)
+        self.push(world.policy)
+        self.push(world.weather)
+        self.push(world.forecast + 1)
+        self.push(base.flag(world.governor))
+
+    def census(mut self, world: Town):
+        self.push(world.people)
+        self.push(world.money)
+        self.push(world.morale)
+        self.push(world.health)
+        self.push(world.science)
+        self.push(world.fame)
+        self.push(world.deaths)
+
+    def achievements(mut self, world: Town):
+        self.push(world.sold)
+        self.push(world.wins)
+        self.push(world.defeats)
+        self.push(world.produced)
+        self.push(world.lost)
+        self.push(world.complete)
+        self.push(world.missed)
+        self.push(world.event)
+        self.push(world.combat)
+
+    def payroll(mut self, labor: Labor):
+        for value in labor.data():
+            self.push(value)
+
+    def order(mut self, pending: Order):
+        self.push(pending.item)
+        self.push(pending.units)
+        self.push(pending.deadline)
+        self.push(pending.reward)
+
+    def inventory(mut self, world: Town):
+        for item in range(len(world.stock)):
+            self.push(world.stock[item])
+            self.push(world.price[item])
+            self.push(world.demand[item])
+
+    def plot(mut self, tile: Tile):
+        self.push(tile.terrain)
+        self.push(tile.soil)
+        self.push(tile.wet)
+        self.push(tile.dirt)
+        self.push(tile.fire)
+        self.push(tile.kind)
+        self.push(tile.level)
+        self.push(tile.condition)
+        self.push(base.flag(tile.enabled))
+        self.push(tile.priority)
+        self.push(tile.worked)
+        self.push(tile.idle)
+
+
+public def digest(world: Town) -> int64:
+    mut recorder = Recorder(checksum=17)
+    recorder.calendar(world)
+    recorder.census(world)
+    recorder.achievements(world)
+    recorder.payroll(world.labor)
+    recorder.order(world.order)
+    recorder.inventory(world)
+    recorder.flags(world.known)
+    recorder.flags(world.goals)
+    for tile in world.tiles:
+        recorder.plot(tile)
+    return recorder.checksum
+
+
+public def report(world: Town) -> Report:
+    return Report(
+        day=world.day,
+        people=world.people,
+        money=world.money,
+        health=world.health,
+        morale=world.morale,
+        production=world.produced,
+        score=world.score(),
+        digest=digest(world),
+    )

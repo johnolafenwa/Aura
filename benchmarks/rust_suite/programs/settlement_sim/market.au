@@ -1,0 +1,144 @@
+# Spot prices include a fee in both directions. Local markets and a
+# trade agreement reduce the fee. Orders use a separate fixed premium.
+import accounts
+import knowledge
+import network
+import structures
+from charter import Charter
+from goods import Commodity
+from town import Town
+
+
+def commission(world: Town, rules: Charter, item: int64) -> int64:
+    service = network.services(world.tiles, len(rules.sites))
+    mut scale = 8 + service[structures.MARKET]
+    if world.known[knowledge.TRADE]:
+        scale += 3
+    return max(1, world.price[item] // scale)
+
+
+public def buy(
+    world: mut Town,
+    rules: Charter,
+    item: int64,
+    units: int64,
+) -> Result[None, str]:
+    cost = (world.price[item] + commission(world, rules, item)) * units
+    if world.money < cost:
+        return Result.Err("coins")
+    world.money -= cost
+    world.stock[item] += units
+    world.demand[item] += units
+    return Result.Ok(None)
+
+
+public def sell(
+    world: mut Town,
+    rules: Charter,
+    item: int64,
+    units: int64,
+) -> Result[None, str]:
+    if world.stock[item] < units:
+        return Result.Err("stock")
+    rate = commission(world, rules, item)
+    proceeds = max(1, world.price[item] - rate) * units
+    world.stock[item] -= units
+    world.money += proceeds
+    world.demand[item] -= units
+    world.sold += units
+    return Result.Ok(None)
+
+
+public def post(
+    world: mut Town,
+    item: int64,
+    units: int64,
+    days: int64,
+) -> Result[None, str]:
+    if world.order.pending():
+        return Result.Err("busy")
+    world.order = accounts.Order(
+        item=item,
+        units=units,
+        deadline=world.day + days,
+        reward=(world.price[item] + 4) * units,
+    )
+    return Result.Ok(None)
+
+
+public def cancel(world: mut Town) -> Result[None, str]:
+    if not world.order.pending():
+        return Result.Err("empty")
+    world.order = accounts.vacant()
+    return Result.Ok(None)
+
+
+def deliver(world: mut Town):
+    order = world.order
+    if not order.pending():
+        return
+    if world.stock[order.item] >= order.units:
+        world.stock[order.item] -= order.units
+        world.money += order.reward
+        world.fame += 3
+        world.complete += 1
+        world.order = accounts.vacant()
+    elif order.deadline <= world.day:
+        world.missed += 1
+        world.fame = max(0, world.fame - 2)
+        world.order = accounts.vacant()
+
+
+def supply_effect(amount: int64, reserve: int64) -> int64:
+    ensures -1 <= result <= 2
+    if amount < reserve:
+        return 2
+    if amount > 2 * reserve:
+        return -1
+    return 0
+
+
+def demand_effect(demand: int64) -> int64:
+    ensures -3 <= result <= 3
+    if demand < -12:
+        return -3
+    if demand > 12:
+        return 3
+    return demand // 4
+
+
+def adjust_price(
+    world: Town,
+    good: Commodity,
+    item: int64,
+    roll: int64,
+) -> int64:
+    price = world.price[item]
+    mut change = supply_effect(world.stock[item], good.reserve)
+    change += demand_effect(world.demand[item])
+    change += (roll + item * 31) % 3 - 1
+    if price < good.base_price:
+        change += 1
+    elif price > good.base_price:
+        change -= 1
+    return max(2, min(good.base_price * 3 + 2, price + change))
+
+
+def store(amount: int64, good: Commodity, depots: int64, day: int64) -> int64:
+    capacity = good.reserve * 3 + good.storage * depots
+    if day % 7 == 0:
+        spoiled = amount * good.spoilage // 100
+        return min(amount - spoiled, capacity)
+    return min(amount, capacity)
+
+
+public def settle(world: mut Town, rules: Charter, depots: int64, roll: int64):
+    deliver(world)
+    for item in range(len(rules.items)):
+        view good = rules.items[item]
+        price = adjust_price(world, good, item, roll)
+        world.price[item] = price
+        world.demand[item] = 0
+        amount = store(world.stock[item], good, depots, world.day)
+        world.lost += world.stock[item] - amount
+        world.stock[item] = amount

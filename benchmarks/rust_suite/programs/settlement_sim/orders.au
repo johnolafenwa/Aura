@@ -1,0 +1,94 @@
+# Commands are typed before execution. The parser resolves names to
+# catalogue indices so executors do not re-interpret the script.
+
+
+public enum Control:
+    New(seed: int64)
+    Save
+    Restore
+    Begin
+    Commit
+    Rollback
+
+
+public enum Administration:
+    Automate(enabled: bool)
+    Policy(index: int64)
+    Weather(index: int64)
+    Step(days: int64)
+    Preview(days: int64)
+    Prospect(days: int64)
+    Fund(coins: int64)
+    Study(science: int64)
+    Learn(topic: int64)
+    Plan(topic: int64)
+
+
+public enum Project:
+    Build(cell: int64, kind: int64)
+    Quote(cell: int64, kind: int64)
+    Improve(cell: int64)
+    Repair(cell: int64)
+    Remove(cell: int64)
+    Toggle(cell: int64)
+    Priority(cell: int64, priority: int64)
+    Zone(kind: int64, count: int64)
+    Inspect(kind: int64)
+
+
+public enum Exchange:
+    Stock(item: int64)
+    Buy(item: int64, units: int64)
+    Sell(item: int64, units: int64)
+    Grant(item: int64, units: int64)
+    Supply(item: int64, units: int64)
+    Order(item: int64, units: int64, days: int64)
+    Cancel
+    Port(key: int64)
+    Offer(key: int64, capacity: int64)
+    Export(key: int64, capacity: int64)
+
+
+public enum Landscape:
+    Route(cell: int64)
+    Terrain(cell: int64, ground: int64)
+    Ignite(cell: int64)
+    Damage(cell: int64, amount: int64)
+    Storm(cell: int64, radius: int64)
+    Path(start: int64, end: int64)
+    District(cell: int64, radius: int64)
+    Cell(cell: int64)
+    Risk(cell: int64)
+
+
+public enum Expedition:
+    Raid(key: int64)
+    Battle(key: int64, strength: int64)
+    Drill(key: int64, count: int64)
+
+
+public enum Inquiry:
+    Status
+    Digest
+    Score
+    Map
+    Book
+    Prices
+    Tech
+    Sites
+    Services
+    Goals
+    Labor
+    History(days: int64)
+    Trend(days: int64)
+    Bridges
+
+
+public enum Instruction:
+    Session(op: Control)
+    Govern(op: Administration)
+    Build(op: Project)
+    Trade(op: Exchange)
+    Map(op: Landscape)
+    Fight(op: Expedition)
+    Report(op: Inquiry)

@@ -1,0 +1,93 @@
+# Common numeric operations for exact deterministic replay.
+
+
+public class Stream:
+    public state: int64
+
+    public def draw(mut self) -> int64:
+        ensures 0 <= result < 2147483647
+        self.state = (self.state * 48271 + 11) % 2147483647
+        return self.state
+
+
+public def bounded(value: int64) -> int64:
+    ensures 0 <= result <= 100
+    if value < 0:
+        return 0
+    if value > 100:
+        return 100
+    return value
+
+
+public def append_code(code: int64, item: int64) -> int64:
+    ensures 0 <= result < 1000000007
+    return (code * 65599 + item) % 1000000007
+
+
+public def flag(condition: bool) -> int64:
+    ensures result == 0 or result == 1
+    return 1 if condition else 0
+
+
+public def comma(values: list[int64]) -> str:
+    if len(values) == 0:
+        return "-"
+    mut parts: list[str] = []
+    for value in values:
+        parts.append(f"{value}")
+    return ",".join(parts)
+
+
+public def labels(parts: list[str]) -> str:
+    if len(parts) == 0:
+        return "-"
+    return ",".join(parts)
+
+
+public def reversed_path(path: list[int64]) -> str:
+    mut parts: list[str] = []
+    for offset in range(len(path)):
+        parts.append(f"{path[len(path) - 1 - offset]}")
+    return ",".join(parts)
+
+
+public def filled(size: int64, item: int64) -> list[int64]:
+    return [item for _ in range(size)]
+
+
+public def count_true(bits: list[bool]) -> int64:
+    mut found = 0
+    for bit in bits:
+        if bit:
+            found += 1
+    return found
+
+
+public def neighbors(cell: int64, width: int64, height: int64) -> list[int64]:
+    """North, west, east and south. Traversal order also breaks path ties."""
+    x = cell % width
+    y = cell // width
+    mut adjacent: list[int64] = []
+    if y > 0:
+        adjacent.append(cell - width)
+    if x > 0:
+        adjacent.append(cell - 1)
+    if x + 1 < width:
+        adjacent.append(cell + 1)
+    if y + 1 < height:
+        adjacent.append(cell + width)
+    return adjacent
+
+
+public def distance(a: int64, b: int64, width: int64) -> int64:
+    x = a % width - b % width
+    y = a // width - b // width
+    return abs(x) + abs(y)
+
+
+public def locate(names: list[str], target: str) -> int64:
+    ensures -1 <= result < len(names)
+    for index in range(len(names)):
+        if names[index] == target:
+            return index
+    return -1

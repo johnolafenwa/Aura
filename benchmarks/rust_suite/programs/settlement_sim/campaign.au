@@ -1,0 +1,62 @@
+# A campaign lasts two years. Reseed every island while carrying forward
+# the totals and the checksum of the concatenated sequence of reports.
+import base
+import calendar
+import town
+from accounts import Report
+from charter import Charter
+
+
+LENGTH: int64 = 120
+
+
+class Totals:
+    people: int64
+    score: int64
+    coins: int64
+    buildings: int64
+    checksum: int64
+
+    def observe(mut self, today: Report, standing: int64):
+        self.people += today.people
+        self.score += today.score
+        self.coins += today.money
+        self.buildings += standing
+        self.checksum = base.append_code(self.checksum, today.digest)
+
+    def summary(self, days: int64) -> str:
+        population = f"days={days} people={self.people}"
+        wealth = f"score={self.score} coins={self.coins}"
+        closing = f"buildings={self.buildings} checksum={self.checksum}"
+        return f"settlement_sim {population} {wealth} {closing}"
+
+
+def run_island(
+    rules: Charter,
+    totals: mut Totals,
+    seed: int64,
+    duration: int64,
+):
+    mut world = town.found(rules, seed)
+    world.governor = true
+    for day in range(duration):
+        calendar.step(world, rules)
+        totals.observe(world.history[day], world.standing())
+
+
+public def play(rules: Charter, days: int64) -> str:
+    mut totals = Totals(
+        people=0,
+        score=0,
+        coins=0,
+        buildings=0,
+        checksum=17,
+    )
+    mut remaining = days
+    mut seed = town.SEED
+    while remaining > 0:
+        duration = min(remaining, LENGTH)
+        run_island(rules, totals, seed, duration)
+        remaining -= duration
+        seed += 7919
+    return totals.summary(days)

@@ -1,0 +1,44 @@
+# Read-only campaign reports. A live inquiry can follow a command that
+# changes a detail without advancing time, so history alone is insufficient.
+import accounts
+import base
+import network
+import replay
+import survey
+from charter import Charter
+from orders import Inquiry
+from town import Town
+
+
+public def answer(world: Town, rules: Charter, query: Inquiry) -> str:
+    match query:
+        case Inquiry.Status:
+            return world.status(rules)
+        case Inquiry.Digest:
+            code = replay.digest(world)
+            return f"{code}"
+        case Inquiry.Score:
+            return f"{world.score()}"
+        case Inquiry.Map:
+            return survey.map_text(world, rules)
+        case Inquiry.Book:
+            return base.comma(world.stock)
+        case Inquiry.Prices:
+            return base.comma(world.price)
+        case Inquiry.Tech:
+            return survey.discoveries(world, rules)
+        case Inquiry.Sites:
+            return survey.structures_by_kind(world, rules)
+        case Inquiry.Services:
+            levels = network.services(world.tiles, len(rules.sites))
+            return base.comma(levels)
+        case Inquiry.Goals:
+            return survey.achievements(world)
+        case Inquiry.Labor:
+            return base.comma(world.labor.data())
+        case Inquiry.History(days):
+            return accounts.recent(world.history, days)
+        case Inquiry.Trend(days):
+            return accounts.trends(world.history, days)
+        case Inquiry.Bridges:
+            return network.bridges(world.tiles)

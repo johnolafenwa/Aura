@@ -1,0 +1,74 @@
+# Parse a decimal operand or an entry from a declared vocabulary. Bounds
+# errors and malformed decimal text are separate protocol responses.
+import land
+import town
+from charter import Charter
+
+
+public def decimal(text: str, low: int64, high: int64) -> Result[int64, str]:
+    if len(text) == 0 or len(text) > 9:
+        return Result.Err("number")
+    for digit in text.to_bytes():
+        if digit < 48 or digit > 57:
+            return Result.Err("number")
+    match parse_int64(text):
+        case Result.Ok(value):
+            if value < low or value > high:
+                return Result.Err("range")
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err("number")
+
+
+public def amount(text: str) -> Result[int64, str]:
+    return decimal(text, 1, 1000000)
+
+
+public def cell(text: str) -> Result[int64, str]:
+    return decimal(text, 0, land.SIZE - 1)
+
+
+public def key(text: str) -> Result[int64, str]:
+    return decimal(text, 1, 100000)
+
+
+public def days(text: str) -> Result[int64, str]:
+    return decimal(text, 1, 365)
+
+
+public def toggle(text: str) -> Result[bool, str]:
+    if text == "on":
+        return Result.Ok(true)
+    if text == "off":
+        return Result.Ok(false)
+    return Result.Err("name")
+
+
+def found(index: int64) -> Result[int64, str]:
+    if index < 0:
+        return Result.Err("name")
+    return Result.Ok(index)
+
+
+public def topic(rules: Charter, text: str) -> Result[int64, str]:
+    return found(rules.topic_index(text))
+
+
+public def item(rules: Charter, text: str) -> Result[int64, str]:
+    return found(rules.item_index(text))
+
+
+public def building(rules: Charter, text: str) -> Result[int64, str]:
+    return found(rules.building_index(text))
+
+
+public def policy(rules: Charter, text: str) -> Result[int64, str]:
+    return found(rules.policy_index(text))
+
+
+public def weather(text: str) -> Result[int64, str]:
+    return found(town.weather_code(text))
+
+
+public def ground(text: str) -> Result[int64, str]:
+    return found(land.terrain(text))

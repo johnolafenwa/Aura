@@ -1,0 +1,239 @@
+# The battle board is separate from the town map. Unit ids, like cell
+# ids, are stable for a battle. A defeated unit vacates its square.
+import base
+import profiles
+
+
+public HOME: int64 = 0
+public AWAY: int64 = 1
+public OPEN: int64 = 0
+public COVER: int64 = 1
+public BOG: int64 = 2
+public ROCK: int64 = 3
+WIDTH: int64 = 8
+HEIGHT: int64 = 6
+SQUAD: int64 = 4
+
+
+public copy class Fighter:
+    public id: int64
+    public side: int64
+    public kind: int64
+    public position: int64
+    public health: int64
+    public full: int64
+    public attack: int64
+    public armor: int64
+    public reach: int64
+    public moves: int64
+    public speed: int64
+    public wounded_first: bool
+    public poison: int64
+    public stunned: bool
+
+    public def alive(self) -> bool:
+        return self.health > 0
+
+    public def wound(self) -> int64:
+        return self.full - self.health
+
+    public def agile(self) -> bool:
+        return self.kind == profiles.SCOUT or self.kind == profiles.WOLF
+
+    public def ranged(self) -> bool:
+        return self.reach > 1
+
+    public def defense(self, ranged: bool, ground: int64) -> int64:
+        if not ranged:
+            return self.armor
+        mut rating = self.armor
+        if ground == COVER:
+            rating += 2
+        if self.kind == profiles.SHIELD:
+            rating += 2
+        return rating
+
+
+def terrain(column: int64, roll: int64) -> int64:
+    ensures 0 <= result <= 3
+    if column == 0 or column == WIDTH - 1:
+        return OPEN
+    if roll == 0:
+        return ROCK
+    if roll < 3:
+        return BOG
+    if roll < 6:
+        return COVER
+    return OPEN
+
+
+def deploy(index: int64, kind: int64, level: int64, profile: profiles.Profile) -> Fighter:
+    side = index // SQUAD
+    row = index % SQUAD + 1
+    column = side * (WIDTH - 1)
+    return Fighter(
+        id=index,
+        side=side,
+        kind=kind,
+        position=row * WIDTH + column,
+        health=profile.health + level,
+        full=profile.health + level,
+        attack=profile.attack + level // 4,
+        armor=profile.armor,
+        reach=profile.reach,
+        moves=profile.moves,
+        speed=profile.speed,
+        wounded_first=profile.wounded_first,
+        poison=0,
+        stunned=false,
+    )
+
+
+def compare(first: Fighter, second: Fighter) -> int64:
+    if first.speed != second.speed:
+        return second.speed - first.speed
+    return first.id - second.id
+
+
+public def distance(start: int64, end: int64) -> int64:
+    return base.distance(start, end, WIDTH)
+
+
+public class Battlefield:
+    public ground: list[int64]
+    public units: list[Fighter]
+
+    public def initiative(self) -> list[int64]:
+        mut ranked = self.units[:]
+        ranked.sort(compare=lambda left, right: compare(left, right))
+        return [fighter.id for fighter in ranked]
+
+    public def surviving(self, side: int64) -> bool:
+        for fighter in self.units:
+            if fighter.side == side and fighter.alive():
+                return true
+        return false
+
+    public def health(self, side: int64) -> int64:
+        mut total = 0
+        for fighter in self.units:
+            if fighter.side == side and fighter.alive():
+                total += fighter.health
+        return total
+
+    public def visible(self, start: int64, end: int64) -> bool:
+        mut stride = 1
+        if start // WIDTH != end // WIDTH:
+            if start % WIDTH != end % WIDTH:
+                return true
+            stride = WIDTH
+        mut cell = min(start, end) + stride
+        while cell < max(start, end):
+            if self.ground[cell] == ROCK:
+                return false
+            cell += stride
+        return true
+
+    public def command_bonus(self, actor: Fighter) -> int64:
+        mut extra = 0
+        for unit in self.units:
+            if unit.side != actor.side or not unit.alive():
+                continue
+            if unit.kind == profiles.CAPTAIN and distance(unit.position, actor.position) == 1:
+                extra += 2
+        return extra
+
+    public def patient(self, medic: Fighter) -> int64:
+        """Treat the nearby ally with the largest health deficit."""
+        mut selected = -1
+        mut severity = 0
+        for ally in self.units:
+            if ally.side != medic.side or not ally.alive():
+                continue
+            if distance(medic.position, ally.position) > 2:
+                continue
+            if ally.wound() > severity:
+                severity = ally.wound()
+                selected = ally.id
+        return selected
+
+    public def target(self, actor: Fighter, from_cell: int64) -> int64:
+        """Choose by health when requested, then by distance and id.
+
+        During movement search the attack may start from a hypothetical
+        square. The actual actor stays in place until a path is chosen.
+        """
+        mut selected = -1
+        mut health = 0
+        mut nearest = 0
+        for other in self.units:
+            if other.side == actor.side or not other.alive():
+                continue
+            away = distance(from_cell, other.position)
+            if away > actor.reach or not self.visible(from_cell, other.position):
+                continue
+            rank = other.health if actor.wounded_first else 0
+            if selected < 0 or rank < health or (rank == health and away < nearest):
+                selected = other.id
+                health = rank
+                nearest = away
+        return selected
+
+    def occupied(self) -> list[bool]:
+        mut busy = [false for _ in range(len(self.ground))]
+        for unit in self.units:
+            if unit.alive():
+                busy[unit.position] = true
+        return busy
+
+    public def path(self, actor: Fighter) -> list[int64]:
+        """Find a shortest route to the first square with a target."""
+        mut seen = self.occupied()
+        mut parent = base.filled(len(self.ground), -1)
+        mut queue = [actor.position]
+        mut first = 0
+        while first < len(queue):
+            current = queue[first]
+            first += 1
+            if self.target(actor, current) >= 0:
+                return trace(parent, current)
+            for cell in base.neighbors(current, WIDTH, HEIGHT):
+                if seen[cell] or self.ground[cell] == ROCK:
+                    continue
+                seen[cell] = true
+                parent[cell] = current
+                queue.append(cell)
+        return []
+
+
+def trace(parent: list[int64], goal: int64) -> list[int64]:
+    mut reversed: list[int64] = []
+    mut cell = goal
+    while parent[cell] >= 0:
+        reversed.append(cell)
+        cell = parent[cell]
+
+    mut path: list[int64] = []
+    for i in range(len(reversed)):
+        path.append(reversed[len(reversed) - i - 1])
+    return path
+
+
+public def prepare(
+    troops: list[profiles.Profile],
+    rng: mut base.Stream,
+    strength: int64,
+    enemy: int64,
+) -> Battlefield:
+    mut ground: list[int64] = []
+    for cell in range(WIDTH * HEIGHT):
+        roll = rng.draw() % 12
+        ground.append(terrain(cell % WIDTH, roll))
+
+    mut units: list[Fighter] = []
+    for i in range(SQUAD * 2):
+        roll = rng.draw() % 6
+        level = strength if i < SQUAD else enemy
+        kind = roll if i < SQUAD else roll + 6
+        units.append(deploy(i, kind, level, troops[kind]))
+    return Battlefield(ground=ground, units=units)

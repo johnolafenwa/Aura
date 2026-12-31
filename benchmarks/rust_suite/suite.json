@@ -3256,6 +3256,39 @@
           "licence": "MIT"
         }
       }
+    },
+    "settlement_sim": {
+      "tier": "application",
+      "category": "collections",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "12"
+        ],
+        "small": [
+          "240"
+        ],
+        "medium": [
+          "7200"
+        ],
+        "large": [
+          "24000"
+        ]
+      },
+      "expected": "settlement_sim days=12 people=582 score=11903 coins=21098 buildings=264 checksum=31664086",
+      "rust": {
+        "ordinary": {
+          "bin": "settlement_sim_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "settlement_sim_expert",
+          "source": "Written here from SPEC.md, cached routes, sliding-window cargo choices and grouped tile checksums",
+          "licence": "MIT"
+        }
+      }
     }
   }
 }

@@ -1,0 +1,108 @@
+# Investigate or acquire a discovery. Purchases consume one set of
+# supplies, while plans include every prerequisite still outstanding.
+import base
+from charter import Charter
+from town import Town
+
+
+public def learn(world: mut Town, rules: Charter, topic: int64) -> Result[None, str]:
+    view study = rules.topics[topic]
+    if world.known[topic]:
+        return Result.Err("known")
+    if not world.unlocked(study.prerequisite):
+        return Result.Err("prerequisite")
+    if world.science < study.science:
+        return Result.Err("science")
+    parcel = study.supplies
+    if world.money < study.coins or world.stock[parcel.item] < parcel.units:
+        return Result.Err("cost")
+
+    world.science -= study.science
+    world.money -= study.coins
+    world.stock[parcel.item] -= parcel.units
+    world.fame += study.prestige
+    world.known[topic] = true
+    return Result.Ok(None)
+
+
+public def plan(world: Town, rules: Charter, topic: int64) -> str:
+    mut chain: list[int64] = []
+    mut current = topic
+    while current >= 0 and not world.known[current]:
+        chain.append(current)
+        current = rules.topics[current].prerequisite
+
+    mut names: list[str] = []
+    mut materials = base.filled(len(rules.items), 0)
+    mut science = 0
+    mut money = 0
+    for i in range(len(chain)):
+        index = chain[len(chain) - i - 1]
+        view study = rules.topics[index]
+        names.append(study.name.clone())
+        science += study.science
+        money += study.coins
+        materials[study.supplies.item] += study.supplies.units
+
+    topics = base.labels(names)
+    goods = base.comma(materials)
+    return f"topics={topics} science={science} coins={money} goods={goods}"
+
+
+class Project:
+    stock: list[int64]
+    missing: list[int64]
+    cycles: list[int64]
+    visiting: list[bool]
+
+    def make(mut self, rules: Charter, item: int64, wanted: int64):
+        """Consume reserves first. Order imports for a cycle in the supply
+        chain, then credit any surplus to the rest of this project."""
+        used = min(self.stock[item], wanted)
+        self.stock[item] -= used
+        remaining = wanted - used
+        if remaining == 0:
+            return
+        kind = rules.recipe(item)
+        if kind < 0 or self.visiting[item]:
+            self.missing[item] += remaining
+            return
+
+        view workshop = rules.sites[kind]
+        size = workshop.output(item)
+        batches = (remaining + size - 1) // size
+        self.cycles[kind] += batches
+        self.visiting[item] = true
+        for raw in workshop.inputs:
+            self.make(rules, raw.item, raw.units * batches)
+        self.visiting[item] = false
+        for product in workshop.outputs:
+            self.stock[product.item] += product.units * batches
+        self.stock[item] -= remaining
+
+    def budget(self, rules: Charter, price: list[int64]) -> str:
+        mut coins = 0
+        for item in range(len(self.missing)):
+            coins += self.missing[item] * price[item]
+        mut staff = 0
+        mut energy = 0
+        for kind in range(len(self.cycles)):
+            view workshop = rules.sites[kind]
+            count = self.cycles[kind]
+            staff += workshop.jobs * count
+            coins += workshop.upkeep * count
+            energy += workshop.power * count
+        work = base.comma(self.cycles)
+        buy = base.comma(self.missing)
+        return f"staff={staff} coins={coins} energy={energy} cycles={work} buy={buy}"
+
+
+public def supply(world: Town, rules: Charter, item: int64, units: int64) -> str:
+    mut project = Project(
+        stock=world.stock[:],
+        missing=base.filled(len(rules.items), 0),
+        cycles=base.filled(len(rules.sites), 0),
+        visiting=[false for _ in range(len(rules.items))],
+    )
+    project.make(rules, item, units)
+    return project.budget(rules, world.price)

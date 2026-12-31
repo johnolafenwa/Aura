@@ -815,5 +815,13 @@ path = "../programs/session_service/ordinary.rs"
 name = "session_service_expert"
 path = "../programs/session_service/expert.rs"
 
+[[bin]]
+name = "settlement_sim_ordinary"
+path = "../programs/settlement_sim/ordinary.rs"
+
+[[bin]]
+name = "settlement_sim_expert"
+path = "../programs/settlement_sim/expert.rs"
+
 # Not a member of the Aura workspace.
 [workspace]

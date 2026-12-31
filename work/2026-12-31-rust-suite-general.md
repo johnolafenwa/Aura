@@ -376,3 +376,29 @@ in this sample. The medium input has 500 rounds.
 | Program | Category | Aura | Ordinary Rust | Expert Rust | Runs | Check |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | `session_service` | concurrency | 4467.1 | 287.9 | 318.8 | 3 | Pass |
+
+### Settlement Simulator
+
+The simulator has 5,013 Aura lines and proved 20 of 20 contract checks.
+All three versions passed eleven scenarios and campaigns of 1, 12
+and 121 days. The ordinary simulation uses the same grid, route searches,
+production queues, cargo planning and turn order. Expert Rust reuses
+governor routes, uses a sliding window for cargo and combines tile
+checksum operations. The medium input runs 7,200 days.
+
+The checker reports AU2001 for the index in this example. It should
+print rain. The scenario code binds the list to a local before indexing.
+
+```text
+WEATHER = ["rain", "snow"]
+
+def describe(i: int64) -> str:
+    return WEATHER[i].clone()
+
+def main():
+    print(describe(0))
+```
+
+| Program | Category | Aura | Ordinary Rust | Expert Rust | Runs | Check |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `settlement_sim` | collections | 22624.8 | 228.2 | 95.6 | 3 | Pass |

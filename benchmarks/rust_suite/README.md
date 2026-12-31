@@ -211,6 +211,7 @@ nearest one that builds, say so in a comment, and report the defect.
 | `message_broker` | networking | Written here from SPEC.md, partial delivery selection, direct checkpoints and buffered replies |
 | `rill_compiler` | parsing | Written here from SPEC.md, register bytecode |
 | `session_service` | concurrency | Written here from SPEC.md, indexed storage and buffered I/O |
+| `settlement_sim` | collections | Written here from SPEC.md, cached routes, sliding-window cargo choices and grouped tile checksums |
 
 ## First results
 
