@@ -22006,6 +22006,11 @@ impl<'a> FunctionCompiler<'a> {
                         });
                     }
                 }
+                if wide_numbers::signed(&object.ty).is_some() {
+                    let right = self.load_operand_for_target(&argument.value, &target)?;
+                    let right = self.coerce_value(right, &target)?;
+                    return self.wide_width_method(op, &object, &right);
+                }
                 let left = self.ensure_opaque(object)?;
                 let right = self.load_operand_as_opaque_direct(&argument.value, &target)?;
                 let mut words = vec![left.values[0], right.values[0]];

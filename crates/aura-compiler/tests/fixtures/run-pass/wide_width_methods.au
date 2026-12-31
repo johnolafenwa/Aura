@@ -1,0 +1,79 @@
+# Every wrapping and saturating method of the 128-bit integers, at the ends of
+# their words and of the types.
+
+
+def uint128_values() -> list[uint128]:
+    mut out: list[uint128] = []
+    out.append(0)
+    out.append(1)
+    out.append(3)
+    out.append(18446744073709551615)
+    out.append(18446744073709551616)
+    out.append(170141183460469231731687303715884105728)
+    out.append(340282366920938463463374607431768211455)
+    return out
+
+
+def uint128_methods(a: uint128, b: uint128) -> list[uint128]:
+    mut out: list[uint128] = []
+    out.append(a.wrapping_add(b))
+    out.append(a.wrapping_sub(b))
+    out.append(a.wrapping_mul(b))
+    out.append(a.saturating_add(b))
+    out.append(a.saturating_sub(b))
+    out.append(a.saturating_mul(b))
+    return out
+
+
+def uint128_shifts(a: uint128, by: uint128) -> list[uint128]:
+    mut out: list[uint128] = []
+    out.append(a.wrapping_shl(by))
+    out.append(a.wrapping_shr(by))
+    out.append(a.saturating_shl(by))
+    out.append(a.saturating_shr(by))
+    return out
+
+
+def int128_values() -> list[int128]:
+    mut out: list[int128] = []
+    out.append(0)
+    out.append(1)
+    out.append(-1)
+    out.append(18446744073709551616)
+    out.append(-18446744073709551617)
+    out.append(170141183460469231731687303715884105727)
+    out.append(-170141183460469231731687303715884105727 - 1)
+    return out
+
+
+def int128_methods(a: int128, b: int128) -> list[int128]:
+    mut out: list[int128] = []
+    out.append(a.wrapping_add(b))
+    out.append(a.wrapping_sub(b))
+    out.append(a.wrapping_mul(b))
+    out.append(a.saturating_add(b))
+    out.append(a.saturating_sub(b))
+    out.append(a.saturating_mul(b))
+    return out
+
+
+def int128_shifts(a: int128, by: int128) -> list[int128]:
+    mut out: list[int128] = []
+    out.append(a.wrapping_shl(by))
+    out.append(a.wrapping_shr(by))
+    out.append(a.saturating_shl(by))
+    out.append(a.saturating_shr(by))
+    return out
+
+
+def main():
+    for a in uint128_values():
+        for b in uint128_values():
+            print(f"{a} {b} {uint128_methods(a, b)}")
+        for by in [0, 1, 63, 64, 127]:
+            print(f"{a} by {by} {uint128_shifts(a, by as uint128)}")
+    for a in int128_values():
+        for b in int128_values():
+            print(f"{a} {b} {int128_methods(a, b)}")
+        for by in [0, 1, 63, 64, 127]:
+            print(f"{a} by {by} {int128_shifts(a, by as int128)}")

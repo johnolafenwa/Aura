@@ -42,6 +42,8 @@ enum WideFailure<'a> {
     Cast(&'a ValueRef, &'a DirectType),
     Bits(BitMethod, &'a ValueRef, Val),
     Abs(&'a ValueRef),
+    /// A method such as `wrapping_shl`, whose count is out of range.
+    Width(ScalarOp, &'a ValueRef, &'a ValueRef),
 }
 
 pub(super) fn signed(ty: &DirectType) -> Option<bool> {
@@ -197,6 +199,14 @@ impl FunctionCompiler<'_> {
                     self.runtime[RuntimeFn::IntegerBits],
                     &[object.values[0], count, opcode],
                 );
+            }
+            WideFailure::Width(op, left, right) => {
+                let left = self.ensure_opaque(left.clone())?;
+                let right = self.ensure_opaque(right.clone())?;
+                let call = RuntimeOp::Scalar(op).runtime_call();
+                let mut words = vec![left.values[0], right.values[0]];
+                self.push_runtime_call_words(call, &mut words);
+                self.builder.call(self.runtime[call.function], &words);
             }
             WideFailure::Abs(operand) => {
                 let value = self.ensure_opaque(operand.clone())?;
@@ -406,6 +416,46 @@ impl FunctionCompiler<'_> {
         } else {
             Ok(ValueRef { values, ty })
         }
+    }
+
+    /// The `wrapping_` or `saturating_` method `op` of the wide integer
+    /// `left`.
+    pub(super) fn wide_width_method(
+        &mut self,
+        op: ScalarOp,
+        left: &ValueRef,
+        right: &ValueRef,
+    ) -> std::result::Result<ValueRef, String> {
+        let opcode = match op {
+            ScalarOp::WrappingAdd => 28,
+            ScalarOp::WrappingSub => 29,
+            ScalarOp::WrappingMul => 30,
+            ScalarOp::SaturatingAdd => 31,
+            ScalarOp::SaturatingSub => 32,
+            ScalarOp::SaturatingMul => 33,
+            ScalarOp::WrappingShl => 34,
+            ScalarOp::SaturatingShl => 35,
+            // No bit a right shift drops counts as overflow.
+            ScalarOp::WrappingShr | ScalarOp::SaturatingShr => 9,
+            _ => return Err(format!("`{op:?}` is no width method")),
+        };
+        // Only a shift can fail, by its count.
+        let failure = matches!(
+            op,
+            ScalarOp::WrappingShl
+                | ScalarOp::WrappingShr
+                | ScalarOp::SaturatingShl
+                | ScalarOp::SaturatingShr
+        )
+        .then_some(WideFailure::Width(op, left, right));
+        let sign = signed(&left.ty).ok_or("a width method needs a wide integer")?;
+        let lhs = self.wide_words(left)?;
+        let rhs = self.wide_words(right)?;
+        let values = self.wide_operation(opcode, sign, lhs, rhs, None, failure)?;
+        Ok(ValueRef {
+            values,
+            ty: left.ty.clone(),
+        })
     }
 
     pub(super) fn wide_unary(

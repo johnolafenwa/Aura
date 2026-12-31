@@ -55,6 +55,13 @@ entry:
   %mb = select i1 %nb, i128 %mb0, i128 %b
   %limit = select i1 %negative, i128 170141183460469231731687303715884105728, i128 170141183460469231731687303715884105727
   %bound = select i1 %s, i128 %limit, i128 -1
+  ; Operations 31 to 33 and 35 are the checked ones that hold at the end of
+  ; the type they pass. The end is the one on the side of %a, except that a
+  ; product's is on the side of its sign and an unsigned difference's is 0.
+  %holds = icmp ugt i64 %op, 27
+  %top = select i1 %s, i128 170141183460469231731687303715884105727, i128 -1
+  %a_end = select i1 %na, i128 170141183460469231731687303715884105728, i128 %top
+  %sub_end = select i1 %s, i128 %a_end, i128 0
   switch i64 %op, label %invalid [
     i64 0, label %add
     i64 1, label %sub
@@ -84,6 +91,14 @@ entry:
     i64 25, label %tofp
     i64 26, label %tofp
     i64 27, label %absolute
+    i64 28, label %wrap_add
+    i64 29, label %wrap_sub
+    i64 30, label %wrap_mul
+    i64 31, label %add
+    i64 32, label %sub
+    i64 33, label %mul
+    i64 34, label %wrap_shl
+    i64 35, label %shl
   ]
 add:
   %sum = add i128 %a, %b
@@ -93,7 +108,10 @@ add:
   %ad3 = and i128 %ad1, %ad2
   %sadd = icmp slt i128 %ad3, 0
   %addfail = select i1 %s, i1 %sadd, i1 %uadd
-  br i1 %addfail, label %overflow, label %end
+  %sum_held = select i1 %addfail, i128 %a_end, i128 %sum
+  %addstop = xor i1 %holds, true
+  %addtrap = and i1 %addfail, %addstop
+  br i1 %addtrap, label %overflow, label %end
 sub:
   %diff = sub i128 %a, %b
   %usub = icmp ult i128 %a, %b
@@ -102,7 +120,10 @@ sub:
   %sd3 = and i128 %sd1, %sd2
   %ssub = icmp slt i128 %sd3, 0
   %subfail = select i1 %s, i1 %ssub, i1 %usub
-  br i1 %subfail, label %overflow, label %end
+  %diff_held = select i1 %subfail, i128 %sub_end, i128 %diff
+  %substop = xor i1 %holds, true
+  %subtrap = and i1 %subfail, %substop
+  br i1 %subtrap, label %overflow, label %end
 mul:
   ; Split the magnitudes at 64 bits. The overflow test uses 64x64 products,
   ; so no target needs a compiler helper for checked multiplication.
@@ -131,7 +152,25 @@ mul:
   %mulbad = or i1 %exceeds, %big
   %inv = sub i128 0, %prod
   %product = select i1 %negative, i128 %inv, i128 %prod
-  br i1 %mulbad, label %overflow, label %end
+  %product_held = select i1 %mulbad, i128 %bound, i128 %product
+  %mulstop = xor i1 %holds, true
+  %multrap = and i1 %mulbad, %mulstop
+  br i1 %multrap, label %overflow, label %end
+wrap_add:
+  %wsum = add i128 %a, %b
+  br label %end
+wrap_sub:
+  %wdiff = sub i128 %a, %b
+  br label %end
+wrap_mul:
+  %wprod = mul i128 %a, %b
+  br label %end
+wrap_shl:
+  %wleftok = icmp ult i128 %b, 128
+  br i1 %wleftok, label %wrap_left, label %shift_error
+wrap_left:
+  %wsl = shl i128 %a, %b
+  br label %end
 divmod:
   %zero = icmp eq i128 %b, 0
   br i1 %zero, label %divide_zero, label %divide
@@ -174,7 +213,10 @@ left:
   %backs = ashr i128 %sl, %b
   %back = select i1 %s, i128 %backs, i128 %backu
   %leftbad = icmp ne i128 %back, %a
-  br i1 %leftbad, label %overflow, label %end
+  %sl_held = select i1 %leftbad, i128 %a_end, i128 %sl
+  %leftstop = xor i1 %holds, true
+  %lefttrap = and i1 %leftbad, %leftstop
+  br i1 %lefttrap, label %overflow, label %end
 shr:
   %rightok = icmp ult i128 %b, 128
   br i1 %rightok, label %right, label %shift_error
@@ -323,14 +365,18 @@ fail:
   %error = insertvalue {i64,i64,i64} zeroinitializer, i64 %trap, 2
   ret {i64,i64,i64} %error
 end:
-  %value = phi i128 [ %sum, %add ],
-    [ %diff, %sub ],
-    [ %product, %mul ],
+  %value = phi i128 [ %sum_held, %add ],
+    [ %diff_held, %sub ],
+    [ %product_held, %mul ],
+    [ %wsum, %wrap_add ],
+    [ %wdiff, %wrap_sub ],
+    [ %wprod, %wrap_mul ],
+    [ %wsl, %wrap_left ],
     [ %divresult, %divide ],
     [ %andv, %and ],
     [ %orv, %or ],
     [ %xorv, %xor ],
-    [ %sl, %left ],
+    [ %sl_held, %left ],
     [ %sr, %right ],
     [ %rl, %rol ],
     [ %rr, %ror ],

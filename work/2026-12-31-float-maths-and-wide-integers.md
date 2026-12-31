@@ -67,3 +67,10 @@ slow builds. This work fixes four of them for every program.
   too: 0.17 s before, 0.07 s after. When it also changes the row: 0.63 s, then 0.07 s.
 - Open: `add_scaled(a[1], a[1].copy(), 1)`, with a `mut` first parameter, passes `aura
   check` and then fails to build with AU2999 (invalid MIR loan). Older than this work.
+
+## Follow-Up: Wrapping And Saturating 128-Bit Methods
+
+- They use the two-word arithmetic of ADR-0410 instead of boxes. Two million steps of
+  `integer_wide_products` took 0.36 s before and 0.02 s after.
+- About 18,000 results on edge values equal the interpreter's. A shift count out of
+  range stops with the same report.

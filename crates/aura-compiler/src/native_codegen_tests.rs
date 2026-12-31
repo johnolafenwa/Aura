@@ -1175,7 +1175,7 @@ def main():
 }
 
 #[test]
-fn only_the_widest_integer_methods_call_the_width_arithmetic_kernel() {
+fn integer_width_methods_compute_in_generated_code() {
     let source = r#"
 def main():
     signed: int32 = 2147483647
@@ -1207,19 +1207,21 @@ def main():
         !kernel(&mir),
         "widths up to 64 bits should compute in generated code"
     );
-    let wide = lower_source_to_mir(
-        "\
-def main():
-    left: uint128 = 7
-    right: uint128 = 9
-    print(left.wrapping_sub(right))
-",
-    )
-    .expect("a 128-bit method should lower to MIR");
-    assert!(
-        kernel(&wide),
-        "a 128-bit method should reference the width-arithmetic kernel"
-    );
+    // The arithmetic of two-word integers cannot fail. A shift can, by its
+    // count, and the runtime then reports it.
+    let wide = |method: &str| {
+        lower_source_to_mir(&format!(
+            "import sys\n\ndef main():\n    left = len(sys.args()) as uint128\n    print(left.{method}(left + 9))\n"
+        ))
+        .expect("a 128-bit method should lower to MIR")
+    };
+    for method in ["add", "sub", "mul"] {
+        for kind in ["wrapping", "saturating"] {
+            let method = format!("{kind}_{method}");
+            assert!(!kernel(&wide(&method)), "{method}");
+        }
+    }
+    assert!(kernel(&wide("wrapping_shl")));
 }
 
 #[test]

@@ -1,0 +1,8 @@
+def turn(value: uint128, by: uint128) -> uint128:
+    return value.wrapping_shl(by)
+
+
+def main() -> int32:
+    print(turn(3, 127))
+    print(turn(3, 128))
+    return 0

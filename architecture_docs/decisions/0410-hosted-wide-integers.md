@@ -31,7 +31,8 @@ runtime.
 ## Consequences
 
 - Arithmetic takes 1 to 12 ns.
-- A `list[uint128]` still keeps boxes, and wrapping and saturating methods still
-  use them.
+- A `list[uint128]` still keeps boxes.
+- Wrapping and saturating methods use the same two-word arithmetic. Only a shift
+  whose count is out of range calls the runtime, which reports it.
 - The differential test compares every operator on edge values, with its failures,
   against the interpreter.
