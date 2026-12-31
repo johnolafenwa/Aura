@@ -202,8 +202,8 @@ fn consuming_or_patterns_in_tuples_register_bindings() {
 
 #[test]
 fn type_patterns_on_views_reborrow_the_view() {
-    let source = "def main():\n    mut value: int64 | str = 1\n    view shared = value\n    match shared:\n        case int64 as n:\n            print(n)\n        case str as s:\n            print(s)\n";
-    let encoded = assert_runs(source, "1\n");
+    let source = "def main():\n    mut value: int64 | str = 1\n    view shared = value\n    match shared:\n        case int64 as n:\n            print(n)\n        case str as s:\n            print(s)\n    print(shared is int64)\n";
+    let encoded = assert_runs(source, "1\nTrue\n");
     assert!(module_text(&encoded).contains("Reborrow"));
     let nested = "def main():\n    mut value: int64 | str = 1\n    view a = value\n    view b = a\n    match b:\n        case int64 as n:\n            print(n)\n        case str as s:\n            print(s)\n";
     assert_runs(nested, "1\n");
@@ -445,7 +445,7 @@ const VIEW_PARAM: &str = "class Pair:\n    left: str\n    count: int64\n\ndef ch
 
 const FIELD_VIEW: &str = "class User:\n    name: str\n    age: int64\ndef main():\n    user = User(name=\"ada\", age=3)\n    view age = user.age\n    print(age)\n";
 
-const PAYLOAD_TYPE_ARM: &str = "enum Shape:\n    Circle(int64)\n    Square(int64)\ndef main():\n    shape = Shape.Circle(3)\n    match shape:\n        case Shape.Circle(int64 as radius):\n            print(radius)\n        case Shape.Square(side):\n            print(side)\n";
+const PAYLOAD_TYPE_ARM: &str = "enum Shape:\n    Circle(str)\n    Square(int64)\ndef main():\n    shape = Shape.Circle(\"a\")\n    match shape:\n        case Shape.Circle(str as radius):\n            print(radius)\n        case Shape.Square(side):\n            print(side)\n";
 
 const NARROWED_VIEW: &str = "def main():\n    mut value: int64 | None = 7\n    view shared = value\n    if shared is not None:\n        total = shared + 1\n        print(total)\n";
 
