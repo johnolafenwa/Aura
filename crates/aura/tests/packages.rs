@@ -979,7 +979,7 @@ fn the_inference_engine_picks_the_reference_tokens() {
         .expect("the tests should start");
     let printed = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success() && printed.contains("5 passed; 0 failed"),
+        output.status.success() && printed.contains("6 passed; 0 failed"),
         "{printed}{}",
         String::from_utf8_lossy(&output.stderr)
     );

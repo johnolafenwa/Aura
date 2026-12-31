@@ -1,9 +1,10 @@
 """Checks and times the inference engine on a real model, without a server.
 
-Run it with a model folder, then `gpu` for the GPU, then `check` or `speed`.
+Run it with a model folder or a GGUF file, then `gpu` for the GPU, then `check` or `speed`.
 `check` picks 24 tokens after three texts and compares them with the tokens
 of Hugging Face `transformers` for Qwen3-0.6B. `speed` runs 1 to 128 texts at
-once and prints how fast they grow. `guess=<folder>` grows each text of
+once and prints how fast they grow. `tokens` prints 24 tokens after each
+text of `check`, for any model that shares its words. `guess=<folder>` grows each text of
 `check` alone, first plainly and then with the EAGLE-3 draft model in that
 folder, and compares the tokens and the times."""
 import inference.engine
@@ -408,7 +409,9 @@ def guess(folder: str, helper: str, device: Device) -> Result[None, str]:
 def main() -> int32:
     args = sys.args()
     if len(args) < 2:
-        print("usage: engine <model folder> [gpu] check|speed|guess=<draft folder>")
+        print(
+            "usage: engine <model folder or GGUF file> [gpu] check|tokens|speed|guess=<draft folder>"
+        )
         return 2
     mut device = Device.cpu()
     if "gpu" in args:
@@ -430,6 +433,14 @@ def main() -> int32:
             match guess(folder, arg[6:], device):
                 case Result.Ok(_):
                     pass
+                case Result.Err(problem):
+                    print(problem)
+                    failed = true
+    if "tokens" in args:
+        for text in texts():
+            match grown(folder, None, device, text.tokens, 24):
+                case Result.Ok(made):
+                    print(f"{made}")
                 case Result.Err(problem):
                     print(problem)
                     failed = true

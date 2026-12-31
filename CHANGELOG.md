@@ -21,6 +21,8 @@ in this file.
   Hugging Face files.
   It can also run an EAGLE-3 draft model that guesses the next tokens. A
   guess is kept only when the model picks the same token (ADR-0379).
+  A Qwen3 model can also come from a GGUF file, with its matrices kept in 4
+  to 8 bits an element.
 - Tensors: a `PackedTensor` is a weight matrix of 4 to 8 bits an element.
   `load_packed` reads one from a GGUF file, the format llama.cpp uses, in
   `Q4_0`, `Q8_0`, `Q4_K`, `Q5_K` or `Q6_K`, and `pack` makes one from a

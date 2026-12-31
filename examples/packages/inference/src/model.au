@@ -3,13 +3,16 @@ import json
 import config
 import tensor
 from config import Config
-from tensor import Device, PageTable, RotaryTable, Tensor, bfloat16
+from tensor import Device, PackedTensor, PageTable, RotaryTable, Tensor, bfloat16
 
 
 public class Weight:
-    """The matrix of a linear layer, of shape `[outputs, inputs]`."""
+    """The matrix of a linear layer or an embedding, of shape
+    `[outputs, inputs]`. It is `matrix`, or `packed` in 4 to 8 bits an
+    element when the file has it so."""
 
     public matrix: Tensor[bfloat16]
+    public packed: PackedTensor | None
 
     @trusted(
         "the runtime checks the shape of every tensor. The verifier does not model `matmul` of a transposed matrix"
@@ -17,7 +20,29 @@ public class Weight:
     public def apply(self, x: Tensor[bfloat16]) -> Tensor[bfloat16]:
         """The layer's output for each row of `x`."""
         ensures len(result.shape()) == len(x.shape())
+        packed = self.packed
+        if packed is not None:
+            return packed.linear(x)
         return x.matmul(self.matrix.transpose())
+
+    @trusted(
+        "the runtime checks the shape of every tensor. The verifier does not model `index_select`"
+    )
+    public def rows(self, ids: Tensor[int64]) -> Tensor[bfloat16]:
+        """The row of the matrix for each id."""
+        ensures len(result.shape()) == len(ids.shape()) + 1
+        packed = self.packed
+        if packed is not None:
+            return packed.rows(ids, self.matrix)
+        return self.matrix.index_select(0, ids)
+
+    def clone(self) -> Weight:
+        """Another handle to the same memory."""
+        mut packed: PackedTensor | None = None
+        kept = self.packed
+        if kept is not None:
+            packed = kept.clone()
+        return Weight(matrix=self.matrix.clone(), packed=packed)
 
 
 public class Layer:
@@ -39,7 +64,7 @@ public class Model:
     """The weights of a model, on one device."""
 
     public config: Config
-    embedding: Tensor[bfloat16]
+    embedding: Weight
     layers: list[Layer]
     final_norm: Tensor[bfloat16]
     # The embedding again, in a model that is tied.
@@ -173,7 +198,7 @@ public def hidden_rows(
     as each number of `taps` says are added to `tapped`."""
     ensures result.shape() == [tokens.len(), model.config.hidden]
     sizes = model.config
-    mut hidden = model.embedding.index_select(0, tokens)
+    mut hidden = model.embedding.rows(tokens)
     for at in range(len(model.layers)):
         view layer = model.layers[at]
         normed = tensor.rms_norm(hidden, layer.before_attention, sizes.norm_epsilon)
@@ -202,6 +227,25 @@ public def scores_of(model: Model, hidden: Tensor[bfloat16]) -> Tensor[bfloat16]
     return model.scores.apply(normed)
 
 
+def gguf_name(name: str) -> str:
+    """What a GGUF file calls the tensor that Hugging Face calls `name`."""
+    mut found = name.clone()
+    for (theirs, ours) in [
+        ("model.embed_tokens", "token_embd"),
+        ("model.norm", "output_norm"),
+        ("lm_head", "output"),
+        ("model.layers", "blk"),
+        ("self_attn.o_proj", "attn_output"),
+        ("self_attn.", "attn_"),
+        ("input_layernorm", "attn_norm"),
+        ("post_attention_layernorm", "ffn_norm"),
+        ("mlp.", "ffn_"),
+        ("_proj", ""),
+    ]:
+        found = found.replace(theirs, ours)
+    return found
+
+
 public class Files:
     """Which file holds each tensor of a model."""
 
@@ -209,9 +253,13 @@ public class Files:
     # Empty when one file holds them all.
     public places: dict[str, str]
     public device: Device
+    # Whether `folder` is one GGUF file and not a folder.
+    public gguf: bool
 
     def path(self, name: str) -> str:
         """The file that holds the tensor `name`."""
+        if self.gguf:
+            return self.folder.clone()
         match self.places.get(name):
             case Lookup.Found(place):
                 return f"{self.folder}/{place}"
@@ -222,7 +270,8 @@ public class Files:
         ensures match result:
             case Ok(_): true
             case Err(message): message != ""
-        return tensor.load_bfloat16(self.path(name), name, self.device)
+        named = gguf_name(name) if self.gguf else name.clone()
+        return tensor.load_bfloat16(self.path(name), named, self.device)
 
     public def load_ids(self, name: str) -> Result[Tensor[int64], str]:
         ensures match result:
@@ -234,7 +283,16 @@ public class Files:
         ensures match result:
             case Ok(_): true
             case Err(message): message != ""
-        return Result.Ok(Weight(matrix=try self.load(name)))
+        if self.gguf:
+            match own tensor.load_packed(self.path(name), gguf_name(name), self.device):
+                case Result.Ok(packed):
+                    # The matrix only says which dtype a row has.
+                    nothing = Tensor[bfloat16].zeros([1], self.device)
+                    return Result.Ok(Weight(matrix=nothing, packed=packed))
+                case Result.Err(_):
+                    # A GGUF file can hold some matrices as floats.
+                    pass
+        return Result.Ok(Weight(matrix=try self.load(name), packed=None))
 
     public def layer(self, name: str, scaled_heads: bool) -> Result[Layer, str]:
         ensures match result:
@@ -283,9 +341,15 @@ def places_of(folder: str) -> dict[str, str]:
 
 
 public def files_of(folder: str, device: Device) -> Files:
-    """The files of the model in `folder`."""
+    """The files of the model in `folder`, or one GGUF file."""
     ensures result.folder == folder and result.device == device
-    return Files(folder=folder.clone(), places=places_of(folder), device=device)
+    gguf = folder.ends_with(".gguf")
+    return Files(
+        folder=folder.clone(),
+        places=dict[str, str]() if gguf else places_of(folder),
+        device=device,
+        gguf=gguf,
+    )
 
 
 public def load_model(
@@ -293,8 +357,8 @@ public def load_model(
     longest_context: int64,
     device: Device,
 ) -> Result[Model, str]:
-    """The model whose files are in `folder`, for texts of up to
-    `longest_context` tokens."""
+    """The model whose Hugging Face files are in `folder`, or the one in the
+    GGUF file `folder`, for texts of up to `longest_context` tokens."""
     requires 1 <= longest_context and longest_context <= 0x1000000
     ensures match result:
         case Ok(_): true
@@ -304,12 +368,16 @@ public def load_model(
         return Result.Err(
             f"the engine runs qwen3 and llama models, and this one is `{sizes.family}`"
         )
+    if folder.ends_with(".gguf") and sizes.family == "llama":
+        # These files hold the heads of Llama's queries and keys in another
+        # order.
+        return Result.Err("the engine runs llama models from Hugging Face files only")
     files = files_of(folder, device)
     mut layers = list[Layer]()
     for at in range(sizes.layers):
         layers.append(try files.layer(f"model.layers.{at}", sizes.family == "qwen3"))
-    embedding = try files.load("model.embed_tokens.weight")
-    mut scores = Weight(matrix=embedding.clone())
+    embedding = try files.weight("model.embed_tokens.weight")
+    mut scores = embedding.clone()
     if not sizes.tied:
         scores = try files.weight("lm_head.weight")
     final_norm = try files.load("model.norm.weight")

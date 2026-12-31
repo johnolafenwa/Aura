@@ -169,15 +169,13 @@ def step_of(
 
 
 def answers(
-    folder: str,
-    family: Family,
+    runner: mut Engine,
     first: list[int64],
     second: list[int64],
 ) -> Result[list[list[int64]], str]:
     """Runs a text of 11 tokens and one of 3 together. The first step holds
     a part of the long text and all of the short one, and each later step
     starts before the ids of the step before it are read."""
-    mut runner = try make(folder, family)
     try runner.begin(
         step_of(
             tokens=first[0:5] + second,
@@ -218,10 +216,18 @@ def answers(
     return Result.Ok(found)
 
 
+def answers_of(
+    made: own Result[Engine, str],
+    first: list[int64],
+    second: list[int64],
+) -> Result[list[list[int64]], str]:
+    mut runner = try made
+    return answers(runner, first, second)
+
+
 def test_the_engine_picks_the_reference_tokens():
-    match answers(
-        "tiny-qwen",
-        qwen(),
+    match answers_of(
+        make("tiny-qwen", qwen()),
         [26, 39, 42, 49, 48, 47, 36, 61, 45, 4, 50],
         [36, 52, 57],
     ):
@@ -233,15 +239,28 @@ def test_the_engine_picks_the_reference_tokens():
 
 
 def test_a_llama_model_picks_the_reference_tokens():
-    match answers(
-        "tiny-llama",
-        llama(),
+    match answers_of(
+        make("tiny-llama", llama()),
         [14, 61, 18, 33, 60, 16, 47, 29, 36, 41, 42],
         [5, 26, 26],
     ):
         case Result.Ok(found):
             assert found[0] == [8, 61, 61, 61, 55, 6, 61, 61, 61, 61, 12]
             assert found[1] == [12, 0, 60, 0, 3, 42, 12, 12, 12, 12, 12, 12]
+        case Result.Err(problem):
+            assert problem == ""
+
+
+def test_a_packed_model_picks_the_reference_tokens():
+    """The file has matrices in 8 bits and in 4."""
+    match answers_of(
+        load("tests/data/tiny.gguf"),
+        [49, 10, 34, 23, 54, 50, 21, 43, 8, 0, 38],
+        [13, 49, 7],
+    ):
+        case Result.Ok(found):
+            assert found[0] == [41, 2, 47, 15, 31, 32, 43, 32, 10, 12, 39]
+            assert found[1] == [51, 6, 19, 39, 39, 15, 39, 59, 59, 59, 59, 59]
         case Result.Err(problem):
             assert problem == ""
 

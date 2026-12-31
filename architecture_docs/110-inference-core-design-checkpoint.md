@@ -67,6 +67,8 @@ first. `COMPILED_PLANS` and the tests of `tensor_paged_tests.rs` cover both.
 
 ## Known Gaps
 
+- Only Qwen3 models load from GGUF files.
+
 - A model is one GPU's. There is no Metal kernel for the paged operations.
 - The scores are `bfloat16` before a token is picked, as in `transformers`,
   so two close scores can round to equals.
