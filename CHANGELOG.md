@@ -7,7 +7,6 @@ in this file.
 
 ## Unreleased
 
-<<<<<<< ours
 - `Array[float32].matmul` is much faster, with AVX-512, AVX2 and NEON
   kernels and threads that also share a single row. On four cores with
   AVX-512, two 1024 by 1024 matrices take 5 ms against 94 ms in 0.19.
@@ -46,7 +45,6 @@ in this file.
   whose body writes the list its `range` bound measures, an assignment to a
   nested element that reads the same list, a call that takes two fields of
   one element as `mut`, and literal arithmetic beside a `float32`.
-=======
 - A proved check now costs nothing in a release build. `aura build` leaves
   out its whole condition, such as a `forall` over a list, an `old(...)` copy
   or a recursive `spec def`. Before, only the stop on failure went.
@@ -56,7 +54,6 @@ in this file.
   `@trusted` caller keeps them.
 - An `ensures` that reads only the length of an `old(...)` list, dict, set or
   `str` keeps the length. It copied the whole value on each call before.
->>>>>>> theirs
 - `examples/packages/inflate` unpacks gzip and zip files, and `aura verify
   --strict` proves that no input can crash it or make it read out of bounds.
   The proof does not cover correct output, which tests compare with zlib. See
