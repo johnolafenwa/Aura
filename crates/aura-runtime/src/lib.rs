@@ -73,6 +73,7 @@ pub mod key_words;
 pub mod list_elements;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod list_field_sort;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod list_sort;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_allocator;

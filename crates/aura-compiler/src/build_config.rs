@@ -174,7 +174,7 @@ thread_local! {
 }
 
 pub struct BuildConfigGuard {
-    saved_namespaces: Option<BTreeMap<String, crate::sema::ModuleNamespace>>,
+    saved_namespaces: Option<BTreeMap<String, crate::sema::SharedNamespace>>,
     previous: BuildConfig,
     // Restoring configuration must happen on the thread that installed it.
     thread: PhantomData<Rc<()>>,

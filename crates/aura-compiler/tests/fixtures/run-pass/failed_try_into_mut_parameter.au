@@ -1,0 +1,103 @@
+# A `mut` parameter set as a whole behind a `try` keeps its old value when the
+# `try` fails, and the caller can still read and drop it.
+class State:
+    entries: list[str]
+
+    def refill(mut self, size: int64) -> Result[None, str]:
+        self.entries = try names(size)
+        return Result.Ok(None)
+
+
+enum Shape:
+    Named(name: str)
+    Plain
+
+
+def read(size: int64) -> Result[State, str]:
+    if size > 1:
+        return Result.Err("bad state")
+    return Result.Ok(State(entries=[f"entry {size}"]))
+
+
+def names(size: int64) -> Result[list[str], str]:
+    if size > 1:
+        return Result.Err("bad names")
+    return Result.Ok([f"name {size}"])
+
+
+def text(size: int64) -> Result[str, str]:
+    if size > 1:
+        return Result.Err("bad text")
+    return Result.Ok(f"text of size {size}")
+
+
+def shape(size: int64) -> Result[Shape, str]:
+    return Result.Ok(Shape.Named(try text(size)))
+
+
+def replace(state: mut State, size: int64) -> Result[None, str]:
+    state = try read(size)
+    return Result.Ok(None)
+
+
+def replace_later(state: mut State, size: int64) -> Result[None, str]:
+    found = try read(size)
+    state = found
+    return Result.Ok(None)
+
+
+def replace_each(state: mut State, sizes: list[int64]) -> Result[None, str]:
+    for size in sizes:
+        state = try read(size)
+        state.entries.append("added")
+    return Result.Ok(None)
+
+
+def replace_others(
+    items: mut list[str],
+    word: mut str,
+    form: mut Shape,
+    count: mut int64,
+    size: int64,
+) -> Result[None, str]:
+    items = try names(1)
+    word = try text(1)
+    form = try shape(1)
+    count = len(try names(1))
+    form = try shape(size)
+    word = try text(size)
+    items = try names(size)
+    return Result.Ok(None)
+
+
+def load(size: int64) -> Result[State, str]:
+    mut state = State(entries=[])
+    try replace(state, size)
+    return Result.Ok(state)
+
+
+def main():
+    print(load(1))
+    print(load(2))
+    mut state = State(entries=["old"])
+    print(replace(state, 2))
+    print(state)
+    print(replace_later(state, 2))
+    print(state)
+    print(state.refill(2))
+    print(state)
+    print(replace_each(state, [0, 1, 2, 0]))
+    print(state)
+    print(replace_later(state, 1))
+    print(state)
+    print(state.refill(1))
+    print(state)
+    mut items = ["old"]
+    mut word = "old word"
+    mut form = Shape.Plain
+    mut count = 0
+    print(replace_others(items, word, form, count, 2))
+    print(items)
+    print(word)
+    print(form)
+    print(count)

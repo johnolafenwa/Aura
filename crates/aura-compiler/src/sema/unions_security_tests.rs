@@ -11,8 +11,8 @@ fn nested_candidate_probes_share_nonrollback_compilation_work() {
     let functions = BTreeMap::<String, FunctionInfo>::new();
     let constants = BTreeMap::<String, ConstantInfo>::new();
     let traits = BTreeMap::<String, TraitInfo>::new();
-    let imported_modules = BTreeMap::<String, ModuleNamespace>::new();
-    let module_registry = BTreeMap::<String, ModuleNamespace>::new();
+    let imported_modules = BTreeMap::<String, SharedNamespace>::new();
+    let module_registry = BTreeMap::<String, SharedNamespace>::new();
     let checker = FunctionChecker::new(
         "test",
         &type_names,

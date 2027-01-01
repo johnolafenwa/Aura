@@ -1,0 +1,55 @@
+# Every method behind the trait works on numbers, so none takes the box a
+# list keeps. Each updated value is boxed again, and the list alone owns it.
+trait Grow:
+    def grow(mut self, by: int64) -> None
+    def show(self) -> str
+
+
+class Cell[T]:
+    value: T
+
+
+impl Grow for float64:
+    def grow(mut self, by: int64) -> None:
+        self = self + 1.0
+    def show(self) -> str:
+        return f"float64 {self}"
+
+
+impl Grow for float32:
+    def grow(mut self, by: int64) -> None:
+        self = self + 0.5
+    def show(self) -> str:
+        return f"float32 {self}"
+
+
+impl Grow for int64:
+    def grow(mut self, by: int64) -> None:
+        self += by
+    def show(self) -> str:
+        return f"int64 {self}"
+
+
+impl Grow for Cell[float64]:
+    def grow(mut self, by: int64) -> None:
+        self.value = self.value + 2.0
+    def show(self) -> str:
+        return f"Cell[float64] {self.value}"
+
+
+def bump(item: mut dyn Grow) -> None:
+    item.grow(2)
+
+
+def main() -> None:
+    single: float32 = 1.5
+    mut items: list[dyn Grow] = [single, 2.5, 3, Cell(value=2.5)]
+    for item in mut items:
+        item.grow(1)
+    for item in mut items:
+        bump(item)
+    for item in items:
+        print(item.show())
+    for item in mut items:
+        item.grow(3)
+        print(item.show())

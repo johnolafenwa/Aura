@@ -39,8 +39,9 @@ arm stored its old payloads over the new value.
 - An arm that binds nothing, such as `case _:`, stores nothing. The build
   refused some programs that stored it.
 - `mir_ownership.rs`: a `try` that propagates an error uses the `mut`
-  parameters, as `return` does. A `try` that failed while a lock was held
-  released them first, and the caller of a built program lost the value.
+  parameters, as `return` does. Built programs released one too early in two
+  cases, and the caller then held nothing: a `try` that failed while a lock was
+  held, and `state = try read()` that failed, with `state` a `mut` parameter.
 
 ## Why the tests missed it
 

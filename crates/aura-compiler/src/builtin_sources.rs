@@ -9,7 +9,7 @@
 
 use crate::ast::ImportKind;
 use crate::builtin_modules::builtin_module_namespace;
-use crate::sema::{ModuleContext, ModuleNamespace};
+use crate::sema::{ModuleContext, ModuleNamespace, SharedNamespace};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -91,16 +91,16 @@ pub(crate) fn imported_source_parts(module: &crate::ast::Module) -> BTreeSet<Str
 const IMPLICIT_PARTS: [&str; 2] = ["prelude", "iter"];
 
 thread_local! {
-    static CHECKED: RefCell<BTreeMap<String, ModuleNamespace>> = const { RefCell::new(BTreeMap::new()) };
+    static CHECKED: RefCell<BTreeMap<String, SharedNamespace>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 /// Swap the checked source namespaces when entering or leaving a configuration scope.
-pub(crate) fn swap_checked_sources(cache: &mut BTreeMap<String, ModuleNamespace>) {
+pub(crate) fn swap_checked_sources(cache: &mut BTreeMap<String, SharedNamespace>) {
     CHECKED.with_borrow_mut(|checked| std::mem::swap(checked, cache));
 }
 
 /// The exports of the Aura-source part of builtin module `name`.
-fn source_part(name: &str) -> Option<ModuleNamespace> {
+fn source_part(name: &str) -> Option<SharedNamespace> {
     // The mem source varies by architecture. The target triple cannot collide
     // with a builtin module name and is shared by both x86-64 profiles.
     let key = if name == "mem" {
@@ -122,6 +122,7 @@ fn source_part(name: &str) -> Option<ModuleNamespace> {
             class.is_builtin_source = true;
         }
     }
+    let namespace = SharedNamespace::from(namespace);
     CHECKED.with(|checked| {
         checked
             .borrow_mut()
@@ -221,7 +222,7 @@ pub(crate) fn checked_source_program(name: &str) -> Option<crate::sema::Program>
 
 /// The namespace `import` binds for builtin module `path`: the host part,
 /// plus the Aura-source part when the module has one.
-pub(crate) fn importable_builtin_namespace(path: &[String]) -> Option<ModuleNamespace> {
+pub(crate) fn importable_builtin_namespace(path: &[String]) -> Option<SharedNamespace> {
     let mut namespace = builtin_module_namespace(path)?;
     if let [name] = path {
         if let Some(part) = source_part(name) {
@@ -229,13 +230,13 @@ pub(crate) fn importable_builtin_namespace(path: &[String]) -> Option<ModuleName
         }
     }
     crate::host_contracts::attach(&mut namespace);
-    Some(namespace)
+    Some(namespace.into())
 }
 
 /// The full builtin namespace for compiler-generated desugarings (such as
 /// generator lowering), retaining internal `__aura_*` helpers that user
 /// imports hide.
-pub(crate) fn internal_builtin_namespace(path: &[String]) -> Option<ModuleNamespace> {
+pub(crate) fn internal_builtin_namespace(path: &[String]) -> Option<SharedNamespace> {
     let mut namespace = builtin_module_namespace(path)?;
     if let [name] = path {
         if let Some(part) = source_part(name) {
@@ -243,14 +244,15 @@ pub(crate) fn internal_builtin_namespace(path: &[String]) -> Option<ModuleNamesp
         }
     }
     crate::host_contracts::attach(&mut namespace);
-    Some(namespace)
+    Some(namespace.into())
 }
 
-fn merge(host: &mut ModuleNamespace, part: ModuleNamespace) {
+fn merge(host: &mut ModuleNamespace, part: SharedNamespace) {
     merge_with(host, part, true);
 }
 
-fn merge_with(host: &mut ModuleNamespace, part: ModuleNamespace, hide_internal: bool) {
+fn merge_with(host: &mut ModuleNamespace, part: SharedNamespace, hide_internal: bool) {
+    let part = part.into_inner();
     host.union_injections.extend(part.union_injections);
     host.narrowed_reads.extend(part.narrowed_reads);
     host.type_param_calls.extend(part.type_param_calls);
@@ -306,7 +308,7 @@ fn merge_with(host: &mut ModuleNamespace, part: ModuleNamespace, hide_internal: 
 /// on. A program that imports no such module keeps the host-only registry,
 /// and one that imports `json` carries nothing of `tensor`: every function
 /// of a merged part is named in the program's output.
-pub(crate) fn builtin_registry(parts: &BTreeSet<String>) -> BTreeMap<String, ModuleNamespace> {
+pub(crate) fn builtin_registry(parts: &BTreeSet<String>) -> BTreeMap<String, SharedNamespace> {
     let parts = crate::builtin_modules::http_extras::source_parts(parts);
     let mut registry =
         crate::builtin_modules::builtin_registry_for_imports(parts.contains("build"));
