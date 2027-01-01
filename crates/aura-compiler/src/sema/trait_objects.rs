@@ -127,7 +127,7 @@ impl<'a> FunctionChecker<'a> {
             .filter(names_it)
             .or_else(|| self.traits.values().find(names_it))
             .or_else(|| {
-                find_namespace_in_modules(self.module_registry, module).and_then(|namespace| {
+                find_registered_namespace(self.module_registry, module).and_then(|namespace| {
                     namespace
                         .traits
                         .get(leaf)
@@ -151,7 +151,7 @@ impl<'a> FunctionChecker<'a> {
                 return Some(info);
             }
         }
-        find_namespace_in_modules(self.module_registry, module)
+        find_registered_namespace(self.module_registry, module)
             .and_then(|namespace| namespace.all_traits.get(name))
             .or_else(|| self.trait_info_by_canonical_name(&format!("{module}.{name}")))
     }

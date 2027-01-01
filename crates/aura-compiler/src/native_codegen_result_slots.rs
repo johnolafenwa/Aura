@@ -742,7 +742,7 @@ impl FunctionCompiler<'_> {
         ty: &DirectType,
     ) -> std::result::Result<(ValueRef, Option<Vec<Val>>), String> {
         self.result_twin_request = called_function(call)
-            .filter(|name| self.result_twin_refs.contains_key(*name))
+            .filter(|name| self.result_twin_refs.contains(name))
             .map(str::to_string);
         let compiled = self.compile_rvalue_for_target(call, ty);
         self.result_twin_request = None;
@@ -998,7 +998,9 @@ impl FunctionCompiler<'_> {
         }
         // Only a function with a twin is asked for.
         self.result_twin_called = true;
-        self.result_twin_refs[name]
+        self.result_twin_refs
+            .get(name, &mut *self.builder)
+            .expect("a requested twin was declared")
     }
 
     /// Takes the words of the `Result` out of the results of a call that

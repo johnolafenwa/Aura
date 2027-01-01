@@ -1,7 +1,7 @@
 //! Source diagnostics for a complete package. A loader in this mode can
 //! retain signatures from invalid modules. Only its reports may escape.
 
-use super::{ast, Diagnostic, ImportKind, ImportedBinding, ModuleLoader};
+use super::{ast, Diagnostic, ImportKind, ImportedBinding, ModuleLoader, Program};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -117,7 +117,7 @@ fn collect(path: &Path, source: &str, max_errors: usize, warnings: bool) -> Vec<
     if loader.reports().errors.is_empty() {
         let _config = loader.package_config();
         for root in roots {
-            let mut program = loader.cache[&root].program.clone();
+            let mut program = Program::clone(&loader.cache[&root].program);
             if let Err(error) = loader.prepare_entry(&root, &mut program) {
                 if root == entry {
                     loader.reports().push(error, &root, source);

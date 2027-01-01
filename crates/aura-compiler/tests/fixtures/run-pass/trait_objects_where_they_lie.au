@@ -1,0 +1,268 @@
+# Calls on trait objects held in fields, lists, dictionaries and other
+# objects read and change the object where its owner keeps it. What a caller
+# keeps of an object stays its own.
+import control
+
+
+trait Rule:
+    def next(self, x: int64) -> int64
+    def step(mut self, x: int64) -> int64
+    def twin(self) -> dyn Rule
+    def note(self) -> str
+
+
+class Add:
+    amount: int64
+    calls: int64
+
+
+class Tag:
+    name: str
+    log: list[int64]
+
+
+impl Rule for Add:
+    def next(self, x: int64) -> int64:
+        return x + self.amount
+
+    def step(mut self, x: int64) -> int64:
+        assert x != 13, "unlucky"
+        self.calls += 1
+        self.amount += x
+        return self.amount
+
+    def twin(self) -> dyn Rule:
+        return Add(amount=self.amount, calls=self.calls)
+
+    def note(self) -> str:
+        return f"add {self.amount} after {self.calls}"
+
+
+impl Rule for Tag:
+    def next(self, x: int64) -> int64:
+        return x * len(self.log) + self.name.byte_len()
+
+    def step(mut self, x: int64) -> int64:
+        assert x != 13, "unlucky"
+        self.log.append(x)
+        self.name = self.name + "!"
+        return len(self.log)
+
+    def twin(self) -> dyn Rule:
+        return Tag(name=self.name.clone(), log=self.log.copy())
+
+    def note(self) -> str:
+        return f"{self.name} {self.log}"
+
+
+class Machine:
+    label: str
+    first: dyn Rule
+    second: dyn Rule
+    parts: list[dyn Rule]
+
+    def total(self, x: int64) -> int64:
+        mut sum = self.first.next(x) + self.second.next(x)
+        for part in self.parts:
+            sum += part.next(x)
+        return sum
+
+    def tick(mut self, x: int64) -> int64:
+        a = self.first.step(x)
+        return a + self.second.step(x)
+
+    def turn(mut self):
+        self.first = self.second.twin()
+
+    def notes(self) -> str:
+        mut out = f"{self.label}: {self.first.note()}; {self.second.note()}"
+        for part in self.parts:
+            out = out + "; " + part.note()
+        return out
+
+
+class Holder:
+    machine: Machine
+
+    def __drop__(mut self):
+        print("drop " + self.machine.first.note() + ", " + self.machine.second.note())
+
+
+def machine(label: str) -> Machine:
+    return Machine(
+        label=label.clone(),
+        first=Add(amount=3, calls=0),
+        second=Tag(name="t", log=[1, 2]),
+        parts=[Add(amount=10, calls=0), Tag(name="part", log=[5])],
+    )
+
+
+def fields():
+    mut m = machine("fields")
+    print(f"{m.total(4)} {m.tick(2)} {m.tick(3)} {m.total(4)}")
+    kept = m.second.twin()
+    m.turn()
+    print(m.tick(7))
+    print(m.notes())
+    print(kept.note())
+
+
+def failing():
+    mut held = Holder(machine=machine("held"))
+    print(held.machine.tick(4))
+    print(held.machine.second.step(13))
+
+
+def failing_first():
+    mut m = machine("lost")
+    print(m.tick(13))
+
+
+def dictionaries():
+    mut rules: dict[str, dyn Rule] = {}
+    rules["add"] = Add(amount=5, calls=0)
+    rules["tag"] = Tag(name="entry", log=[1, 2, 3])
+    mut sum = 0
+    for name in ["add", "tag", "add"]:
+        sum += rules[name].next(2)
+    twin = rules["tag"].twin()
+    rules["tag"].step(9)
+    print(f"{sum} {rules["tag"].note()} {twin.note()}")
+    mut numbered: dict[int64, dyn Rule] = {1: Tag(name="one", log=[]), 2: Add(amount=1, calls=1)}
+    print(f"{numbered[1].next(3)} {numbered[2].next(3)} {numbered[1].note() + numbered[2].note()}")
+    match numbered.lookup(1):
+        case Lookup.Found(rule):
+            print(rule.note())
+            print(rule.next(1) + rule.next(2))
+        case Lookup.Missing:
+            print("missing")
+
+
+class Plain:
+    word: str
+    size: int64
+
+    def total(self) -> int64:
+        return self.word.byte_len() + self.size
+
+    def same(self, other: Plain) -> bool:
+        return self.word == other.word and self.size == other.size
+
+    def copy_of(self) -> Plain:
+        return Plain(word=self.word.clone(), size=self.size)
+
+
+def objects_in_dictionaries():
+    mut items: dict[str, Plain] = {}
+    items["a"] = Plain(word="alpha", size=1)
+    items["b"] = Plain(word="beta", size=2)
+    before = items.copy()
+    mut kept: list[Plain] = []
+    mut sum = 0
+    for name in ["a", "b", "a"]:
+        sum += items[name].total()
+        kept.append(items[name].copy_of())
+    items["a"].size = 50
+    print(f"{sum} {items["a"].total()} {before["a"].total()} {kept[0].total()}")
+    print(f"{items["a"].same(items["b"])} {items["b"].same(before["b"])}")
+
+
+def missing():
+    rules: dict[str, dyn Rule] = {"one": Add(amount=1, calls=0)}
+    print(rules["two"].next(1))
+
+
+def matched():
+    mut rules: list[dyn Rule] = [Add(amount=1, calls=0), Tag(name="m", log=[4]), Add(amount=2, calls=0)]
+    mut adds = 0
+    mut tags: list[Tag] = []
+    for rule in rules:
+        match rule:
+            case Add as add:
+                adds += add.amount + add.calls
+            case Tag as tag:
+                tags.append(Tag(name=tag.name.clone(), log=tag.log.copy()))
+                print(len(tag.log))
+            case _:
+                print("other")
+    for rule in mut rules:
+        rule.step(6)
+    print(f"{adds} {tags[0].note()} {rules[1].note()} {rules[2].note()}")
+
+
+trait Counter:
+    def add(mut self, amount: int64)
+    def value(self) -> int64
+
+
+class Tally:
+    total: int64
+
+
+class Words:
+    text: str
+    seen: list[int64]
+
+
+impl Counter for Tally:
+    def add(mut self, amount: int64):
+        self.total += amount
+
+    def value(self) -> int64:
+        return self.total
+
+
+impl Counter for Words:
+    def add(mut self, amount: int64):
+        self.seen.append(amount)
+        self.text = self.text + "."
+
+    def value(self) -> int64:
+        return len(self.seen) + self.text.byte_len()
+
+
+class Page:
+    title: str
+    visits: Tally
+
+
+class Book:
+    title: str
+    words: Words
+
+
+impl Counter for Page by visits
+
+
+impl Counter for Book by words
+
+
+def fill[C: Counter](counter: mut C, n: int64) -> int64:
+    for i in range(n):
+        value = counter.value()
+        counter.add(value % 3 + i)
+    return counter.value()
+
+
+def delegated():
+    mut page = Page(title="home", visits=Tally(total=1))
+    mut book = Book(title="story", words=Words(text="w", seen=[]))
+    print(f"{fill(page, 5)} {fill(book, 5)} {page.visits.total} {book.words.seen} {book.words.text}")
+    mut both: list[dyn Counter] = [page, book]
+    for one in mut both:
+        one.add(100)
+    print(f"{both[0].value()} {both[1].value()}")
+
+
+def main():
+    fields()
+    dictionaries()
+    objects_in_dictionaries()
+    matched()
+    delegated()
+    for work in [failing, failing_first, missing]:
+        match control.recover(work):
+            case Err(trap):
+                print(trap.message)
+            case _:
+                print("expected failure")

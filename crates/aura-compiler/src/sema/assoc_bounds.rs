@@ -9,7 +9,10 @@
 //! be written in the function's signature and body. A call infers `S.Iter`
 //! from the implementation `S` resolves to.
 
-use super::{BTreeMap, ImportedBinding, Item, Module, ModuleContext, ModuleNamespace, TraitInfo};
+use super::{
+    BTreeMap, ImportedBinding, Item, Module, ModuleContext, ModuleNamespace, SharedNamespace,
+    TraitInfo,
+};
 use crate::ast::{TraitDecl, TypeRef, TypeRefKind};
 
 /// What a bound needs to know about a trait: its written type parameters
@@ -207,7 +210,7 @@ pub(super) fn expand(module: &mut Module, context: &mut ModuleContext) {
 fn inherit_assoc_types(
     module: &mut Module,
     traits: &mut BTreeMap<String, AssocTrait>,
-    registry: &BTreeMap<String, ModuleNamespace>,
+    registry: &BTreeMap<String, SharedNamespace>,
     needed: &mut Vec<(String, TraitInfo)>,
 ) {
     // A supertrait declared later in the module may inherit in turn, so
@@ -330,7 +333,7 @@ fn expand_bounds(
     type_params: &mut Vec<String>,
     type_param_bounds: &mut BTreeMap<String, Vec<TypeRef>>,
     traits: &BTreeMap<String, AssocTrait>,
-    registry: &BTreeMap<String, ModuleNamespace>,
+    registry: &BTreeMap<String, SharedNamespace>,
     needed: &mut Vec<(String, TraitInfo)>,
 ) -> Vec<(String, Vec<TypeRef>)> {
     let mut added = Vec::new();
@@ -404,7 +407,7 @@ fn expand_bounds(
 fn qualify(
     bound: &mut TypeRef,
     owner: Option<&str>,
-    registry: &BTreeMap<String, ModuleNamespace>,
+    registry: &BTreeMap<String, SharedNamespace>,
     needed: &mut Vec<(String, TraitInfo)>,
 ) {
     let TypeRefKind::Named { name, .. } = &mut bound.kind else {

@@ -8,8 +8,9 @@
 //! function that needs a type to pick an implementation.
 
 use super::{
-    find_namespace_in_modules, BTreeMap, BTreeSet, ClosureOwner, Diagnostic, Expr, FunctionChecker,
-    HashMap, LocalBinding, ModuleNamespace, Result, Type,
+    find_namespace_in_modules, find_registered_namespace, reachable_namespaces, BTreeMap, BTreeSet,
+    ClosureOwner, Diagnostic, Expr, FunctionChecker, HashMap, LocalBinding, Result,
+    SharedNamespace, Type,
 };
 
 /// Source position of a recorded call or function use.
@@ -92,28 +93,19 @@ pub(crate) fn specialized_functions<'a>(
 /// modules it imports.
 pub(crate) fn collect_type_param_calls(
     own: &BTreeMap<TypeParamCallId, TypeParamCall>,
-    module_registry: &BTreeMap<String, ModuleNamespace>,
-    imported_modules: &BTreeMap<String, ModuleNamespace>,
+    module_registry: &BTreeMap<String, SharedNamespace>,
+    imported_modules: &BTreeMap<String, SharedNamespace>,
 ) -> BTreeMap<TypeParamCallId, TypeParamCall> {
-    fn visit(
-        modules: &BTreeMap<String, ModuleNamespace>,
-        records: &mut BTreeMap<TypeParamCallId, TypeParamCall>,
-        seen: &mut BTreeSet<String>,
-    ) {
-        for namespace in modules.values() {
-            if seen.insert(namespace.path.clone()) {
-                for (id, record) in &namespace.type_param_calls {
-                    records.entry(id.clone()).or_insert_with(|| record.clone());
-                }
-            }
-            visit(&namespace.modules, records, seen);
-            visit(&namespace.imported_modules, records, seen);
-        }
-    }
     let mut records = own.clone();
     let mut seen = BTreeSet::new();
-    visit(module_registry, &mut records, &mut seen);
-    visit(imported_modules, &mut records, &mut seen);
+    for namespace in reachable_namespaces(module_registry.values().chain(imported_modules.values()))
+    {
+        if seen.insert(namespace.path.as_str()) {
+            for (id, record) in &namespace.type_param_calls {
+                records.entry(id.clone()).or_insert_with(|| record.clone());
+            }
+        }
+    }
     records
 }
 
@@ -121,12 +113,12 @@ pub(crate) fn collect_type_param_calls(
 /// imported module.
 pub(crate) fn lookup_type_param_call(
     own: &BTreeMap<TypeParamCallId, TypeParamCall>,
-    module_registry: &BTreeMap<String, ModuleNamespace>,
-    imported_modules: &BTreeMap<String, ModuleNamespace>,
+    module_registry: &BTreeMap<String, SharedNamespace>,
+    imported_modules: &BTreeMap<String, SharedNamespace>,
     id: &TypeParamCallId,
 ) -> Option<TypeParamCall> {
     own.get(id).cloned().or_else(|| {
-        find_namespace_in_modules(module_registry, &id.module_name)
+        find_registered_namespace(module_registry, &id.module_name)
             .or_else(|| find_namespace_in_modules(imported_modules, &id.module_name))
             .and_then(|namespace| namespace.type_param_calls.get(id).cloned())
     })
@@ -343,8 +335,8 @@ impl FunctionChecker<'_> {
 /// task target.
 pub(crate) fn validate_type_param_calls(
     own: &BTreeMap<TypeParamCallId, TypeParamCall>,
-    module_registry: &BTreeMap<String, ModuleNamespace>,
-    imported_modules: &BTreeMap<String, ModuleNamespace>,
+    module_registry: &BTreeMap<String, SharedNamespace>,
+    imported_modules: &BTreeMap<String, SharedNamespace>,
 ) -> Result<()> {
     let records = collect_type_param_calls(own, module_registry, imported_modules);
     let specialized = specialized_functions(&records);
