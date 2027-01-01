@@ -1,0 +1,236 @@
+# Text and link queries use global word ordinals, including item markers.
+# Searches cross layout lines but never cross a source block boundary.
+import display
+import geometry
+
+
+public def phrase(book: display.Book, words: display.Interval) -> str:
+    mut text: list[str] = []
+    for i in range(words.first, words.stop):
+        text.append(book.words[i].text.clone())
+    return " ".join(text)
+
+
+public def text(book: display.Book):
+    for line in book.lines:
+        print(phrase(book, line.words))
+
+
+public def title(book: display.Book, heading: display.Heading) -> str:
+    start = book.lines[heading.lines.first].words.first
+    end = book.lines[heading.lines.stop - 1].words.stop
+    return phrase(book, display.Interval(first=start, stop=end))
+
+
+public def outline(book: display.Book):
+    for heading in book.headings:
+        first = book.lines[heading.lines.first]
+        location = f"{first.location.page} {first.rect.y}"
+        label = title(book, heading)
+        print(f"{heading.level} {heading.anchor} {location} {label}")
+
+
+public def links(book: display.Book):
+    for index in book.links:
+        ordinal = index + 1
+        name = book.words[index].target.clone()
+        source = book.word_line(index)
+        dest = book.destination(name)
+        path = f"{ordinal} {source.location.page} {name}"
+        print(f"{path} {dest.location.page} {dest.rect.y}")
+
+
+class Search:
+    terms: list[str]
+    # For each prefix length store the length of the longest proper
+    # prefix that is also a suffix. The first entry represents length 0.
+    fallback: list[int64]
+    matched: int64
+    block: int64
+
+    def transition(self, previous: int64, text: str) -> int64:
+        mut length = previous
+        while length > 0 and self.terms[length] != text:
+            length = self.fallback[length]
+        if self.terms[length] == text:
+            return length + 1
+        return length
+
+    def prepare(mut self):
+        self.fallback.append(0)
+        self.fallback.append(0)
+        for i in range(1, self.terms.len()):
+            prefix = self.fallback[i]
+            next = self.transition(prefix, self.terms[i])
+            self.fallback.append(next)
+
+    def feed(mut self, word: display.Word, block: int64) -> bool:
+        if block != self.block:
+            self.block = block
+            self.matched = 0
+        text = word.text.to_lower()
+        self.matched = self.transition(self.matched, text)
+        if self.matched != self.terms.len():
+            return false
+        # Keep the overlapping suffix. A query for "a a" in "a a a"
+        # must yield both positions.
+        self.matched = self.fallback[self.matched]
+        return true
+
+
+def prepare(words: list[str]) -> Search:
+    mut terms: list[str] = []
+    for word in words:
+        terms.append(word.to_lower())
+    mut pattern = Search(
+        terms=terms,
+        fallback=[],
+        matched=0,
+        block=0,
+    )
+    pattern.prepare()
+    return pattern
+
+
+public def find(book: display.Book, terms: list[str]):
+    if terms.is_empty():
+        return
+    mut search = prepare(terms)
+    for index in range(book.words.len()):
+        line = book.word_line(index)
+        if search.feed(book.words[index], line.location.block):
+            stop = index + 1
+            first = stop - terms.len()
+            start = book.word_line(first)
+            number = first + 1
+            print(f"{number} {stop} {start.location.page}")
+
+
+def selected_area(book: display.Book, interval: display.Interval) -> geometry.Rect:
+    first = book.words[interval.first].rect
+    last = book.words[interval.stop - 1].rect
+    return first.surround(last)
+
+
+public def selection(book: display.Book, chosen: display.Interval):
+    first = book.words[chosen.first].line
+    stop = book.words[chosen.stop - 1].line + 1
+    for index in range(first, stop):
+        line = book.lines[index]
+        part = line.words.intersect(chosen)
+        if part.size() > 0:
+            area = selected_area(book, part)
+            ordinal = index + 1
+            print(f"{line.location.page} {ordinal} " + area.describe())
+
+
+def find_word(
+    book: display.Book,
+    page: display.Page,
+    x: int64,
+    y: int64,
+) -> int64 | None:
+    for i in range(page.lines.first, page.lines.stop):
+        line = book.lines[i]
+        if not line.rect.contains(x, y):
+            continue
+        for w in range(line.words.first, line.words.stop):
+            if book.words[w].rect.contains(x, y):
+                return w
+    return None
+
+
+def find_box(
+    book: display.Book,
+    page: display.Page,
+    x: int64,
+    y: int64,
+) -> int64 | None:
+    mut last = page.boxes.stop
+    while last > page.boxes.first:
+        last -= 1
+        if book.boxes[last].rect.contains(x, y):
+            return last
+    return None
+
+
+public def hit(book: display.Book, page: display.Page, x: int64, y: int64) -> str:
+    if not book.paper.canvas().contains(x, y):
+        return "none"
+    match find_word(book, page, x, y):
+        case int64 as word:
+            ordinal = word + 1
+            return f"word {ordinal} " + book.words[word].text
+        case None:
+            pass
+    match find_box(book, page, x, y):
+        case int64 as box:
+            item = book.boxes[box]
+            return f"box {item.location.block} " + item.name()
+        case None:
+            return "none"
+
+
+copy class Candidate:
+    index: int64
+    before: bool
+    x: int64
+    top: int64
+    height: int64
+    distance: int64
+
+    def nearest(self, other: Candidate) -> Candidate:
+        # Preserve the earlier side on ties. The caller considers words in
+        # source order and the left edge before the right.
+        if self.index < 0 or other.distance < self.distance:
+            return other
+        return self
+
+    def describe(self) -> str:
+        if self.index < 0:
+            return "none"
+        ordinal = self.index + 1
+        position = f"{self.x} {self.top} {self.height}"
+        if self.before:
+            return f"{ordinal} before {position}"
+        return f"{ordinal} after {position}"
+
+
+def edge(
+    index: int64,
+    area: geometry.Rect,
+    before: bool,
+    x: int64,
+    y: int64,
+) -> Candidate:
+    mut side = area.x
+    if not before:
+        side = area.right()
+    nearest = min(max(y, area.y), area.bottom())
+    dx = x - side
+    dy = y - nearest
+    return Candidate(
+        index=index,
+        before=before,
+        x=side,
+        top=area.y,
+        height=area.height,
+        distance=dx * dx + dy * dy,
+    )
+
+
+public def caret(book: display.Book, page: display.Page, x: int64, y: int64) -> str:
+    mut best = Candidate(
+        index=-1,
+        before=true,
+        x=0,
+        top=0,
+        height=0,
+        distance=0,
+    )
+    for w in range(page.words.first, page.words.stop):
+        area = book.words[w].rect
+        left = edge(w, area, true, x, y)
+        right = edge(w, area, false, x, y)
+        best = best.nearest(left.nearest(right))
+    return best.describe()

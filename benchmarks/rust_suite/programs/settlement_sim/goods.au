@@ -1,0 +1,211 @@
+# Goods have stable indices in stock, demand and the caravan manifest.
+
+public WATER: int64 = 0
+public GRAIN: int64 = 1
+public FLOUR: int64 = 2
+public BREAD: int64 = 3
+public FISH: int64 = 4
+public WOOD: int64 = 5
+public STONE: int64 = 6
+public ORE: int64 = 7
+public COAL: int64 = 8
+public IRON: int64 = 9
+public TOOLS: int64 = 10
+public FIBER: int64 = 11
+public CLOTH: int64 = 12
+public HERBS: int64 = 13
+public TONIC: int64 = 14
+public BRICKS: int64 = 15
+public GLASS: int64 = 16
+public ARMS: int64 = 17
+public BOOKS: int64 = 18
+public SPICE: int64 = 19
+
+
+public class Commodity:
+    public name: str
+    public initial: int64
+    public base_price: int64
+    public reserve: int64
+    public storage: int64
+    public spoilage: int64
+
+
+public copy class Parcel:
+    public item: int64
+    public units: int64
+
+
+public def bundle_text(items: list[Commodity], parcels: list[Parcel]) -> str:
+    if len(parcels) == 0:
+        return "-"
+    mut parts: list[str] = []
+    for parcel in parcels:
+        name = items[parcel.item].name.clone()
+        parts.append(f"{name}:{parcel.units}")
+    return ",".join(parts)
+
+
+public def commodities() -> list[Commodity]:
+    return [
+        Commodity(
+            name="water",
+            initial=170,
+            base_price=2,
+            reserve=110,
+            storage=90,
+            spoilage=1,
+        ),
+        Commodity(
+            name="grain",
+            initial=80,
+            base_price=4,
+            reserve=36,
+            storage=50,
+            spoilage=3,
+        ),
+        Commodity(
+            name="flour",
+            initial=30,
+            base_price=6,
+            reserve=16,
+            storage=25,
+            spoilage=4,
+        ),
+        Commodity(
+            name="bread",
+            initial=94,
+            base_price=10,
+            reserve=54,
+            storage=40,
+            spoilage=12,
+        ),
+        Commodity(
+            name="fish",
+            initial=50,
+            base_price=8,
+            reserve=22,
+            storage=32,
+            spoilage=19,
+        ),
+        Commodity(
+            name="wood",
+            initial=175,
+            base_price=5,
+            reserve=60,
+            storage=60,
+            spoilage=0,
+        ),
+        Commodity(
+            name="stone",
+            initial=130,
+            base_price=6,
+            reserve=45,
+            storage=50,
+            spoilage=0,
+        ),
+        Commodity(
+            name="ore",
+            initial=36,
+            base_price=9,
+            reserve=12,
+            storage=32,
+            spoilage=0,
+        ),
+        Commodity(
+            name="coal",
+            initial=38,
+            base_price=7,
+            reserve=12,
+            storage=36,
+            spoilage=0,
+        ),
+        Commodity(
+            name="iron",
+            initial=26,
+            base_price=16,
+            reserve=12,
+            storage=22,
+            spoilage=0,
+        ),
+        Commodity(
+            name="tools",
+            initial=30,
+            base_price=25,
+            reserve=12,
+            storage=20,
+            spoilage=0,
+        ),
+        Commodity(
+            name="fiber",
+            initial=42,
+            base_price=5,
+            reserve=12,
+            storage=36,
+            spoilage=2,
+        ),
+        Commodity(
+            name="cloth",
+            initial=24,
+            base_price=13,
+            reserve=10,
+            storage=28,
+            spoilage=0,
+        ),
+        Commodity(
+            name="herbs",
+            initial=30,
+            base_price=9,
+            reserve=9,
+            storage=24,
+            spoilage=6,
+        ),
+        Commodity(
+            name="tonic",
+            initial=15,
+            base_price=24,
+            reserve=8,
+            storage=14,
+            spoilage=2,
+        ),
+        Commodity(
+            name="bricks",
+            initial=32,
+            base_price=11,
+            reserve=10,
+            storage=30,
+            spoilage=0,
+        ),
+        Commodity(
+            name="glass",
+            initial=18,
+            base_price=17,
+            reserve=8,
+            storage=18,
+            spoilage=0,
+        ),
+        Commodity(
+            name="arms",
+            initial=12,
+            base_price=34,
+            reserve=6,
+            storage=14,
+            spoilage=0,
+        ),
+        Commodity(
+            name="books",
+            initial=9,
+            base_price=32,
+            reserve=4,
+            storage=14,
+            spoilage=0,
+        ),
+        Commodity(
+            name="spice",
+            initial=7,
+            base_price=30,
+            reserve=3,
+            storage=12,
+            spoilage=3,
+        ),
+    ]

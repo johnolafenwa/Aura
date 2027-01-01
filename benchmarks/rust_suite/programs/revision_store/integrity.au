@@ -1,0 +1,109 @@
+# Validate the append-only histories and all roots of reachability.
+import ancestry
+import integration
+import names
+from objects import Commit
+from objects import Pool
+from repository import Store
+
+
+def parents(history: list[Commit], id: int64) -> bool:
+    if id <= 0 or id >= history.len():
+        return false
+    first = history[id].first
+    second = history[id].second
+    if first < 0 or first >= id:
+        return false
+    if second == -1:
+        return true
+    if second <= 0 or second >= id:
+        return false
+    if second == first:
+        return false
+    # A fast forward never creates a two-parent commit.
+    base = ancestry.base(history, first, second)
+    return base >= 0 and base != first and base != second
+
+
+def commits(history: list[Commit], pool: Pool) -> bool:
+    if history.is_empty():
+        return false
+    if not history[0].valid(0, pool):
+        return false
+    for id in range(1, len(history)):
+        if not history[id].valid(id, pool):
+            return false
+        if not parents(history, id):
+            return false
+    return true
+
+
+def targets(refs: dict[str, int64], count: int64) -> bool:
+    for name in refs.keys():
+        if not names.reference(name):
+            return false
+        id = refs[name]
+        if id < 0 or id >= count:
+            return false
+    return true
+
+
+def references(store: Store) -> bool:
+    if store.current not in store.branches:
+        return false
+    for name in store.tags.keys():
+        if name in store.branches:
+            return false
+    count = store.history.len()
+    if not targets(store.branches, count):
+        return false
+    return targets(store.tags, count)
+
+
+def conflicts(store: Store, base: int64, head: int64, incoming: int64) -> bool:
+    for path in store.merge.conflicts:
+        if not names.path(path):
+            return false
+        before = store.history[base].blob(path)
+        ours = store.history[head].blob(path)
+        theirs = store.history[incoming].blob(path)
+        if not integration.needs_resolution(store.pool, before, ours, theirs):
+            return false
+    return true
+
+
+def merge_state(store: Store) -> bool:
+    base = store.merge.base
+    incoming = store.merge.incoming
+    if incoming == -1:
+        return base == -1 and store.merge.conflicts.is_empty()
+    if not store.in_history(base) or not store.in_history(incoming):
+        return false
+    head = store.head()
+    if base == head or base == incoming:
+        return false
+    actual = ancestry.base(store.history, head, incoming)
+    if actual != base:
+        return false
+    return conflicts(store, base, head, incoming)
+
+
+public def verify(store: Store) -> Result[None, str]:
+    if not store.pool.verify():
+        return Result.Err("corrupt")
+    if not commits(store.history, store.pool):
+        return Result.Err("corrupt")
+    if not references(store):
+        return Result.Err("corrupt")
+    if not store.index.valid(store.pool):
+        return Result.Err("corrupt")
+    if not store.work.valid(store.pool):
+        return Result.Err("corrupt")
+    for name in store.shelves.keys():
+        if not names.reference(name):
+            return Result.Err("corrupt")
+        if not store.shelves[name].valid(store.pool, store.history.len()):
+            return Result.Err("corrupt")
+    if not merge_state(store):
+        return Result.Err("corrupt")
+    return Result.Ok(None)

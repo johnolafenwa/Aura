@@ -1,0 +1,191 @@
+# Strict form parsing shared by wire requests and journal replay.
+import faults
+from faults import Fault
+
+
+public class Request:
+    public method: str
+    public path: str
+    public cookie: str
+    public body: str
+
+    public def line(self) -> str:
+        return f"{self.method} {self.path} {self.cookie} {self.body}"
+
+
+public class Reply:
+    public status: int64
+    public body: str
+
+    public def line(self) -> str:
+        return f"{self.status} {self.body}"
+
+    public def committed(self, request: Request) -> bool:
+        return self.status == 200 and request.method == "POST"
+
+
+public def unwrap(answer: Result[str, Fault]) -> Reply:
+    match answer:
+        case Result.Ok(text):
+            return Reply(status=200, body=text.clone())
+        case Result.Err(fault):
+            return Reply(status=fault.status, body=fault.reason.clone())
+
+
+public def rows(values: list[str]) -> str:
+    if values.is_empty():
+        return "-"
+    return ";".join(values)
+
+
+public def decimal(text: str) -> int64:
+    """Read a canonical nonnegative integer. Reject leading zeroes."""
+    ensures -1 <= result <= 1000000
+    if text.byte_len() == 0 or text.byte_len() > 7:
+        return -1
+    if text.byte_len() > 1 and text.starts_with("0"):
+        return -1
+    mut value = 0
+    for digit in text.to_bytes():
+        if digit < 48 or digit > 57:
+            return -1
+        value = value * 10 + (digit as int64) - 48
+    if value < 0 or value > 1000000:
+        return -1
+    return value
+
+
+def token_char(c: uint8) -> bool:
+    if 48 <= c <= 57:
+        return true
+    if 65 <= c <= 90:
+        return true
+    if 97 <= c <= 122:
+        return true
+    return c == 45 or c == 46 or c == 95
+
+
+def token(text: str) -> bool:
+    if text.byte_len() < 1 or text.byte_len() > 32:
+        return false
+    for c in text.to_bytes():
+        if not token_char(c):
+            return false
+    return true
+
+
+public class Form:
+    public actor: int64
+    public session: int64
+    numbers: dict[str, int64]
+    words: dict[str, str]
+
+    public def number(self, field: str) -> int64:
+        return self.numbers[field]
+
+    public def word(self, field: str) -> str:
+        return self.words[field].clone()
+
+    public def staff(self) -> bool:
+        return self.actor == 1
+
+    public def authorize(self, user: int64) -> Result[None, Fault]:
+        if not self.staff() and self.actor != user:
+            return Result.Err(faults.forbidden("owner"))
+        return Result.Ok(None)
+
+    public def row(self, field: str, count: int64) -> Result[int64, Fault]:
+        id = self.number(field)
+        if id < 1 or id > count:
+            return Result.Err(faults.missing(field))
+        return Result.Ok(id)
+
+    public def owner(self, count: int64) -> Result[int64, Fault]:
+        user = try self.row("user", count)
+        try self.authorize(user)
+        return Result.Ok(user)
+
+    public def revision(self, current: int64) -> Result[None, Fault]:
+        if self.number("rev") != current:
+            return Result.Err(faults.conflict("stale"))
+        return Result.Ok(None)
+
+    public def bounded(self, key: str, low: int64, high: int64) -> Result[int64, Fault]:
+        value = self.number(key)
+        if value < low or value > high:
+            return Result.Err(faults.outside())
+        return Result.Ok(value)
+
+    public def quantity(self) -> Result[int64, Fault]:
+        return self.bounded("qty", 1, 1000)
+
+    public def days(self) -> Result[int64, Fault]:
+        return self.bounded("days", 1, 30)
+
+    public def switch_value(self, key: str) -> Result[bool, Fault]:
+        value = try self.bounded(key, 0, 1)
+        return Result.Ok(value == 1)
+
+    def add(mut self, field: str, value: str) -> Result[None, Fault]:
+        if field in self.words or field in self.numbers:
+            return Result.Err(faults.invalid())
+        if field in [
+            "name",
+            "code",
+            "note",
+            "table",
+            "where",
+            "select",
+            "group",
+            "order",
+        ]:
+            if not token(value):
+                return Result.Err(faults.invalid())
+            self.words[field.clone()] = value.clone()
+        else:
+            n = decimal(value)
+            if n < 0:
+                return Result.Err(faults.invalid())
+            self.numbers[field.clone()] = n
+        return Result.Ok(None)
+
+
+public def decode(
+    body: str,
+    schema: str,
+    actor: int64,
+    session: int64,
+) -> Result[Form, Fault]:
+    mut form = Form(actor=actor, session=session, numbers={}, words={})
+    if schema == "-":
+        if body != "-":
+            return Result.Err(faults.invalid())
+        return Result.Ok(form)
+    keys = schema.split(",")
+    fields = body.split("&")
+    if fields.len() != keys.len():
+        return Result.Err(faults.invalid())
+    for field in fields:
+        parts = field.split("=")
+        if parts.len() != 2:
+            return Result.Err(faults.invalid())
+        if parts[0] not in keys:
+            return Result.Err(faults.invalid())
+        try form.add(parts[0], parts[1])
+    return Result.Ok(form)
+
+
+public class Interval:
+    public first: int64
+    public until: int64
+
+    public def includes(self, day: int64) -> bool:
+        return self.first <= day and day < self.until
+
+
+public def interval(form: Form) -> Result[Interval, Fault]:
+    start = form.number("from")
+    until = form.number("until")
+    if start >= until:
+        return Result.Err(faults.outside())
+    return Result.Ok(Interval(first=start, until=until))

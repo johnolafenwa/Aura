@@ -1,0 +1,226 @@
+# Index normalized words but retain both the original spelling and the
+# byte interval for every occurrence. The protocol accepts only ASCII.
+import protocol
+
+
+public class Token:
+    public word: str
+    public start: int64
+    public end: int64
+
+    public def describe(self, position: int64) -> str:
+        return f"{position}:{self.word}:{self.start}:{self.end}"
+
+
+public class Field:
+    public source: str
+    public tokens: list[Token]
+
+    public def describe(self) -> str:
+        mut rows: list[str] = []
+        for position, token in enumerate(self.tokens):
+            rows.append(token.describe(position))
+        return protocol.rows(rows)
+
+    public def context(self, start: int64, end: int64) -> str:
+        mut words: list[str] = []
+        for position in range(start, end):
+            words.append(self.tokens[position].word.clone())
+        return protocol.joined(words, ",")
+
+    public def normalized(self) -> str:
+        return self.context(0, self.tokens.len())
+
+    public def duplicate(self) -> Field:
+        mut copy: list[Token] = []
+        for token in self.tokens:
+            copy.append(
+                Token(word=token.word.clone(), start=token.start, end=token.end)
+            )
+        return Field(source=self.source.clone(), tokens=copy)
+
+    public def valid(self) -> bool:
+        # Offsets must partition every alphanumeric byte into a maximal
+        # token. This also checks for missing punctuation boundaries.
+        bytes = self.source.to_bytes()
+        mut start = 0
+        for token in self.tokens:
+            if token.start < start or token.end <= token.start or token.end > bytes.len():
+                return false
+            for i in range(start, token.start):
+                if protocol.alphanumeric(bytes[i]):
+                    return false
+            spelling = self.source[token.start:token.end]
+            if not protocol.word(spelling) or spelling.to_lower() != token.word:
+                return false
+            if token.end < bytes.len() and protocol.alphanumeric(bytes[token.end]):
+                return false
+            start = token.end
+        for i in range(start, bytes.len()):
+            if protocol.alphanumeric(bytes[i]):
+                return false
+        return 1 <= self.tokens.len() <= 256
+
+
+def valid_text(text: str) -> bool:
+    if text.starts_with(" ") or text.ends_with(" ") or "  " in text:
+        return false
+    for c in text.to_bytes():
+        if c < 32 or c > 126 or c == 124:
+            return false
+    return true
+
+
+def tokenize(text: str) -> Result[Field, str]:
+    if not valid_text(text):
+        return Result.Err(protocol.syntax())
+    bytes = text.to_bytes()
+    mut tokens: list[Token] = []
+    mut cursor = 0
+    while cursor < bytes.len():
+        if not protocol.alphanumeric(bytes[cursor]):
+            cursor += 1
+            continue
+        start = cursor
+        while cursor < bytes.len() and protocol.alphanumeric(bytes[cursor]):
+            cursor += 1
+        if cursor - start > 32 or tokens.len() >= 256:
+            return Result.Err(protocol.syntax())
+        word = text[start:cursor].to_lower()
+        tokens.append(Token(word=word, start=start, end=cursor))
+    if tokens.is_empty():
+        return Result.Err(protocol.syntax())
+    return Result.Ok(Field(source=text.clone(), tokens=tokens))
+
+
+public class Article:
+    public year: int64
+    public category: str
+    public title: Field
+    public body: Field
+    public live: bool
+
+    public def tokens(self, title: bool) -> str:
+        if title:
+            return self.title.describe()
+        return self.body.describe()
+
+    public def size(self) -> int64:
+        return self.title.tokens.len() + self.body.tokens.len()
+
+    public def text(self) -> str:
+        return self.title.source + "|" + self.body.source
+
+    public def normalized(self) -> str:
+        return self.title.normalized() + "|" + self.body.normalized()
+
+    public def label(self, revision: int64) -> str:
+        active = protocol.flag(self.live)
+        return f"{revision}:{active}:{self.year}:{self.category}"
+
+    public def describe(self, id: int64, revision: int64) -> str:
+        label = self.label(revision)
+        return f"{id}:{label} " + self.text()
+
+    public def serialize(self, id: int64, revision: int64) -> str:
+        active = protocol.flag(self.live)
+        prefix = f"D {id} {revision} {active} {self.year} {self.category}"
+        return prefix + " " + self.text()
+
+    public def same_payload(self, other: Article) -> bool:
+        if self.category != other.category or self.year != other.year:
+            return false
+        if self.title.source != other.title.source:
+            return false
+        return self.body.source == other.body.source
+
+    public def duplicate(self, live: bool) -> Article:
+        return Article(
+            year=self.year,
+            category=self.category.clone(),
+            title=self.title.duplicate(),
+            body=self.body.duplicate(),
+            live=live,
+        )
+
+    public def valid(self) -> bool:
+        if self.year < 1000 or self.year > 9999:
+            return false
+        if not protocol.word(
+            self.category
+        ) or self.category != self.category.to_lower():
+            return false
+        return self.title.valid() and self.body.valid()
+
+
+public def parse(
+    year: str,
+    category: str,
+    text: str,
+    live: bool,
+) -> Result[Article, str]:
+    date = try protocol.year(year)
+    label = try protocol.name(category)
+    parts = text.split("|")
+    if parts.len() != 2:
+        return Result.Err(protocol.syntax())
+    title = try tokenize(parts[0])
+    body = try tokenize(parts[1])
+    return Result.Ok(
+        Article(
+            year=date,
+            category=label,
+            title=title,
+            body=body,
+            live=live,
+        )
+    )
+
+
+public class History:
+    public versions: list[Article]
+
+    public def last(self) -> int64:
+        return self.versions.len() - 1
+
+    public def count(self) -> int64:
+        return self.versions.len()
+
+    public def live(self) -> bool:
+        return self.versions[self.last()].live
+
+    public def row(self, revision: int64) -> Result[int64, str]:
+        if revision <= 0 or revision > self.versions.len():
+            return Result.Err("missing")
+        return Result.Ok(revision - 1)
+
+    public def describe(self) -> str:
+        mut entries: list[str] = []
+        for index, article in enumerate(self.versions):
+            entries.append(article.label(index + 1))
+        return protocol.rows(entries)
+
+    public def accepts(self, prefix: int64, article: Article) -> bool:
+        if prefix == 0:
+            return article.live
+        view previous = self.versions[prefix - 1]
+        if previous.live:
+            # Editing a live revision can freely change its contents,
+            # whereas removing it must preserve the entire payload.
+            if article.live or previous.same_payload(article):
+                return true
+        # The remaining possible transition is a restore. This must
+        # copy a previous version, including its deletion state.
+        for i in range(prefix):
+            view candidate = self.versions[i]
+            if candidate.live == article.live and candidate.same_payload(article):
+                return true
+        return false
+
+    public def valid(self) -> bool:
+        if self.versions.is_empty() or not self.versions[0].live:
+            return false
+        for i, article in enumerate(self.versions):
+            if not article.valid() or not self.accepts(i, article):
+                return false
+        return true

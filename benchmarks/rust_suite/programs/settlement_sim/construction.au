@@ -1,0 +1,215 @@
+# Construction quotes and actions. A failed request changes neither the
+# treasury nor the map, even when the council makes it automatically.
+import knowledge
+import goods
+import land
+import network
+import structures
+from charter import Charter
+from town import Town
+
+
+def discounted_price(coins: int64) -> int64:
+    ensures result >= 1
+    if coins <= 5:
+        return 1
+    return coins - 4
+
+
+def estimate(
+    world: Town,
+    rules: Charter,
+    roads: network.Routes,
+    cell: int64,
+    kind: int64,
+) -> Result[structures.Cost, str]:
+    tile = world.tiles[cell]
+    if kind == structures.HALL or kind == structures.EMPTY:
+        return Result.Err("kind")
+    if tile.kind != structures.EMPTY:
+        return Result.Err("occupied")
+    if tile.fire != 0:
+        return Result.Err("fire")
+    view plan = rules.sites[kind]
+    if not world.unlocked(plan.unlock):
+        return Result.Err("locked")
+    if not land.suitable(plan.terrain, tile.terrain):
+        return Result.Err("terrain")
+    if kind != structures.ROAD and not roads.reaches(cell):
+        return Result.Err("route")
+
+    mut cost = plan.cost
+    if tile.terrain == land.HILL or tile.terrain == land.BASALT:
+        cost.stone += 2
+    if tile.terrain == land.MARSH:
+        cost.timber += 2
+    if world.known[knowledge.ENGINEERING]:
+        cost.coins = discounted_price(cost.coins)
+    return Result.Ok(cost)
+
+
+public def quote(
+    world: Town,
+    rules: Charter,
+    cell: int64,
+    kind: int64,
+) -> Result[structures.Cost, str]:
+    return estimate(world, rules, network.connect(world.tiles), cell, kind)
+
+
+def pay(world: mut Town, cost: structures.Cost) -> Result[None, str]:
+    if world.stock[goods.WOOD] < cost.timber:
+        return Result.Err("cost")
+    if world.stock[goods.STONE] < cost.stone:
+        return Result.Err("cost")
+    if world.money < cost.coins:
+        return Result.Err("cost")
+
+    world.stock[goods.WOOD] -= cost.timber
+    world.stock[goods.STONE] -= cost.stone
+    world.money -= cost.coins
+    return Result.Ok(None)
+
+
+public def build(
+    world: mut Town,
+    rules: Charter,
+    cell: int64,
+    kind: int64,
+) -> Result[None, str]:
+    cost = try quote(world, rules, cell, kind)
+    try pay(world, cost)
+    world.tiles[cell].install(kind)
+    return Result.Ok(None)
+
+
+def repair(world: mut Town, cell: int64) -> Result[None, str]:
+    tile = world.tiles[cell]
+    if tile.condition == 100 and tile.fire == 0:
+        return Result.Err("intact")
+    wood = (100 - tile.condition + 9) // 10
+    cost = structures.Cost(timber=wood, stone=wood // 2, coins=wood + 2 * tile.fire)
+    try pay(world, cost)
+    world.tiles[cell].condition = 100
+    world.tiles[cell].fire = 0
+    return Result.Ok(None)
+
+
+def improve(world: mut Town, rules: Charter, cell: int64) -> Result[None, str]:
+    tile = world.tiles[cell]
+    if tile.kind == structures.ROAD:
+        return Result.Err("kind")
+    if tile.level >= 3:
+        return Result.Err("limit")
+    if not tile.usable():
+        return Result.Err("inactive")
+    if world.stock[goods.TOOLS] < tile.level:
+        return Result.Err("tools")
+
+    price = rules.sites[tile.kind].cost
+    upgrade = structures.Cost(
+        timber=price.timber * tile.level,
+        stone=price.stone * tile.level,
+        coins=price.coins * 2,
+    )
+    try pay(world, upgrade)
+    world.stock[goods.TOOLS] -= tile.level
+    world.tiles[cell].level += 1
+    world.tiles[cell].condition = 100
+    return Result.Ok(None)
+
+
+def demolish(world: mut Town, rules: Charter, cell: int64):
+    tile = world.tiles[cell]
+    salvage = rules.sites[tile.kind].cost
+    world.stock[goods.WOOD] += salvage.timber * tile.level // 2
+    world.stock[goods.STONE] += salvage.stone * tile.level // 2
+    world.tiles[cell].install(structures.EMPTY)
+
+
+public def modify(
+    world: mut Town,
+    rules: Charter,
+    cell: int64,
+    action: str,
+    priority: int64,
+) -> Result[None, str]:
+    tile = world.tiles[cell]
+    if tile.kind == structures.HALL or tile.kind == structures.EMPTY:
+        return Result.Err("kind")
+    if action == "repair":
+        return repair(world, cell)
+    if action == "improve":
+        return improve(world, rules, cell)
+    if action == "remove":
+        demolish(world, rules, cell)
+    elif action == "toggle":
+        world.tiles[cell].enabled = not tile.enabled
+    elif action == "priority":
+        world.tiles[cell].priority = priority
+    return Result.Ok(None)
+
+
+copy class Candidate:
+    cell: int64
+    value: int64
+
+
+def compare(left: Candidate, right: Candidate) -> int64:
+    if left.value != right.value:
+        return right.value - left.value
+    return left.cell - right.cell
+
+
+def values_green_space(kind: int64) -> bool:
+    return (
+        kind == structures.HOUSE or kind == structures.INN
+        or kind == structures.SCHOOL or kind == structures.MARKET
+    )
+
+
+def site_value(world: Town, roads: network.Routes, cell: int64, kind: int64) -> int64:
+    tile = world.tiles[cell]
+    mut value = 100 - 3 * roads.distance[cell] - tile.dirt
+    if structures.crop(kind):
+        value += tile.soil + tile.wet // 2
+    if values_green_space(kind):
+        for near in land.adjacent(cell):
+            if world.tiles[near].kind == structures.PARK:
+                value += 20
+    if kind == structures.PIT or kind == structures.MINE:
+        if tile.terrain == land.BASALT:
+            value += 20
+    if kind == structures.ROAD:
+        for near in land.adjacent(cell):
+            if not roads.reaches(near):
+                value += 10
+    return value
+
+
+public def sites(world: Town, rules: Charter, kind: int64) -> list[int64]:
+    """Rank legal sites. New roads must extend the network to be recommended."""
+    roads = network.connect(world.tiles)
+    mut candidates: list[Candidate] = []
+    for cell in range(len(world.tiles)):
+        tile = world.tiles[cell]
+        if tile.kind != structures.EMPTY or tile.fire != 0:
+            continue
+        if kind == structures.ROAD and not roads.reaches(cell):
+            continue
+        match own estimate(world, rules, roads, cell, kind):
+            case Result.Ok(_):
+                value = site_value(world, roads, cell, kind)
+                candidates.append(Candidate(cell=cell, value=value))
+            case Result.Err(_):
+                continue
+
+    candidates.sort(compare=lambda left, right: compare(left, right))
+    return [candidate.cell for candidate in candidates]
+
+
+public def favorite(world: Town, rules: Charter, kind: int64) -> int64:
+    ranked = sites(world, rules, kind)
+    if len(ranked) == 0:
+        return -1
+    return ranked[0]

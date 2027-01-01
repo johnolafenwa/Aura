@@ -1,0 +1,127 @@
+# Resolve user-supplied column names before scanning rows. The same
+# descriptors serve the schema endpoint and expression checker.
+import faults
+from faults import Fault
+
+
+public enum Source:
+    Users
+    Sessions
+    Ledger
+    Items
+    Stock
+    Movements
+    Transfers
+    Promos
+    Rentals
+    Tickets
+    Watches
+    Reviews
+
+
+public def invalid_query() -> Fault:
+    return Fault(status=400, reason="query")
+
+
+public class Schema:
+    public source: Source
+    public fields: list[str]
+
+    public def describe(self) -> str:
+        return ".".join(self.fields)
+
+    public def index(self, name: str) -> Result[int64, Fault]:
+        for i, field in enumerate(self.fields):
+            if name == field:
+                return Result.Ok(i)
+        return Result.Err(invalid_query())
+
+
+def find(name: str) -> Result[Source, Fault]:
+    match name:
+        case "users":
+            return Result.Ok(Source.Users)
+        case "sessions":
+            return Result.Ok(Source.Sessions)
+        case "ledger":
+            return Result.Ok(Source.Ledger)
+        case "items":
+            return Result.Ok(Source.Items)
+        case "stock":
+            return Result.Ok(Source.Stock)
+        case "movements":
+            return Result.Ok(Source.Movements)
+        case "transfers":
+            return Result.Ok(Source.Transfers)
+        case "promos":
+            return Result.Ok(Source.Promos)
+        case "rentals":
+            return Result.Ok(Source.Rentals)
+        case "tickets":
+            return Result.Ok(Source.Tickets)
+        case "watches":
+            return Result.Ok(Source.Watches)
+        case "reviews":
+            return Result.Ok(Source.Reviews)
+        case _:
+            return Result.Err(faults.missing("table"))
+
+
+def fields(source: Source) -> list[str]:
+    match source:
+        case Source.Users:
+            return ["id", "enabled", "limit", "balance", "points"]
+        case Source.Sessions:
+            return ["id", "user", "start", "until", "revoked", "live"]
+        case Source.Ledger:
+            return ["id", "user", "day", "amount", "after"]
+        case Source.Items:
+            return ["id", "rate", "bond", "active", "rev"]
+        case Source.Stock:
+            return [
+                "item",
+                "depot",
+                "free",
+                "held",
+                "out",
+                "repair",
+                "transit",
+                "total",
+            ]
+        case Source.Movements:
+            return ["id", "day", "item", "depot", "qty"]
+        case Source.Transfers:
+            return ["id", "item", "source", "destination", "qty", "state"]
+        case Source.Promos:
+            return ["id", "percent", "until", "remaining", "stopped", "available"]
+        case Source.Rentals:
+            return [
+                "id",
+                "user",
+                "item",
+                "depot",
+                "qty",
+                "state",
+                "rent",
+                "bond",
+                "due",
+                "rev",
+                "rate",
+                "days",
+                "refund",
+                "points",
+                "paid",
+                "retained",
+                "late",
+            ]
+        case Source.Tickets:
+            return ["id", "item", "depot", "qty", "state", "rev"]
+        case Source.Watches:
+            return ["id", "user", "item", "depot", "qty", "active", "ready"]
+        case Source.Reviews:
+            return ["id", "rental", "item", "user", "score", "active"]
+
+
+public def lookup(name: str) -> Result[Schema, Fault]:
+    source = try find(name)
+    return Result.Ok(Schema(source=source, fields=fields(source)))

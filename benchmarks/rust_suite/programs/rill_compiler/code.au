@@ -1,0 +1,110 @@
+# The assembler resolves labels after control-flow optimization. A jump
+# operand in an intermediate instruction is a label, never a byte offset.
+from intrinsics import Builtin
+from syntax import Binary
+from syntax import Type
+from syntax import Unary
+
+
+public enum Instruction:
+    Push(kind: Type, value: int64)
+    Read(slot: int64)
+    Write(slot: int64)
+    Prefix(op: Unary)
+    Infix(op: Binary)
+    Jump(target: int64)
+    IfTrue(target: int64)
+    IfFalse(target: int64)
+    Compare(op: Binary, target: int64)
+    Call(index: int64)
+    BuiltinCall(op: Builtin)
+    Output(kind: Type)
+    Assert
+    Return
+
+
+public class Listing:
+    public code: list[Instruction]
+    public addresses: list[int64]
+
+
+public def copy(instruction: Instruction) -> Instruction:
+    return match instruction:
+        case Instruction.Push(kind, value): Instruction.Push(kind, value)
+        case Instruction.Read(slot): Instruction.Read(slot)
+        case Instruction.Write(slot): Instruction.Write(slot)
+        case Instruction.Prefix(op): Instruction.Prefix(op)
+        case Instruction.Infix(op): Instruction.Infix(op)
+        case Instruction.Jump(target): Instruction.Jump(target)
+        case Instruction.IfTrue(target): Instruction.IfTrue(target)
+        case Instruction.IfFalse(target): Instruction.IfFalse(target)
+        case Instruction.Compare(op, target): Instruction.Compare(op, target)
+        case Instruction.Call(index): Instruction.Call(index)
+        case Instruction.BuiltinCall(op): Instruction.BuiltinCall(op)
+        case Instruction.Output(kind): Instruction.Output(kind)
+        case Instruction.Assert: Instruction.Assert
+        case Instruction.Return: Instruction.Return
+
+
+public def destination(instruction: Instruction) -> int64 | None:
+    match instruction:
+        case Instruction.Jump(target):
+            return target
+        case Instruction.IfTrue(target):
+            return target
+        case Instruction.IfFalse(target):
+            return target
+        case Instruction.Compare(_, target):
+            return target
+        case _:
+            return None
+
+
+public def redirect(instruction: Instruction, target: int64) -> Instruction:
+    match instruction:
+        case Instruction.Jump(_):
+            return Instruction.Jump(target)
+        case Instruction.IfTrue(_):
+            return Instruction.IfTrue(target)
+        case Instruction.IfFalse(_):
+            return Instruction.IfFalse(target)
+        case Instruction.Compare(op, _):
+            return Instruction.Compare(op, target)
+        case _:
+            return copy(instruction)
+
+
+public def falls_through(instruction: Instruction) -> bool:
+    match instruction:
+        case Instruction.Jump(_):
+            return false
+        case Instruction.Return:
+            return false
+        case _:
+            return true
+
+
+public def ends_block(instruction: Instruction) -> bool:
+    match instruction:
+        case Instruction.Return:
+            return true
+        case _:
+            return destination(instruction) is not None
+
+
+public def is_comparison(op: Binary) -> bool:
+    match op:
+        case Binary.Same:
+            return true
+        case Binary.Different:
+            return true
+        case Binary.Less:
+            return true
+        case Binary.Greater:
+            return true
+        case Binary.AtMost:
+            return true
+        case Binary.AtLeast:
+            return true
+        case _:
+            return false

@@ -1,0 +1,259 @@
+# Walk posting lists in display order for positional context commands.
+# Each position is relative to its own field, never to the whole article.
+import protocol
+from archive import Archive
+from articles import Field
+from postings import Term
+
+
+class Request:
+    field: str
+    word: str
+    radius: int64
+    limit: int64
+
+    def title(self) -> bool:
+        return self.field != "body"
+
+    def body(self) -> bool:
+        return self.field != "title"
+
+
+def parse(parts: list[str]) -> Result[Request, str]:
+    try protocol.arity(parts, 5)
+    field = try protocol.field(parts[1], true)
+    word = try protocol.name(parts[2])
+    minimum = 1 if parts[0] == "ASSOCIATES" else 0
+    radius = try protocol.bounded(parts[3], minimum, 8)
+    limit = try protocol.limit(parts[4])
+    return Result.Ok(Request(field=field, word=word, radius=radius, limit=limit))
+
+
+def first_index(position: int64, radius: int64) -> int64:
+    ensures result >= 0
+    if position <= radius:
+        return 0
+    return position - radius
+
+
+def stop_index(position: int64, radius: int64, length: int64) -> int64:
+    ensures result <= length
+    end = position + radius + 1
+    if end > length:
+        return length
+    return end
+
+
+class Concordance:
+    radius: int64
+    limit: int64
+    rows: list[str]
+
+    def full(self) -> bool:
+        return self.rows.len() >= self.limit
+
+    def append(
+        mut self,
+        id: int64,
+        name: str,
+        field: Field,
+        positions: list[int64],
+    ):
+        for position in positions:
+            if self.full():
+                break
+            first = first_index(position, self.radius)
+            end = stop_index(position, self.radius, field.tokens.len())
+            left = field.context(first, position)
+            right = field.context(position + 1, end)
+            self.rows.append(f"{id}:{name}:{position}:{left}:{right}")
+
+
+def concordance(store: Archive, request: Request, term: Term) -> str:
+    mut report = Concordance(
+        radius=request.radius,
+        limit=request.limit,
+        rows=[],
+    )
+    for id in sorted(term.documents.keys()):
+        if report.full():
+            break
+        view history = store.records[id - 1]
+        view article = history.versions[history.last()]
+        view locations = term.documents[id]
+        if request.title():
+            report.append(id, "t", article.title, locations.title)
+        if request.body():
+            report.append(id, "b", article.body, locations.body)
+    return protocol.rows(report.rows)
+
+
+class Neighbor:
+    word: str
+    before: int64
+    after: int64
+    documents: int64
+    last_id: int64
+
+    def include(mut self, id: int64, before: bool):
+        if before:
+            self.before += 1
+        else:
+            self.after += 1
+        if id != self.last_id:
+            self.documents += 1
+            self.last_id = id
+
+    def describe(self) -> str:
+        return f"{self.word}:{self.before}:{self.after}:{self.documents}"
+
+
+class Counts:
+    index: dict[str, int64]
+    neighbors: list[Neighbor]
+
+    def locate(mut self, word: str) -> int64:
+        match self.index.get(word):
+            case Lookup.Found(slot):
+                return slot
+            case Lookup.Missing:
+                slot = self.neighbors.len()
+                self.index[word.clone()] = slot
+                self.neighbors.append(
+                    Neighbor(
+                        word=word.clone(),
+                        before=0,
+                        after=0,
+                        documents=0,
+                        last_id=0,
+                    )
+                )
+                return slot
+
+    def visit(
+        mut self,
+        id: int64,
+        field: Field,
+        positions: list[int64],
+        radius: int64,
+    ):
+        for position in positions:
+            first = first_index(position, radius)
+            end = stop_index(position, radius, field.tokens.len())
+            for i in range(first, end):
+                if i == position:
+                    continue
+                slot = self.locate(field.tokens[i].word)
+                self.neighbors[slot].include(id, i < position)
+
+    def display(mut self, limit: int64) -> str:
+        self.neighbors.sort(
+            key=lambda row: (
+                -(row.before + row.after),
+                -row.documents,
+                row.word.clone(),
+            )
+        )
+        mut output: list[str] = []
+        for neighbor in self.neighbors:
+            if output.len() >= limit:
+                break
+            output.append(neighbor.describe())
+        return protocol.rows(output)
+
+
+def associates(store: Archive, request: Request, term: Term) -> str:
+    # Process every occurrence of an article together so that last_id
+    # counts distinct articles even when a window overlaps another.
+    mut counts = Counts(index={}, neighbors=[])
+    for id in term.documents.keys():
+        view history = store.records[id - 1]
+        view article = history.versions[history.last()]
+        view locations = term.documents[id]
+        if request.title():
+            counts.visit(id, article.title, locations.title, request.radius)
+        if request.body():
+            counts.visit(id, article.body, locations.body, request.radius)
+    return counts.display(request.limit)
+
+
+class Pairs:
+    gap: int64
+    limit: int64
+    rows: list[str]
+
+    def collect(
+        mut self,
+        id: int64,
+        field: str,
+        left: list[int64],
+        right: list[int64],
+    ):
+        for first in left:
+            if self.rows.len() >= self.limit:
+                break
+            for last in right:
+                if last <= first:
+                    continue
+                if last - first - 1 > self.gap:
+                    break
+                self.rows.append(f"{id}:{field}:{first}:{last}")
+                if self.rows.len() >= self.limit:
+                    break
+
+
+def pairs(
+    left: Term,
+    right: Term,
+    field: str,
+    gap: int64,
+    limit: int64,
+) -> str:
+    mut output = Pairs(gap=gap, limit=limit, rows=[])
+    for id in sorted(left.documents.keys()):
+        if output.rows.len() >= limit:
+            break
+        if id not in right.documents:
+            continue
+        view first = left.documents[id]
+        view second = right.documents[id]
+        if field != "body":
+            output.collect(id, "t", first.title, second.title)
+        if field != "title":
+            output.collect(id, "b", first.body, second.body)
+    return protocol.rows(output.rows)
+
+
+def near(store: Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 6)
+    field = try protocol.field(parts[1], true)
+    left = try protocol.name(parts[2])
+    right = try protocol.name(parts[3])
+    gap = try protocol.bounded(parts[4], 0, 32)
+    limit = try protocol.limit(parts[5])
+    first = store.index.lookup(left)
+    second = store.index.lookup(right)
+    if first < 0 or second < 0:
+        return Result.Ok("-")
+    return Result.Ok(
+        pairs(
+            store.index.terms[first],
+            store.index.terms[second],
+            field,
+            gap,
+            limit,
+        )
+    )
+
+
+public def execute(store: Archive, parts: list[str]) -> Result[str, str]:
+    if parts[0] == "NEAR":
+        return near(store, parts)
+    request = try parse(parts)
+    slot = store.index.lookup(request.word)
+    if slot < 0:
+        return Result.Ok("-")
+    view term = store.index.terms[slot]
+    if parts[0] == "ASSOCIATES":
+        return Result.Ok(associates(store, request, term))
+    return Result.Ok(concordance(store, request, term))

@@ -1,0 +1,98 @@
+# Lexical environments persist while a closure can reach them. Each
+# binding has a stable slot so assignment can resolve the destination
+# before evaluating its right-hand side.
+import values
+from values import Exit, Value
+
+
+class Binding:
+    name: str
+    current: Value
+    constant: bool
+
+
+class Frame:
+    parent: int64
+    bindings: list[Binding]
+
+    def slot(self, name: str) -> int64:
+        for i in range(len(self.bindings)):
+            if self.bindings[i].name == name:
+                return i
+        return -1
+
+    def insert(mut self, name: str, value: own Value, constant: bool):
+        self.bindings.append(
+            Binding(name=name.clone(), current=value, constant=constant)
+        )
+
+
+public copy class Address:
+    public frame: int64
+    public slot: int64
+
+
+public class Environment:
+    frames: list[Frame]
+
+    public def child(mut self, parent: int64) -> int64:
+        index = len(self.frames)
+        self.frames.append(Frame(parent=parent, bindings=[]))
+        return index
+
+    public def declare(
+        mut self,
+        frame: int64,
+        name: str,
+        initial: own Value,
+        constant: bool,
+    ) -> Result[None, Exit]:
+        if self.frames[frame].slot(name) >= 0:
+            return Result.Err(Exit.Fault("duplicate"))
+        self.frames[frame].insert(name, initial, constant)
+        return Result.Ok(None)
+
+    public def resolve(self, start: int64, name: str) -> Result[Address, Exit]:
+        mut frame = start
+        while frame >= 0:
+            slot = self.frames[frame].slot(name)
+            if slot >= 0:
+                return Result.Ok(Address(frame=frame, slot=slot))
+            frame = self.frames[frame].parent
+        return Result.Err(Exit.Fault("name"))
+
+    public def read(self, place: Address) -> Value:
+        return values.duplicate(self.frames[place.frame].bindings[place.slot].current)
+
+    public def lookup(self, frame: int64, name: str) -> Result[Value, Exit]:
+        place = try self.resolve(frame, name)
+        return Result.Ok(self.read(place))
+
+    public def write(mut self, place: Address, value: own Value) -> Result[None, Exit]:
+        if self.frames[place.frame].bindings[place.slot].constant:
+            return Result.Err(Exit.Fault("constant"))
+        self.frames[place.frame].bindings[place.slot].current = value
+        return Result.Ok(None)
+
+
+public def globals(round: int64, seed: int64) -> Environment:
+    mut root = Frame(parent=-1, bindings=[])
+    root.insert("round", Value.Number(round), true)
+    root.insert("seed", Value.Number(seed), true)
+    root.insert("this", Value.Undefined, true)
+    for name in [
+        "print",
+        "parseInt",
+        "String",
+        "Number",
+        "Boolean",
+        "Map",
+        "Set",
+        "RegExp",
+    ]:
+        root.insert(name, Value.Native(name.clone()), true)
+    for name in ["Math", "Array", "Object", "JSON"]:
+        root.insert(name, Value.Namespace(name.clone()), true)
+    mut frames: list[Frame] = []
+    frames.append(root)
+    return Environment(frames=frames)

@@ -1,0 +1,21 @@
+# Select database files by a shell pattern and sum their one-based positions.
+import sys
+
+
+extern "C" def fnmatch(pattern: cstr, path: cstr, flags: int32) -> int32
+
+
+def main():
+    match parse_int64(sys.args()[0]):
+        case Result.Ok(n):
+            mut x = 71
+            mut total: int64 = 0
+            for i in range(n):
+                x = x * 48271 % 2147483647
+                suffix = "db" if x % 3 != 0 else "tmp"
+                path = f"node{x % 87}/part-{i}.{suffix}"
+                if fnmatch("node[1-5]*/part-*.db", path, 0) == 0:
+                    total += i + 1
+            print(f"backup_filter records={n} selected={total}")
+        case Result.Err(_):
+            pass

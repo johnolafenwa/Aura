@@ -1,0 +1,123 @@
+# Read-only commands distinguish mutable tree selectors from commit IDs.
+import alignment
+import ancestry
+import conflicts
+import directories
+import selection
+import inspection
+import integrity
+import names
+import reports
+from commands import Files
+from commands import History
+from commands import Status
+from repository import Store
+
+
+public def status(store: Store, action: Status) -> Result[str, str]:
+    match action:
+        case Status.Changes:
+            return Result.Ok(store.status())
+        case Status.Branches:
+            return Result.Ok(names.list_refs(store.branches))
+        case Status.Tags:
+            return Result.Ok(names.list_refs(store.tags))
+        case Status.Shelves:
+            return Result.Ok(store.shelf_list())
+        case Status.Conflicts:
+            return Result.Ok(store.merge.unresolved())
+        case Status.Verify:
+            try integrity.verify(store)
+            return Result.Ok(store.summary())
+        case Status.Reachable:
+            return Result.Ok(store.reachable())
+
+
+public def files(store: Store, action: Files) -> Result[str, str]:
+    match action:
+        case Files.Conflict(path):
+            return conflicts.describe(store, path)
+        case Files.Find(revision, rules):
+            tree = try store.select(revision)
+            return selection.find(tree, rules)
+        case Files.Directory(revision, path):
+            tree = try store.select(revision)
+            return directories.list_directory(tree, store.pool, path)
+        case Files.Cat(revision, path):
+            tree = try store.select(revision)
+            return tree.read(store.pool, path)
+        case Files.List(revision, prefix):
+            tree = try store.select(revision)
+            return Result.Ok(tree.select(prefix))
+        case Files.Grep(revision, word):
+            tree = try store.select(revision)
+            return Result.Ok(tree.search(store.pool, word))
+        case Files.Size(revision, prefix):
+            tree = try store.select(revision)
+            return Result.Ok(inspection.size(tree, store.pool, prefix))
+        case Files.Digest(revision):
+            tree = try store.select(revision)
+            digest = tree.digest(store.pool)
+            return Result.Ok(f"{digest}")
+        case Files.Duplicates(revision):
+            tree = try store.select(revision)
+            return Result.Ok(reports.duplicates(tree))
+        case Files.Diff(left, right):
+            before = try store.select(left)
+            after = try store.select(right)
+            delta = alignment.diff(store.pool, before, after)
+            return Result.Ok(delta.render())
+        case Files.Patch(left, right, path):
+            before = try store.select(left)
+            after = try store.select(right)
+            return alignment.patch(store.pool, before, after, path)
+        case Files.Renames(left, right):
+            before = try store.select(left)
+            after = try store.select(right)
+            return Result.Ok(inspection.renames(before, after))
+
+
+public def history(store: Store, action: History) -> Result[str, str]:
+    match action:
+        case History.Log(revision, count):
+            tip = try store.revision(revision)
+            entries = ancestry.log(store.history, tip, count)
+            return Result.Ok(names.joined(entries))
+        case History.Changes(revision, path):
+            tip = try store.revision(revision)
+            changes = ancestry.changes(store.history, tip, path)
+            return Result.Ok(names.numbers(changes))
+        case History.Blame(revision, path):
+            tip = try store.revision(revision)
+            return alignment.blame(store.history, store.pool, tip, path)
+        case History.Between(left, right):
+            excluded = try store.revision(left)
+            included = try store.revision(right)
+            ids = ancestry.between(store.history, excluded, included)
+            return Result.Ok(names.numbers(ids))
+        case History.Ancestor(left, right):
+            ancestor = try store.revision(left)
+            child = try store.revision(right)
+            found = ancestry.ancestor(store.history, ancestor, child)
+            return Result.Ok(f"{found}")
+        case History.Base(left, right):
+            a = try store.revision(left)
+            b = try store.revision(right)
+            base = ancestry.base(store.history, a, b)
+            return Result.Ok(f"{base}")
+        case History.Inspect(revision):
+            tip = try store.revision(revision)
+            return Result.Ok(inspection.inspect(store, tip))
+        case History.Stats(revision):
+            tip = try store.revision(revision)
+            return Result.Ok(inspection.stats(store, tip))
+        case History.Query(revision, expression):
+            tip = try store.revision(revision)
+            return inspection.query(store, tip, expression)
+        case History.Churn(revision, prefix, count):
+            tip = try store.revision(revision)
+            return Result.Ok(reports.churn(store, tip, prefix, count))
+        case History.Bisect(good, bad, path):
+            older = try store.revision(good)
+            newer = try store.revision(bad)
+            return inspection.bisect(store, older, newer, path)

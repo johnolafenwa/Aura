@@ -1,0 +1,171 @@
+# Schedule one shift at each connected workplace. A successful shift
+# can supply goods or energy to another workplace later in the queue.
+import accounts
+import base
+import knowledge
+import land
+import network
+import structures
+import town
+from charter import Charter
+
+
+copy class Shift:
+    priority: int64
+    distance: int64
+    cell: int64
+
+
+def order(left: Shift, right: Shift) -> int64:
+    if left.priority != right.priority:
+        return left.priority - right.priority
+    if left.distance != right.distance:
+        return left.distance - right.distance
+    return left.cell - right.cell
+
+
+def schedule(tiles: list[land.Tile]) -> list[Shift]:
+    roads = network.connect(tiles)
+    mut queue: list[Shift] = []
+    for cell in range(len(tiles)):
+        tile = tiles[cell]
+        if structures.passive(tile.kind) or not tile.usable():
+            continue
+        if roads.reaches(cell):
+            job = Shift(
+                priority=tile.priority,
+                distance=roads.distance[cell],
+                cell=cell,
+            )
+            queue.append(job)
+    queue.sort(compare=lambda a, b: order(a, b))
+    return queue
+
+
+def harvest(world: town.Town, tile: land.Tile) -> int64:
+    mut extra = tile.soil // 30
+    if world.weather == town.FROST:
+        extra -= 3
+    if tile.wet < 25:
+        extra -= 4
+    if world.known[knowledge.IRRIGATION]:
+        extra += 2
+    return extra
+
+
+def fishing(weather: int64, navigation: bool) -> int64:
+    ensures -4 <= result <= 2
+    bonus = 2 if navigation else 0
+    if weather == town.STORM or weather == town.FOG:
+        return bonus - 4
+    return bonus
+
+
+def bonus(world: town.Town, rules: Charter, tile: land.Tile) -> int64:
+    kind = tile.kind
+    if structures.crop(kind):
+        return harvest(world, tile)
+    if kind == structures.PIER:
+        return fishing(world.weather, world.known[knowledge.NAVIGATION])
+    if kind == structures.WELL or kind == structures.PUMP:
+        return tile.wet // 20 - 3
+    if kind == structures.PIT or kind == structures.MINE:
+        if tile.terrain == land.BASALT:
+            return 2
+    if structures.workshop(kind):
+        return rules.policies[world.policy].industry
+    return 0
+
+
+def supply(world: mut town.Town, plan: structures.Blueprint, level: int64) -> bool:
+    """Record all unmet needs before deciding whether to consume inputs."""
+    mut ready = true
+    for raw in plan.inputs:
+        shortage = raw.units * level - world.stock[raw.item]
+        if shortage > 0:
+            world.demand[raw.item] += shortage
+            ready = false
+    if ready:
+        for raw in plan.inputs:
+            world.stock[raw.item] -= raw.units * level
+    return ready
+
+
+def produce(world: mut town.Town, plan: structures.Blueprint, level: int64, extra: int64):
+    for output in plan.outputs:
+        quantity = max(0, output.units + extra) * level
+        world.stock[output.item] += quantity
+        world.produced += quantity
+
+
+def services(world: mut town.Town, kind: int64, level: int64):
+    if kind == structures.SCHOOL:
+        world.science += 3 * level
+    elif kind == structures.LAB:
+        world.science += 9 * level
+    elif kind == structures.MARKET:
+        world.money += 4 * level
+    elif kind == structures.INN:
+        world.money += (6 + world.fame // 20) * level
+    elif kind == structures.GUILD:
+        world.fame += level
+        world.money += 10 * level
+
+
+def wear(tile: mut land.Tile, waste: int64, reinforced: bool):
+    tile.worked += 1
+    if structures.crop(tile.kind):
+        tile.soil = max(0, tile.soil - 3 * tile.level)
+        tile.wet = max(0, tile.wet - 6 * tile.level)
+    tile.dirt = base.bounded(tile.dirt + waste * tile.level)
+    interval = 6 if reinforced else 4
+    if tile.worked % interval == 0:
+        tile.damage(3)
+
+
+def ready(world: mut town.Town, plan: structures.Blueprint, level: int64, power: int64) -> bool:
+    if plan.jobs * level > world.labor.remaining:
+        world.labor.understaffed += 1
+        return false
+    if plan.upkeep * level > world.money:
+        world.labor.insolvent += 1
+        return false
+    if plan.power * level > power:
+        world.labor.powerless += 1
+        return false
+    if not supply(world, plan, level):
+        world.labor.short += 1
+        return false
+    return true
+
+
+def operate(world: mut town.Town, rules: Charter, cell: int64, power: int64) -> int64:
+    tile = world.tiles[cell]
+    view plan = rules.sites[tile.kind]
+    level = tile.level
+    if not ready(world, plan, level, power):
+        world.tiles[cell].idle += 1
+        return power
+
+    world.labor.active += 1
+    world.labor.remaining -= plan.jobs * level
+    world.money -= plan.upkeep * level
+    extra = bonus(world, rules, tile)
+    produce(world, plan, level, extra)
+    services(world, tile.kind, level)
+    engineering = world.known[knowledge.ENGINEERING]
+    wear(world.tiles[cell], plan.waste, engineering)
+    generated = 10 * level if tile.kind == structures.TOWER else 0
+    return power - plan.power * level + generated
+
+
+public def production(world: mut town.Town, rules: Charter):
+    queue = schedule(world.tiles)
+    workers = world.people * (60 + world.health // 3) // 100
+    world.labor = accounts.hiring(workers)
+    mut power = 0
+    for job in queue:
+        power = operate(world, rules, job.cell, power)
+    world.science += rules.policies[world.policy].education + 1
+    if world.known[knowledge.ACADEMY]:
+        world.science += 3

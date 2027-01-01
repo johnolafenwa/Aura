@@ -1,0 +1,129 @@
+# Replay is read-only. A request is applied to live state once, verified
+# on recovery and never appended a second time.
+import commands
+import desk
+import fs
+import io
+import reconcile
+from desk import Desk
+from input import Reply
+from input import Request
+from service import Router
+
+
+public class Database:
+    public state: Desk
+    public events: int64
+    public length: int64
+
+    def apply(
+        mut self,
+        router: Router,
+        line: str,
+    ) -> Result[None, io.Error]:
+        entry = try commands.decode_entry(line)
+        reply = router.execute(self.state, entry.request)
+        if not reply.committed(entry.request):
+            return Result.Err(io.Error.InvalidData)
+        if reply.line() != entry.expected:
+            return Result.Err(io.Error.InvalidData)
+        self.events += 1
+        self.length += line.byte_len() + 1
+        return Result.Ok(None)
+
+    public def transact(
+        mut self,
+        router: Router,
+        log: mut fs.File,
+        request: Request,
+    ) -> Result[Reply, io.Error]:
+        reply = router.execute(self.state, request)
+        if reply.committed(request):
+            # An I/O failure ends the connection. No later request sees
+            # a change whose response could not be made durable.
+            record = request.line() + "\t" + reply.line() + "\n"
+            try log.write_all(record)
+            try log.flush()
+            self.events += 1
+            self.length += record.byte_len()
+        return Result.Ok(reply)
+
+
+public def path(directory: str) -> str:
+    return f"{directory}/events.log"
+
+
+public def initialize(directory: str, reset: bool) -> Result[None, io.Error]:
+    file = path(directory)
+    if reset or not fs.exists(file):
+        try fs.write_string(file, "")
+    return Result.Ok(None)
+
+
+def complete_length(file: str) -> Result[int64, io.Error]:
+    # A process can stop in the middle of a UTF-8 sequence. Inspect bytes
+    # before decoding lines, and never map an empty file.
+    size = (try fs.metadata(file)).size
+    if size == 0:
+        return Result.Ok(0)
+    with bytes = try fs.mmap_read(file):
+        mut end = bytes.len()
+        while end > 0:
+            if bytes.get(end - 1) == 10:
+                return Result.Ok(end)
+            end -= 1
+    return Result.Ok(0)
+
+
+def recover_tail(file: str) -> Result[int64, io.Error]:
+    end = try complete_length(file)
+    size = (try fs.metadata(file)).size
+    if end > size:
+        return Result.Err(io.Error.InvalidData)
+    if end < size:
+        try fs.truncate(file, end)
+    return Result.Ok(end)
+
+
+def replay(
+    file: str,
+    router: Router,
+    expected_length: int64,
+) -> Result[Database, io.Error]:
+    mut db = Database(state=desk.empty(), events=0, length=0)
+    with source = try fs.open(file):
+        while true:
+            lines = try source.read_lines(256)
+            if lines.is_empty():
+                break
+            for line in lines:
+                try db.apply(router, line)
+    if db.length != expected_length:
+        return Result.Err(io.Error.InvalidData)
+    return Result.Ok(db)
+
+
+public def load(directory: str, router: Router) -> Result[Database, io.Error]:
+    file = path(directory)
+    size = try recover_tail(file)
+    return replay(file, router, size)
+
+
+public def verify(
+    directory: str,
+    router: Router,
+    expected: Database,
+) -> Result[int64, io.Error]:
+    # After normal shutdown a partial event is an error, not a new
+    # recovery opportunity. Check byte length and number of replies.
+    file = path(directory)
+    size = try complete_length(file)
+    if size != expected.length:
+        return Result.Err(io.Error.InvalidData)
+    if (try fs.metadata(file)).size != size:
+        return Result.Err(io.Error.InvalidData)
+    recovered = try replay(file, router, size)
+    if recovered.events != expected.events:
+        return Result.Err(io.Error.InvalidData)
+    try reconcile.compare(expected.state, recovered.state)
+    return Result.Ok(recovered.events)

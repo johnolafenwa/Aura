@@ -1,0 +1,146 @@
+# Topic patterns count whole components. A glob counts individual bytes.
+# Both have a single unbounded wildcard. Keep the last one as the retry
+# point, rather than recursively expanding every possible partition.
+import syntax
+from faults import Fault
+
+
+public enum Segment:
+    Any
+    Many
+    Exact(word: str)
+
+
+public class Pattern:
+    public text: str
+    public pieces: list[Segment]
+    public minimum: int64
+    public unbounded: bool
+
+    public def accepts(self, parts: list[str]) -> bool:
+        if parts.len() < self.minimum:
+            return false
+        if not self.unbounded and parts.len() != self.minimum:
+            return false
+        mut term = 0
+        mut cursor = 0
+        mut fallback = -1
+        mut used = 0
+        while cursor < parts.len():
+            if term < self.pieces.len():
+                match self.pieces[term]:
+                    case Segment.Many:
+                        term += 1
+                        fallback = term
+                        used = cursor
+                        continue
+                    case Segment.Any:
+                        cursor += 1
+                        term += 1
+                        continue
+                    case Segment.Exact(word):
+                        if word == parts[cursor]:
+                            cursor += 1
+                            term += 1
+                            continue
+            if fallback < 0 or used >= parts.len():
+                return false
+            used += 1
+            cursor = used
+            term = fallback
+        for i in range(term, self.pieces.len()):
+            match self.pieces[i]:
+                case Segment.Many:
+                    pass
+                case _:
+                    return false
+        return true
+
+    public def matches(self, topic: str) -> bool:
+        return self.accepts(topic.split("."))
+
+    public def valid(self) -> bool:
+        if not syntax.path(self.text, true):
+            return false
+        mut pieces: list[str] = []
+        mut bound = true
+        mut count = 0
+        for piece in self.pieces:
+            match piece:
+                case Segment.Any:
+                    count += 1
+                    pieces.append("*")
+                case Segment.Many:
+                    bound = false
+                    pieces.append("#")
+                case Segment.Exact(word):
+                    count += 1
+                    pieces.append(word.clone())
+        if bound == self.unbounded or count != self.minimum:
+            return false
+        return ".".join(pieces) == self.text
+
+
+public def compile_pattern(text: str) -> Result[Pattern, Fault]:
+    if not syntax.path(text, true):
+        return Result.Err(Fault.Syntax)
+    mut minimum = 0
+    mut unbounded = false
+    mut pieces: list[Segment] = []
+    for word in text.split("."):
+        if word == "#":
+            unbounded = true
+            pieces.append(Segment.Many)
+        elif word == "*":
+            minimum += 1
+            pieces.append(Segment.Any)
+        else:
+            minimum += 1
+            pieces.append(Segment.Exact(word.clone()))
+    return Result.Ok(
+        Pattern(
+            text=text.clone(),
+            pieces=pieces,
+            minimum=minimum,
+            unbounded=unbounded,
+        )
+    )
+
+
+STAR: uint8 = 42
+QUESTION: uint8 = 63
+
+
+def only_stars(pattern: list[uint8], start: int64) -> bool:
+    requires 0 <= start
+    for i in range(start, pattern.len()):
+        if pattern[i] != STAR:
+            return false
+    return true
+
+
+public def glob(pattern: list[uint8], text: str) -> bool:
+    data = text.to_bytes()
+    mut cursor = 0
+    mut place = 0
+    mut retry = -1
+    mut taken = 0
+    while cursor < data.len():
+        invariant 0 <= cursor and cursor <= len(data)
+        invariant 0 <= place and place <= len(pattern)
+        invariant -1 <= retry and retry <= len(pattern)
+        invariant 0 <= taken and taken <= len(data)
+        if place < pattern.len() and pattern[place] == STAR:
+            place += 1
+            retry = place
+            taken = cursor
+        elif place < pattern.len() and (pattern[place] == QUESTION or pattern[place] == data[cursor]):
+            cursor += 1
+            place += 1
+        elif retry >= 0 and taken < data.len():
+            taken += 1
+            cursor = taken
+            place = retry
+        else:
+            return false
+    return only_stars(pattern, place)

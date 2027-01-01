@@ -1,0 +1,118 @@
+# Household consumption happens after production. People eat fish when
+# bread runs out. Meeting a need later still records the first shortage.
+import base
+import goods
+import knowledge
+import structures
+from land import Tile
+from town import Town
+
+
+copy class Needs:
+    thirst: int64
+    hunger: int64
+    winter: int64
+    medicine: int64
+    clothing: int64
+    crowded: int64
+
+    def unmet(self) -> int64:
+        return self.thirst + self.hunger + self.winter
+
+
+def warm(world: mut Town, season: int64) -> int64:
+    if season != 3:
+        return 0
+    amount = (world.people + 7) // 8
+    return world.consume(goods.WOOD, amount)
+
+
+def treat(world: mut Town) -> int64:
+    ensures result == 0 or result == 4
+    if world.health < 80 and world.stock[goods.TONIC] > 0:
+        world.stock[goods.TONIC] -= 1
+        return 4
+    return 0
+
+
+def clothe(world: mut Town) -> int64:
+    ensures -2 <= result <= 2
+    if world.day % 5 != 0:
+        return 0
+    outfits = (world.people + 19) // 20
+    if world.consume(goods.CLOTH, outfits) > 0:
+        return -2
+    return 2
+
+
+def consume(world: mut Town, season: int64, capacity: int64) -> Needs:
+    people = world.people
+    thirst = world.consume(goods.WATER, (people + 1) // 2)
+    missing = world.consume(goods.BREAD, (people + 2) // 3)
+    hungry = world.consume(goods.FISH, missing)
+    cold = warm(world, season)
+    tonic = treat(world)
+    clothes = clothe(world)
+    return Needs(
+        thirst=thirst,
+        hunger=hungry,
+        winter=cold,
+        medicine=tonic,
+        clothing=clothes,
+        crowded=max(0, people - capacity),
+    )
+
+
+def pollution(tiles: list[Tile]) -> int64:
+    mut dust = 0
+    for tile in tiles:
+        dust += tile.dirt
+    return dust // 240
+
+
+def wellbeing(world: Town, needs: Needs, clinics: int64) -> int64:
+    public_health = 2 if world.known[knowledge.SANITATION] else 0
+    healing = 1 + clinics + public_health + needs.medicine
+    harm = needs.unmet() + pollution(world.tiles) + needs.crowded // 4
+    return base.bounded(world.health + healing - harm)
+
+
+def mood(health: int64) -> int64:
+    ensures -3 <= result <= 1
+    if health >= 75:
+        return 1
+    if health < 50:
+        return -3
+    return 0
+
+
+def happiness(world: Town, needs: Needs, policy: knowledge.Policy, parks: int64) -> int64:
+    comfort = policy.mood + needs.clothing + min(3, parks) + mood(world.health)
+    hardship = needs.unmet() + needs.hunger + needs.crowded // 3
+    return base.bounded(world.morale + comfort - hardship)
+
+
+def population(world: mut Town, capacity: int64, arrival: int64):
+    if world.health < 35:
+        deaths = min(world.people, 1 + (35 - world.health) // 10)
+        world.people -= deaths
+        world.deaths += deaths
+    if world.morale < 30:
+        world.people = max(0, world.people - 2)
+    elif world.morale >= 65 and world.health >= 60:
+        housing = max(0, capacity - world.people)
+        world.people += min(housing, 1 + arrival + world.fame // 50)
+
+
+public def sustain(
+    world: mut Town,
+    policy: knowledge.Policy,
+    service: list[int64],
+    season: int64,
+):
+    capacity = 8 + 10 * service[structures.HOUSE]
+    needs = consume(world, season, capacity)
+    world.health = wellbeing(world, needs, service[structures.CLINIC])
+    world.morale = happiness(world, needs, policy, service[structures.PARK])
+    world.money += world.people * policy.tax // 10
+    population(world, capacity, policy.migration)

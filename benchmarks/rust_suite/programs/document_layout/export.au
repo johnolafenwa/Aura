@@ -1,0 +1,195 @@
+# Canonical text, exact page comparisons and vector output all visit
+# records in the recorded paint order.
+import display
+import geometry
+
+
+public def render(book: display.Book):
+    for record in book.order:
+        print(book.describe(record))
+
+
+def hash_line(previous: int64, line: str) -> int64:
+    mut value = previous
+    for byte in line.to_bytes():
+        value = (131 * value + (byte as int64)) % 1000000007
+    return (131 * value + 10) % 1000000007
+
+
+public def summary(book: display.Book) -> str:
+    mut hash = 0
+    for entry in book.order:
+        hash = hash_line(hash, book.describe(entry))
+    dimensions = f"pages={book.page_count()} blocks={book.blocks}"
+    counts = f"lines={book.lines.len()} words={book.words.len()}"
+    result = f"boxes={book.boxes.len()} checksum={hash}"
+    return f"document_layout {dimensions} {counts} {result}"
+
+
+def same_rect(first: geometry.Rect, second: geometry.Rect) -> bool:
+    if first.x != second.x or first.y != second.y:
+        return false
+    return first.width == second.width and first.height == second.height
+
+
+def same_location(first: display.Location, second: display.Location) -> bool:
+    if first.page != second.page or first.column != second.column:
+        return false
+    return first.block == second.block
+
+
+def same_line(first: display.Line, second: display.Line) -> bool:
+    if not same_location(first.location, second.location):
+        return false
+    return same_rect(first.rect, second.rect)
+
+
+def same_box(first: display.Box, second: display.Box) -> bool:
+    if first.kind != second.kind:
+        return false
+    if not same_location(first.location, second.location):
+        return false
+    return same_rect(first.rect, second.rect)
+
+
+def same_word(first: display.Word, second: display.Word) -> bool:
+    if first.face != second.face or first.target != second.target:
+        return false
+    if first.text != second.text:
+        return false
+    return same_rect(first.rect, second.rect)
+
+
+def same_record(
+    a: display.Book,
+    b: display.Book,
+    left: display.Paint,
+    right: display.Paint,
+) -> bool:
+    if left.kind != right.kind:
+        return false
+    i = left.index
+    j = right.index
+    match left.kind:
+        case display.Kind.Page:
+            if a.paper.width != b.paper.width or a.paper.height != b.paper.height:
+                return false
+            return i == j
+        case display.Kind.Line:
+            if i != j:
+                return false
+            return same_line(a.lines[i], b.lines[j])
+        case display.Kind.Word:
+            if i != j:
+                return false
+            return same_word(a.words[i], b.words[j])
+        case display.Kind.Box:
+            # Box numbers do not appear in the exported records.
+            return same_box(a.boxes[i], b.boxes[j])
+
+
+def same_page(first: display.Book, second: display.Book, number: int64) -> bool:
+    a = first.page(number)
+    b = second.page(number)
+    if a.records.size() != b.records.size():
+        return false
+    if a.boxes.size() != b.boxes.size() or a.lines.size() != b.lines.size():
+        return false
+    if a.words.size() != b.words.size():
+        return false
+    for index in range(a.records.size()):
+        left = first.order[a.records.first + index]
+        right = second.order[b.records.first + index]
+        if not same_record(first, second, left, right):
+            return false
+    return true
+
+
+public def compare(first: display.Book, second: display.Book):
+    common = min(first.page_count(), second.page_count())
+    for index in range(common):
+        page = index + 1
+        if not same_page(first, second, page):
+            print(f"{page} changed")
+    for index in range(common, first.page_count()):
+        page = index + 1
+        print(f"{page} removed")
+    for index in range(common, second.page_count()):
+        page = index + 1
+        print(f"{page} added")
+
+
+def escaped(text: str) -> str:
+    ampersands = text.replace("&", "&amp;")
+    left = ampersands.replace("<", "&lt;")
+    return left.replace(">", "&gt;")
+
+
+def fill(shape: display.Shape) -> str:
+    match shape:
+        case display.Shape.Rule:
+            return "black"
+        case display.Shape.Figure:
+            return "silver"
+        case display.Shape.Cell:
+            return "whitesmoke"
+
+
+def family(face: geometry.Face) -> str:
+    if face == geometry.Face.Mono:
+        return "monospace"
+    return "sans-serif"
+
+
+def weight(face: geometry.Face) -> str:
+    if face == geometry.Face.Bold:
+        return "bold"
+    return "normal"
+
+
+def attribute(key: str, value: str) -> str:
+    return " " + key + "=\"" + value + "\""
+
+
+def numeric(key: str, value: int64) -> str:
+    return attribute(key, f"{value}")
+
+
+def rectangle(box: display.Box) -> str:
+    area = box.rect
+    position = numeric("x", area.x) + numeric("y", area.y)
+    size = numeric("width", area.width) + numeric("height", area.height)
+    color = attribute("fill", fill(box.kind))
+    return "<rect" + position + size + color + "/>"
+
+
+def glyphs(word: display.Word) -> str:
+    area = word.rect
+    position = numeric("x", area.x) + numeric("y", area.bottom())
+    font = attribute("font-family", family(word.face))
+    style = attribute("font-weight", weight(word.face))
+    size = numeric("font-size", area.height)
+    width = numeric("textLength", area.width)
+    stretch = attribute("lengthAdjust", "spacingAndGlyphs")
+    start = "<text" + position + font + style + size + width + stretch + ">"
+    return start + escaped(word.text) + "</text>"
+
+
+def opening(paper: geometry.Paper) -> str:
+    namespace = attribute("xmlns", "http://www.w3.org/2000/svg")
+    canvas = f"0 0 {paper.width} {paper.height}"
+    return "<svg" + namespace + attribute("viewBox", canvas) + ">"
+
+
+public def svg(book: display.Book, page: display.Page):
+    print(opening(book.paper))
+    for i in range(page.records.first, page.records.stop):
+        record = book.order[i]
+        match record.kind:
+            case display.Kind.Box:
+                print(rectangle(book.boxes[record.index]))
+            case display.Kind.Word:
+                print(glyphs(book.words[record.index]))
+            case _:
+                pass
+    print("</svg>")

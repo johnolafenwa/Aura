@@ -1,0 +1,80 @@
+# Generate complete source documents. The same parser processes file data
+# and the article workload, including style declarations and link markup.
+def vocabulary() -> list[str]:
+    return [
+        "market",
+        "daily",
+        "pears",
+        "apples",
+        "crates",
+        "offer",
+        "local",
+        "ripe",
+        "green",
+        "store",
+        "fresh",
+        "sales",
+        "stock",
+        "price",
+        "north",
+        "supply",
+    ]
+
+
+class Generator:
+    seed: int64
+    terms: list[str]
+    lines: list[str]
+
+    def start(mut self):
+        self.lines.append("PAGE 184 124 6 2 8")
+        self.lines.append("STYLE title body face=bold before=3 after=2 keep=1")
+        self.lines.append("STYLE prose body align=justify indent=5 minimum=2 after=2")
+        self.lines.append("STYLE data body face=mono align=right")
+
+    def word(mut self) -> str:
+        self.seed = self.seed * 48271 % 2147483647
+        index = self.seed % self.terms.len()
+        if self.seed % 11 == 0:
+            return "*" + self.terms[index]
+        if self.seed % 13 == 0:
+            return "=" + self.terms[index]
+        return self.terms[index].clone()
+
+    def words(mut self, count: int64) -> str:
+        mut selected: list[str] = []
+        for _index in range(count):
+            selected.append(self.word())
+        return " ".join(selected)
+
+    def heading(mut self, number: int64):
+        self.lines.append(f"H 1 item{number} title Weekly market note {number}")
+
+    def prose(mut self, number: int64):
+        body = self.words(24)
+        self.lines.append(f"P prose {body} Details@item{number}")
+        item = self.words(12)
+        self.lines.append(f"ITEM prose - {item}")
+
+    def inventory(mut self, number: int64):
+        count = 1 + number % 95
+        price = 3 + number % 79
+        self.lines.append("TABLE data 3,2,2")
+        self.lines.append("ROW Stock | Units | Price")
+        self.lines.append(f"ROW Batch{number} | {count} | {price}")
+        self.lines.append("END")
+
+    def article(mut self, number: int64):
+        self.heading(number)
+        self.prose(number)
+        self.inventory(number)
+        self.lines.append("RULE 1")
+
+
+public def generate(count: int64) -> str:
+    requires 1 <= count and count <= 10000
+    mut writer = Generator(seed=97, terms=vocabulary(), lines=[])
+    writer.start()
+    for number in range(count):
+        writer.article(number)
+    return "\n".join(writer.lines) + "\n"

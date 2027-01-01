@@ -1,0 +1,22 @@
+# Sum the levels of 15-bit amplitude samples in hundredths of a decibel.
+import sys
+
+
+extern "C" def log10(value: float64) -> float64
+
+
+extern "C" def lround(value: float64) -> int64
+
+
+def main():
+    match parse_int64(sys.args()[0]):
+        case Result.Ok(n):
+            mut x = 71
+            mut total: int64 = 0
+            for _ in range(n):
+                x = x * 48271 % 2147483647
+                amplitude = (1 + x % 32767) as float64
+                total += lround(2000.0 * log10(amplitude / 32768.0))
+            print(f"sound_meter records={n} centibels={total}")
+        case Result.Err(_):
+            pass

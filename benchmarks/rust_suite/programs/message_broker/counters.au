@@ -1,0 +1,114 @@
+# Conservation equations use extra internal counters. A delivery can
+# outlive its owner, so every end of a lease must have exactly one cause.
+public class Counters:
+    public accepted: int64
+    public copies: int64
+    public delivered: int64
+    public acked: int64
+    public expired: int64
+    public buried: int64
+    public dropped: int64
+    public cancelled: int64
+    public moved: int64
+    public failed: int64
+    public expired_leases: int64
+    public timed_out: int64
+    public revived: int64
+    public dead_removed: int64
+
+    public def show(self, now: int64, retained: int64) -> str:
+        volume = f"{now} {self.accepted} {self.copies} {self.delivered}"
+        completed = f"{self.acked} {self.expired} {self.buried}"
+        return f"STATS {volume} {completed} {self.dropped} {retained}"
+
+    public def next_id(mut self) -> int64:
+        self.accepted += 1
+        return self.accepted
+
+    public def next_receipt(mut self) -> int64:
+        self.delivered += 1
+        return self.delivered
+
+    public def routed(mut self, sent: int64, skipped: int64):
+        self.copies += sent
+        self.dropped += skipped
+
+    public def acknowledged(mut self, count: int64):
+        self.acked += count
+
+    public def lost(mut self, leased: bool, dead: bool):
+        self.expired += 1
+        if leased:
+            self.expired_leases += 1
+        if dead:
+            self.dead_removed += 1
+
+    public def ended(mut self, buried: bool, timeout: bool):
+        self.failed += 1
+        if buried:
+            self.buried += 1
+        if timeout:
+            self.timed_out += 1
+
+    public def discard(mut self, dead: bool, moving: bool):
+        if moving:
+            self.moved += 1
+        else:
+            self.cancelled += 1
+        if dead:
+            self.dead_removed += 1
+
+    public def outstanding(self) -> int64:
+        return self.copies - self.acked - self.expired - self.cancelled - self.moved
+
+    public def active(self) -> int64:
+        return self.delivered - self.acked - self.expired_leases - self.failed
+
+    public def pending_dead(self) -> int64:
+        return self.buried - self.revived - self.dead_removed
+
+    public def valid(self) -> bool:
+        if self.failed < self.timed_out or self.failed < self.buried:
+            return false
+        if self.expired_leases > self.expired:
+            return false
+        if self.pending_dead() < 0 or self.active() < 0:
+            return false
+        if self.outstanding() < self.pending_dead() + self.active():
+            return false
+        return true
+
+
+public def empty() -> Counters:
+    return Counters(
+        accepted=0,
+        copies=0,
+        delivered=0,
+        acked=0,
+        expired=0,
+        buried=0,
+        dropped=0,
+        cancelled=0,
+        moved=0,
+        failed=0,
+        expired_leases=0,
+        timed_out=0,
+        revived=0,
+        dead_removed=0,
+    )
+
+
+public copy class Fanout:
+    public sent: int64
+    public present: int64
+    public skipped: int64
+
+    public def published(self, id: int64) -> str:
+        return f"PUB {id} {self.sent} {self.skipped}"
+
+    public def replayed(self) -> str:
+        return f"REPLAY {self.sent} {self.present} {self.skipped}"
+
+
+public def fanout() -> Fanout:
+    return Fanout(sent=0, present=0, skipped=0)

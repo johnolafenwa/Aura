@@ -1,0 +1,37 @@
+BOGUS -> error syntax
+ADD 0999 cat News|Text -> error syntax
+ADD 2020 cat News|... -> error syntax
+ADD 2020 city Foo|Bar|Baz -> error syntax
+ADD 2020 city Foo|Bar -> ok 1:1
+EDIT 1 1 2020 city Hi| -> error syntax
+REMOVE 2 1 -> error missing
+RESTORE 1 1 2 -> error missing
+GET 01 -> error syntax
+READ 1 0 -> error missing
+COUNT -> error query
+COUNT foo bar -> error query
+COUNT foo AND -> error query
+COUNT ( foo -> error query
+COUNT ( ) -> error query
+COUNT ) foo ( -> error query
+COUNT year:2025..1990 -> error query
+COUNT year:2020^2 -> error query
+COUNT category:x* -> error query
+COUNT bad:x -> error query
+COUNT a~3 -> error query
+COUNT f*~1 -> error query
+COUNT title: -> error query
+COUNT body:"foo bar -> error query
+COUNT "foo bar"~9 -> error query
+COUNT "a b c d e f g h i" -> error query
+COUNT foo^0 -> error query
+COUNT foo^01 -> error query
+FIND best 0 5 bar -> error syntax
+FIND rank 0 0 bar -> error syntax
+FACET title 2 bar -> error syntax
+SNIP 1 33 foo -> error syntax
+SPELL foo 4 2 -> error syntax
+SAVE bad hello AND -> error query
+SAVED -> -
+GET 1 -> 1:1:1:2020:city Foo|Bar
+CHECK -> ok

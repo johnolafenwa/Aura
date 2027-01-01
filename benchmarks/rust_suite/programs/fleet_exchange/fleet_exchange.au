@@ -1,0 +1,67 @@
+# Twelve depots simulate a circular freight route. Outgoing freight can
+# only reach the next depot on the next tick. One link per neighboring pair.
+import sys
+
+HUBS = 12
+
+
+def capacity(hub: int64) -> int64:
+    ensures 6 <= result <= 8
+    return 6 + hub % 3
+
+
+def run_hub(index: int64, ticks: int64, incoming: Queue[int64], outgoing: Queue[int64]) -> (int64, int64, int64):
+    mut waiting = 13 * index
+    mut state = index + 17
+    limit = capacity(index)
+    mut delivered = 0
+    mut delay = 0
+    for _ in range(ticks):
+        state = (state * 48271 + 11) % 2147483647
+        waiting += state % 8
+        local = min(waiting, state // 8 % 9)
+        delivered += local
+        waiting -= local
+        transfer = min(waiting, limit)
+        waiting -= transfer
+        delay += waiting
+        _ = outgoing.put(transfer)
+        match incoming.get():
+            case QueueReceive.Item(count):
+                waiting += count
+            case _:
+                return (-1, -1, -1)
+    return (delivered, delay, waiting)
+
+
+def main():
+    args = sys.args()
+    if args.len() == 0:
+        return
+    match parse_int64(args[0]):
+        case Result.Ok(ticks):
+            mut links: list[Queue[int64]] = []
+            for _ in range(HUBS):
+                links.append(Queue[int64](capacity=1))
+            mut delivered = 0
+            mut delay = 0
+            mut transit = 0
+            mut audit = 0
+            with group = TaskGroup():
+                mut hubs: list[Task[(int64, int64, int64)]] = []
+                for i in range(HUBS):
+                    hubs.append(group.start(run_hub, i, ticks, links[i], links[(i + 1) % HUBS]))
+                match wait_all(hubs):
+                    case WaitAll.Ready(results):
+                        for i in range(results.len()):
+                            (arrived, held, backlog) = results[i]
+                            delivered += arrived
+                            delay += held
+                            transit += backlog
+                            audit += (i + 1) * backlog
+                    case _:
+                        print("depot failed")
+                        return
+            print(f"fleet_exchange ticks={ticks} delivered={delivered} delay={delay} in_transit={transit} audit={audit}")
+        case Result.Err(_):
+            print("expected a tick count")

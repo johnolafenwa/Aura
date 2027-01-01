@@ -1,0 +1,259 @@
+# Token coordinates determine scoring. Convert to byte offsets only once
+# the winning window and fully contained spans are known.
+import protocol
+import search
+from archive import Archive
+from articles import Article
+from articles import Field
+from hits import Evidence
+from hits import Hit
+
+
+public class Window:
+    public title: bool
+    public first: int64
+    public last: int64
+    public count: int64
+    public covered: int64
+
+    def better(self, other: Window) -> bool:
+        if self.count != other.count:
+            return self.count > other.count
+        if self.covered != other.covered:
+            return self.covered > other.covered
+        if self.title != other.title:
+            return self.title
+        return self.first < other.first
+
+    def describe(self) -> str:
+        return f"{self.first}:{self.last}:{self.count}:{self.covered}"
+
+    def label(self) -> str:
+        field = "title" if self.title else "body"
+        return f"{field}:{self.first}:{self.last}"
+
+
+def coverage(
+    title: bool,
+    first: int64,
+    last: int64,
+    spans: list[Evidence],
+) -> Window:
+    # Earlier spans in display order end before, overlap or contain
+    # this one. Only a suffix beyond the last covered endpoint can add
+    # new positions. Duplicates contribute to count even at zero gain.
+    mut count = 0
+    mut covered = 0
+    mut next = first
+    for span in spans:
+        if span.start > last:
+            break
+        if not span.contained(first, last):
+            continue
+        count += 1
+        if span.start > next:
+            next = span.start
+        if span.end >= next:
+            covered += span.end - next + 1
+            next = span.end + 1
+    return Window(
+        title=title,
+        first=first,
+        last=last,
+        count=count,
+        covered=covered,
+    )
+
+
+class Interval:
+    first: int64
+    last: int64
+
+
+def coalesce(
+    spans: list[Evidence],
+    first: int64,
+    last: int64,
+) -> list[Interval]:
+    mut intervals: list[Interval] = []
+    for span in spans:
+        if not span.contained(first, last):
+            continue
+        previous = intervals.len() - 1
+        if previous < 0 or intervals[previous].last < span.start:
+            intervals.append(Interval(first=span.start, last=span.end))
+        elif intervals[previous].last < span.end:
+            intervals[previous].last = span.end
+    return intervals
+
+
+def highlight(
+    field: Field,
+    spans: list[Evidence],
+    first: int64,
+    last: int64,
+    full_field: bool,
+) -> str:
+    # A whole marked field includes leading and trailing punctuation.
+    # A snippet starts and stops exactly at its outermost tokens.
+    mut cursor = 0
+    mut end = field.source.byte_len()
+    if not full_field:
+        cursor = field.tokens[first].start
+        end = field.tokens[last].end
+    mut pieces: list[str] = []
+    for interval in coalesce(spans, first, last):
+        left = field.tokens[interval.first].start
+        right = field.tokens[interval.last].end
+        pieces.append(field.source[cursor:left])
+        pieces.append("[")
+        pieces.append(field.source[left:right])
+        pieces.append("]")
+        cursor = right
+    pieces.append(field.source[cursor:end])
+    return "".join(pieces)
+
+
+def marked_field(field: Field, spans: list[Evidence]) -> str:
+    return highlight(field, spans, 0, field.tokens.len() - 1, true)
+
+
+def mark(article: Article, hit: Hit) -> str:
+    title = marked_field(article.title, hit.ordered(true))
+    body = marked_field(article.body, hit.ordered(false))
+    return title + "|" + body
+
+
+def explain(hit: Hit) -> str:
+    mut descriptions: list[str] = []
+    for span in hit.ordered(true):
+        descriptions.append(span.describe())
+    for span in hit.ordered(false):
+        descriptions.append(span.describe())
+    evidence = protocol.joined(descriptions, ",")
+    return f"score={hit.score} spans={evidence}"
+
+
+def best_window(
+    field: Field,
+    title: bool,
+    spans: list[Evidence],
+    width: int64,
+) -> Window:
+    count = field.tokens.len()
+    if count <= width:
+        return coverage(title, 0, count - 1, spans)
+    mut best = coverage(title, 0, width - 1, spans)
+    for first in range(1, count - width + 1):
+        candidate = coverage(title, first, first + width - 1, spans)
+        if candidate.better(best):
+            best = candidate
+    return best
+
+
+def render_window(
+    window: Window,
+    field: Field,
+    spans: list[Evidence],
+) -> str:
+    text = highlight(field, spans, window.first, window.last, false)
+    return window.label() + " " + text
+
+
+def snippet(article: Article, hit: Hit, width: int64) -> str:
+    title_spans = hit.ordered(true)
+    body_spans = hit.ordered(false)
+    title = best_window(article.title, true, title_spans, width)
+    body = best_window(article.body, false, body_spans, width)
+    if body.better(title):
+        return render_window(body, article.body, body_spans)
+    return render_window(title, article.title, title_spans)
+
+
+def sentence_break(field: Field, position: int64) -> bool:
+    previous = field.tokens[position - 1].end
+    current = field.tokens[position].start
+    between = field.source[previous:current]
+    return "." in between or "?" in between or "!" in between
+
+
+def sentences(body: Field) -> list[Interval]:
+    mut first = 0
+    mut blocks: list[Interval] = []
+    for i in range(1, body.tokens.len()):
+        if sentence_break(body, i):
+            blocks.append(Interval(first=first, last=i - 1))
+            first = i
+    blocks.append(Interval(first=first, last=body.tokens.len() - 1))
+    return blocks
+
+
+def passages(body: Field, hit: Hit, limit: int64) -> str:
+    spans = hit.ordered(false)
+    mut eligible: list[Window] = []
+    for sentence in sentences(body):
+        result = coverage(false, sentence.first, sentence.last, spans)
+        if result.count > 0:
+            eligible.append(result)
+    eligible.sort(key=lambda row: (-row.count, -row.covered, row.first))
+    mut output: list[str] = []
+    for window in eligible:
+        if output.len() == limit:
+            break
+        output.append(window.describe())
+    return protocol.rows(output)
+
+
+class Request:
+    operation: str
+    id: int64
+    parameter: int64
+    query: str
+
+
+def parse(parts: list[str]) -> Result[Request, str]:
+    try protocol.minimum(parts, 2)
+    id = try protocol.number(parts[1])
+    mut first = 2
+    mut parameter = 0
+    if parts[0] == "SNIP":
+        try protocol.minimum(parts, 3)
+        parameter = try protocol.bounded(parts[2], 1, 32)
+        first = 3
+    elif parts[0] == "PASSAGES":
+        try protocol.minimum(parts, 3)
+        parameter = try protocol.limit(parts[2])
+        first = 3
+    return Result.Ok(
+        Request(
+            operation=parts[0].clone(),
+            id=id,
+            parameter=parameter,
+            query=protocol.tail(parts, first),
+        )
+    )
+
+
+public def execute(store: Archive, parts: list[str]) -> Result[str, str]:
+    request = try parse(parts)
+    revision = try store.current(request.id)
+    results = try search.run(store, request.query)
+    match results.index.get(request.id):
+        case Lookup.Missing:
+            if request.operation == "PASSAGES":
+                return Result.Ok("-")
+            return Result.Ok("none")
+        case Lookup.Found(index):
+            view article = store.records[request.id - 1].versions[revision]
+            view hit = results.entries[index]
+            match request.operation:
+                case "MARK":
+                    return Result.Ok(mark(article, hit))
+                case "EXPLAIN":
+                    return Result.Ok(explain(hit))
+                case "SNIP":
+                    return Result.Ok(snippet(article, hit, request.parameter))
+                case "PASSAGES":
+                    return Result.Ok(passages(article.body, hit, request.parameter))
+                case _:
+                    return Result.Err(protocol.syntax())

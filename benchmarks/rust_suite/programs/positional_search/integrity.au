@@ -1,0 +1,216 @@
+# The CHECK command independently evaluates saved queries on forward
+# tokens. Membership should agree with the positional search evaluator
+# after edits, deletions, restorations and index recovery.
+import matching
+import parser
+import search
+from archive import Archive
+from articles import Article
+from articles import Field
+from atoms import Atom
+from atoms import Kind
+from hits import Evidence
+from hits import Hit
+from hits import Matches
+from parser import Action
+from parser import Program
+
+
+def word_matches(atom: Atom, token: str) -> bool:
+    match atom.kind:
+        case Kind.Literal:
+            return atom.words[0] == token
+        case Kind.Glob:
+            return matching.glob(atom.words[0], token)
+        case Kind.Fuzzy:
+            return matching.edit_distance(atom.words[0], token) <= atom.distance
+        case _:
+            return false
+
+
+def starts_phrase(field: Field, start: int64, atom: Atom) -> bool:
+    if field.tokens[start].word != atom.words[0]:
+        return false
+    # No posting lists here. Look only in the maximum token window
+    # allowed by the phrase length plus its gap budget.
+    mut needed = 1
+    end = start + atom.words.len() + atom.distance
+    for i in range(start + 1, end):
+        if needed == atom.words.len():
+            return true
+        if i >= field.tokens.len():
+            break
+        if field.tokens[i].word == atom.words[needed]:
+            needed += 1
+    return needed == atom.words.len()
+
+
+def phrase_in(field: Field, atom: Atom) -> bool:
+    if field.tokens.len() < atom.words.len():
+        return false
+    last = field.tokens.len() - atom.words.len()
+    for i in range(last + 1):
+        if starts_phrase(field, i, atom):
+            return true
+    return false
+
+
+def text_in(field: Field, atom: Atom) -> bool:
+    match atom.kind:
+        case Kind.Phrase:
+            return phrase_in(field, atom)
+        case _:
+            for token in field.tokens:
+                if word_matches(atom, token.word):
+                    return true
+            return false
+
+
+def accepts(article: Article, atom: Atom) -> bool:
+    match atom.kind:
+        case Kind.Every:
+            return true
+        case Kind.Year:
+            return atom.first_year <= article.year <= atom.last_year
+        case Kind.Category:
+            return article.category == atom.words[0]
+        case _:
+            if atom.field != "body" and text_in(article.title, atom):
+                return true
+            if atom.field != "title":
+                return text_in(article.body, atom)
+            return false
+
+
+class Truth:
+    matches: bool
+    evidence: bool
+
+
+def push(article: Article, atom: Atom) -> Truth:
+    matched = accepts(article, atom)
+    match atom.kind:
+        case Kind.Year | Kind.Category | Kind.Every:
+            return Truth(matches=matched, evidence=false)
+        case _:
+            return Truth(matches=matched, evidence=matched)
+
+
+def combine(stack: mut list[Truth], intersection: bool) -> bool:
+    if stack.len() < 2:
+        return false
+    right = stack.pop()
+    left = stack.pop()
+    mut matches = left.matches or right.matches
+    if intersection:
+        matches = left.matches and right.matches
+    evidence = matches and (left.evidence or right.evidence)
+    stack.append(Truth(matches=matches, evidence=evidence))
+    return true
+
+
+def agrees(
+    program: Program,
+    article: Article,
+    found: bool,
+    scored: bool,
+) -> bool:
+    mut stack: list[Truth] = []
+    for step in program.steps:
+        match step.action:
+            case Action.Push:
+                if step.index < 0 or step.index >= program.constants.len():
+                    return false
+                stack.append(push(article, program.constants[step.index]))
+            case Action.Complement:
+                if stack.is_empty():
+                    return false
+                operand = stack.pop()
+                stack.append(Truth(matches=not operand.matches, evidence=false))
+            case Action.Intersect:
+                if not combine(stack, true):
+                    return false
+            case Action.Union:
+                if not combine(stack, false):
+                    return false
+    if stack.len() != 1:
+        return false
+    return found == stack[0].matches and scored == stack[0].evidence
+
+
+def within_field(article: Article, span: Evidence) -> bool:
+    if span.start < 0 or span.start > span.end:
+        return false
+    if span.title:
+        return span.end < article.title.tokens.len()
+    return span.end < article.body.tokens.len()
+
+
+def valid_hit(article: Article, hit: Hit) -> bool:
+    if hit.score < 0:
+        return false
+    if (hit.score == 0) != hit.spans.is_empty():
+        return false
+    mut minimum = 0
+    for span in hit.spans:
+        if not within_field(article, span):
+            return false
+        if span.title:
+            minimum += 6
+        else:
+            minimum += 2
+    return hit.score >= minimum
+
+
+def compare(
+    store: Archive,
+    program: Program,
+    hits: Matches,
+) -> bool:
+    # Compare both directions. A missing row is a negative result, even
+    # when a saved filter would have produced a score of zero.
+    if hits.entries.len() != hits.index.len():
+        return false
+    mut found = 0
+    for row, history in enumerate(store.records):
+        id = row + 1
+        if not history.live():
+            if hits.contains(id):
+                return false
+            continue
+        view current = history.versions[history.last()]
+        match hits.index.get(id):
+            case Lookup.Missing:
+                if not agrees(program, current, false, false):
+                    return false
+            case Lookup.Found(i):
+                if i < 0 or i >= hits.entries.len():
+                    return false
+                view hit = hits.entries[i]
+                if hit.id != id or not valid_hit(current, hit):
+                    return false
+                if not agrees(program, current, true, hit.score > 0):
+                    return false
+                found += 1
+    return found == hits.entries.len()
+
+
+def verify_search(store: Archive, text: str) -> bool:
+    match own parser.compile(text):
+        case Result.Err(_):
+            return false
+        case Result.Ok(program):
+            match own search.evaluate(store, program):
+                case Result.Err(_):
+                    return false
+                case Result.Ok(results):
+                    return compare(store, program, results)
+
+
+public def check(store: Archive) -> bool:
+    if not store.valid():
+        return false
+    for name in store.searches.keys():
+        if name != name.to_lower() or not verify_search(store, store.searches[name]):
+            return false
+    return true

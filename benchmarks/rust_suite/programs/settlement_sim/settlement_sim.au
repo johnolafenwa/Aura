@@ -1,0 +1,43 @@
+# Settlement Sim has an unattended campaign and a scriptable game.
+#
+#     settlement_sim <days>
+#     settlement_sim script <file>
+import arguments
+import campaign
+import charter
+import fs
+import session
+import sys
+
+
+def benchmark(size: str) -> int32:
+    match own arguments.amount(size):
+        case Result.Ok(days):
+            rules = charter.read_charter()
+            print(campaign.play(rules, days))
+            return 0
+        case Result.Err(reason):
+            print(f"error {reason}")
+            return 1
+
+
+def script(path: str) -> int32:
+    match own fs.read_to_string(path):
+        case Result.Ok(text):
+            rules = charter.read_charter()
+            mut game = session.start(rules)
+            game.run(rules, text)
+            return 0
+        case Result.Err(_):
+            print("error file")
+            return 1
+
+
+def main() -> int32:
+    args = sys.args()
+    if len(args) == 1:
+        return benchmark(args[0])
+    if len(args) == 2 and args[0] == "script":
+        return script(args[1])
+    print("usage: settlement_sim <days> | script <file>")
+    return 1

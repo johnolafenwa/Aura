@@ -1,0 +1,390 @@
+# Check the paint stream independently of the procedures that placed it.
+# The reader tools rely on monotone ordinals, complete line runs and
+# disjoint column regions. Reject an invalid display before exporting it.
+import display
+import geometry
+
+
+def same_location(left: display.Location, right: display.Location) -> bool:
+    if left.page != right.page or left.column != right.column:
+        return false
+    return left.block == right.block
+
+
+def legal_position(book: display.Book, location: display.Location) -> bool:
+    if not book.has_page(location.page):
+        return false
+    if not book.paper.has_column(location.column):
+        return false
+    return location.block >= 1 and location.block <= book.blocks
+
+
+def within_column(
+    book: display.Book,
+    location: display.Location,
+    rect: geometry.Rect,
+) -> bool:
+    if not legal_position(book, location) or not rect.positive():
+        return false
+    column = book.paper.column(location.column)
+    return column.encloses(rect)
+
+
+def check_page(
+    book: display.Book,
+    page: display.Page,
+    cursor: display.Cursor,
+) -> bool:
+    if not page.records.valid(book.order.len()):
+        return false
+    if not page.words.valid(book.words.len()):
+        return false
+    if not page.lines.valid(book.lines.len()):
+        return false
+    if not page.boxes.valid(book.boxes.len()):
+        return false
+    if page.records.first != cursor.records:
+        return false
+    if page.lines.first != cursor.lines or page.words.first != cursor.words:
+        return false
+    if page.boxes.first != cursor.boxes:
+        return false
+    expected = page.lines.size() + page.words.size() + page.boxes.size()
+    return page.records.size() == expected + 1
+
+
+def check_cell_line(book: display.Book, line: display.Line) -> bool:
+    if line.cell < 0 or line.cell >= book.boxes.len():
+        return false
+    cell = book.boxes[line.cell]
+    if cell.kind != display.Shape.Cell:
+        return false
+    if not same_location(cell.location, line.location):
+        return false
+    inner = cell.rect.inset(1, 1)
+    return inner.encloses(line.rect)
+
+
+def check_line(book: display.Book, line: display.Line) -> bool:
+    if not within_column(book, line.location, line.rect):
+        return false
+    if not line.words.valid(book.words.len()) or line.words.size() <= 0:
+        return false
+    if line.cell >= 0 and not check_cell_line(book, line):
+        return false
+    first = book.words[line.words.first].rect
+    last = book.words[line.words.stop - 1].rect
+    if first.x != line.rect.x or last.right() != line.rect.right():
+        return false
+    if first.height % 3 != 0:
+        return false
+    if first.height < 3 or first.height > 12:
+        return false
+    leading = line.rect.height - first.height
+    return leading >= 0 and leading <= 16
+
+
+def check_word(
+    book: display.Book,
+    index: int64,
+    line: display.Line,
+) -> bool:
+    rect = book.words[index].rect
+    if not rect.positive() or not line.rect.encloses(rect):
+        return false
+    if rect.y != line.rect.y:
+        return false
+    if rect.height != book.words[line.words.first].rect.height:
+        return false
+    if index > line.words.first:
+        previous = book.words[index - 1].rect
+        if previous.right() >= rect.x:
+            return false
+    scale = rect.height // 3
+    expected = geometry.advance(book.words[index].face, book.words[index].text, scale)
+    return expected == rect.width
+
+
+def check_box(book: display.Book, box: display.Box) -> bool:
+    if not within_column(book, box.location, box.rect):
+        return false
+    width = book.paper.measure()
+    match box.kind:
+        case display.Shape.Rule:
+            return box.rect.width == width and box.rect.height <= 500
+        case display.Shape.Cell:
+            return box.rect.width >= 3 and box.rect.height >= 5
+        case display.Shape.Figure:
+            column = book.paper.column(box.location.column)
+            if column.x == box.rect.x or column.right() == box.rect.right():
+                return true
+            return box.rect.x == column.x + (width - box.rect.width) // 2
+
+
+class Flow:
+    column: int64
+    bottom: int64
+    row_y: int64
+    cell_right: int64
+    cell_bottom: int64
+    current_cell: int64
+    current_block: int64
+
+    def end_row(self, area: geometry.Rect) -> bool:
+        if self.current_cell < 0:
+            return true
+        # Every row fills the whole measure and contains at least one
+        # line in the last cell. Short cells may leave vertical slack.
+        if self.cell_right != area.right():
+            return false
+        return self.cell_bottom > self.row_y + 1
+
+    def move_to(mut self, book: display.Book, location: display.Location) -> bool:
+        if location.block < self.current_block:
+            return false
+        if location.block > self.current_block + 1:
+            return false
+        self.current_block = location.block
+        if location.column < self.column:
+            return false
+        if location.column == self.column:
+            return true
+        if not self.end_row(book.paper.column(self.column)):
+            return false
+        self.column = location.column
+        self.bottom = book.paper.margin
+        self.current_cell = -1
+        return true
+
+    def standalone(mut self, area: geometry.Rect, rect: geometry.Rect) -> bool:
+        if not self.end_row(area):
+            return false
+        if rect.y < self.bottom:
+            return false
+        self.bottom = rect.bottom()
+        self.current_cell = -1
+        return true
+
+    def add_cell(
+        mut self,
+        area: geometry.Rect,
+        rect: geometry.Rect,
+        index: int64,
+    ) -> bool:
+        if rect.x == area.x:
+            if not self.end_row(area):
+                return false
+            if rect.y < self.bottom:
+                return false
+            self.row_y = rect.y
+            self.bottom = rect.bottom()
+        else:
+            if self.current_cell < 0 or self.cell_right != rect.x:
+                return false
+            if self.row_y != rect.y or self.bottom != rect.bottom():
+                return false
+            if self.cell_bottom <= self.row_y + 1:
+                return false
+        self.cell_right = rect.right()
+        self.cell_bottom = rect.y + 1
+        self.current_cell = index
+        return true
+
+    def add_line(mut self, book: display.Book, line: display.Line) -> bool:
+        if not self.move_to(book, line.location):
+            return false
+        if line.cell < 0:
+            area = book.paper.column(self.column)
+            return self.standalone(area, line.rect)
+        if self.current_cell != line.cell:
+            return false
+        if line.rect.y != self.cell_bottom:
+            return false
+        self.cell_bottom = line.rect.bottom()
+        return true
+
+    def add_box(mut self, book: display.Book, index: int64, box: display.Box) -> bool:
+        if not self.move_to(book, box.location):
+            return false
+        area = book.paper.column(self.column)
+        if box.kind == display.Shape.Cell:
+            return self.add_cell(area, box.rect, index)
+        return self.standalone(area, box.rect)
+
+
+def start_flow(margin: int64, previous: int64) -> Flow:
+    return Flow(
+        column=1,
+        bottom=margin,
+        row_y=0,
+        cell_right=0,
+        cell_bottom=0,
+        current_cell=-1,
+        current_block=previous,
+    )
+
+
+class Stream:
+    records: int64
+    lines: int64
+    words: int64
+    boxes: int64
+    links: int64
+    block: int64
+
+    def cursor(self) -> display.Cursor:
+        return display.Cursor(
+            records=self.records,
+            lines=self.lines,
+            words=self.words,
+            boxes=self.boxes,
+        )
+
+    def done(self, book: display.Book) -> bool:
+        if self.block != book.blocks or self.records != book.order.len():
+            return false
+        if self.words != book.words.len() or self.boxes != book.boxes.len():
+            return false
+        if self.links != book.links.len() or self.lines != book.lines.len():
+            return false
+        return true
+
+    def word(mut self, book: display.Book, line: display.Line) -> bool:
+        if self.records >= book.order.len():
+            return false
+        item = book.order[self.records]
+        if item.kind != display.Kind.Word or item.index != self.words:
+            return false
+        if book.words[item.index].line != self.lines:
+            return false
+        if not check_word(book, item.index, line):
+            return false
+        if book.words[item.index].linked():
+            if self.links >= book.links.len() or book.links[self.links] != self.words:
+                return false
+            if not (book.words[item.index].target in book.anchors):
+                return false
+            self.links += 1
+        self.records += 1
+        self.words += 1
+        return true
+
+    def line(mut self, book: display.Book, page: display.Page, flow: mut Flow) -> bool:
+        if not page.lines.includes(self.lines):
+            return false
+        line = book.lines[self.lines]
+        if line.location.page != page.number or line.words.first != self.words:
+            return false
+        if not check_line(book, line):
+            return false
+        if not flow.add_line(book, line):
+            return false
+        self.records += 1
+        while self.words < line.words.stop:
+            if not self.word(book, line):
+                return false
+        self.lines += 1
+        return true
+
+    def box(mut self, book: display.Book, page: display.Page, flow: mut Flow) -> bool:
+        if not page.boxes.includes(self.boxes):
+            return false
+        box = book.boxes[self.boxes]
+        if box.location.page != page.number or not check_box(book, box):
+            return false
+        if not flow.add_box(book, self.boxes, box):
+            return false
+        self.boxes += 1
+        self.records += 1
+        return true
+
+    def page(mut self, book: display.Book, page: display.Page) -> bool:
+        if not check_page(book, page, self.cursor()):
+            return false
+        header = book.order[self.records]
+        if header.kind != display.Kind.Page or header.index + 1 != page.number:
+            return false
+        self.records += 1
+        mut flow = start_flow(book.paper.margin, self.block)
+        while self.records < page.records.stop:
+            entry = book.order[self.records]
+            match entry.kind:
+                case display.Kind.Line:
+                    if entry.index != self.lines or not self.line(book, page, flow):
+                        return false
+                case display.Kind.Box:
+                    if entry.index != self.boxes or not self.box(book, page, flow):
+                        return false
+                case _:
+                    return false
+        if not flow.end_row(book.paper.column(flow.column)):
+            return false
+        self.block = flow.current_block
+        if self.records != page.records.stop or self.words != page.words.stop:
+            return false
+        return self.lines == page.lines.stop and self.boxes == page.boxes.stop
+
+
+def verify_stream(book: display.Book) -> bool:
+    mut stream = Stream(
+        records=0,
+        lines=0,
+        words=0,
+        boxes=0,
+        links=0,
+        block=0,
+    )
+    for i in range(book.page_count()):
+        page = book.page(i + 1)
+        if not stream.page(book, page):
+            return false
+    return stream.done(book)
+
+
+def heading(book: display.Book, entry: display.Heading, index: int64) -> bool:
+    if entry.level < 1 or entry.level > 6:
+        return false
+    if not (entry.anchor in book.anchors):
+        return false
+    if book.anchors[entry.anchor] != index:
+        return false
+    if not entry.lines.valid(book.lines.len()) or entry.lines.size() < 1:
+        return false
+    first = entry.lines.first
+    stop = entry.lines.stop
+    block = book.lines[first].location.block
+    if first > 0 and book.lines[first - 1].location.block == block:
+        return false
+    if stop < book.lines.len() and book.lines[stop].location.block == block:
+        return false
+    for i in range(first, stop):
+        if book.lines[i].cell >= 0 or book.lines[i].location.block != block:
+            return false
+    return true
+
+
+def verify_anchors(book: display.Book) -> bool:
+    if book.anchors.len() != book.headings.len():
+        return false
+    mut previous = 0
+    for i in range(book.headings.len()):
+        if not heading(book, book.headings[i], i):
+            return false
+        if book.headings[i].lines.first < previous:
+            return false
+        previous = book.headings[i].lines.stop
+    return true
+
+
+public def valid(document: geometry.Document, book: display.Book) -> bool:
+    if not book.paper.valid() or book.page_count() == 0:
+        return false
+    if book.words.len() != document.words or book.blocks != document.blocks:
+        return false
+    if book.links.len() != document.links:
+        return false
+    if book.headings.len() != document.headings:
+        return false
+    if not verify_stream(book):
+        return false
+    return verify_anchors(book)

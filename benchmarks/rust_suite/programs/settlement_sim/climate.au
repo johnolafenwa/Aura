@@ -1,0 +1,121 @@
+# The climate pass reads smoke and fires at dawn. This keeps spread
+# independent of traversal order, even along a row of burning buildings.
+import base
+import land
+import structures
+import town
+
+SPRING = [0, 0, 1, 1, 1, 1, 2, 3, 5, 5]
+SUMMER = [0, 0, 0, 1, 2, 2, 2, 2, 3, 5]
+AUTUMN = [0, 0, 0, 1, 1, 1, 2, 3, 3, 5]
+WINTER = [0, 0, 4, 4, 4, 4, 4, 1, 5, 5]
+MOISTURE = [1, 9, -10, 17, -4, 3]
+SEASONAL = [2, -3, 1, -1]
+
+
+def weather(season: int64, roll: int64, forecast: int64) -> int64:
+    if forecast >= 0:
+        return forecast
+    index = roll % 10
+    if season == 0:
+        return SPRING[index]
+    if season == 1:
+        return SUMMER[index]
+    if season == 2:
+        return AUTUMN[index]
+    return WINTER[index]
+
+
+def drainage(ground: int64) -> int64:
+    ensures -2 <= result <= 3
+    if ground == land.COAST or ground == land.MARSH:
+        return 3
+    if ground == land.BASALT:
+        return -2
+    return 0
+
+
+def soil_growth(moisture: int64) -> int64:
+    ensures result == 2 or result == -2
+    if moisture >= 35 and moisture <= 80:
+        return 2
+    return -2
+
+
+def pollute(
+    tile: land.Tile,
+    adjacent: list[int64],
+    dust: list[int64],
+    current: int64,
+) -> int64:
+    mut total = 4 * tile.dirt
+    for other in adjacent:
+        total += dust[other]
+    spread = total // (4 + len(adjacent))
+    washed = 3 if current == town.RAIN else 1
+    return max(0, spread - washed)
+
+
+def grow(tile: mut land.Tile, change: int64):
+    tile.wet = base.bounded(tile.wet + change + drainage(tile.terrain))
+    mut growth = soil_growth(tile.wet)
+    if tile.kind == structures.PARK:
+        growth += 3
+        tile.dirt = max(0, tile.dirt - 5)
+    tile.soil = base.bounded(tile.soil + growth - tile.dirt // 20)
+
+
+def sparks(adjacent: list[int64], fires: list[int64]) -> bool:
+    for other in adjacent:
+        if fires[other] > 0:
+            return true
+    return false
+
+
+def burn(
+    tile: mut land.Tile,
+    current: int64,
+    nearby: bool,
+    roll: int64,
+):
+    raining = current == town.RAIN or current == town.STORM
+    if raining:
+        tile.fire = max(0, tile.fire - 2)
+    if tile.fire > 0:
+        tile.damage(12)
+        tile.fire -= 1
+        tile.dirt = base.bounded(tile.dirt + 6)
+    elif tile.kind != structures.EMPTY and tile.wet < 60 and not raining:
+        if nearby and roll % 7 < 2:
+            tile.fire = 2
+
+
+public def update(world: mut town.Town, season: int64, draws: list[int64]):
+    current = weather(season, draws[0], world.forecast)
+    world.weather = current
+    world.forecast = -1
+    change = MOISTURE[current] + SEASONAL[season]
+    dust = [tile.dirt for tile in world.tiles]
+    fires = [tile.fire for tile in world.tiles]
+    for cell in range(len(world.tiles)):
+        if cell == land.CENTER:
+            continue
+        adjacent = land.adjacent(cell)
+        mut tile = world.tiles[cell]
+        tile.dirt = pollute(tile, adjacent, dust, current)
+        grow(tile, change)
+        burn(tile, current, sparks(adjacent, fires), draws[1] + cell * 19)
+        if current == town.STORM and (draws[2] + cell * 23) % 13 == 0:
+            tile.damage(8)
+        world.tiles[cell] = tile
+
+
+public def storm(world: mut town.Town, center: int64, radius: int64):
+    """A localized storm caused by an event or a scenario command."""
+    for cell in range(len(world.tiles)):
+        distance = land.distance(cell, center)
+        if cell != land.CENTER and distance <= radius:
+            moisture = base.bounded(world.tiles[cell].wet + 20)
+            world.tiles[cell].wet = moisture
+            world.tiles[cell].fire = 0
+            world.tiles[cell].damage((radius - distance + 1) * 7)

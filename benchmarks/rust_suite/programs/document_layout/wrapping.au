@@ -1,0 +1,210 @@
+# Optimize an entire paragraph, including first-line indentation. A plan
+# records the best first line of each suffix. The final line has zero
+# cost, but must still fit its available span.
+import geometry
+
+
+copy class Choice:
+    stop: int64
+    width: int64
+    cost: int64
+
+    def available(self) -> bool:
+        ensures result == (self.cost >= 0)
+        return self.cost >= 0
+
+    def improves(self, previous: Choice) -> bool:
+        if not previous.available():
+            return true
+        if self.cost == previous.cost:
+            return self.stop > previous.stop
+        return self.cost < previous.cost
+
+
+def missing() -> Choice:
+    return Choice(stop=0, width=0, cost=-1)
+
+
+class Plan:
+    choices: list[Choice]
+    measure: int64
+    indent: int64
+    space: int64
+
+    def width(self, first: int64) -> int64:
+        if first == 0:
+            return self.measure - self.indent
+        return self.measure
+
+    def best(self, words: list[geometry.Token], first: int64) -> Choice:
+        span = self.width(first)
+        mut winner = missing()
+        mut length = 0
+        for last in range(first, words.len()):
+            if last > first:
+                length += self.space
+            length += words[last].width
+            if length > span:
+                break
+            stop = last + 1
+            mut cost = 0
+            if stop < words.len():
+                tail = self.choices[stop]
+                if not tail.available():
+                    continue
+                leftover = span - length
+                cost = leftover * leftover + tail.cost
+            candidate = Choice(stop=stop, width=length, cost=cost)
+            if candidate.improves(winner):
+                winner = candidate
+        return winner
+
+    def solve(mut self, words: list[geometry.Token]) -> Result[None, str]:
+        if words.is_empty():
+            return Result.Err("syntax")
+        if self.width(0) <= 0 or self.measure <= 0:
+            return Result.Err("overflow")
+        for word in words:
+            if word.width > self.measure:
+                return Result.Err("overflow")
+            self.choices.append(missing())
+        mut cursor = words.len()
+        while cursor > 0:
+            invariant cursor >= 0
+            cursor -= 1
+            chosen = self.best(words, cursor)
+            if not chosen.available():
+                return Result.Err("overflow")
+            self.choices[cursor] = chosen
+        return Result.Ok(None)
+
+
+public copy class Segment:
+    public first: int64
+    public stop: int64
+    public start: int64
+    public width: int64
+    public gap: int64
+    public remainder: int64
+
+    public def count(self) -> int64:
+        return self.stop - self.first
+
+    public def space_after(self, index: int64) -> int64:
+        # Fractional justification is deterministic in integer coordinates.
+        if index + 1 == self.stop:
+            return 0
+        if index - self.first < self.remainder:
+            return self.gap + 1
+        return self.gap
+
+    public def bounds(self, left: int64, y: int64, height: int64) -> geometry.Rect:
+        return geometry.Rect(x=left + self.start, y=y, width=self.width, height=height)
+
+
+def distribute(
+    plan: Plan,
+    first: int64,
+    alignment: geometry.Alignment,
+) -> Segment:
+    choice = plan.choices[first]
+    span = plan.width(first)
+    spare = span - choice.width
+    mut left = plan.measure - span
+    gaps = choice.stop - first - 1
+    mut gap = plan.space
+    mut rest = 0
+    mut width = choice.width
+    if alignment == geometry.Alignment.Justify:
+        if gaps > 0 and choice.stop < plan.choices.len():
+            gap += spare // gaps
+            rest = spare % gaps
+            width = span
+    else:
+        left += geometry.offset(alignment, spare)
+    return Segment(
+        first=first,
+        stop=choice.stop,
+        start=left,
+        width=width,
+        gap=gap,
+        remainder=rest,
+    )
+
+
+public class Lines:
+    public segments: list[Segment]
+    public leading: int64
+    public ink: int64
+
+    public def count(self) -> int64:
+        ensures result >= 0
+        return self.segments.len()
+
+    public def pitch(self) -> int64:
+        return self.ink + self.leading
+
+    public def height(self) -> int64:
+        return self.pitch() * self.segments.len()
+
+    public def line_top(self, y: int64, index: int64) -> int64:
+        return y + index * self.pitch()
+
+
+public def wrap(
+    words: list[geometry.Token],
+    style: geometry.Style,
+    span: int64,
+) -> Result[Lines, str]:
+    mut plan = Plan(
+        choices=[],
+        measure=span,
+        indent=style.indent,
+        space=style.space(),
+    )
+    try plan.solve(words)
+    mut segments: list[Segment] = []
+    mut first = 0
+    while first < words.len():
+        part = distribute(plan, first, style.align)
+        segments.append(part)
+        first = part.stop
+    return Result.Ok(
+        Lines(
+            segments=segments,
+            leading=style.leading,
+            ink=style.word_height(),
+        )
+    )
+
+
+public class CellPlan:
+    public left: int64
+    public width: int64
+    public lines: Lines
+
+    public def bounds(self, x: int64, y: int64, height: int64) -> geometry.Rect:
+        return geometry.Rect(x=x + self.left, y=y, width=self.width, height=height)
+
+
+public class RowPlan:
+    public cells: list[CellPlan]
+    public height: int64
+
+
+public def row(
+    cells: list[geometry.Cell],
+    boundaries: list[int64],
+    style: geometry.Style,
+) -> Result[RowPlan, str]:
+    if boundaries.len() != cells.len() + 1:
+        return Result.Err("table")
+    mut result: list[CellPlan] = []
+    mut height = 0
+    for i in range(cells.len()):
+        left = boundaries[i]
+        width = boundaries[i + 1] - left
+        lines = try wrap(cells[i].words, style, width - 2)
+        height = max(height, 2 + lines.height())
+        result.append(CellPlan(left=left, width=width, lines=lines))
+    return Result.Ok(RowPlan(cells=result, height=height))

@@ -1,0 +1,135 @@
+# Procedure names and variables occupy distinct namespaces. A variable's
+# address lasts for the whole activation, its spelling only until block exit.
+import intrinsics
+from syntax import Function
+from syntax import Parameter
+from syntax import Type
+
+
+public class Signature:
+    public name: str
+    public parameters: list[Type]
+    public output: Type
+
+
+public class Directory:
+    public names: dict[str, int64]
+    public signatures: list[Signature]
+
+    public def index(self, name: str) -> Result[int64, str]:
+        match self.names.get(name):
+            case Lookup.Found(value):
+                return Result.Ok(value)
+            case Lookup.Missing:
+                return Result.Err("unknown")
+
+    public def parameter_count(self) -> int64:
+        mut count = 0
+        for sig in self.signatures:
+            count += len(sig.parameters)
+        return count
+
+
+def signature(function: Function) -> Result[Signature, str]:
+    mut types: list[Type] = []
+    mut seen: set[str] = set[str]()
+    for parameter in function.parameters:
+        if parameter.name in seen:
+            return Result.Err("duplicate")
+        seen.add(parameter.name.clone())
+        types.append(parameter.kind)
+    return Result.Ok(
+        Signature(
+            name=function.name.clone(),
+            parameters=types,
+            output=function.output,
+        )
+    )
+
+
+public def collect(functions: list[Function]) -> Result[Directory, str]:
+    mut names: dict[str, int64] = {}
+    mut signatures: list[Signature] = []
+    for function in functions:
+        if function.name in names:
+            return Result.Err("duplicate")
+        if intrinsics.lookup(function.name) is not None:
+            return Result.Err("duplicate")
+        sig = try signature(function)
+        names[function.name.clone()] = signatures.len()
+        signatures.append(sig)
+    return Result.Ok(Directory(names=names, signatures=signatures))
+
+
+public class Variable:
+    public slot: int64
+    public kind: Type
+    public writable: bool
+
+
+class Scope:
+    first: int64
+    names: dict[str, int64]
+
+
+public class Locals:
+    scopes: list[Scope]
+    declarations: list[Variable]
+
+    public def enter(mut self):
+        first = len(self.declarations)
+        self.scopes.append(Scope(first=first, names={}))
+
+    public def leave(mut self):
+        _ = self.scopes.pop()
+
+    public def define(
+        mut self,
+        variable: Parameter,
+        writable: bool,
+    ) -> Result[int64, str]:
+        last = len(self.scopes) - 1
+        if variable.name in self.scopes[last].names:
+            return Result.Err("duplicate")
+        slot = len(self.declarations)
+        self.declarations.append(
+            Variable(slot=slot, kind=variable.kind, writable=writable)
+        )
+        self.scopes[last].names[variable.name.clone()] = slot
+        return Result.Ok(slot)
+
+    public def find(self, name: str) -> Result[Variable, str]:
+        mut n = len(self.scopes)
+        while n > 0:
+            invariant 0 <= n and n <= len(self.scopes)
+            decreases n
+            n -= 1
+            match self.scopes[n].names.get(name):
+                case Lookup.Found(slot):
+                    item = self.declarations[slot]
+                    return Result.Ok(
+                        Variable(slot=slot, kind=item.kind, writable=item.writable)
+                    )
+                case Lookup.Missing:
+                    pass
+        return Result.Err("unknown")
+
+    public def active_start(self) -> int64:
+        return self.scopes[-1].first
+
+    public def count(self) -> int64:
+        return self.declarations.len()
+
+    public def types(self) -> list[Type]:
+        mut output: list[Type] = []
+        for binding in self.declarations:
+            output.append(binding.kind)
+        return output
+
+
+public def locals_for(function: Function) -> Result[Locals, str]:
+    mut locals = Locals(scopes=[], declarations=[])
+    locals.enter()
+    for param in function.parameters:
+        _ = try locals.define(param, false)
+    return Result.Ok(locals)

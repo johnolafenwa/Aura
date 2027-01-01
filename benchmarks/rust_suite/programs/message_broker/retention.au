@@ -1,0 +1,100 @@
+# Retention and delivery are independent. Removing the last queued copy
+# never deletes the retained event or changes its original priority.
+import counters
+import faults
+import patterns
+from counters import Counters
+from events import Event
+from faults import Fault
+from filters import Filters
+from mailbox import Mailbox
+from policies import Producers
+
+
+class Reference:
+    topic: str
+    id: int64
+
+
+def by_id(left: Reference, right: Reference) -> int64:
+    ensures -1 <= result <= 1
+    if left.id < right.id:
+        return -1
+    if left.id > right.id:
+        return 1
+    return 0
+
+
+public class Retained:
+    public events: dict[str, Event]
+
+    public def count(self) -> int64:
+        return self.events.len()
+
+    public def save(mut self, event: Event):
+        self.events[event.attributes.topic.clone()] = event.duplicate()
+
+    public def expire(mut self, now: int64):
+        mut stale: list[str] = []
+        for topic in self.events.keys():
+            if self.events[topic].expired(now):
+                stale.append(topic.clone())
+        for topic in stale:
+            _ = self.events.remove(topic)
+
+    public def list_matching(self, text: str) -> Result[str, Fault]:
+        pattern = try patterns.compile_pattern(text)
+        mut rows: list[str] = []
+        for topic in sorted(self.events.keys()):
+            if pattern.matches(topic):
+                rows.append(f"{topic}:{self.events[topic].id}")
+        return Result.Ok("RETAINED " + faults.listed(rows))
+
+    public def forget(mut self, text: str) -> Result[str, Fault]:
+        pattern = try patterns.compile_pattern(text)
+        mut obsolete: list[str] = []
+        for topic in self.events.keys():
+            if pattern.matches(topic):
+                obsolete.append(topic.clone())
+        for topic in obsolete:
+            _ = self.events.remove(topic)
+        return Result.Ok(f"FORGOT {obsolete.len()}")
+
+    def ordered(self) -> list[Reference]:
+        """Insertion order may differ after a retained topic is replaced."""
+        mut references: list[Reference] = []
+        for topic in self.events.keys():
+            references.append(Reference(topic=topic.clone(), id=self.events[topic].id))
+        references.sort(compare=by_id)
+        return references
+
+    public def replay(
+        self,
+        queue: mut Mailbox,
+        filters: Filters,
+        now: int64,
+        stats: mut Counters,
+    ) -> str:
+        mut report = counters.fanout()
+        for reference in self.ordered():
+            view event = self.events[reference.topic]
+            parts = reference.topic.split(".")
+            if queue.routes.matches(filters, event, parts, now):
+                queue.offer(event, true, report)
+        stats.routed(report.sent, report.skipped)
+        return report.replayed()
+
+    public def valid(self, now: int64, last_id: int64, producers: Producers) -> bool:
+        mut ids: set[int64] = set[int64]()
+        for topic in self.events.keys():
+            view event = self.events[topic]
+            if not event.valid(now, last_id) or not producers.covers(event):
+                return false
+            if topic != event.attributes.topic or event.id in ids:
+                return false
+            ids.add(event.id)
+        return true
+
+
+public def empty() -> Retained:
+    return Retained(events={})

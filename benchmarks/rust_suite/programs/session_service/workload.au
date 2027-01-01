@@ -1,0 +1,66 @@
+# Complete one rental cycle at a time. Each new catalogue item gets its
+# own movement history, review and repair. Sessions span all the cycles.
+import io
+from client import Client
+
+
+def advance(seed: int64) -> int64:
+    requires 0 <= seed < 2147483647
+    ensures 0 <= result < 2147483647
+    return seed * 48271 % 2147483647
+
+
+def prepare(peer: mut Client) -> Result[None, io.Error]:
+    for user in range(1, 4):
+        try peer.post("/login", 0, f"user={user}")
+    return peer.post("/promo/add", 1, "code=bulk&percent=20&days=5&uses=1000000")
+
+
+def issue(
+    peer: mut Client,
+    item: int64,
+    seed: int64,
+) -> Result[None, io.Error]:
+    user = 2 + seed % 2
+    rate = 10 + seed % 91
+    qty = 1 + seed % 3
+    days = 1 + seed % 7
+    promo = item % 2
+    terms = f"user={user}&item={item}&depot=1&qty={qty}&days={days}&promo={promo}"
+    try peer.post("/credit", 1, f"user={user}&amount=5000")
+    try peer.post("/item/add", 1, f"name=tool{item}&rate={rate}&bond=40")
+    try peer.post("/stock/add", 1, f"item={item}&depot=1&qty=10")
+    try peer.get("/quote", user, terms)
+    try peer.post("/book", user, terms)
+    try peer.get("/rental", user, f"rental={item}")
+    try peer.post("/collect", 1, f"rental={item}&rev=1")
+    # Rejections still count towards the response digest.
+    try peer.post("/cancel", user, f"rental={item}&rev=2")
+    try peer.post("/extend", user, f"rental={item}&rev=2&days=1")
+    try peer.post("/return", 1, f"rental={item}&rev=3&damaged=1&lost=0")
+    try peer.post("/repair/fix", 1, f"ticket={item}&rev=1")
+    try peer.post("/transfer", 1, f"item={item}&depot=1&to=2&qty=2")
+    try peer.post("/receive", 1, f"transfer={item}")
+    try peer.post("/review", user, f"rental={item}&score={days}&note=good")
+    try peer.get("/stock", user, f"item={item}")
+    return peer.get("/receipt", user, f"rental={item}")
+
+
+def reconcile(peer: mut Client) -> Result[None, io.Error]:
+    try peer.get("/audit", 1, "-")
+    try peer.get("/inventory", 1, "-")
+    try peer.get("/sales", 1, "from=0&until=1")
+    try peer.get("/user", 2, "user=2")
+    try peer.get("/user", 3, "user=3")
+    try peer.post("/logout", 2, "-")
+    return peer.get("/me", 2, "-")
+
+
+public def run(peer: mut Client, rounds: int64) -> Result[None, io.Error]:
+    try prepare(peer)
+    mut seed = 73
+    for item in range(1, rounds + 1):
+        invariant 0 <= seed < 2147483647
+        seed = advance(seed)
+        try issue(peer, item, seed)
+    return reconcile(peer)

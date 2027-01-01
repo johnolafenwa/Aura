@@ -1,0 +1,125 @@
+# Small pure functions. The compiler and the machine use one signature table.
+from syntax import Type
+
+
+public enum Builtin:
+    Abs
+    Min
+    Max
+    Clamp
+    Sign
+    Gcd
+    Pow
+    Even
+    Number
+
+
+public def lookup(name: str) -> Builtin | None:
+    match name:
+        case "abs":
+            return Builtin.Abs
+        case "min":
+            return Builtin.Min
+        case "max":
+            return Builtin.Max
+        case "clamp":
+            return Builtin.Clamp
+        case "sign":
+            return Builtin.Sign
+        case "gcd":
+            return Builtin.Gcd
+        case "pow":
+            return Builtin.Pow
+        case "even":
+            return Builtin.Even
+        case "number":
+            return Builtin.Number
+        case _:
+            return None
+
+
+public def arity(fn_id: Builtin) -> int64:
+    ensures 1 <= result and result <= 3
+    return match fn_id:
+        case Builtin.Abs: 1
+        case Builtin.Min: 2
+        case Builtin.Max: 2
+        case Builtin.Clamp: 3
+        case Builtin.Sign: 1
+        case Builtin.Gcd: 2
+        case Builtin.Pow: 2
+        case Builtin.Even: 1
+        case Builtin.Number: 1
+
+
+public def argument(fn_id: Builtin) -> Type:
+    if fn_id == Builtin.Number:
+        return Type.Boolean
+    return Type.Integer
+
+
+public def output(fn_id: Builtin) -> Type:
+    if fn_id == Builtin.Even:
+        return Type.Boolean
+    return Type.Integer
+
+
+def gcd(a: int64, b: int64) -> int64:
+    mut x = abs(a)
+    mut y = abs(b)
+    while y != 0:
+        remainder = x % y
+        x = y
+        y = remainder
+    return x
+
+
+def power(base: int64, exponent: int64) -> Result[int64, str]:
+    if exponent < 0 or exponent > 30:
+        return Result.Err("domain")
+    mut value = 1
+    mut x = base
+    mut n = exponent
+    while n > 0:
+        invariant 0 <= n and n <= 30
+        decreases n
+        if n % 2 == 1:
+            value *= x
+        n = n // 2
+        if n > 0:
+            x *= x
+    return Result.Ok(value)
+
+
+def sign(value: int64) -> int64:
+    ensures -1 <= result and result <= 1
+    if value > 0:
+        return 1
+    if value < 0:
+        return -1
+    return 0
+
+
+public def evaluate(fn_id: Builtin, args: list[int64]) -> Result[int64, str]:
+    """Values are unboxed. Boolean values use zero and one."""
+    if len(args) != arity(fn_id):
+        return Result.Err("arity")
+    match fn_id:
+        case Builtin.Abs:
+            return Result.Ok(abs(args[0]))
+        case Builtin.Min:
+            return Result.Ok(min(args[0], args[1]))
+        case Builtin.Max:
+            return Result.Ok(max(args[0], args[1]))
+        case Builtin.Clamp:
+            return Result.Ok(min(max(args[0], args[1]), args[2]))
+        case Builtin.Sign:
+            return Result.Ok(sign(args[0]))
+        case Builtin.Gcd:
+            return Result.Ok(gcd(args[0], args[1]))
+        case Builtin.Pow:
+            return power(args[0], args[1])
+        case Builtin.Even:
+            return Result.Ok(1 if args[0] % 2 == 0 else 0)
+        case Builtin.Number:
+            return Result.Ok(args[0])

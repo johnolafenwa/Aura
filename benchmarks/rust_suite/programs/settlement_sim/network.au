@@ -1,0 +1,83 @@
+# A delivery can leave a road for its destination, but cannot pass
+# through a building on its way to another one.
+import base
+import land
+import structures
+
+
+public class Routes:
+    public distance: list[int64]
+    public parent: list[int64]
+
+    public def reaches(self, cell: int64) -> bool:
+        return self.distance[cell] >= 0
+
+    public def route(self, destination: int64) -> str:
+        if not self.reaches(destination):
+            return "blocked"
+        mut path = [destination]
+        mut at = destination
+        while at != land.CENTER:
+            at = self.parent[at]
+            path.append(at)
+        return base.reversed_path(path)
+
+    public def count(self, tiles: list[land.Tile], kinds: int64) -> list[int64]:
+        """Count operating levels, omitting abandoned and isolated sites."""
+        mut totals = base.filled(kinds, 0)
+        for i in range(len(tiles)):
+            tile = tiles[i]
+            if tile.usable() and self.reaches(i):
+                totals[tile.kind] += tile.level
+        return totals
+
+
+def explore(tiles: list[land.Tile], closed: int64) -> Routes:
+    mut distance = base.filled(len(tiles), -1)
+    mut parent = base.filled(len(tiles), -1)
+    distance[land.CENTER] = 0
+    mut queue = [land.CENTER]
+    mut first = 0
+    while first < len(queue):
+        cell = queue[first]
+        first += 1
+        for next in land.adjacent(cell):
+            if distance[next] >= 0:
+                continue
+            steps = distance[cell] + 1
+            distance[next] = steps
+            parent[next] = cell
+            if next != closed and tiles[next].road():
+                queue.append(next)
+    return Routes(distance=distance, parent=parent)
+
+
+public def connect(tiles: list[land.Tile]) -> Routes:
+    return explore(tiles, -1)
+
+
+public def services(tiles: list[land.Tile], kinds: int64) -> list[int64]:
+    roads = connect(tiles)
+    return roads.count(tiles, kinds)
+
+
+public def bridges(tiles: list[land.Tile]) -> str:
+    """Count the functioning sites lost to each possible road closure."""
+    existing = connect(tiles)
+    mut served: list[int64] = []
+    for i in range(len(tiles)):
+        tile = tiles[i]
+        if tile.usable() and existing.reaches(i) and not structures.infrastructure(tile.kind):
+            served.append(i)
+
+    mut links: list[str] = []
+    for i in range(len(tiles)):
+        if tiles[i].road() and existing.reaches(i):
+            without = explore(tiles, i)
+            mut lost = 0
+            for site in served:
+                if not without.reaches(site):
+                    lost += 1
+            if lost > 0:
+                links.append(f"{i}:{lost}")
+    return base.labels(links)

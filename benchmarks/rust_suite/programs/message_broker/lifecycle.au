@@ -1,0 +1,198 @@
+# Queue-specific mutable state lives here. Retained events do not share
+# the attempt number, visibility deadline, owner or effective priority.
+import syntax
+from events import Event
+from faults import Fault
+
+
+public enum State:
+    Ready
+    Waiting
+    Leased
+    Dead
+    Any
+
+
+public def state_named(name: str) -> Result[State, Fault]:
+    if name == "ready":
+        return Result.Ok(State.Ready)
+    if name == "waiting":
+        return Result.Ok(State.Waiting)
+    if name == "leased":
+        return Result.Ok(State.Leased)
+    if name == "dead":
+        return Result.Ok(State.Dead)
+    if name == "any":
+        return Result.Ok(State.Any)
+    return Result.Err(Fault.Syntax)
+
+
+public copy class Settings:
+    public capacity: int64
+    public attempts: int64
+    public backoff: int64
+
+    public def valid(self) -> bool:
+        if self.capacity < 1 or self.capacity > 4096:
+            return false
+        if self.attempts < 1 or self.attempts > 32:
+            return false
+        return 0 <= self.backoff <= 1000000000
+
+
+public class Entry:
+    public event: Event
+    public priority: int64
+    public available: int64
+    public attempts: int64
+    public dead: bool
+    public owner: str
+    public receipt: int64
+    public deadline: int64
+
+    public def leased(self) -> bool:
+        ensures result == (self.receipt != 0)
+        return self.receipt != 0
+
+    public def ready(self, now: int64) -> bool:
+        return not self.dead and not self.leased() and self.available <= now
+
+    public def visible(self, state: State, now: int64) -> bool:
+        match state:
+            case State.Ready:
+                return self.ready(now)
+            case State.Waiting:
+                return not self.dead and not self.leased() and self.available > now
+            case State.Leased:
+                return self.leased()
+            case State.Dead:
+                return self.dead
+            case State.Any:
+                return true
+
+    public def status(self, now: int64) -> str:
+        if self.dead:
+            return "dead"
+        if self.leased():
+            return "leased"
+        if self.available > now:
+            return "waiting"
+        return "ready"
+
+    public def worker(self) -> str:
+        if not self.leased():
+            return "-"
+        return self.owner.clone()
+
+    public def expired(self, now: int64) -> bool:
+        return self.event.expired(now)
+
+    public def timed_out(self, now: int64) -> bool:
+        return self.leased() and self.deadline <= now
+
+    public def lease(mut self, worker: str, receipt: int64, deadline: int64):
+        self.attempts += 1
+        self.receipt = receipt
+        self.owner = worker.clone()
+        self.deadline = deadline
+
+    def clear_lease(mut self):
+        self.owner = ""
+        self.receipt = 0
+        self.deadline = 0
+
+    public def bury(mut self):
+        self.clear_lease()
+        self.dead = true
+
+    public def fail(mut self, rules: Settings, now: int64) -> bool:
+        """Return whether this failure moves the message to the dead queue."""
+        if self.attempts >= rules.attempts:
+            self.bury()
+            return true
+        self.clear_lease()
+        self.available = now + rules.backoff * self.attempts
+        return false
+
+    public def retry(mut self, available: int64):
+        self.dead = false
+        self.available = available
+        self.attempts = 0
+
+    public def delivery(self) -> str:
+        view fields = self.event.attributes
+        token = f"{self.receipt}:{self.event.id}:{self.attempts}"
+        return f"{token}:{fields.topic}:{fields.key}:{fields.body}"
+
+    public def inspection(self, now: int64) -> str:
+        view fields = self.event.attributes
+        head = f"ITEM {self.event.id} {fields.topic} {fields.key} {self.priority} {fields.body}"
+        state = f"{self.status(now)} {self.attempts} {self.worker()}"
+        times = f"{self.receipt} {self.deadline} {self.event.expires}"
+        return f"{head} {state} {times}"
+
+    public def row(self, now: int64) -> str:
+        return f"{self.event.id}:{self.status(now)}:{self.priority}:{self.attempts}"
+
+    public def valid(self, now: int64, last_id: int64, last_receipt: int64) -> bool:
+        if not self.event.valid(now, last_id):
+            return false
+        if self.priority < 0 or self.priority > 9:
+            return false
+        if self.available < self.event.born or self.attempts < 0:
+            return false
+        if self.dead and self.attempts == 0:
+            return false
+        if self.receipt < 0 or self.receipt > last_receipt:
+            return false
+        if self.leased():
+            if self.dead or self.attempts == 0:
+                return false
+            if self.available > now or self.deadline <= now:
+                return false
+            return syntax.name(self.owner)
+        return self.deadline == 0 and self.owner == ""
+
+
+public def fresh(event: Event, priority: int64, available: int64) -> Entry:
+    return Entry(
+        event=event.duplicate(),
+        priority=priority,
+        available=available,
+        attempts=0,
+        dead=false,
+        owner="",
+        receipt=0,
+        deadline=0,
+    )
+
+
+public def arrived(event: Event) -> Entry:
+    return fresh(event, event.attributes.priority, event.available)
+
+
+public copy class Inventory:
+    public ready: int64
+    public waiting: int64
+    public leased: int64
+    public dead: int64
+
+    public def count(self) -> int64:
+        return self.ready + self.waiting + self.leased + self.dead
+
+    public def add(mut self, entry: Entry, now: int64):
+        if entry.dead:
+            self.dead += 1
+        elif entry.leased():
+            self.leased += 1
+        elif entry.available > now:
+            self.waiting += 1
+        else:
+            self.ready += 1
+
+    public def describe(self) -> str:
+        return f"{self.ready} {self.waiting} {self.leased} {self.dead}"
+
+
+public def inventory() -> Inventory:
+    return Inventory(ready=0, waiting=0, leased=0, dead=0)

@@ -1,0 +1,287 @@
+# History reports and selection use all parents for reachability.
+# Per-commit file counts refer to changes against the first parent.
+import alignment
+import ancestry
+import names
+import predicates
+from alignment import Delta
+from objects import Pool
+from objects import Tree
+from predicates import Comparison
+from predicates import Measure
+from predicates import Numeric
+from predicates import Predicate
+from predicates import Test
+from repository import Store
+
+
+def referenced(refs: dict[str, int64], target: int64) -> bool:
+    for name in refs.keys():
+        if refs[name] == target:
+            return true
+    return false
+
+
+def delta(store: Store, id: int64) -> Delta:
+    if id == 0:
+        return alignment.zero()
+    parent = store.parent(id)
+    return alignment.diff(
+        store.pool,
+        store.history[parent].tree,
+        store.history[id].tree,
+    )
+
+
+def parents(store: Store, id: int64) -> str:
+    first = store.parent(id)
+    if first < 0:
+        return "-"
+    second = store.history[id].second
+    if second < 0:
+        return f"{first}"
+    return f"{first},{second}"
+
+
+public def inspect(store: Store, id: int64) -> str:
+    message = store.history[id].message.clone()
+    refs = parents(store, id)
+    changes = delta(store, id)
+    summary = changes.render()
+    return f"{id} {message} parents={refs} {summary}"
+
+
+def compare(op: Comparison, left: int64, right: int64) -> bool:
+    return match op:
+        case Comparison.Equal: left == right
+        case Comparison.Less: left < right
+        case Comparison.Greater: left > right
+
+
+def contains(tree: Tree, pool: Pool, text: str) -> bool:
+    for path in tree.files.keys():
+        id = tree.find(path)
+        for line in pool.lines(id):
+            if text in line:
+                return true
+    return false
+
+
+class Context:
+    id: int64
+    loaded: bool
+    changes: Delta
+
+    def measure(mut self, store: Store, kind: Measure) -> int64:
+        if kind == Measure.Id:
+            return self.id
+        if not self.loaded:
+            self.changes = delta(store, self.id)
+            self.loaded = true
+        return match kind:
+            case Measure.Id: self.id
+            case Measure.Files: self.changes.files
+            case Measure.Added: self.changes.added
+            case Measure.Removed: self.changes.removed
+
+    def number(mut self, store: Store, condition: Numeric) -> bool:
+        value = self.measure(store, condition.field)
+        return compare(condition.relation, value, condition.value)
+
+    def test(mut self, store: Store, condition: Test) -> bool:
+        id = self.id
+        match condition:
+            case Test.All:
+                return true
+            case Test.Merge:
+                return store.history[id].second >= 0
+            case Test.Tip:
+                return referenced(store.branches, id)
+            case Test.Tagged:
+                return referenced(store.tags, id)
+            case Test.Message(text):
+                return text in store.history[id].message
+            case Test.Path(path):
+                first = store.parent(id)
+                before = store.history[first].blob(path)
+                return before != store.history[id].blob(path)
+            case Test.Contains(text):
+                return contains(store.history[id].tree, store.pool, text)
+            case Test.Compare(item):
+                return self.number(store, item)
+
+    def matches(mut self, store: Store, expr: Predicate) -> bool:
+        match expr:
+            case Predicate.Atom(test):
+                return self.test(store, test)
+            case Predicate.Not(inner):
+                return not self.matches(store, inner)
+            case Predicate.And(pair):
+                if not self.matches(store, pair.left):
+                    return false
+                return self.matches(store, pair.right)
+            case Predicate.Or(pair):
+                if self.matches(store, pair.left):
+                    return true
+                return self.matches(store, pair.right)
+
+
+public def query(store: Store, tip: int64, source: str) -> Result[str, str]:
+    predicate = try predicates.parse(source)
+    ids = ancestry.between(store.history, 0, tip)
+    mut hits: list[int64] = []
+    for id in ids:
+        mut context = Context(id=id, loaded=false, changes=alignment.zero())
+        if context.matches(store, predicate):
+            hits.append(id)
+    return Result.Ok(names.numbers(hits))
+
+
+def range_between(store: Store, good: int64, bad: int64) -> Result[list[int64], str]:
+    mut chain: list[int64] = []
+    mut current = bad
+    while current > good:
+        chain.append(current)
+        current = store.parent(current)
+    if current != good or chain.is_empty():
+        return Result.Err("range")
+    chain.append(good)
+    return Result.Ok(chain)
+
+
+def locate(store: Store, chain: list[int64], path: str, target: int64) -> int64:
+    requires len(chain) >= 2
+    # The chain runs backward. Its first member has the target blob,
+    # its last member does not. Preserve that division while bisecting.
+    mut bad = 0
+    mut good = chain.len() - 1
+    while good - bad > 1:
+        invariant 0 <= bad and bad < good and good < len(chain)
+        decreases good - bad
+        middle = bad + (good - bad) // 2
+        id = chain[middle]
+        if store.history[id].blob(path) == target:
+            bad = middle
+        else:
+            good = middle
+    return chain[bad]
+
+
+public def bisect(
+    store: Store,
+    good: int64,
+    bad: int64,
+    path: str,
+) -> Result[str, str]:
+    try names.checked_path(path)
+    target = store.history[bad].blob(path)
+    if target == store.history[good].blob(path):
+        return Result.Err("range")
+    chain = try range_between(store, good, bad)
+    if chain.len() < 2:
+        return Result.Err("range")
+    id = locate(store, chain, path, target)
+    return Result.Ok(f"{id}")
+
+
+class Destinations:
+    paths: list[str]
+    taken: int64
+
+    def add(mut self, path: str):
+        self.paths.append(path.clone())
+
+    def next(mut self) -> str:
+        if self.taken >= self.paths.len():
+            return ""
+        path = self.paths[self.taken].clone()
+        self.taken += 1
+        return path
+
+
+def destinations(left: Tree, right: Tree) -> dict[int64, Destinations]:
+    mut available: dict[int64, Destinations] = {}
+    for path in right.paths():
+        if not left.has(path):
+            blob = right.find(path)
+            if blob not in available:
+                available[blob] = Destinations(paths=[], taken=0)
+            available[blob].add(path)
+    return available
+
+
+public def renames(left: Tree, right: Tree) -> str:
+    mut available = destinations(left, right)
+    mut pairs: list[str] = []
+    for path in left.paths():
+        if not right.has(path):
+            blob = left.find(path)
+            if blob in available:
+                target = available[blob].next()
+                if target != "":
+                    pairs.append(f"{path}:{target}")
+    return names.joined(pairs)
+
+
+class Footprint:
+    files: int64
+    blobs: set[int64]
+    lines: int64
+    bytes: int64
+
+    def add(mut self, pool: Pool, id: int64):
+        text = pool.content(id)
+        self.files += 1
+        self.blobs.add(id)
+        self.lines += text.split("|").len()
+        self.bytes += text.to_bytes().len()
+
+    def report(self) -> str:
+        count = self.blobs.len()
+        return f"files={self.files} blobs={count} lines={self.lines} bytes={self.bytes}"
+
+
+public def size(tree: Tree, pool: Pool, prefix: str) -> str:
+    mut result_set = Footprint(files=0, blobs=set[int64](), lines=0, bytes=0)
+    for path in tree.files.keys():
+        if prefix == "*" or path.starts_with(prefix):
+            result_set.add(pool, tree.find(path))
+    return result_set.report()
+
+
+class Totals:
+    paths: set[str]
+    blobs: set[int64]
+    merges: int64
+    lines: int64
+
+    def record(mut self, pool: Pool, tree: Tree):
+        for path in tree.files.keys():
+            self.paths.add(path.clone())
+            blob = tree.find(path)
+            if blob not in self.blobs:
+                self.blobs.add(blob)
+                self.lines += pool.lines(blob).len()
+
+    def visit(mut self, store: Store, id: int64):
+        if store.history[id].second >= 0:
+            self.merges += 1
+        self.record(store.pool, store.history[id].tree)
+
+    def report(self, commits: int64) -> str:
+        paths = self.paths.len()
+        blobs = self.blobs.len()
+        return f"commits={commits} merges={self.merges} paths={paths} blobs={blobs} lines={self.lines}"
+
+
+public def stats(store: Store, tip: int64) -> str:
+    mut totals = Totals(
+        paths=set[str](),
+        blobs=set[int64](),
+        merges=0,
+        lines=0,
+    )
+    ids = ancestry.between(store.history, 0, tip)
+    for id in ids:
+        totals.visit(store, id)
+    return totals.report(ids.len())

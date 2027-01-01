@@ -1,0 +1,123 @@
+# Checkpoints, transactions and command execution for one campaign.
+import council
+import expeditions
+import reports
+import rulecheck
+import scenario
+import town
+from charter import Charter
+from orders import Control, Instruction
+
+
+public class Session:
+    world: town.Town
+    backup: town.Town | None
+    transaction: town.Town | None
+
+    def active(self) -> bool:
+        return self.transaction is not None
+
+    def restart(mut self, rules: Charter, seed: int64) -> Result[None, str]:
+        if self.active():
+            return Result.Err("transaction")
+        self.world = town.found(rules, seed)
+        self.backup = None
+        return Result.Ok(None)
+
+    def save(mut self) -> Result[None, str]:
+        if self.active():
+            return Result.Err("transaction")
+        self.backup = self.world.snapshot()
+        return Result.Ok(None)
+
+    def restore(mut self) -> Result[None, str]:
+        if self.active():
+            return Result.Err("transaction")
+        view saved = self.backup
+        if saved is None:
+            return Result.Err("empty")
+        self.world = saved.snapshot()
+        return Result.Ok(None)
+
+    def begin(mut self) -> Result[None, str]:
+        if self.active():
+            return Result.Err("transaction")
+        self.transaction = self.world.snapshot()
+        return Result.Ok(None)
+
+    def commit(mut self) -> Result[None, str]:
+        if not self.active():
+            return Result.Err("transaction")
+        self.transaction = None
+        return Result.Ok(None)
+
+    def rollback(mut self) -> Result[None, str]:
+        view before = self.transaction
+        if before is None:
+            return Result.Err("transaction")
+        self.world = before.snapshot()
+        self.transaction = None
+        return Result.Ok(None)
+
+    def control(mut self, rules: Charter, op: Control) -> Result[str, str]:
+        match op:
+            case Control.New(seed):
+                try self.restart(rules, seed)
+            case Control.Save:
+                try self.save()
+            case Control.Restore:
+                try self.restore()
+            case Control.Begin:
+                try self.begin()
+            case Control.Commit:
+                try self.commit()
+            case Control.Rollback:
+                try self.rollback()
+        return Result.Ok("ok")
+
+    def execute(mut self, rules: Charter, instruction: Instruction) -> Result[str, str]:
+        match instruction:
+            case Instruction.Session(op):
+                return self.control(rules, op)
+            case Instruction.Govern(op):
+                return council.administer(self.world, rules, op)
+            case Instruction.Build(op):
+                return council.construction_request(self.world, rules, op)
+            case Instruction.Trade(op):
+                return council.trade(self.world, rules, op)
+            case Instruction.Map(op):
+                return expeditions.map_request(self.world, rules, op)
+            case Instruction.Fight(op):
+                return Result.Ok(expeditions.expedition(self.world, rules, op))
+            case Instruction.Report(op):
+                return Result.Ok(reports.answer(self.world, rules, op))
+
+    def interpret(mut self, rules: Charter, words: list[str]) -> Result[str, str]:
+        instruction = try scenario.parse(self.world, rules, words, self.active())
+        return self.execute(rules, instruction)
+
+    public def run(mut self, rules: Charter, text: str):
+        match own rulecheck.validate(self.world, rules):
+            case Result.Err(message):
+                print(f"invalid scenario rules {message}")
+                return
+            case Result.Ok(_):
+                pass
+        for raw in text.split("\n"):
+            line = raw.trim()
+            if line == "" or line.starts_with("#"):
+                continue
+            words = line.split_whitespace()
+            match own self.interpret(rules, words):
+                case Result.Ok(response):
+                    print(response)
+                case Result.Err(reason):
+                    print(f"error {reason}")
+
+
+public def start(rules: Charter) -> Session:
+    return Session(
+        world=town.found(rules, town.SEED),
+        backup=None,
+        transaction=None,
+    )

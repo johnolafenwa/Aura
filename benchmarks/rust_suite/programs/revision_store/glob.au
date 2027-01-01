@@ -1,0 +1,178 @@
+# Compile selection patterns before scanning the index. Matching operates
+# on ASCII bytes within a segment and on whole segments across slashes.
+public class Interval:
+    public low: uint8
+    public high: uint8
+
+    public def contains(self, value: uint8) -> bool:
+        ensures result == (self.low <= value and value <= self.high)
+        return self.low <= value and value <= self.high
+
+
+public class CharacterClass:
+    public negated: bool
+    public intervals: list[Interval]
+
+    public def matches(self, byte: uint8) -> bool:
+        for interval in self.intervals:
+            if interval.contains(byte):
+                return not self.negated
+        return self.negated
+
+
+public enum Atom:
+    Literal(value: uint8)
+    Any
+    Star
+    Class(item: CharacterClass)
+
+
+public class Segment:
+    public recursive: bool
+    public atoms: list[Atom]
+
+
+public class Rule:
+    public include: bool
+    public segments: list[Segment]
+
+
+public class Rules:
+    public patterns: list[Rule]
+
+
+def endpoint(byte: uint8) -> bool:
+    if 48 <= byte and byte <= 57:
+        return true
+    if 65 <= byte and byte <= 90:
+        return true
+    if 97 <= byte and byte <= 122:
+        return true
+    return byte == 46 or byte == 95
+
+
+class Reader:
+    data: list[uint8]
+    position: int64
+
+    def ended(self) -> bool:
+        ensures result == (self.position >= len(self.data))
+        return self.position >= self.data.len()
+
+    def at(self, byte: uint8) -> bool:
+        if self.position < 0 or self.position >= self.data.len():
+            return false
+        return self.data[self.position] == byte
+
+    def accept(mut self, byte: uint8) -> bool:
+        if not self.at(byte):
+            return false
+        self.position += 1
+        return true
+
+    def take(mut self) -> Result[uint8, str]:
+        if self.position < 0 or self.position >= self.data.len():
+            return Result.Err("pattern")
+        value = self.data[self.position]
+        self.position += 1
+        return Result.Ok(value)
+
+    def endpoint(mut self) -> Result[uint8, str]:
+        value = try self.take()
+        if not endpoint(value):
+            return Result.Err("pattern")
+        return Result.Ok(value)
+
+    def interval(mut self) -> Result[Interval, str]:
+        low = try self.endpoint()
+        if not self.accept(45):
+            return Result.Ok(Interval(low=low, high=low))
+        high = try self.endpoint()
+        if high < low:
+            return Result.Err("pattern")
+        return Result.Ok(Interval(low=low, high=high))
+
+    def character_class(mut self) -> Result[CharacterClass, str]:
+        negated = self.accept(94)
+        mut intervals: list[Interval] = []
+        while not self.at(93):
+            if self.ended():
+                return Result.Err("pattern")
+            interval = try self.interval()
+            intervals.append(interval)
+        if intervals.is_empty():
+            return Result.Err("pattern")
+        self.position += 1
+        return Result.Ok(
+            CharacterClass(
+                negated=negated,
+                intervals=intervals,
+            )
+        )
+
+    def atom(mut self) -> Result[Atom, str]:
+        byte = try self.take()
+        match byte:
+            case 63:
+                return Result.Ok(Atom.Any)
+            case 42:
+                if self.at(42):
+                    return Result.Err("pattern")
+                return Result.Ok(Atom.Star)
+            case 91:
+                item = try self.character_class()
+                return Result.Ok(Atom.Class(item))
+            case _:
+                if not endpoint(byte) and byte != 45:
+                    return Result.Err("pattern")
+                return Result.Ok(Atom.Literal(byte))
+
+    def double_star(self) -> bool:
+        if self.position < 0 or self.position > self.data.len() - 2:
+            return false
+        if self.data[self.position] != 42:
+            return false
+        return self.data[self.position + 1] == 42
+
+    def boundary(self) -> bool:
+        return self.ended() or self.at(47) or self.at(44)
+
+    def segment(mut self) -> Result[Segment, str]:
+        if self.boundary():
+            return Result.Err("pattern")
+        if self.double_star():
+            self.position += 2
+            if not self.boundary():
+                return Result.Err("pattern")
+            return Result.Ok(Segment(recursive=true, atoms=[]))
+        mut atoms: list[Atom] = []
+        while not self.boundary():
+            next = try self.atom()
+            atoms.append(next)
+        return Result.Ok(Segment(recursive=false, atoms=atoms))
+
+    def rule(mut self) -> Result[Rule, str]:
+        exclude = self.accept(33)
+        mut segments: list[Segment] = []
+        first = try self.segment()
+        segments.append(first)
+        while self.accept(47):
+            following = try self.segment()
+            segments.append(following)
+        return Result.Ok(Rule(include=not exclude, segments=segments))
+
+    def compile(mut self) -> Result[Rules, str]:
+        mut patterns: list[Rule] = []
+        first = try self.rule()
+        patterns.append(first)
+        while self.accept(44):
+            next = try self.rule()
+            patterns.append(next)
+        if not self.ended():
+            return Result.Err("pattern")
+        return Result.Ok(Rules(patterns=patterns))
+
+
+public def compile(text: str) -> Result[Rules, str]:
+    mut reader = Reader(data=text.to_bytes(), position=0)
+    return reader.compile()

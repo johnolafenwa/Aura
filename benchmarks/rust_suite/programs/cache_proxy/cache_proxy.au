@@ -1,0 +1,147 @@
+# Fetch expired entries over a second loopback connection. Hits return positive prices.
+import io
+import net
+import sys
+import time
+
+
+def number(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return 0
+
+
+def request(i: int64, r: int64) -> str:
+    return f"GET {r % 48} {i}"
+
+
+copy class Price:
+    value: int64
+    expires: int64
+
+
+def origin(addresses: Queue[str]) -> Result[None, io.Error]:
+    with listener = try net.listen("127.0.0.1:0"):
+        _ = addresses.put(try listener.local_addr())
+        with stream = try listener.accept():
+            while true:
+                match own try stream.read_line():
+                    case str as line:
+                        parts = line.split(" ")
+                        item = number(parts[1])
+                        tick = number(parts[2])
+                        price = ((item + 3) * 7919 + tick * 31) % 1000003 + 1
+                        try stream.write_all(f"{price}\n")
+                    case None:
+                        return Result.Ok(None)
+
+
+def serve(addresses: Queue[str], upstream: str) -> Result[None, io.Error]:
+    mut cache: dict[int64, Price] = {}
+    with source = try net.connect(upstream):
+        with listener = try net.listen("127.0.0.1:0"):
+            _ = addresses.put(try listener.local_addr())
+            with stream = try listener.accept():
+                while true:
+                    match own try stream.read_line():
+                        case str as line:
+                            parts = line.split(" ")
+                            item = number(parts[1])
+                            tick = number(parts[2])
+                            if item in cache:
+                                entry = cache[item]
+                                if tick < entry.expires:
+                                    try stream.write_all(f"{entry.value}\n")
+                                    continue
+                            try source.write_all(line + "\n")
+                            match own try source.read_line():
+                                case str as text:
+                                    value = number(text)
+                                    cache[item] = Price(value=value, expires=tick + 96)
+                                    try stream.write_all(f"-{value}\n")
+                                case None:
+                                    return Result.Err(io.Error.UnexpectedEof)
+                        case None:
+                            return Result.Ok(None)
+
+
+def address(queue: Queue[str]) -> Result[str, io.Error]:
+    match own queue.get(timeout=5s):
+        case QueueReceive.Item(value):
+            return Result.Ok(value)
+        case _:
+            return Result.Err(io.Error.TimedOut)
+
+
+def print_latency(times: own list[int64]):
+    mut ordered = times
+    ordered.sort()
+    n = ordered.len()
+    if n > 0:
+        eprint(
+            f"latency_us p50={ordered[n // 2]} p99={ordered[n * 99 // 100]} max={ordered[n - 1]}"
+        )
+
+
+def run(count: int64) -> Result[str, io.Error]:
+    requires 1 <= count <= 100000000
+    mut rng = 97
+    mut total = 0
+    mut positive = 0
+    mut checksum = 0
+    mut times: list[int64] = []
+    with group = TaskGroup():
+        addresses = Queue[str](capacity=1)
+        backend = group.start(origin, addresses)
+        upstream = try address(addresses)
+        server = group.start(serve, addresses, upstream)
+        destination = try address(addresses)
+        with stream = try net.connect(destination):
+            for i in range(count):
+                rng = rng * 48271 % 2147483647
+                message = request(i, rng) + "\n"
+                started = time.monotonic()
+                try stream.write_all(message)
+                match own try stream.read_line():
+                    case str as reply:
+                        times.append(((time.monotonic() - started).to_ms() * 1000.0) as int64)
+                        value = number(reply)
+                        if value == 0:
+                            return Result.Err(io.Error.InvalidData)
+                        if value > 0:
+                            positive += 1
+                        total += abs(value)
+                        checksum = (checksum * 131 + value + 1000000007) % 1000000007
+                    case None:
+                        return Result.Err(io.Error.UnexpectedEof)
+        match own server.result():
+            case TaskResult.Ready(result):
+                try result
+            case _:
+                return Result.Err(io.Error.Other(message="server failed"))
+        match own backend.result():
+            case TaskResult.Ready(result):
+                try result
+            case _:
+                return Result.Err(io.Error.Other(message="origin failed"))
+    print_latency(times)
+    return Result.Ok(
+        f"cache_proxy requests={count} hits={positive} total={total} checksum={checksum}"
+    )
+
+
+def main() -> int32:
+    args = sys.args()
+    if args.len() != 1:
+        return 1
+    count = number(args[0])
+    if 1 <= count <= 100000000:
+        match run(count):
+            case Result.Ok(line):
+                print(line)
+                return 0
+            case Result.Err(error):
+                eprint(error)
+    return 1

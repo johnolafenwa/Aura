@@ -1,0 +1,162 @@
+# Parsed source trees. Operators are independent of their token spelling.
+from tokens import Kind
+
+
+public enum Type:
+    Integer
+    Boolean
+
+
+public enum Unary:
+    Negate
+    Positive
+    Invert
+
+
+public enum Binary:
+    Plus
+    Minus
+    Times
+    Divide
+    Remainder
+    Same
+    Different
+    Less
+    Greater
+    AtMost
+    AtLeast
+    Both
+    Either
+
+
+public enum Expression:
+    Number(value: int64)
+    Flag(value: bool)
+    Reference(name: str)
+    Prefix(op: Unary, operand: indirect Expression)
+    Infix(op: Binary, operands: indirect Pair)
+    Conditional(test: indirect Choice)
+    Invoke(site: indirect Call)
+
+
+public class Pair:
+    public left: Expression
+    public right: Expression
+
+
+public class Choice:
+    public condition: Expression
+    public yes: Expression
+    public no: Expression
+
+
+public class Call:
+    public name: str
+    public args: list[Expression]
+
+
+public class Parameter:
+    public name: str
+    public kind: Type
+
+
+public class Declaration:
+    public variable: Parameter
+    public writable: bool
+    public initial: Expression
+
+
+public enum Update:
+    Replace
+    Apply(op: Binary)
+
+
+public class Assignment:
+    public name: str
+    public change: Update
+    public operand: Expression
+
+
+public enum Statement:
+    Declare(item: Declaration)
+    Assign(item: Assignment)
+    Print(value: Expression)
+    Assert(condition: Expression)
+    Return(value: Expression)
+    When(branch: indirect Branch)
+    While(loop_body: indirect Loop)
+    Break
+    Continue
+    Group(body: indirect Block)
+
+
+public class Block:
+    public statements: list[Statement]
+
+
+public class Branch:
+    public condition: Expression
+    public yes: Block
+    public no: Block
+
+
+public class Loop:
+    public condition: Expression
+    public body: Block
+
+
+public class Function:
+    public name: str
+    public parameters: list[Parameter]
+    public output: Type
+    public body: Block
+
+
+public def binary(kind: Kind) -> Result[Binary, str]:
+    match kind:
+        case Kind.Add:
+            return Result.Ok(Binary.Plus)
+        case Kind.Sub:
+            return Result.Ok(Binary.Minus)
+        case Kind.Mul:
+            return Result.Ok(Binary.Times)
+        case Kind.Div:
+            return Result.Ok(Binary.Divide)
+        case Kind.Rem:
+            return Result.Ok(Binary.Remainder)
+        case Kind.Equal:
+            return Result.Ok(Binary.Same)
+        case Kind.NotEqual:
+            return Result.Ok(Binary.Different)
+        case Kind.Less:
+            return Result.Ok(Binary.Less)
+        case Kind.Greater:
+            return Result.Ok(Binary.Greater)
+        case Kind.LessEqual:
+            return Result.Ok(Binary.AtMost)
+        case Kind.GreaterEqual:
+            return Result.Ok(Binary.AtLeast)
+        case Kind.And:
+            return Result.Ok(Binary.Both)
+        case Kind.Or:
+            return Result.Ok(Binary.Either)
+        case _:
+            return Result.Err("syntax")
+
+
+public def update(kind: Kind) -> Result[Update, str]:
+    match kind:
+        case Kind.Assign:
+            return Result.Ok(Update.Replace)
+        case Kind.AddAssign:
+            return Result.Ok(Update.Apply(Binary.Plus))
+        case Kind.SubAssign:
+            return Result.Ok(Update.Apply(Binary.Minus))
+        case Kind.MulAssign:
+            return Result.Ok(Update.Apply(Binary.Times))
+        case Kind.DivAssign:
+            return Result.Ok(Update.Apply(Binary.Divide))
+        case Kind.RemAssign:
+            return Result.Ok(Update.Apply(Binary.Remainder))
+        case _:
+            return Result.Err("syntax")

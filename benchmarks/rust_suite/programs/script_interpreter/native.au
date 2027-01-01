@@ -1,0 +1,77 @@
+# Built-ins that do not invoke a callback. The evaluator handles
+# methods with user code so ordinary and callback calls share frames,
+# exception propagation, recursion depth and print output.
+import arrays
+import collections_api
+import json_reader
+import json_writer
+import math_api
+import objects
+import pattern_api
+import strings
+import values
+from heap import Heap
+from values import Exit, Value
+
+
+def print_line(storage: Heap, output: mut list[str], args: list[Value]) -> Value:
+    mut pieces: list[str] = []
+    for arg in args:
+        pieces.append(storage.text(arg))
+    output.append(" ".join(pieces))
+    return Value.Undefined
+
+
+def conversion(storage: Heap, name: str, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 1, 1)
+    if name == "Boolean":
+        return Result.Ok(Value.Flag(values.truth(args[0])))
+    if name == "String":
+        return Result.Ok(Value.Text(storage.text(args[0])))
+    number = try values.numeric(args[0])
+    return Result.Ok(Value.Number(number))
+
+
+def parse_integer(storage: Heap, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 1, 2)
+    source = storage.text(args[0])
+    radix = try values.numeric_argument(args, 1, 10)
+    number = try values.parse(source, radix)
+    return Result.Ok(Value.Number(number))
+
+
+def json(storage: mut Heap, name: str, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 1, 1)
+    if name == "JSON.stringify":
+        return json_writer.stringify(storage, args[0])
+    text = storage.text(args[0])
+    return json_reader.parse(storage, text)
+
+
+public def invoke(
+    storage: mut Heap,
+    output: mut list[str],
+    name: str,
+    args: list[Value],
+) -> Result[Value, Exit]:
+    if name == "print":
+        return Result.Ok(print_line(storage, output, args))
+    if name == "String" or name == "Number" or name == "Boolean":
+        return conversion(storage, name, args)
+    if name == "parseInt":
+        return parse_integer(storage, args)
+    if name == "String.fromCharCode":
+        return strings.characters(args)
+    if name == "RegExp":
+        return pattern_api.construct(storage, args)
+    if name == "Map" or name == "Set":
+        return collections_api.construct(storage, name == "Map", args)
+    if name.starts_with("Math."):
+        return math_api.invoke(name, args)
+    if name.starts_with("Array."):
+        return arrays.static_method(storage, name, args)
+    if name.starts_with("Object."):
+        return objects.method(storage, name, args)
+    if name == "JSON.parse" or name == "JSON.stringify":
+        return json(storage, name, args)
+    return Result.Err(Exit.Fault("type"))

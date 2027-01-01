@@ -1,0 +1,175 @@
+# Quote and book share the same validation and price calculation.
+# All the decisions made here are reflected in the reservation record.
+import faults
+import input
+from desk import Desk
+from faults import Fault
+from input import Form
+from records import Promo
+from records import Rental
+
+
+def add_promotion(store: mut Desk, form: Form) -> Result[str, Fault]:
+    code = form.word("code")
+    percent = try form.bounded("percent", 1, 90)
+    days = try form.bounded("days", 1, 365)
+    uses = try form.bounded("uses", 1, 1000000)
+    for promotion in store.promotions:
+        if promotion.code == code:
+            return Result.Err(faults.conflict("duplicate"))
+    store.promotions.append(
+        Promo(
+            code=code,
+            percent=percent,
+            until=store.day + days,
+            remaining=uses,
+            stopped=false,
+        )
+    )
+    return Result.Ok(f"promo={store.promotions.len()}")
+
+
+def stop(store: mut Desk, form: Form) -> Result[str, Fault]:
+    id = try form.row("promo", store.promotions.len())
+    if store.promotions[id - 1].stopped:
+        return Result.Err(faults.conflict("state"))
+    store.promotions[id - 1].stopped = true
+    return Result.Ok("ok")
+
+
+def available_promotions(store: Desk) -> str:
+    mut rows: list[str] = []
+    for i, promotion in enumerate(store.promotions):
+        if promotion.available(store.day):
+            rows.append(promotion.describe(i + 1))
+    return input.rows(rows)
+
+
+def discount(store: Desk, promo: int64) -> Result[int64, Fault]:
+    if promo == 0:
+        return Result.Ok(0)
+    if promo < 1 or promo > store.promotions.len():
+        return Result.Err(faults.missing("promo"))
+    view offer = store.promotions[promo - 1]
+    if not offer.available(store.day):
+        return Result.Err(faults.conflict("promo"))
+    return Result.Ok(offer.percent)
+
+
+class Offer:
+    user: int64
+    item: int64
+    depot: int64
+    quantity: int64
+    days: int64
+    promo: int64
+    rate: int64
+    unit_bond: int64
+    rent: int64
+    bond: int64
+
+    def total(self) -> int64:
+        return self.rent + self.bond
+
+    def summary(self) -> str:
+        return f"rent={self.rent} bond={self.bond} total={self.total()}"
+
+    def reserve(self) -> Rental:
+        return Rental(
+            user=self.user,
+            item=self.item,
+            depot=self.depot,
+            quantity=self.quantity,
+            state="held",
+            rent=self.rent,
+            bond=self.bond,
+            due=0,
+            revision=1,
+            rate=self.rate,
+            unit_bond=self.unit_bond,
+            days=self.days,
+            refund=0,
+            points=0,
+        )
+
+
+def price(gross: int64, percent: int64) -> int64:
+    """Apply the discount once to the whole term."""
+    requires 0 <= gross <= 30000000000
+    requires 0 <= percent <= 90
+    ensures 0 <= result <= gross
+    return gross - gross * percent // 100
+
+
+def make_offer(store: Desk, form: Form) -> Result[Offer, Fault]:
+    user = try form.owner(store.users.len())
+    item = try form.row("item", store.items.len())
+    depot = try form.row("depot", 3)
+    quantity = try form.quantity()
+    days = try form.days()
+    promo = form.number("promo")
+    view customer = store.users[user - 1]
+    view equipment = store.items[item - 1]
+    if not customer.enabled:
+        return Result.Err(faults.forbidden("disabled"))
+    if not equipment.active:
+        return Result.Err(faults.conflict("inactive"))
+    if store.quantity_on_account(user) + quantity > customer.limit:
+        return Result.Err(faults.conflict("limit"))
+    try store.require_stock(item, depot, quantity)
+    percent = try discount(store, promo)
+    gross = quantity * equipment.rate * days
+    # The form limits cover every product. Check stored rates as well
+    # before passing them across the pricing boundary.
+    if gross < 0 or gross > 30000000000 or percent < 0 or percent > 90:
+        return Result.Err(faults.invariant_error())
+    rent = price(gross, percent)
+    return Result.Ok(
+        Offer(
+            user=user,
+            item=item,
+            depot=depot,
+            quantity=quantity,
+            days=days,
+            promo=promo,
+            rate=equipment.rate,
+            unit_bond=equipment.bond,
+            rent=rent,
+            bond=quantity * equipment.bond,
+        )
+    )
+
+
+def book(store: mut Desk, form: Form) -> Result[str, Fault]:
+    offer = try make_offer(store, form)
+    total = offer.total()
+    try store.debit(offer.user, "book", total)
+    if offer.promo > 0:
+        store.promotions[offer.promo - 1].remaining -= 1
+    i = offer.item - 1
+    d = offer.depot - 1
+    store.items[i].depots[d].free -= offer.quantity
+    store.items[i].depots[d].held += offer.quantity
+    store.movement(offer.item, offer.depot, "hold", offer.quantity)
+    store.rentals.append(offer.reserve())
+    return Result.Ok(f"rental={store.rentals.len()} total={total}")
+
+
+public def handle(store: mut Desk, path: str, form: Form) -> Result[str, Fault]:
+    match path:
+        case "/promo/add":
+            return add_promotion(store, form)
+        case "/promo/stop":
+            return stop(store, form)
+        case "/promos":
+            return Result.Ok(available_promotions(store))
+        case "/promo":
+            id = try form.row("promo", store.promotions.len())
+            return Result.Ok(store.promotions[id - 1].staff_view(id))
+        case "/quote":
+            offer = try make_offer(store, form)
+            return Result.Ok(offer.summary())
+        case "/book":
+            return book(store, form)
+        case _:
+            return Result.Err(faults.missing("route"))

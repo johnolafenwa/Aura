@@ -1,0 +1,322 @@
+# Immutable primitives and handles into the current evaluation's heap.
+# Assignment copies a handle, so properties still alias their original
+# object. Closures keep the environment where the function was defined.
+import ascii
+
+
+public enum Value:
+    Undefined
+    Null
+    Flag(value: bool)
+    Number(value: int64)
+    Text(value: str)
+    Array(index: int64)
+    Object(index: int64)
+    Pattern(index: int64)
+    Collection(index: int64)
+    Function(index: int64)
+    Native(name: str)
+    Namespace(name: str)
+
+
+# Nonlocal exits are values too. They can travel unchanged through
+# expressions, loops and finally clauses until the appropriate handler.
+public enum Exit:
+    Fault(code: str)
+    Throw(value: Value)
+    Return(value: Value)
+    Break
+    Continue
+
+
+public def duplicate(value: Value) -> Value:
+    match value:
+        case Value.Undefined:
+            return Value.Undefined
+        case Value.Null:
+            return Value.Null
+        case Value.Flag(x):
+            return Value.Flag(x)
+        case Value.Number(x):
+            return Value.Number(x)
+        case Value.Text(text):
+            return Value.Text(text.clone())
+        case Value.Array(index):
+            return Value.Array(index)
+        case Value.Object(index):
+            return Value.Object(index)
+        case Value.Pattern(index):
+            return Value.Pattern(index)
+        case Value.Collection(index):
+            return Value.Collection(index)
+        case Value.Function(index):
+            return Value.Function(index)
+        case Value.Native(name):
+            return Value.Native(name.clone())
+        case Value.Namespace(name):
+            return Value.Namespace(name.clone())
+
+
+public def copied(entries: list[Value]) -> list[Value]:
+    mut result: list[Value] = []
+    for entry in entries:
+        result.append(duplicate(entry))
+    return result
+
+
+public def missing(value: Value) -> bool:
+    match value:
+        case Value.Undefined:
+            return true
+        case _:
+            return false
+
+
+public def nullish(value: Value) -> bool:
+    match value:
+        case Value.Null:
+            return true
+        case Value.Undefined:
+            return true
+        case _:
+            return false
+
+
+public def truth(value: Value) -> bool:
+    match value:
+        case Value.Flag(x):
+            return x
+        case Value.Number(x):
+            return x != 0
+        case Value.Text(text):
+            return len(text) != 0
+        case _:
+            return not nullish(value)
+
+
+public def text_value(value: Value) -> bool:
+    match value:
+        case Value.Text(_):
+            return true
+        case _:
+            return false
+
+
+public def array_value(value: Value) -> bool:
+    match value:
+        case Value.Array(_):
+            return true
+        case _:
+            return false
+
+
+public def callback(value: Value) -> Result[int64, Exit]:
+    match value:
+        case Value.Function(id):
+            return Result.Ok(id)
+        case _:
+            return Result.Err(Exit.Fault("type"))
+
+
+public def type_of(value: Value) -> str:
+    match value:
+        case Value.Undefined:
+            return "undefined"
+        case Value.Flag(_):
+            return "boolean"
+        case Value.Number(_):
+            return "number"
+        case Value.Text(_):
+            return "string"
+        case Value.Native(_):
+            return "function"
+        case Value.Function(_):
+            return "function"
+        case _:
+            return "object"
+
+
+def scalar(value: Value) -> bool:
+    match value:
+        case Value.Number(_):
+            return true
+        case Value.Flag(_):
+            return true
+        case Value.Text(_):
+            return true
+        case _:
+            return false
+
+
+public def parse(text: str, radix: int64) -> Result[int64, Exit]:
+    match own ascii.integer(text, radix):
+        case Result.Ok(number):
+            return Result.Ok(number)
+        case Result.Err(code):
+            return Result.Err(Exit.Fault(code))
+
+
+public def numeric(value: Value) -> Result[int64, Exit]:
+    match value:
+        case Value.Number(n):
+            return Result.Ok(n)
+        case Value.Flag(flag):
+            return Result.Ok(1 if flag else 0)
+        case Value.Null:
+            return Result.Ok(0)
+        case Value.Text(text):
+            if text.trim() == "":
+                return Result.Ok(0)
+            return parse(text, 10)
+        case _:
+            return Result.Err(Exit.Fault("type"))
+
+
+public def strict(left: Value, right: Value) -> bool:
+    match left:
+        case Value.Undefined:
+            return missing(right)
+        case Value.Null:
+            match right:
+                case Value.Null:
+                    return true
+                case _:
+                    return false
+        case Value.Flag(a):
+            match right:
+                case Value.Flag(b):
+                    return a == b
+                case _:
+                    return false
+        case Value.Number(a):
+            match right:
+                case Value.Number(b):
+                    return a == b
+                case _:
+                    return false
+        case Value.Text(a):
+            match right:
+                case Value.Text(b):
+                    return a == b
+                case _:
+                    return false
+        case Value.Array(a):
+            match right:
+                case Value.Array(b):
+                    return a == b
+                case _:
+                    return false
+        case Value.Object(a):
+            match right:
+                case Value.Object(b):
+                    return a == b
+                case _:
+                    return false
+        case Value.Pattern(a):
+            match right:
+                case Value.Pattern(b):
+                    return a == b
+                case _:
+                    return false
+        case Value.Collection(a):
+            match right:
+                case Value.Collection(b):
+                    return a == b
+                case _:
+                    return false
+        case Value.Function(a):
+            match right:
+                case Value.Function(b):
+                    return a == b
+                case _:
+                    return false
+        case Value.Native(a):
+            match right:
+                case Value.Native(b):
+                    return a == b
+                case _:
+                    return false
+        case Value.Namespace(a):
+            match right:
+                case Value.Namespace(b):
+                    return a == b
+                case _:
+                    return false
+
+
+public def loose(left: Value, right: Value) -> Result[bool, Exit]:
+    if nullish(left) and nullish(right):
+        return Result.Ok(true)
+    if scalar(left) and scalar(right) and type_of(left) != type_of(right):
+        a = try numeric(left)
+        b = try numeric(right)
+        return Result.Ok(a == b)
+    return Result.Ok(strict(left, right))
+
+
+public def arity(args: list[Value], low: int64, high: int64) -> Result[None, Exit]:
+    if len(args) < low or (high >= 0 and len(args) > high):
+        return Result.Err(Exit.Fault("arity"))
+    return Result.Ok(None)
+
+
+public def numeric_argument(
+    args: list[Value],
+    index: int64,
+    fallback: int64,
+) -> Result[int64, Exit]:
+    if index >= len(args):
+        return Result.Ok(fallback)
+    return numeric(args[index])
+
+
+public def clamped(position: int64, length: int64) -> int64:
+    """Map an absolute position into a string or array, including
+    the boundary immediately after its final element."""
+    ensures result >= 0
+    ensures length < 0 or result <= length
+    if length <= 0 or position <= 0:
+        return 0
+    if position > length:
+        return length
+    return position
+
+
+public def relative(position: int64, length: int64) -> int64:
+    """Resolve a negative position relative to the end for slice,
+    splice, fill and the forward array search routines."""
+    ensures result >= 0
+    ensures length < 0 or result <= length
+    if length <= 0:
+        return 0
+    if position < -length:
+        return 0
+    if position < 0:
+        return length + position
+    if position > length:
+        return length
+    return position
+
+
+public def optional_index(position: int64, length: int64) -> int64:
+    """At, with and backward searches can distinguish a miss from
+    the first element. Preserve that distinction with a sentinel."""
+    ensures result >= -1
+    ensures length <= 0 or result < length
+    if length <= 0 or position >= length:
+        return -1
+    if position < -length:
+        return -1
+    if position < 0:
+        return length + position
+    return position
+
+
+public def index_argument(
+    args: list[Value],
+    index: int64,
+    length: int64,
+    fallback: int64,
+) -> Result[int64, Exit]:
+    position = try numeric_argument(args, index, fallback)
+    return Result.Ok(relative(position, length))

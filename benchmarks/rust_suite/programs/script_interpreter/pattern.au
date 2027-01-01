@@ -1,0 +1,268 @@
+# Parse ASCII character classes once. Each atom carries a membership
+# table for matching without reinterpreting escapes or ranges.
+import ascii
+
+
+ALPHABET: int64 = 128
+DOT: int64 = 46
+BACKSLASH: int64 = 92
+OPEN: int64 = 91
+CLOSE: int64 = 93
+CARET: int64 = 94
+DOLLAR: int64 = 36
+DASH: int64 = 45
+QUESTION: int64 = 63
+PLUS: int64 = 43
+STAR: int64 = 42
+
+
+public enum Repetition:
+    Once
+    Optional
+    Many
+    Nonempty
+
+
+public class Atom:
+    public accepts: list[bool]
+    public repetition: Repetition
+
+    public def matches(self, code: int64) -> bool:
+        return 0 <= code < len(self.accepts) and self.accepts[code]
+
+
+public class Pattern:
+    public source: str
+    public flags: str
+    public beginning: bool
+    public ending: bool
+    public atoms: list[Atom]
+
+    public def display(self) -> str:
+        return f"/{self.source}/{self.flags}"
+
+
+# A class may include escaped sets such as \d. Range endpoints, unlike
+# standalone class members, must each denote one literal character.
+enum Term:
+    Literal(code: int64)
+    Group(code: int64)
+
+
+def uppercase(code: int64) -> bool:
+    return 65 <= code <= 90
+
+
+def other_case(code: int64) -> int64:
+    if uppercase(code):
+        return code + 32
+    if 97 <= code <= 122:
+        return code - 32
+    return code
+
+
+def category(code: int64) -> bool:
+    return (
+        code == 100 or code == 68 or code == 119 or code == 87 or code == 115 or code == 83
+    )
+
+
+def word(code: int64) -> bool:
+    return ascii.letter(code) or ascii.digit(code) or code == 95
+
+
+def in_group(group: int64, code: int64) -> bool:
+    # The three classes are invariant under ASCII case folding.
+    mut positive = false
+    if group == 100 or group == 68:
+        positive = ascii.digit(code)
+    elif group == 119 or group == 87:
+        positive = word(code)
+    else:
+        positive = ascii.space(code)
+    if uppercase(group):
+        return not positive
+    return positive
+
+
+def unescaped_operator(code: int64) -> bool:
+    if code == PLUS or code == QUESTION or code == STAR:
+        return true
+    if code == CLOSE or code == CARET or code == DOLLAR:
+        return true
+    # Parentheses, braces and alternation have no literal meaning
+    # outside a class unless they are escaped.
+    return code == 40 or code == 41 or code == 123 or code == 125 or code == 124
+
+
+def literal(term: Term) -> Result[int64, str]:
+    match term:
+        case Term.Literal(code):
+            return Result.Ok(code)
+        case Term.Group(_):
+            return Result.Err("pattern")
+
+
+def blank() -> list[bool]:
+    return [false for _ in range(ALPHABET)]
+
+
+def wildcard() -> list[bool]:
+    mut table: list[bool] = []
+    for code in range(ALPHABET):
+        table.append(code != 10 and code != 13)
+    return table
+
+
+def include(table: mut list[bool], code: int64, insensitive: bool):
+    table[code] = true
+    if insensitive:
+        table[other_case(code)] = true
+
+
+def include_term(table: mut list[bool], term: Term, insensitive: bool):
+    match term:
+        case Term.Literal(code):
+            include(table, code, insensitive)
+        case Term.Group(group):
+            for code in range(ALPHABET):
+                if in_group(group, code):
+                    table[code] = true
+
+
+def include_range(
+    table: mut list[bool],
+    first: Term,
+    last: Term,
+    insensitive: bool,
+) -> Result[None, str]:
+    start = try literal(first)
+    end = try literal(last)
+    if start > end:
+        return Result.Err("pattern")
+    for code in range(start, end + 1):
+        include(table, code, insensitive)
+    return Result.Ok(None)
+
+
+def negate(table: mut list[bool]):
+    for index in range(len(table)):
+        previous = table[index]
+        table[index] = not previous
+
+
+class Reader:
+    text: str
+    offset: int64
+    insensitive: bool
+
+    def peek(self) -> int64:
+        if self.offset >= len(self.text):
+            return -1
+        return ord(self.text[self.offset])
+
+    def accept(mut self, code: int64) -> bool:
+        if self.peek() == code:
+            self.offset += 1
+            return true
+        return false
+
+    def escaped(mut self) -> Result[Term, str]:
+        code = self.peek()
+        if code < 0 or code >= ALPHABET:
+            return Result.Err("pattern")
+        self.offset += 1
+        if category(code):
+            return Result.Ok(Term.Group(code))
+        if code == 110:
+            return Result.Ok(Term.Literal(10))
+        if code == 116:
+            return Result.Ok(Term.Literal(9))
+        if code == 114:
+            return Result.Ok(Term.Literal(13))
+        if ascii.letter(code) or ascii.digit(code):
+            return Result.Err("pattern")
+        return Result.Ok(Term.Literal(code))
+
+    def term(mut self, inside: bool) -> Result[Term, str]:
+        if self.accept(BACKSLASH):
+            return self.escaped()
+        code = self.peek()
+        if code < 0 or code >= ALPHABET:
+            return Result.Err("pattern")
+        if inside:
+            if code == DASH or code == CLOSE:
+                return Result.Err("pattern")
+        elif unescaped_operator(code):
+            return Result.Err("pattern")
+        self.offset += 1
+        return Result.Ok(Term.Literal(code))
+
+    def character_class(mut self) -> Result[list[bool], str]:
+        complement = self.accept(CARET)
+        if self.peek() == CLOSE:
+            return Result.Err("pattern")
+        mut table = blank()
+        while not self.accept(CLOSE):
+            first = try self.term(true)
+            if self.accept(DASH):
+                last = try self.term(true)
+                try include_range(table, first, last, self.insensitive)
+            else:
+                include_term(table, first, self.insensitive)
+        if complement:
+            negate(table)
+        return Result.Ok(table)
+
+    def characters(mut self) -> Result[list[bool], str]:
+        if self.accept(OPEN):
+            return self.character_class()
+        if self.accept(DOT):
+            return Result.Ok(wildcard())
+        item = try self.term(false)
+        mut table = blank()
+        include_term(table, item, self.insensitive)
+        return Result.Ok(table)
+
+    def repetition(mut self) -> Repetition:
+        if self.accept(QUESTION):
+            return Repetition.Optional
+        if self.accept(STAR):
+            return Repetition.Many
+        if self.accept(PLUS):
+            return Repetition.Nonempty
+        return Repetition.Once
+
+    def read(mut self) -> Result[Pattern, str]:
+        beginning = self.accept(CARET)
+        mut ending = false
+        mut atoms: list[Atom] = []
+        while self.offset < len(self.text):
+            if self.accept(DOLLAR):
+                if self.offset < len(self.text):
+                    return Result.Err("pattern")
+                ending = true
+                break
+            accepts = try self.characters()
+            repeat = self.repetition()
+            atoms.append(Atom(accepts=accepts, repetition=repeat))
+        return Result.Ok(
+            Pattern(
+                source=self.text.clone(),
+                flags="i" if self.insensitive else "",
+                beginning=beginning,
+                ending=ending,
+                atoms=atoms,
+            )
+        )
+
+
+public def compile(source: str, flags: str) -> Result[Pattern, str]:
+    if flags != "" and flags != "i":
+        return Result.Err("pattern")
+    mut reader = Reader(
+        text=source.clone(),
+        offset=0,
+        insensitive=flags == "i",
+    )
+    return reader.read()

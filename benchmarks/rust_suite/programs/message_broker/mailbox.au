@@ -1,0 +1,284 @@
+# One subscription queue. The queue owns all entry mutations, including
+# the accounting paired with erasing an entry or ending a lease.
+import bindings
+import faults
+import lifecycle
+import ranking
+from bindings import Bindings
+from counters import Counters
+from counters import Fanout
+from events import Event
+from faults import Fault
+from lifecycle import Entry
+from lifecycle import Inventory
+from lifecycle import Settings
+from lifecycle import State
+from ranking import LeaseInfo
+
+
+public class Mailbox:
+    public name: str
+    public rules: Settings
+    public paused: bool
+    public routes: Bindings
+    public entries: list[Entry]
+
+    public def uses(self, selector: str) -> bool:
+        # Aura 0.19 raises AU4001 when remove_filter calls routes.uses
+        # through the dictionary subscript inside its scan.
+        return self.routes.uses(selector)
+
+    # UNBIND and BINDINGS encounter the same move through a subscript.
+    public def unbind(mut self, pattern: str, selector: str) -> Result[str, Fault]:
+        return self.routes.remove(pattern, selector)
+
+    public def describe_routes(self) -> str:
+        return self.routes.description()
+
+    public def full(self) -> bool:
+        return self.entries.len() >= self.rules.capacity
+
+    public def configure(mut self, rules: Settings) -> Result[str, Fault]:
+        if rules.capacity < self.entries.len():
+            return Result.Err(Fault.Full)
+        self.rules = rules
+        return faults.ok()
+
+    public def inventory(self, now: int64) -> Inventory:
+        mut counts = lifecycle.inventory()
+        for item in self.entries:
+            counts.add(item, now)
+        return counts
+
+    public def info(self, now: int64) -> str:
+        counts = self.inventory(now)
+        mode = "paused" if self.paused else "running"
+        policy = f"{self.rules.capacity} {self.rules.attempts} {self.rules.backoff}"
+        return f"INFO {self.name} {mode} {policy} {counts.describe()}"
+
+    public def find(self, id: int64) -> int64:
+        """The event ID identifies one entry, even across redeliveries."""
+        for i in range(self.entries.len()):
+            if self.entries[i].event.id == id:
+                return i
+        return -1
+
+    public def inspect(self, id: int64, now: int64) -> Result[str, Fault]:
+        index = self.find(id)
+        if index < 0:
+            return Result.Err(Fault.Missing)
+        return Result.Ok(self.entries[index].inspection(now))
+
+    public def offer(mut self, event: Event, replay: bool, report: mut Fanout):
+        """No ID can repeat on the publication path. REPLAY may offer a
+        retained event that is already in flight or in the dead queue."""
+        if replay and self.find(event.id) >= 0:
+            report.present += 1
+            return
+        if self.full():
+            report.skipped += 1
+            return
+        self.entries.append(lifecycle.arrived(event))
+        report.sent += 1
+
+    public def fetch(
+        mut self,
+        worker: str,
+        count: int64,
+        lease: int64,
+        now: int64,
+        stats: mut Counters,
+    ) -> str:
+        if self.paused or self.entries.is_empty():
+            return "DATA -"
+        positions = ranking.ordered(self.entries, now)
+        mut items: list[str] = []
+        deadline = now + lease
+        for i in range(min(count, positions.len())):
+            index = positions[i].index
+            receipt = stats.next_receipt()
+            self.entries[index].lease(worker, receipt, deadline)
+            items.append(self.entries[index].delivery())
+        return "DATA " + faults.listed(items)
+
+    def locate(self, worker: str, receipt: int64) -> Result[int64, Fault]:
+        """Check lease ownership before any settlement mutates the queue."""
+        if receipt == 0:
+            return Result.Err(Fault.Receipt)
+        for i in range(self.entries.len()):
+            if self.entries[i].receipt == receipt:
+                if self.entries[i].owner != worker:
+                    return Result.Err(Fault.Owner)
+                return Result.Ok(i)
+        return Result.Err(Fault.Receipt)
+
+    public def acknowledge(
+        mut self,
+        worker: str,
+        receipt: int64,
+        stats: mut Counters,
+    ) -> Result[str, Fault]:
+        index = try self.locate(worker, receipt)
+        _ = self.entries.pop(index)
+        stats.acknowledged(1)
+        return faults.ok()
+
+    public def acknowledge_through(
+        mut self,
+        worker: str,
+        cutoff: int64,
+        stats: mut Counters,
+    ) -> str:
+        mut acknowledged = 0
+        mut index = self.entries.len()
+        while index > 0:
+            index -= 1
+            if self.entries[index].owner == worker and self.entries[index].receipt <= cutoff:
+                _ = self.entries.pop(index)
+                acknowledged += 1
+        stats.acknowledged(acknowledged)
+        return f"ACKED {acknowledged}"
+
+    public def reject(
+        mut self,
+        worker: str,
+        receipt: int64,
+        permanent: bool,
+        now: int64,
+        stats: mut Counters,
+    ) -> Result[str, Fault]:
+        index = try self.locate(worker, receipt)
+        if permanent:
+            self.entries[index].bury()
+            stats.ended(true, false)
+        else:
+            buried = self.entries[index].fail(self.rules, now)
+            stats.ended(buried, false)
+        return faults.ok()
+
+    public def extend(
+        mut self,
+        worker: str,
+        receipt: int64,
+        delta: int64,
+    ) -> Result[str, Fault]:
+        index = try self.locate(worker, receipt)
+        self.entries[index].deadline += delta
+        return faults.ok()
+
+    public def release(mut self, worker: str, now: int64, stats: mut Counters) -> int64:
+        mut count = 0
+        for i in range(self.entries.len()):
+            if self.entries[i].owner == worker:
+                buried = self.entries[i].fail(self.rules, now)
+                stats.ended(buried, false)
+                count += 1
+        return count
+
+    public def collect_leases(self, worker: str, found: mut list[LeaseInfo]):
+        for entry in self.entries:
+            if entry.owner == worker:
+                found.append(
+                    LeaseInfo(
+                        queue=self.name.clone(),
+                        id=entry.event.id,
+                        receipt=entry.receipt,
+                        deadline=entry.deadline,
+                    )
+                )
+
+    public def expire(mut self, now: int64, stats: mut Counters):
+        """Remove expired copies before considering timed-out leases."""
+        mut index = self.entries.len()
+        while index > 0:
+            index -= 1
+            if self.entries[index].expired(now):
+                stats.lost(self.entries[index].leased(), self.entries[index].dead)
+                _ = self.entries.pop(index)
+
+    public def timeouts(mut self, now: int64, stats: mut Counters):
+        for index in range(self.entries.len()):
+            if self.entries[index].timed_out(now):
+                buried = self.entries[index].fail(self.rules, now)
+                stats.ended(buried, true)
+
+    public def retry(
+        mut self,
+        id: int64,
+        available: int64,
+        stats: mut Counters,
+    ) -> Result[str, Fault]:
+        index = self.find(id)
+        if index < 0:
+            return Result.Err(Fault.Missing)
+        if not self.entries[index].dead:
+            return Result.Err(Fault.State)
+        self.entries[index].retry(available)
+        stats.revived += 1
+        return faults.ok()
+
+    public def editable(self, id: int64) -> Result[int64, Fault]:
+        index = self.find(id)
+        if index < 0:
+            return Result.Err(Fault.Missing)
+        if self.entries[index].leased():
+            return Result.Err(Fault.Busy)
+        return Result.Ok(index)
+
+    public def prioritize(mut self, id: int64, priority: int64) -> Result[str, Fault]:
+        index = try self.editable(id)
+        self.entries[index].priority = priority
+        return faults.ok()
+
+    public def cancel(mut self, id: int64, stats: mut Counters) -> Result[str, Fault]:
+        index = try self.editable(id)
+        stats.discard(self.entries[index].dead, false)
+        _ = self.entries.pop(index)
+        return faults.ok()
+
+    public def purge(mut self, state: State, now: int64, stats: mut Counters) -> Result[str, Fault]:
+        match state:
+            case State.Leased:
+                return Result.Err(Fault.Busy)
+            case _:
+                pass
+        mut count = 0
+        mut index = self.entries.len()
+        while index > 0:
+            index -= 1
+            if self.entries[index].leased():
+                continue
+            if self.entries[index].visible(state, now):
+                stats.discard(self.entries[index].dead, false)
+                _ = self.entries.pop(index)
+                count += 1
+        return Result.Ok(f"PURGED {count}")
+
+    public def transfer_copy(self, id: int64, now: int64) -> Result[Entry, Fault]:
+        index = try self.editable(id)
+        view entry = self.entries[index]
+        return Result.Ok(lifecycle.fresh(entry.event, entry.priority, now))
+
+    public def receive(mut self, item: own Entry, stats: mut Counters) -> Result[None, Fault]:
+        if self.find(item.event.id) >= 0:
+            return Result.Err(Fault.Exists)
+        if self.full():
+            return Result.Err(Fault.Full)
+        self.entries.append(item)
+        stats.routed(1, 0)
+        return Result.Ok(None)
+
+    public def transferred(mut self, id: int64, stats: mut Counters):
+        index = self.find(id)
+        stats.discard(self.entries[index].dead, true)
+        _ = self.entries.pop(index)
+
+
+public def open_queue(name: str, rules: Settings) -> Mailbox:
+    return Mailbox(
+        name=name.clone(),
+        rules=rules,
+        paused=false,
+        routes=bindings.empty(),
+        entries=[],
+    )

@@ -1,0 +1,255 @@
+# Calculate covered area from the union of the painted rectangles. Split
+# the plane at vertical events. Between consecutive events the horizontal
+# union is constant. This handles a text rectangle entirely within a cell,
+# overlapping spans and partial tiles along both page edges.
+import geometry
+import display
+
+
+copy class Edge:
+    y: int64
+    start: int64
+    stop: int64
+    change: int64
+
+
+def compare(left: Edge, right: Edge) -> int64:
+    ensures -1 <= result and result <= 1
+    if left.y < right.y:
+        return -1
+    if left.y > right.y:
+        return 1
+    return 0
+
+
+class Sweep:
+    events: list[Edge]
+
+    def include(mut self, rect: geometry.Rect):
+        opening = Edge(
+            y=rect.y,
+            start=rect.x,
+            stop=rect.right(),
+            change=1,
+        )
+        closing = Edge(
+            y=rect.bottom(),
+            start=rect.x,
+            stop=rect.right(),
+            change=-1,
+        )
+        self.events.append(opening)
+        self.events.append(closing)
+
+    def paint(self, target: mut Grid, active: list[int64], first: int64, stop: int64):
+        # Active counts are encoded as differences at each x coordinate.
+        # Recover maximal contiguous nonzero spans in one scan.
+        mut depth = 0
+        mut left = 0
+        for x in range(active.len()):
+            before = depth
+            depth += active[x]
+            if depth > 0 and before == 0:
+                left = x
+            elif depth == 0 and before > 0:
+                band = geometry.edges(left, first, x, stop)
+                target.add(band)
+
+    def apply(mut self, target: mut Grid):
+        self.events.sort(compare=compare)
+        mut active: list[int64] = []
+        for _i in range(target.width + 1):
+            active.append(0)
+        mut previous = 0
+        for event in self.events:
+            if event.y > previous:
+                self.paint(target, active, previous, event.y)
+                previous = event.y
+            active[event.start] += event.change
+            active[event.stop] -= event.change
+
+
+def sweep() -> Sweep:
+    return Sweep(events=[])
+
+
+def ceil_div(size: int64, step: int64) -> int64:
+    return (size + step - 1) // step
+
+
+def tone(covered: int64, area: int64) -> str:
+    if covered == 0:
+        return "."
+    if covered == area:
+        return "#"
+    if covered * 2 >= area:
+        return "+"
+    return "-"
+
+
+class Grid:
+    width: int64
+    height: int64
+    step: int64
+    rows: int64
+    columns: int64
+    values: list[int64]
+    total: int64
+
+    def tile(self, row: int64, column: int64) -> geometry.Rect:
+        x = column * self.step
+        y = row * self.step
+        right = min(self.width, x + self.step)
+        bottom = min(self.height, y + self.step)
+        return geometry.edges(x, y, right, bottom)
+
+    def index(self, row: int64, column: int64) -> int64:
+        return row * self.columns + column
+
+    def add(mut self, rect: geometry.Rect):
+        start_row = rect.y // self.step
+        stop_row = ceil_div(rect.bottom(), self.step)
+        start_col = rect.x // self.step
+        stop_col = ceil_div(rect.right(), self.step)
+        for row in range(start_row, stop_row):
+            for column in range(start_col, stop_col):
+                index = self.index(row, column)
+                bounds = self.tile(row, column)
+                part = rect.clip(bounds)
+                self.values[index] += part.area()
+        self.total += rect.area()
+
+    def row(self, number: int64) -> str:
+        mut symbols: list[str] = []
+        for column in range(self.columns):
+            index = self.index(number, column)
+            occupied = self.values[index]
+            rect = self.tile(number, column)
+            symbols.append(tone(occupied, rect.area()))
+        return "".join(symbols)
+
+    def valid(self) -> bool:
+        if self.values.len() != self.rows * self.columns:
+            return false
+        mut area = 0
+        for i in range(self.rows):
+            for j in range(self.columns):
+                index = self.index(i, j)
+                value = self.values[index]
+                if value < 0 or value > self.tile(i, j).area():
+                    return false
+                area += value
+        return area == self.total
+
+    def show(self):
+        for i in range(self.rows):
+            print(self.row(i))
+
+
+def grid(paper: geometry.Paper, step: int64) -> Grid:
+    rows = ceil_div(paper.height, step)
+    columns = ceil_div(paper.width, step)
+    mut values: list[int64] = []
+    for _i in range(rows * columns):
+        values.append(0)
+    return Grid(
+        width=paper.width,
+        height=paper.height,
+        step=step,
+        rows=rows,
+        columns=columns,
+        values=values,
+        total=0,
+    )
+
+
+def painted(book: display.Book, page: display.Page) -> Sweep:
+    mut result = sweep()
+    for i in range(page.boxes.first, page.boxes.stop):
+        result.include(book.boxes[i].rect)
+    for i in range(page.words.first, page.words.stop):
+        result.include(book.words[i].rect)
+    return result
+
+
+public def coverage(
+    book: display.Book,
+    page: display.Page,
+    step: int64,
+) -> Result[None, str]:
+    if step < 1 or step > 2000:
+        return Result.Err("range")
+    mut events = painted(book, page)
+    mut image = grid(book.paper, step)
+    events.apply(image)
+    if not image.valid():
+        return Result.Err("geometry")
+    image.show()
+    return Result.Ok(None)
+
+
+class Column:
+    number: int64
+    lines: int64
+    words: int64
+    boxes: int64
+    bottom: int64
+    events: Sweep
+
+    def add_line(mut self, line: display.Line):
+        self.lines += 1
+        self.words += line.words.size()
+        self.bottom = max(self.bottom, line.rect.bottom())
+
+    def add_box(mut self, box: display.Box):
+        self.events.include(box.rect)
+        self.boxes += 1
+        self.bottom = max(self.bottom, box.rect.bottom())
+
+    def add_words(mut self, book: display.Book, line: display.Line):
+        for i in range(line.words.first, line.words.stop):
+            self.events.include(book.words[i].rect)
+
+    def measure(mut self, paper: geometry.Paper) -> int64:
+        # One tile spanning the entire page contains only this column's
+        # marks. Empty columns have an empty union.
+        size = max(paper.width, paper.height)
+        mut tile = grid(paper, size)
+        self.events.apply(tile)
+        return tile.total
+
+    def describe(mut self, paper: geometry.Paper) -> str:
+        area = self.measure(paper)
+        counts = f"lines={self.lines} words={self.words} boxes={self.boxes}"
+        return f"{self.number} {counts} bottom={self.bottom} area={area}"
+
+
+def inspect_column(
+    book: display.Book,
+    page: display.Page,
+    number: int64,
+) -> Column:
+    mut column = Column(
+        number=number,
+        lines=0,
+        words=0,
+        boxes=0,
+        bottom=book.paper.margin,
+        events=sweep(),
+    )
+    for index in range(page.lines.first, page.lines.stop):
+        line = book.lines[index]
+        if line.location.column == number:
+            column.add_line(line)
+            column.add_words(book, line)
+    for index in range(page.boxes.first, page.boxes.stop):
+        box = book.boxes[index]
+        if box.location.column == number:
+            column.add_box(box)
+    return column
+
+
+public def inspect(book: display.Book, page: display.Page):
+    for i in range(book.paper.columns):
+        mut column = inspect_column(book, page, i + 1)
+        print(column.describe(book.paper))

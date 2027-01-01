@@ -1,0 +1,154 @@
+# Structural checks on the completed syntax arenas. Reject invalid
+# targets and duplicate declarations in parameter lists before any code
+# can run, including mistakes in branches the script never executes.
+import syntax
+from syntax import Clause, Expr, Program, Property, Statement
+
+
+def previous(index: int64, parent: int64) -> bool:
+    ensures result == (index >= 0 and index < parent)
+    return index >= 0 and index < parent
+
+
+def optional(index: int64, parent: int64) -> bool:
+    return index == -1 or previous(index, parent)
+
+
+def children(indices: list[int64], parent: int64) -> bool:
+    for child in indices:
+        if not previous(child, parent):
+            return false
+    return true
+
+
+def parameters(names: list[str]) -> bool:
+    for index in range(len(names)):
+        for earlier in range(index):
+            if names[index] == names[earlier]:
+                return false
+    return true
+
+
+def properties(entries: list[Property], parent: int64) -> bool:
+    for entry in entries:
+        if not previous(entry.value, parent):
+            return false
+        if not optional(entry.key, parent):
+            return false
+    return true
+
+
+def target(tree: Program, id: int64, parent: int64) -> bool:
+    if not previous(id, parent):
+        return false
+    return syntax.assignable(tree.expressions[id])
+
+
+def expression(tree: Program, id: int64) -> bool:
+    # Expression children precede their parent. A function body is
+    # different: its children refer into the statement arena.
+    match tree.expressions[id]:
+        case Expr.Function(names, body):
+            return parameters(names) and children(body, len(tree.statements))
+        case Expr.Array(items):
+            return children(items, id)
+        case Expr.Object(entries):
+            return properties(entries, id)
+        case Expr.Spread(source):
+            return previous(source, id)
+        case Expr.Optional(object, key):
+            return previous(object, id) and previous(key, id)
+        case Expr.Member(object, key):
+            return previous(object, id) and previous(key, id)
+        case Expr.Call(callee, arguments):
+            return previous(callee, id) and children(arguments, id)
+        case Expr.Unary(_, argument):
+            return previous(argument, id)
+        case Expr.Binary(_, left, right):
+            return previous(left, id) and previous(right, id)
+        case Expr.Conditional(test, yes, no):
+            return previous(test, id) and previous(yes, id) and previous(no, id)
+        case Expr.Assign(_, place, value):
+            return target(tree, place, id) and previous(value, id)
+        case Expr.Update(place, _, _):
+            return target(tree, place, id)
+        case _:
+            return true
+
+
+def cases(clauses: list[Clause], id: int64, expressions: int64) -> bool:
+    mut seen_default = false
+    for clause in clauses:
+        if clause.test == -1:
+            if seen_default:
+                return false
+            seen_default = true
+        elif not previous(clause.test, expressions):
+            return false
+        if not children(clause.body, id):
+            return false
+    return true
+
+
+def protected(
+    id: int64,
+    body: int64,
+    name: str,
+    handler: int64,
+    cleanup: int64,
+) -> bool:
+    if not previous(body, id):
+        return false
+    if handler < 0 and cleanup < 0:
+        return false
+    if (handler >= 0) != (len(name) > 0):
+        return false
+    return optional(handler, id) and optional(cleanup, id)
+
+
+def statement(tree: Program, id: int64) -> bool:
+    expressions = len(tree.expressions)
+    match tree.statements[id]:
+        case Statement.Block(body):
+            return children(body, id)
+        case Statement.Evaluate(value):
+            return previous(value, expressions)
+        case Statement.Declare(_, value, constant):
+            if constant:
+                return previous(value, expressions)
+            return optional(value, expressions)
+        case Statement.If(test, yes, no):
+            return previous(test, expressions) and previous(yes, id) and optional(
+                no,
+                id,
+            )
+        case Statement.While(test, body, _):
+            return previous(test, expressions) and previous(body, id)
+        case Statement.For(init, test, step, body):
+            if not optional(init, id) or not previous(body, id):
+                return false
+            return optional(test, expressions) and optional(step, expressions)
+        case Statement.Each(_, _, _, source, body):
+            return previous(source, expressions) and previous(body, id)
+        case Statement.Switch(value, clauses):
+            return previous(value, expressions) and cases(clauses, id, expressions)
+        case Statement.Return(value):
+            return optional(value, expressions)
+        case Statement.Throw(value):
+            return previous(value, expressions)
+        case Statement.Try(body, name, handler, cleanup):
+            return protected(id, body, name, handler, cleanup)
+        case _:
+            return true
+
+
+public def check(tree: Program) -> Result[None, str]:
+    if not children(tree.root, len(tree.statements)):
+        return Result.Err("syntax")
+    for id in range(len(tree.expressions)):
+        if not expression(tree, id):
+            return Result.Err("syntax")
+    for id in range(len(tree.statements)):
+        if not statement(tree, id):
+            return Result.Err("syntax")
+    return Result.Ok(None)

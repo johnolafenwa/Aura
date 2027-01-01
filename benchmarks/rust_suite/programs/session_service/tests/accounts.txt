@@ -1,0 +1,46 @@
+GET /health - - -> 200 day=0 users=3 items=0 rentals=0
+GET /unknown - - -> 404 route
+GET /login - user=1 -> 405 method
+GET /me - - -> 401 session
+POST /login - user=0 -> 404 user
+POST /login - user=01 -> 400 form
+POST /login - user=1&user=1 -> 400 form
+POST /login - - -> 400 form
+POST /login - user=1 -> 200 sid=1 until=7
+POST /login - user=2 -> 200 sid=2 until=7
+GET /user 2 user=3 -> 403 owner
+POST /credit 2 user=2&amount=200 -> 403 staff
+POST /user/add 1 name=amy -> 409 duplicate
+POST /user/add 1 name=tom -> 200 user=4
+POST /user/name 2 name=amy2&user=2 -> 200 ok
+POST /user/limit 1 user=4&limit=20 -> 200 ok
+POST /user/status 1 user=1&enabled=0 -> 409 admin
+POST /credit 1 amount=230&user=2 -> 200 balance=230
+POST /pay 2 user=2&to=2&amount=10 -> 409 self
+POST /pay 2 user=2&to=4&amount=50 -> 200 balance=180
+POST /withdraw 2 user=2&amount=181 -> 409 funds
+POST /withdraw 2 user=2&amount=100 -> 200 balance=80
+POST /redeem 2 user=2&points=10 -> 409 points
+
+GET /me 2 - -> 200 user=2 name=amy2 until=7
+GET /users 1 - -> 200 1:admin:1:10:0:0;2:amy2:1:10:80:0;3:ben:1:10:0:0;4:tom:1:20:50:0
+GET /ledger 2 user=2 -> 200 1:0:credit:230:230;2:0:send:-50:180;4:0:withdraw:-100:80
+GET /statement 2 user=2&from=0&until=1 -> 200 in=230 out=150 net=80 entries=3
+GET /daily 1 from=0&until=1 -> 200 0:280:150:4
+POST /refresh 2 - -> 200 sid=3 until=7
+GET /me 2 - -> 401 session
+POST /login - user=2 -> 200 sid=4 until=7
+POST /login - user=2 -> 200 sid=5 until=7
+POST /login - user=2 -> 200 sid=6 until=7
+GET /sessions 6 user=2 -> 200 4:0:7;5:0:7;6:0:7
+POST /revoke 6 sid=4 -> 200 ok
+GET /sessions/all 1 - -> 200 1:1:0:7;5:2:0:7;6:2:0:7
+POST /logout-all 6 user=2 -> 200 revoked=2
+POST /login - user=4 -> 200 sid=7 until=7
+POST /user/status 1 user=4&enabled=0 -> 200 ok
+POST /login - user=4 -> 403 disabled
+GET /me 7 - -> 401 session
+POST /advance 1 days=7 -> 200 day=7
+GET /me 1 - -> 401 session
+POST /login - user=1 -> 200 sid=8 until=14
+GET /audit 8 - -> 200 items=0 accounts=4 rentals=0 entries=4

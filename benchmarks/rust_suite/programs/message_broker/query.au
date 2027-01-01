@@ -1,0 +1,68 @@
+# Report requests share the same named selectors as queue bindings.
+import lifecycle
+import ranking
+import reports
+from engine import Broker
+from faults import Fault
+from reports import Dimension
+from reports import Scan
+from syntax import Reader
+
+
+public enum Query:
+    ScanRows(name: str, scan: Scan)
+    GroupBy(name: str, selector: str, dimension: Dimension)
+    Report(name: str, selector: str)
+
+
+def parse_scan(reader: mut Reader) -> Result[Scan, Fault]:
+    state = try lifecycle.state_named(try reader.word())
+    selector = try reader.identifier()
+    order = try ranking.parse_order(try reader.word())
+    limit = try reader.positive()
+    return Result.Ok(
+        Scan(
+            state=state,
+            selector=selector,
+            order=order,
+            limit=limit,
+        )
+    )
+
+
+public def parse(verb: str, reader: mut Reader) -> Result[Query, Fault]:
+    name = try reader.identifier()
+    if verb == "SCAN":
+        scan = try parse_scan(reader)
+        return Result.Ok(Query.ScanRows(name, scan))
+    selector = try reader.identifier()
+    if verb == "REPORT":
+        return Result.Ok(Query.Report(name, selector))
+    if verb == "GROUP":
+        field = try reports.dimension(try reader.word())
+        return Result.Ok(Query.GroupBy(name, selector, field))
+    return Result.Err(Fault.Syntax)
+
+
+public def execute(broker: Broker, query: Query) -> Result[str, Fault]:
+    match query:
+        case Query.ScanRows(name, scan):
+            try broker.require_queue(name)
+            return scan.execute(broker.queues[name], broker.selectors, broker.now)
+        case Query.GroupBy(name, selector, field):
+            try broker.require_queue(name)
+            return reports.group_by(
+                broker.queues[name],
+                broker.selectors,
+                selector,
+                field,
+                broker.now,
+            )
+        case Query.Report(name, selector):
+            try broker.require_queue(name)
+            return reports.report(
+                broker.queues[name],
+                broker.selectors,
+                selector,
+                broker.now,
+            )

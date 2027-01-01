@@ -1,0 +1,409 @@
+# Check the denormalized records using two independent accounts of their
+# history. Ledger entries reconstruct balances. Stock movements reconstruct
+# custody, which must also agree with the open business records.
+import faults
+import history
+from desk import Desk
+from faults import Fault
+from records import Entry
+from records import Movement
+from records import Rental
+from records import Stock
+
+
+def valid_id(id: int64, count: int64) -> bool:
+    ensures result == (1 <= id and id <= count)
+    return 1 <= id and id <= count
+
+
+class Account:
+    balance: int64
+    redeemed: int64
+    earned: int64
+    charged: int64
+    paid: int64
+    refunded: int64
+    received: int64
+
+    def post(mut self, row: Entry) -> bool:
+        if row.amount == 0:
+            return false
+        self.balance += row.amount
+        if self.balance < 0 or row.after != self.balance:
+            return false
+        match row.kind:
+            case "credit":
+                return row.amount > 0
+            case "withdraw":
+                return row.amount < 0
+            case "send":
+                return row.amount < 0
+            case "receive":
+                return row.amount > 0
+            case "redeem":
+                self.redeemed += row.amount * 10
+                return row.amount > 0
+            case "book":
+                self.charged -= row.amount
+                return row.amount < 0
+            case "extend":
+                self.charged -= row.amount
+                return row.amount < 0
+            case "return":
+                self.received += row.amount
+                return row.amount > 0
+            case "cancel":
+                self.received += row.amount
+                return row.amount > 0
+            case _:
+                return false
+
+    def count_rental(mut self, rental: Rental):
+        self.paid += rental.rent + rental.bond
+        self.refunded += rental.refund
+        self.earned += rental.points
+
+    def agrees(self, balance: int64, points: int64) -> bool:
+        if self.charged != self.paid or self.received != self.refunded:
+            return false
+        if self.earned < self.redeemed or points != self.earned - self.redeemed:
+            return false
+        return self.balance == balance
+
+
+def new_account() -> Account:
+    return Account(
+        balance=0,
+        redeemed=0,
+        earned=0,
+        charged=0,
+        paid=0,
+        refunded=0,
+        received=0,
+    )
+
+
+def paired_payment(debit: Entry, credit: Entry) -> bool:
+    if debit.kind != "send" or credit.kind != "receive":
+        return false
+    if debit.user == credit.user or debit.day != credit.day:
+        return false
+    return debit.amount < 0 and debit.amount + credit.amount == 0
+
+
+def reconcile_accounts(store: Desk) -> bool:
+    mut accounts = [new_account() for _ in range(store.users.len())]
+    mut previous_day = 0
+    for i, row in enumerate(store.ledger):
+        if not valid_id(row.user, accounts.len()):
+            return false
+        if row.day < previous_day or row.day > store.day:
+            return false
+        previous_day = row.day
+        if not accounts[row.user - 1].post(row):
+            return false
+        if row.kind == "send":
+            if i + 1 >= store.ledger.len():
+                return false
+            if not paired_payment(row, store.ledger[i + 1]):
+                return false
+        if row.kind == "receive":
+            if i == 0 or store.ledger[i - 1].kind != "send":
+                return false
+    for rental in store.rentals:
+        if not valid_id(rental.user, accounts.len()):
+            return false
+        accounts[rental.user - 1].count_rental(rental)
+    for i, user in enumerate(store.users):
+        if not accounts[i].agrees(user.balance, user.points):
+            return false
+    return true
+
+
+class Custody:
+    # Sum of original stock and net inter-depot transfers, less disposals.
+    physical: int64
+    reservations: int64
+    loans: int64
+    maintenance: int64
+    shipments: int64
+
+    def available(self) -> int64:
+        at_depot = self.physical - self.loans - self.shipments
+        return at_depot - self.reservations - self.maintenance
+
+    def agrees(self, actual: Stock) -> bool:
+        if actual.held != self.reservations:
+            return false
+        if actual.checked_out != self.loans:
+            return false
+        if actual.repair != self.maintenance:
+            return false
+        if actual.transit != self.shipments:
+            return false
+        return actual.free == self.available()
+
+
+def vacant() -> Custody:
+    return Custody(
+        physical=0,
+        reservations=0,
+        loans=0,
+        maintenance=0,
+        shipments=0,
+    )
+
+
+def known_site(store: Desk, item: int64, depot: int64) -> bool:
+    return valid_id(item, store.items.len()) and valid_id(depot, 3)
+
+
+def slot(item: int64, depot: int64) -> int64:
+    return (item - 1) * 3 + depot - 1
+
+
+def check_terms(rental: Rental) -> bool:
+    if rental.quantity < 1 or rental.quantity > 1000:
+        return false
+    if rental.rate <= 0 or rental.unit_bond < 0:
+        return false
+    if rental.days <= 0 or rental.rent <= 0:
+        return false
+    if rental.bond != rental.quantity * rental.unit_bond:
+        return false
+    if rental.rent > rental.days * rental.quantity * rental.rate:
+        return false
+    if rental.state == "held":
+        return (
+            rental.due == 0 and rental.revision == 1 and rental.refund == 0 and rental.points == 0
+        )
+    if rental.state == "cancelled":
+        return (
+            rental.due == 0 and rental.revision == 2 and rental.refund == rental.bond + rental.rent and rental.points == 0
+        )
+    if rental.due < rental.days:
+        return false
+    if rental.state == "out":
+        return rental.revision >= 2 and rental.refund == 0 and rental.points == 0
+    if rental.state == "returned":
+        return (
+            rental.revision >= 3 and rental.refund >= 0 and rental.refund <= rental.bond and rental.points == rental.rent // 10
+        )
+    return false
+
+
+def count_allocations(store: Desk, slots: mut list[Custody]) -> bool:
+    for rental in store.rentals:
+        if not known_site(store, rental.item, rental.depot):
+            return false
+        if not check_terms(rental):
+            return false
+        index = slot(rental.item, rental.depot)
+        if rental.state == "held":
+            slots[index].reservations += rental.quantity
+        elif rental.state == "out":
+            slots[index].loans += rental.quantity
+    return true
+
+
+def count_repairs(store: Desk, slots: mut list[Custody]) -> bool:
+    for ticket in store.tickets:
+        if not known_site(store, ticket.item, ticket.depot):
+            return false
+        if ticket.quantity <= 0 or ticket.revision <= 0:
+            return false
+        if ticket.state == "open":
+            index = slot(ticket.item, ticket.depot)
+            slots[index].maintenance += ticket.quantity
+        elif ticket.state == "fixed" or ticket.state == "scrapped":
+            if ticket.revision < 2:
+                return false
+        else:
+            return false
+    return true
+
+
+def count_shipments(store: Desk, slots: mut list[Custody]) -> bool:
+    for transfer in store.transfers:
+        if not known_site(store, transfer.item, transfer.source):
+            return false
+        if not valid_id(transfer.destination, 3):
+            return false
+        if transfer.quantity <= 0 or transfer.source == transfer.destination:
+            return false
+        source = slot(transfer.item, transfer.source)
+        target = slot(transfer.item, transfer.destination)
+        match transfer.state:
+            case "sent":
+                slots[source].shipments += transfer.quantity
+            case "received":
+                slots[source].physical -= transfer.quantity
+                slots[target].physical += transfer.quantity
+            case "recalled":
+                pass
+            case _:
+                return false
+    return true
+
+
+def count_physical(store: Desk, slots: mut list[Custody]) -> bool:
+    # Transfers are already accounted for by the source and destination
+    # on their own record. Only arrivals and disposals change gross stock.
+    mut previous_day = 0
+    for row in store.movement_log:
+        if row.day < previous_day or row.day > store.day:
+            return false
+        if row.quantity <= 0 or not known_site(store, row.item, row.depot):
+            return false
+        index = slot(row.item, row.depot)
+        if row.kind == "add":
+            slots[index].physical += row.quantity
+        elif row.kind == "take" or row.kind == "lost" or row.kind == "scrap":
+            slots[index].physical -= row.quantity
+        previous_day = row.day
+    return true
+
+
+def count_free(current: int64, row: Movement) -> int64:
+    # The movement log describes the receiving depot for a receipt.
+    # Sending has already removed the same units from free stock.
+    match row.kind:
+        case "add" | "receive" | "recall" | "cancel" | "good" | "fix":
+            return current + row.quantity
+        case "take" | "send" | "hold" | "repair":
+            return current - row.quantity
+        case "collect" | "damage" | "lost" | "scrap":
+            return current
+        case _:
+            return -1
+
+
+def reconcile_stock(store: Desk) -> bool:
+    mut slots = [vacant() for _ in range(store.items.len() * 3)]
+    if not count_physical(store, slots):
+        return false
+    if not count_allocations(store, slots):
+        return false
+    if not count_repairs(store, slots):
+        return false
+    if not count_shipments(store, slots):
+        return false
+    mut available = [0 for _ in range(slots.len())]
+    for row in store.movement_log:
+        index = slot(row.item, row.depot)
+        free = count_free(available[index], row)
+        if free < 0:
+            return false
+        available[index] = free
+    for i, item in enumerate(store.items):
+        if item.depots.len() != 3:
+            return false
+        for d, actual in enumerate(item.depots):
+            index = slot(i + 1, d + 1)
+            if not actual.valid() or not slots[index].agrees(actual):
+                return false
+            if available[index] != actual.free:
+                return false
+    return true
+
+
+def check_sessions(store: Desk) -> bool:
+    mut live = [0 for _ in range(store.users.len())]
+    mut last = 0
+    for session in store.sessions:
+        if not valid_id(session.user, live.len()):
+            return false
+        if session.start < last or session.start > store.day:
+            return false
+        if session.until - session.start != 7:
+            return false
+        last = session.start
+        if session.live(store.day):
+            i = session.user - 1
+            if not store.users[i].enabled:
+                return false
+            live[i] += 1
+            if live[i] > 3:
+                return false
+    return true
+
+
+def check_reviews(store: Desk) -> bool:
+    mut submitted = [false for _ in range(store.rentals.len())]
+    for review in store.reviews:
+        if review.score < 1 or review.score > 5:
+            return false
+        if not valid_id(review.rental, store.rentals.len()):
+            return false
+        index = review.rental - 1
+        if submitted[index]:
+            return false
+        submitted[index] = true
+        view rental = store.rentals[index]
+        if rental.state != "returned":
+            return false
+        if rental.user != review.user or rental.item != review.item:
+            return false
+    return true
+
+
+def check_watches(store: Desk) -> bool:
+    mut keys: set[str] = set[str]()
+    for watch in store.watches:
+        if not known_site(store, watch.item, watch.depot):
+            return false
+        if not valid_id(watch.user, store.users.len()):
+            return false
+        if watch.quantity <= 0 or watch.quantity > 1000:
+            return false
+        if watch.active:
+            key = f"{watch.user}:{watch.item}:{watch.depot}"
+            if key in keys:
+                return false
+            keys.add(key)
+    return true
+
+
+def check_directory(store: Desk) -> bool:
+    if store.users.is_empty() or not store.users[0].enabled:
+        return false
+    mut names = set[str]()
+    for member in store.users:
+        if member.limit < 1 or member.limit > 100:
+            return false
+        if member.name in names:
+            return false
+        names.add(member.name.clone())
+    mut products = set[str]()
+    for item in store.items:
+        if item.rate <= 0 or item.bond < 0 or item.revision < 1:
+            return false
+        if item.name in products:
+            return false
+        products.add(item.name.clone())
+    mut codes = set[str]()
+    for promo in store.promotions:
+        if promo.percent < 1 or promo.percent > 90:
+            return false
+        if promo.remaining < 0 or promo.until < 1:
+            return false
+        if promo.code in codes:
+            return false
+        codes.add(promo.code.clone())
+    return true
+
+
+public def inspect(store: Desk) -> Result[str, Fault]:
+    if not check_directory(store) or not check_sessions(store):
+        return Result.Err(faults.invariant_error())
+    if not reconcile_accounts(store):
+        return Result.Err(faults.invariant_error())
+    if not reconcile_stock(store):
+        return Result.Err(faults.invariant_error())
+    if not history.consistent(store):
+        return Result.Err(faults.invariant_error())
+    if not check_reviews(store) or not check_watches(store):
+        return Result.Err(faults.invariant_error())
+    entities = f"items={store.items.len()} accounts={store.users.len()}"
+    detail = f"rentals={store.rentals.len()} entries={store.ledger.len()}"
+    return Result.Ok(f"{entities} {detail}")

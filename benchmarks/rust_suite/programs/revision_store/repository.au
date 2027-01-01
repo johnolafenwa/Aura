@@ -1,0 +1,356 @@
+# Repository state never contains references into a transient command.
+# Commits and blobs are append-only. Branches move independently of tags.
+import ancestry
+import names
+import objects
+from objects import Commit
+from objects import Pool
+from objects import Tree
+
+
+public class Merge:
+    public base: int64
+    public incoming: int64
+    public conflicts: set[str]
+
+    public def pending(self) -> bool:
+        ensures result == (self.incoming >= 0)
+        return self.incoming >= 0
+
+    public def clear(mut self, path: str):
+        if path == "*":
+            self.conflicts = set[str]()
+        else:
+            self.conflicts.discard(path)
+
+    public def active(self, path: str) -> bool:
+        return path in self.conflicts
+
+    public def unresolved(self) -> str:
+        return names.nameset(self.conflicts)
+
+
+public def idle() -> Merge:
+    return Merge(base=-1, incoming=-1, conflicts=set[str]())
+
+
+public class Shelf:
+    public base: int64
+    public index: Tree
+    public work: Tree
+
+    public def roots(self, reach: mut ancestry.Reachable):
+        reach.discover(self.base)
+        self.index.mark(reach.blobs)
+        self.work.mark(reach.blobs)
+
+    public def valid(self, pool: Pool, count: int64) -> bool:
+        if self.base < 0 or self.base >= count:
+            return false
+        return self.index.valid(pool) and self.work.valid(pool)
+
+
+public class Store:
+    public shelves: dict[str, Shelf]
+    public pool: Pool
+    public history: list[Commit]
+    public branches: dict[str, int64]
+    public tags: dict[str, int64]
+    public current: str
+    public index: Tree
+    public work: Tree
+    public merge: Merge
+
+    public def commits(self) -> int64:
+        ensures result == len(self.history) - 1
+        return len(self.history) - 1
+
+    public def head(self) -> int64:
+        return self.branches[self.current]
+
+    public def parent(self, id: int64) -> int64:
+        return self.history[id].first
+
+    public def snapshot(self, id: int64) -> Tree:
+        return self.history[id].snapshot()
+
+    public def digest(self, id: int64) -> int64:
+        ensures 0 <= result and result < 1000000007
+        return self.history[id].digest(self.pool)
+
+    public def in_history(self, id: int64) -> bool:
+        ensures result == (0 <= id and id < len(self.history))
+        return 0 <= id and id < self.history.len()
+
+    public def lookup(self, name: str) -> int64:
+        if name == "HEAD":
+            return self.head()
+        if name in self.branches:
+            return self.branches[name]
+        if name in self.tags:
+            return self.tags[name]
+        id = names.natural(name)
+        if self.in_history(id):
+            return id
+        return -1
+
+    public def revision(self, revision: str) -> Result[int64, str]:
+        fields = revision.split("~")
+        if fields.is_empty() or fields.len() > 2:
+            return Result.Err("revision")
+        start = self.lookup(fields[0])
+        if start < 0:
+            return Result.Err("revision")
+        if fields.len() == 1:
+            return Result.Ok(start)
+        distance = names.natural(fields[1])
+        id = ancestry.first_parent(self.history, start, distance)
+        if id < 0:
+            return Result.Err("revision")
+        return Result.Ok(id)
+
+    public def select(self, revision: str) -> Result[Tree, str]:
+        if revision == ":index":
+            return Result.Ok(self.index.copy())
+        if revision == ":work":
+            return Result.Ok(self.work.copy())
+        id = try self.revision(revision)
+        return Result.Ok(self.snapshot(id))
+
+    public def require_clean(self) -> Result[None, str]:
+        if self.merge.pending():
+            return Result.Err("pending")
+        id = self.head()
+        if not self.history[id].matches(self.index):
+            return Result.Err("dirty")
+        if not self.index.same(self.work):
+            return Result.Err("dirty")
+        return Result.Ok(None)
+
+    public def status(self) -> str:
+        id = self.head()
+        staged = self.history[id].staged(self.index)
+        dirty = self.index.compare(self.work)
+        unresolved = self.merge.conflicts.len()
+        return f"{self.current}@{id} staged={staged} dirty={dirty} conflicts={unresolved}"
+
+    public def write(mut self, path: str, text: str) -> Result[None, str]:
+        try names.checked_path(path)
+        if not names.contents(text):
+            return Result.Err("text")
+        id = self.pool.intern(text)
+        self.work.put(path, id)
+        return Result.Ok(None)
+
+    public def stage(mut self, path: str) -> Result[None, str]:
+        try self.index.apply(self.work, path)
+        self.merge.clear(path)
+        return Result.Ok(None)
+
+    public def unstage(mut self, path: str) -> Result[None, str]:
+        id = self.head()
+        return self.index.apply(self.history[id].tree, path)
+
+    public def restore(mut self, path: str) -> Result[None, str]:
+        return self.work.apply(self.index, path)
+
+    public def point(mut self, id: int64):
+        name = self.current.clone()
+        self.branches[name] = id
+
+    public def checkout(mut self, id: int64):
+        self.index = self.history[id].snapshot()
+        self.work = self.history[id].snapshot()
+        self.merge = idle()
+
+    public def reset(mut self, id: int64):
+        self.point(id)
+        self.checkout(id)
+
+    public def soft(mut self, id: int64) -> Result[None, str]:
+        if self.merge.pending():
+            return Result.Err("pending")
+        self.point(id)
+        return Result.Ok(None)
+
+    public def switch(mut self, name: str) -> Result[None, str]:
+        try self.require_clean()
+        if name not in self.branches:
+            return Result.Err("missing")
+        id = self.branches[name]
+        self.current = name.clone()
+        self.checkout(id)
+        return Result.Ok(None)
+
+    public def available(self, name: str) -> Result[None, str]:
+        if not names.reference(name):
+            return Result.Err("name")
+        if name in self.tags or name in self.branches:
+            return Result.Err("exists")
+        return Result.Ok(None)
+
+    public def branch(mut self, name: str, id: int64) -> Result[None, str]:
+        try self.available(name)
+        self.branches[name.clone()] = id
+        return Result.Ok(None)
+
+    public def tag(mut self, name: str, id: int64) -> Result[None, str]:
+        try self.available(name)
+        self.tags[name.clone()] = id
+        return Result.Ok(None)
+
+    public def drop(mut self, name: str) -> Result[None, str]:
+        if self.current == name:
+            return Result.Err("current")
+        if name in self.branches:
+            _ = self.branches.remove(name)
+        elif name in self.tags:
+            _ = self.tags.remove(name)
+        else:
+            return Result.Err("missing")
+        return Result.Ok(None)
+
+    def append(mut self, first: int64, second: int64, message: str) -> int64:
+        id = self.history.len()
+        snapshot = self.index.copy()
+        self.history.append(
+            Commit(
+                first=first,
+                second=second,
+                message=message.clone(),
+                tree=snapshot,
+            )
+        )
+        self.point(id)
+        self.merge = idle()
+        return id
+
+    public def commit(mut self, message: str) -> Result[int64, str]:
+        if not names.word(message):
+            return Result.Err("text")
+        if not self.merge.conflicts.is_empty():
+            return Result.Err("unresolved")
+        first = self.head()
+        second = self.merge.incoming
+        if second < 0 and self.history[first].matches(self.index):
+            return Result.Err("empty")
+        return Result.Ok(self.append(first, second, message))
+
+    public def amend(mut self, message: str) -> Result[int64, str]:
+        if self.merge.pending():
+            return Result.Err("pending")
+        if not names.word(message):
+            return Result.Err("text")
+        id = self.head()
+        if id == 0:
+            return Result.Err("root")
+        first = self.history[id].first
+        second = self.history[id].second
+        return Result.Ok(self.append(first, second, message))
+
+    public def abort(mut self) -> Result[None, str]:
+        if not self.merge.pending():
+            return Result.Err("pending")
+        id = self.head()
+        self.checkout(id)
+        return Result.Ok(None)
+
+    public def resolve(mut self, path: str, side: str) -> Result[None, str]:
+        if not self.merge.active(path):
+            return Result.Err("missing")
+        mut id = 0
+        match side:
+            case "ours":
+                head = self.head()
+                id = self.history[head].blob(path)
+            case "theirs":
+                id = self.history[self.merge.incoming].blob(path)
+            case "base":
+                id = self.history[self.merge.base].blob(path)
+            case "work":
+                id = self.work.find(path)
+            case _:
+                return Result.Err("command")
+        self.index.put(path, id)
+        self.work.put(path, id)
+        self.merge.clear(path)
+        return Result.Ok(None)
+
+    public def shelve(mut self, name: str) -> Result[None, str]:
+        if not names.reference(name):
+            return Result.Err("name")
+        if self.merge.pending():
+            return Result.Err("pending")
+        if name in self.shelves:
+            return Result.Err("exists")
+        head = self.head()
+        if self.history[head].matches(self.index) and self.index.same(self.work):
+            return Result.Err("empty")
+        item = Shelf(
+            base=head,
+            index=self.index.copy(),
+            work=self.work.copy(),
+        )
+        self.shelves[name.clone()] = item
+        self.checkout(head)
+        return Result.Ok(None)
+
+    public def discard(mut self, name: str) -> Result[None, str]:
+        if name not in self.shelves:
+            return Result.Err("missing")
+        _ = self.shelves.remove(name)
+        return Result.Ok(None)
+
+    public def shelf_list(self) -> str:
+        mut refs: dict[str, int64] = {}
+        for name in self.shelves.keys():
+            refs[name.clone()] = self.shelves[name].base
+        return names.list_refs(refs)
+
+    public def squash(mut self, count: int64, message: str) -> Result[int64, str]:
+        try self.require_clean()
+        if count < 2:
+            return Result.Err("range")
+        if not names.word(message):
+            return Result.Err("text")
+        mut current = self.head()
+        for _ in range(count):
+            if current == 0:
+                return Result.Err("range")
+            if self.history[current].second >= 0:
+                return Result.Err("nonlinear")
+            current = self.parent(current)
+        return Result.Ok(self.append(current, -1, message))
+
+    public def reachable(self) -> str:
+        mut reach = ancestry.empty_reachability()
+        reach.roots(self.branches)
+        reach.roots(self.tags)
+        reach.discover(self.merge.incoming)
+        self.index.mark(reach.blobs)
+        self.work.mark(reach.blobs)
+        for name in self.shelves.keys():
+            self.shelves[name].roots(reach)
+        reach.visit(self.history)
+        return reach.report()
+
+    public def summary(self) -> str:
+        blobs = self.pool.size()
+        commits = self.commits()
+        branches = self.branches.len()
+        tags = self.tags.len()
+        return f"ok blobs={blobs} commits={commits} branches={branches} tags={tags}"
+
+
+public def fresh() -> Store:
+    return Store(
+        shelves={},
+        pool=objects.empty_pool(),
+        history=[objects.root()],
+        branches={"main": 0},
+        tags={},
+        current="main",
+        index=objects.empty_tree(),
+        work=objects.empty_tree(),
+        merge=idle(),
+    )

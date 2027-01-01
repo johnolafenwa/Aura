@@ -1,0 +1,418 @@
+# Recursive-descent statements, postfix chains and a precedence-climbing
+# expression parser. Parsing and execution never interleave.
+import precedence
+import scanner
+import validate
+from scanner import Kind, Token
+from syntax import Clause, Expr, Program, Property, Statement
+
+
+class Parser:
+    tokens: list[Token]
+    cursor: int64
+    tree: Program
+
+    def kind(self) -> Kind:
+        return self.tokens[self.cursor].kind
+
+    def at(self, word: str) -> bool:
+        kind = self.kind()
+        if kind == Kind.Keyword or kind == Kind.Symbol:
+            return self.tokens[self.cursor].text == word
+        return false
+
+    def operator(self) -> str:
+        kind = self.kind()
+        if kind == Kind.Keyword or kind == Kind.Symbol:
+            return self.tokens[self.cursor].text.clone()
+        return ""
+
+    def accept(mut self, word: str) -> bool:
+        if self.at(word):
+            self.cursor += 1
+            return true
+        return false
+
+    def expect(mut self, word: str) -> Result[None, str]:
+        if not self.accept(word):
+            return Result.Err("syntax")
+        return Result.Ok(None)
+
+    def take_text(mut self) -> str:
+        word = self.tokens[self.cursor].text.clone()
+        self.cursor += 1
+        return word
+
+    def identifier(mut self) -> Result[str, str]:
+        if self.kind() != Kind.Name:
+            return Result.Err("syntax")
+        return Result.Ok(self.take_text())
+
+    def save(mut self, expr: own Expr) -> int64:
+        index = len(self.tree.expressions)
+        self.tree.expressions.append(expr)
+        return index
+
+    def emit(mut self, statement: own Statement) -> int64:
+        index = len(self.tree.statements)
+        self.tree.statements.append(statement)
+        return index
+
+    def parameters(mut self) -> Result[list[str], str]:
+        mut names: list[str] = []
+        try self.expect("(")
+        if self.accept(")"):
+            return Result.Ok(names)
+        while true:
+            name = try self.identifier()
+            names.append(name)
+            if self.accept(")"):
+                return Result.Ok(names)
+            try self.expect(",")
+        return Result.Err("syntax")
+
+    def function_body(mut self) -> Result[int64, str]:
+        params = try self.parameters()
+        body = try self.braces()
+        return Result.Ok(self.save(Expr.Function(params, body)))
+
+    def element(mut self) -> Result[int64, str]:
+        spread = self.accept("...")
+        value = try self.expression()
+        if spread:
+            return Result.Ok(self.save(Expr.Spread(value)))
+        return Result.Ok(value)
+
+    def arguments(mut self) -> Result[list[int64], str]:
+        mut values: list[int64] = []
+        if self.accept(")"):
+            return Result.Ok(values)
+        while true:
+            values.append(try self.element())
+            if self.accept(")"):
+                return Result.Ok(values)
+            try self.expect(",")
+        return Result.Err("syntax")
+
+    def array(mut self) -> Result[int64, str]:
+        mut elements: list[int64] = []
+        while not self.accept("]"):
+            elements.append(try self.element())
+            if self.accept("]"):
+                break
+            try self.expect(",")
+        return Result.Ok(self.save(Expr.Array(elements)))
+
+    def property_name(mut self) -> Result[int64, str]:
+        if self.accept("["):
+            key = try self.expression()
+            try self.expect("]")
+            return Result.Ok(key)
+        kind = self.kind()
+        if kind == Kind.Symbol or kind == Kind.End:
+            return Result.Err("syntax")
+        text = self.take_text()
+        return Result.Ok(self.save(Expr.Text(text)))
+
+    def object(mut self) -> Result[int64, str]:
+        mut entries: list[Property] = []
+        while not self.accept("}"):
+            # A spread entry has no property key of its own.
+            mut key = -1
+            if not self.accept("..."):
+                key = try self.property_name()
+                try self.expect(":")
+            value = try self.expression()
+            entries.append(Property(key=key, value=value))
+            if self.accept("}"):
+                break
+            try self.expect(",")
+        return Result.Ok(self.save(Expr.Object(entries)))
+
+    def primary(mut self) -> Result[int64, str]:
+        kind = self.kind()
+        if kind == Kind.Number:
+            value = self.tokens[self.cursor].number
+            self.cursor += 1
+            return Result.Ok(self.save(Expr.Number(value)))
+        if kind == Kind.Text:
+            text = self.take_text()
+            return Result.Ok(self.save(Expr.Text(text)))
+        if kind == Kind.Name:
+            name = self.take_text()
+            return Result.Ok(self.save(Expr.Name(name)))
+        if self.accept("null"):
+            return Result.Ok(self.save(Expr.Null))
+        if self.accept("undefined"):
+            return Result.Ok(self.save(Expr.Undefined))
+        if self.accept("true"):
+            return Result.Ok(self.save(Expr.Flag(true)))
+        if self.accept("false"):
+            return Result.Ok(self.save(Expr.Flag(false)))
+        if self.accept("this"):
+            return Result.Ok(self.save(Expr.Receiver))
+        if self.accept("function"):
+            return self.function_body()
+        if self.accept("["):
+            return self.array()
+        if self.accept("{"):
+            return self.object()
+        if self.accept("("):
+            expression = try self.expression()
+            try self.expect(")")
+            return Result.Ok(expression)
+        return Result.Err("syntax")
+
+    def postfix(mut self) -> Result[int64, str]:
+        mut value = try self.primary()
+        while true:
+            if self.accept("?."):
+                mut key = -1
+                if self.accept("["):
+                    key = try self.expression()
+                    try self.expect("]")
+                else:
+                    if self.kind() != Kind.Name and self.kind() != Kind.Keyword:
+                        return Result.Err("syntax")
+                    text = self.take_text()
+                    key = self.save(Expr.Text(text))
+                value = self.save(Expr.Optional(value, key))
+            elif self.accept("."):
+                if self.kind() != Kind.Name and self.kind() != Kind.Keyword:
+                    return Result.Err("syntax")
+                text = self.take_text()
+                key = self.save(Expr.Text(text))
+                value = self.save(Expr.Member(value, key))
+            elif self.accept("["):
+                key = try self.expression()
+                try self.expect("]")
+                value = self.save(Expr.Member(value, key))
+            elif self.accept("("):
+                args = try self.arguments()
+                value = self.save(Expr.Call(value, args))
+            else:
+                break
+        if self.at("++") or self.at("--"):
+            increment = self.at("++")
+            self.cursor += 1
+            return Result.Ok(self.save(Expr.Update(value, increment, false)))
+        return Result.Ok(value)
+
+    def prefix(mut self) -> Result[int64, str]:
+        if self.at("++") or self.at("--"):
+            increment = self.at("++")
+            self.cursor += 1
+            argument = try self.prefix()
+            return Result.Ok(self.save(Expr.Update(argument, increment, true)))
+        operator = self.operator()
+        if precedence.unary(operator):
+            self.cursor += 1
+            argument = try self.prefix()
+            return Result.Ok(self.save(Expr.Unary(operator, argument)))
+        return self.postfix()
+
+    def binary(mut self, minimum: int64) -> Result[int64, str]:
+        mut left = try self.prefix()
+        while true:
+            operator = self.operator()
+            level = precedence.level(operator)
+            if level < minimum:
+                break
+            self.cursor += 1
+            next = level if operator == "**" else level + 1
+            right = try self.binary(next)
+            left = self.save(Expr.Binary(operator, left, right))
+        return Result.Ok(left)
+
+    def conditional(mut self) -> Result[int64, str]:
+        test = try self.binary(1)
+        if not self.accept("?"):
+            return Result.Ok(test)
+        yes = try self.expression()
+        try self.expect(":")
+        no = try self.expression()
+        return Result.Ok(self.save(Expr.Conditional(test, yes, no)))
+
+    def expression(mut self) -> Result[int64, str]:
+        target = try self.conditional()
+        operator = self.operator()
+        if not precedence.assignment(operator):
+            return Result.Ok(target)
+        self.cursor += 1
+        value = try self.expression()
+        return Result.Ok(self.save(Expr.Assign(operator, target, value)))
+
+    def condition(mut self) -> Result[int64, str]:
+        try self.expect("(")
+        test = try self.expression()
+        try self.expect(")")
+        return Result.Ok(test)
+
+    def braces(mut self) -> Result[list[int64], str]:
+        try self.expect("{")
+        mut body: list[int64] = []
+        while not self.accept("}"):
+            body.append(try self.statement())
+        return Result.Ok(body)
+
+    def block(mut self) -> Result[int64, str]:
+        body = try self.braces()
+        return Result.Ok(self.emit(Statement.Block(body)))
+
+    def declaration(mut self, name: own str, constant: bool) -> Result[int64, str]:
+        mut initializer = -1
+        if self.accept("="):
+            initializer = try self.expression()
+        try self.expect(";")
+        return Result.Ok(self.emit(Statement.Declare(name, initializer, constant)))
+
+    def branch(mut self) -> Result[int64, str]:
+        test = try self.condition()
+        yes = try self.statement()
+        mut no = -1
+        if self.accept("else"):
+            no = try self.statement()
+        return Result.Ok(self.emit(Statement.If(test, yes, no)))
+
+    def do_while(mut self) -> Result[int64, str]:
+        body = try self.statement()
+        try self.expect("while")
+        test = try self.condition()
+        try self.expect(";")
+        return Result.Ok(self.emit(Statement.While(test, body, true)))
+
+    def iteration(mut self, name: own str, constant: bool) -> Result[int64, str]:
+        keys = self.at("in")
+        self.cursor += 1
+        source = try self.expression()
+        try self.expect(")")
+        body = try self.statement()
+        return Result.Ok(self.emit(Statement.Each(name, constant, keys, source, body)))
+
+    def for_loop(mut self) -> Result[int64, str]:
+        try self.expect("(")
+        mut init = -1
+        if self.at("let") or self.at("const"):
+            constant = self.at("const")
+            self.cursor += 1
+            name = try self.identifier()
+            if self.at("in") or self.at("of"):
+                return self.iteration(name, constant)
+            init = try self.declaration(name, constant)
+        elif not self.accept(";"):
+            expression = try self.expression()
+            init = self.emit(Statement.Evaluate(expression))
+            try self.expect(";")
+
+        mut test = -1
+        if not self.accept(";"):
+            test = try self.expression()
+            try self.expect(";")
+        mut step = -1
+        if not self.accept(")"):
+            step = try self.expression()
+            try self.expect(")")
+        body = try self.statement()
+        return Result.Ok(self.emit(Statement.For(init, test, step, body)))
+
+    def case_body(mut self) -> Result[list[int64], str]:
+        mut statements: list[int64] = []
+        while not self.at("case") and not self.at("default") and not self.at("}"):
+            statements.append(try self.statement())
+        return Result.Ok(statements)
+
+    def switch_statement(mut self) -> Result[int64, str]:
+        selector = try self.condition()
+        try self.expect("{")
+        mut clauses: list[Clause] = []
+        while not self.accept("}"):
+            mut test = -1
+            if self.accept("case"):
+                test = try self.expression()
+            elif not self.accept("default"):
+                return Result.Err("syntax")
+            try self.expect(":")
+            body = try self.case_body()
+            clauses.append(Clause(test=test, body=body))
+        return Result.Ok(self.emit(Statement.Switch(selector, clauses)))
+
+    def protected_statement(mut self) -> Result[int64, str]:
+        body = try self.block()
+        mut handler = -1
+        mut name = ""
+        mut cleanup = -1
+        if self.accept("catch"):
+            try self.expect("(")
+            name = try self.identifier()
+            try self.expect(")")
+            handler = try self.block()
+        if self.accept("finally"):
+            cleanup = try self.block()
+        return Result.Ok(self.emit(Statement.Try(body, name, handler, cleanup)))
+
+    def statement(mut self) -> Result[int64, str]:
+        if self.accept(";"):
+            return Result.Ok(self.emit(Statement.Empty))
+        if self.at("{"):
+            return self.block()
+        if self.at("let") or self.at("const"):
+            constant = self.at("const")
+            self.cursor += 1
+            name = try self.identifier()
+            return self.declaration(name, constant)
+        if self.accept("function"):
+            name = try self.identifier()
+            function = try self.function_body()
+            return Result.Ok(self.emit(Statement.Declare(name, function, false)))
+        if self.accept("if"):
+            return self.branch()
+        if self.accept("while"):
+            test = try self.condition()
+            body = try self.statement()
+            return Result.Ok(self.emit(Statement.While(test, body, false)))
+        if self.accept("do"):
+            return self.do_while()
+        if self.accept("for"):
+            return self.for_loop()
+        if self.accept("switch"):
+            return self.switch_statement()
+        if self.accept("try"):
+            return self.protected_statement()
+        if self.accept("break"):
+            try self.expect(";")
+            return Result.Ok(self.emit(Statement.Break))
+        if self.accept("continue"):
+            try self.expect(";")
+            return Result.Ok(self.emit(Statement.Continue))
+        if self.accept("return"):
+            mut value = -1
+            if not self.at(";"):
+                value = try self.expression()
+            try self.expect(";")
+            return Result.Ok(self.emit(Statement.Return(value)))
+        if self.accept("throw"):
+            value = try self.expression()
+            try self.expect(";")
+            return Result.Ok(self.emit(Statement.Throw(value)))
+        expression = try self.expression()
+        try self.expect(";")
+        return Result.Ok(self.emit(Statement.Evaluate(expression)))
+
+    def parse(mut self) -> Result[None, str]:
+        while self.kind() != Kind.End:
+            statement = try self.statement()
+            self.tree.root.append(statement)
+        return Result.Ok(None)
+
+
+public def parse(source: str) -> Result[Program, str]:
+    tokens = try scanner.tokenize(source)
+    # The local name parser shadows the module and trips MIR lowering in 0.19.
+    mut reader = Parser(
+        tokens=tokens,
+        cursor=0,
+        tree=Program(expressions=[], statements=[], root=[]),
+    )
+    try reader.parse()
+    try validate.check(reader.tree)
+    return Result.Ok(reader.tree)

@@ -1,0 +1,43 @@
+POST /login - user=1 -> 200 sid=1 until=7
+POST /login - user=2 -> 200 sid=2 until=7
+POST /item/add 1 name=tent&rate=15&bond=101 -> 200 item=1
+POST /stock/add 1 item=1&depot=1&qty=3 -> 200 free=3
+POST /promo/add 1 code=fall&percent=25&days=20&uses=2 -> 200 promo=1
+GET /promos 2 - -> 200 1:fall:25:20:2
+GET /quote 2 user=2&item=1&depot=1&qty=3&days=2&promo=1 -> 200 rent=68 bond=303 total=371
+POST /book 2 user=2&item=1&depot=1&qty=3&days=2&promo=1 -> 409 funds
+POST /credit 1 user=2&amount=500 -> 200 balance=500
+POST /book 2 user=2&item=1&depot=1&qty=3&days=2&promo=1 -> 200 rental=1 total=371
+POST /cancel 2 rental=1&rev=1 -> 200 refund=371
+GET /receipt 2 rental=1 -> 200 paid=371 refund=371 retained=0 points=0
+POST /book 2 user=2&item=1&depot=1&qty=3&days=2&promo=1 -> 200 rental=2 total=371
+GET /promo 1 promo=1 -> 200 1:fall:25:20:0:0
+POST /promo/stop 1 promo=1 -> 200 ok
+GET /promos 2 - -> 200 -
+GET /rentals 2 user=2 -> 200 1:1:3:cancelled:2;2:1:3:held:1
+POST /collect 1 rental=2&rev=1 -> 200 due=2
+POST /item/price 1 item=1&rev=1&rate=44&bond=88 -> 200 rev=2
+POST /extend 2 rental=2&rev=2&days=1 -> 200 due=3 charge=45
+POST /advance 1 days=4 -> 200 day=4
+GET /overdue 1 - -> 200 2:2:1:45
+GET /aging 1 - -> 200 current=0 week=3 older=0
+POST /extend 2 rental=2&rev=3&days=1 -> 409 overdue
+
+POST /return 1 rental=2&rev=3&damaged=1&lost=1 -> 200 refund=107 fee=196
+GET /rental 2 rental=2 -> 200 2:2:1:1:3:returned:113:303:3:4
+GET /receipt 2 rental=2 -> 200 paid=416 refund=107 retained=309 points=11
+GET /stock 2 item=1 -> 200 1:1:0:0:1:0;2:0:0:0:0:0;3:0:0:0:0:0
+GET /ticket 1 ticket=1 -> 200 1:1:1:1:damaged:open:1
+POST /repair/fix 1 ticket=1&rev=1 -> 200 ok
+GET /sales 1 from=0&until=5 -> 200 booked=787 returned=478 net=309
+GET /popular 1 - -> 200 1:3:113
+GET /customers 1 - -> 200 2:3:113
+POST /redeem 2 user=2&points=10 -> 200 balance=192
+POST /review 2 rental=2&score=4&note=Great -> 200 review=1
+POST /review/edit 2 review=1&score=5&note=better -> 200 ok
+GET /reviews 1 item=1 -> 200 1:2:5:better
+GET /ratings 1 - -> 200 1:1:500
+POST /review/remove 2 review=1 -> 200 ok
+POST /review 2 rental=2&score=4&note=back -> 409 duplicate
+GET /ratings 1 - -> 200 -
+GET /audit 1 - -> 200 items=1 accounts=3 rentals=2 entries=7

@@ -1,0 +1,10 @@
+ADD 2010 science Go, go! GO|Bird: blue-bird_9. -> ok 1:1
+TOKENS 1 body -> 0:bird:0:4;1:blue:6:10;2:bird:11:15;3:9:16:17
+EXPLAIN 1 "go go" -> score=24 spans=t0-1,t1-2
+MARK 1 "go go" -> [Go, go! GO]|Bird: blue-bird_9.
+EXPLAIN 1 go OR go -> score=36 spans=t0-0,t0-0,t1-1,t1-1,t2-2,t2-2
+MARK 1 "bird bird"~1 -> Go, go! GO|[Bird: blue-bird]_9.
+SNIP 1 1 "bird bird"~1 -> title:0:0 Go
+CONCORDANCE body bird 0 1 -> 1:b:0:-:-
+CHECK -> ok
+TOKENS 1 title -> 0:go:0:2;1:go:4:6;2:go:8:10

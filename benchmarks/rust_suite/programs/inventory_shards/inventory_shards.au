@@ -1,0 +1,79 @@
+# Route a stream of replenishments and sale orders by SKU. Each shard
+# owns its stock and processes requests in arrival order, without locks.
+import sys
+
+SHARDS = 8
+BINS = 128
+
+
+class Order:
+    sku: int64
+    units: int64
+    delivery: bool
+
+
+def owner(sku: int64) -> int64:
+    ensures 0 <= result < 8
+    return sku % SHARDS
+
+
+def warehouse(index: int64, orders: Queue[Order]) -> (int64, int64, int64, int64):
+    mut stock = [15 for _ in range(BINS)]
+    mut rejected = 0
+    mut sold = 0
+    for order in orders:
+        shelf = order.sku // SHARDS
+        if order.delivery:
+            stock[shelf] += order.units
+        elif stock[shelf] >= order.units:
+            stock[shelf] -= order.units
+            sold += order.units
+        else:
+            rejected += 1
+    mut audit = 0
+    for shelf in range(BINS):
+        audit += (shelf * SHARDS + index + 1) * stock[shelf]
+    return (sold, rejected, sum(stock), audit)
+
+
+def main():
+    args = sys.args()
+    if args.len() == 0:
+        return
+    match parse_int64(args[0]):
+        case Result.Ok(events):
+            mut sold = 0
+            mut rejected = 0
+            mut stock = 0
+            mut audit = 0
+            with group = TaskGroup():
+                mut lanes: list[Queue[Order]] = []
+                mut tasks: list[Task[(int64, int64, int64, int64)]] = []
+                for i in range(SHARDS):
+                    lane = Queue[Order](capacity=128)
+                    lanes.append(lane)
+                    tasks.append(group.start(warehouse, i, lane))
+                mut state = 17
+                for _ in range(events):
+                    state = (state * 48271 + 11) % 2147483647
+                    sku = state % (BINS * SHARDS)
+                    state = (state * 48271 + 11) % 2147483647
+                    delivery = state % 5 == 0
+                    units = 15 if delivery else state % 7 + 1
+                    _ = lanes[owner(sku)].put(Order(sku=sku, units=units, delivery=delivery))
+                for lane in lanes:
+                    lane.close()
+                match wait_all(tasks):
+                    case WaitAll.Ready(results):
+                        for accepted, missed, remaining, check in results:
+                            sold += accepted
+                            rejected += missed
+                            stock += remaining
+                            audit += check
+                    case _:
+                        print("warehouse failed")
+                        return
+            print(f"inventory_shards events={events} sold={sold} rejected={rejected} stock={stock} audit={audit}")
+        case Result.Err(_):
+            print("expected an event count")
+            return

@@ -1,0 +1,159 @@
+# For each text boundary calculate the longest match beginning there.
+# A row represents a suffix of the compiled pattern. Its entry at i
+# is either -1 (impossible) or an exclusive end at or beyond i.
+from pattern import Atom, Pattern, Repetition
+
+
+public copy class Hit:
+    public start: int64
+    public end: int64
+
+    public def found(self) -> bool:
+        return self.start >= 0
+
+    public def empty(self) -> bool:
+        return self.start == self.end
+
+    public def text(self, input: str) -> str:
+        return input[self.start:self.end]
+
+
+def absent() -> Hit:
+    return Hit(start=-1, end=-1)
+
+
+def positions(text: str) -> list[int64]:
+    mut codes: list[int64] = []
+    for i in range(len(text)):
+        codes.append(ord(text[i]))
+    return codes
+
+
+def terminal(length: int64, anchored: bool) -> list[int64]:
+    """After the last atom, the empty suffix matches at every
+    boundary unless the pattern includes a final end assertion."""
+    mut ends: list[int64] = []
+    for i in range(length):
+        if anchored:
+            ends.append(-1)
+        else:
+            ends.append(i)
+    ends.append(length)
+    return ends
+
+
+def once(
+    atom: Atom,
+    codes: list[int64],
+    suffix: list[int64],
+) -> list[int64]:
+    mut ends: list[int64] = []
+    for i in range(len(codes)):
+        if atom.matches(codes[i]):
+            ends.append(suffix[i + 1])
+        else:
+            ends.append(-1)
+    ends.append(-1)
+    return ends
+
+
+def optional(
+    atom: Atom,
+    codes: list[int64],
+    suffix: list[int64],
+) -> list[int64]:
+    mut ends = suffix[:]
+    for i in range(len(codes)):
+        if atom.matches(codes[i]):
+            ends[i] = max(suffix[i], suffix[i + 1])
+    return ends
+
+
+def many(
+    atom: Atom,
+    codes: list[int64],
+    suffix: list[int64],
+) -> list[int64]:
+    # At i either skip this atom or consume one character and
+    # reconsider the same atom at i+1. Traverse from right to left
+    # so that the second candidate has already been computed.
+    mut ends = suffix[:]
+    for offset in range(len(codes)):
+        i = len(codes) - offset - 1
+        if atom.matches(codes[i]):
+            after = ends[i + 1]
+            ends[i] = max(suffix[i], after)
+    return ends
+
+
+def nonempty(
+    atom: Atom,
+    codes: list[int64],
+    suffix: list[int64],
+) -> list[int64]:
+    # A nonempty repetition must consume one character. From the
+    # next boundary it may stop or consume a further nonempty run.
+    mut ends = [-1 for _ in range(len(codes) + 1)]
+    for offset in range(len(codes)):
+        i = len(codes) - offset - 1
+        if atom.matches(codes[i]):
+            more = ends[i + 1]
+            ends[i] = max(suffix[i + 1], more)
+    return ends
+
+
+def prepend(
+    atom: Atom,
+    codes: list[int64],
+    suffix: list[int64],
+) -> list[int64]:
+    match atom.repetition:
+        case Repetition.Once:
+            return once(atom, codes, suffix)
+        case Repetition.Optional:
+            return optional(atom, codes, suffix)
+        case Repetition.Many:
+            return many(atom, codes, suffix)
+        case Repetition.Nonempty:
+            return nonempty(atom, codes, suffix)
+
+
+public class Matches:
+    beginning: bool
+    ends: list[int64]
+
+    public def first(self, offset: int64) -> Hit:
+        if self.beginning:
+            if offset == 0 and self.ends[0] >= 0:
+                return Hit(start=0, end=self.ends[0])
+            return absent()
+        for start in range(offset, len(self.ends)):
+            if self.ends[start] >= 0:
+                return Hit(start=start, end=self.ends[start])
+        return absent()
+
+    public def test(self) -> bool:
+        return self.first(0).found()
+
+    public def all(self, text: str) -> list[str]:
+        mut output: list[str] = []
+        mut cursor = 0
+        while cursor < len(self.ends):
+            hit = self.first(cursor)
+            if not hit.found():
+                break
+            output.append(hit.text(text))
+            if hit.empty():
+                cursor = hit.start + 1
+            else:
+                cursor = hit.end
+        return output
+
+
+public def search(compiled: Pattern, text: str) -> Matches:
+    codes = positions(text)
+    mut suffix = terminal(len(codes), compiled.ending)
+    for offset in range(len(compiled.atoms)):
+        index = len(compiled.atoms) - offset - 1
+        suffix = prepend(compiled.atoms[index], codes, suffix)
+    return Matches(beginning=compiled.beginning, ends=suffix)

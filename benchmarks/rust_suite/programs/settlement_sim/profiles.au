@@ -1,0 +1,150 @@
+# Unit types and base statistics in initiative order's tie-breaking domain.
+
+public MILITIA: int64 = 0
+public SHIELD: int64 = 1
+public ARCHER: int64 = 2
+public MEDIC: int64 = 3
+public SCOUT: int64 = 4
+public KNIGHT: int64 = 5
+public SLINGER: int64 = 6
+public RAIDER: int64 = 7
+public BRUTE: int64 = 8
+public SHAMAN: int64 = 9
+public WOLF: int64 = 10
+public CAPTAIN: int64 = 11
+
+
+public class Profile:
+    public name: str
+    public health: int64
+    public attack: int64
+    public armor: int64
+    public reach: int64
+    public moves: int64
+    public speed: int64
+    public wounded_first: bool
+
+
+public def types() -> list[Profile]:
+    return [
+        Profile(
+            name="militia",
+            health=18,
+            attack=6,
+            armor=1,
+            reach=1,
+            moves=2,
+            speed=4,
+            wounded_first=false,
+        ),
+        Profile(
+            name="shield",
+            health=30,
+            attack=5,
+            armor=4,
+            reach=1,
+            moves=1,
+            speed=3,
+            wounded_first=false,
+        ),
+        Profile(
+            name="archer",
+            health=14,
+            attack=7,
+            armor=0,
+            reach=3,
+            moves=2,
+            speed=6,
+            wounded_first=true,
+        ),
+        Profile(
+            name="medic",
+            health=15,
+            attack=4,
+            armor=0,
+            reach=1,
+            moves=2,
+            speed=5,
+            wounded_first=true,
+        ),
+        Profile(
+            name="scout",
+            health=13,
+            attack=5,
+            armor=1,
+            reach=1,
+            moves=3,
+            speed=9,
+            wounded_first=true,
+        ),
+        Profile(
+            name="knight",
+            health=26,
+            attack=9,
+            armor=3,
+            reach=1,
+            moves=2,
+            speed=7,
+            wounded_first=false,
+        ),
+        Profile(
+            name="slinger",
+            health=12,
+            attack=6,
+            armor=0,
+            reach=2,
+            moves=2,
+            speed=5,
+            wounded_first=true,
+        ),
+        Profile(
+            name="raider",
+            health=19,
+            attack=7,
+            armor=1,
+            reach=1,
+            moves=2,
+            speed=6,
+            wounded_first=false,
+        ),
+        Profile(
+            name="brute",
+            health=32,
+            attack=9,
+            armor=2,
+            reach=1,
+            moves=1,
+            speed=2,
+            wounded_first=false,
+        ),
+        Profile(
+            name="shaman",
+            health=16,
+            attack=5,
+            armor=0,
+            reach=3,
+            moves=1,
+            speed=4,
+            wounded_first=true,
+        ),
+        Profile(
+            name="wolf",
+            health=11,
+            attack=5,
+            armor=0,
+            reach=1,
+            moves=4,
+            speed=8,
+            wounded_first=true,
+        ),
+        Profile(
+            name="captain",
+            health=27,
+            attack=8,
+            armor=3,
+            reach=1,
+            moves=2,
+            speed=7,
+            wounded_first=false,
+        ),
+    ]

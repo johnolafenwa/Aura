@@ -1,0 +1,71 @@
+# Multicast traces to six independent alert policies. Every subscriber
+# tracks its longest uninterrupted sequence of matching events.
+import sys
+
+POLICIES = 6
+
+
+class Trace:
+    severity: int64
+    latency: int64
+
+
+def threshold(level: int64) -> int64:
+    requires 1 <= level <= 6
+    ensures 100 <= result <= 600
+    return 100 * level
+
+
+def watch(level: int64, events: Queue[Trace]) -> (int64, int64, int64):
+    requires 1 <= level <= 6
+    minimum = threshold(level)
+    mut hits = 0
+    mut consecutive = 0
+    mut peak = 0
+    for event in events:
+        if event.severity >= level and event.latency >= minimum:
+            hits += 1
+            consecutive += 1
+            peak = max(peak, consecutive)
+        else:
+            consecutive = 0
+    return (hits, peak, level * (hits + peak * 100000000))
+
+
+def main():
+    args = sys.args()
+    if args.len() == 0:
+        return
+    match parse_int64(args[0]):
+        case Result.Ok(events):
+            mut alerts = 0
+            mut longest = 0
+            mut audit = 0
+            with group = TaskGroup():
+                mut streams: list[Queue[Trace]] = []
+                mut policies: list[Task[(int64, int64, int64)]] = []
+                for i in range(POLICIES):
+                    stream = Queue[Trace](capacity=256)
+                    policies.append(group.start(watch, i + 1, stream))
+                    streams.append(stream)
+                mut state = 17
+                for _ in range(events):
+                    state = (state * 48271 + 11) % 2147483647
+                    severity = state % 8
+                    latency = state // 8 % 1000
+                    for stream in streams:
+                        _ = stream.put(Trace(severity=severity, latency=latency))
+                for stream in streams:
+                    stream.close()
+                match wait_all(policies):
+                    case WaitAll.Ready(results):
+                        for hits, peak, checksum in results:
+                            alerts += hits
+                            longest = max(peak, longest)
+                            audit += checksum
+                    case _:
+                        print("policy failed")
+                        return
+            print(f"trace_fanout events={events} alerts={alerts} longest={longest} audit={audit}")
+        case Result.Err(_):
+            print("expected an event count")

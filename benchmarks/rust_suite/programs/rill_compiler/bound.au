@@ -1,0 +1,116 @@
+# A checked expression carries its result type. References and calls have
+# resolved addresses. The source names live in the procedure directory.
+from intrinsics import Builtin
+from syntax import Binary
+from syntax import Type
+from syntax import Unary
+
+
+public class Expr:
+    public kind: Type
+    public term: Term
+
+
+public enum Term:
+    Immediate(value: int64)
+    Load(slot: int64)
+    Prefix(op: Unary, inner: indirect Expr)
+    Infix(op: Binary, operands: indirect Operands)
+    Select(choice: indirect Selection)
+    Invoke(site: indirect Site)
+
+
+public class Operands:
+    public left: Expr
+    public right: Expr
+
+
+public class Selection:
+    public test: Expr
+    public yes: Expr
+    public no: Expr
+
+
+public enum Target:
+    Procedure(index: int64)
+    Primitive(op: Builtin)
+
+
+public class Site:
+    public target: Target
+    public arguments: list[Expr]
+
+
+public enum Action:
+    Initialize(slot: int64, writable: bool, value: Expr)
+    Store(slot: int64, value: Expr)
+    Emit(value: Expr)
+    Require(value: Expr)
+    Return(value: Expr)
+    Branch(branch: indirect Fork)
+    Repeat(loop_body: indirect Repeat)
+    Exit
+    Next
+    Scope(block: indirect Region)
+
+
+public class Fork:
+    public condition: Expr
+    public yes: Region
+    public no: Region
+
+
+public class Repeat:
+    public condition: Expr
+    public body: Region
+
+
+public class Region:
+    public actions: list[Action]
+    public returns: bool
+    public first: int64
+    public end: int64
+
+
+public class Procedure:
+    public parameters: int64
+    public output: Type
+    public slots: list[Type]
+    public body: Region
+
+
+public def constant(kind: Type, value: int64) -> Expr:
+    return Expr(kind=kind, term=Term.Immediate(value))
+
+
+public def load(kind: Type, slot: int64) -> Expr:
+    return Expr(kind=kind, term=Term.Load(slot))
+
+
+public def prefix(kind: Type, op: Unary, inner: own Expr) -> Expr:
+    return Expr(kind=kind, term=Term.Prefix(op, inner))
+
+
+public def infix(
+    kind: Type,
+    op: Binary,
+    left: own Expr,
+    right: own Expr,
+) -> Expr:
+    operands = Operands(left=left, right=right)
+    return Expr(kind=kind, term=Term.Infix(op, operands))
+
+
+public def choose(
+    kind: Type,
+    test: own Expr,
+    yes: own Expr,
+    no: own Expr,
+) -> Expr:
+    choice = Selection(test=test, yes=yes, no=no)
+    return Expr(kind=kind, term=Term.Select(choice))
+
+
+public def invoke(kind: Type, target: Target, args: own list[Expr]) -> Expr:
+    site = Site(target=target, arguments=args)
+    return Expr(kind=kind, term=Term.Invoke(site))

@@ -1,0 +1,228 @@
+# Select part of the differences between working copy and index.
+# The same ordering is used for staging and undoing changes.
+import alignment
+import names
+from alignment import Hunk
+from objects import Pool
+from objects import Tree
+
+
+def selection(numbers: str, count: int64) -> Result[set[int64], str]:
+    mut chosen = set[int64]()
+    if numbers == "" or numbers.ends_with(","):
+        return Result.Err("range")
+    for word in numbers.split(","):
+        number = names.natural(word)
+        if number < 1 or number > count:
+            return Result.Err("range")
+        if number in chosen:
+            return Result.Err("range")
+        chosen.add(number)
+    return Result.Ok(chosen)
+
+
+class Output:
+    lines: list[str]
+
+    def append(
+        mut self,
+        values: list[str],
+        start: int64,
+        end: int64,
+    ) -> Result[None, str]:
+        if start < 0 or end < start or end > len(values):
+            return Result.Err("range")
+        count = end - start
+        if count > 256 - self.lines.len():
+            return Result.Err("range")
+        for index in range(start, end):
+            self.lines.append(values[index].clone())
+        return Result.Ok(None)
+
+    def content(self) -> str:
+        return "|".join(self.lines)
+
+
+class Comparison:
+    staged: list[str]
+    working: list[str]
+    hunks: list[Hunk]
+
+    def describe(self) -> str:
+        mut descriptions: list[str] = []
+        for i in range(self.hunks.len()):
+            info = self.hunks[i].describe(i + 1)
+            descriptions.append(info)
+        return names.joined(descriptions)
+
+    def emit(self, output: mut Output, hunk: Hunk, changed: bool) -> Result[None, str]:
+        if changed:
+            return output.append(self.working, hunk.new_start, hunk.new_end)
+        return output.append(self.staged, hunk.old_start, hunk.old_end)
+
+    def compose(self, chosen: set[int64], undo: bool) -> Result[str, str]:
+        mut output = Output(lines=[])
+        mut position = 0
+        for i in range(len(self.hunks)):
+            start = self.hunks[i].old_start
+            try output.append(self.staged, position, start)
+            selected = (i + 1) in chosen
+            try self.emit(output, self.hunks[i], selected != undo)
+            position = self.hunks[i].old_end
+        try output.append(self.staged, position, self.staged.len())
+        return Result.Ok(output.content())
+
+
+def compare(pool: Pool, index: Tree, work: Tree, path: str) -> Result[Comparison, str]:
+    try names.checked_path(path)
+    left = index.find(path)
+    right = work.find(path)
+    if left == 0 and right == 0:
+        return Result.Err("missing")
+    staged = pool.lines(left)
+    working = pool.lines(right)
+    hunks = try alignment.hunks(staged, working)
+    return Result.Ok(Comparison(staged=staged, working=working, hunks=hunks))
+
+
+public def report(pool: Pool, index: Tree, work: Tree, path: str) -> Result[str, str]:
+    changes = try compare(pool, index, work, path)
+    return Result.Ok(changes.describe())
+
+
+def install(pool: mut Pool, tree: mut Tree, path: str, text: str):
+    if text == "":
+        tree.put(path, 0)
+    else:
+        id = pool.intern(text)
+        tree.put(path, id)
+
+
+public def edit(
+    pool: mut Pool,
+    index: mut Tree,
+    work: mut Tree,
+    path: str,
+    numbers: str,
+    undo: bool,
+) -> Result[None, str]:
+    changes = try compare(pool, index, work, path)
+    chosen = try selection(numbers, changes.hunks.len())
+    text = try changes.compose(chosen, undo)
+    if undo:
+        install(pool, work, path, text)
+    else:
+        install(pool, index, path, text)
+    return Result.Ok(None)
+
+
+enum Action:
+    Keep
+    Remove
+    Add
+
+
+class Command:
+    action: Action
+    text: str
+
+
+def action(byte: uint8, reverse: bool) -> Result[Action, str]:
+    match byte:
+        case 61:
+            return Result.Ok(Action.Keep)
+        case 43:
+            if reverse:
+                return Result.Ok(Action.Remove)
+            return Result.Ok(Action.Add)
+        case 45:
+            if reverse:
+                return Result.Ok(Action.Add)
+            return Result.Ok(Action.Remove)
+        case _:
+            return Result.Err("patch")
+
+
+def payload(bytes: list[uint8]) -> Result[str, str]:
+    requires len(bytes) >= 2
+    match own str.from_bytes(bytes[1:]):
+        case Result.Ok(text):
+            if not names.word(text):
+                return Result.Err("patch")
+            return Result.Ok(text)
+        case Result.Err(_):
+            return Result.Err("patch")
+
+
+def command(token: str, reverse: bool) -> Result[Command, str]:
+    bytes = token.to_bytes()
+    if bytes.len() < 2:
+        return Result.Err("patch")
+    kind = try action(bytes[0], reverse)
+    text = try payload(bytes)
+    return Result.Ok(Command(action=kind, text=text))
+
+
+def parse(patch: str, reverse: bool) -> Result[list[Command], str]:
+    mut items: list[Command] = []
+    if patch == "-":
+        return Result.Ok(items)
+    if patch == "" or patch.ends_with(","):
+        return Result.Err("patch")
+    for token in patch.split(","):
+        item = try command(token, reverse)
+        items.append(item)
+    return Result.Ok(items)
+
+
+class Application:
+    before: list[str]
+    next: int64
+    after: list[str]
+
+    def expect(mut self, text: str) -> Result[None, str]:
+        if self.next < 0 or self.next >= self.before.len():
+            return Result.Err("context")
+        if self.before[self.next] != text:
+            return Result.Err("context")
+        self.next += 1
+        return Result.Ok(None)
+
+    def add(mut self, text: str) -> Result[None, str]:
+        if self.after.len() >= 256:
+            return Result.Err("range")
+        self.after.append(text.clone())
+        return Result.Ok(None)
+
+    def step(mut self, item: Command) -> Result[None, str]:
+        match item.action:
+            case Action.Keep:
+                try self.expect(item.text)
+                return self.add(item.text)
+            case Action.Remove:
+                return self.expect(item.text)
+            case Action.Add:
+                return self.add(item.text)
+
+    def run(mut self, items: list[Command]) -> Result[str, str]:
+        for item in items:
+            try self.step(item)
+        if self.next != self.before.len():
+            return Result.Err("context")
+        return Result.Ok("|".join(self.after))
+
+
+public def apply(
+    pool: mut Pool,
+    tree: mut Tree,
+    path: str,
+    patch: str,
+    reverse: bool,
+) -> Result[None, str]:
+    try names.checked_path(path)
+    items = try parse(patch, reverse)
+    before = pool.lines(tree.find(path))
+    mut operation = Application(before=before, next=0, after=[])
+    text = try operation.run(items)
+    install(pool, tree, path, text)
+    return Result.Ok(None)

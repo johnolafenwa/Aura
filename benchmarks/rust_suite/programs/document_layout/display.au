@@ -1,0 +1,268 @@
+# The display list stores painting order separately from ordinal indexes.
+# Word and line numbers are one-based in the public API. Lists and ranges
+# use zero-based offsets internally, with exclusive ends.
+import geometry
+
+
+public copy class Interval:
+    public first: int64
+    public stop: int64
+
+    public def size(self) -> int64:
+        return self.stop - self.first
+
+    public def valid(self, count: int64) -> bool:
+        if self.first < 0 or self.stop < self.first:
+            return false
+        return self.stop <= count
+
+    public def includes(self, index: int64) -> bool:
+        return self.first <= index and index < self.stop
+
+    public def intersect(self, other: Interval) -> Interval:
+        start = max(self.first, other.first)
+        end = min(self.stop, other.stop)
+        return Interval(first=start, stop=max(start, end))
+
+
+public enum Kind:
+    Page
+    Line
+    Word
+    Box
+
+
+public copy class Paint:
+    public kind: Kind
+    public index: int64
+
+
+public copy class Location:
+    public page: int64
+    public column: int64
+    public block: int64
+
+
+public copy class Line:
+    public location: Location
+    public rect: geometry.Rect
+    public words: Interval
+    # Index of the containing table cell, or -1 outside tables.
+    public cell: int64
+
+    public def describe(self, ordinal: int64) -> str:
+        block = self.location.block
+        column = self.location.column
+        return f"LINE {ordinal} {block} {column} " + self.rect.describe()
+
+
+public class Word:
+    public line: int64
+    public rect: geometry.Rect
+    public face: geometry.Face
+    public text: str
+    public target: str
+
+    public def linked(self) -> bool:
+        return self.target != "-"
+
+    public def describe(self, ordinal: int64) -> str:
+        font = geometry.family(self.face)
+        bounds = self.rect.describe()
+        return f"WORD {ordinal} {bounds} {font} {self.target} {self.text}"
+
+
+public enum Shape:
+    Rule
+    Figure
+    Cell
+
+
+public copy class Box:
+    public location: Location
+    public rect: geometry.Rect
+    public kind: Shape
+
+    public def name(self) -> str:
+        match self.kind:
+            case Shape.Rule:
+                return "rule"
+            case Shape.Figure:
+                return "figure"
+            case Shape.Cell:
+                return "cell"
+
+    public def describe(self) -> str:
+        block = self.location.block
+        column = self.location.column
+        return f"BOX {block} {column} " + self.rect.describe() + " " + self.name()
+
+
+public class Heading:
+    public level: int64
+    public anchor: str
+    public lines: Interval
+
+
+public copy class Cursor:
+    public records: int64
+    public boxes: int64
+    public lines: int64
+    public words: int64
+
+
+public copy class Page:
+    public number: int64
+    public records: Interval
+    public boxes: Interval
+    public lines: Interval
+    public words: Interval
+
+    public def describe(self, paper: geometry.Paper) -> str:
+        return f"PAGE {self.number} {paper.width} {paper.height}"
+
+
+public class Book:
+    public paper: geometry.Paper
+    public blocks: int64
+    public starts: list[Cursor]
+    public order: list[Paint]
+    public boxes: list[Box]
+    public lines: list[Line]
+    public words: list[Word]
+    public headings: list[Heading]
+    public anchors: dict[str, int64]
+    public links: list[int64]
+
+    public def page_count(self) -> int64:
+        ensures result >= 0
+        return self.starts.len()
+
+    def cursor(self) -> Cursor:
+        return Cursor(
+            records=self.order.len(),
+            boxes=self.boxes.len(),
+            lines=self.lines.len(),
+            words=self.words.len(),
+        )
+
+    public def page(self, number: int64) -> Page:
+        start = self.starts[number - 1]
+        mut end = self.cursor()
+        if number < self.starts.len():
+            end = self.starts[number]
+        return Page(
+            number=number,
+            records=Interval(first=start.records, stop=end.records),
+            boxes=Interval(first=start.boxes, stop=end.boxes),
+            lines=Interval(first=start.lines, stop=end.lines),
+            words=Interval(first=start.words, stop=end.words),
+        )
+
+    public def has_page(self, number: int64) -> bool:
+        return number >= 1 and number <= self.starts.len()
+
+    public def word_line(self, index: int64) -> Line:
+        return self.lines[self.words[index].line]
+
+    public def destination(self, name: str) -> Line:
+        heading = self.anchors[name]
+        start = self.headings[heading].lines.first
+        return self.lines[start]
+
+    public def describe(self, record: Paint) -> str:
+        i = record.index
+        match record.kind:
+            case Kind.Page:
+                return self.page(i + 1).describe(self.paper)
+            case Kind.Line:
+                return self.lines[i].describe(i + 1)
+            case Kind.Word:
+                return self.words[i].describe(i + 1)
+            case Kind.Box:
+                return self.boxes[i].describe()
+
+    def append(mut self, kind: Kind, index: int64):
+        self.order.append(Paint(kind=kind, index=index))
+
+    public def new_page(mut self):
+        here = self.cursor()
+        number = self.starts.len()
+        self.append(Kind.Page, number)
+        self.starts.append(here)
+
+    public def new_box(
+        mut self,
+        location: Location,
+        rect: geometry.Rect,
+        kind: Shape,
+    ) -> int64:
+        ensures result >= 0
+        index = self.boxes.len()
+        self.append(Kind.Box, index)
+        self.boxes.append(Box(location=location, rect=rect, kind=kind))
+        return index
+
+    public def new_line(
+        mut self,
+        location: Location,
+        rect: geometry.Rect,
+        count: int64,
+        cell: int64,
+    ):
+        index = self.lines.len()
+        offset = self.words.len()
+        self.append(Kind.Line, index)
+        self.lines.append(
+            Line(
+                location=location,
+                rect=rect,
+                words=Interval(first=offset, stop=offset + count),
+                cell=cell,
+            )
+        )
+
+    public def new_word(mut self, rect: geometry.Rect, token: geometry.Token):
+        index = self.words.len()
+        line = self.lines.len() - 1
+        if token.target != "-":
+            self.links.append(index)
+        self.append(Kind.Word, index)
+        self.words.append(
+            Word(
+                line=line,
+                rect=rect,
+                face=token.face,
+                text=token.text.clone(),
+                target=token.target.clone(),
+            )
+        )
+
+    public def heading(mut self, level: int64, anchor: str, first: int64):
+        index = self.headings.len()
+        self.anchors[anchor.clone()] = index
+        span = Interval(first=first, stop=self.lines.len())
+        self.headings.append(
+            Heading(
+                level=level,
+                anchor=anchor.clone(),
+                lines=span,
+            )
+        )
+
+
+public def open_book(paper: geometry.Paper) -> Book:
+    mut book = Book(
+        paper=paper,
+        blocks=0,
+        starts=[],
+        order=[],
+        boxes=[],
+        lines=[],
+        words=[],
+        headings=[],
+        anchors={},
+        links=[],
+    )
+    book.new_page()
+    return book
