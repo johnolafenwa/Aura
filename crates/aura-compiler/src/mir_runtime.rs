@@ -94,6 +94,8 @@ macro_rules! io_timeout_or_return {
 }
 
 mod const_eval;
+mod sandboxed;
+pub use sandboxed::{enter_sandbox, sandboxed_program, SandboxedProgram};
 mod const_memory;
 pub(crate) use const_eval::evaluate_constants;
 
@@ -184,6 +186,7 @@ pub(crate) fn run_lowered_entry(
     stdout_sink: Option<StdoutSink>,
     program_args: Vec<String>,
 ) -> Result<RunOutput> {
+    let entry = Entry::Program(entry.map(str::to_string));
     run_validated_entry(module.clone(), entry, stdout_sink, program_args, true)
 }
 
@@ -195,7 +198,30 @@ fn run_resolved_entry(
     trusted_ffi: bool,
 ) -> Result<RunOutput> {
     validate_interpreter_module(&module)?;
+    let entry = Entry::Program(entry.map(str::to_string));
     run_validated_entry(module, entry, stdout_sink, program_args, trusted_ffi)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+type SandboxCall = Box<dyn FnOnce(&mut MirRuntime) -> Result<Value> + Send>;
+
+/// Where a run of a module begins.
+enum Entry {
+    /// The program's `main`, or the function named.
+    Program(Option<String>),
+    /// Work of the caller's own, which sets the module's constants first.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Call(SandboxCall),
+}
+
+impl Entry {
+    fn run(self, runtime: &mut MirRuntime) -> Result<Value> {
+        match self {
+            Entry::Program(name) => runtime.run_entry(name.as_deref()),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Entry::Call(work) => work(runtime),
+        }
+    }
 }
 
 /// Checks that `module` keeps the loan, ownership and check rules the
@@ -216,14 +242,13 @@ pub(crate) fn validate_interpreter_module(module: &MirModule) -> Result<()> {
 
 fn run_validated_entry(
     module: MirModule,
-    entry: Option<&str>,
+    entry: Entry,
     stdout_sink: Option<StdoutSink>,
     program_args: Vec<String>,
     trusted_ffi: bool,
 ) -> Result<RunOutput> {
     crate::runtime_config::validate_runtime_configuration()?;
     load_foreign_libraries(&module.foreign_link)?;
-    let entry = entry.map(|name| name.to_string());
     let program_args = Arc::new(program_args);
     let handle = match thread::Builder::new()
         .stack_size(MIR_RUNTIME_STACK_SIZE)
@@ -235,7 +260,6 @@ fn run_validated_entry(
                 let stdout = Arc::new(Mutex::new(String::new()));
                 let task_stdout = stdout.clone();
                 let task_stdout_sink = stdout_sink.clone();
-                let task_entry = entry.clone();
                 let value_result = if module_uses_lightweight_tasks(&module) {
                     crate::runtime_value::set_root_task_stack_size(MIR_RUNTIME_STACK_SIZE);
                     run_lightweight_root_task(move || {
@@ -248,7 +272,7 @@ fn run_validated_entry(
                             trusted_ffi,
                         );
                         runtime.raw_memory_allowed = trusted_ffi;
-                        runtime.run_entry(task_entry.as_deref())
+                        entry.run(&mut runtime)
                     })
                 } else {
                     let mut runtime = MirRuntime::new_with_stdout_sink_and_program_args(
@@ -260,7 +284,7 @@ fn run_validated_entry(
                         trusted_ffi,
                     );
                     runtime.raw_memory_allowed = trusted_ffi;
-                    catch_lightweight_task_failure(|| runtime.run_entry(entry.as_deref()))
+                    catch_lightweight_task_failure(|| entry.run(&mut runtime))
                 };
                 let rendered_stdout = lock_stdout(&stdout).clone();
                 match value_result {
@@ -4286,9 +4310,9 @@ impl MirRuntime {
     /// gave its turn back before its first operation would let a parent
     /// cancel it before it started. Like a loop safepoint, it does not
     /// observe cancellation.
-    fn call_safepoint(&mut self, function: &MirFunction) {
+    fn call_safepoint(&mut self, function: &MirFunction) -> Result<()> {
         if !self.safepoints_enabled || self.call_depth <= 1 {
-            return;
+            return Ok(());
         }
         let module = &self.module;
         let recursive = self
@@ -4296,11 +4320,13 @@ impl MirRuntime {
             .get_or_insert_with(|| Arc::new(crate::mir::recursion::recursive_functions(module)));
         if recursive.contains(&function.name) {
             yield_now_with_runtime_scheduler();
+            return crate::runtime_value::time_budget_trap().map_or(Ok(()), Err);
         }
+        Ok(())
     }
 
     fn execute_function(&mut self, function: &MirFunction, env: &mut Env) -> Result<Value> {
-        self.call_safepoint(function);
+        self.call_safepoint(function)?;
         let block_map = function
             .blocks
             .iter()
@@ -4343,6 +4369,7 @@ impl MirRuntime {
                 let instruction_result = match instruction_result {
                     Ok(result) => result,
                     Err(payload) if payload.is::<TaskCancelledSignal>() => {
+                        crate::runtime_value::time_budget_unwinds();
                         env.loans.clear();
                         let _ =
                             self.unwind_cleanups(&mut cleanup_stack, env, true, &mut Vec::new());
@@ -4519,6 +4546,9 @@ impl MirRuntime {
                     if *safepoint_fuel == 0 {
                         *safepoint_fuel = MIR_LOOP_SAFEPOINT_INTERVAL;
                         yield_now_with_runtime_scheduler();
+                        if let Some(trap) = crate::runtime_value::time_budget_trap() {
+                            return Err(trap);
+                        }
                     }
                 }
                 Ok(None)
@@ -6204,7 +6234,9 @@ impl MirRuntime {
             };
             sleep_with_runtime_scheduler(duration, Some(&self.cancellation))
                 .map_err(timer_error_to_diagnostic)?;
-            return Ok(Value::Unit);
+            // A budget that ran out ended the sleep. The call ends here, so
+            // that its `with` exits still run in full.
+            return crate::runtime_value::time_budget_trap().map_or(Ok(Value::Unit), Err);
         }
 
         if name == "select" {
@@ -6430,6 +6462,10 @@ impl MirRuntime {
 
         if is_mem_symbol(name) && !self.trusted_ffi {
             return Err(untrusted_ffi_diagnostic(name));
+        }
+
+        if name == aura_runtime::sandbox::host::NAME {
+            return self.call_sandbox(args, env);
         }
 
         if let Some(metadata) = host_builtin_metadata(name) {
@@ -7744,7 +7780,10 @@ impl MirRuntime {
     /// call chain starts at that function, so a trap it reports names the
     /// calls the recovery covers and nothing outside them.
     fn fork_for_recovered_call(&self) -> MirRuntime {
-        self.fork_for_child(self.cancellation.clone())
+        // `control.budget` puts its deadline in the task's own context.
+        let cancellation = crate::runtime_value::current_lightweight_task_cancellation()
+            .unwrap_or_else(|| self.cancellation.clone());
+        self.fork_for_child(cancellation)
     }
 
     /// This runtime's active calls, innermost first, followed by those of
@@ -7911,22 +7950,39 @@ impl MirRuntime {
             // runtime of its own, so a trap leaves this runtime's calls as
             // they are. A cancelled task unwinds past this as a panic.
             let locks = crate::runtime_value::sync_host::mark_held_cells();
+            let unwinding = crate::runtime_value::time_budget_unwinding();
             let mut runtime = self.fork_for_recovered_call();
-            let outcome = if is_closure {
-                runtime.call_function_for_target(&function, None, bound_args, None)
-            } else {
-                runtime.call_function_for_value(
-                    &function,
-                    bound_args,
-                    &function_value.signature,
-                    None,
-                )
-            }
-            .and_then(|outcome| outcome.value.into_result());
+            let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+                if is_closure {
+                    runtime.call_function_for_target(&function, None, bound_args, None)
+                } else {
+                    runtime.call_function_for_value(
+                        &function,
+                        bound_args,
+                        &function_value.signature,
+                        None,
+                    )
+                }
+                .and_then(|outcome| outcome.value.into_result())
+            }))
+            .unwrap_or_else(|payload| {
+                // A wait that a spent `control.budget` ended unwinds as a
+                // cancelled one does. The budget ends this call, not the task.
+                match crate::runtime_value::time_budget_cancellation() {
+                    Some(trap) if payload.is::<TaskCancelledSignal>() => Err(trap),
+                    _ => panic::resume_unwind(payload),
+                }
+            });
+            // A call that returns after its budget is late, not done.
+            let outcome = match crate::runtime_value::time_budget_trap() {
+                Some(trap) if outcome.is_ok() => Err(trap),
+                _ => outcome,
+            };
             return Ok(match outcome {
                 Ok(value) => crate::runtime_value::result_ok(value),
                 Err(trap) => {
                     crate::runtime_value::sync_host::abandon_held_cells_since(locks);
+                    crate::runtime_value::time_budget_trap_caught(unwinding);
                     let trap = runtime.annotate_runtime_trap_once(trap);
                     crate::runtime_value::result_err(crate::runtime_value::recovered_trap_value(
                         trap,

@@ -1,0 +1,12 @@
+import sandbox
+
+class Even:
+    value: int64
+
+    invariant self.value % 2 == 0
+
+def two() -> Even:
+    return Even(2)
+
+def main():
+    _ = sandbox.run(sandbox.Limits(), two)

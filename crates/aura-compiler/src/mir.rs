@@ -368,6 +368,8 @@ fn reduction_element_type(ty: &Type) -> Option<Type> {
 /// variants, or `control.recover(target, args...)`, which has no group.
 struct TaskStartCall<'a> {
     group: Option<&'a Expr>,
+    /// The time `control.budget` gives the call.
+    budget: Option<Operand>,
     stack_size: Option<&'a Expr>,
     target: &'a Expr,
     target_args: &'a [Argument],
@@ -884,6 +886,11 @@ pub struct MirModule {
     /// built program, and the MIR runtime loads them before it runs one.
     #[serde(default, skip_serializing_if = "ForeignLinkPlan::is_blank")]
     pub foreign_link: ForeignLinkPlan,
+    /// Whether the program runs in a sandbox as a whole, as
+    /// `aura run --sandbox` runs it. A program that calls `sandbox.run`
+    /// needs no mark.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandboxed: bool,
 }
 
 /// How a module's MIR states ownership (Batch 7 step 8e).
@@ -11789,6 +11796,7 @@ fn lower_unresolved_functions<'a>(
     }
 
     MirModule {
+        sandboxed: false,
         foreign_link,
         constants,
         functions,
@@ -11804,6 +11812,7 @@ fn lower_unresolved_functions<'a>(
 
 /// Names the runtime operation each call runs and plans every union.
 fn resolve_runtime_ops_and_unions(program: &Program, module: &mut MirModule) {
+    crate::mir_sandbox::describe_calls(module);
     // From here on a trait object is a value of an erased type.
     trait_objects::erase_trait_objects(module);
     runtime_ops::resolve_runtime_ops(module);
@@ -25067,6 +25076,11 @@ impl<'a> Lowerer<'a> {
             .collect::<Vec<_>>();
         let lowered_args =
             self.lower_function_value_args(call.target_args, &capture_contracts, call.callee_span);
+        // The budget covers the call alone, not the arguments made for it.
+        let budgeted = call.budget.is_some();
+        if let Some(time) = call.budget {
+            self.emit_budget_operation(crate::sema::recover::BUDGET_BEGIN, Some(time));
+        }
         self.emit(Instruction::Assign {
             target: result.to_owned(),
             value: Rvalue::StartTask {
@@ -25080,6 +25094,40 @@ impl<'a> Lowerer<'a> {
                 span: call.span,
             },
         });
+        if budgeted {
+            self.emit_budget_operation(crate::sema::recover::BUDGET_END, None);
+        }
+    }
+
+    fn emit_budget_operation(&mut self, name: &str, time: Option<Operand>) {
+        let target = self.new_typed_temp(Type::Unit);
+        let args = time
+            .into_iter()
+            .map(|value| MirArg {
+                name: None,
+                value,
+                writeback_place: None,
+            })
+            .collect();
+        self.emit(Instruction::Assign {
+            target,
+            value: Rvalue::Call {
+                callee: CallTarget::Name(name.to_string()),
+                args,
+                type_args: Default::default(),
+            },
+        });
+    }
+
+    /// Whether `callee` names `control.budget`, with the expression that
+    /// names the module.
+    fn control_budget_callee<'e>(&self, callee: &'e Expr) -> Option<&'e Expr> {
+        let ExprKind::Member { object, field } = &callee.kind else {
+            return None;
+        };
+        (field == crate::sema::recover::BUDGET
+            && self.infer_module_path(object).as_deref() == Some(crate::sema::recover::MODULE))
+        .then_some(&**object)
     }
 
     /// Which half of a `control.recover` call `callee` names, with the
@@ -25095,6 +25143,110 @@ impl<'a> Lowerer<'a> {
         };
         (self.infer_module_path(object).as_deref() == Some(crate::sema::recover::MODULE))
             .then_some((&**object, raw))
+    }
+
+    /// Which half of a `sandbox.run` call `callee` names, with the
+    /// expression that names the module.
+    fn sandbox_run_callee<'e>(&self, callee: &'e Expr) -> Option<(&'e Expr, bool)> {
+        let ExprKind::Member { object, field } = &callee.kind else {
+            return None;
+        };
+        let raw = match field.as_str() {
+            crate::sema::sandbox::RUN => false,
+            crate::sema::sandbox::RUN_RAW => true,
+            _ => return None,
+        };
+        (self.infer_module_path(object).as_deref() == Some(crate::sema::sandbox::MODULE))
+            .then_some((&**object, raw))
+    }
+
+    /// Lowers `sandbox.run(limits, function, arguments...)` to one host call
+    /// that takes the limits, the function, and a tuple of its arguments.
+    /// `describe_sandbox_calls` fills in the types once every class of the
+    /// module is known.
+    fn lower_sandbox_run(&mut self, args: &[Argument], span: Span, result: &str) {
+        let (limits, target_args) = (&args[0], &args[2..]);
+        let limits = self.lower_expr_for_passing(&limits.value, None, ReceiverKind::Borrow);
+        let target = self
+            .resolve_task_start_target(&args[1].value)
+            .expect("the checker accepts only named functions in a sandbox");
+        let target = self.specialize_task_start_target(target, target_args, span);
+        let function = Operand::Function {
+            name: target
+                .function_name
+                .clone()
+                .expect("the checker accepts only named functions in a sandbox"),
+            signature: Box::new(target.function_type()),
+        };
+        // The new process gets a copy of each argument. They move here as a
+        // task's do.
+        let contracts = target
+            .param_contracts
+            .iter()
+            .cloned()
+            .map(|mut param| {
+                param.passing = ReceiverKind::Value;
+                param
+            })
+            .collect::<Vec<_>>();
+        let params = contracts
+            .iter()
+            .map(|param| CallableParam {
+                name: &param.name,
+                required: true,
+                keyword_only: param.keyword_only,
+            })
+            .collect::<Vec<_>>();
+        let slots = bind_call_arguments(
+            "function value",
+            &params,
+            target_args,
+            span,
+            CallConvention::PositionalOrNamed,
+        )
+        .expect("checked sandbox arguments should bind during MIR lowering");
+        let lowered = self.lower_function_value_args(target_args, &contracts, span);
+        let elements = slots
+            .iter()
+            .map(|slot| {
+                let index = target_args
+                    .iter()
+                    .position(|argument| slot.is_some_and(|slot| std::ptr::eq(slot, argument)))
+                    .expect("the checker requires every sandbox argument");
+                lowered[index].value.clone()
+            })
+            .collect::<Vec<_>>();
+        let element_types = contracts
+            .iter()
+            .map(|param| param.ty.clone())
+            .collect::<Vec<_>>();
+        let arguments = self.new_typed_temp(Type::Tuple(element_types.clone()));
+        self.emit(Instruction::Assign {
+            target: arguments.clone(),
+            value: Rvalue::TupleLiteral {
+                elements,
+                element_types,
+            },
+        });
+        self.emit(Instruction::Assign {
+            target: result.to_owned(),
+            value: Rvalue::Call {
+                callee: CallTarget::Name(aura_runtime::sandbox::host::NAME.to_string()),
+                args: [
+                    limits,
+                    function,
+                    Operand::Place(arguments),
+                    Operand::String(String::new()),
+                ]
+                .map(|value| MirArg {
+                    name: None,
+                    value,
+                    writeback_place: None,
+                })
+                .into(),
+                type_args: Default::default(),
+            },
+        });
     }
 
     fn lower_control_retry_call(
@@ -28580,14 +28732,20 @@ impl<'a> Lowerer<'a> {
         if let Some(value) = self.lower_type_param_associated_call(expr, callee, args) {
             return value;
         }
-        if self.control_recover_callee(callee).is_some() {
+        let budget = self.control_budget_callee(callee).is_some();
+        if budget || self.control_recover_callee(callee).is_some() {
             // The runtime builds the whole `Result[T, control.Trap]`, so
             // the call is one instruction. Its type is the type of the two
             // calls the checker read it as (see `sema::recover`).
             let temp = self.new_temp_for_expr(expr);
+            let (time, args) = args.split_at(usize::from(budget));
+            let budget = time.first().map(|time| {
+                self.lower_expr_at_sequence_point(&time.value, Some(&Type::named("Duration")))
+            });
             self.lower_task_start(
                 TaskStartCall {
                     group: None,
+                    budget,
                     stack_size: None,
                     target: &args[0].value,
                     target_args: &args[1..],
@@ -28597,6 +28755,11 @@ impl<'a> Lowerer<'a> {
                 },
                 &temp,
             );
+            return Operand::Place(temp);
+        }
+        if self.sandbox_run_callee(callee).is_some() {
+            let temp = self.new_temp_for_expr(expr);
+            self.lower_sandbox_run(args, callee.span, &temp);
             return Operand::Place(temp);
         }
         let temp = expected
@@ -29436,6 +29599,7 @@ impl<'a> Lowerer<'a> {
                     self.lower_task_start(
                         TaskStartCall {
                             group: Some(object),
+                            budget: None,
                             stack_size: has_stack_override.then(|| &args[0].value),
                             target: &args[usize::from(has_stack_override)].value,
                             target_args: &args[usize::from(has_stack_override) + 1..],
@@ -32156,6 +32320,13 @@ impl<'a> Lowerer<'a> {
             if let Some(ty) = self.type_param_associated_call_type(expr) {
                 return Some(ty);
             }
+            if let Some(module) = self.control_budget_callee(callee) {
+                return self.infer_expr_type(&crate::sema::recover::desugar_recover_call(
+                    module,
+                    args.get(1..)?,
+                    expr.span,
+                ));
+            }
             match self.control_recover_callee(callee) {
                 Some((module, false)) => {
                     return self.infer_expr_type(&crate::sema::recover::desugar_recover_call(
@@ -32168,6 +32339,21 @@ impl<'a> Lowerer<'a> {
                     let target =
                         self.specialize_task_start_target(target, target_args, callee.span);
                     return Some(crate::sema::recover::raw_result_type(target.return_type));
+                }
+                None => {}
+            }
+            match self.sandbox_run_callee(callee) {
+                Some((module, false)) => {
+                    return self.infer_expr_type(&crate::sema::sandbox::desugar_run_call(
+                        module, args, expr.span,
+                    ));
+                }
+                Some((_, true)) => {
+                    let (target, target_args) = args.split_first()?;
+                    let target = self.resolve_task_start_target(&target.value)?;
+                    let target =
+                        self.specialize_task_start_target(target, target_args, callee.span);
+                    return Some(crate::sema::sandbox::raw_result_type(target.return_type));
                 }
                 None => {}
             }

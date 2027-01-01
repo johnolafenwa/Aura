@@ -1,0 +1,13 @@
+import fs
+import process
+
+
+def main() -> None:
+    match own fs.read_to_string("examples/sandbox/plugin/data/list.txt"):
+        case Result.Ok(text):
+            print(text.split(",").len())
+        case Result.Err(error):
+            print(error)
+
+    print(fs.read_dir("examples").is_ok())
+    print(process.run(["/bin/echo", "hello"]).is_ok())

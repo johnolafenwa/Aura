@@ -1,0 +1,17 @@
+import sandbox
+
+class Lease:
+    id: int64
+
+    def __drop__(mut self):
+        print(self.id)
+
+enum Held:
+    One(lease: Lease)
+    Nothing
+
+def take(held: own Held) -> int64:
+    return 1
+
+def main():
+    _ = sandbox.run(sandbox.Limits(), take, Held.Nothing)

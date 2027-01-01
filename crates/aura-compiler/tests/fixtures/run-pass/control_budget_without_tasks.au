@@ -1,0 +1,64 @@
+# A budget ends loops and recursion in a program that starts no task.
+import control
+
+
+def spin() -> int64:
+    mut total = 0
+    mut i = 0
+    while i < 200000000000:
+        total = (total * 31 + i) % 1000003
+        i += 1
+    return total
+
+
+def fill(n: int64) -> int64:
+    mut total = 0
+    for i in range(n):
+        total += i % 7
+    return total
+
+
+def grid(n: int64) -> int64:
+    mut total = 0
+    for i in range(n):
+        for j in range(1000):
+            total += i * j % 11
+    return total
+
+
+def push(n: int64) -> int64:
+    mut total = 0
+    for i in range(n):
+        mut xs = [0] * 100
+        for j in range(100):
+            xs[j] = j + i
+        total += xs[5]
+    return total
+
+
+def gen(n: int64) -> int64:
+    return sum(i % 3 for i in range(n))
+
+
+def deep(n: int64) -> int64:
+    if n < 2:
+        return n
+    return deep(n - 1) + deep(n - 2)
+
+
+def show(r: Result[int64, control.Trap]) -> None:
+    match r:
+        case Result.Ok(v):
+            print(v)
+        case Result.Err(t):
+            print(t.code)
+
+
+def main() -> None:
+    show(control.budget(50ms, spin))
+    show(control.budget(50ms, fill, 200000000000))
+    show(control.budget(50ms, grid, 2000000000))
+    show(control.budget(50ms, push, 2000000000))
+    show(control.budget(50ms, gen, 200000000000))
+    show(control.budget(50ms, deep, 80))
+    show(control.budget(5s, deep, 15))

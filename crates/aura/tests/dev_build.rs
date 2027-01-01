@@ -214,3 +214,25 @@ fn two_builds_of_one_program_at_once_both_work() {
 fn output_of(path: &Path) -> String {
     run(&mut Command::new(path)).stdout
 }
+
+/// The runtime of a development build is a library, which the system loads
+/// at another distance from the program in each process.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_development_build_runs_a_function_in_a_sandbox() {
+    let dir = TempDir::new("sandbox");
+    dir.write(
+        "import sandbox\n\n\
+         def add(a: int64, b: int64) -> int64:\n    return a + b\n\n\
+         def main() -> None:\n    for i in range(3):\n        \
+         print(sandbox.run(sandbox.Limits(), add, i, 2))\n",
+    );
+    dev(&dir);
+    let ran = run(&mut Command::new(dir.binary()));
+    assert_eq!(
+        ran.stdout, "Result.Ok(2)\nResult.Ok(3)\nResult.Ok(4)\n",
+        "{}",
+        ran.stderr
+    );
+    assert_eq!(ran.code, Some(0));
+}

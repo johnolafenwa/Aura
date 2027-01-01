@@ -1,0 +1,7 @@
+import sandbox
+
+def one() -> int64:
+    return 1
+
+def main():
+    _ = sandbox.run("64MB", one)

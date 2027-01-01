@@ -1,0 +1,6 @@
+error[AU3008]: an argument of type `Queue[int64]` cannot cross into or out of a sandbox because `Queue[int64]` is not plain data
+ --> crates/aura-compiler/tests/fixtures/check-fail/sandbox_run_queue_argument.au:8:46
+  |
+8 |     _ = sandbox.run(sandbox.Limits(), drain, queue)
+  |                                              ^
+  = help: pass data the function can copy: numbers, text, `None`, tuples, collections, and classes and enums made of them

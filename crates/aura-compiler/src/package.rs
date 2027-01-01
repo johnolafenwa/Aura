@@ -1644,7 +1644,7 @@ fn resolve_git_revision(source: &str, selector: &GitSelector) -> Result<String> 
         GitSelector::Tag(tag) => {
             if is_offline_mode() && is_explicit_git_url(source) {
                 return Err(Diagnostic::new(format!(
-                    "cannot query git dependency `{}` in offline mode (`--offline` / `AURA_OFFLINE=1`)",
+                    "cannot query git dependency `{}` in offline mode (`--offline`, `AURA_OFFLINE=1`, or `aura run --sandbox`; `aura deps update` fetches it)",
                     source
                 )));
             }
@@ -1665,7 +1665,7 @@ fn resolve_git_revision(source: &str, selector: &GitSelector) -> Result<String> 
         GitSelector::Branch(branch) => {
             if is_offline_mode() && is_explicit_git_url(source) {
                 return Err(Diagnostic::new(format!(
-                    "cannot query git dependency `{}` in offline mode (`--offline` / `AURA_OFFLINE=1`)",
+                    "cannot query git dependency `{}` in offline mode (`--offline`, `AURA_OFFLINE=1`, or `aura run --sandbox`; `aura deps update` fetches it)",
                     source
                 )));
             }
@@ -1763,7 +1763,7 @@ fn reject_git_tracked_symlinks(root: &Path) -> Result<()> {
 fn materialize_git_checkout(source: &str, rev: &str, checkout_dir: &Path) -> Result<PathBuf> {
     if is_offline_mode() && is_explicit_git_url(source) {
         return Err(Diagnostic::new(format!(
-            "cannot clone uncached git dependency `{}` at `{}` in offline mode (`--offline` / `AURA_OFFLINE=1`)",
+            "cannot clone uncached git dependency `{}` at `{}` in offline mode (`--offline`, `AURA_OFFLINE=1`, or `aura run --sandbox`; `aura deps update` fetches it)",
             source, rev
         )));
     }

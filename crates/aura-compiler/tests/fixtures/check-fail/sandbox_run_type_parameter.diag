@@ -1,0 +1,7 @@
+error[AU3008]: argument `value` cannot cross into or out of a sandbox because type parameter `T` has no compiler-proven Transfer specialization
+ --> crates/aura-compiler/tests/fixtures/check-fail/sandbox_run_type_parameter.au:7:48
+  |
+7 |     return sandbox.run(sandbox.Limits(), same, value).is_ok()
+  |                                                ^
+  = related crates/aura-compiler/tests/fixtures/check-fail/sandbox_run_type_parameter.au:3:13: parameter `value` is declared here
+  = help: pass data the function can copy: numbers, text, `None`, tuples, collections, and classes and enums made of them

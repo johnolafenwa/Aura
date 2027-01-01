@@ -1,0 +1,5 @@
+error[AU2004]: `sandbox.run` takes the limits by position
+ --> crates/aura-compiler/tests/fixtures/check-fail/sandbox_run_named_limits.au:7:21
+  |
+7 |     _ = sandbox.run(limits=sandbox.Limits(), function=one)
+  |                     ^

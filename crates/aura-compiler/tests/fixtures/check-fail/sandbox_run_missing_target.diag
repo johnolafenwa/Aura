@@ -1,0 +1,6 @@
+error[AU2004]: `sandbox.run` expects limits and a function, followed by the function's arguments
+ --> crates/aura-compiler/tests/fixtures/check-fail/sandbox_run_missing_target.au:4:17
+  |
+4 |     _ = sandbox.run(sandbox.Limits())
+  |                 ^
+  = help: write `sandbox.run(sandbox.Limits(), function, argument)`

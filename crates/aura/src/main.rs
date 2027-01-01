@@ -7,6 +7,7 @@ mod lint_command;
 mod native_link_size;
 mod proved_checks;
 mod repl_command;
+mod sandbox_run;
 mod source_diagnostics;
 mod test_coverage;
 mod verify_gate;
@@ -58,6 +59,10 @@ enum DiagnosticFormat {
 }
 
 fn main() {
+    // A process that is a sandbox runs what it was started for and ends here.
+    if let Some(program) = aura_compiler::mir_runtime::enter_sandbox() {
+        sandbox_run::run_program(program);
+    }
     let raw_args = std::env::args().skip(1).collect::<Vec<_>>();
     let delimiter = raw_args.iter().position(|argument| argument == "--");
     let head_end = delimiter.unwrap_or(raw_args.len());
@@ -172,9 +177,29 @@ fn main() {
             };
             let (diagnostic_format, input_args) = parse_diagnostic_format(input_args.to_vec());
             let (no_verify, input_args) = verify_gate::take_no_verify(input_args);
+            let (sandbox, input_args) = sandbox_run::Settings::take(input_args);
+            if sandbox.is_some() {
+                // The program gets no connection it was not given, and nor
+                // does its package: what it depends on has to be here.
+                aura_compiler::set_offline_mode(true);
+            }
             let input_args = apply_target_cpu(input_args);
-            let (run_backend, input_args) = parse_run_backend(input_args);
+            let (mut run_backend, input_args) = parse_run_backend(input_args);
+            if sandbox.is_some() && diagnostic_format == DiagnosticFormat::Json {
+                // Only the interpreter reports a trap as JSON from inside a
+                // sandbox.
+                if run_backend == RunBackend::Direct {
+                    eprintln!("aura run --sandbox --format json does not take `--backend direct`");
+                    process::exit(2);
+                }
+                run_backend = RunBackend::Mir;
+            }
             let input = read_input(&mut input_args.into_iter());
+            let sandbox = sandbox.map(|settings| {
+                settings
+                    .limits(Path::new(&input.path), native_cache_root().as_deref())
+                    .unwrap_or_else(|error| sandbox_run::fail(diagnostic_format, &input, &error))
+            });
             let _package = (run_backend != RunBackend::Mir)
                 .then(|| build_options::package_scope(Path::new(&input.path), diagnostic_format));
             diagnostic_options
@@ -187,6 +212,7 @@ fn main() {
                 match run_through_native_backend(
                     &input,
                     program_args,
+                    sandbox.as_ref(),
                     run_backend,
                     diagnostic_format == DiagnosticFormat::Human,
                     diagnostic_format == DiagnosticFormat::Json,
@@ -237,6 +263,12 @@ fn main() {
                             );
                         }
                     }
+                }
+            }
+            if let Some(sandbox) = sandbox {
+                match sandbox_run::interpret(&input, program_args, sandbox, diagnostic_format) {
+                    Ok(status) => process::exit(status),
+                    Err(error) => sandbox_run::fail(diagnostic_format, &input, &error),
                 }
             }
             let stdout_sink = std::sync::Arc::new(|chunk: &str| write_stdout(chunk));
@@ -2719,6 +2751,7 @@ fn parse_run_backend(args: Vec<String>) -> (RunBackend, Vec<String>) {
 fn run_through_native_backend(
     input: &Input,
     program_args: &[String],
+    sandbox: Option<&sandbox_run::Sandbox>,
     backend: RunBackend,
     report_progress: bool,
     capture_structured_diagnostics: bool,
@@ -2729,12 +2762,21 @@ fn run_through_native_backend(
     } else {
         lower_path_to_mir(Path::new(&input.path))
     };
-    let mir = match mir {
+    let mut mir = match mir {
         Ok(mir) => mir,
         // A compile failure is the program's, not the backend's, so it is
         // reported the same way whichever backend was requested.
         Err(error) => return NativeRunOutcome::Diagnostic(error),
     };
+    mir.sandboxed = sandbox.is_some();
+    if let Some(sandbox) = sandbox {
+        // Asked before the linker reads any library of the package's.
+        let brings_some = !mir.foreign_link.is_blank();
+        if let Err(error) = sandbox_run::check_native_code(sandbox, brings_some) {
+            return NativeRunOutcome::Diagnostic(error);
+        }
+    }
+    let sandbox = sandbox.map(|sandbox| &sandbox.limits);
 
     let caching_available = native_cache_root().is_some();
     let mut launch_invalidated_entry = None;
@@ -2762,6 +2804,7 @@ fn run_through_native_backend(
                 match launch_verified_native_binary(
                     &cached,
                     program_args,
+                    sandbox,
                     capture_structured_diagnostics,
                 ) {
                     Ok(outcome) => return native_execution_outcome(outcome),
@@ -2853,6 +2896,7 @@ fn run_through_native_backend(
             match launch_verified_native_binary(
                 &cached,
                 program_args,
+                sandbox,
                 capture_structured_diagnostics,
             ) {
                 Ok(outcome) => return native_execution_outcome(outcome),
@@ -2912,7 +2956,15 @@ fn run_through_native_backend(
         drop(cache_lock);
         let outcome = match build {
             Ok(()) => {
-                launch_native_binary(&output_path, program_args, capture_structured_diagnostics)
+                let launched = match sandbox {
+                    Some(limits) => Ok(launch_sandboxed(&output_path, program_args, limits)),
+                    None => launch_native_binary(
+                        &output_path,
+                        program_args,
+                        capture_structured_diagnostics,
+                    ),
+                };
+                launched
                     .map(native_execution_outcome)
                     .unwrap_or_else(|error| native_execution_failure(backend, error))
             }
@@ -2994,6 +3046,7 @@ fn native_execution_outcome(outcome: NativeExecutionOutcome) -> NativeRunOutcome
         NativeExecutionOutcome::Trapped(diagnostic) => {
             NativeRunOutcome::StructuredDiagnostic(diagnostic)
         }
+        NativeExecutionOutcome::Stopped(diagnostic) => NativeRunOutcome::Diagnostic(diagnostic),
     }
 }
 
@@ -3001,6 +3054,19 @@ fn native_execution_outcome(outcome: NativeExecutionOutcome) -> NativeRunOutcome
 enum NativeExecutionOutcome {
     Exited(i32),
     Trapped(Box<StructuredDiagnostic>),
+    /// Its sandbox ended the program, or could not start it.
+    Stopped(Diagnostic),
+}
+
+fn launch_sandboxed(
+    binary: &Path,
+    program_args: &[String],
+    limits: &aura_compiler::sandbox::limits::Limits,
+) -> NativeExecutionOutcome {
+    match sandbox_run::launch(binary, program_args, limits) {
+        Ok(status) => NativeExecutionOutcome::Exited(status),
+        Err(error) => NativeExecutionOutcome::Stopped(error),
+    }
 }
 
 struct SpawnedNativeBinary {
@@ -4293,6 +4359,7 @@ fn parse_native_cache_digest(contents: &[u8]) -> Option<&str> {
 fn launch_verified_native_binary(
     verified: &VerifiedNativeBinary,
     program_args: &[String],
+    sandbox: Option<&aura_compiler::sandbox::limits::Limits>,
     capture_structured_diagnostics: bool,
 ) -> std::result::Result<NativeExecutionOutcome, VerifiedNativeLaunchError> {
     let launch_root = std::env::temp_dir();
@@ -4326,6 +4393,14 @@ fn launch_verified_native_binary(
     if let Err(error) = write_private_native_binary(&private_binary, &verified.contents) {
         remove_private_native_launch(&private_binary, &directory);
         return Err(VerifiedNativeLaunchError::environment(error));
+    }
+
+    if let Some(limits) = sandbox {
+        // This process holds the lease until the program has ended.
+        let outcome = launch_sandboxed(&private_binary, program_args, limits);
+        drop(launch_lease);
+        remove_private_native_launch(&private_binary, &directory);
+        return Ok(outcome);
     }
 
     // These are the already verified in-memory bytes inside a private
@@ -7487,6 +7562,7 @@ fn usage_text() -> &'static str {
        or: aura <ast|ast-json|mir|analyze> <file.au>\n\
        or: aura <check|run|ast|ast-json|mir|analyze> --stdin <virtual-path>\n\
        or: aura run [--cfg name[=value]] [--backend mir|direct|auto] [--target-cpu <name>] [--offline] <file.au> [-- <program-args>...]\n\
+       or: aura run --sandbox [--memory <size>] [--cpu <time>] [--wall <time>] [--read <path>]... [--write <path>]... [--net <host:port>]... [--env <name>]... [--allow-partial] [--package-grants] [--allow-ffi] <file.au> [-- <program-args>...]\n\
        or: aura build -o <output> [--max-errors N] [--deny-warnings] [--cfg name[=value]] [--backend auto|direct] [--dev | --debug] [--no-rpath] [--keep-proved-checks | --remove-proved-checks] [--target <name>] [--target-cpu <name>] [--offline] [--format human|json] <file.au>\n\
        or: aura build -o <output> [--max-errors N] [--deny-warnings] [--cfg name[=value]] [--backend auto|direct] [--dev | --debug] [--no-rpath] [--keep-proved-checks | --remove-proved-checks] [--target <name>] [--target-cpu <name>] [--offline] [--format human|json] --stdin <virtual-path>\n\
        or: aura build -o <output> --lib [--name <c-name>] [--header <file.h>] [--cfg name[=value]] [--keep-proved-checks | --remove-proved-checks] [--offline] [--format human|json] <file.au>\n\
@@ -8156,6 +8232,7 @@ mod tests {
                 assert_eq!(diagnostic.code, "AU4001");
                 assert_eq!(diagnostic.message, "native trap");
             }
+            NativeExecutionOutcome::Stopped(error) => panic!("no sandbox ran: {error:?}"),
             NativeExecutionOutcome::Exited(code) => {
                 panic!("a valid record must not be mistaken for ordinary status {code}")
             }

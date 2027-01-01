@@ -1,0 +1,26 @@
+"""A whole program that `aura run --sandbox` runs, one way for each argument."""
+
+import fs
+import sys
+
+def main() -> int32:
+    args = sys.args()
+    match args[0]:
+        case "trap":
+            print(args[9])
+        case "fill":
+            mut text = "abcdefgh"
+            while true:
+                text = text + text
+        case "spin":
+            while true:
+                pass
+        case "read":
+            print(fs.read_to_string(args[1]).is_ok())
+        case "write":
+            print(fs.write_string(args[1], "changed").is_ok())
+        case "variable":
+            print(sys.env("AURA_SANDBOX_SECRET"))
+        case _:
+            print(args)
+    return 7

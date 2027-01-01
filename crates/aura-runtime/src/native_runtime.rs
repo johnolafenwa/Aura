@@ -603,6 +603,8 @@ struct DirectRecoveredCall {
     generator_depth: usize,
     /// Locks the caller held before invoking the recovered function.
     locks: HeldCellMark,
+    /// Whether the caller runs a `with` exit after its budget was spent.
+    unwinding: bool,
     /// The caller's state, which the function's state stands in for.
     caller: Box<DirectTaskRuntimeState>,
 }
@@ -6734,6 +6736,7 @@ fn propagate_generator_drop_exit() {
             }
             crate::runtime_value::PendingGeneratorDropExit::Cancelled => {
                 if in_foreign_callback {
+                    crate::runtime_value::time_budget_unwinds();
                     drain_direct_cleanup_stack();
                     std::panic::panic_any(TaskCancelledSignal);
                 }
@@ -7363,6 +7366,130 @@ unsafe fn run_root(thunk_ptr: i64, serial: bool) -> i32 {
             Err(error) => runtime_diagnostic_error(error),
         }
     })
+}
+
+/// What a program that can be its own sandbox does first in `main`: a
+/// process its caller started as a sandbox gives up its rights here
+/// (ADR-0315).
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_sandbox_enter() {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    crate::sandbox::child::enter(|_, _| Ok(()));
+}
+
+/// `aura_direct_run_root` for a program that can be its own sandbox. In a
+/// sandbox it runs the function the caller asked for, or `main` under the
+/// caller's limits, and ends the process.
+///
+/// # Safety
+///
+/// As for `aura_direct_run_root`.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_sandbox_run_root(thunk_ptr: i64) -> i32 {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(child) = crate::sandbox::child::current() {
+        if child.runs_program() {
+            SANDBOXED_MAIN.store(thunk_ptr, Ordering::SeqCst);
+            let thunk = begin_sandboxed_main as NativeThunk;
+            // SAFETY: the caller's contract.
+            let status = unsafe { aura_direct_run_root(thunk as usize as i64) };
+            child.finish_status(status);
+        }
+        run_sandboxed_function(child);
+    }
+    // SAFETY: the caller's contract.
+    unsafe { aura_direct_run_root(thunk_ptr) }
+}
+
+/// The thunk of a sandboxed program's `main`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+static SANDBOXED_MAIN: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Starts the limits of a sandboxed program and runs its `main`. It is on
+/// the program's own thread by now, so the thread's stack is not counted as
+/// memory of the program's.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+unsafe extern "C-unwind" fn begin_sandboxed_main(
+    arguments: *const i64,
+    count: usize,
+) -> *mut OpaqueValue {
+    if let Some(child) = crate::sandbox::child::current() {
+        child.begin();
+    }
+    let main = SANDBOXED_MAIN.load(Ordering::SeqCst);
+    // SAFETY: `aura_direct_sandbox_run_root` stored the thunk its caller gave.
+    unsafe {
+        let main: NativeThunk = std::mem::transmute(main as usize);
+        main(arguments, count)
+    }
+}
+
+/// Runs the native function a sandbox was started for, and ends the process
+/// with its value or its trap.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn run_sandboxed_function(child: &'static crate::sandbox::child::Child) -> ! {
+    use crate::sandbox::{
+        child::native_target, host::decode_arguments, limits::Trap, wire::Target,
+    };
+    let Target::Native {
+        offset,
+        code,
+        types,
+    } = &child.start.target
+    else {
+        child.finish_failed("the caller asked for an interpreted function");
+    };
+    let Some(thunk) = native_target(*offset, code) else {
+        child.finish_failed("the program's file changed after it started");
+    };
+    // SAFETY: the caller took the address from a function value of this same
+    // program, whose thunks all have this type.
+    let thunk: NativeThunk = unsafe { std::mem::transmute(thunk as usize) };
+    let run = move || {
+        with_direct_task_runtime_scope(|| {
+            with_cancellation_scope(CancellationContext::default(), || {
+                Ok(with_task_runtime_error_capture(|| {
+                    let arguments = decode_arguments(types, &child.body)
+                        .unwrap_or_else(|reason| child.finish_failed(&reason));
+                    let handles = arguments
+                        .into_iter()
+                        .map(|argument| {
+                            let handle = boxed_value(argument);
+                            // The function takes it over below.
+                            unregister_direct_owned_value(handle);
+                            handle as i64
+                        })
+                        .collect::<Vec<_>>();
+                    let claimed = allocate_direct_task_claim_flag();
+                    child.begin();
+                    // SAFETY: the handles were just made, one for each
+                    // parameter, and the process ends before they could be
+                    // released twice.
+                    let bytes = unsafe {
+                        claim_direct_task_args(&handles, claimed);
+                        let result = thunk(handles.as_ptr(), handles.len());
+                        with_value(result, |value| types.encode(value, &types.result))
+                    };
+                    match bytes {
+                        Ok(bytes) => child.finish_value(&bytes),
+                        Err(reason) => child.finish_failed(&reason),
+                    }
+                }))
+            })
+        })
+    };
+    let outcome = std::thread::Builder::new()
+        .stack_size(DIRECT_RUNTIME_STACK_SIZE)
+        .spawn(move || {
+            // SAFETY: the process ends with a trap, so what the abandoned
+            // frames owned needs no release.
+            unsafe { run_native_root_task(false, run, || {}) }
+        })
+        .map(std::thread::JoinHandle::join);
+    match outcome {
+        Ok(Ok(Err(trap))) => child.finish_trap(Trap::of(trap)),
+        _ => child.finish_failed("the runtime failed to run the function"),
+    }
 }
 
 fn run_direct_root_task(
@@ -24146,6 +24273,9 @@ host_builtin_entries! {
     owned "math::factorial" => aura_host_math_factorial(host_builtins::host_math_factorial);
     owned "math::comb" => aura_host_math_comb(host_builtins::host_math_comb);
     owned "math::perm" => aura_host_math_perm(host_builtins::host_math_perm);
+    owned "sandbox::__aura_call" => aura_host_sandbox_call(crate::sandbox::host::host_sandbox_call);
+    owned "control::__budget_begin" => aura_host_control_budget_begin(host_builtins::host_control_budget_begin);
+    owned "control::__budget_end" => aura_host_control_budget_end(host_builtins::host_control_budget_end);
     owned "control::__retry_validate" => aura_host_control_retry_validate(host_builtins::host_control_retry_validate);
     owned "control::__retry_next_backoff" => aura_host_control_retry_next_backoff(host_builtins::host_control_retry_next_backoff);
     owned "control::__retry_cancel_if_requested" => aura_host_control_retry_cancel_if_requested(host_builtins::host_control_retry_cancel_if_requested);
@@ -25274,7 +25404,12 @@ pub extern "C-unwind" fn aura_direct_cancelled() -> i64 {
 
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_yield_now() {
-    task_runtime_boundary(yield_now_with_runtime_scheduler)
+    task_runtime_boundary(|| {
+        yield_now_with_runtime_scheduler();
+        if let Some(trap) = crate::runtime_value::time_budget_trap() {
+            runtime_diagnostic_error(trap);
+        }
+    })
 }
 
 #[cfg_attr(not(coverage), no_mangle)]
@@ -30213,13 +30348,19 @@ where
     let timeout = crate::runtime_value::duration_to_host_timer(nanoseconds, "sleep duration")
         .map_err(direct_timer_diagnostic)?;
     sleep(timeout).map_err(direct_timer_diagnostic)?;
-    Ok(())
+    slept_within_budget()
+}
+
+/// A budget that ran out ended the sleep. The call ends here, so that its
+/// `with` exits still run in full.
+fn slept_within_budget() -> Result<(), Diagnostic> {
+    crate::runtime_value::time_budget_trap().map_or(Ok(()), Err)
 }
 
 fn checked_sleep_with_runtime_scheduler(timeout: StdDuration) -> Result<(), Diagnostic> {
     sleep_with_runtime_scheduler(timeout, Some(&current_cancellation()))
         .map_err(direct_timer_diagnostic)?;
-    Ok(())
+    slept_within_budget()
 }
 
 unsafe fn release_abandoned_direct_task_args(args_address: usize) {
@@ -30864,10 +31005,15 @@ unsafe fn recover_direct_call(spawn: DirectTaskSpawn) -> *mut OpaqueValue {
                     unsafe { aura_direct_release_value(handle as *mut OpaqueValue) };
                 }
             }
-            unsafe { consume_direct_task_result(result_ptr, result_is_copy) }
+            let value = unsafe { consume_direct_task_result(result_ptr, result_is_copy) };
+            if let Some(trap) = crate::runtime_value::time_budget_trap() {
+                runtime_diagnostic_error(trap);
+            }
+            value
         }))
     };
     let locks = sync_host::mark_held_cells();
+    let unwinding = crate::runtime_value::time_budget_unwinding();
     let caller_state = &mut caller as *mut CallerState;
     let outcome = crate::runtime_value::run_isolated(
         body,
@@ -30887,6 +31033,7 @@ unsafe fn recover_direct_call(spawn: DirectTaskSpawn) -> *mut OpaqueValue {
         }
         Err(crate::runtime_value::IsolatedFailure::Trap(trap)) => {
             sync_host::abandon_held_cells_since(locks);
+            crate::runtime_value::time_budget_trap_caught(unwinding);
             result_err(crate::runtime_value::recovered_trap_value(trap))
         }
         Err(crate::runtime_value::IsolatedFailure::Exit(exit)) => {
@@ -30908,6 +31055,7 @@ unsafe fn recover_direct_call(spawn: DirectTaskSpawn) -> *mut OpaqueValue {
 /// reason other than a trap. Returns the first trap raised by a cleanup
 /// exit instead of unwinding out of the caller's boundary.
 fn drain_cleanups_for_task_exit() -> Option<Diagnostic> {
+    crate::runtime_value::time_budget_unwinds();
     let failure = if direct_runtime_error_capture_enabled() {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(drain_direct_cleanup_stack)) {
             Ok(()) => None,
@@ -30975,6 +31123,7 @@ pub unsafe extern "C-unwind" fn aura_direct_recover_begin(
         .unwrap_or_else(|| boxed_direct_task_runtime_state(true, DirectTaskAncestry::default()));
     let generator_depth = crate::runtime_value::running_generator_depth();
     let locks = sync_host::mark_held_cells();
+    let unwinding = crate::runtime_value::time_budget_unwinding();
     DIRECT_TASK_RUNTIME_STATES.with(|states| {
         let mut states = states.borrow_mut();
         let caller = states.get_or_default(key);
@@ -30998,6 +31147,7 @@ pub unsafe extern "C-unwind" fn aura_direct_recover_begin(
             jump_buffer,
             generator_depth,
             locks,
+            unwinding,
             caller,
         });
         set_current_task_native_slot(frames.as_ptr().cast());
@@ -31041,6 +31191,11 @@ pub unsafe extern "C-unwind" fn aura_direct_recover_adopt(value: *mut OpaqueValu
 pub unsafe extern "C-unwind" fn aura_direct_recover_end(
     returned: *mut OpaqueValue,
 ) -> *mut OpaqueValue {
+    // A call that returned after its budget trapped, and the call's ledger
+    // still owns what it returned.
+    if let Some(trap) = crate::runtime_value::time_budget_trap() {
+        task_runtime_boundary(|| runtime_diagnostic_error(trap));
+    }
     let moved = unregister_direct_owned_value(returned);
     let state = leave_recovered_call();
     if moved {
@@ -31143,9 +31298,14 @@ fn stop_exit_at_recovered_call() {
         let call = DIRECT_TASK_RUNTIME_STATES.with(|states| {
             let mut states = states.borrow_mut();
             let call = states.get_mut(key)?.recovered_call.as_ref()?;
-            Some((call.jump_buffer, call.generator_depth, call.locks))
+            Some((
+                call.jump_buffer,
+                call.generator_depth,
+                call.locks,
+                call.unwinding,
+            ))
         });
-        let Some((jump_buffer, began_at_depth, locks)) = call else {
+        let Some((jump_buffer, began_at_depth, locks, unwinding)) = call else {
             return;
         };
         if began_at_depth != generator_depth {
@@ -31166,6 +31326,7 @@ fn stop_exit_at_recovered_call() {
         match exit.into_trap() {
             Ok(trap) => {
                 sync_host::abandon_held_cells_since(locks);
+                crate::runtime_value::time_budget_trap_caught(unwinding);
                 let result =
                     boxed_value(result_err(crate::runtime_value::recovered_trap_value(trap)));
                 RECOVERED_TRAP.with(|slot| slot.set(result));

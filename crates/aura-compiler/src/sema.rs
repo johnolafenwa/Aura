@@ -56,6 +56,7 @@ use places::{PlacePath, PlaceProjection, ProjectionPath};
 mod loans;
 pub(crate) mod lookup;
 pub(crate) mod recover;
+pub(crate) mod sandbox;
 #[cfg(test)]
 use loans::block_end_span;
 use loans::{
@@ -1679,6 +1680,12 @@ fn pattern_contains_variant_shape(pattern: &Pattern) -> bool {
         | Pattern::Literal(_)
         | Pattern::Wildcard(_) => false,
     }
+}
+
+/// What the check of a task start found.
+struct TaskCall {
+    params: Vec<Type>,
+    return_type: Type,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8419,6 +8426,19 @@ impl<'a> FunctionChecker<'a> {
         span: crate::diag::Span,
         locals: &mut HashMap<String, LocalBinding>,
     ) -> Result<Type> {
+        self.type_check_task_call(args, target_index, span, locals)
+            .map(|call| call.return_type)
+    }
+
+    /// The same check, with the type each parameter of a named function has
+    /// in this call. A function value gives no parameter types.
+    fn type_check_task_call(
+        &self,
+        args: &[Argument],
+        target_index: usize,
+        span: crate::diag::Span,
+        locals: &mut HashMap<String, LocalBinding>,
+    ) -> Result<TaskCall> {
         let required_count = target_index + 1;
         let callable = match self.resolve_spawn_callable(&args[target_index].value) {
             Ok(callable) => callable,
@@ -8587,7 +8607,10 @@ impl<'a> FunctionChecker<'a> {
                 if closure_captures.is_some() || matches!(target_ty, Type::Callable(_)) {
                     self.consume_value_expr(&args[target_index].value, locals)?;
                 }
-                return Ok(checked_return);
+                return Ok(TaskCall {
+                    params: Vec::new(),
+                    return_type: checked_return,
+                });
             }
         };
         self.require_task_startable_function(
@@ -8709,7 +8732,10 @@ impl<'a> FunctionChecker<'a> {
                 "task target return type is declared here",
             )
         })?;
-        Ok(checked_callable.return_type)
+        Ok(TaskCall {
+            params: checked_callable.params,
+            return_type: checked_callable.return_type,
+        })
     }
 
     /// Checks one callable value against the owned storage type it packs
@@ -14471,6 +14497,40 @@ impl<'a> FunctionChecker<'a> {
                         let desugared = recover::desugar_recover_call(object, args, span);
                         return self.type_of_expr_hint(&desugared, locals, expected);
                     }
+                    if namespace.path == recover::MODULE && field == recover::BUDGET {
+                        if explicit_type_args.is_some() {
+                            return Err(Diagnostic::coded_at(
+                                "AU2004",
+                                span,
+                                "`control.budget` takes no type arguments; its result type comes from the function it runs",
+                            ));
+                        }
+                        let [time, target, ..] = args else {
+                            return Err(Diagnostic::coded_at(
+                                "AU2004",
+                                span,
+                                "`control.budget` expects a time, a function, and the function's arguments",
+                            ));
+                        };
+                        if let Some(named) = [time, target].iter().find(|arg| arg.name.is_some()) {
+                            return Err(Diagnostic::coded_at(
+                                "AU2004",
+                                named.span,
+                                "`control.budget` takes its time and its function as positional arguments",
+                            ));
+                        }
+                        let duration = Type::named("Duration");
+                        let found = self.type_of_expr_hint(&time.value, locals, Some(&duration))?;
+                        if found != duration {
+                            return Err(Diagnostic::coded_at(
+                                "AU2002",
+                                time.span,
+                                format!("`control.budget` takes a `Duration`, found `{found}`"),
+                            ));
+                        }
+                        let desugared = recover::desugar_recover_call(object, &args[1..], span);
+                        return self.type_of_expr_hint(&desugared, locals, expected);
+                    }
                     if namespace.path == recover::MODULE && field == recover::RECOVER_RAW {
                         if args.is_empty() {
                             return Err(Diagnostic::coded_at(
@@ -14488,6 +14548,26 @@ impl<'a> FunctionChecker<'a> {
                         }
                         let child_return = self.type_check_task_target(args, 0, span, locals)?;
                         return Ok(recover::raw_result_type(child_return));
+                    }
+                    if namespace.path == sandbox::MODULE && field == sandbox::RUN {
+                        if explicit_type_args.is_some() {
+                            return Err(Diagnostic::coded_at(
+                                "AU2004",
+                                span,
+                                "`sandbox.run` takes no type arguments; its result type comes from the function it runs",
+                            ));
+                        }
+                        self.check_sandbox_call(args, span)?;
+                        // The call is two calls the checker already knows
+                        // (see `sema::sandbox`).
+                        let desugared = sandbox::desugar_run_call(object, args, span);
+                        return self
+                            .type_of_expr_hint(&desugared, locals, expected)
+                            .map_err(sandbox::name_the_call);
+                    }
+                    if namespace.path == sandbox::MODULE && field == sandbox::RUN_RAW {
+                        let child_return = self.type_check_sandbox_target(args, span, locals)?;
+                        return Ok(sandbox::raw_result_type(child_return));
                     }
                     if let Some(function) = namespace.functions.get(field) {
                         crate::machine_attributes::check_callable(function, span)?;

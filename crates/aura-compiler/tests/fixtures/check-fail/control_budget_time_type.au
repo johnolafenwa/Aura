@@ -1,0 +1,7 @@
+import control
+
+def one() -> int64:
+    return 1
+
+def main():
+    _ = control.budget(5, one)

@@ -133,6 +133,15 @@ Last updated: 2027-01-01
   changelog. [Work note](2026-12-30-fast-rebuilds.md)
 - Remaining: CI on the PR.
 
+## Sandboxes and time budgets (in progress)
+
+- Target: run a function or a program with limits on memory, time, files and
+  network, on Linux and macOS, for 0.20.
+- Done: `sandbox.run`, `aura run --sandbox`, `control.budget`, ADR-0315 and
+  ADR-0316, checkpoint 99, AU2152, AU4011, AU4012, manual, book and changelog.
+  [Work note](2026-12-30-sandbox.md)
+- Remaining: CI and Windows. A first security review is done and handled.
+
 ## Proved decompressor (in review)
 
 - Target: a gzip and zip decompressor proved never to crash, the main verified

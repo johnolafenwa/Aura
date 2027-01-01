@@ -1,0 +1,6 @@
+error[AU3008]: an argument of type `Held` cannot cross into or out of a sandbox because variant `One` of `Held`: `Lease` has a `__drop__`, so it stands for something only one process holds
+ --> crates/aura-compiler/tests/fixtures/check-fail/sandbox_run_drop_hook.au:17:45
+   |
+17 |     _ = sandbox.run(sandbox.Limits(), take, Held.Nothing)
+   |                                             ^
+  = help: pass data the function can copy: numbers, text, `None`, tuples, collections, and classes and enums made of them

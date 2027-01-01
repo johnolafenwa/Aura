@@ -4,7 +4,7 @@ mod profile;
 use class_items::method_source_name;
 mod requests;
 mod systems_data;
-use crate::sema::recover;
+use crate::sema::{recover, sandbox};
 pub use api_docs::{
     api_module_from_program, render_api_markdown, ApiDeclaration, ApiMember, ApiModule,
     API_DOCS_SCHEMA_VERSION,
@@ -1985,6 +1985,20 @@ impl<'a> AnalysisBuilder<'a> {
                         kind: "function".into(),
                         detail: recover::SIGNATURE.into(),
                         documentation: Some(recover::SUMMARY.into()),
+                    });
+                    completions.push(AnalysisCompletion {
+                        name: recover::BUDGET.into(),
+                        kind: "function".into(),
+                        detail: recover::BUDGET_SIGNATURE.into(),
+                        documentation: Some(recover::BUDGET_SUMMARY.into()),
+                    });
+                }
+                if namespace.path == sandbox::MODULE {
+                    completions.push(AnalysisCompletion {
+                        name: sandbox::RUN.into(),
+                        kind: "function".into(),
+                        detail: sandbox::SIGNATURE.into(),
+                        documentation: Some(sandbox::SUMMARY.into()),
                     });
                 }
                 for child in namespace.modules.values() {
@@ -4156,6 +4170,28 @@ impl<'a> AnalysisBuilder<'a> {
                     ty: None,
                 });
             }
+            if namespace.path == recover::MODULE && field == recover::BUDGET {
+                return Some(ResolvedMember {
+                    hover: format!(
+                        "```aura\nfunction {}\n```\n\n{}",
+                        recover::BUDGET_SIGNATURE,
+                        recover::BUDGET_SUMMARY
+                    ),
+                    definition: None,
+                    ty: None,
+                });
+            }
+            if namespace.path == sandbox::MODULE && field == sandbox::RUN {
+                return Some(ResolvedMember {
+                    hover: format!(
+                        "```aura\nfunction {}\n```\n\n{}",
+                        sandbox::SIGNATURE,
+                        sandbox::SUMMARY
+                    ),
+                    definition: None,
+                    ty: None,
+                });
+            }
             if let Some(child) = namespace.modules.get(field) {
                 return Some(ResolvedMember {
                     hover: self
@@ -5930,9 +5966,10 @@ impl<'a> AnalysisBuilder<'a> {
                     if self
                         .module_namespace(path)
                         .is_some_and(|module| module.path == recover::MODULE)
-                        && field == recover::RECOVER
+                        && (field == recover::RECOVER || field == recover::BUDGET)
                     {
-                        let (target, arguments) = args.split_first()?;
+                        let skipped = usize::from(field == recover::BUDGET);
+                        let (target, arguments) = args.get(skipped..)?.split_first()?;
                         let value = self
                             .infer_call_type(&target.value, arguments, scope)
                             .or_else(|| match self.infer_expr_type(&target.value, scope)? {
@@ -5944,6 +5981,17 @@ impl<'a> AnalysisBuilder<'a> {
                         return Some(Type::Named(
                             "Result".into(),
                             vec![value, Type::named("control.Trap")],
+                        ));
+                    }
+                    if self
+                        .module_namespace(path)
+                        .is_some_and(|module| module.path == sandbox::MODULE)
+                        && field == sandbox::RUN
+                    {
+                        let value = self.infer_call_type(&args.get(1)?.value, &args[2..], scope)?;
+                        return Some(Type::Named(
+                            "Result".into(),
+                            vec![value, Type::named("sandbox.Error")],
                         ));
                     }
                     if let Some(alias) = self.analysis_alias_for_callee(callee, scope) {

@@ -1,0 +1,33 @@
+import control
+
+
+def collatz_steps(start: int64) -> int64:
+    requires start >= 0 and start <= 1000000
+    mut value = start
+    mut steps = 0
+    while value > 1:
+        invariant value >= 0 and value <= 1000000000
+        invariant steps >= 0 and steps < 1000000000
+        value = value // 2 if value % 2 == 0 else (3 * value + 1) % 1000000000
+        steps = (steps + 1) % 1000000000
+    return steps
+
+
+def wait_for_ever() -> int64:
+    while true:
+        sleep(1s)
+    return 0
+
+
+def main() -> None:
+    match control.budget(5s, collatz_steps, 27):
+        case Result.Ok(steps):
+            print(f"{steps} steps")
+        case Result.Err(trap):
+            print(trap.message)
+
+    match control.budget(100ms, wait_for_ever):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(trap):
+            print(f"{trap.code}: {trap.message}")

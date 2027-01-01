@@ -29,6 +29,7 @@ pub mod mir;
 mod mir_copies;
 pub mod mir_coverage;
 pub mod mir_runtime;
+mod mir_sandbox;
 mod native_backend;
 mod native_codegen;
 mod runtime_abi;
@@ -126,6 +127,8 @@ pub(crate) fn hosted_ci_timing_limit(local_limit: std::time::Duration) -> std::t
     timing_limit_for_hosted_ci(local_limit, std::env::var_os("GITHUB_ACTIONS").is_some())
 }
 
+#[doc(hidden)]
+pub use aura_runtime::sandbox;
 #[doc(hidden)]
 pub use aura_runtime::{
     INTERNAL_DIAGNOSTIC_FD_ENV, INTERNAL_DIAGNOSTIC_SIGNAL_FD_ENV,

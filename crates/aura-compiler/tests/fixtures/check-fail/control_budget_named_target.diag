@@ -1,0 +1,5 @@
+error[AU2004]: `control.budget` takes its time and its function as positional arguments
+ --> crates/aura-compiler/tests/fixtures/check-fail/control_budget_named_target.au:7:24
+  |
+7 |     _ = control.budget(time=1s, function=one)
+  |                        ^

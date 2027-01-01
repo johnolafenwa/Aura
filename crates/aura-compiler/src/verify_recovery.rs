@@ -46,6 +46,43 @@ impl<'a> Exec<'a> {
         Some(Val::Enum(name, tag, payloads))
     }
 
+    /// Proves the `requires` of the function that a `sandbox.run` call
+    /// starts. The call itself stays unmodeled: its value comes from another
+    /// process, which may not have run the function to its end.
+    pub(super) fn sandboxed_requires(
+        &mut self,
+        state: &State,
+        callee: &CallTarget,
+        args: &[MirArg],
+    ) {
+        let sandboxed = matches!(callee, CallTarget::Runtime { op: RuntimeOp::Host(host), .. }
+            if host.name() == aura_runtime::sandbox::host::NAME);
+        let [_, function, arguments, _] = args else {
+            return;
+        };
+        if !sandboxed {
+            return;
+        }
+        // Nothing the function does reaches the caller.
+        let mut child = state.clone();
+        let function = self.followed_operand(&mut child, &function.value, None);
+        let arguments = self.followed_operand(&mut child, &arguments.value, None);
+        let (Val::Func(name), Val::Tuple(values)) = (function, arguments) else {
+            return;
+        };
+        if self.cx.function(&name).is_none() {
+            return;
+        }
+        // What its `ensures` would say holds only under a condition that
+        // nothing else names.
+        let returned = self.fresh(&Type::named("bool"), "returned");
+        if let Val::Bool(returned) = returned {
+            child.pc = and(&child.pc, &returned);
+        }
+        let actuals = values.into_iter().map(|value| (None, value, None));
+        self.user_call(&mut child, &name, None, actuals.collect(), None, None);
+    }
+
     /// The result of a step that reads what other tasks share: a receive
     /// from a queue, the value a lock block starts with, and whether the
     /// task was cancelled. Another task may have changed it at any time,

@@ -553,6 +553,7 @@ fn manifest_authorized_ffi_lowering_exposes_exact_extern_mir_to_backends() {
 fn public_native_codegen_rejects_invalid_mir_surface() {
     let invalid_module = MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -705,6 +706,7 @@ fn public_serialized_mir_api_runs_safe_payloads_and_rejects_forged_ffi() {
 
     let forged = MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),

@@ -1,0 +1,7 @@
+error[AU3008]: argument `value` cannot cross into or out of a sandbox because `dyn Named` is a trait object, and the type it holds is not known to be Transfer; declare its trait with `Transfer` as a supertrait to admit only Transfer types
+ --> crates/aura-compiler/tests/fixtures/check-fail/sandbox_run_trait_object.au:18:49
+   |
+18 |     _ = sandbox.run(sandbox.Limits(), describe, cat)
+   |                                                 ^
+  = related crates/aura-compiler/tests/fixtures/check-fail/sandbox_run_trait_object.au:13:14: parameter `value` is declared here
+  = help: pass data the function can copy: numbers, text, `None`, tuples, collections, and classes and enums made of them

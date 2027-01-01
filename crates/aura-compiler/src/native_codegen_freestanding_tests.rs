@@ -392,6 +392,28 @@ export "C" def run(a: int64) -> int64:
             &["calls `control.recover`"],
         ),
         (
+            r#"
+import control
+def work(a: int64) -> int64:
+    return a
+export "C" def run(a: int64) -> int64:
+    _ = control.budget(1s, work, a)
+    return a
+"#,
+            &["calls `control.budget`"],
+        ),
+        (
+            r#"
+import sandbox
+def work(a: int64) -> int64:
+    return a
+export "C" def run(a: int64) -> int64:
+    _ = sandbox.run(sandbox.Limits(), work, a)
+    return a
+"#,
+            &["calls `sandbox.run`"],
+        ),
+        (
             "import sys\nexport \"C\" def run(a: int64) -> int64:\n    return len(sys.args()) + a\n",
             &["calls `sys::args`"],
         ),

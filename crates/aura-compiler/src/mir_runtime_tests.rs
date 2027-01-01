@@ -1731,6 +1731,7 @@ fn test_runtime() -> MirRuntime {
     MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -2810,6 +2811,7 @@ def main():
 fn public_mir_execution_rejects_caller_supplied_ffi_metadata() {
     let forged = MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -2938,6 +2940,7 @@ fn mir_lowering_omits_mem_wrappers_without_import_and_public_mir_rejects_mem_cal
 
     let make_module = |functions: Vec<MirFunction>| MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -7657,6 +7660,7 @@ fn mir_runtime_process_capture_helpers_cover_success_and_malformed_results() {
     let cancelled_runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -9883,6 +9887,7 @@ fn mir_runtime_complexity_guard_rejects_excessive_instruction_counts() {
     };
     let module_with_blocks = |blocks: Vec<BasicBlock>| MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -9907,6 +9912,7 @@ fn mir_runtime_complexity_guard_rejects_excessive_instruction_counts() {
 
     let module = MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -10298,6 +10304,7 @@ fn mir_runtime_task_detection_helpers_cover_task_and_process_shapes() {
 
     let without_tasks = MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -10312,6 +10319,7 @@ fn mir_runtime_task_detection_helpers_cover_task_and_process_shapes() {
 
     let with_top_level_process_run = MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -11127,6 +11135,7 @@ fn mir_runtime_process_child_methods_cover_timeout_cancel_and_error_edges() {
     let mut cancelled_runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -11640,6 +11649,7 @@ fn mir_runtime_process_supervisor_methods_cover_start_wait_and_cancel_edges() {
     let mut cancelled_runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -12758,6 +12768,7 @@ fn mir_runtime_process_builtins_cover_spawn_timeout_and_cancelled_edges() {
     let mut cancelled_runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -14291,6 +14302,7 @@ fn mir_runtime_try_error_conversion_helpers_cover_context_and_from_paths() {
     let lookup_runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -14368,6 +14380,7 @@ fn mir_runtime_try_error_conversion_helpers_cover_context_and_from_paths() {
     let mut converting_runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -14415,6 +14428,7 @@ fn trait_impl_lookup_and_top_level_run_helpers_cover_runtime_paths() {
     let runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -14611,6 +14625,7 @@ fn trait_impl_lookup_and_top_level_run_helpers_cover_runtime_paths() {
     let mut missing_entrypoint_runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -15634,6 +15649,7 @@ fn mir_runtime_collection_string_and_task_helpers_cover_remaining_paths() {
     let mut cancelled_runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -17577,6 +17593,7 @@ fn mir_runtime_task_result_or_helpers_cover_nonblocking_shortcuts() {
     let mut cancelled_runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -17711,6 +17728,7 @@ fn mir_runtime_single_consumer_task_results_claim_every_observing_attempt() {
     let mut cancelled_runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -18022,6 +18040,7 @@ fn mir_runtime_select_adapter_distinguishes_child_and_current_task_cancellation(
     let mut runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -18370,6 +18389,7 @@ fn mir_runtime_wait_helpers_cover_task_lists_ready_error_timeout_and_cancel_path
     let mut cancelled_runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -18436,6 +18456,7 @@ fn mir_runtime_print_tolerates_poisoned_stdout_lock() {
     let mut runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -18484,6 +18505,7 @@ fn mir_runtime_io_write_streams_to_stdout_sink() {
     let mut runtime = MirRuntime::new_with_stdout_sink(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -18776,6 +18798,7 @@ fn mir_runtime_entrypoint_call_and_type_helpers_cover_remaining_edges() {
     let mut runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -19250,6 +19273,7 @@ fn mir_runtime_cleanup_and_rvalue_helpers_cover_remaining_error_paths() {
     let mut runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -19788,6 +19812,7 @@ fn mir_runtime_env_and_entry_helpers_cover_additional_branch_paths() {
     let typed_runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -19819,6 +19844,7 @@ fn mir_runtime_env_and_entry_helpers_cover_additional_branch_paths() {
     let mut no_top_level = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -19873,6 +19899,7 @@ fn mir_runtime_env_and_entry_helpers_cover_additional_branch_paths() {
     let mut needs_receiver = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -19915,6 +19942,7 @@ fn mir_runtime_env_and_entry_helpers_cover_additional_branch_paths() {
     let missing_main_runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -20492,6 +20520,7 @@ fn mir_function_value_runtime_moves_owned_args_writes_back_mut_args_and_traps_ba
     let mut runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -20633,6 +20662,7 @@ fn mir_function_value_runtime_rejects_missing_targets_defaults_and_malformed_tas
     let mut runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -20949,6 +20979,7 @@ fn mir_runtime_closure_environment_is_by_value_repeatable_and_one_shot_when_cons
     let mut runtime = MirRuntime::new(
         MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -24775,18 +24806,18 @@ def main() -> int32:
     assert!(runtime.recursive_functions.is_none());
     // A task's own first call is not a safepoint.
     runtime.call_depth = 1;
-    runtime.call_safepoint(&fib);
+    runtime.call_safepoint(&fib).expect("no budget is set");
     assert!(runtime.recursive_functions.is_none());
     // Outside a task the yield returns at once.
     runtime.call_depth = 2;
-    runtime.call_safepoint(&fib);
+    runtime.call_safepoint(&fib).expect("no budget is set");
     let recursive = runtime
         .recursive_functions
         .clone()
         .expect("the first call finds the recursive functions");
     assert!(recursive.contains("fib"));
     assert!(!recursive.contains("worker"));
-    runtime.call_safepoint(&fib);
+    runtime.call_safepoint(&fib).expect("no budget is set");
     assert!(Arc::ptr_eq(
         &recursive,
         runtime.recursive_functions.as_ref().unwrap()
@@ -24795,7 +24826,7 @@ def main() -> int32:
     let mut sequential = test_runtime();
     assert!(!sequential.safepoints_enabled);
     sequential.call_depth = 2;
-    sequential.call_safepoint(&fib);
+    sequential.call_safepoint(&fib).expect("no budget is set");
     assert!(sequential.recursive_functions.is_none());
 }
 

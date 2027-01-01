@@ -2712,6 +2712,7 @@ fn every_host_builtin_entry_checks_its_argument_count() {
                 | "time::__aura_parsed_offset"
                 | "http::__aura_idle_connections"
                 | "http::__aura_close_idle"
+                | "control::__budget_end"
         );
         match result {
             Ok(_) => assert!(!takes_arguments, "`{name}` accepted no arguments"),

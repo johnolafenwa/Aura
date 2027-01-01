@@ -331,7 +331,7 @@ jobs:
 
       - name: Run the compiler's unit tests
         if: ${{ !cancelled() }}
-        # About 40 minutes on the hosted runner; main went over 45 at c29bc65f.
+        # 43 to 59 minutes on the hosted runner; main went over 60 at 4e57e71b.
         timeout-minutes: 90
         env:
           RUST_MIN_STACK: 33554432

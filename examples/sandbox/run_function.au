@@ -1,0 +1,48 @@
+import fs
+import sandbox
+
+
+def word_count(text: str) -> int64:
+    return text.split(" ").len()
+
+
+def read_file(path: str) -> str:
+    match own fs.read_to_string(path):
+        case Result.Ok(text):
+            return text
+        case Result.Err(error):
+            return f"refused: {error}"
+
+
+def search() -> int64:
+    mut tries = 0
+    while true:
+        invariant tries >= 0 and tries < 1000
+        tries = (tries + 1) % 1000
+    return tries
+
+
+def main() -> None:
+    limits = sandbox.Limits(cpu=500ms, wall=10s)
+
+    match sandbox.run(limits, word_count, "one two three"):
+        case Result.Ok(count):
+            print(f"{count} words")
+        case Result.Err(error):
+            print(error)
+
+    match sandbox.run(limits, read_file, "/etc/passwd"):
+        case Result.Ok(text):
+            print(text.starts_with("refused"))
+        case Result.Err(error):
+            print(error)
+
+    match sandbox.run(limits, search):
+        case Result.Ok(tries):
+            print(tries)
+        case Result.Err(sandbox.Error.OutOfCpu(_)):
+            print("the search used all its CPU time")
+        case Result.Err(error):
+            print(error)
+
+    print("still running")

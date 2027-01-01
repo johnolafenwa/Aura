@@ -476,6 +476,7 @@ fn adr0038_direct_cfg_join_rejects_branch_dependent_view_identity() {
     }
     let module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -542,6 +543,7 @@ fn adr0038_direct_tuple_place_errors_reach_codegen_after_constructor_setup() {
         }];
         let module = crate::mir::MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -662,6 +664,7 @@ def main() -> int32:
     };
     let constant_module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: vec![crate::mir::MirConstant {
@@ -708,6 +711,7 @@ def main() -> int32:
         });
     let reader_module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -1525,6 +1529,7 @@ fn tuple_native_symbols_keep_public_projection_separate_from_private_take() {
     let tuple_type = Type::Tuple(vec![Type::named("int64"), Type::named("str")]);
     let module = |instructions, local_types| crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -3097,6 +3102,7 @@ fn handbuilt_mir_safepoint_validates_and_emits_for_a_sequential_module() {
 
     let module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -3181,6 +3187,7 @@ fn dead_task_starts_do_not_enable_reachable_native_safepoints() {
     };
     let module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -3925,6 +3932,7 @@ fn module_with_main_call(call: Rvalue) -> crate::mir::MirModule {
 fn module_with_main_call_result_type(call: Rvalue, result_ty: Type) -> crate::mir::MirModule {
     crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -3999,6 +4007,7 @@ fn direct_ffi_codegen_handles_narrow_scalars_mutable_bytes_and_opaque_ownership(
     let bytes_ty = Type::Named("list".to_string(), vec![Type::named("uint8")]);
     let module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -4308,6 +4317,7 @@ fn direct_ffi_validation_rejects_unvalidated_metadata() {
     let bytes_ty = Type::Named("list".to_string(), vec![Type::named("uint8")]);
     let missing_mut_writeback = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -4540,6 +4550,7 @@ fn module_with_main_member_call_result_type(
 ) -> crate::mir::MirModule {
     crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -4834,6 +4845,7 @@ fn direct_backend_internal_collection_member_surface_compiles() {
 fn direct_backend_scalar_bool_range_and_coercion_paths_compile() {
     let module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -7944,6 +7956,7 @@ fn direct_backend_rejects_a_wait_result_of_unknown_payload_type() {
     let string_vec = Type::Named("list".to_string(), vec![Type::named("str")]);
     let wait_all_unknown = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -8013,6 +8026,7 @@ fn direct_backend_rejects_a_wait_result_of_unknown_payload_type() {
 fn direct_backend_entry_thunk_handles_unit_parameters() {
     let unit_param_main = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -8721,6 +8735,7 @@ fn native_codegen_function_value_signature_errors_are_precise() {
     fn module(signature: Type, args: Vec<MirArg>) -> crate::mir::MirModule {
         crate::mir::MirModule {
             foreign_link: Default::default(),
+            sandboxed: false,
             unions: Vec::new(),
             enums: Vec::new(),
             constants: Vec::new(),
@@ -9495,6 +9510,7 @@ def main() -> int32:
 fn direct_backend_match_and_branch_terminator_edges_cover_enum_and_opaque_paths() {
     let wildcard_match = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -9557,6 +9573,7 @@ fn direct_backend_match_and_branch_terminator_edges_cover_enum_and_opaque_paths(
 
     let opaque_branch = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -9604,6 +9621,7 @@ fn direct_backend_match_and_branch_terminator_edges_cover_enum_and_opaque_paths(
 
     let scalar_match = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -9646,6 +9664,7 @@ fn direct_backend_match_and_branch_terminator_edges_cover_enum_and_opaque_paths(
 
     let module_match = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -9697,6 +9716,7 @@ fn direct_backend_match_and_branch_terminator_edges_cover_enum_and_opaque_paths(
 fn direct_backend_for_range_and_spawn_error_surface_reports_expected_diagnostics() {
     let invalid_for_range = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -10927,6 +10947,7 @@ fn direct_backend_operand_and_construct_error_surface_reports_expected_diagnosti
 
     let stray_pop_cleanup_module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -10979,6 +11000,7 @@ fn direct_backend_operand_and_construct_error_surface_reports_expected_diagnosti
     };
     let missing_field_module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -11031,6 +11053,7 @@ fn direct_backend_operand_and_construct_error_surface_reports_expected_diagnosti
 
     let plain_cast_target_module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -11073,6 +11096,7 @@ fn direct_backend_operand_and_construct_error_surface_reports_expected_diagnosti
 
     let plain_cast_source_module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -11213,6 +11237,7 @@ fn direct_backend_operand_and_construct_error_surface_reports_expected_diagnosti
 
     let missing_field_access_module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -11277,6 +11302,7 @@ fn direct_backend_operand_and_construct_error_surface_reports_expected_diagnosti
 fn native_codegen_reports_invalid_non_boolean_branch_conditions() {
     let invalid_module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -11334,6 +11360,7 @@ fn native_codegen_reports_invalid_non_boolean_branch_conditions() {
 fn native_codegen_rejects_try_between_non_result_types() {
     let invalid_module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -12751,6 +12778,7 @@ fn native_codegen_helper_utilities_cover_signatures_wildcards_and_metadata() {
 
     let invalid_module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -13004,6 +13032,7 @@ fn direct_codegen_ignores_dead_cleanup_and_terminator_metadata_but_checks_cfg_st
     };
     let module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -13035,6 +13064,7 @@ fn direct_codegen_ignores_dead_cleanup_and_terminator_metadata_but_checks_cfg_st
 fn native_codegen_constructor_initializes_runtime_function_surface() {
     let module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -13181,6 +13211,7 @@ fn cleanup_test_function(local_name: &str, ty: Type, place: &str) -> MirFunction
 fn cleanup_test_module(functions: Vec<MirFunction>) -> crate::mir::MirModule {
     crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -13285,6 +13316,7 @@ fn dead_assignments_do_not_poison_reachable_cleanup_type_inference() {
     let close = close_function("Resource");
     let module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -13355,6 +13387,7 @@ fn native_codegen_cleanup_thunks_cover_scalar_plain_opaque_and_metadata_errors()
     let plain_function = cleanup_test_function("resource", Type::named("Plain"), "resource");
     let plain_module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -13398,6 +13431,7 @@ fn native_codegen_cleanup_thunks_cover_class_close_success_and_missing_targets()
     let resource_close = close_function("Resource");
     let plain_close_module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -13444,6 +13478,7 @@ fn native_codegen_cleanup_thunks_cover_class_close_success_and_missing_targets()
     let managed_close = close_function("Managed");
     let opaque_close_module = crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -13574,6 +13609,7 @@ fn direct_introspected_assertions_reference_the_detailed_failure_helper() {
 fn direct_validation_accepts_assert_fail_operands_and_rejects_unknown_places() {
     let make_module = |message, captures| crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -13700,6 +13736,7 @@ def main():
 
     let malformed_tuple_module = |projection: &str| crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
@@ -14135,6 +14172,7 @@ fn shape_test_module(main_value: Rvalue, helpers: Vec<MirFunction>) -> crate::mi
     functions.extend(helpers);
     crate::mir::MirModule {
         foreign_link: Default::default(),
+        sandboxed: false,
         unions: Vec::new(),
         enums: Vec::new(),
         constants: Vec::new(),
