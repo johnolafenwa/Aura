@@ -128,3 +128,57 @@ def main():
     .expect("the source lowers");
     assert!(method_calls(&module, "main").contains(&"__enter__".to_string()));
 }
+
+#[test]
+fn only_what_a_method_in_place_can_hold_is_moved() {
+    let module = lower_source_keeping_calls(QUEUES).expect("the source lowers");
+    let add = module
+        .functions
+        .iter()
+        .find(|function| function.name == "Meter.add")
+        .expect("the module has the method");
+    let method = small(add).expect("the method is a small one");
+
+    let mut jumps = add.clone();
+    jumps.blocks[0].terminator = Terminator::Goto("entry".to_string());
+    assert!(small(&jumps).is_none());
+
+    // A field of a value of the method's own, and a quotient.
+    let assign = |target: &str, value| Instruction::Assign {
+        target: target.to_string(),
+        value,
+    };
+    assert!(!method.is_quiet(&assign("other.total", Rvalue::Use(Operand::Int(1)))));
+    assert!(!method.is_float_or_comparison(
+        BinaryOp::Div,
+        &Operand::Float(1.0),
+        &Operand::Float(2.0)
+    ));
+
+    let mut next = 0;
+    let mut fresh = || {
+        next += 1;
+        format!("%new{next}")
+    };
+    let given = |name: Option<&str>| MirArg {
+        name: name.map(str::to_string),
+        value: Operand::Float(1.5),
+        writeback_place: None,
+    };
+    let mut put = |args: &[MirArg]| {
+        method
+            .at_call("%t0", "meter", args, &mut fresh, &mut Vec::new())
+            .is_some()
+    };
+    assert!(put(&[given(None)]));
+    assert!(put(&[given(Some("value"))]));
+    assert!(!put(&[given(Some("other"))]));
+    assert!(!put(&[]));
+
+    let mut same = str::to_string;
+    assert!(renamed(&Instruction::Safepoint, &mut same).is_none());
+    let none = Rvalue::NoneTest {
+        value: Operand::Int(1),
+    };
+    assert!(renamed(&assign("%t0", none), &mut same).is_none());
+}

@@ -26437,3 +26437,36 @@ def main() -> int32:
     };
     assert_eq!(exponent.as_i128(), Some(4));
 }
+
+#[test]
+fn rows_of_arrays_in_lists_and_dictionaries_change_in_place() {
+    let path = "tests/fixtures/run-pass/array_rows_written_in_objects";
+    let read = |extension: &str| {
+        std::fs::read_to_string(format!("{path}.{extension}")).expect("the fixture is readable")
+    };
+    let output = crate::run_source(&read("au")).expect("the program runs");
+    assert_eq!(output.stdout, read("stdout"));
+}
+
+#[test]
+fn an_edit_of_a_place_that_is_not_there_is_refused() {
+    let list = Value::Vec(VecValue::new(
+        Type::named("int64"),
+        vec![Value::Int(IntegerValue::from_literal(1))].into(),
+    ));
+    let dict = Value::Map(MapValue {
+        key_type: Type::named("int64").into(),
+        value_type: Type::named("int64").into(),
+        entries: Vec::new().into(),
+    });
+    for (mut value, segment, expected) in [
+        (list, "[i:3]", "has no element at index 3"),
+        (dict, "[k:i:2]", "has no entry for the loaned key"),
+        (Value::Bool(true), "[i:0]", "on a non-instance value"),
+    ] {
+        let error =
+            super::edit_nested_place(&mut value, &[segment.to_string()], "items", |_| Ok(()))
+                .expect_err("the place does not exist");
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
